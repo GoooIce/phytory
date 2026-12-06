@@ -7,6 +7,12 @@ import type {
   ReportStageCard as ReportStageCardModel,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
+import type {
+  IsolatedPanelReturnRejectedInfo,
+  IsolatedPanelStageCiteEvent,
+  IsolatedPanelStageSelectEvent,
+  IsolatedPanelStageSendCanvasEvent,
+} from '../evidence/IsolatedDomainPanel.tsx';
 import {
   useDomainExtensions,
   useDomainReportPresets,
@@ -15,6 +21,8 @@ import {
 import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
+  buildCardFromIsolatedPanelSendCanvas,
+  buildIsolatedPanelCitationChip,
   buildReportCitationChip,
   defaultSharedFilterValues,
   resolveActiveStageView,
@@ -126,20 +134,30 @@ function resolveStageViewKpiPayload(
 function SharedFilterControl({
   def,
   value,
+  updatedByAgent = false,
   locale,
   onChange,
 }: {
   def: ReportFilterDef;
   value: ReportFilterValue | undefined;
+  updatedByAgent?: boolean;
   locale: WorkbenchLocale;
   onChange: (nextVal: ReportFilterValue | null, debounceMs: number) => void;
 }) {
   const isEn = locale === 'en';
+  const agentBadge = updatedByAgent ? (
+    <span className="wb-report-agent-mini-badge" data-shared-filter-agent-badge={def.key}>
+      {isEn ? 'Agent' : 'Agent 已调参'}
+    </span>
+  ) : null;
 
   if (def.type === 'select') {
     const currentStr = typeof value === 'string' ? value : '';
     return (
-      <label className="wb-report-shared-field" data-shared-filter-field={def.key}>
+      <label
+        className={`wb-report-shared-field${updatedByAgent ? ' is-agent-updated' : ''}`}
+        data-shared-filter-field={def.key}
+      >
         <span className="wb-report-shared-label">{def.label}</span>
         <select
           className="wb-report-shared-input"
@@ -155,6 +173,7 @@ function SharedFilterControl({
             <option key={opt.value} value={opt.value}>{opt.label}</option>
           ))}
         </select>
+        {agentBadge}
       </label>
     );
   }
@@ -163,7 +182,10 @@ function SharedFilterControl({
     const selected = Array.isArray(value) ? value : [];
     const options = def.options ?? [];
     return (
-      <div className="wb-report-shared-field wb-report-shared-field--multi" data-shared-filter={def.key}>
+      <div
+        className={`wb-report-shared-field wb-report-shared-field--multi${updatedByAgent ? ' is-agent-updated' : ''}`}
+        data-shared-filter={def.key}
+      >
         <span className="wb-report-shared-label">{def.label}</span>
         <div className="wb-report-multiselect-pills" role="group" aria-label={def.label}>
           {options.slice(0, 6).map((opt) => {
@@ -187,6 +209,7 @@ function SharedFilterControl({
             );
           })}
         </div>
+        {agentBadge}
       </div>
     );
   }
@@ -196,7 +219,10 @@ function SharedFilterControl({
       ? value
       : {};
     return (
-      <div className="wb-report-shared-field" data-shared-filter={def.key}>
+      <div
+        className={`wb-report-shared-field${updatedByAgent ? ' is-agent-updated' : ''}`}
+        data-shared-filter={def.key}
+      >
         <span className="wb-report-shared-label">{def.label}</span>
         <div className="wb-report-range-inputs">
           <input
@@ -239,13 +265,17 @@ function SharedFilterControl({
             }}
           />
         </div>
+        {agentBadge}
       </div>
     );
   }
 
   if (def.type === 'boolean') {
     return (
-      <label className="wb-report-shared-check" data-shared-filter-field={def.key}>
+      <label
+        className={`wb-report-shared-check${updatedByAgent ? ' is-agent-updated' : ''}`}
+        data-shared-filter-field={def.key}
+      >
         <input
           type="checkbox"
           data-shared-filter={def.key}
@@ -253,13 +283,17 @@ function SharedFilterControl({
           onChange={(event) => onChange(event.currentTarget.checked, 0)}
         />
         <span>{def.label}</span>
+        {agentBadge}
       </label>
     );
   }
 
   if (def.type === 'number') {
     return (
-      <label className="wb-report-shared-field" data-shared-filter-field={def.key}>
+      <label
+        className={`wb-report-shared-field${updatedByAgent ? ' is-agent-updated' : ''}`}
+        data-shared-filter-field={def.key}
+      >
         <span className="wb-report-shared-label">{def.label}</span>
         <input
           type="number"
@@ -275,12 +309,16 @@ function SharedFilterControl({
             onChange(raw === '' ? null : Number(raw), 180);
           }}
         />
+        {agentBadge}
       </label>
     );
   }
 
   return (
-    <label className="wb-report-shared-field" data-shared-filter-field={def.key}>
+    <label
+      className={`wb-report-shared-field${updatedByAgent ? ' is-agent-updated' : ''}`}
+      data-shared-filter-field={def.key}
+    >
       <span className="wb-report-shared-label">{def.label}</span>
       <input
         type="text"
@@ -294,6 +332,7 @@ function SharedFilterControl({
           onChange(raw.trim() === '' ? null : raw, 220);
         }}
       />
+      {agentBadge}
     </label>
   );
 }
@@ -318,6 +357,8 @@ export function WorkspaceReportStage({
   const setCategory = useSessionStageStore((state) => state.setCategory);
   const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
   const setSharedFilters = useSessionStageStore((state) => state.setSharedFilters);
+  const setComposerPrefillDraft = useSessionStageStore((state) => state.setComposerPrefillDraft);
+  const recordFallbackNotice = useSessionStageStore((state) => state.recordFallbackNotice);
   const setExcludeSemanticMissing = useSessionStageStore((state) => state.setExcludeSemanticMissing);
   const setFocusedEntity = useSessionStageStore((state) => state.setFocusedEntity);
   const setSelectedVariable = useSessionStageStore((state) => state.setSelectedVariable);
@@ -572,6 +613,52 @@ export function WorkspaceReportStage({
     void setSelectedVariable(workspaceId, variable, { focusAsEntity: true, debounceMs: 0 });
   };
 
+  const handleIsolatedStageSelect = (event: IsolatedPanelStageSelectEvent) => {
+    if (event.sharedFilters !== undefined) {
+      void setSharedFilters(workspaceId, event.sharedFilters, { debounceMs: 0, refresh: true });
+    }
+    if (event.focusEntity !== undefined) {
+      void setFocusedEntity(workspaceId, event.focusEntity, { debounceMs: 0, refresh: true });
+    }
+  };
+
+  const handleIsolatedStageCite = (card: ReportStageCardModel, event: IsolatedPanelStageCiteEvent) => {
+    citeReport(workspaceId, buildIsolatedPanelCitationChip(card, event));
+    if (event.draftPrompt) {
+      // Strictly draft-only prefill (NEVER auto-submits or triggers agent turns)
+      setComposerPrefillDraft(workspaceId, {
+        text: event.draftPrompt,
+        panelId: event.panelId,
+      });
+    }
+  };
+
+  const handleIsolatedStageSendCanvas = (
+    card: ReportStageCardModel,
+    event: IsolatedPanelStageSendCanvasEvent,
+  ) => {
+    const snapshotCard = buildCardFromIsolatedPanelSendCanvas(card, event, slice);
+    if (!snapshotCard) {
+      recordFallbackNotice(workspaceId, {
+        action: event.type,
+        message: isEn
+          ? `Blocked invalid canvas snapshot from isolated panel "${event.panelId}".`
+          : `隔离微面板「${event.panelId}」提交的画布快照未通过只读契约校验，已拦截。`,
+      });
+      return;
+    }
+    onSendReportToCanvas(snapshotCard);
+  };
+
+  const handleIsolatedReturnRejected = (info: IsolatedPanelReturnRejectedInfo) => {
+    recordFallbackNotice(workspaceId, {
+      action: info.type,
+      message: isEn
+        ? `Blocked unsafe isolated panel message (${info.type}): ${info.error}`
+        : `已按 fail-closed 拦截隔离微面板非法回传（${info.type}）：${info.error}`,
+    });
+  };
+
   const handleFocusCard = (card: ReportStageCardModel) => {
     focusReport(workspaceId, card.id);
   };
@@ -750,6 +837,7 @@ export function WorkspaceReportStage({
                 key={def.key}
                 def={def}
                 value={slice.sharedFilters[def.key]}
+                updatedByAgent={slice.agentUpdatedSharedFilterKeys[def.key] === true}
                 locale={locale}
                 onChange={(nextVal, debounceMs) => {
                   void setSharedFilters(workspaceId, { [def.key]: nextVal }, { debounceMs });
@@ -770,6 +858,7 @@ export function WorkspaceReportStage({
                       key={def.key}
                       def={def}
                       value={slice.sharedFilters[def.key]}
+                      updatedByAgent={slice.agentUpdatedSharedFilterKeys[def.key] === true}
                       locale={locale}
                       onChange={(nextVal, debounceMs) => {
                         void setSharedFilters(workspaceId, { [def.key]: nextVal }, { debounceMs });
@@ -782,7 +871,7 @@ export function WorkspaceReportStage({
 
             {hasSemanticMissingControl ? (
               <label
-                className={`wb-report-missing-toggle${slice.excludeSemanticMissing ? ' is-active' : ' is-raw'}`}
+                className={`wb-report-missing-toggle${slice.excludeSemanticMissing ? ' is-active' : ' is-raw'}${slice.agentUpdatedSemanticMissing ? ' is-agent-updated' : ''}`}
                 data-exclude-semantic-missing-wrap=""
               >
                 <input
@@ -796,6 +885,11 @@ export function WorkspaceReportStage({
                 <span>
                   {isEn ? 'Exclude semantic missing codes' : '排除语义缺失码'}
                 </span>
+                {slice.agentUpdatedSemanticMissing ? (
+                  <span className="wb-report-agent-mini-badge" data-missing-mode-agent-badge="">
+                    {isEn ? 'Agent' : 'Agent 已调参'}
+                  </span>
+                ) : null}
               </label>
             ) : null}
 
@@ -816,11 +910,19 @@ export function WorkspaceReportStage({
 
           <div className="wb-report-shared-meta">
             {slice.focusedEntity ? (
-              <span className="wb-report-entity-pill" data-focused-entity-pill={slice.focusedEntity.value}>
+              <span
+                className={`wb-report-entity-pill${slice.agentUpdatedFocusedEntity ? ' is-agent-updated' : ''}`}
+                data-focused-entity-pill={slice.focusedEntity.value}
+              >
                 <span className="wb-report-entity-pill-label">
                   {isEn ? 'Focused:' : '聚焦：'}
                   {slice.focusedEntity.label || `${slice.focusedEntity.key}=${slice.focusedEntity.value}`}
                 </span>
+                {slice.agentUpdatedFocusedEntity ? (
+                  <span className="wb-report-agent-mini-badge" data-focused-entity-agent-badge="">
+                    {isEn ? 'Agent' : 'Agent 已调参'}
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   className="wb-report-entity-pill-clear"
@@ -1006,6 +1108,8 @@ export function WorkspaceReportStage({
             loading={slice.queryLoadingByReportId[focusedCard.id] === true}
             error={slice.queryErrorByReportId[focusedCard.id] ?? null}
             activeFilters={focusedFilters}
+            sharedFilters={slice.sharedFilters}
+            sharedFilterDefs={effectiveSharedFilterDefs}
             updatedByAgent={slice.agentUpdatedFilterReportIds[focusedCard.id] === true}
             selectedRows={slice.selectedRowsByReportId[focusedCard.id] ?? []}
             packAction={
@@ -1036,6 +1140,10 @@ export function WorkspaceReportStage({
             onFocusEntity={handleFocusEntity}
             onSelectVariable={handleSelectVariable}
             onCiteEntity={handleCiteEntity}
+            onIsolatedStageSelect={handleIsolatedStageSelect}
+            onIsolatedStageCite={handleIsolatedStageCite}
+            onIsolatedStageSendCanvas={handleIsolatedStageSendCanvas}
+            onIsolatedReturnRejected={handleIsolatedReturnRejected}
           />
         );
       })() : (
@@ -1061,6 +1169,8 @@ export function WorkspaceReportStage({
                 loading={slice.queryLoadingByReportId[card.id] === true}
                 error={slice.queryErrorByReportId[card.id] ?? null}
                 activeFilters={cardFilters}
+                sharedFilters={slice.sharedFilters}
+                sharedFilterDefs={effectiveSharedFilterDefs}
                 packAction={
                   slice.packActionByReportId[card.id]
                   ?? (card.packId ? slice.packActionByPackId[card.packId] : null)
@@ -1082,6 +1192,10 @@ export function WorkspaceReportStage({
                 onFocusEntity={handleFocusEntity}
                 onSelectVariable={handleSelectVariable}
                 onCiteEntity={handleCiteEntity}
+                onIsolatedStageSelect={handleIsolatedStageSelect}
+                onIsolatedStageCite={handleIsolatedStageCite}
+                onIsolatedStageSendCanvas={handleIsolatedStageSendCanvas}
+                onIsolatedReturnRejected={handleIsolatedReturnRejected}
               />
             );
           })}

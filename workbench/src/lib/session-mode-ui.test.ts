@@ -17,6 +17,18 @@ interface SessionModeUiHarness {
     linkedNeutral12ColHtml: string;
     linkedStaleIndexHtml: string;
     composedViewStructuredBlocksHtml: string;
+    stageContextPreviewHtml: string;
+    stageContextDismissedHtml: string;
+    stageContextDisabledHtml: string;
+    extendedStageActionsHtml: string;
+    focusedIsolatedPanelHtml: string;
+    nonOverwritingPrefillHtml: string;
+  };
+  testSplitUserPrompt: () => {
+    stageContext: { view?: string; missingMode?: string; focusedEntity?: string; summaryLine: string } | null;
+    citedCount: number;
+    citedTitles: string[];
+    body: string;
   };
   testFetchSessionSkills: () => Promise<{ skills: Array<{ name: string }>; workspaceSignals: string[] }>;
 }
@@ -38,7 +50,7 @@ const harnessPromise = (async () => {
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import { SessionHeaderIdentity } from '../session/SessionHeaderIdentity.tsx';
       import { ReportStageBlocksSurface } from '../session/ReportStageCard.tsx';
-      import { fetchSessionSkills } from '../session/SessionChatPane.tsx';
+      import { fetchSessionSkills, splitUserCitedPrefix } from '../session/SessionChatPane.tsx';
       import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { buildComposedViewFromReportCard } from './session-canvas-handoff.ts';
@@ -817,6 +829,141 @@ const harnessPromise = (async () => {
             }
           })();
 
+          // Scenario 10: Stage Context chip preview, turn-dismissal, workspace-disable, extended Stage Actions + Agent badges, focused IsolatedDomainPanel return bridge, and non-overwriting draft prefill
+          clearDomainExtensions();
+          useSessionStageStore.getState().reset();
+          const wsT3 = 'ws-neutral';
+          useSessionStageStore.getState().seedCards(wsT3, [
+            {
+              id: 'mini-net-card',
+              kind: 'preset',
+              title: '关联拓扑微面板',
+              badge: 'metrics-pack',
+              source: 'domain_pack',
+              packId: 'metrics-pack',
+              stageViewId: 'cohort-overview',
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              isolatedPanelUrl: '/domain-packs/metrics-pack/mini.html',
+              provenance: { mode: 'isolated-panel' },
+            },
+          ]);
+          useSessionStageStore.getState().seedStageState(wsT3, {
+            loadedOnce: true,
+            activeStageViewId: 'cohort-overview',
+            stageViews: [
+              {
+                id: 'cohort-overview',
+                title: '纵向队列联动总览',
+                sharedFilters: [
+                  {
+                    key: 'site',
+                    label: '中心',
+                    type: 'select',
+                    required: false,
+                    options: [{ value: 'S1', label: '中心一' }, { value: 'S2', label: '中心二' }],
+                  },
+                ],
+                readOnly: true,
+              },
+            ],
+            sharedFilters: { site: 'S1' },
+            excludeSemanticMissing: true,
+            focusedEntity: { key: 'record_id', value: 'SUBJ-104', label: '受试者 SUBJ-104' },
+            selectedVariable: { name: 'SCORE_RAW', label: '原始评分', group: '量表', missingCodes: [-4, 88, 99] },
+            analysisIndexFingerprint: 'duckdb-fp-9988aabb',
+          });
+
+          const stageContextPreviewHtml = renderRoute(
+            { initialStageContextPreviewOpen: true },
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
+          useSessionStageStore.getState().dismissStageContextForTurn(wsT3);
+          const stageContextDismissedHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
+          useSessionStageStore.getState().setStageContextEnabled(wsT3, false);
+          const stageContextDisabledHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+          useSessionStageStore.getState().restoreStageContextForTurn(wsT3);
+
+          const extendedLog = [
+            JSON.stringify({ type: 'session', id: 'sess-t3', cwd: '/tmp/ws-neutral' }),
+            JSON.stringify({
+              type: 'user/message',
+              seq: 1,
+              data: {
+                id: 'u-t3',
+                content: '[当前工作区舞台上下文]\\n- 视角：纵向队列联动总览 (cohort-overview)\\n- 语义缺失码：已排除\\n- 共享筛选：中心=S1\\n- 聚焦实体：受试者 SUBJ-104\\n[/当前工作区舞台上下文]\\n\\n[已引用工作区报表上下文]\\n- 报表「关联拓扑微面板」（ID: mini-net-card）\\n[/已引用工作区报表上下文]\\n\\n请切换到 S2 并聚焦 SUBJ-208',
+              },
+            }),
+            JSON.stringify({
+              type: 'tool/result',
+              seq: 2,
+              data: {
+                name: 'emit_stage_action',
+                output: { schema_version: 'stage-action/1', action: 'switch_stage_view', stageViewId: 'cohort-overview', read_only: true },
+              },
+            }),
+            JSON.stringify({
+              type: 'tool/result',
+              seq: 3,
+              data: {
+                name: 'emit_stage_action',
+                output: { schema_version: 'stage-action/1', action: 'set_shared_filters', filters: { site: 'S2' }, excludeSemanticMissing: false, read_only: true },
+              },
+            }),
+            JSON.stringify({
+              type: 'tool/result',
+              seq: 4,
+              data: {
+                name: 'emit_stage_action',
+                output: { schema_version: 'stage-action/1', action: 'focus_entity', entity: { key: 'record_id', value: 'SUBJ-208', label: '受试者 SUBJ-208' }, read_only: true },
+              },
+            }),
+            JSON.stringify({
+              type: 'tool/result',
+              seq: 5,
+              data: {
+                name: 'emit_stage_action',
+                output: { schema_version: 'stage-action/1', action: 'set_shared_filters', filters: { site: 'S1' }, writesTruth: true },
+              },
+            }),
+            JSON.stringify({
+              type: 'assistant/message',
+              seq: 6,
+              data: { message: { id: 'a-t3', content: [{ type: 'text', text: '已更新共享筛选并聚焦至 SUBJ-208。' }] } },
+            }),
+          ].join('\\n');
+          useSessionStageStore.getState().ingestSessionLogEvents(wsT3, extendedLog, { autoRefresh: false });
+
+          const extendedStageActionsHtml = renderRoute(
+            { initialSessionLog: extendedLog },
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
+          useSessionStageStore.getState().focusReport(wsT3, 'mini-net-card');
+          const focusedIsolatedPanelHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+          useSessionStageStore.getState().focusReport(wsT3, null);
+
+          useSessionStageStore.getState().setComposerPrefillDraft(wsT3, {
+            text: '来自微面板的建议追问草稿',
+            panelId: 'mini-net-card',
+          });
+          const nonOverwritingPrefillHtml = renderRoute(
+            { initialDraft: '用户正在编写的未发送草稿' },
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
           clearDomainExtensions();
           useSessionStageStore.getState().reset();
           resetWorkbenchStore();
@@ -831,8 +978,19 @@ const harnessPromise = (async () => {
             linkedNeutral12ColHtml,
             linkedStaleIndexHtml,
             composedViewStructuredBlocksHtml,
+            stageContextPreviewHtml,
+            stageContextDismissedHtml,
+            stageContextDisabledHtml,
+            extendedStageActionsHtml,
+            focusedIsolatedPanelHtml,
+            nonOverwritingPrefillHtml,
           };
         });
+      }
+      export function testSplitUserPrompt() {
+        return splitUserCitedPrefix(
+          '[当前工作区舞台上下文]\\n- 视角：纵向队列总览 (cohort-overview)\\n- 语义缺失码：已排除\\n- 聚焦实体：受试者 SUBJ-104\\n[/当前工作区舞台上下文]\\n\\n[已引用工作区报表上下文]\\n- 报表「轨迹趋势」（ID: traj-1）\\n[/已引用工作区报表上下文]\\n\\n请解释该受试者拐点',
+        );
       }
       export async function testFetchSessionSkills() {
         const origFetch = globalThis.fetch;
@@ -864,6 +1022,12 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     linkedNeutral12ColHtml,
     linkedStaleIndexHtml,
     composedViewStructuredBlocksHtml,
+    stageContextPreviewHtml,
+    stageContextDismissedHtml,
+    stageContextDisabledHtml,
+    extendedStageActionsHtml,
+    focusedIsolatedPanelHtml,
+    nonOverwritingPrefillHtml,
   } = harness.renderScenarios();
 
   // 1. Bound workspace WITH domain pack (grid state)
@@ -999,7 +1163,59 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(composedViewStructuredBlocksHtml, /8,420/);
   assert.match(composedViewStructuredBlocksHtml, /SCORE_RAW/);
 
-  // 10. Strict zero CopilotKit / A2UI brand strings in any rendered output
+  // 10. Default-mounted Stage Context chip, preview, turn/workspace dismissal, collapsed user bubble, extended Stage Action badges, focused IsolatedDomainPanel return bridge, and non-overwriting draft prefill (#172)
+  assert.match(linkedNeutral12ColHtml, /data-stage-context-chip=""/);
+  assert.match(linkedNeutral12ColHtml, /data-stage-context-state="attached"/);
+  assert.match(linkedNeutral12ColHtml, /当前舞台态/);
+  assert.match(linkedNeutral12ColHtml, /data-stage-context-dismiss=""/);
+  assert.match(stageContextPreviewHtml, /data-stage-context-preview=""/);
+  assert.match(stageContextPreviewHtml, /SCORE_RAW/);
+  assert.match(stageContextPreviewHtml, /duckdb-fp-9988aabb/);
+  assert.match(stageContextPreviewHtml, /\/ 1024 B/);
+  assert.match(stageContextPreviewHtml, /data-stage-context-disable=""/);
+  assert.match(stageContextDismissedHtml, /data-stage-context-state="dismissed-turn"/);
+  assert.match(stageContextDismissedHtml, /data-stage-context-restore=""/);
+  assert.match(stageContextDisabledHtml, /data-stage-context-state="disabled"/);
+  assert.match(stageContextDisabledHtml, /data-stage-context-restore=""/);
+
+  // User turn bubble collapses Stage Context + Cited Reports cleanly without leaking raw tags into body
+  assert.match(extendedStageActionsHtml, /data-session-msg-stage-context=""/);
+  assert.match(extendedStageActionsHtml, /请切换到 S2 并聚焦 SUBJ-208/);
+  assert.doesNotMatch(extendedStageActionsHtml, /\[当前工作区舞台上下文\]/);
+  assert.doesNotMatch(extendedStageActionsHtml, /\[已引用工作区报表上下文\]/);
+
+  // Extended Stage Action badges + Agent 已调参 badges on shared controls + blocked mutating action notice
+  assert.match(extendedStageActionsHtml, /data-session-stage-action="switch_stage_view"[^>]*data-session-stage-chip-status="applied"/);
+  assert.match(extendedStageActionsHtml, /data-session-stage-action="set_shared_filters"[^>]*data-session-stage-chip-status="applied"/);
+  assert.match(extendedStageActionsHtml, /data-session-stage-action="focus_entity"[^>]*data-session-stage-chip-status="applied"/);
+  assert.match(extendedStageActionsHtml, /data-session-stage-chip-status="blocked"/);
+  assert.match(extendedStageActionsHtml, /data-shared-filter-agent-badge="site"/);
+  assert.match(extendedStageActionsHtml, /data-missing-mode-agent-badge=""/);
+  assert.match(extendedStageActionsHtml, /data-focused-entity-agent-badge=""/);
+  assert.match(extendedStageActionsHtml, /data-stage-fallback-notices=""/);
+
+  // Both grid card and focused view wire IsolatedDomainPanel 3-event return bridge with sandbox="allow-scripts"
+  assert.match(boundWithPackGridHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas"/);
+  assert.match(focusedIsolatedPanelHtml, /data-isolated-domain-panel="mini-net-card"/);
+  assert.match(focusedIsolatedPanelHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas"/);
+  assert.match(focusedIsolatedPanelHtml, /sandbox="allow-scripts"/);
+
+  // Pending draftPrompt from phytory:stage-cite NEVER silently overwrites existing user draft
+  assert.match(nonOverwritingPrefillHtml, /用户正在编写的未发送草稿/);
+  assert.match(nonOverwritingPrefillHtml, /data-composer-prefill-pending=""/);
+  assert.match(nonOverwritingPrefillHtml, /data-composer-prefill-apply=""/);
+  assert.match(nonOverwritingPrefillHtml, /data-composer-prefill-dismiss=""/);
+  assert.match(nonOverwritingPrefillHtml, /来自微面板的建议追问草稿/);
+
+  // splitUserCitedPrefix pure seam test
+  const parsedPrompt = harness.testSplitUserPrompt();
+  assert.ok(parsedPrompt.stageContext);
+  assert.match(parsedPrompt.stageContext.view ?? '', /纵向队列总览/);
+  assert.equal(parsedPrompt.citedCount, 1);
+  assert.deepEqual(parsedPrompt.citedTitles, ['轨迹趋势']);
+  assert.equal(parsedPrompt.body, '请解释该受试者拐点');
+
+  // 11. Strict zero CopilotKit / A2UI / CopilotReadable brand strings in any rendered output
   for (const html of [
     boundWithPackGridHtml,
     boundNeutralGridHtml,
@@ -1010,8 +1226,14 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     linkedNeutral12ColHtml,
     linkedStaleIndexHtml,
     composedViewStructuredBlocksHtml,
+    stageContextPreviewHtml,
+    stageContextDismissedHtml,
+    stageContextDisabledHtml,
+    extendedStageActionsHtml,
+    focusedIsolatedPanelHtml,
+    nonOverwritingPrefillHtml,
   ]) {
-    assert.doesNotMatch(html, /CopilotKit|A2UI/i, 'rendered UI must never expose CopilotKit or A2UI brand strings');
+    assert.doesNotMatch(html, /CopilotKit|A2UI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, or CopilotReadable brand strings');
   }
 
   // 8. SessionChatPane fetchSessionSkills preserves workspaceSignals for slash filtering

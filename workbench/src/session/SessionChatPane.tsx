@@ -66,11 +66,14 @@ import { sessionLabel } from '../lib/session-label.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
-  buildCitedReportsContextPrefix,
+  MAX_STAGE_CONTEXT_PREFIX_BYTES,
+  buildStageContextSnapshot,
+  composeSessionTurnPrompt,
   extractStageEventsFromSessionLog,
   stageWorkspaceKey,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
+  type StageActionLogEntry,
 } from '../lib/session-stage-store.ts';
 import {
   parseSessionJsonl,
@@ -104,30 +107,107 @@ export interface SessionChatPaneProps {
   initialDraft?: string;
   /** Optional initial slash skill list (SSR / UI tests). */
   initialSkills?: readonly DshSkillOption[];
+  /** Optional initial expanded state for the Stage Context preview panel (SSR / UI tests). */
+  initialStageContextPreviewOpen?: boolean;
 }
 
-interface ParsedUserPromptParts {
+export interface ParsedStageContextHeader {
+  view?: string;
+  sharedFilters?: string;
+  missingMode?: string;
+  focusedEntity?: string;
+  selectedVariable?: string;
+  activeReport?: string;
+  visibleCards?: string;
+  indexFingerprint?: string;
+  summaryLine: string;
+  rawLines: string[];
+}
+
+export interface ParsedUserPromptParts {
+  stageContext: ParsedStageContextHeader | null;
   citedCount: number;
   citedTitles: string[];
   body: string;
 }
 
+const STAGE_CONTEXT_PREFIX_RE = /^\[当前工作区舞台上下文\]\n([\s\S]*?)\n\[\/当前工作区舞台上下文\]\s*/;
 const CITED_PREFIX_RE = /^\[已引用工作区报表上下文\]\n([\s\S]*?)\n\[\/已引用工作区报表上下文\]\s*/;
 
-function splitUserCitedPrefix(rawQuestion: string): ParsedUserPromptParts {
-  const match = CITED_PREFIX_RE.exec(rawQuestion);
-  if (!match) return { citedCount: 0, citedTitles: [], body: rawQuestion };
-  const block = match[1] ?? '';
-  const titles: string[] = [];
-  for (const line of block.split('\n')) {
-    const titleMatch = /^- 报表「([^」]+)」/.exec(line.trim());
-    if (titleMatch?.[1]) titles.push(titleMatch[1]);
-  }
-  return {
-    citedCount: titles.length,
-    citedTitles: titles,
-    body: rawQuestion.slice(match[0].length).trim() || rawQuestion,
+function parseStageContextBlock(block: string): ParsedStageContextHeader {
+  const header: ParsedStageContextHeader = {
+    summaryLine: '',
+    rawLines: [],
   };
+  for (const rawLine of block.split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const clean = trimmed.startsWith('- ') ? trimmed.slice(2).trim() : trimmed;
+    header.rawLines.push(clean);
+    if (clean.startsWith('视角：')) header.view = clean.slice(3).trim();
+    else if (clean.startsWith('共享筛选：')) header.sharedFilters = clean.slice(5).trim();
+    else if (clean.startsWith('语义缺失码：')) header.missingMode = clean.slice(6).trim();
+    else if (clean.startsWith('聚焦实体：')) header.focusedEntity = clean.slice(5).trim();
+    else if (clean.startsWith('当前变量：')) header.selectedVariable = clean.slice(5).trim();
+    else if (clean.startsWith('活跃卡片：')) header.activeReport = clean.slice(5).trim();
+    else if (clean.startsWith('可见卡片：')) header.visibleCards = clean.slice(5).trim();
+    else if (clean.startsWith('索引指纹：')) header.indexFingerprint = clean.slice(5).trim();
+  }
+  const summaryParts = [
+    header.view,
+    header.sharedFilters,
+    header.missingMode ? (header.missingMode.includes('排除') ? '排除缺失码' : '含缺失码') : undefined,
+    header.focusedEntity ? `聚焦 ${header.focusedEntity}` : undefined,
+  ].filter(Boolean);
+  header.summaryLine = summaryParts.join(' · ') || header.rawLines[0] || '舞台上下文';
+  return header;
+}
+
+export function splitUserCitedPrefix(rawQuestion: string): ParsedUserPromptParts {
+  let remaining = rawQuestion;
+  let stageContext: ParsedStageContextHeader | null = null;
+  const citedTitles: string[] = [];
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (!stageContext) {
+      const stageMatch = STAGE_CONTEXT_PREFIX_RE.exec(remaining);
+      if (stageMatch) {
+        stageContext = parseStageContextBlock(stageMatch[1] ?? '');
+        remaining = remaining.slice(stageMatch[0].length);
+        continue;
+      }
+    }
+    if (citedTitles.length === 0) {
+      const citedMatch = CITED_PREFIX_RE.exec(remaining);
+      if (citedMatch) {
+        const block = citedMatch[1] ?? '';
+        for (const line of block.split('\n')) {
+          const titleMatch = /^- 报表「([^」]+)」/.exec(line.trim());
+          if (titleMatch?.[1]) citedTitles.push(titleMatch[1]);
+        }
+        remaining = remaining.slice(citedMatch[0].length);
+        continue;
+      }
+    }
+    break;
+  }
+
+  return {
+    stageContext,
+    citedCount: citedTitles.length,
+    citedTitles,
+    body: remaining.trim() || rawQuestion,
+  };
+}
+
+function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean {
+  return (
+    raw.readOnly === false
+    || raw.read_only === false
+    || raw.writesTruth === true
+    || raw.writesLedger === true
+    || raw.mutatesWorkspace === true
+  );
 }
 
 function resolveWorkspaceCwd(workspaceId: string | null): string | null {
@@ -469,13 +549,20 @@ export function SessionChatPane({
   initialQuickTasksPopoverOpen = false,
   initialDraft = '',
   initialSkills,
+  initialStageContextPreviewOpen = false,
 }: SessionChatPaneProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
   const slice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
   const focusReport = useSessionStageStore((state) => state.focusReport);
+  const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
   const removeCitedReport = useSessionStageStore((state) => state.removeCitedReport);
   const clearCitedReports = useSessionStageStore((state) => state.clearCitedReports);
+  const dismissStageContextForTurn = useSessionStageStore((state) => state.dismissStageContextForTurn);
+  const restoreStageContextForTurn = useSessionStageStore((state) => state.restoreStageContextForTurn);
+  const setStageContextEnabled = useSessionStageStore((state) => state.setStageContextEnabled);
+  const resetStageContextTurnDismissal = useSessionStageStore((state) => state.resetStageContextTurnDismissal);
+  const consumeComposerPrefillDraft = useSessionStageStore((state) => state.consumeComposerPrefillDraft);
   const ingestSessionLogEvents = useSessionStageStore((state) => state.ingestSessionLogEvents);
   const loadWorkspaceStage = useSessionStageStore((state) => state.loadWorkspaceStage);
 
@@ -508,6 +595,7 @@ export function SessionChatPane({
 
   // Live streaming & Runtime Host Approval state
   const [draft, setDraft] = useState(initialDraft);
+  const [stageCtxPreviewOpen, setStageCtxPreviewOpen] = useState(initialStageContextPreviewOpen);
   const [pendingQuickTaskId, setPendingQuickTaskId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [streamText, setStreamText] = useState('');
@@ -602,6 +690,37 @@ export function SessionChatPane({
     });
     return () => { active = false; };
   }, [sessionId, workspaceId, effectiveAgentPreset, domainExtensions]);
+
+  const stageContextSnapshot = useMemo(
+    () => buildStageContextSnapshot(workspaceId, slice, locale),
+    [workspaceId, slice, locale],
+  );
+  const isStageContextAttached = Boolean(
+    stageContextSnapshot && slice.stageContextEnabled && !slice.stageContextDismissedForTurn,
+  );
+  const actionLogById = useMemo(() => {
+    const map = new Map<string, StageActionLogEntry>();
+    for (const entry of slice.actionLog) {
+      map.set(entry.id, entry);
+    }
+    return map;
+  }, [slice.actionLog]);
+
+  // Apply draft-only prefill from `phytory:stage-cite` ONLY when the composer draft is empty
+  // (never silently overwrite existing user draft; NEVER auto-submit).
+  useEffect(() => {
+    const pending = slice.composerPrefillDraft;
+    if (!pending) return;
+    if (draft.trim() !== '') return;
+    setDraft(pending.text);
+    setCursorPos(pending.text.length);
+    setPopupDismissed(false);
+    consumeComposerPrefillDraft(workspaceId, pending.id);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(pending.text.length, pending.text.length);
+    });
+  }, [slice.composerPrefillDraft, draft, workspaceId, consumeComposerPrefillDraft]);
 
   const extractedStageEvents = useMemo<ExtractedSessionStageEvent[]>(
     () => extractStageEventsFromSessionLog(logText),
@@ -893,8 +1012,11 @@ export function SessionChatPane({
       return;
     }
 
-    const citedPrefix = buildCitedReportsContextPrefix(slice.citedReports);
-    const outgoingPrompt = citedPrefix ? `${citedPrefix}\n\n${trimmed}` : trimmed;
+    const outgoingPrompt = composeSessionTurnPrompt({
+      userText: trimmed,
+      workspaceId,
+      slice,
+    });
     const normalizedModel = toCanvasModelId(agentModel);
     const cwd = resolveWorkspaceCwd(workspaceId);
     const activeQuickTaskId = reconcilePendingQuickTask(
@@ -973,6 +1095,7 @@ export function SessionChatPane({
           onSelectSession,
         });
         clearCitedReports(workspaceId);
+        resetStageContextTurnDismissal(workspaceId);
         await resolveDynamicMountForTurn(finalizedSessionId);
 
         let resolveTurnDone!: () => void;
@@ -1073,6 +1196,7 @@ export function SessionChatPane({
         const controller = new AbortController();
         abortRef.current = controller;
         clearCitedReports(workspaceId);
+        resetStageContextTurnDismissal(workspaceId);
         const streamTargetSessionId = (
           sessionId
           && parsedSession.turns.length === 0
@@ -1422,6 +1546,20 @@ export function SessionChatPane({
             >
               {turn.question ? (
                 <article className="wb-session-msg is-user" data-session-msg-role="user">
+                  {userParts.stageContext ? (
+                    <details className="wb-session-msg-stage-pill" data-session-msg-stage-context="">
+                      <summary className="wb-session-msg-stage-summary">
+                        <span>
+                          {isEn ? 'Stage' : '当前舞台态'} · {userParts.stageContext.summaryLine}
+                        </span>
+                      </summary>
+                      <ul className="wb-session-msg-stage-list">
+                        {userParts.stageContext.rawLines.map((line, idx) => (
+                          <li key={idx}>{line}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
                   {userParts.citedCount > 0 ? (
                     <div className="wb-session-msg-cited-note">
                       {isEn
@@ -1449,22 +1587,38 @@ export function SessionChatPane({
                   {/* Clickable Stage Action status chips */}
                   {turnStageEvents.length > 0 ? (
                     <div className="wb-session-stage-chips" data-session-turn-stage-chips={turn.index}>
-                      {turnStageEvents.map((evt) => (
-                        <button
-                          key={evt.id}
-                          type="button"
-                          className="wb-session-stage-chip"
-                          data-session-stage-chip={evt.id}
-                          data-session-stage-target={evt.reportId ?? ''}
-                          disabled={!evt.reportId}
-                          onClick={() => {
-                            if (evt.reportId) focusReport(workspaceId, evt.reportId);
-                          }}
-                        >
-                          <Icon name="chart" size={11} />
-                          <span>{evt.summary}</span>
-                        </button>
-                      ))}
+                      {turnStageEvents.map((evt) => {
+                        const logged = actionLogById.get(evt.id);
+                        const isBlocked = logged
+                          ? !logged.applied
+                          : (evt.kind === 'stage_action' && hasUnsafeStageActionMutationFlag(evt.rawAction));
+                        const canNavigate = !isBlocked && Boolean(evt.reportId || evt.stageViewId);
+                        const labelText = logged?.summary || evt.summary;
+                        return (
+                          <button
+                            key={evt.id}
+                            type="button"
+                            className={`wb-session-stage-chip${isBlocked ? ' is-blocked' : ''}`}
+                            data-session-stage-chip={evt.id}
+                            data-session-stage-action={evt.action ?? evt.kind}
+                            data-session-stage-chip-status={isBlocked ? 'blocked' : 'applied'}
+                            data-session-stage-target={evt.reportId ?? evt.stageViewId ?? ''}
+                            disabled={!canNavigate}
+                            title={isBlocked ? (logged?.fallbackNotice || labelText) : labelText}
+                            onClick={() => {
+                              if (isBlocked) return;
+                              if (evt.reportId) {
+                                focusReport(workspaceId, evt.reportId);
+                              } else if (evt.stageViewId) {
+                                setActiveStageView(workspaceId, evt.stageViewId);
+                              }
+                            }}
+                          >
+                            <Icon name={isBlocked ? 'alert' : 'chart'} size={11} />
+                            <span>{labelText}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   ) : null}
 
@@ -1574,6 +1728,187 @@ export function SessionChatPane({
 
       {/* Docked Composer */}
       <div className="wb-session-chat-foot" data-session-chat-composer-shell="">
+        {/* Default-mounted compact Stage Context chip (single-turn dismissible + expandable metadata preview) */}
+        {stageContextSnapshot ? (
+          isStageContextAttached ? (
+            <div
+              className="wb-session-stage-ctx-wrap"
+              data-stage-context-chip=""
+              data-stage-context-state="attached"
+            >
+              <div className="wb-session-stage-ctx-row">
+                <button
+                  type="button"
+                  className="wb-session-stage-ctx-trigger"
+                  data-stage-context-preview-toggle=""
+                  aria-expanded={stageCtxPreviewOpen}
+                  onClick={() => setStageCtxPreviewOpen((prev) => !prev)}
+                >
+                  <span className="wb-session-stage-ctx-kicker">
+                    {isEn ? 'Stage' : '当前舞台态'}
+                  </span>
+                  <span className="wb-session-stage-ctx-summary">
+                    {[
+                      stageContextSnapshot.activeViewLabel,
+                      stageContextSnapshot.sharedFilterSummary || null,
+                      stageContextSnapshot.payload.excludeSemanticMissing
+                        ? (isEn ? 'Missing excl.' : '排除缺失码')
+                        : (isEn ? 'Raw missing' : '含缺失码'),
+                      stageContextSnapshot.focusedEntityLabel
+                        ? `${isEn ? 'Focus' : '聚焦'}:${stageContextSnapshot.focusedEntityLabel}`
+                        : null,
+                    ].filter(Boolean).join(' · ')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="wb-session-stage-ctx-dismiss"
+                  data-stage-context-dismiss=""
+                  aria-label={isEn ? 'Dismiss stage context for this turn' : '本轮关闭当前舞台态'}
+                  title={isEn ? 'Dismiss for this turn (restores after send)' : '本轮移除（发送后自动恢复）'}
+                  onClick={() => {
+                    setStageCtxPreviewOpen(false);
+                    dismissStageContextForTurn(workspaceId);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+              {stageCtxPreviewOpen ? (
+                <div className="wb-session-stage-ctx-preview" data-stage-context-preview="">
+                  <div className="wb-session-stage-ctx-preview-row">
+                    <span className="wb-session-stage-ctx-preview-key">{isEn ? 'View' : '当前视角'}</span>
+                    <span>
+                      {stageContextSnapshot.activeViewLabel}
+                      {stageContextSnapshot.payload.stageViewId ? ` (${stageContextSnapshot.payload.stageViewId})` : ''}
+                    </span>
+                  </div>
+                  <div className="wb-session-stage-ctx-preview-row">
+                    <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Missing mode' : '语义缺失码'}</span>
+                    <span>{stageContextSnapshot.missingModeLabel}</span>
+                  </div>
+                  {stageContextSnapshot.sharedFilterSummary ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Shared filters' : '共享筛选'}</span>
+                      <span>{stageContextSnapshot.sharedFilterSummary}</span>
+                    </div>
+                  ) : null}
+                  {stageContextSnapshot.focusedEntityLabel ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Focused' : '聚焦实体'}</span>
+                      <span>{stageContextSnapshot.focusedEntityLabel}</span>
+                    </div>
+                  ) : null}
+                  {stageContextSnapshot.selectedVariableLabel ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Variable' : '当前变量'}</span>
+                      <span>{stageContextSnapshot.selectedVariableLabel}</span>
+                    </div>
+                  ) : null}
+                  {stageContextSnapshot.visibleCardIds.length > 0 ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Visible cards' : '活跃/可见卡片'}</span>
+                      <code>
+                        {stageContextSnapshot.payload.activeReportId
+                          ? `${stageContextSnapshot.payload.activeReportId} · `
+                          : ''}
+                        {stageContextSnapshot.visibleCardIds.join(', ')}
+                      </code>
+                    </div>
+                  ) : null}
+                  {stageContextSnapshot.payload.analysisIndexFingerprint ? (
+                    <div className="wb-session-stage-ctx-preview-row">
+                      <span className="wb-session-stage-ctx-preview-key">{isEn ? 'Index fp' : '索引指纹'}</span>
+                      <code>{stageContextSnapshot.payload.analysisIndexFingerprint}</code>
+                    </div>
+                  ) : null}
+                  <div className="wb-session-stage-ctx-preview-foot">
+                    <span className="wb-session-stage-ctx-budget">
+                      {isEn
+                        ? `Metadata only (no raw tables) · ${stageContextSnapshot.byteLength} / ${MAX_STAGE_CONTEXT_PREFIX_BYTES} B`
+                        : `仅透传轻量元数据（不含原始数据表）· ${stageContextSnapshot.byteLength} / ${MAX_STAGE_CONTEXT_PREFIX_BYTES} B`}
+                    </span>
+                    <button
+                      type="button"
+                      className="wb-session-stage-ctx-disable"
+                      data-stage-context-disable=""
+                      onClick={() => {
+                        setStageCtxPreviewOpen(false);
+                        setStageContextEnabled(workspaceId, false);
+                      }}
+                    >
+                      {isEn ? 'Pause for workspace' : '暂停本工作区自动附带'}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div
+              className="wb-session-stage-ctx-wrap is-dismissed"
+              data-stage-context-chip=""
+              data-stage-context-state={slice.stageContextEnabled ? 'dismissed-turn' : 'disabled'}
+            >
+              <span className="wb-session-stage-ctx-muted">
+                {slice.stageContextEnabled
+                  ? (isEn
+                      ? 'Stage context dismissed for this turn'
+                      : '当前舞台态：本轮已移除（发送后自动恢复）')
+                  : (isEn
+                      ? 'Stage context paused for this workspace'
+                      : '当前舞台态：已关闭（不会随消息附带）')}
+              </span>
+              <button
+                type="button"
+                className="wb-session-stage-ctx-restore"
+                data-stage-context-restore=""
+                onClick={() => restoreStageContextForTurn(workspaceId)}
+              >
+                {isEn ? 'Re-attach' : '重新附带'}
+              </button>
+            </div>
+          )
+        ) : null}
+
+        {/* Non-overwriting draft suggestion from isolated panel `phytory:stage-cite` when user has unsent text */}
+        {slice.composerPrefillDraft && draft.trim() !== '' ? (
+          <div className="wb-session-prefill-bar" role="status" data-composer-prefill-pending="">
+            <span className="wb-session-prefill-text">
+              {isEn ? 'Suggested draft from panel: ' : '微面板建议追问草稿（未覆盖当前输入）：'}
+              {slice.composerPrefillDraft.text}
+            </span>
+            <div className="wb-session-prefill-actions">
+              <button
+                type="button"
+                className="wb-report-foot-btn"
+                data-composer-prefill-apply=""
+                onClick={() => {
+                  const pending = slice.composerPrefillDraft;
+                  if (!pending) return;
+                  const nextText = draft.trim() ? `${draft.trim()}\n${pending.text}` : pending.text;
+                  setDraft(nextText);
+                  setCursorPos(nextText.length);
+                  consumeComposerPrefillDraft(workspaceId, pending.id);
+                  requestAnimationFrame(() => {
+                    textareaRef.current?.focus();
+                    textareaRef.current?.setSelectionRange(nextText.length, nextText.length);
+                  });
+                }}
+              >
+                {isEn ? 'Insert draft' : '追加到草稿'}
+              </button>
+              <button
+                type="button"
+                className="wb-report-foot-btn"
+                data-composer-prefill-dismiss=""
+                onClick={() => consumeComposerPrefillDraft(workspaceId, slice.composerPrefillDraft?.id)}
+              >
+                {isEn ? 'Dismiss' : '忽略'}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {/* Removable cited report chips */}
         {slice.citedReports.length > 0 ? (
           <div className="wb-session-cited-chips" data-session-cited-chips="">

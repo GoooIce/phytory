@@ -408,6 +408,19 @@
     @apply inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-botanical/10 p-0 text-[12px] leading-none text-botanical-hover hover:bg-botanical/20 focus-visible:outline-2 focus-visible:outline-botanical;
   }
 
+  .wb-report-agent-mini-badge {
+    @apply inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10px] font-medium text-botanical-hover;
+  }
+
+  .wb-report-shared-field.is-agent-updated .wb-report-shared-input {
+    @apply border-botanical-line bg-botanical-tint/40;
+  }
+
+  .wb-report-missing-toggle.is-agent-updated,
+  .wb-report-entity-pill.is-agent-updated {
+    @apply ring-1 ring-botanical/25;
+  }
+
   .wb-report-stage-dict-panel {
     @apply flex flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-surface p-3.5 shadow-[0_1px_2px_rgba(24,24,27,0.04)];
   }
@@ -1373,6 +1386,18 @@
     @apply border-line bg-paper text-ink;
   }
 
+  .wb-session-msg-stage-pill {
+    @apply rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1 text-[11px] text-ink-muted;
+  }
+
+  .wb-session-msg-stage-summary {
+    @apply cursor-pointer truncate font-mono text-[10.5px] font-medium text-botanical-hover;
+  }
+
+  .wb-session-msg-stage-list {
+    @apply mt-1 mb-0 flex list-none flex-col gap-0.5 border-t border-line/70 pt-1 p-0 font-mono text-[10.5px] text-ink-muted;
+  }
+
   .wb-session-msg-cited-note {
     @apply rounded-[4px] border border-botanical-line bg-surface px-2 py-0.5 font-mono text-[10.5px] text-botanical-hover;
   }
@@ -1391,6 +1416,10 @@
 
   .wb-session-stage-chip {
     @apply inline-flex cursor-pointer items-center gap-1 rounded-full border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical-hover transition-colors duration-150 hover:bg-botanical hover:text-white disabled:cursor-default disabled:opacity-70;
+  }
+
+  .wb-session-stage-chip.is-blocked {
+    @apply border-status-warn/45 bg-status-warn-tint text-status-warn hover:bg-status-warn-tint hover:text-status-warn;
   }
 
   .wb-session-receipt-strip {
@@ -1482,6 +1511,79 @@
   /* Docked Composer */
   .wb-session-chat-foot {
     @apply relative flex flex-col gap-2 border-t border-line bg-wash/50 px-3.5 py-3;
+  }
+
+  /* Default-Mounted Removable Lightweight Stage Context Chip (ADR-0020) */
+  .wb-session-stage-ctx-wrap {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/75 px-2.5 py-1.5 text-[11px] text-botanical-hover;
+  }
+
+  .wb-session-stage-ctx-wrap.is-dismissed {
+    @apply flex-row items-center justify-between gap-2 border-line bg-surface text-ink-faint;
+  }
+
+  .wb-session-stage-ctx-row {
+    @apply flex min-w-0 items-center justify-between gap-1.5;
+  }
+
+  .wb-session-stage-ctx-trigger {
+    @apply flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[11px] text-botanical-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-session-stage-ctx-kicker {
+    @apply shrink-0 rounded-[4px] border border-botanical-line bg-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-botanical;
+  }
+
+  .wb-session-stage-ctx-summary {
+    @apply min-w-0 flex-1 truncate font-mono text-[10.5px] font-medium tabular-nums text-botanical-hover;
+  }
+
+  .wb-session-stage-ctx-dismiss {
+    @apply inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-[12px] leading-none text-botanical hover:bg-botanical/15 focus-visible:outline-2 focus-visible:outline-botanical;
+  }
+
+  .wb-session-stage-ctx-muted {
+    @apply min-w-0 truncate text-[11px] text-ink-faint;
+  }
+
+  .wb-session-stage-ctx-restore {
+    @apply shrink-0 cursor-pointer rounded-[4px] border border-line bg-paper px-2 py-0.5 text-[11px] font-medium text-botanical transition-colors duration-150 hover:border-botanical-line hover:bg-botanical-tint focus-visible:outline-2 focus-visible:outline-botanical;
+  }
+
+  .wb-session-stage-ctx-preview {
+    @apply flex flex-col gap-1 border-t border-botanical-line/70 pt-1.5 text-[11px] text-ink;
+  }
+
+  .wb-session-stage-ctx-preview-row {
+    @apply flex items-baseline justify-between gap-2 text-[11px];
+  }
+
+  .wb-session-stage-ctx-preview-key {
+    @apply shrink-0 font-mono text-[10.5px] text-ink-muted;
+  }
+
+  .wb-session-stage-ctx-preview-foot {
+    @apply mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-botanical-line/50 pt-1 text-[10.5px] text-ink-faint;
+  }
+
+  .wb-session-stage-ctx-budget {
+    @apply font-mono text-[10px] tabular-nums text-ink-faint;
+  }
+
+  .wb-session-stage-ctx-disable {
+    @apply cursor-pointer border-0 bg-transparent p-0 text-[10.5px] font-medium text-ink-muted underline hover:text-ink;
+  }
+
+  .wb-session-prefill-bar {
+    @apply flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-status-warn/40 bg-status-warn-tint px-2.5 py-1.5 text-[11px] text-status-warn;
+  }
+
+  .wb-session-prefill-text {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .wb-session-prefill-actions {
+    @apply flex shrink-0 items-center gap-1.5;
   }
 
   .wb-session-cited-chips {
