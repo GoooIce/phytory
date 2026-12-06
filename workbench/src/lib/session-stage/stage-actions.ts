@@ -4,11 +4,11 @@
  */
 import {
   BASE_STAGE_VIEWS,
-  PACK_STAGE_ACTION_NAME_RE,
-  REPORT_ID_RE,
-  STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
-  normalizeReportStageCard,
+  buildComposedReportArtifactCard,
+  extractSessionStageOutputs,
+  normalizeChartToComposedReportAction,
+  unwrapStageActionEnvelope,
   validateStageAction,
   type FocusedEntityRef,
   type ReportFilterValue,
@@ -35,84 +35,7 @@ import {
   resolveFilterDefsForReport,
 } from './stage-filtering.ts';
 
-const CHART_TOOL_NAMES = new Set([
-  'emit_analysis_chart',
-  'emit_publication_figure',
-  'run_statistical_chart',
-  'render_analysis_chart',
-  'flint_chart',
-  'flint_render_chart',
-]);
-
-/**
- * Unwrap the `emit_stage_action` tool output envelope (`{ schema_version: 'stage-action/1', read_only: true, ... }`)
- * strictly without stripping unknown/unsafe keys or mutation flags.
- */
-export function unwrapStageActionEnvelope(raw: unknown): unknown {
-  const rec = asRecord(raw);
-  if (!rec) return raw;
-  if (rec.schema_version !== STAGE_ACTION_SCHEMA_VERSION) {
-    return raw;
-  }
-  const copy: Record<string, unknown> = { ...rec };
-  delete copy.schema_version;
-
-  // `emit_stage_action` echoes `packId` and `actionName` for validated namespaced pack actions;
-  // strip only if they strictly match the `<packId>:<actionName>` namespace in `copy.action`.
-  const actionStr = typeof copy.action === 'string' ? copy.action.trim() : '';
-  const packMatch = PACK_STAGE_ACTION_NAME_RE.exec(actionStr);
-  if (packMatch) {
-    if (copy.packId === packMatch[1]) delete copy.packId;
-    if (copy.actionName === packMatch[2]) delete copy.actionName;
-  }
-  return copy;
-}
-
-/** Convert an `analysis-chart/1` chart payload into an `emit_composed_report` stage action payload. */
-export function normalizeChartToComposedReportAction(
-  chartPayload: unknown,
-  meta?: { sessionId?: string | null; toolName?: string; seq?: number },
-): Record<string, unknown> | null {
-  const rec = asRecord(chartPayload);
-  if (!rec || rec.schema_version !== 'analysis-chart/1') return null;
-
-  const rawId = typeof rec.id === 'string' && rec.id.trim()
-    ? rec.id.trim()
-    : `${meta?.sessionId || 'session'}-chart-${meta?.seq ?? 1}`;
-  const cleanId = `artifact:${rawId}`.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0, 128);
-  const flintSpec = asRecord(rec.flint_spec);
-  const chartSpec = asRecord(flintSpec?.chart_spec);
-  const title = typeof rec.title === 'string' && rec.title.trim()
-    ? rec.title.trim()
-    : String(chartSpec?.chartType || '统计图表');
-
-  const baseProvenance = asRecord(rec.provenance) ?? {};
-  return {
-    action: 'emit_composed_report',
-    report: {
-      id: cleanId,
-      title,
-      ...(typeof rec.subtitle === 'string' && rec.subtitle.trim() ? { subtitle: rec.subtitle.trim() } : {}),
-      badge: meta?.toolName === 'run_statistical_chart' ? '统计模型图表' : '会话图表产物',
-      blocks: [
-        {
-          id: 'chart-1',
-          kind: 'chart',
-          title,
-          payload: rec,
-        },
-      ],
-      chart: rec,
-      provenance: {
-        ...baseProvenance,
-        ...(meta?.sessionId ? { sessionId: meta.sessionId } : {}),
-        ...(meta?.toolName ? { toolName: meta.toolName } : {}),
-        ...(meta?.seq !== undefined ? { seq: meta.seq } : {}),
-      },
-    },
-    readOnly: true,
-  };
-}
+export { normalizeChartToComposedReportAction, unwrapStageActionEnvelope };
 
 export function summarizeStageAction(
   actionName: string,
@@ -161,225 +84,52 @@ export function summarizeStageAction(
   }
 }
 
-function extractTextFromContent(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (typeof part === 'string') return part;
-      const rec = asRecord(part);
-      if (!rec) return '';
-      if (rec.type === 'text' && typeof rec.text === 'string') return rec.text;
-      if (typeof rec.text === 'string') return rec.text;
-      if (rec.content !== undefined) return extractTextFromContent(rec.content);
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
-}
-
-function tryParseJsonObject(raw: unknown): Record<string, unknown> | null {
-  if (asRecord(raw)) return raw as Record<string, unknown>;
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('{')) return null;
-  try {
-    return asRecord(JSON.parse(trimmed));
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Deterministically parse a `dsh` JSONL session log to extract both
- * `emit_analysis_chart` / `run_statistical_chart` (`analysis-chart/1`) artifacts
- * and `emit_stage_action` (`stage-action/1`) tool results with per-turn attribution.
+ * Deterministically parse a `dsh` JSONL session log via the shared protocol decoder to extract
+ * both `analysis-chart/1` artifacts and `stage-action/1` tool results with per-turn attribution.
  */
 export function extractStageEventsFromSessionLog(logText: string): ExtractedSessionStageEvent[] {
-  if (typeof logText !== 'string' || !logText.trim()) return [];
-  const callNameById = new Map<string, string>();
-  const events: ExtractedSessionStageEvent[] = [];
-  let sessionId: string | null = null;
-  let currentTurnIndex = -1;
-  let lineIndex = 0;
-
-  for (const rawLine of logText.split(/\r?\n/)) {
-    lineIndex += 1;
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    let ev: Record<string, unknown> | null = null;
-    try {
-      ev = asRecord(JSON.parse(trimmed));
-    } catch {
-      continue;
-    }
-    if (!ev) continue;
-
-    const type = typeof ev.type === 'string' ? ev.type : '';
-    const data = asRecord(ev.data) ?? ev;
-    const seq = typeof ev.seq === 'number' && Number.isFinite(ev.seq) ? ev.seq : lineIndex;
-
-    if (type === 'session' && typeof ev.id === 'string') {
-      sessionId = sessionId ?? ev.id;
-      continue;
+  const decoded = extractSessionStageOutputs(logText);
+  return decoded.map((evt) => {
+    if (evt.kind === 'analysis_chart') {
+      return {
+        id: evt.id,
+        kind: 'analysis_chart',
+        sessionId: evt.sessionId,
+        turnIndex: evt.turnIndex,
+        seq: evt.seq,
+        toolName: evt.toolName,
+        rawAction: evt.rawAction,
+        summary: `推送图表「${evt.title || '统计图表'}」`,
+        ...(evt.reportId ? { reportId: evt.reportId } : {}),
+      };
     }
 
-    if (type === 'user/message' || type === 'user_message') {
-      const source = asRecord(data.source);
-      const kind = typeof source?.kind === 'string' ? source.kind : 'user';
-      if (kind === 'user') {
-        const text = extractTextFromContent(data.content ?? data.text ?? '').trim();
-        if (text) currentTurnIndex += 1;
-      }
-      continue;
-    }
-
-    if (type === 'tool/call' || type === 'tool_call' || type === 'tool/use' || type === 'tool_use') {
-      const msg = asRecord(data.message);
-      const msgSrc = asRecord(msg?.source);
-      const name = String(data.name ?? data.tool ?? data.toolName ?? msg?.name ?? '');
-      const callId = data.callId ?? data.id ?? data.tool_use_id ?? msgSrc?.callId;
-      if (callId && name) callNameById.set(String(callId), name);
-      continue;
-    }
-
-    if (type === 'assistant/message' || type === 'assistant_message') {
-      const msg = asRecord(data.message);
-      const blocks = msg?.content ?? data.content;
-      if (Array.isArray(blocks)) {
-        for (const block of blocks) {
-          const bRec = asRecord(block);
-          if (bRec && (bRec.type === 'tool_use' || bRec.type === 'tool-call')) {
-            const callId = bRec.id ?? bRec.callId;
-            const name = bRec.name ?? bRec.tool;
-            if (callId && name) callNameById.set(String(callId), String(name));
-          }
-        }
-      }
-      continue;
-    }
-
-    if (type !== 'tool/result' && type !== 'tool_result') continue;
-
-    const msg = asRecord(data.message);
-    const msgSrc = asRecord(msg?.source);
-    const callId = data.callId ?? data.tool_use_id ?? msgSrc?.callId;
-    const isError = data.isError === true || data.is_error === true || msg?.isError === true || data.error !== undefined;
-    if (isError) continue;
-
-    const directName = data.name ?? data.tool ?? data.toolName;
-    const toolName = directName
-      ? String(directName)
-      : (callId && callNameById.has(String(callId)) ? callNameById.get(String(callId))! : '');
-
-    let rawPayload: unknown = data.output ?? data.result ?? null;
-    if (rawPayload === null) {
-      const msgContent = msg?.content ?? data.content;
-      if (Array.isArray(msgContent)) {
-        for (const block of msgContent) {
-          const bRec = asRecord(block);
-          if (bRec && bRec.type === 'tool_result') {
-            if (bRec.is_error === true || bRec.isError === true) {
-              rawPayload = null;
-              break;
-            }
-            const extracted = extractTextFromContent(bRec.content);
-            if (extracted) {
-              rawPayload = extracted;
-              break;
-            }
-          }
-        }
-      }
-      if (rawPayload === null) {
-        const text = extractTextFromContent(msgContent);
-        if (text) rawPayload = text;
-      }
-    }
-
-    const parsed = tryParseJsonObject(rawPayload);
-    if (!parsed) continue;
-    const turnIndex = Math.max(0, currentTurnIndex);
-
-    // 1. `analysis-chart/1` chart output
-    const isDirectChart = parsed.schema_version === 'analysis-chart/1';
-    const nestedChart = CHART_TOOL_NAMES.has(toolName) ? asRecord(parsed.chart) : null;
-    if (isDirectChart || nestedChart?.schema_version === 'analysis-chart/1') {
-      const chartObj = isDirectChart ? parsed : nestedChart!;
-      const composedAction = normalizeChartToComposedReportAction(chartObj, {
-        sessionId,
-        toolName: toolName || 'emit_analysis_chart',
-        seq,
-      });
-      if (composedAction) {
-        const report = asRecord(composedAction.report);
-        const reportId = typeof report?.id === 'string' ? report.id : undefined;
-        const title = typeof report?.title === 'string' ? report.title : '统计图表';
-        events.push({
-          id: `${sessionId || 'log'}:chart:${seq}`,
-          kind: 'analysis_chart',
-          turnIndex,
-          seq,
-          toolName: toolName || 'emit_analysis_chart',
-          rawAction: composedAction,
-          summary: `推送图表「${title}」`,
-          ...(reportId ? { reportId } : {}),
-        });
-      }
-      continue;
-    }
-
-    // 2. `emit_stage_action` / `stage-action/1`
-    if (toolName === STAGE_ACTION_TOOL_NAME || parsed.schema_version === STAGE_ACTION_SCHEMA_VERSION) {
-      const actionName = typeof parsed.action === 'string' ? parsed.action.trim() : '';
-      if (!actionName) continue;
-      const reportObj = asRecord(parsed.report);
-      const reportId = typeof parsed.reportId === 'string'
-        ? parsed.reportId.trim()
-        : (typeof reportObj?.id === 'string' ? reportObj.id.trim() : undefined);
-      const title = typeof reportObj?.title === 'string' ? reportObj.title.trim() : undefined;
-      const stageViewId = typeof parsed.stageViewId === 'string' && parsed.stageViewId.trim()
-        ? parsed.stageViewId.trim()
-        : undefined;
-      const rawEntity = parsed.entity === null ? null : asRecord(parsed.entity);
-      const focusedEntity: FocusedEntityRef | null | undefined = rawEntity === null
-        ? null
-        : (rawEntity && typeof rawEntity.key === 'string' && rawEntity.value !== undefined
-            ? {
-                key: rawEntity.key.trim(),
-                value: String(rawEntity.value).trim(),
-                ...(typeof rawEntity.label === 'string' && rawEntity.label.trim()
-                  ? { label: rawEntity.label.trim() }
-                  : {}),
-              }
-            : undefined);
-      events.push({
-        id: `${sessionId || 'log'}:stage:${seq}`,
-        kind: 'stage_action',
-        action: actionName,
-        turnIndex,
-        seq,
-        toolName: toolName || STAGE_ACTION_TOOL_NAME,
-        rawAction: parsed,
-        summary: summarizeStageAction(actionName, {
-          reportId,
-          title,
-          pinned: typeof parsed.pinned === 'boolean' ? parsed.pinned : undefined,
-          filters: asRecord(parsed.filters) ?? undefined,
-          stageViewId,
-          entity: focusedEntity,
-          excludeSemanticMissing: typeof parsed.excludeSemanticMissing === 'boolean'
-            ? parsed.excludeSemanticMissing
-            : undefined,
-        }),
-        ...(reportId ? { reportId } : {}),
-        ...(stageViewId ? { stageViewId } : {}),
-        ...(focusedEntity !== undefined ? { focusedEntity } : {}),
-      });
-    }
-  }
-
-  return events;
+    return {
+      id: evt.id,
+      kind: 'stage_action',
+      action: evt.action,
+      sessionId: evt.sessionId,
+      turnIndex: evt.turnIndex,
+      seq: evt.seq,
+      toolName: evt.toolName,
+      rawAction: evt.rawAction,
+      summary: summarizeStageAction(evt.action, {
+        reportId: evt.reportId,
+        title: evt.title,
+        pinned: typeof evt.rawAction.pinned === 'boolean' ? evt.rawAction.pinned : undefined,
+        filters: asRecord(evt.rawAction.filters) ?? undefined,
+        stageViewId: evt.stageViewId,
+        entity: evt.focusedEntity,
+        excludeSemanticMissing: typeof evt.rawAction.excludeSemanticMissing === 'boolean'
+          ? evt.rawAction.excludeSemanticMissing
+          : undefined,
+      }),
+      ...(evt.reportId ? { reportId: evt.reportId } : {}),
+      ...(evt.stageViewId ? { stageViewId: evt.stageViewId } : {}),
+      ...(evt.focusedEntity !== undefined ? { focusedEntity: evt.focusedEntity } : {}),
+    };
+  });
 }
 
 export type StageActionFollowUp =
@@ -444,7 +194,7 @@ export function evaluateStageAction(
   // Allow direct `analysis-chart/1` chart payloads to normalize into `emit_composed_report`
   const rawRec = asRecord(rawAction);
   const candidate = rawRec?.schema_version === 'analysis-chart/1'
-    ? normalizeChartToComposedReportAction(rawRec, { seq: options.seq })
+    ? normalizeChartToComposedReportAction(rawRec, { sessionId: options.sessionId, seq: options.seq })
     : unwrapStageActionEnvelope(rawAction);
 
   const registeredPackActions = options.registeredPackActions ?? getDomainStageActions();
@@ -809,23 +559,15 @@ export function evaluateStageAction(
 
   // Remaining variant: `emit_composed_report`
   const report = validated.report;
-  const reportId = report.id && REPORT_ID_RE.test(report.id)
-    ? report.id
-    : `artifact:composed-${options.seq ?? peekNextStageSeq()}`;
-  const normalizedCard = normalizeReportStageCard({
-    id: reportId,
-    kind: 'artifact',
-    title: report.title,
-    ...(report.subtitle ? { subtitle: report.subtitle } : {}),
-    badge: report.badge || '会话产物',
-    source: 'session_artifact',
-    status: 'ready',
+  const isChartArtifact = Boolean(report.chart && report.blocks.length === 1 && report.blocks[0]?.kind === 'chart');
+  const normalizedCard = buildComposedReportArtifactCard(report, {
+    sessionId: options.sessionId,
+    kind: isChartArtifact ? 'chart' : 'composed',
+    toolName: isChartArtifact
+      ? (typeof report.provenance?.toolName === 'string' ? report.provenance.toolName : undefined)
+      : STAGE_ACTION_TOOL_NAME,
+    seq: options.seq ?? peekNextStageSeq(),
     pinned: options.pinEmitted === true,
-    stale: false,
-    blocks: report.blocks,
-    ...(report.chart ? { chart: report.chart } : {}),
-    ...(report.table ? { table: report.table } : {}),
-    ...(report.provenance ? { provenance: report.provenance } : {}),
     updatedAt: now,
   });
 

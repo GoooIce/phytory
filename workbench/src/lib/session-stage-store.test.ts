@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {
-  DomainStageActionDef,
-  ReportStageCard,
+import {
+  extractSessionArtifactCards,
+  type DomainStageActionDef,
+  type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
@@ -1230,4 +1231,81 @@ test('Variable Dictionary wires server-side search, group filtering, pagination 
   );
   assert.match(htmlZeroMatches, /data-dict-search-input=""/);
   assert.doesNotMatch(htmlZeroMatches, /data-report-block-fallback=/);
+});
+
+test('live emit_composed_report card IDs match host /list extracted artifact IDs without duplicating cards on refresh', async () => {
+  useSessionStageStore.getState().reset();
+  const wsId = 'ws-id-parity';
+
+  const logText = [
+    JSON.stringify({ type: 'session', id: 'sess-live-1', cwd: '/workspace/demo' }),
+    JSON.stringify({ type: 'user/message', seq: 1, data: { content: '输出组合结论' } }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 2,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: true,
+          report: {
+            id: 'composed-1',
+            title: '显式 ID 组合报表',
+            blocks: [{ id: 's1', kind: 'summary', markdown: '结论一。' }],
+          },
+        },
+      },
+    }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 3,
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: true,
+          report: {
+            title: '匿名组合报表',
+            blocks: [{ id: 's2', kind: 'summary', markdown: '结论二。' }],
+          },
+        },
+      },
+    }),
+  ].join('\n');
+
+  // 1. Live ingestion produces canonical `artifact:...` IDs
+  const events = useSessionStageStore.getState().ingestSessionLogEvents(wsId, logText, { autoRefresh: false });
+  assert.deepEqual(events.map((e) => e.reportId), ['artifact:composed-1', 'artifact:sess-live-1-composed-3']);
+  const liveIds = useSessionStageStore.getState().getWorkspaceSlice(wsId).cards.map((c) => c.id).sort();
+  assert.deepEqual(liveIds, ['artifact:composed-1', 'artifact:sess-live-1-composed-3']);
+
+  // 2. Host `/list` refresh returns artifacts extracted by the exact same protocol decoder -> zero duplicates
+  const hostCards = extractSessionArtifactCards(logText, { updatedAt: 1700000000000 });
+  assert.deepEqual(hostCards.map((c) => c.id).sort(), liveIds);
+
+  const mockClient = createWorkspaceReportsClient({
+    fetchImpl: async () => new Response(JSON.stringify({
+      schemaVersion: 'workspace-report-stage/2',
+      workspaceId: wsId,
+      workspaceBound: true,
+      cards: hostCards,
+      presets: { domainPackCount: 0, workspaceLocalCount: 0 },
+      stageViews: [],
+      defaultStageViewId: null,
+      sharedFilters: [],
+      excludeSemanticMissingDefault: true,
+      analysisIndexFingerprint: null,
+      analysisIndexes: [],
+      variableDictionary: null,
+      variableDictionaries: [],
+      warnings: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+
+  await useSessionStageStore.getState().loadWorkspaceStage(wsId, { client: mockClient, forceRefresh: true });
+  const afterRefreshCards = useSessionStageStore.getState().getWorkspaceSlice(wsId).cards;
+  assert.equal(afterRefreshCards.length, 2);
+  assert.deepEqual(afterRefreshCards.map((c) => c.id).sort(), ['artifact:composed-1', 'artifact:sess-live-1-composed-3']);
 });

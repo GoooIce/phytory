@@ -124,6 +124,7 @@ export interface ApplyCanvasViewReplayResult {
 
 export interface ApplyStageActionOptions {
   registeredPackActions?: readonly DomainStageActionDef[];
+  sessionId?: string | null;
   turnIndex?: number;
   seq?: number;
   eventId?: string;
@@ -168,6 +169,7 @@ export interface ExtractedSessionStageEvent {
   id: string;
   kind: 'stage_action' | 'analysis_chart';
   action?: string;
+  sessionId?: string | null;
   turnIndex: number;
   seq: number;
   toolName: string;

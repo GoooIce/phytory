@@ -13,6 +13,7 @@ import {
   canonicalizeReportFilters,
   containsUnsafeHtmlOrScript,
   normalizeReportStageCard,
+  normalizeVariableDictionarySlice,
   validateReportFilterDefs,
   validateStageViewDef,
   type AnalysisIndexTableDef,
@@ -23,11 +24,12 @@ import {
   type ReportFilterValue,
   type ReportStageCard,
   type ReportStageTable,
-  type SemanticMissingCodeDef,
   type StageViewDef,
-  type VariableDictionaryEntry,
+  type VariableDictionarySlice,
   type WorkspaceLocalReportPresetDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+
+export type { VariableDictionarySlice };
 
 const REPORTS_API_BASE = '/thoughtdag/api/workbench/reports';
 export const DEFAULT_REPORTS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -74,23 +76,6 @@ export interface VariableDictionarySummary {
   title: string;
   totalVariables: number;
   defaultMissingCodeCount: number;
-}
-
-export interface VariableDictionarySlice {
-  id: string;
-  title: string;
-  description?: string;
-  version?: string;
-  totalVariables: number;
-  matchedVariables: number;
-  returnedVariables: number;
-  offset: number;
-  limit: number;
-  truncated: boolean;
-  hasMore: boolean;
-  defaultMissingCodes: SemanticMissingCodeDef[];
-  groups: string[];
-  variables: VariableDictionaryEntry[];
 }
 
 export interface WorkspaceReportsListResult {
@@ -241,21 +226,6 @@ function normalizeWorkspaceId(workspaceId: string | null | undefined): string | 
   return trimmed || null;
 }
 
-function normalizeMissingCodeDef(raw: unknown): SemanticMissingCodeDef | null {
-  const rec = asRecord(raw);
-  if (!rec || containsUnsafeHtmlOrScript(rec)) return null;
-  const code = typeof rec.code === 'number' && Number.isFinite(rec.code)
-    ? rec.code
-    : (typeof rec.code === 'string' && rec.code.trim() ? rec.code.trim() : null);
-  if (code === null) return null;
-  return {
-    code,
-    ...(typeof rec.label === 'string' && rec.label.trim() ? { label: rec.label.trim() } : {}),
-    ...(typeof rec.description === 'string' && rec.description.trim() ? { description: rec.description.trim() } : {}),
-    ...(typeof rec.category === 'string' && rec.category.trim() ? { category: rec.category.trim() } : {}),
-  };
-}
-
 function normalizeStageViewsList(raw: unknown): HydratedStageViewDef[] {
   if (!Array.isArray(raw)) return [];
   const out: HydratedStageViewDef[] = [];
@@ -341,97 +311,6 @@ function normalizeEvaluatedAnalysisIndex(raw: unknown): EvaluatedAnalysisIndex |
     stale: rec.stale === true,
     staleReasons,
     sourceChecks,
-  };
-}
-
-function normalizeVariableDictionarySlice(raw: unknown): VariableDictionarySlice | null {
-  const rec = asRecord(raw);
-  if (!rec || containsUnsafeHtmlOrScript(rec)) return null;
-  const id = typeof rec.id === 'string' ? rec.id.trim() : '';
-  const title = typeof rec.title === 'string' ? rec.title.trim() : '';
-  if (!id || !title || !Array.isArray(rec.variables)) return null;
-
-  const defaultMissingCodes = Array.isArray(rec.defaultMissingCodes)
-    ? rec.defaultMissingCodes
-        .map(normalizeMissingCodeDef)
-        .filter((item): item is SemanticMissingCodeDef => item !== null)
-    : [];
-
-  const variables: VariableDictionaryEntry[] = [];
-  for (const rawVar of rec.variables) {
-    const v = asRecord(rawVar);
-    if (!v || typeof v.name !== 'string' || !v.name.trim()) continue;
-    const label = typeof v.label === 'string' && v.label.trim() ? v.label.trim() : v.name.trim();
-    const valueLabelsRec = asRecord(v.valueLabels);
-    const valueLabels = valueLabelsRec
-      ? Object.fromEntries(
-          Object.entries(valueLabelsRec)
-            .filter(([, val]) => typeof val === 'string' && val.trim() !== '')
-            .map(([k, val]) => [k, String(val).trim()]),
-        )
-      : undefined;
-    const missingCodes = Array.isArray(v.missingCodes)
-      ? v.missingCodes
-          .map(normalizeMissingCodeDef)
-          .filter((item): item is SemanticMissingCodeDef => item !== null)
-      : undefined;
-
-    variables.push({
-      name: v.name.trim(),
-      label,
-      ...(typeof v.labelEn === 'string' && v.labelEn.trim() ? { labelEn: v.labelEn.trim() } : {}),
-      ...(typeof v.group === 'string' && v.group.trim() ? { group: v.group.trim() } : {}),
-      ...(typeof v.form === 'string' && v.form.trim() ? { form: v.form.trim() } : {}),
-      ...(typeof v.dataType === 'string' && v.dataType.trim()
-        ? { dataType: v.dataType.trim() as VariableDictionaryEntry['dataType'] }
-        : {}),
-      ...(typeof v.unit === 'string' && v.unit.trim() ? { unit: v.unit.trim() } : {}),
-      ...(typeof v.description === 'string' && v.description.trim() ? { description: v.description.trim() } : {}),
-      ...(typeof v.table === 'string' && v.table.trim() ? { table: v.table.trim() } : {}),
-      ...(valueLabels && Object.keys(valueLabels).length > 0 ? { valueLabels } : {}),
-      ...(missingCodes && missingCodes.length > 0 ? { missingCodes } : {}),
-      ...(typeof v.useDefaultMissingCodes === 'boolean' ? { useDefaultMissingCodes: v.useDefaultMissingCodes } : {}),
-    });
-  }
-
-  const groups = Array.isArray(rec.groups)
-    ? rec.groups.filter((g): g is string => typeof g === 'string' && g.trim() !== '')
-    : [...new Set(variables.map((v) => v.group).filter((g): g is string => Boolean(g)))].sort();
-
-  const totalVariables = typeof rec.totalVariables === 'number' && Number.isFinite(rec.totalVariables)
-    ? rec.totalVariables
-    : variables.length;
-  const matchedVariables = typeof rec.matchedVariables === 'number' && Number.isFinite(rec.matchedVariables)
-    ? rec.matchedVariables
-    : variables.length;
-  const returnedVariables = typeof rec.returnedVariables === 'number' && Number.isFinite(rec.returnedVariables)
-    ? rec.returnedVariables
-    : variables.length;
-
-  const offset = typeof rec.offset === 'number' && Number.isFinite(rec.offset)
-    ? Math.max(0, Math.trunc(rec.offset))
-    : 0;
-  const limit = typeof rec.limit === 'number' && Number.isFinite(rec.limit)
-    ? Math.max(1, Math.trunc(rec.limit))
-    : Math.max(variables.length, 100);
-  const truncated = rec.truncated === true || offset + variables.length < matchedVariables;
-  const hasMore = rec.hasMore === true || truncated;
-
-  return {
-    id,
-    title,
-    ...(typeof rec.description === 'string' && rec.description.trim() ? { description: rec.description.trim() } : {}),
-    ...(typeof rec.version === 'string' && rec.version.trim() ? { version: rec.version.trim() } : {}),
-    totalVariables,
-    matchedVariables,
-    returnedVariables,
-    offset,
-    limit,
-    truncated,
-    hasMore,
-    defaultMissingCodes,
-    groups,
-    variables,
   };
 }
 

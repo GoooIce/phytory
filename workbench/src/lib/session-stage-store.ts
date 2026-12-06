@@ -1143,6 +1143,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     for (const evt of events) {
       get().applyStageAction(workspaceId, evt.rawAction, {
         registeredPackActions: options.registeredPackActions,
+        sessionId: evt.sessionId ?? undefined,
         turnIndex: evt.turnIndex,
         seq: evt.seq,
         eventId: evt.id,

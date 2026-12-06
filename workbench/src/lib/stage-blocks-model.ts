@@ -1,23 +1,34 @@
 /**
- * Pure, deterministic, fail-closed data models for ADR-0020 controlled
+ * Pure, deterministic, fail-closed view models for ADR-0020 controlled
  * `<CopilotSurface>` universal blocks (`kpi_strip`, `ranked_candidates`,
  * `variable_dictionary`).
+ *
+ * All payload validation, missing-code resolution, and variable-dictionary
+ * search delegate strictly to `@phytory/workbench-protocols`.
  *
  * Guarantees:
  * - Strictly client-side deterministic ranking/filtering over precomputed
  *   numeric metrics (zero network, ML, or LLM calls).
  * - Out-of-range / NaN / Infinity slider & weight values clamp safely.
- * - Rejects unsafe HTML/script payloads fail-closed.
+ * - Rejects unknown keys and unsafe HTML/script payloads fail-closed.
  */
 import {
-  containsUnsafeHtmlOrScript,
+  MAX_VARIABLE_DICTIONARY_ENTRIES,
+  filterVariableDictionaryEntries as filterProtocolVariableDictionaryEntries,
+  resolveVariableMissingCodeDefs,
+  validateKpiStripPayload,
+  validateRankedCandidatesPayload,
+  validateVariableDictionaryBlockPayload,
+  type KpiStripTone,
+  type KpiStripTrend,
   type SemanticMissingCodeDef,
+  type VariableDictionaryBlockPayload,
   type VariableDictionaryEntry,
+  type VariableDictionarySlice,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import type { VariableDictionarySlice } from './workspace-reports-client.ts';
 
-export type KpiTone = 'ok' | 'warn' | 'danger' | 'neutral';
-export type KpiTrend = 'up' | 'down' | 'flat' | 'neutral';
+export type KpiTone = KpiStripTone;
+export type KpiTrend = KpiStripTrend;
 
 export interface NormalizedKpiItem {
   id: string;
@@ -90,7 +101,6 @@ export interface RankedCandidatesComputation {
 }
 
 export interface NormalizedVariableEntry extends VariableDictionaryEntry {
-  completeness?: number;
   resolvedMissingCodes: SemanticMissingCodeDef[];
 }
 
@@ -108,16 +118,13 @@ export interface NormalizedVariableDictionaryModel {
   entries: NormalizedVariableEntry[];
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
-function cleanText(value: unknown, maxLen = 200): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed ? trimmed.slice(0, maxLen) : undefined;
+function isEmptyPlainObject(value: unknown): boolean {
+  return (
+    value !== null
+    && typeof value === 'object'
+    && !Array.isArray(value)
+    && Object.keys(value as Record<string, unknown>).length === 0
+  );
 }
 
 function formatKpiNumber(value: number): string {
@@ -148,91 +155,42 @@ export function clampCandidateWeight(
 export function parseKpiStripPayload(
   payload: unknown,
 ): { ok: true; items: NormalizedKpiItem[]; note?: string; excludeSemanticMissing?: boolean } | { ok: false; reason: string } {
-  const isArr = Array.isArray(payload);
-  const rec = isArr ? null : asRecord(payload);
-  if ((!isArr && !rec) || containsUnsafeHtmlOrScript(payload)) {
-    return { ok: false, reason: 'KPI 指标带载荷未通过只读安全校验' };
-  }
-  const rawItems = isArr ? payload : (Array.isArray(rec?.items) ? rec.items : []);
-  if (rawItems.length === 0) {
-    return { ok: false, reason: 'KPI 指标带缺少有效指标项' };
+  const checked = validateKpiStripPayload(payload);
+  if (!checked.ok) {
+    return { ok: false, reason: checked.error };
   }
 
-  const items: NormalizedKpiItem[] = [];
-  for (let idx = 0; idx < rawItems.length && items.length < 12; idx += 1) {
-    const itemRec = asRecord(rawItems[idx]);
-    if (!itemRec) continue;
-    const label = cleanText(itemRec.label, 120);
-    if (!label) continue;
-    let valueText = '';
-    let rawValue: string | number = '';
-    if (typeof itemRec.value === 'number' && Number.isFinite(itemRec.value)) {
-      rawValue = itemRec.value;
-      valueText = formatKpiNumber(itemRec.value);
-    } else if (typeof itemRec.value === 'string' && itemRec.value.trim()) {
-      rawValue = itemRec.value.trim().slice(0, 64);
-      valueText = rawValue;
-    } else {
-      continue;
-    }
-
-    const rawStatus = typeof itemRec.tone === 'string'
-      ? itemRec.tone.trim().toLowerCase()
-      : (typeof itemRec.status === 'string' ? itemRec.status.trim().toLowerCase() : '');
-    const status: KpiTone = rawStatus === 'ok' || rawStatus === 'good' || rawStatus === 'verified'
-      ? 'ok'
-      : rawStatus === 'warn' || rawStatus === 'warning'
-        ? 'warn'
-        : rawStatus === 'danger' || rawStatus === 'error' || rawStatus === 'alert'
-          ? 'danger'
-          : 'neutral';
-
-    const rawTrend = typeof itemRec.trend === 'string' ? itemRec.trend.trim().toLowerCase() : '';
-    const trend: KpiTrend | undefined = rawTrend === 'up' || rawTrend === 'down' || rawTrend === 'flat' || rawTrend === 'neutral'
-      ? rawTrend
-      : (typeof itemRec.delta === 'number' && Number.isFinite(itemRec.delta)
-        ? (itemRec.delta > 0 ? 'up' : itemRec.delta < 0 ? 'down' : 'flat')
+  const items: NormalizedKpiItem[] = checked.payload.items.map((item) => {
+    const rawValue = item.value;
+    const valueText = typeof item.value === 'number' ? formatKpiNumber(item.value) : item.value;
+    const status: KpiTone = item.tone ?? 'neutral';
+    const trend: KpiTrend | undefined = item.trend
+      ?? (typeof item.delta === 'number'
+        ? (item.delta > 0 ? 'up' : item.delta < 0 ? 'down' : 'flat')
         : undefined);
+    const deltaBase = typeof item.delta === 'number'
+      ? `${item.delta > 0 ? '+' : ''}${formatKpiNumber(item.delta)}`
+      : item.delta;
+    const delta = deltaBase && item.deltaLabel
+      ? `${deltaBase} ${item.deltaLabel}`
+      : (deltaBase ?? item.deltaLabel);
 
-    const id = cleanText(itemRec.id, 64) ?? `kpi-${idx + 1}`;
-    const unit = cleanText(itemRec.unit, 32);
-    const deltaBase = typeof itemRec.delta === 'number' && Number.isFinite(itemRec.delta)
-      ? `${itemRec.delta > 0 ? '+' : ''}${formatKpiNumber(itemRec.delta)}`
-      : cleanText(itemRec.delta, 64);
-    const deltaLabel = cleanText(itemRec.deltaLabel, 80);
-    const delta = deltaBase && deltaLabel
-      ? `${deltaBase} ${deltaLabel}`
-      : (deltaBase ?? deltaLabel);
-    const note = cleanText(itemRec.note, 160);
-    const entityKey = cleanText(itemRec.entityKey, 64);
-    const entityValue = typeof itemRec.entityValue === 'number' && Number.isFinite(itemRec.entityValue)
-      ? String(itemRec.entityValue)
-      : cleanText(itemRec.entityValue, 128);
-
-    items.push({
-      id,
-      label,
+    return {
+      id: item.id,
+      label: item.label,
       valueText,
       rawValue,
-      ...(unit ? { unit } : {}),
+      ...(item.unit ? { unit: item.unit } : {}),
       ...(delta ? { delta } : {}),
       ...(trend ? { trend } : {}),
       status,
-      ...(note ? { note } : {}),
-      ...(entityKey && entityValue ? { entityKey, entityValue } : {}),
-    });
-  }
+      ...(item.note ? { note: item.note } : {}),
+      ...(item.entityKey && item.entityValue ? { entityKey: item.entityKey, entityValue: item.entityValue } : {}),
+    };
+  });
 
-  if (items.length === 0) {
-    return { ok: false, reason: 'KPI 指标带无合法可展示指标项' };
-  }
-
-  const note = cleanText(rec?.subtitle ?? rec?.note ?? rec?.missingCodeNote, 200);
-  const excludeSemanticMissing = typeof rec?.excludesSemanticMissing === 'boolean'
-    ? rec.excludesSemanticMissing
-    : typeof rec?.excludeSemanticMissing === 'boolean'
-      ? rec.excludeSemanticMissing
-      : undefined;
+  const note = checked.payload.subtitle ?? checked.payload.note;
+  const excludeSemanticMissing = checked.payload.excludesSemanticMissing;
 
   return {
     ok: true,
@@ -245,34 +203,21 @@ export function parseKpiStripPayload(
 export function parseRankedCandidatesPayload(
   payload: unknown,
 ): { ok: true; model: NormalizedRankedCandidatesModel } | { ok: false; reason: string } {
-  const rec = asRecord(payload);
-  if (!rec || containsUnsafeHtmlOrScript(rec)) {
-    return { ok: false, reason: '候选排序块载荷未通过只读安全校验' };
+  const checked = validateRankedCandidatesPayload(payload);
+  if (!checked.ok) {
+    return { ok: false, reason: checked.error };
   }
 
-  const rawItems = Array.isArray(rec.items)
-    ? rec.items
-    : Array.isArray(rec.candidates)
-      ? rec.candidates
-      : null;
-  if (!rawItems || rawItems.length === 0) {
-    return { ok: false, reason: '候选排序块缺少有效的预计算候选项列表' };
-  }
+  const valid = checked.payload;
+  const defaultEntityKey = valid.entityKey ?? 'candidate_id';
+  const defaultWeightsMap = valid.defaultWeights ?? {};
+  const thresholdRec = valid.threshold;
+  const thresholdMetric = valid.thresholdMetric ?? thresholdRec?.metric;
 
-  const defaultEntityKey = cleanText(rec.entityKey, 64) ?? 'candidate_id';
-  const defaultWeightsMap = asRecord(rec.defaultWeights) ?? {};
-  const thresholdRec = asRecord(rec.threshold);
-  const thresholdMetric = cleanText(rec.thresholdMetric ?? thresholdRec?.metric, 64);
-
-  const rawMetrics = Array.isArray(rec.metrics)
-    ? rec.metrics
-    : Array.isArray(rec.weights)
-      ? rec.weights
-      : [];
+  const rawMetrics = valid.metrics ?? [];
   const rawWeightNumbers: number[] = [];
   for (const m of rawMetrics) {
-    const mr = asRecord(m);
-    const w = mr?.weight ?? mr?.defaultWeight;
+    const w = m.weight ?? m.defaultWeight;
     if (typeof w === 'number' && Number.isFinite(w)) rawWeightNumbers.push(w);
   }
   for (const wv of Object.values(defaultWeightsMap)) {
@@ -280,125 +225,55 @@ export function parseRankedCandidatesPayload(
   }
   const weightIsPercentScale = rawWeightNumbers.some((w) => w > 1);
 
-  const metrics: RankedMetricCriterion[] = [];
-  const seenMetricKeys = new Set<string>();
-  for (const rawMetric of rawMetrics) {
-    if (metrics.length >= 6) break;
-    const m = asRecord(rawMetric);
-    if (!m) continue;
-    const key = cleanText(m.key, 64);
-    if (!key || seenMetricKeys.has(key)) continue;
-    seenMetricKeys.add(key);
-    const label = cleanText(m.label, 120) ?? key;
-    const min = typeof m.min === 'number' && Number.isFinite(m.min) ? m.min : 0;
-    const max = typeof m.max === 'number' && Number.isFinite(m.max) && m.max > min ? m.max : min + 1;
-    const rawW = defaultWeightsMap[key] ?? m.weight ?? m.defaultWeight;
+  const metrics: RankedMetricCriterion[] = rawMetrics.slice(0, 6).map((m) => {
+    const min = m.min ?? 0;
+    const max = m.max !== undefined && m.max > min ? m.max : min + 1;
+    const rawW = defaultWeightsMap[m.key] ?? m.weight ?? m.defaultWeight;
     const scaledW = typeof rawW === 'number' && Number.isFinite(rawW)
       ? (weightIsPercentScale ? rawW / 100 : rawW)
       : 0.5;
     const defaultWeight = clampCandidateWeight(scaledW, 0, 1, 0.5);
     const higherIsBetter = m.direction === 'asc' ? false : m.higherIsBetter !== false;
-    metrics.push({
-      key,
-      label,
+    return {
+      key: m.key,
+      label: m.label,
       defaultWeight,
       min,
       max,
       higherIsBetter,
-    });
-  }
+    };
+  });
 
-  const items: NormalizedCandidateItem[] = [];
-  for (let idx = 0; idx < rawItems.length && items.length < 200; idx += 1) {
-    const it = asRecord(rawItems[idx]);
-    if (!it) continue;
-    const id = typeof it.id === 'number' && Number.isFinite(it.id)
-      ? String(it.id)
-      : cleanText(it.id, 128);
-    if (!id) continue;
-    const label = cleanText(it.label ?? it.name ?? it.title, 160) ?? id;
-    const subtitle = cleanText(it.subtitle, 200);
-    const metaRec = asRecord(it.metadata);
-    const metaNote = metaRec
-      ? Object.entries(metaRec)
+  const items: NormalizedCandidateItem[] = valid.items.slice(0, 200).map((it) => {
+    const metaNote = it.metadata
+      ? Object.entries(it.metadata)
           .slice(0, 3)
           .map(([k, v]) => `${k}=${String(v)}`)
           .join(' · ')
       : undefined;
-    const note = cleanText(it.note, 160) ?? metaNote;
-    const entityKey = cleanText(it.entityKey, 64);
-    const entityValue = typeof it.entityValue === 'number' && Number.isFinite(it.entityValue)
-      ? String(it.entityValue)
-      : (cleanText(it.entityValue, 128) ?? id);
-    const baseScore = typeof it.score === 'number' && Number.isFinite(it.score) ? it.score : undefined;
+    const note = it.note ?? metaNote;
+    const rawTags = it.tags ? it.tags.slice(0, 4) : [];
+    const tags = it.badge && !rawTags.includes(it.badge) ? [it.badge, ...rawTags].slice(0, 4) : rawTags;
 
-    const itemMetrics: Record<string, number> = {};
-    const mRec = asRecord(it.scores) ?? asRecord(it.metrics);
-    if (mRec) {
-      for (const [k, v] of Object.entries(mRec)) {
-        if (typeof v === 'number' && Number.isFinite(v)) {
-          itemMetrics[k] = v;
-        }
-      }
-    }
-    for (const criterion of metrics) {
-      if (itemMetrics[criterion.key] === undefined) {
-        const direct = it[criterion.key];
-        if (typeof direct === 'number' && Number.isFinite(direct)) {
-          itemMetrics[criterion.key] = direct;
-        }
-      }
-    }
-    if (thresholdMetric && itemMetrics[thresholdMetric] === undefined) {
-      const directThreshold = it[thresholdMetric];
-      if (typeof directThreshold === 'number' && Number.isFinite(directThreshold)) {
-        itemMetrics[thresholdMetric] = directThreshold;
-      }
-    }
-
-    if (baseScore === undefined && Object.keys(itemMetrics).length === 0 && mRec === null && metrics.length === 0) {
-      continue;
-    }
-
-    const badge = cleanText(it.badge, 64);
-    const rawTags = Array.isArray(it.tags)
-      ? it.tags
-          .filter((t): t is string => typeof t === 'string' && t.trim() !== '')
-          .slice(0, 4)
-          .map((t) => t.trim().slice(0, 32))
-      : [];
-    const tags = badge && !rawTags.includes(badge) ? [badge, ...rawTags].slice(0, 4) : rawTags;
-
-    items.push({
-      id,
-      label,
-      ...(subtitle ? { subtitle } : {}),
-      ...(entityKey ? { entityKey } : {}),
-      entityValue,
-      ...(baseScore !== undefined ? { baseScore } : {}),
-      metrics: itemMetrics,
+    return {
+      id: it.id,
+      label: it.label,
+      ...(it.subtitle ? { subtitle: it.subtitle } : {}),
+      ...(it.entityKey ? { entityKey: it.entityKey } : {}),
+      entityValue: it.entityValue ?? it.id,
+      ...(it.score !== undefined ? { baseScore: it.score } : {}),
+      metrics: it.scores ? { ...it.scores } : {},
       tags,
       ...(note ? { note } : {}),
-    });
-  }
-
-  if (items.length === 0) {
-    return { ok: false, reason: '候选排序块无合法预计算评分条目' };
-  }
+    };
+  });
 
   const thresholdCriterion = thresholdMetric
     ? metrics.find((m) => m.key === thresholdMetric)
     : undefined;
-  const rawThresholdDirection = typeof thresholdRec?.direction === 'string'
-    ? thresholdRec.direction.trim().toLowerCase()
-    : (typeof rec.thresholdDirection === 'string' ? rec.thresholdDirection.trim().toLowerCase() : '');
-  const thresholdDirection: 'asc' | 'desc' = rawThresholdDirection === 'asc'
-    ? 'asc'
-    : rawThresholdDirection === 'desc'
-      ? 'desc'
-      : thresholdCriterion
-        ? (thresholdCriterion.higherIsBetter ? 'desc' : 'asc')
-        : 'desc';
+  const rawThresholdDirection = thresholdRec?.direction ?? valid.thresholdDirection;
+  const thresholdDirection: 'asc' | 'desc' = rawThresholdDirection
+    ?? (thresholdCriterion ? (thresholdCriterion.higherIsBetter ? 'desc' : 'asc') : 'desc');
 
   let defaultMin = 0;
   let defaultMax = 1;
@@ -427,25 +302,20 @@ export function parseRankedCandidatesPayload(
     }
   }
 
-  const thresholdMin = typeof thresholdRec?.min === 'number' && Number.isFinite(thresholdRec.min)
-    ? thresholdRec.min
-    : typeof rec.minThreshold === 'number' && Number.isFinite(rec.minThreshold)
-      ? rec.minThreshold
-      : defaultMin;
-  const thresholdMax = typeof thresholdRec?.max === 'number' && Number.isFinite(thresholdRec.max) && thresholdRec.max > thresholdMin
+  const thresholdMin = thresholdRec?.min ?? valid.minThreshold ?? defaultMin;
+  const thresholdMax = thresholdRec?.max !== undefined && thresholdRec.max > thresholdMin
     ? thresholdRec.max
-    : typeof rec.maxThreshold === 'number' && Number.isFinite(rec.maxThreshold) && rec.maxThreshold > thresholdMin
-      ? rec.maxThreshold
+    : valid.maxThreshold !== undefined && valid.maxThreshold > thresholdMin
+      ? valid.maxThreshold
       : Math.max(thresholdMin + (defaultMax > thresholdMin ? defaultMax - thresholdMin : 1), defaultMax);
-  const thresholdStep = typeof thresholdRec?.step === 'number' && Number.isFinite(thresholdRec.step) && thresholdRec.step > 0
-    ? thresholdRec.step
-    : (thresholdMax - thresholdMin <= 2
+  const thresholdStep = thresholdRec?.step
+    ?? (thresholdMax - thresholdMin <= 2
       ? Number(((thresholdMax - thresholdMin) / 20).toPrecision(2)) || 0.05
       : Number(((thresholdMax - thresholdMin) / 20).toPrecision(2)));
   const rawDefaultThreshold = thresholdRec?.defaultValue
     ?? (thresholdDirection === 'asc' && thresholdMetric
-      ? (rec.maxThreshold ?? thresholdMax)
-      : rec.minThreshold);
+      ? (valid.maxThreshold ?? thresholdMax)
+      : valid.minThreshold);
   const fallbackDefaultThreshold = thresholdDirection === 'asc' && thresholdMetric
     ? thresholdMax
     : thresholdMin;
@@ -455,11 +325,9 @@ export function parseRankedCandidatesPayload(
     thresholdMax,
     fallbackDefaultThreshold,
   );
-  const thresholdLabel = cleanText(thresholdRec?.label, 48)
+  const thresholdLabel = thresholdRec?.label
     ?? (thresholdMetric ? `${thresholdCriterion?.label ?? thresholdMetric} 阈值` : '阈值筛选');
-  const maxDisplay = typeof rec.maxDisplay === 'number' && Number.isInteger(rec.maxDisplay) && rec.maxDisplay >= 1
-    ? Math.min(rec.maxDisplay, 50)
-    : 12;
+  const maxDisplay = valid.maxDisplay !== undefined ? Math.min(valid.maxDisplay, 50) : 12;
 
   return {
     ok: true,
@@ -611,21 +479,24 @@ export function rankDeterministicCandidates(
   };
 }
 
-function normalizeMissingCodeEntry(raw: unknown): SemanticMissingCodeDef | null {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return { code: raw };
-  if (typeof raw === 'string' && raw.trim()) return { code: raw.trim().slice(0, 64) };
-  const rec = asRecord(raw);
-  if (!rec) return null;
-  const code = typeof rec.code === 'number' && Number.isFinite(rec.code)
-    ? rec.code
-    : cleanText(rec.code, 64);
-  if (code === undefined) return null;
-  const label = cleanText(rec.label, 80);
-  const description = cleanText(rec.description, 160);
+function toVariableDictionaryModel(valid: VariableDictionaryBlockPayload): NormalizedVariableDictionaryModel {
+  const entries: NormalizedVariableEntry[] = valid.variables.map((entry) => ({
+    ...entry,
+    resolvedMissingCodes: resolveVariableMissingCodeDefs(entry, valid.defaultMissingCodes),
+  }));
+
   return {
-    code,
-    ...(label ? { label } : {}),
-    ...(description ? { description } : {}),
+    id: valid.id ?? 'variable-dictionary',
+    title: valid.title ?? '变量字典',
+    ...(valid.description ? { description: valid.description } : {}),
+    totalVariables: valid.totalVariables,
+    matchedVariables: valid.matchedVariables,
+    hasMore: valid.hasMore,
+    offset: valid.offset,
+    limit: valid.limit,
+    defaultMissingCodes: valid.defaultMissingCodes,
+    groups: valid.groups,
+    entries,
   };
 }
 
@@ -633,190 +504,66 @@ export function parseVariableDictionaryPayload(
   payload: unknown,
   fallbackSlice?: VariableDictionarySlice | null,
 ): { ok: true; model: NormalizedVariableDictionaryModel } | { ok: false; reason: string } {
-  const rec = asRecord(payload);
-  if (rec && containsUnsafeHtmlOrScript(rec)) {
-    return { ok: false, reason: '变量字典块载荷未通过只读安全校验' };
-  }
-
   const hasFallbackSlice = Boolean(
     fallbackSlice && (fallbackSlice.variables.length > 0 || fallbackSlice.totalVariables > 0),
   );
-  const recDeclaresNonEmptyTotal = Boolean(
-    rec
-    && ((typeof rec.totalVariables === 'number' && Number.isFinite(rec.totalVariables) && rec.totalVariables > 0)
-      || (typeof rec.totalCount === 'number' && Number.isFinite(rec.totalCount) && rec.totalCount > 0)),
-  );
-  const useWorkspace = Boolean(
-    rec
-    && (rec.useWorkspaceDictionary === true
-      || (Array.isArray(rec.variables) && rec.variables.length === 0 && !recDeclaresNonEmptyTotal))
-    && hasFallbackSlice,
-  );
-  const sourceRec: Record<string, unknown> | null = useWorkspace && fallbackSlice
-    ? (fallbackSlice as unknown as Record<string, unknown>)
-    : rec;
 
-  const sourceTotalVariables = sourceRec
-    ? (typeof sourceRec.totalVariables === 'number' && Number.isFinite(sourceRec.totalVariables)
-      ? sourceRec.totalVariables
-      : typeof sourceRec.totalCount === 'number' && Number.isFinite(sourceRec.totalCount)
-        ? sourceRec.totalCount
-        : null)
-    : null;
-
-  if (
-    !sourceRec
-    || !Array.isArray(sourceRec.variables)
-    || (sourceRec.variables.length === 0 && !(sourceTotalVariables !== null && sourceTotalVariables > 0))
-  ) {
-    if (hasFallbackSlice && fallbackSlice && (!rec || Object.keys(rec).length === 0)) {
-      return parseVariableDictionaryPayload(fallbackSlice, null);
+  if (payload === undefined || payload === null || isEmptyPlainObject(payload)) {
+    if (hasFallbackSlice && fallbackSlice) {
+      const checkedFallback = validateVariableDictionaryBlockPayload(
+        fallbackSlice,
+        'variable_dictionary',
+        { maxVariables: MAX_VARIABLE_DICTIONARY_ENTRIES },
+      );
+      if (!checkedFallback.ok) {
+        return { ok: false, reason: checkedFallback.error };
+      }
+      return { ok: true, model: toVariableDictionaryModel(checkedFallback.payload) };
     }
     return { ok: false, reason: '变量字典块缺少可检索的变量条目' };
   }
 
-  const defaultMissingCodes = Array.isArray(sourceRec.defaultMissingCodes)
-    ? sourceRec.defaultMissingCodes
-        .map(normalizeMissingCodeEntry)
-        .filter((item): item is SemanticMissingCodeDef => item !== null)
-    : [];
-
-  const entries: NormalizedVariableEntry[] = [];
-  for (const rawVar of sourceRec.variables) {
-    const v = asRecord(rawVar);
-    if (!v) continue;
-    const name = cleanText(v.name, 128);
-    if (!name) continue;
-    const label = cleanText(v.label, 160) ?? name;
-    const labelEn = cleanText(v.labelEn, 160);
-    const group = cleanText(v.group, 80);
-    const form = cleanText(v.form, 80);
-    const dataType = cleanText(v.dataType, 32) as VariableDictionaryEntry['dataType'] | undefined;
-    const unit = cleanText(v.unit, 32);
-    const description = cleanText(v.description, 280);
-    const table = cleanText(v.table, 80);
-
-    const rawValueLabels = asRecord(v.valueLabels);
-    const valueLabels = rawValueLabels
-      ? Object.fromEntries(
-          Object.entries(rawValueLabels)
-            .slice(0, 64)
-            .filter(([, val]) => typeof val === 'string' && val.trim() !== '')
-            .map(([k, val]) => [k, String(val).trim().slice(0, 120)]),
-        )
-      : undefined;
-
-    const ownMissing = Array.isArray(v.missingCodes)
-      ? v.missingCodes
-          .map(normalizeMissingCodeEntry)
-          .filter((item): item is SemanticMissingCodeDef => item !== null)
-      : [];
-    const useDefaults = v.useDefaultMissingCodes !== false;
-
-    const resolvedMissingCodes: SemanticMissingCodeDef[] = [];
-    const seenCode = new Set<string>();
-    const pushCode = (def: SemanticMissingCodeDef) => {
-      const k = `${typeof def.code}:${String(def.code)}`;
-      if (seenCode.has(k)) return;
-      seenCode.add(k);
-      resolvedMissingCodes.push(def);
-    };
-    for (const c of ownMissing) pushCode(c);
-    if (useDefaults) {
-      for (const c of defaultMissingCodes) pushCode(c);
-    }
-
-    let completeness: number | undefined;
-    const rawComp = v.completeness ?? v.nonMissingRate;
-    if (typeof rawComp === 'number' && Number.isFinite(rawComp) && rawComp >= 0) {
-      completeness = rawComp > 1 && rawComp <= 100 ? rawComp / 100 : Math.min(1, rawComp);
-    }
-
-    entries.push({
-      name,
-      label,
-      ...(labelEn ? { labelEn } : {}),
-      ...(group ? { group } : {}),
-      ...(form ? { form } : {}),
-      ...(dataType ? { dataType } : {}),
-      ...(unit ? { unit } : {}),
-      ...(description ? { description } : {}),
-      ...(table ? { table } : {}),
-      ...(valueLabels && Object.keys(valueLabels).length > 0 ? { valueLabels } : {}),
-      ...(ownMissing.length > 0 ? { missingCodes: ownMissing } : {}),
-      useDefaultMissingCodes: useDefaults,
-      ...(completeness !== undefined ? { completeness } : {}),
-      resolvedMissingCodes,
-    });
+  const isTrustedWorkspaceSlice = Boolean(fallbackSlice && payload === fallbackSlice);
+  const checked = validateVariableDictionaryBlockPayload(
+    payload,
+    'variable_dictionary',
+    isTrustedWorkspaceSlice ? { maxVariables: MAX_VARIABLE_DICTIONARY_ENTRIES } : undefined,
+  );
+  if (!checked.ok) {
+    return { ok: false, reason: checked.error };
   }
 
-  if (entries.length === 0 && !(sourceTotalVariables !== null && sourceTotalVariables > 0)) {
-    return { ok: false, reason: '变量字典块无合法变量定义' };
+  const wantsWorkspaceFallback = Boolean(
+    hasFallbackSlice
+    && fallbackSlice
+    && (
+      checked.payload.useWorkspaceDictionary === true
+      || (checked.payload.variables.length === 0 && checked.payload.totalVariables === 0)
+    ),
+  );
+
+  if (wantsWorkspaceFallback && fallbackSlice) {
+    const checkedFallback = validateVariableDictionaryBlockPayload(
+      fallbackSlice,
+      'variable_dictionary',
+      { maxVariables: MAX_VARIABLE_DICTIONARY_ENTRIES },
+    );
+    if (!checkedFallback.ok) {
+      return { ok: false, reason: checkedFallback.error };
+    }
+    return { ok: true, model: toVariableDictionaryModel(checkedFallback.payload) };
   }
 
-  const groups = Array.isArray(sourceRec.groups)
-    ? sourceRec.groups.filter((g): g is string => typeof g === 'string' && g.trim() !== '')
-    : [...new Set(entries.map((e) => e.group || e.form).filter((g): g is string => Boolean(g)))].sort();
+  if (checked.payload.variables.length === 0 && checked.payload.totalVariables === 0) {
+    return { ok: false, reason: '变量字典块缺少可检索的变量条目' };
+  }
 
-  const totalVariables = sourceTotalVariables ?? entries.length;
-  const matchedVariables = typeof sourceRec.matchedVariables === 'number' && Number.isFinite(sourceRec.matchedVariables)
-    ? sourceRec.matchedVariables
-    : entries.length;
-  const offset = typeof sourceRec.offset === 'number' && Number.isFinite(sourceRec.offset)
-    ? Math.max(0, Math.trunc(sourceRec.offset))
-    : 0;
-  const limit = typeof sourceRec.limit === 'number' && Number.isFinite(sourceRec.limit)
-    ? Math.max(1, Math.trunc(sourceRec.limit))
-    : Math.max(entries.length, 200);
-  const hasMore = sourceRec.hasMore === true
-    || sourceRec.truncated === true
-    || (entries.length > 0 && offset + entries.length < matchedVariables);
-
-  return {
-    ok: true,
-    model: {
-      id: cleanText(sourceRec.id, 64) ?? 'variable-dictionary',
-      title: cleanText(sourceRec.title, 120) ?? '变量字典',
-      ...(cleanText(sourceRec.description, 240) ? { description: cleanText(sourceRec.description, 240) } : {}),
-      totalVariables,
-      matchedVariables,
-      hasMore,
-      offset,
-      limit,
-      defaultMissingCodes,
-      groups,
-      entries,
-    },
-  };
+  return { ok: true, model: toVariableDictionaryModel(checked.payload) };
 }
 
 export function filterVariableDictionaryEntries(
   entries: readonly NormalizedVariableEntry[],
   { query = '', group = '' }: { query?: string; group?: string },
 ): NormalizedVariableEntry[] {
-  const q = query.trim().toLowerCase();
-  const grp = group.trim().toLowerCase();
-  return entries.filter((entry) => {
-    if (grp) {
-      const entryGroup = (entry.group || entry.form || '').toLowerCase();
-      if (entryGroup !== grp) return false;
-    }
-    if (!q) return true;
-    if (entry.name.toLowerCase().includes(q)) return true;
-    if (entry.label.toLowerCase().includes(q)) return true;
-    if (entry.labelEn && entry.labelEn.toLowerCase().includes(q)) return true;
-    if (entry.group && entry.group.toLowerCase().includes(q)) return true;
-    if (entry.form && entry.form.toLowerCase().includes(q)) return true;
-    if (entry.description && entry.description.toLowerCase().includes(q)) return true;
-    if (entry.valueLabels) {
-      for (const [k, v] of Object.entries(entry.valueLabels)) {
-        if (k.toLowerCase().includes(q) || v.toLowerCase().includes(q)) return true;
-      }
-    }
-    for (const mc of entry.resolvedMissingCodes) {
-      if (String(mc.code).toLowerCase().includes(q)) return true;
-      if (mc.label && mc.label.toLowerCase().includes(q)) return true;
-    }
-    return false;
-  });
+  return filterProtocolVariableDictionaryEntries(entries, { query, group });
 }

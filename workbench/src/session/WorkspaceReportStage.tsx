@@ -90,7 +90,6 @@ function resolveStageViewKpiPayload(
       return {
         ...(kpiBlock.payload as Record<string, unknown>),
         excludesSemanticMissing: excludeSemanticMissing,
-        excludeSemanticMissing,
       };
     }
   }
@@ -129,7 +128,7 @@ function resolveStageViewKpiPayload(
     if (resolvedItems.length > 0) {
       return {
         items: resolvedItems,
-        excludeSemanticMissing,
+        excludesSemanticMissing: excludeSemanticMissing,
       };
     }
   }

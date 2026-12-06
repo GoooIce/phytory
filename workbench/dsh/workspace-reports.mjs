@@ -27,20 +27,22 @@ import { promisify } from 'node:util'
 import { zstdDecompressSync } from 'node:zlib'
 import {
   DEFAULT_REPORT_QUERY_ROWS,
+  DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
   MAX_REPORT_QUERY_ROWS,
   REPORT_ID_RE,
-  STAGE_ACTION_SCHEMA_VERSION,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   canonicalizeReportFilters,
+  extractSessionArtifactCards,
   normalizeReportStageCard,
+  parseSessionLogJsonl,
   resolveVariableMissingCodes,
+  sliceVariableDictionary,
   validateAnalysisIndexManifest,
   validateFocusEntityObject,
   validateReadOnlyReportSql,
   validateReportFilterValues,
   validateReportSlug,
   validateSharedFiltersMap,
-  validateStageAction,
   validateStageViewDef,
   validateVariableDictionary,
   validateWorkspaceLocalReportPreset,
@@ -83,8 +85,6 @@ const MAX_ANALYSIS_INDEX_BYTES = 512 * 1024
 const MAX_VARIABLE_DICTIONARY_BYTES = 8 * 1024 * 1024
 const MAX_SOURCE_HASH_BYTES = 32 * 1024 * 1024
 const MAX_LOCAL_PRESETS = 50
-const DEFAULT_DICT_SLICE_LIMIT = 200
-const MAX_DICT_SLICE_LIMIT = 500
 const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const RESERVED_REPORT_CONFIG_FILES = new Set([
   'stage.json',
@@ -121,14 +121,6 @@ const DISCOVERY_SKIP_DIRS = new Set([
 ])
 
 const PROBE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db', '.duckdb', '.parquet'])
-const CHART_TOOL_NAMES = new Set([
-  'emit_analysis_chart',
-  'emit_publication_figure',
-  'run_statistical_chart',
-  'render_analysis_chart',
-  'flint_chart',
-  'flint_render_chart',
-])
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const SESSION_LOG_RE = /^session(?:\.v(\d+))?\.jsonl(?:\.zstd?)?$/
 const ZSTD_MAGIC = 4247762216 // 0xFD2FB528 LE
@@ -1036,58 +1028,6 @@ function computeWorkspaceAnalysisIndexFingerprint(evaluatedIndexes) {
   return `ws-idx:${createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 24)}`
 }
 
-function sliceVariableDictionary(dict, { query = '', group = '', offset = 0, limit = DEFAULT_DICT_SLICE_LIMIT } = {}) {
-  if (!dict) return null
-  const q = typeof query === 'string' ? query.trim().toLowerCase() : ''
-  const grp = typeof group === 'string' ? group.trim().toLowerCase() : ''
-  const safeOffset = Number.isInteger(offset) && offset >= 0 ? offset : 0
-  const safeLimit = Number.isInteger(limit) && limit >= 1
-    ? Math.min(limit, MAX_DICT_SLICE_LIMIT)
-    : DEFAULT_DICT_SLICE_LIMIT
-
-  const allGroups = [...new Set(
-    dict.variables
-      .map((v) => v.group)
-      .filter((g) => typeof g === 'string' && g.length > 0),
-  )].sort()
-
-  const filtered = dict.variables.filter((v) => {
-    if (grp && (v.group || '').toLowerCase() !== grp) return false
-    if (!q) return true
-    if (v.name.toLowerCase().includes(q)) return true
-    if (v.label.toLowerCase().includes(q)) return true
-    if (v.labelEn && v.labelEn.toLowerCase().includes(q)) return true
-    if (v.group && v.group.toLowerCase().includes(q)) return true
-    if (v.form && v.form.toLowerCase().includes(q)) return true
-    if (v.description && v.description.toLowerCase().includes(q)) return true
-    if (v.valueLabels) {
-      for (const [k, val] of Object.entries(v.valueLabels)) {
-        if (k.toLowerCase().includes(q) || val.toLowerCase().includes(q)) return true
-      }
-    }
-    return false
-  })
-
-  const sliced = filtered.slice(safeOffset, safeOffset + safeLimit)
-  const hasMore = safeOffset + sliced.length < filtered.length
-  return {
-    id: dict.id,
-    title: dict.title,
-    ...(dict.description ? { description: dict.description } : {}),
-    ...(dict.version ? { version: dict.version } : {}),
-    totalVariables: dict.variables.length,
-    matchedVariables: filtered.length,
-    returnedVariables: sliced.length,
-    offset: safeOffset,
-    limit: safeLimit,
-    truncated: hasMore,
-    hasMore,
-    defaultMissingCodes: dict.defaultMissingCodes,
-    groups: allGroups,
-    variables: sliced,
-  }
-}
-
 function collectMissingCodesByColumn(dictionaries, preset) {
   if (!Array.isArray(dictionaries) || dictionaries.length === 0) return {}
   const allowedColumns = Array.isArray(preset?.subscribesTo?.missingCodeColumns) && preset.subscribesTo.missingCodeColumns.length > 0
@@ -1477,119 +1417,6 @@ function decodeSessionFileText(rawBuf, fileName) {
   }
 }
 
-function extractTextFromContent(content) {
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) {
-    const parts = []
-    for (const item of content) {
-      if (typeof item === 'string') parts.push(item)
-      else if (isPlainObject(item)) {
-        if (typeof item.text === 'string') parts.push(item.text)
-        else if (typeof item.content === 'string') parts.push(item.content)
-        else if (Array.isArray(item.content)) {
-          const inner = extractTextFromContent(item.content)
-          if (inner) parts.push(inner)
-        }
-      }
-    }
-    return parts.join('\n')
-  }
-  if (isPlainObject(content)) {
-    if (typeof content.text === 'string') return content.text
-    if (content.content !== undefined) return extractTextFromContent(content.content)
-  }
-  return ''
-}
-
-function tryParseJsonObject(raw) {
-  if (isPlainObject(raw)) return raw
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  if (!trimmed || !trimmed.startsWith('{')) return null
-  try {
-    const parsed = JSON.parse(trimmed)
-    return isPlainObject(parsed) ? parsed : null
-  } catch {
-    return null
-  }
-}
-
-function extractToolOutputsFromEvents(events) {
-  const callNameById = new Map()
-  const results = []
-
-  for (let idx = 0; idx < events.length; idx += 1) {
-    const ev = events[idx]
-    if (!isPlainObject(ev)) continue
-    const type = typeof ev.type === 'string' ? ev.type : ''
-    const data = isPlainObject(ev.data) ? ev.data : ev
-    const seq = typeof ev.seq === 'number' ? ev.seq : idx + 1
-
-    if (type === 'tool/call' || type === 'tool_call' || type === 'tool/use' || type === 'tool_use') {
-      const name = String(data.name ?? data.tool ?? data.toolName ?? data.message?.name ?? '')
-      const callId = data.callId ?? data.id ?? data.tool_use_id ?? data.message?.source?.callId
-      if (callId && name) callNameById.set(String(callId), name)
-      continue
-    }
-
-    if (type === 'assistant/message' || type === 'assistant_message') {
-      const blocks = data.message?.content ?? data.content
-      if (Array.isArray(blocks)) {
-        for (const block of blocks) {
-          if (isPlainObject(block) && (block.type === 'tool_use' || block.type === 'tool-call')) {
-            const callId = block.id ?? block.callId
-            const name = block.name ?? block.tool
-            if (callId && name) callNameById.set(String(callId), String(name))
-          }
-        }
-      }
-      continue
-    }
-
-    if (type === 'tool/result' || type === 'tool_result') {
-      const msg = isPlainObject(data.message) ? data.message : null
-      const callId = data.callId ?? data.tool_use_id ?? msg?.source?.callId
-      const isError = data.isError === true || data.is_error === true || msg?.isError === true || data.error !== undefined
-      if (isError) continue
-
-      const directName = data.name ?? data.tool ?? data.toolName
-      const toolName = directName
-        ? String(directName)
-        : (callId && callNameById.has(String(callId)) ? callNameById.get(String(callId)) : '')
-
-      let rawPayload = data.output ?? data.result ?? null
-      if (rawPayload === null) {
-        const msgContent = msg?.content ?? data.content
-        if (Array.isArray(msgContent)) {
-          for (const block of msgContent) {
-            if (isPlainObject(block) && block.type === 'tool_result') {
-              if (block.is_error === true || block.isError === true) {
-                rawPayload = null
-                break
-              }
-              const extracted = extractTextFromContent(block.content)
-              if (extracted) {
-                rawPayload = extracted
-                break
-              }
-            }
-          }
-        }
-        if (rawPayload === null) {
-          const text = extractTextFromContent(msgContent)
-          if (text) rawPayload = text
-        }
-      }
-
-      const parsed = tryParseJsonObject(rawPayload)
-      if (!parsed) continue
-      results.push({ toolName, payload: parsed, seq })
-    }
-  }
-
-  return results
-}
-
 function normalizePathForCompare(p) {
   if (typeof p !== 'string' || !p.trim()) return ''
   return resolve(p.trim()).replace(/\/+$/, '')
@@ -1668,29 +1495,16 @@ async function collectSessionSources(ctx, workspacePath, config = {}) {
       if (!rawBuf) continue
       const text = decodeSessionFileText(rawBuf, cand.fileName)
       if (!text) continue
-      const events = []
-      let sessionId = cand.sessionDir
-      let sessionCwd = null
-      for (const line of text.split('\n')) {
-        if (!line.trim()) continue
-        try {
-          const obj = JSON.parse(line)
-          if (obj.type === 'session') {
-            if (typeof obj.id === 'string' && obj.id) sessionId = obj.id
-            if (typeof obj.cwd === 'string' && obj.cwd) sessionCwd = obj.cwd
-            else if (typeof obj.meta?.cwd === 'string') sessionCwd = obj.meta.cwd
-          } else {
-            events.push(obj)
-          }
-        } catch { /* ignore partial tail */ }
-      }
+      const parsedLog = parseSessionLogJsonl(text)
+      const sessionId = parsedLog.sessionId || cand.sessionDir
+      const sessionCwd = parsedLog.cwd
       if (seenIds.has(sessionId)) continue
       if (workspaceTarget) {
         const normalizedCwd = await normalizeRealPathForCompare(sessionCwd)
         if (!normalizedCwd || normalizedCwd !== workspaceTarget) continue
       }
       seenIds.add(sessionId)
-      collected.push({ id: sessionId, cwd: sessionCwd, events, updatedAt: cand.mtime })
+      collected.push({ id: sessionId, cwd: sessionCwd, events: parsedLog.events, updatedAt: cand.mtime })
     }
   }
 
@@ -1703,76 +1517,12 @@ async function extractHistoricalSessionArtifacts(ctx, workspacePath, config = {}
   const cardsById = new Map()
 
   for (const session of sessions) {
-    const toolOutputs = extractToolOutputsFromEvents(session.events)
-    for (const { toolName, payload, seq } of toolOutputs) {
-      // 1. analysis-chart/1 from emit_analysis_chart / run_statistical_chart
-      const isChartPayload = payload.schema_version === 'analysis-chart/1'
-      if (isChartPayload || (CHART_TOOL_NAMES.has(toolName) && isPlainObject(payload.chart) && payload.chart.schema_version === 'analysis-chart/1')) {
-        const chartObj = isChartPayload ? payload : payload.chart
-        const rawChartId = typeof chartObj.id === 'string' && chartObj.id.trim()
-          ? chartObj.id.trim()
-          : `${session.id}-chart-${seq}`
-        const cardId = `artifact:${rawChartId}`.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0, 128)
-        const title = typeof chartObj.title === 'string' && chartObj.title.trim()
-          ? chartObj.title.trim()
-          : `${chartObj.flint_spec?.chart_spec?.chartType || '统计图表'}`
-        const card = normalizeReportStageCard({
-          id: cardId,
-          kind: 'artifact',
-          title,
-          ...(typeof chartObj.subtitle === 'string' && chartObj.subtitle.trim() ? { subtitle: chartObj.subtitle.trim() } : {}),
-          badge: toolName === 'run_statistical_chart' ? '统计模型图表' : '会话图表产物',
-          source: 'session_artifact',
-          stale: false,
-          blocks: [{ id: 'chart-1', kind: 'chart', title, payload: chartObj }],
-          chart: chartObj,
-          provenance: {
-            sessionId: session.id,
-            toolName: toolName || 'emit_analysis_chart',
-            seq,
-            ...(isPlainObject(chartObj.provenance) ? chartObj.provenance : {}),
-          },
-          updatedAt: session.updatedAt,
-        })
-        if (card) cardsById.set(card.id, card)
-        continue
-      }
-
-      // 2. stage-action/1 emit_composed_report from emit_stage_action
-      if (
-        (toolName === 'emit_stage_action' || payload.schema_version === STAGE_ACTION_SCHEMA_VERSION)
-        && payload.action === 'emit_composed_report'
-        && isPlainObject(payload.report)
-      ) {
-        const validated = validateStageAction({
-          action: 'emit_composed_report',
-          report: payload.report,
-        })
-        if (!validated.ok) continue
-        const report = validated.action.report
-        const rawReportId = report.id || `${session.id}-composed-${seq}`
-        const cardId = `artifact:${rawReportId}`.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0, 128)
-        const card = normalizeReportStageCard({
-          id: cardId,
-          kind: 'artifact',
-          title: report.title,
-          ...(report.subtitle ? { subtitle: report.subtitle } : {}),
-          badge: report.badge || '会话组合视图',
-          source: 'session_artifact',
-          stale: false,
-          blocks: report.blocks,
-          ...(report.chart ? { chart: report.chart } : {}),
-          ...(report.table ? { table: report.table } : {}),
-          provenance: {
-            sessionId: session.id,
-            toolName: 'emit_stage_action',
-            seq,
-            ...(report.provenance ?? {}),
-          },
-          updatedAt: session.updatedAt,
-        })
-        if (card) cardsById.set(card.id, card)
-      }
+    const cards = extractSessionArtifactCards(session.events, {
+      sessionId: session.id,
+      updatedAt: session.updatedAt,
+    })
+    for (const card of cards) {
+      cardsById.set(card.id, card)
     }
   }
 
@@ -2226,7 +1976,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     const dictQuery = url.searchParams.get('dictQuery') ?? ''
     const dictGroup = url.searchParams.get('dictGroup') ?? ''
     const dictOffsetRaw = Number.parseInt(url.searchParams.get('dictOffset') ?? '0', 10)
-    const dictLimitRaw = Number.parseInt(url.searchParams.get('dictLimit') ?? String(DEFAULT_DICT_SLICE_LIMIT), 10)
+    const dictLimitRaw = Number.parseInt(url.searchParams.get('dictLimit') ?? String(DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT), 10)
 
     if (workspace) {
       const stageAssets = await loadWorkspaceStageAssets(workspace.path)
@@ -2247,7 +1997,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
           query: dictQuery,
           group: dictGroup,
           offset: Number.isNaN(dictOffsetRaw) ? 0 : dictOffsetRaw,
-          limit: Number.isNaN(dictLimitRaw) ? DEFAULT_DICT_SLICE_LIMIT : dictLimitRaw,
+          limit: Number.isNaN(dictLimitRaw) ? DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT : dictLimitRaw,
         })
         variableDictionariesMeta = stageAssets.variableDictionaries.map((d) => ({
           id: d.id,
