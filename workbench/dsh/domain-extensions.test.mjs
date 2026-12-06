@@ -8,6 +8,7 @@ import {
   createDomainExtensionsHandlers,
   getRegisteredDomainReportPresets,
   getRegisteredDomainStageActions,
+  getRegisteredDomainStageViews,
   registerDomainExtensions,
 } from './domain-extensions.mjs'
 
@@ -257,4 +258,56 @@ test('extensions metadata exposes validated reportPresets and stageActions and r
   assert.equal(getRegisteredDomainReportPresets().length, 1)
   assert.equal(getRegisteredDomainStageActions().length, 1)
   assert.equal(getRegisteredDomainStageActions()[0].name, 'metrics-pack:focus_metric')
+})
+
+test('extensions metadata validates and registers ADR-0020 stageViews and preset span/subscribesTo', async (t) => {
+  t.after(() => clearRegisteredDomainReportExtensions())
+  const packEntry = {
+    id: 'linked-pack',
+    name: 'Linked Pack',
+    reportPresets: [
+      {
+        id: 'linked-panel',
+        title: '联动微面板',
+        mode: 'isolated-panel',
+        isolatedPanelUrl: '/domain-packs/linked-pack/panel.html',
+        span: 'wide',
+        stageViewId: 'linked-explore',
+        subscribesTo: { sharedFilters: ['cohort'], focusEntity: true, focusEntityKey: 'entity_id' },
+      },
+    ],
+    stageViews: [
+      {
+        id: 'linked-explore',
+        title: '联动探索',
+        sharedFilters: [{ key: 'cohort', label: '队列', type: 'multiselect', options: ['A', 'B'] }],
+        cards: [{ reportId: 'linked-panel', span: 'wide' }],
+      },
+      {
+        id: 'unsafe-view',
+        title: 'Unsafe',
+        readOnly: false,
+      },
+    ],
+    descriptor: { id: 'linked-pack', name: 'Linked Pack' },
+  }
+
+  const { metadataHandler } = createDomainExtensionsHandlers({
+    mountPrefix: '/thoughtdag',
+    domainExtensions: [packEntry],
+  })
+  const res = await callHandler(metadataHandler, mockReq('GET', '/thoughtdag/api/workbench/extensions'))
+  assert.equal(res.status, 200)
+  const payload = JSON.parse(res.body.toString('utf8'))
+  assert.equal(payload.extensions[0].reportPresets[0].span, 'wide')
+  assert.equal(payload.extensions[0].reportPresets[0].stageViewId, 'linked-explore')
+  assert.equal(payload.extensions[0].stageViews.length, 1)
+  assert.equal(payload.extensions[0].stageViews[0].id, 'linked-explore')
+  assert.equal(payload.extensions[0].descriptor.stageViews.length, 1)
+
+  const ctx = { webServer: { register: () => () => {} }, effect: (fn) => fn() }
+  registerDomainExtensions(ctx, { mountPrefix: '/thoughtdag', domainExtensions: [packEntry] })
+  assert.equal(getRegisteredDomainStageViews().length, 1)
+  assert.equal(getRegisteredDomainStageViews()[0].id, 'linked-explore')
+  assert.equal(getRegisteredDomainStageViews()[0].packId, 'linked-pack')
 })

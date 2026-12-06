@@ -49,7 +49,11 @@ function resolveInitialFilterValues(
   for (const def of defs) {
     if (Object.prototype.hasOwnProperty.call(active, def.key) && active[def.key] !== undefined) {
       out[def.key] = active[def.key];
-    } else if (def.defaultValue !== undefined) {
+    } else if (
+      typeof def.defaultValue === 'string'
+      || typeof def.defaultValue === 'number'
+      || typeof def.defaultValue === 'boolean'
+    ) {
       out[def.key] = def.defaultValue;
     } else if (def.type === 'boolean') {
       out[def.key] = false;

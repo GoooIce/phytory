@@ -2,26 +2,66 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BASE_STAGE_ACTIONS,
+  ISOLATED_PANEL_RETURN_EVENT_TYPES,
   MAX_REPORT_QUERY_ROWS,
+  REPORT_CARD_SPANS,
+  REPORT_CARD_SPAN_COLS,
+  REPORT_FILTER_TYPES,
+  REPORT_STAGE_BLOCK_KINDS,
+  REPORT_STAGE_EXTENDED_CHART_TYPES,
+  WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS,
+  WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   normalizeReportStageCard,
+  resolveVariableMissingCodes,
+  validateAnalysisIndexManifest,
+  validateCanvasReplayContext,
   validateDomainReportPreset,
   validateDomainStageActionDef,
+  validateIsolatedPanelReturnMessage,
   validateReadOnlyReportSql,
   validateReportFilterDefs,
   validateReportFilterValues,
   validateReportSlug,
   validateStageAction,
+  validateStageContextChipPayload,
+  validateStageViewDef,
+  validateVariableDictionary,
   validateWorkspaceLocalReportPreset,
+  validateWorkspaceStageConfig,
 } from '../src/workspace-report-stage-contract.mjs';
 
-test('BASE_STAGE_ACTIONS exposes frozen 4 canonical base actions', () => {
+test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen values', () => {
+  assert.equal(WORKSPACE_REPORT_STAGE_SCHEMA_VERSION, 'workspace-report-stage/2');
+  assert.deepEqual(WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS, [
+    'workspace-report-stage/1',
+    'workspace-report-stage/2',
+  ]);
   assert.deepEqual(BASE_STAGE_ACTIONS, [
     'focus_report',
     'set_report_filters',
     'emit_composed_report',
     'pin_report',
+    'set_shared_filters',
+    'switch_stage_view',
+    'focus_entity',
   ]);
   assert.equal(Object.isFrozen(BASE_STAGE_ACTIONS), true);
+  assert.deepEqual(REPORT_CARD_SPANS, ['full', 'wide', 'half', 'compact']);
+  assert.deepEqual(REPORT_CARD_SPAN_COLS, { full: 12, wide: 8, half: 6, compact: 4 });
+  assert.deepEqual(REPORT_FILTER_TYPES, ['select', 'multiselect', 'boolean', 'text', 'number', 'range']);
+  assert.ok(REPORT_STAGE_BLOCK_KINDS.includes('kpi_strip'));
+  assert.ok(REPORT_STAGE_BLOCK_KINDS.includes('ranked_candidates'));
+  assert.ok(REPORT_STAGE_BLOCK_KINDS.includes('variable_dictionary'));
+  assert.deepEqual(REPORT_STAGE_EXTENDED_CHART_TYPES, [
+    'heatmap',
+    'binned_scatter',
+    'longitudinal_trajectory',
+  ]);
+  assert.deepEqual(ISOLATED_PANEL_RETURN_EVENT_TYPES, [
+    'phytory:stage-select',
+    'phytory:stage-cite',
+    'phytory:stage-send-canvas',
+  ]);
 });
 
 test('validateReadOnlyReportSql allows single SELECT and WITH ... SELECT with named params and harmless literals', () => {
@@ -399,4 +439,583 @@ test('normalizeReportStageCard normalizes valid cards and returns null fail-clos
   assert.equal(validateReportSlug('my-report-1').ok, true);
   assert.equal(validateReportSlug('../escape').ok, false);
   assert.equal(validateReportSlug('Upper_Case').ok, false);
+});
+
+test('ADR-0020 /2 filter types (multiselect, range), span, subscribesTo, extended charts, and /1 backward compatibility', () => {
+  const filterDefs = validateReportFilterDefs([
+    {
+      key: 'cohorts',
+      label: '队列多选',
+      type: 'multiselect',
+      options: ['ctrl', { value: 'arm_a', label: '组 A' }, 'arm_b'],
+      defaultValue: ['ctrl', 'arm_a'],
+    },
+    {
+      key: 'age',
+      label: '年龄范围',
+      type: 'range',
+      min: 0,
+      max: 120,
+      step: 1,
+      defaultValue: [40, 80],
+    },
+  ]);
+  assert.equal(filterDefs.ok, true);
+
+  const valsOk = validateReportFilterValues(filterDefs.filters, {
+    cohorts: ['arm_a', 'arm_b'],
+    age: { min: 50, max: 75 },
+  });
+  assert.equal(valsOk.ok, true);
+  assert.deepEqual(valsOk.values, {
+    cohorts: ['arm_a', 'arm_b'],
+    age: { min: 50, max: 75 },
+  });
+
+  // Tuple input normalizes to { min, max }
+  const tupleOk = validateReportFilterValues(filterDefs.filters, { age: [45, 70] });
+  assert.equal(tupleOk.ok, true);
+  assert.deepEqual(tupleOk.values.age, { min: 45, max: 70 });
+
+  // Fail-closed on invalid multiselect / inverted range / out-of-bounds range
+  assert.equal(validateReportFilterValues(filterDefs.filters, { cohorts: ['unknown'] }).ok, false);
+  assert.equal(validateReportFilterValues(filterDefs.filters, { cohorts: ['ctrl', 'ctrl'] }).ok, false);
+  assert.equal(validateReportFilterValues(filterDefs.filters, { age: { min: 90, max: 50 } }).ok, false);
+  assert.equal(validateReportFilterValues(filterDefs.filters, { age: { min: -5, max: 50 } }).ok, false);
+  assert.equal(validateReportFilterValues(filterDefs.filters, { age: [50, 150] }).ok, false);
+
+  // Local preset with /2 fields (span, stageViewId, subscribesTo, analysisIndexId, extended chart type)
+  const localV2 = validateWorkspaceLocalReportPreset({
+    schemaVersion: 'workspace-report-stage/2',
+    id: 'trajectory-card',
+    title: '纵向轨迹',
+    span: 'wide',
+    stageViewId: 'cohort-overview',
+    analysisIndexId: 'cohort-idx',
+    sourcePath: '.phytory/index/cohort.duckdb',
+    sql: 'SELECT subject_id, visit_num, score FROM visits WHERE (:cohorts IS NULL OR cohort IN (:cohorts)) AND (:age_min IS NULL OR age >= :age_min) AND (:age_max IS NULL OR age <= :age_max) AND (:subject_id IS NULL OR subject_id = :subject_id)',
+    subscribesTo: {
+      sharedFilters: ['cohorts', 'age'],
+      focusEntity: true,
+      focusEntityKey: 'subject_id',
+      respectsSemanticMissing: true,
+    },
+    chart: {
+      chartType: 'longitudinal_trajectory',
+      encodings: { x: 'visit_num', y: 'score', series: 'subject_id' },
+    },
+  });
+  assert.equal(localV2.ok, true, localV2.ok ? '' : localV2.error);
+  assert.equal(localV2.preset.span, 'wide');
+  assert.equal(localV2.preset.stageViewId, 'cohort-overview');
+  assert.deepEqual(localV2.preset.subscribesTo.sharedFilters, ['cohorts', 'age']);
+  assert.equal(localV2.preset.subscribesTo.focusEntityKey, 'subject_id');
+  assert.equal(localV2.preset.subscribesTo.respectsSemanticMissing, true);
+
+  // /1 preset without schemaVersion or /2 fields stays 100% valid
+  const localV1 = validateWorkspaceLocalReportPreset({
+    schemaVersion: 'workspace-report-stage/1',
+    id: 'legacy-v1',
+    title: '旧版预设',
+    sourcePath: 'data/legacy.sqlite',
+    sql: 'SELECT id, score FROM metrics',
+  });
+  assert.equal(localV1.ok, true);
+
+  // Invalid span or schemaVersion rejected
+  assert.equal(
+    validateWorkspaceLocalReportPreset({
+      id: 'bad-span',
+      title: 'Bad Span',
+      span: 'quarter',
+      sourcePath: 'data/a.sqlite',
+      sql: 'SELECT 1',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateWorkspaceLocalReportPreset({
+      schemaVersion: 'workspace-report-stage/99',
+      id: 'bad-ver',
+      title: 'Bad Ver',
+      sourcePath: 'data/a.sqlite',
+      sql: 'SELECT 1',
+    }).ok,
+    false,
+  );
+
+  // Domain preset accepts span, stageViewId, subscribesTo
+  const domV2 = validateDomainReportPreset(
+    {
+      id: 'pack-linked-card',
+      title: '联动微面板',
+      mode: 'isolated-panel',
+      isolatedPanelUrl: '/domain-packs/demo-pack/panel.html',
+      span: 'compact',
+      stageViewId: 'explore',
+      subscribesTo: { sharedFilters: ['batch'], focusEntity: true, focusEntityKey: 'entity_id' },
+    },
+    { packId: 'demo-pack' },
+  );
+  assert.equal(domV2.ok, true);
+  assert.equal(domV2.preset.span, 'compact');
+  assert.equal(domV2.preset.stageViewId, 'explore');
+  assert.deepEqual(domV2.preset.subscribesTo, {
+    sharedFilters: ['batch'],
+    focusEntity: true,
+    focusEntityKey: 'entity_id',
+    respectsSemanticMissing: true,
+  });
+
+  // normalizeReportStageCard preserves /2 fields and rejects invalid span
+  const cardV2 = normalizeReportStageCard({
+    id: 'trajectory-card',
+    kind: 'preset',
+    title: '纵向轨迹',
+    source: 'workspace_local',
+    span: 'wide',
+    stageViewId: 'cohort-overview',
+    subscribesTo: { sharedFilters: ['cohorts'], focusEntity: true, focusEntityKey: 'subject_id' },
+    analysisIndexId: 'cohort-idx',
+    analysisIndexFingerprint: 'idx-abc123',
+    excludeSemanticMissing: true,
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' },
+  });
+  assert.ok(cardV2);
+  assert.equal(cardV2.span, 'wide');
+  assert.equal(cardV2.stageViewId, 'cohort-overview');
+  assert.equal(cardV2.analysisIndexFingerprint, 'idx-abc123');
+  assert.equal(cardV2.excludeSemanticMissing, true);
+  assert.deepEqual(cardV2.focusedEntity, { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' });
+
+  assert.equal(
+    normalizeReportStageCard({ id: 'bad', kind: 'preset', title: 'X', source: 'workspace_local', span: 'mega' }),
+    null,
+  );
+});
+
+test('validateStageViewDef, validateWorkspaceStageConfig, validateAnalysisIndexManifest, and validateVariableDictionary', () => {
+  const viewRes = validateStageViewDef({
+    id: 'cohort-overview',
+    title: '队列总览',
+    description: '按共享筛选联动对比指标',
+    order: 1,
+    focusEntityKey: 'subject_id',
+    focusEntityLabel: '受试者',
+    excludeSemanticMissingDefault: true,
+    sharedFilters: [
+      { key: 'cohort', label: '队列', type: 'multiselect', options: ['A', 'B'] },
+      { key: 'age', label: '年龄', type: 'range', min: 18, max: 100 },
+    ],
+    kpiStrip: {
+      reportId: 'kpi-summary',
+      items: [
+        { id: 'n-subj', label: '有效样本', field: 'n_subjects', unit: '人' },
+      ],
+    },
+    cards: [
+      { reportId: 'trajectory-card', span: 'wide', order: 1 },
+      { reportId: 'dict-card', span: 'compact', order: 2 },
+    ],
+  });
+  assert.equal(viewRes.ok, true, viewRes.ok ? '' : viewRes.error);
+  assert.equal(viewRes.stageView.id, 'cohort-overview');
+  assert.equal(viewRes.stageView.cards.length, 2);
+
+  // Rejects readOnly: false or unknown keys in stageView
+  assert.equal(validateStageViewDef({ id: 'bad', title: 'Bad', readOnly: false }).ok, false);
+  assert.equal(validateStageViewDef({ id: 'bad', title: 'Bad', unknownProp: 1 }).ok, false);
+
+  const stageCfg = validateWorkspaceStageConfig({
+    schemaVersion: 'workspace-report-stage/2',
+    defaultViewId: 'cohort-overview',
+    excludeSemanticMissingDefault: true,
+    stageViews: [viewRes.stageView],
+  });
+  assert.equal(stageCfg.ok, true, stageCfg.ok ? '' : stageCfg.error);
+
+  const idxOk = validateAnalysisIndexManifest({
+    schemaVersion: 'workspace-report-stage/2',
+    id: 'cohort-idx',
+    title: '队列只读分析索引库',
+    indexPath: '.phytory/index/cohort.duckdb',
+    indexFingerprint: 'sha256:0123456789abcdef',
+    builtAt: '2026-12-06T00:00:00Z',
+    builderScript: 'scripts/build_index.py',
+    sourceFiles: [
+      { path: 'raw/cohort_visits.csv', sha256: 'a'.repeat(64), sizeBytes: 102400 },
+    ],
+    tables: [{ name: 'visits', kind: 'table', rowCount: 200000 }],
+  });
+  assert.equal(idxOk.ok, true, idxOk.ok ? '' : idxOk.error);
+  assert.equal(idxOk.index.engine, 'duckdb');
+  assert.equal(idxOk.index.readOnly, true);
+
+  // Analysis index fail-closed checks: traversal path, readOnly: false, bad sha256, HTML in title
+  assert.equal(
+    validateAnalysisIndexManifest({
+      id: 'bad-idx',
+      indexPath: '../outside.duckdb',
+      indexFingerprint: 'fp1',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateAnalysisIndexManifest({
+      id: 'bad-src',
+      indexPath: 'data/idx.sqlite',
+      indexFingerprint: 'fp1',
+      sourceFiles: [{ path: '/etc/passwd', sha256: 'a'.repeat(64) }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateAnalysisIndexManifest({
+      id: 'bad-ro',
+      indexPath: 'data/idx.sqlite',
+      indexFingerprint: 'fp1',
+      readOnly: false,
+    }).ok,
+    false,
+  );
+
+  // Variable dictionary & semantic missing codes
+  const dictOk = validateVariableDictionary({
+    schemaVersion: 'workspace-report-stage/2',
+    id: 'cohort-dict',
+    title: '队列变量字典',
+    defaultMissingCodes: [
+      { code: -4, label: '未收集' },
+      { code: 88, label: '不适用' },
+      { code: 99, label: '未知' },
+      8888,
+      9999,
+    ],
+    variables: [
+      {
+        name: 'score',
+        label: '综合评分',
+        labelEn: 'Composite Score',
+        group: '评估量表',
+        dataType: 'number',
+        unit: '分',
+        valueLabels: { '0': '无异常', '1': '轻度' },
+      },
+      {
+        name: 'age',
+        label: '年龄',
+        group: '人口学',
+        dataType: 'integer',
+        missingCodes: [-4, 999],
+        useDefaultMissingCodes: false,
+      },
+    ],
+  });
+  assert.equal(dictOk.ok, true, dictOk.ok ? '' : dictOk.error);
+  assert.deepEqual(resolveVariableMissingCodes(dictOk.dictionary, 'score'), [-4, 88, 99, 8888, 9999]);
+  assert.deepEqual(resolveVariableMissingCodes(dictOk.dictionary, 'age'), [-4, 999]);
+
+  // Reject unsafe HTML or non-finite missing code in dictionary
+  assert.equal(
+    validateVariableDictionary({
+      id: 'bad-dict',
+      defaultMissingCodes: [Number.NaN],
+      variables: [],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateVariableDictionary({
+      id: 'xss-dict',
+      variables: [{ name: 'score', label: '<script>alert(1)</script>' }],
+    }).ok,
+    false,
+  );
+});
+
+test('validateStageAction supports 3 new base read-only actions and 3 new controlled blocks', () => {
+  const sharedAct = validateStageAction({
+    action: 'set_shared_filters',
+    filters: { cohort: ['A', 'B'], age: { min: 40, max: 80 } },
+    excludeSemanticMissing: true,
+    reason: '按年龄区间与队列联动筛选',
+  });
+  assert.equal(sharedAct.ok, true, sharedAct.ok ? '' : sharedAct.error);
+  assert.equal(sharedAct.action.action, 'set_shared_filters');
+  assert.equal(sharedAct.action.excludeSemanticMissing, true);
+  assert.equal(sharedAct.action.readOnly, true);
+
+  const viewAct = validateStageAction({
+    action: 'switch_stage_view',
+    stageViewId: 'cohort-overview',
+    reason: '切至总览视角',
+  });
+  assert.equal(viewAct.ok, true);
+  assert.equal(viewAct.action.stageViewId, 'cohort-overview');
+
+  const focusAct = validateStageAction({
+    action: 'focus_entity',
+    entity: { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' },
+  });
+  assert.equal(focusAct.ok, true);
+  assert.deepEqual(focusAct.action.entity, { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' });
+
+  const clearFocusAct = validateStageAction({ action: 'focus_entity', entity: null });
+  assert.equal(clearFocusAct.ok, true);
+  assert.equal(clearFocusAct.action.entity, null);
+
+  // Domain pack cannot shadow new base actions
+  for (const reserved of ['set_shared_filters', 'switch_stage_view', 'focus_entity']) {
+    assert.equal(
+      validateDomainStageActionDef(
+        {
+          name: `demo-pack:${reserved}`,
+          description: 'shadow attempt',
+          parameters: { type: 'object', properties: {}, additionalProperties: false },
+        },
+        { packId: 'demo-pack' },
+      ).ok,
+      false,
+    );
+  }
+
+  // New controlled blocks pass validation when well-formed and fail-closed when malformed
+  const composedNewBlocks = validateStageAction({
+    action: 'emit_composed_report',
+    report: {
+      title: '联动指标与候选排序',
+      blocks: [
+        {
+          id: 'kpi-1',
+          kind: 'kpi_strip',
+          title: '核心指标',
+          payload: {
+            items: [
+              { id: 'n', label: '有效观测', value: 1842, unit: '例', excludesSemanticMissing: true },
+              { id: 'mean', label: '均值', value: 24.6, delta: '+1.2', tone: 'ok' },
+            ],
+          },
+        },
+        {
+          id: 'rank-1',
+          kind: 'ranked_candidates',
+          title: '候选排序',
+          payload: {
+            entityKey: 'entity_id',
+            metrics: [{ key: 'score', label: '综合分', weight: 0.7 }],
+            items: [{ id: 'E1', label: '候选 1', scores: { score: 0.91 } }],
+          },
+        },
+        {
+          id: 'dict-1',
+          kind: 'variable_dictionary',
+          title: '字段词典',
+          payload: {
+            defaultMissingCodes: [{ code: -4, label: '未收集' }],
+            variables: [{ name: 'score', label: '综合分', dataType: 'number' }],
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(composedNewBlocks.ok, true, composedNewBlocks.ok ? '' : composedNewBlocks.error);
+
+  // Malformed kpi_strip (missing value / oversized / non-array items) fails closed
+  assert.equal(
+    validateStageAction({
+      action: 'emit_composed_report',
+      report: {
+        title: 'Bad KPI',
+        blocks: [{ id: 'k1', kind: 'kpi_strip', payload: { items: 'not-array' } }],
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateStageAction({
+      action: 'emit_composed_report',
+      report: {
+        title: 'Bad Ranked',
+        blocks: [{ id: 'r1', kind: 'ranked_candidates', payload: { items: [{ id: 'E1', score: Number.NaN }] } }],
+      },
+    }).ok,
+    false,
+  );
+});
+
+test('validateIsolatedPanelReturnMessage whitelists only 3 read-only events and rejects send-prompt, HTML, prototype pollution, and oversized payloads', () => {
+  const selectOk = validateIsolatedPanelReturnMessage(
+    {
+      type: 'phytory:stage-select',
+      panelId: 'network-mini',
+      focusEntity: { key: 'node_id', value: 'N-42', label: 'Node 42' },
+      sharedFilters: { cohort: ['A'], score: { min: 0.5, max: 1.0 } },
+    },
+    { expectedPanelId: 'network-mini' },
+  );
+  assert.equal(selectOk.ok, true, selectOk.ok ? '' : selectOk.error);
+  assert.equal(selectOk.event.readOnly, true);
+
+  const citeOk = validateIsolatedPanelReturnMessage({
+    type: 'phytory:stage-cite',
+    panelId: 'network-mini',
+    citation: {
+      title: '节点 N-42 邻域摘要',
+      summary: '与 4 个高权重目标节点显著关联。',
+      entityId: 'N-42',
+      fields: { degree: 4, pValue: 0.002 },
+    },
+    draftPrompt: '请复核节点 N-42 在不同队列中的稳健性。',
+  });
+  assert.equal(citeOk.ok, true, citeOk.ok ? '' : citeOk.error);
+  assert.equal(citeOk.event.draftPrompt, '请复核节点 N-42 在不同队列中的稳健性。');
+
+  const sendCanvasOk = validateIsolatedPanelReturnMessage({
+    type: 'phytory:stage-send-canvas',
+    panelId: 'network-mini',
+    report: {
+      id: 'panel-snapshot-1',
+      title: '网络子图快照',
+      blocks: [
+        { id: 's1', kind: 'summary', title: '结论', markdown: '共 4 条强关联边。' },
+        { id: 'k1', kind: 'kpi_strip', payload: { items: [{ label: '边数', value: 4 }] } },
+      ],
+      provenance: { source: 'isolated-panel', version: 1 },
+    },
+  });
+  assert.equal(sendCanvasOk.ok, true, sendCanvasOk.ok ? '' : sendCanvasOk.error);
+
+  // Fail-closed rejections: phytory:send-prompt, write flags, HTML/JS, prototype pollution, oversized, mismatched panelId
+  assert.equal(
+    validateIsolatedPanelReturnMessage({
+      type: 'phytory:send-prompt',
+      panelId: 'network-mini',
+      prompt: 'Run rm -rf',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateIsolatedPanelReturnMessage({
+      type: 'phytory:stage-cite',
+      panelId: 'network-mini',
+      citation: { title: 'T', summary: 'S' },
+      autoSend: true,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateIsolatedPanelReturnMessage({
+      type: 'phytory:stage-select',
+      panelId: 'network-mini',
+      focusEntity: { key: 'id', value: '1' },
+      readOnly: false,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateIsolatedPanelReturnMessage({
+      type: 'phytory:stage-cite',
+      panelId: 'network-mini',
+      citation: { title: 'T', summary: '<img src=x onerror=alert(1)>' },
+    }).ok,
+    false,
+  );
+  const protoPayload = JSON.parse('{"type":"phytory:stage-select","panelId":"network-mini","sharedFilters":{"__proto__":{"polluted":true}}}');
+  assert.equal(validateIsolatedPanelReturnMessage(protoPayload).ok, false);
+  assert.equal(
+    validateIsolatedPanelReturnMessage(
+      {
+        type: 'phytory:stage-select',
+        panelId: 'other-panel',
+        focusEntity: { key: 'id', value: '1' },
+      },
+      { expectedPanelId: 'network-mini' },
+    ).ok,
+    false,
+  );
+  assert.equal(
+    validateIsolatedPanelReturnMessage({
+      type: 'phytory:stage-send-canvas',
+      panelId: 'network-mini',
+      report: {
+        id: 'oversized',
+        title: 'Big',
+        blocks: Array.from({ length: 12 }, (_, idx) => ({
+          id: `b${idx}`,
+          kind: 'summary',
+          markdown: 'x'.repeat(15_000),
+        })),
+      },
+    }).ok,
+    false,
+  );
+});
+
+test('validateStageContextChipPayload and validateCanvasReplayContext enforce lightweight metadata without raw table rows', () => {
+  const chipOk = validateStageContextChipPayload({
+    workspaceId: 'ws-cohort',
+    stageViewId: 'cohort-overview',
+    stageViewTitle: '队列总览',
+    analysisIndexFingerprint: 'idx-v2-abcdef',
+    excludeSemanticMissing: true,
+    sharedFilters: { cohort: ['A'], age: { min: 45, max: 80 } },
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' },
+    selectedVariable: { name: 'score', label: '综合评分', group: '量表', missingCodes: [-4, 88, 99] },
+    activeReportId: 'trajectory-card',
+  });
+  assert.equal(chipOk.ok, true, chipOk.ok ? '' : chipOk.error);
+
+  // Raw rows / table keys must be rejected
+  assert.equal(
+    validateStageContextChipPayload({
+      workspaceId: 'ws-cohort',
+      excludeSemanticMissing: true,
+      sharedFilters: {},
+      rows: [{ id: 1, val: 2 }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateStageContextChipPayload({
+      workspaceId: 'ws-cohort',
+      excludeSemanticMissing: true,
+      sharedFilters: {},
+      table: { columns: ['a'], rows: [] },
+    }).ok,
+    false,
+  );
+
+  const replayOk = validateCanvasReplayContext({
+    version: 1,
+    workspaceId: 'ws-cohort',
+    stageViewId: 'cohort-overview',
+    reportId: 'trajectory-card',
+    analysisIndexFingerprint: 'idx-v2-abcdef',
+    excludeSemanticMissing: true,
+    sharedFilters: { cohort: ['A'] },
+    cardFilters: { min_visits: 2 },
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-001' },
+    sourceSessionId: 'sess-123',
+    capturedAt: '2026-12-06T02:00:00Z',
+  });
+  assert.equal(replayOk.ok, true, replayOk.ok ? '' : replayOk.error);
+
+  // Reject wrong version, raw table dump, HTML
+  assert.equal(
+    validateCanvasReplayContext({
+      version: 2,
+      workspaceId: 'ws-cohort',
+      capturedAt: '2026-12-06T02:00:00Z',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateCanvasReplayContext({
+      version: 1,
+      workspaceId: 'ws-cohort',
+      capturedAt: '2026-12-06T02:00:00Z',
+      rows: [{ a: 1 }],
+    }).ok,
+    false,
+  );
 });

@@ -1,6 +1,15 @@
 /** Display references and native action names. Scientific values stay in their owning records. */
 export const COMPOSED_VIEW_BLOCK_KINDS = Object.freeze([
-  'summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief', 'extension'
+  'summary',
+  'table',
+  'chart',
+  'checklist',
+  'source',
+  'delivery_brief',
+  'kpi_strip',
+  'ranked_candidates',
+  'variable_dictionary',
+  'extension',
 ])
 
 export const CANVAS_VIEW_PRESETS = Object.freeze([
@@ -23,7 +32,7 @@ export const CANVAS_VIEW_SCHEMA = object({
     object({ id: identifier, kind: { enum: ['criterion', 'quote', 'reading', 'answer', 'source', 'figure'] }, source: sourceSchema, actions: actionSchema }, ['id', 'kind', 'source']),
     object({ id: identifier, kind: { const: 'status' }, source: sourceSchema, actions: actionSchema }, ['id', 'kind']),
     object({ id: identifier, kind: { const: 'preset' }, source: sourceSchema, preset: { enum: CANVAS_VIEW_PRESETS }, actions: actionSchema }, ['id', 'kind', 'source']),
-    object({ id: identifier, kind: { enum: ['summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief'] }, source: sourceSchema, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind']),
+    object({ id: identifier, kind: { enum: ['summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief', 'kpi_strip', 'ranked_candidates', 'variable_dictionary'] }, source: sourceSchema, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind']),
     object({ id: identifier, kind: { const: 'extension' }, source: sourceSchema, extension_type: identifier, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind', 'extension_type']),
   ] } },
 })

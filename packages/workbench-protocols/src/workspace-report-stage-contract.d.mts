@@ -1,4 +1,9 @@
-export declare const WORKSPACE_REPORT_STAGE_SCHEMA_VERSION: 'workspace-report-stage/1';
+export declare const WORKSPACE_REPORT_STAGE_SCHEMA_VERSION_V1: 'workspace-report-stage/1';
+export declare const WORKSPACE_REPORT_STAGE_SCHEMA_VERSION: 'workspace-report-stage/2';
+export declare const WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS: readonly [
+  'workspace-report-stage/1',
+  'workspace-report-stage/2',
+];
 export declare const STAGE_ACTION_SCHEMA_VERSION: 'stage-action/1';
 export declare const STAGE_ACTION_TOOL_NAME: 'emit_stage_action';
 
@@ -7,9 +12,23 @@ export declare const BASE_STAGE_ACTIONS: readonly [
   'set_report_filters',
   'emit_composed_report',
   'pin_report',
+  'set_shared_filters',
+  'switch_stage_view',
+  'focus_entity',
 ];
 
-export declare const REPORT_FILTER_TYPES: readonly ['select', 'boolean', 'text', 'number'];
+export declare const BASE_STAGE_VIEWS: readonly ['overview', 'presets', 'artifacts'];
+
+export declare const REPORT_FILTER_TYPES: readonly [
+  'select',
+  'multiselect',
+  'boolean',
+  'text',
+  'number',
+  'range',
+];
+export declare const REPORT_CARD_SPANS: readonly ['full', 'wide', 'half', 'compact'];
+export declare const REPORT_CARD_SPAN_COLS: Readonly<Record<ReportCardSpan, 12 | 8 | 6 | 4>>;
 export declare const REPORT_CARD_KINDS: readonly ['preset', 'artifact', 'db_probe', 'workspace_progress'];
 export declare const REPORT_CARD_STATUSES: readonly ['ready', 'degraded', 'unavailable', 'loading', 'error'];
 export declare const REPORT_STAGE_BLOCK_KINDS: readonly [
@@ -19,7 +38,20 @@ export declare const REPORT_STAGE_BLOCK_KINDS: readonly [
   'checklist',
   'source',
   'delivery_brief',
+  'kpi_strip',
+  'ranked_candidates',
+  'variable_dictionary',
   'extension',
+];
+export declare const REPORT_STAGE_EXTENDED_CHART_TYPES: readonly [
+  'heatmap',
+  'binned_scatter',
+  'longitudinal_trajectory',
+];
+export declare const ISOLATED_PANEL_RETURN_EVENT_TYPES: readonly [
+  'phytory:stage-select',
+  'phytory:stage-cite',
+  'phytory:stage-send-canvas',
 ];
 export declare const REPORT_LOCAL_DATA_EXTENSIONS: readonly [
   '.sqlite',
@@ -35,6 +67,11 @@ export declare const DEFAULT_REPORT_QUERY_ROWS: 200;
 export declare const MAX_REPORT_FILTERS: 16;
 export declare const MAX_STAGE_BLOCKS: 24;
 export declare const MAX_SQL_LENGTH: 16000;
+export declare const MAX_ISOLATED_PANEL_MESSAGE_BYTES: number;
+export declare const MAX_STAGE_CONTEXT_CHIP_BYTES: number;
+export declare const MAX_CANVAS_REPLAY_CONTEXT_BYTES: number;
+export declare const MAX_VARIABLE_DICTIONARY_ENTRIES: 10000;
+export declare const MAX_STAGE_VIEWS: 32;
 
 export declare const PACK_ID_RE: RegExp;
 export declare const REPORT_ID_RE: RegExp;
@@ -43,12 +80,34 @@ export declare const FILTER_KEY_RE: RegExp;
 export declare const PACK_STAGE_ACTION_NAME_RE: RegExp;
 export declare const FORBIDDEN_SQL_KEYWORDS: readonly string[];
 
+export type WorkspaceReportStageSchemaVersion = (typeof WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS)[number];
 export type BaseStageActionName = (typeof BASE_STAGE_ACTIONS)[number];
 export type ReportFilterType = (typeof REPORT_FILTER_TYPES)[number];
+export type ReportCardSpan = (typeof REPORT_CARD_SPANS)[number];
 export type ReportCardKind = (typeof REPORT_CARD_KINDS)[number];
 export type ReportCardStatus = (typeof REPORT_CARD_STATUSES)[number];
 export type ReportStageBlockKind = (typeof REPORT_STAGE_BLOCK_KINDS)[number];
+export type ReportStageExtendedChartType = (typeof REPORT_STAGE_EXTENDED_CHART_TYPES)[number];
+export type IsolatedPanelReturnEventType = (typeof ISOLATED_PANEL_RETURN_EVENT_TYPES)[number];
 export type LocalReportEngine = 'sqlite' | 'duckdb' | 'parquet' | 'csv';
+
+export interface ReportFilterRangeValue {
+  min?: number;
+  max?: number;
+}
+
+export type ReportFilterValue =
+  | string
+  | number
+  | boolean
+  | string[]
+  | ReportFilterRangeValue;
+
+export interface FocusedEntityRef {
+  key: string;
+  value: string;
+  label?: string;
+}
 
 export interface ReportFilterOption {
   value: string;
@@ -61,13 +120,141 @@ export interface ReportFilterDef {
   type: ReportFilterType;
   required: boolean;
   description?: string;
-  defaultValue?: string | number | boolean;
+  defaultValue?: ReportFilterValue;
   options?: ReportFilterOption[];
   min?: number;
   max?: number;
   step?: number;
+  maxItems?: number;
   maxLength?: number;
   placeholder?: string;
+}
+
+export interface ReportSubscribesTo {
+  sharedFilters?: string[];
+  focusEntity?: boolean;
+  focusEntityKey?: string;
+  respectsSemanticMissing?: boolean;
+  missingCodeColumns?: string[];
+}
+
+export interface StageViewKpiItemDef {
+  id: string;
+  label: string;
+  reportId?: string;
+  field?: string;
+  unit?: string;
+  format?: string;
+  note?: string;
+}
+
+export interface StageViewKpiStripDef {
+  reportId?: string;
+  title?: string;
+  items?: StageViewKpiItemDef[];
+}
+
+export interface StageViewCardPlacement {
+  reportId: string;
+  span?: ReportCardSpan;
+  order?: number;
+  hidden?: boolean;
+}
+
+export interface StageViewDef {
+  id: string;
+  title: string;
+  description?: string;
+  order?: number;
+  sharedFilters: ReportFilterDef[];
+  focusEntityKey?: string;
+  focusEntityLabel?: string;
+  excludeSemanticMissingDefault?: boolean;
+  kpiStrip?: StageViewKpiStripDef;
+  cards?: StageViewCardPlacement[];
+  analysisIndexId?: string;
+  variableDictionaryId?: string;
+  workspaceSignals?: string[];
+  readOnly: true;
+}
+
+export interface SemanticMissingCodeDef {
+  code: string | number;
+  label?: string;
+  description?: string;
+  category?: string;
+}
+
+export interface VariableDictionaryEntry {
+  name: string;
+  label: string;
+  labelEn?: string;
+  group?: string;
+  form?: string;
+  dataType?: 'string' | 'number' | 'integer' | 'boolean' | 'categorical' | 'ordinal' | 'date' | 'datetime' | 'id' | 'unknown';
+  unit?: string;
+  description?: string;
+  table?: string;
+  valueLabels?: Record<string, string>;
+  missingCodes?: SemanticMissingCodeDef[];
+  useDefaultMissingCodes?: boolean;
+}
+
+export interface VariableDictionaryDef {
+  schemaVersion: WorkspaceReportStageSchemaVersion;
+  id: string;
+  title: string;
+  description?: string;
+  version?: string;
+  defaultMissingCodes: SemanticMissingCodeDef[];
+  variables: VariableDictionaryEntry[];
+  readOnly: true;
+}
+
+export interface AnalysisIndexSourceFileDef {
+  path: string;
+  sha256?: string;
+  fingerprint?: string;
+  sizeBytes?: number;
+  mtimeMs?: number;
+  role?: string;
+}
+
+export interface AnalysisIndexTableDef {
+  name: string;
+  kind: 'table' | 'view' | 'summary' | 'binned';
+  description?: string;
+  rowCount?: number;
+  primaryKey?: string;
+}
+
+export interface AnalysisIndexManifestDef {
+  schemaVersion: WorkspaceReportStageSchemaVersion;
+  id: string;
+  title?: string;
+  description?: string;
+  indexPath: string;
+  engine: LocalReportEngine;
+  indexFingerprint: string;
+  builtAt?: string;
+  builderScript?: string;
+  sourceFiles?: AnalysisIndexSourceFileDef[];
+  tables?: AnalysisIndexTableDef[];
+  variableDictionaryPath?: string;
+  readOnly: true;
+}
+
+export interface WorkspaceStageConfigDef {
+  schemaVersion: WorkspaceReportStageSchemaVersion;
+  defaultViewId?: string;
+  sharedFilters: ReportFilterDef[];
+  focusEntityKey?: string;
+  focusEntityLabel?: string;
+  excludeSemanticMissingDefault: boolean;
+  stageViews: StageViewDef[];
+  analysisIndexes?: AnalysisIndexManifestDef[];
+  variableDictionaries?: VariableDictionaryDef[];
+  readOnly: true;
 }
 
 export interface DomainReportPresetDef {
@@ -77,6 +264,9 @@ export interface DomainReportPresetDef {
   description?: string;
   badge?: string;
   category?: string;
+  span?: ReportCardSpan;
+  stageViewId?: string;
+  subscribesTo?: ReportSubscribesTo;
   mode: 'sidecar' | 'isolated-panel';
   endpoint?: string;
   method?: 'GET' | 'POST';
@@ -99,10 +289,15 @@ export interface LocalReportChartMapping {
 }
 
 export interface WorkspaceLocalReportPresetDef {
+  schemaVersion?: WorkspaceReportStageSchemaVersion;
   id: string;
   title: string;
   description?: string;
   badge?: string;
+  span?: ReportCardSpan;
+  stageViewId?: string;
+  subscribesTo?: ReportSubscribesTo;
+  analysisIndexId?: string;
   source: 'workspace_local';
   sourcePath: string;
   engine: LocalReportEngine;
@@ -177,6 +372,13 @@ export interface ReportStageCard {
   packId?: string;
   subtitle?: string;
   description?: string;
+  span?: ReportCardSpan;
+  stageViewId?: string;
+  subscribesTo?: ReportSubscribesTo;
+  analysisIndexId?: string;
+  analysisIndexFingerprint?: string;
+  excludeSemanticMissing?: boolean;
+  focusedEntity?: FocusedEntityRef | null;
   status: ReportCardStatus;
   statusReason?: string;
   pinned: boolean;
@@ -199,6 +401,26 @@ export type ValidatedStageAction =
       action: 'set_report_filters';
       reportId: string;
       filters: Record<string, string | number | boolean | null>;
+      reason?: string;
+      readOnly: true;
+    }
+  | {
+      action: 'set_shared_filters';
+      filters: Record<string, ReportFilterValue | null>;
+      excludeSemanticMissing?: boolean;
+      replace?: boolean;
+      reason?: string;
+      readOnly: true;
+    }
+  | {
+      action: 'switch_stage_view';
+      stageViewId: string;
+      reason?: string;
+      readOnly: true;
+    }
+  | {
+      action: 'focus_entity';
+      entity: FocusedEntityRef | null;
       reason?: string;
       readOnly: true;
     }
@@ -227,6 +449,73 @@ export type ValidatedStageAction =
       readOnly: true;
     };
 
+export type IsolatedPanelReadOnlyReturnEvent =
+  | {
+      type: 'phytory:stage-select';
+      panelId: string;
+      focusEntity?: FocusedEntityRef | null;
+      sharedFilters?: Record<string, ReportFilterValue | null>;
+      readOnly: true;
+    }
+  | {
+      type: 'phytory:stage-cite';
+      panelId: string;
+      citation: {
+        title: string;
+        summary: string;
+        entityId?: string;
+        entityLabel?: string;
+        fields?: Record<string, string | number | boolean>;
+      };
+      draftPrompt?: string;
+      readOnly: true;
+    }
+  | {
+      type: 'phytory:stage-send-canvas';
+      panelId: string;
+      report: {
+        id: string;
+        title: string;
+        subtitle?: string;
+        badge?: string;
+        blocks: ReportStageBlock[];
+        provenance?: Record<string, string | number | boolean>;
+      };
+      readOnly: true;
+    };
+
+export interface StageContextChipPayload {
+  workspaceId: string;
+  stageViewId?: string;
+  stageViewTitle?: string;
+  analysisIndexFingerprint?: string;
+  excludeSemanticMissing: boolean;
+  sharedFilters: Record<string, ReportFilterValue | null>;
+  focusedEntity?: FocusedEntityRef | null;
+  selectedVariable?: {
+    name: string;
+    label: string;
+    group?: string;
+    missingCodes?: Array<string | number>;
+  } | null;
+  activeReportId?: string | null;
+}
+
+export interface CanvasReplayContext {
+  version: 1;
+  workspaceId: string;
+  stageViewId?: string;
+  reportId?: string;
+  packId?: string;
+  analysisIndexFingerprint?: string;
+  excludeSemanticMissing?: boolean;
+  sharedFilters?: Record<string, ReportFilterValue | null>;
+  cardFilters?: Record<string, ReportFilterValue | null>;
+  focusedEntity?: FocusedEntityRef | null;
+  sourceSessionId?: string;
+  capturedAt: string;
+}
+
 export declare function containsUnsafeHtmlOrScript(
   value: unknown,
   options?: { maxDepth?: number; maxNodes?: number },
@@ -252,6 +541,10 @@ export declare function validateReadOnlyReportSql(
   | { ok: true; sql: string; params: string[]; hasPositionalParams: boolean }
   | { ok: false; error: string };
 
+export declare function validateReportSubscribesTo(
+  raw: unknown,
+): { ok: true; subscribesTo: ReportSubscribesTo | undefined } | { ok: false; error: string };
+
 export declare function validateReportFilterDefs(
   filters: unknown,
 ): { ok: true; filters: ReportFilterDef[] } | { ok: false; error: string };
@@ -260,8 +553,29 @@ export declare function validateReportFilterValues(
   filterDefs: unknown,
   rawValues: unknown,
 ):
-  | { ok: true; values: Record<string, string | number | boolean>; canonicalJson: string }
+  | { ok: true; values: Record<string, ReportFilterValue>; canonicalJson: string }
   | { ok: false; error: string };
+
+export declare function validateStageViewDef(
+  raw: unknown,
+): { ok: true; stageView: StageViewDef } | { ok: false; error: string };
+
+export declare function validateWorkspaceStageConfig(
+  raw: unknown,
+): { ok: true; config: WorkspaceStageConfigDef } | { ok: false; error: string };
+
+export declare function validateAnalysisIndexManifest(
+  raw: unknown,
+): { ok: true; index: AnalysisIndexManifestDef } | { ok: false; error: string };
+
+export declare function validateVariableDictionary(
+  raw: unknown,
+): { ok: true; dictionary: VariableDictionaryDef } | { ok: false; error: string };
+
+export declare function resolveVariableMissingCodes(
+  dictionary: VariableDictionaryDef | null | undefined,
+  columnName: string,
+): Array<string | number>;
 
 export declare function validateDomainReportPreset(
   preset: unknown,
@@ -280,9 +594,26 @@ export declare function validateDomainStageActionDef(
 export declare function validateStageAction(
   rawAction: unknown,
   options?:
-    | { registeredPackActions?: readonly unknown[] | Map<string, unknown>; filterDefs?: readonly ReportFilterDef[] }
+    | {
+        registeredPackActions?: readonly unknown[] | Map<string, unknown>;
+        filterDefs?: readonly ReportFilterDef[];
+        sharedFilterDefs?: readonly ReportFilterDef[];
+      }
     | readonly unknown[]
     | Map<string, unknown>,
 ): { ok: true; action: ValidatedStageAction } | { ok: false; error: string };
 
 export declare function normalizeReportStageCard(raw: unknown): ReportStageCard | null;
+
+export declare function validateIsolatedPanelReturnMessage(
+  rawMessage: unknown,
+  options?: { expectedPanelId?: string; sharedFilterDefs?: readonly ReportFilterDef[]; maxBytes?: number },
+): { ok: true; event: IsolatedPanelReadOnlyReturnEvent } | { ok: false; error: string };
+
+export declare function validateStageContextChipPayload(
+  raw: unknown,
+): { ok: true; payload: StageContextChipPayload } | { ok: false; error: string };
+
+export declare function validateCanvasReplayContext(
+  raw: unknown,
+): { ok: true; context: CanvasReplayContext } | { ok: false; error: string };

@@ -21,6 +21,7 @@ import { validateWorkflowHooks } from '../../../../packages/workbench-protocols/
 import {
   validateDomainReportPreset,
   validateDomainStageActionDef,
+  validateStageViewDef,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   BASE_RESERVED_SYMBOLS,
@@ -320,6 +321,14 @@ function buildOverlayExtensionEntry(
     }
   }
 
+  const stageViews = [];
+  if (Array.isArray(ext.stageViews)) {
+    for (const rawView of ext.stageViews) {
+      const check = validateStageViewDef(rawView);
+      if (check.ok) stageViews.push(check.stageView);
+    }
+  }
+
   const publicDomainMode = domainMode
     ? {
         presetId: domainMode.presetId,
@@ -354,6 +363,7 @@ function buildOverlayExtensionEntry(
       : {}),
     ...(reportPresets.length > 0 ? { reportPresets } : {}),
     ...(stageActions.length > 0 ? { stageActions } : {}),
+    ...(stageViews.length > 0 ? { stageViews } : {}),
     ...(workflowHooks ? { workflowHooks } : {}),
     protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
       ? { ...ext.protocolPresets }
@@ -371,6 +381,7 @@ function buildOverlayExtensionEntry(
       slashSkills,
       ...(reportPresets.length > 0 ? { reportPresets } : {}),
       ...(stageActions.length > 0 ? { stageActions } : {}),
+      ...(stageViews.length > 0 ? { stageViews } : {}),
       ...(workflowHooks ? { workflowHooks } : {}),
     },
   };

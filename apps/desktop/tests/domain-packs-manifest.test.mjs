@@ -631,3 +631,170 @@ test('validateAndVerifyPackEntries and detectSymbolCollisions validate mcpServer
   );
   assert.equal(overRes.warnings.some((w) => w.code === 'mcp_tool_budget_exceeded'), true);
 });
+
+test('ADR-0020 manifest validation covers span, subscribesTo, stageViewId, stageViews, datasetRequirements cross-check, panel archive integrity, and collisions', async () => {
+  const linkedPack = {
+    packId: 'linked-stage-pack',
+    name: 'Linked Stage Pack',
+    version: '1.0.0',
+    compatibleHostContract: '^2.0.0',
+    pythonMinor: '3.13',
+    sidecar: { module: 'linked_pack.server', healthPath: '/health' },
+    dataRequirements: [{ id: 'core-index', required: true }],
+    isolatedPanels: [{ id: 'graph-mini', entry: 'panel/index.html' }],
+    workbenchExtensions: {
+      stageViews: [
+        {
+          id: 'linked-network-view',
+          title: '关联网络视角',
+          sharedFilters: [{ key: 'cohort', label: '队列', type: 'multiselect', options: ['A', 'B'] }],
+          cards: [
+            { reportId: 'linked-sidecar-card', span: 'wide', order: 1 },
+            { reportId: 'linked-panel-card', span: 'compact', order: 2 },
+          ],
+        },
+      ],
+      reportPresets: [
+        {
+          id: 'linked-sidecar-card',
+          title: '关联评分表',
+          span: 'wide',
+          stageViewId: 'linked-network-view',
+          subscribesTo: { sharedFilters: ['cohort'], focusEntity: true, focusEntityKey: 'entity_id', respectsSemanticMissing: true },
+          mode: 'sidecar',
+          endpoint: '/reports/network',
+          datasetRequirements: ['core-index'],
+        },
+        {
+          id: 'linked-panel-card',
+          title: '交互微面板',
+          span: 'compact',
+          stageViewId: 'linked-network-view',
+          subscribesTo: { sharedFilters: ['cohort'], focusEntity: true, focusEntityKey: 'entity_id' },
+          mode: 'isolated-panel',
+          panelId: 'graph-mini',
+          isolatedPanelUrl: '/domain-packs/linked-stage-pack/index.html',
+        },
+      ],
+      stageActions: [
+        {
+          name: 'linked-stage-pack:highlight_neighbors',
+          description: '高亮邻域节点',
+          readOnly: true,
+          parameters: {
+            type: 'object',
+            properties: { nodeId: { type: 'string', maxLength: 64 } },
+            required: ['nodeId'],
+            additionalProperties: false,
+          },
+        },
+      ],
+    },
+  };
+
+  const validEntries = buildDomainPackEntries(linkedPack, { includeDefaultPlugin: false, includeDefaultPanel: true });
+  const verified = validateAndVerifyPackEntries(validEntries);
+  const summary = summarizePackCapabilities(verified.manifest, verified.sha256Map);
+  assert.deepEqual(summary.stageViews, ['linked-network-view']);
+  assert.deepEqual(summary.reportPresets, ['linked-sidecar-card', 'linked-panel-card']);
+
+  // Tampering panel file breaks integrity.sha256
+  const tamperedEntries = validEntries.map((e) => (
+    e.path === 'panel/index.html' ? { ...e, content: Buffer.from('<html>tampered</html>') } : e
+  ));
+  assert.throws(
+    () => validateAndVerifyPackEntries(tamperedEntries),
+    (err) => err && err.code === 'ERR_INTEGRITY_MISMATCH',
+  );
+
+  // Missing isolatedPanelUrl file in archive fails closed
+  assert.throws(
+    () => validateAndVerifyPackEntries(buildDomainPackEntries({
+      ...linkedPack,
+      workbenchExtensions: {
+        ...linkedPack.workbenchExtensions,
+        reportPresets: [
+          {
+            id: 'missing-panel-file',
+            title: 'Missing Panel',
+            mode: 'isolated-panel',
+            isolatedPanelUrl: '/domain-packs/linked-stage-pack/nonexistent.html',
+          },
+        ],
+      },
+    }, { includeDefaultPlugin: false, includeDefaultPanel: true })),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID',
+  );
+
+  // Undeclared datasetRequirements slot in reportPreset fails closed against manifest.dataRequirements
+  assert.throws(
+    () => validateAndVerifyPackEntries(buildDomainPackEntries({
+      ...linkedPack,
+      workbenchExtensions: {
+        ...linkedPack.workbenchExtensions,
+        reportPresets: [
+          {
+            ...linkedPack.workbenchExtensions.reportPresets[0],
+            datasetRequirements: ['undeclared-slot'],
+          },
+        ],
+      },
+    }, { includeDefaultPlugin: false, includeDefaultPanel: true })),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID',
+  );
+
+  // Cross-pack stageView collision & base stageView / new base stageAction collision detection
+  const viewCollision = detectSymbolCollisions({
+    candidateManifest: {
+      packId: 'rival-linked-pack',
+      name: 'Rival Linked',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      workbenchExtensions: {
+        stageViews: [
+          { id: 'linked-network-view', title: 'Duplicate Pack View' },
+          { id: 'overview', title: 'Base View Shadow' },
+        ],
+        stageActions: [
+          { name: 'set_shared_filters' },
+          { name: 'switch_stage_view' },
+          { name: 'focus_entity' },
+        ],
+      },
+    },
+    enabledManifests: [linkedPack],
+  });
+  assert.equal(viewCollision.ok, false);
+  assert.ok(viewCollision.collisions.some((c) => c.kind === 'stage_view' && c.symbol === 'linked-network-view' && c.owner === 'linked-stage-pack'));
+  assert.ok(viewCollision.collisions.some((c) => c.kind === 'stage_view' && c.symbol === 'overview' && c.owner === 'base'));
+  assert.ok(viewCollision.collisions.some((c) => c.kind === 'stage_action' && c.symbol === 'set_shared_filters' && c.owner === 'base'));
+  assert.ok(viewCollision.collisions.some((c) => c.kind === 'stage_action' && c.symbol === 'switch_stage_view' && c.owner === 'base'));
+  assert.ok(viewCollision.collisions.some((c) => c.kind === 'stage_action' && c.symbol === 'focus_entity' && c.owner === 'base'));
+
+  // Controller exposes validated stageViews + /2 reportPreset metadata via overlayContribution
+  const dir = await mkdtemp(join(tmpdir(), 'phytory-pack-linked-'));
+  try {
+    const zipBytes = buildDomainPackArchive(linkedPack, { includeDefaultPlugin: false, includeDefaultPanel: true });
+    const zipPath = join(dir, 'linked-stage-pack.zip');
+    await writeFile(zipPath, zipBytes);
+
+    const dirs = makeTestPackDirs(dir);
+    const controller = createDomainPackController({ dirs });
+    await controller.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+
+    const imported = await controller.importArchive({ archivePath: zipPath, confirmed: true });
+    assert.equal(imported.ok, true);
+    assert.deepEqual(imported.summary.stageViews, ['linked-network-view']);
+
+    await controller.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+    const ext = controller.getOverlayContribution().domainExtensions[0];
+    assert.equal(ext.stageViews.length, 1);
+    assert.equal(ext.stageViews[0].id, 'linked-network-view');
+    assert.equal(ext.descriptor.stageViews.length, 1);
+    assert.equal(ext.reportPresets[0].span, 'wide');
+    assert.equal(ext.reportPresets[0].stageViewId, 'linked-network-view');
+    assert.deepEqual(ext.reportPresets[0].subscribesTo.sharedFilters, ['cohort']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

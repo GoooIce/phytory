@@ -4,6 +4,7 @@ import { validateWorkflowHooks } from '../../packages/workbench-protocols/src/wo
 import {
   validateDomainReportPreset,
   validateDomainStageActionDef,
+  validateStageViewDef,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
   HostRouteError,
@@ -58,6 +59,19 @@ function extractValidatedStageActions(rawActions, packId) {
   return list
 }
 
+function extractValidatedStageViews(rawViews) {
+  const list = []
+  const seen = new Set()
+  if (!Array.isArray(rawViews)) return list
+  for (const raw of rawViews) {
+    const check = validateStageViewDef(raw)
+    if (!check.ok || seen.has(check.stageView.id)) continue
+    seen.add(check.stageView.id)
+    list.push(check.stageView)
+  }
+  return list
+}
+
 export function registerDomainPackReportExtensions(domainExtensions = []) {
   const map = getSharedReportExtensionsMap()
   if (!Array.isArray(domainExtensions)) return map
@@ -75,12 +89,16 @@ export function registerDomainPackReportExtensions(domainExtensions = []) {
       item.stageActions ?? descriptor?.stageActions,
       item.id,
     )
-    if (reportPresets.length === 0 && stageActions.length === 0) continue
+    const stageViews = extractValidatedStageViews(
+      item.stageViews ?? descriptor?.stageViews,
+    )
+    if (reportPresets.length === 0 && stageActions.length === 0 && stageViews.length === 0) continue
     map.set(item.id, {
       packId: item.id,
       packName: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id,
       reportPresets,
       stageActions,
+      stageViews,
     })
   }
   return map
@@ -143,6 +161,35 @@ export function getRegisteredDomainStageActions(extraDomainExtensions = []) {
   return out
 }
 
+export function getRegisteredDomainStageViews(extraDomainExtensions = []) {
+  const seen = new Set()
+  const out = []
+  const pushFrom = (packId, packName, views) => {
+    for (const view of views) {
+      if (seen.has(view.id)) continue
+      seen.add(view.id)
+      out.push({
+        ...view,
+        packId,
+        ...(packName ? { packName } : {}),
+      })
+    }
+  }
+  if (Array.isArray(extraDomainExtensions)) {
+    for (const item of extraDomainExtensions) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
+      const descriptor = item.descriptor && typeof item.descriptor === 'object' ? item.descriptor : null
+      const views = extractValidatedStageViews(item.stageViews ?? descriptor?.stageViews)
+      const packName = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : item.id
+      pushFrom(item.id, packName, views)
+    }
+  }
+  for (const entry of getSharedReportExtensionsMap().values()) {
+    pushFrom(entry.packId, entry.packName, entry.stageViews ?? [])
+  }
+  return out
+}
+
 function normalizeExtensions(rawList, _prefix) {
   const publicList = []
   const byId = new Map()
@@ -177,12 +224,17 @@ function normalizeExtensions(rawList, _prefix) {
       item.stageActions ?? descriptor?.stageActions,
       item.id,
     )
+    const stageViews = extractValidatedStageViews(
+      item.stageViews ?? descriptor?.stageViews,
+    )
 
     if (descriptor) {
       if (reportPresets.length > 0) descriptor.reportPresets = reportPresets
       else delete descriptor.reportPresets
       if (stageActions.length > 0) descriptor.stageActions = stageActions
       else delete descriptor.stageActions
+      if (stageViews.length > 0) descriptor.stageViews = stageViews
+      else delete descriptor.stageViews
     }
 
     const runtimePack = getRegisteredDomainPackEntry(item.id)
@@ -239,6 +291,7 @@ function normalizeExtensions(rawList, _prefix) {
       ...(quickTasks && quickTasks.length > 0 ? { quickTasks } : {}),
       ...(reportPresets.length > 0 ? { reportPresets } : {}),
       ...(stageActions.length > 0 ? { stageActions } : {}),
+      ...(stageViews.length > 0 ? { stageViews } : {}),
       ...(validatedHooks?.ok ? { workflowHooks: validatedHooks.hooks } : {}),
       protocolPresets: item.protocolPresets && typeof item.protocolPresets === 'object' && !Array.isArray(item.protocolPresets)
         ? Object.fromEntries(
