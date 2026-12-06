@@ -101,6 +101,7 @@ export type IsolatedPanelDispatchResult =
   | { handled: false; ignored?: false; rejected: true; error: string };
 
 const ALLOWED_BASE_STAGE_ACTION_SET = new Set<string>(BASE_STAGE_ACTIONS);
+const EMPTY_SHARED_FILTER_DEFS: readonly ReportFilterDef[] = Object.freeze([]);
 
 function isValidReadOnlyStageAction(
   candidate: IsolatedPanelStageAction | null | undefined,
@@ -237,12 +238,11 @@ export function dispatchIsolatedPanelMessage(
     }
   }
 
-  // All ADR-0020 return events (and any unknown/mutating/send-prompt events) MUST pass fail-closed protocol validation
+  // All ADR-0020 return events (and any unknown/mutating/send-prompt events) MUST pass fail-closed protocol validation.
+  // Always pass `sharedFilterDefs` (including `[]`) so undeclared `sharedFilters` keys fail closed instead of leaking.
   const checked = validateIsolatedPanelReturnMessage(rawData, {
     expectedPanelId: context.panelId,
-    ...(context.sharedFilterDefs && context.sharedFilterDefs.length > 0
-      ? { sharedFilterDefs: context.sharedFilterDefs }
-      : {}),
+    sharedFilterDefs: context.sharedFilterDefs ?? EMPTY_SHARED_FILTER_DEFS,
   });
 
   if (!checked.ok) {
@@ -265,6 +265,63 @@ export function dispatchIsolatedPanelMessage(
   return { handled: true, event: verified };
 }
 
+export interface IsolatedPanelBridgeWindow {
+  addEventListener(type: 'message', listener: (event: MessageEvent<unknown>) => void): void;
+  removeEventListener(type: 'message', listener: (event: MessageEvent<unknown>) => void): void;
+}
+
+export interface IsolatedPanelBridgeOptions {
+  expectedOrigin: string;
+  getIframeWindow: () => Window | null;
+  panelIdRef: { current: string };
+  sharedFilterDefsRef: { current: readonly ReportFilterDef[] };
+  pinnedOpaqueOriginRef: { current: RuntimeOrigin | null };
+  onReady: () => void;
+  onNavigateRoute: (route: WorkbenchRoute) => void;
+  onFocusNode: (nodeId: string) => void;
+  onStageSelectRef: { current?: (event: IsolatedPanelStageSelectEvent) => void };
+  onStageCiteRef: { current?: (event: IsolatedPanelStageCiteEvent) => void };
+  onStageSendCanvasRef: { current?: (event: IsolatedPanelStageSendCanvasEvent) => void };
+  onReturnRejectedRef: { current?: (info: IsolatedPanelReturnRejectedInfo) => void };
+}
+
+/**
+ * Attach a single window `message` bridge anchored to an iframe origin.
+ * Reads changing callbacks, `panelId`, and `sharedFilterDefs` from refs so parent re-renders
+ * never tear down the listener, reset `ready`, or drop `pinnedOpaqueOriginRef`.
+ */
+export function attachIsolatedPanelBridge(
+  hostWindow: IsolatedPanelBridgeWindow,
+  options: IsolatedPanelBridgeOptions,
+): () => void {
+  const onMessage = (event: MessageEvent<unknown>) => {
+    dispatchIsolatedPanelMessage(event, {
+      panelId: options.panelIdRef.current,
+      iframeWindow: options.getIframeWindow(),
+      expectedOrigin: options.expectedOrigin,
+      sharedFilterDefs: options.sharedFilterDefsRef.current,
+      pinnedOpaqueOriginRef: options.pinnedOpaqueOriginRef,
+      onReady: options.onReady,
+      onNavigateRoute: options.onNavigateRoute,
+      onFocusNode: options.onFocusNode,
+      onStageSelect: (evt) => {
+        options.onStageSelectRef.current?.(evt);
+      },
+      onStageCite: (evt) => {
+        options.onStageCiteRef.current?.(evt);
+      },
+      onStageSendCanvas: (evt) => {
+        options.onStageSendCanvasRef.current?.(evt);
+      },
+      onReturnRejected: (info) => {
+        options.onReturnRejectedRef.current?.(info);
+      },
+    });
+  };
+  hostWindow.addEventListener('message', onMessage);
+  return () => hostWindow.removeEventListener('message', onMessage);
+}
+
 /**
  * ADR 0041 / ADR-0016 / ADR-0020 isolated domain panel container: mounts a domain-pack static page
  * inside a sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`) and communicates
@@ -276,7 +333,7 @@ export function IsolatedDomainPanel({
   url,
   payload,
   stageAction = null,
-  sharedFilterDefs,
+  sharedFilterDefs = EMPTY_SHARED_FILTER_DEFS,
   onStageSelect,
   onStageCite,
   onStageSendCanvas,
@@ -286,7 +343,8 @@ export function IsolatedDomainPanel({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const lastForwardedActionIdRef = useRef<string | null>(null);
   const pinnedOpaqueOriginRef = useRef<RuntimeOrigin | null>(null);
-  const sharedFilterDefsRef = useRef(sharedFilterDefs);
+  const panelIdRef = useRef(panelId);
+  const sharedFilterDefsRef = useRef<readonly ReportFilterDef[]>(sharedFilterDefs);
   const onStageSelectRef = useRef(onStageSelect);
   const onStageCiteRef = useRef(onStageCite);
   const onStageSendCanvasRef = useRef(onStageSendCanvas);
@@ -296,12 +354,13 @@ export function IsolatedDomainPanel({
   const projectId = useWorkbench((state) => state.projectId);
 
   useEffect(() => {
+    panelIdRef.current = panelId;
     sharedFilterDefsRef.current = sharedFilterDefs;
     onStageSelectRef.current = onStageSelect;
     onStageCiteRef.current = onStageCite;
     onStageSendCanvasRef.current = onStageSendCanvas;
     onReturnRejectedRef.current = onReturnRejected;
-  }, [sharedFilterDefs, onStageSelect, onStageCite, onStageSendCanvas, onReturnRejected]);
+  }, [panelId, sharedFilterDefs, onStageSelect, onStageCite, onStageSendCanvas, onReturnRejected]);
 
   const safePanel = useMemo(() => {
     const trimmed = typeof url === 'string' ? url.trim() : '';
@@ -335,6 +394,17 @@ export function IsolatedDomainPanel({
     );
   }, [panelId, safePanel.origin, locale, projectId, payload]);
 
+  const sendInitRef = useRef(sendInit);
+  const lastSentInitRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    sendInitRef.current = sendInit;
+    if (ready && lastSentInitRef.current !== sendInit) {
+      lastSentInitRef.current = sendInit;
+      sendInit();
+    }
+  }, [ready, sendInit]);
+
   const forwardStageAction = useCallback((action: IsolatedPanelStageAction | null | undefined) => {
     if (!isValidReadOnlyStageAction(action)) return;
     if (lastForwardedActionIdRef.current === action.id) return;
@@ -357,42 +427,33 @@ export function IsolatedDomainPanel({
     setReady(false);
     lastForwardedActionIdRef.current = null;
     pinnedOpaqueOriginRef.current = null;
-    if (typeof window === 'undefined' || !safePanel.origin) return undefined;
-    const onMessage = (event: MessageEvent<unknown>) => {
-      dispatchIsolatedPanelMessage(event, {
-        panelId,
-        iframeWindow: iframeRef.current?.contentWindow ?? null,
-        expectedOrigin: safePanel.origin,
-        sharedFilterDefs: sharedFilterDefsRef.current,
-        pinnedOpaqueOriginRef,
-        onReady: () => {
-          setReady(true);
-          sendInit();
-        },
-        onNavigateRoute: (route) => {
-          useWorkbench.getState().setRoute(route);
-        },
-        onFocusNode: (nodeId) => {
-          useWorkbench.getState().setRoute('canvas');
-          useWorkbench.getState().focusNode(nodeId);
-        },
-        onStageSelect: (evt) => {
-          onStageSelectRef.current?.(evt);
-        },
-        onStageCite: (evt) => {
-          onStageCiteRef.current?.(evt);
-        },
-        onStageSendCanvas: (evt) => {
-          onStageSendCanvasRef.current?.(evt);
-        },
-        onReturnRejected: (info) => {
-          onReturnRejectedRef.current?.(info);
-        },
-      });
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [panelId, safePanel.origin, sendInit]);
+    lastSentInitRef.current = null;
+    if (typeof window === 'undefined' || !safePanel.src || !safePanel.origin) return undefined;
+    return attachIsolatedPanelBridge(window, {
+      expectedOrigin: safePanel.origin,
+      getIframeWindow: () => iframeRef.current?.contentWindow ?? null,
+      panelIdRef,
+      sharedFilterDefsRef,
+      pinnedOpaqueOriginRef,
+      onReady: () => {
+        setReady(true);
+        const latestInit = sendInitRef.current;
+        lastSentInitRef.current = latestInit;
+        latestInit();
+      },
+      onNavigateRoute: (route) => {
+        useWorkbench.getState().setRoute(route);
+      },
+      onFocusNode: (nodeId) => {
+        useWorkbench.getState().setRoute('canvas');
+        useWorkbench.getState().focusNode(nodeId);
+      },
+      onStageSelectRef,
+      onStageCiteRef,
+      onStageSendCanvasRef,
+      onReturnRejectedRef,
+    });
+  }, [safePanel.src, safePanel.origin]);
 
   useEffect(() => {
     if (!ready || !stageAction) return;

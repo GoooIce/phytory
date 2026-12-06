@@ -194,8 +194,18 @@ export function CanvasRightDrawer({
     () => resolveNodeReplayContext(node, effectiveWorkspaceId),
     [node, effectiveWorkspaceId],
   );
-  const replayWsKey = stageWorkspaceKey(replayContext?.workspaceId ?? effectiveWorkspaceId);
+  const replayWorkspaceId = replayContext?.workspaceId ?? null;
+  const replayWsKey = stageWorkspaceKey(replayWorkspaceId ?? effectiveWorkspaceId);
   const replayStageSlice = useSessionStageStore((state) => state.byWorkspace[replayWsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
+
+  // Lightweight read-only Analysis Index fingerprint probe on mount / workspace change
+  // so cold Canvas opens and post-rebuild opens reflect live index diffs without mutating state.
+  useEffect(() => {
+    if (typeof window === 'undefined' || readOnly || node.data.archived || !replayWorkspaceId) return;
+    void useSessionStageStore.getState().probeWorkspaceStageIndex(replayWorkspaceId, {
+      forceRefresh: true,
+    });
+  }, [readOnly, node.data.archived, node.id, replayWorkspaceId]);
   const currentWorkspaceIndexFingerprint = useMemo(() => {
     if (!replayContext) return null;
     const cardMatch = replayContext.reportId

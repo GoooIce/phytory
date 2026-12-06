@@ -916,7 +916,7 @@ function validateSafeWorkspaceRelativePath(rawPath, { label = 'path', allowedExt
   return { ok: true, path: trimmed, segments };
 }
 
-function validateFocusEntityObject(raw, { label = 'focusedEntity', allowNull = true } = {}) {
+export function validateFocusEntityObject(raw, { label = 'focusedEntity', allowNull = true } = {}) {
   if (raw === null) {
     return allowNull
       ? { ok: true, entity: null }
@@ -1030,7 +1030,7 @@ function validateSharedFilterValueLoose(key, val) {
   return { ok: false, error: `Filter "${key}" has unsupported value type` };
 }
 
-function validateSharedFiltersMap(rawFilters, { label = 'sharedFilters', filterDefs = null } = {}) {
+export function validateSharedFiltersMap(rawFilters, { label = 'sharedFilters', filterDefs = null, partial = false } = {}) {
   if (!isPlainObject(rawFilters) || hasUnsafeTree(rawFilters, { maxDepth: 6, maxNodes: 512, forbidDynamicKeys: true })) {
     return { ok: false, error: `${label} must be a safe plain object` };
   }
@@ -1041,8 +1041,8 @@ function validateSharedFiltersMap(rawFilters, { label = 'sharedFilters', filterD
   if (entries.length > MAX_REPORT_FILTERS) {
     return { ok: false, error: `${label} supports at most ${MAX_REPORT_FILTERS} filter entries` };
   }
-  if (Array.isArray(filterDefs) && filterDefs.length > 0) {
-    const checked = validateReportFilterValues(filterDefs, rawFilters);
+  if (Array.isArray(filterDefs)) {
+    const checked = validateReportFilterValues(filterDefs, rawFilters, { partial });
     if (!checked.ok) return { ok: false, error: checked.error };
     return { ok: true, filters: checked.values };
   }
@@ -2263,7 +2263,8 @@ export function validateReportFilterDefs(filters) {
 /**
  * Fail-closed validation and normalization of runtime filter values against filter definitions.
  */
-export function validateReportFilterValues(filterDefs, rawValues) {
+export function validateReportFilterValues(filterDefs, rawValues, options = {}) {
+  const partial = options?.partial === true;
   const defsCheck = validateReportFilterDefs(filterDefs);
   if (!defsCheck.ok) {
     return { ok: false, error: defsCheck.error };
@@ -2288,6 +2289,9 @@ export function validateReportFilterValues(filterDefs, rawValues) {
   const values = {};
   for (const def of defs) {
     const hasExplicit = Object.hasOwn(input, def.key) && input[def.key] !== undefined;
+    if (partial && !hasExplicit) {
+      continue;
+    }
     const candidate = hasExplicit ? input[def.key] : def.defaultValue;
 
     if (
@@ -2299,7 +2303,11 @@ export function validateReportFilterValues(filterDefs, rawValues) {
       if (def.required) {
         return { ok: false, error: `Missing required filter "${def.key}"` };
       }
-      if (def.type === 'multiselect' && Array.isArray(candidate) && candidate.length === 0) {
+      if (partial && candidate === null) {
+        values[def.key] = null;
+      } else if (partial && def.type === 'text' && candidate === '') {
+        values[def.key] = '';
+      } else if (def.type === 'multiselect' && Array.isArray(candidate) && candidate.length === 0) {
         values[def.key] = [];
       }
       continue;
@@ -3745,20 +3753,9 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
         if (!FILTER_KEY_RE.test(k)) {
           return { ok: false, error: `Invalid filter key "${k}" in set_report_filters` };
         }
-        if (v === null) {
-          normalizedFilters[k] = null;
-        } else if (typeof v === 'boolean') {
-          normalizedFilters[k] = v;
-        } else if (typeof v === 'number' && Number.isFinite(v)) {
-          normalizedFilters[k] = v;
-        } else if (typeof v === 'string') {
-          if (v.length > 256 || STRICT_CONTROL_CHAR_RE.test(v) || containsUnsafeHtmlOrScript(v)) {
-            return { ok: false, error: `Filter "${k}" contains unsafe or oversized string value` };
-          }
-          normalizedFilters[k] = v.trim();
-        } else {
-          return { ok: false, error: `Filter "${k}" must be a primitive string, number, boolean, or null` };
-        }
+        const valCheck = validateSharedFilterValueLoose(k, v);
+        if (!valCheck.ok) return { ok: false, error: valCheck.error };
+        normalizedFilters[k] = valCheck.value;
       }
     }
 
@@ -3798,6 +3795,7 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
       const filtersCheck = validateSharedFiltersMap(rawFiltersInput, {
         label: 'set_shared_filters.filters',
         filterDefs: options.sharedFilterDefs ?? options.filterDefs ?? null,
+        partial: rawAction.replace !== true,
       });
       if (!filtersCheck.ok) return { ok: false, error: filtersCheck.error };
       normalizedFilters = filtersCheck.filters;
@@ -4349,6 +4347,7 @@ export function validateIsolatedPanelReturnMessage(rawMessage, options = {}) {
       const sfCheck = validateSharedFiltersMap(rawMessage.sharedFilters, {
         label: 'sharedFilters',
         filterDefs: options?.sharedFilterDefs ?? null,
+        partial: true,
       });
       if (!sfCheck.ok) return { ok: false, error: sfCheck.error };
       sharedFilters = sfCheck.filters;

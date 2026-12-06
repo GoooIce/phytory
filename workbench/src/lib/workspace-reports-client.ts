@@ -87,6 +87,7 @@ export interface VariableDictionarySlice {
   offset: number;
   limit: number;
   truncated: boolean;
+  hasMore: boolean;
   defaultMissingCodes: SemanticMissingCodeDef[];
   groups: string[];
   variables: VariableDictionaryEntry[];
@@ -407,6 +408,15 @@ function normalizeVariableDictionarySlice(raw: unknown): VariableDictionarySlice
     ? rec.returnedVariables
     : variables.length;
 
+  const offset = typeof rec.offset === 'number' && Number.isFinite(rec.offset)
+    ? Math.max(0, Math.trunc(rec.offset))
+    : 0;
+  const limit = typeof rec.limit === 'number' && Number.isFinite(rec.limit)
+    ? Math.max(1, Math.trunc(rec.limit))
+    : Math.max(variables.length, 100);
+  const truncated = rec.truncated === true || offset + variables.length < matchedVariables;
+  const hasMore = rec.hasMore === true || truncated;
+
   return {
     id,
     title,
@@ -415,9 +425,10 @@ function normalizeVariableDictionarySlice(raw: unknown): VariableDictionarySlice
     totalVariables,
     matchedVariables,
     returnedVariables,
-    offset: typeof rec.offset === 'number' && Number.isFinite(rec.offset) ? rec.offset : 0,
-    limit: typeof rec.limit === 'number' && Number.isFinite(rec.limit) ? rec.limit : Math.max(variables.length, 100),
-    truncated: rec.truncated === true,
+    offset,
+    limit,
+    truncated,
+    hasMore,
     defaultMissingCodes,
     groups,
     variables,
@@ -726,23 +737,28 @@ export function createWorkspaceReportsClient(
       const variableDictionary = normalizeVariableDictionarySlice(payload.variableDictionary);
       const variableDictionaries = normalizeVariableDictionarySummaries(payload.variableDictionaries);
 
-      bucket.schemaVersion = schemaVersion;
-      bucket.workspaceId = normalizedWsId;
-      bucket.workspaceBound = workspaceBound;
-      bucket.cards = normalizedCards;
-      bucket.presets = presets;
-      bucket.stageViews = stageViews;
-      bucket.defaultStageViewId = defaultStageViewId;
-      bucket.sharedFilters = sharedFilters;
-      bucket.focusEntityKey = focusEntityKey;
-      bucket.excludeSemanticMissingDefault = excludeSemanticMissingDefault;
-      bucket.analysisIndexFingerprint = analysisIndexFingerprint;
-      bucket.analysisIndex = analysisIndex;
-      bucket.analysisIndexes = analysisIndexes;
-      bucket.variableDictionary = variableDictionary;
-      bucket.variableDictionaries = variableDictionaries;
-      bucket.warnings = warnings;
-      if (!hasDictQueryParams) {
+      const responseWorkspaceId = typeof payload.workspaceId === 'string' && payload.workspaceId.trim()
+        ? payload.workspaceId.trim()
+        : normalizedWsId;
+      const workspaceMatches = !normalizedWsId || !responseWorkspaceId || responseWorkspaceId === normalizedWsId;
+
+      if (workspaceMatches && !hasDictQueryParams) {
+        bucket.schemaVersion = schemaVersion;
+        bucket.workspaceId = responseWorkspaceId;
+        bucket.workspaceBound = workspaceBound;
+        bucket.cards = normalizedCards;
+        bucket.presets = presets;
+        bucket.stageViews = stageViews;
+        bucket.defaultStageViewId = defaultStageViewId;
+        bucket.sharedFilters = sharedFilters;
+        bucket.focusEntityKey = focusEntityKey;
+        bucket.excludeSemanticMissingDefault = excludeSemanticMissingDefault;
+        bucket.analysisIndexFingerprint = analysisIndexFingerprint;
+        bucket.analysisIndex = analysisIndex;
+        bucket.analysisIndexes = analysisIndexes;
+        bucket.variableDictionary = variableDictionary;
+        bucket.variableDictionaries = variableDictionaries;
+        bucket.warnings = warnings;
         bucket.listFetchedAt = now;
       }
 
@@ -750,7 +766,7 @@ export function createWorkspaceReportsClient(
         ok: true,
         status: response.status,
         schemaVersion,
-        workspaceId: normalizedWsId,
+        workspaceId: responseWorkspaceId,
         workspaceBound,
         cards: normalizedCards,
         presets,

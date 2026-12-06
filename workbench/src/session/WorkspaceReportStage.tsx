@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   FocusedEntityRef,
   ReportFilterDef,
@@ -33,6 +33,7 @@ import {
   useSessionStageStore,
   type SelectedVariableRef,
   type StageCategory,
+  type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { HydratedStageViewDef } from '../lib/workspace-reports-client.ts';
@@ -358,6 +359,7 @@ export function WorkspaceReportStage({
   const canvasNodes = useWorkbench((state) => state.nodes);
   const slice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
   const loadWorkspaceStage = useSessionStageStore((state) => state.loadWorkspaceStage);
+  const queryVariableDictionary = useSessionStageStore((state) => state.queryVariableDictionary);
   const queryReportCard = useSessionStageStore((state) => state.queryReportCard);
   const setCategory = useSessionStageStore((state) => state.setCategory);
   const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
@@ -383,7 +385,10 @@ export function WorkspaceReportStage({
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
 
   useEffect(() => {
-    void loadWorkspaceStage(workspaceId);
+    const hasPendingReplay = Boolean(
+      useSessionStageStore.getState().getWorkspaceSlice(workspaceId).pendingViewReplay,
+    );
+    void loadWorkspaceStage(workspaceId, { forceRefresh: hasPendingReplay });
   }, [workspaceId, loadWorkspaceStage]);
 
   // Merge hydrated stageViews with registered domain stageViews before `/list` settles
@@ -619,9 +624,26 @@ export function WorkspaceReportStage({
     void setSelectedVariable(workspaceId, variable, { focusAsEntity: true, debounceMs: 0 });
   };
 
+  const handleQueryVariableDictionary = useCallback(
+    (options: Omit<VariableDictionaryQueryOptions, 'client'>) => {
+      void queryVariableDictionary(workspaceId, options);
+    },
+    [queryVariableDictionary, workspaceId],
+  );
+
   const handleIsolatedStageSelect = (event: IsolatedPanelStageSelectEvent) => {
     if (event.sharedFilters !== undefined) {
-      void setSharedFilters(workspaceId, event.sharedFilters, { debounceMs: 0, refresh: true });
+      const declaredKeys = new Set(effectiveSharedFilterDefs.map((def) => def.key));
+      const undeclaredKeys = Object.keys(event.sharedFilters).filter((key) => !declaredKeys.has(key));
+      if (undeclaredKeys.length > 0) {
+        handleIsolatedReturnRejected({
+          panelId: event.panelId,
+          type: event.type,
+          error: `Unknown filter key "${undeclaredKeys[0]}"`,
+        });
+      } else {
+        void setSharedFilters(workspaceId, event.sharedFilters, { debounceMs: 0, refresh: true });
+      }
     }
     if (event.focusEntity !== undefined) {
       void setFocusedEntity(workspaceId, event.focusEntity, { debounceMs: 0, refresh: true });
@@ -972,6 +994,8 @@ export function WorkspaceReportStage({
             cardId="workspace-dictionary"
             payload={slice.variableDictionary}
             workspaceDictionary={slice.variableDictionary}
+            dictionaryLoading={slice.variableDictionaryLoading}
+            onQueryVariableDictionary={handleQueryVariableDictionary}
             focused
             locale={locale}
             selectedVariable={slice.selectedVariable}
@@ -1243,6 +1267,8 @@ export function WorkspaceReportStage({
             selectedVariable={slice.selectedVariable}
             excludeSemanticMissing={hasSemanticMissingControl ? slice.excludeSemanticMissing : undefined}
             workspaceDictionary={slice.variableDictionary}
+            dictionaryLoading={slice.variableDictionaryLoading}
+            onQueryVariableDictionary={handleQueryVariableDictionary}
             entityKeyHint={stageEntityKeyHint}
             locale={locale}
             onBack={() => focusReport(workspaceId, null)}
@@ -1307,6 +1333,8 @@ export function WorkspaceReportStage({
                 selectedVariable={slice.selectedVariable}
                 excludeSemanticMissing={hasSemanticMissingControl ? slice.excludeSemanticMissing : undefined}
                 workspaceDictionary={slice.variableDictionary}
+                dictionaryLoading={slice.variableDictionaryLoading}
+                onQueryVariableDictionary={handleQueryVariableDictionary}
                 entityKeyHint={stageEntityKeyHint}
                 locale={locale}
                 onFocus={handleFocusCard}

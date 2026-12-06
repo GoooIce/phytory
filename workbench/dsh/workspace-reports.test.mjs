@@ -1124,3 +1124,139 @@ test('ADR-0020 /list loads indexes/ & dictionaries/ subdirectories and rejects s
   assert.equal(res.json.stageViews.length, 0)
   assert.ok(res.json.warnings.some((w) => w.includes('stage.json')))
 })
+
+test('ADR-0020 /query merges domain-pack stageViews sharedFilters, allows subset queries with unrelated required filters, and rejects undeclared keys (Finding 6)', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-f6-'))
+  const wsZeroDir = await mkdtemp(join(tmpdir(), 'phytory-reports-v2-f6-zero-'))
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+  t.after(() => rm(wsZeroDir, { recursive: true, force: true }))
+
+  await mkdir(join(wsDir, '.phytory', 'index'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true })
+  await mkdir(join(wsZeroDir, '.phytory', 'index'), { recursive: true })
+  await mkdir(join(wsZeroDir, '.phytory', 'reports'), { recursive: true })
+
+  for (const dir of [wsDir, wsZeroDir]) {
+    const db = new DatabaseSync(join(dir, '.phytory', 'index', 'items.sqlite'))
+    db.exec('CREATE TABLE items (id TEXT, pack_tier TEXT, age INTEGER)')
+    db.exec("INSERT INTO items VALUES ('I1', 'T1', 50), ('I2', 'T2', 70)")
+    db.close()
+  }
+
+  // Workspace declares a REQUIRED filter `cohort` and an optional range filter `age` with defaultValue
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'stage.json'),
+    JSON.stringify({
+      schemaVersion: 'workspace-report-stage/2',
+      sharedFilters: [
+        {
+          key: 'cohort',
+          label: '队列',
+          type: 'select',
+          required: true,
+          options: [{ value: 'A', label: 'A' }, { value: 'B', label: 'B' }],
+        },
+        {
+          key: 'age',
+          label: '年龄',
+          type: 'range',
+          required: false,
+          defaultValue: { min: 40, max: 60 },
+          min: 18,
+          max: 100,
+        },
+      ],
+      stageViews: [{ id: 'ws-main', title: '工作区视角', sharedFilters: [] }],
+    }),
+    'utf8',
+  )
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'pack-tier-card.json'),
+    JSON.stringify({
+      id: 'pack-tier-card',
+      title: '领域视角过滤卡片',
+      sourcePath: '.phytory/index/items.sqlite',
+      sql: 'SELECT id, pack_tier, age FROM items WHERE (:pack_tier IS NULL OR pack_tier = :pack_tier) AND (:age_min IS NULL OR age >= :age_min) AND (:age_max IS NULL OR age <= :age_max) ORDER BY id',
+      subscribesTo: { sharedFilters: ['pack_tier', 'age'] },
+    }),
+    'utf8',
+  )
+
+  await writeFile(
+    join(wsZeroDir, '.phytory', 'reports', 'plain-card.json'),
+    JSON.stringify({
+      id: 'plain-card',
+      title: '无共享筛选卡片',
+      sourcePath: '.phytory/index/items.sqlite',
+      sql: 'SELECT id FROM items ORDER BY id',
+    }),
+    'utf8',
+  )
+
+  const domainStageViews = [
+    {
+      id: 'pack-view',
+      title: '领域扩展视角',
+      sharedFilters: [
+        {
+          key: 'pack_tier',
+          label: '领域分层',
+          type: 'select',
+          required: false,
+          options: [{ value: 'T1', label: 'T1' }, { value: 'T2', label: 'T2' }],
+        },
+      ],
+      readOnly: true,
+    },
+  ]
+
+  const handler = createWorkspaceReportsHandler(
+    makeCtx({ workspaces: { wsF6: { id: 'wsF6', path: wsDir } } }),
+    { getDomainStageViews: () => domainStageViews },
+  )
+
+  // /list exposes workspace + domain-pack sharedFilters
+  const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsF6'))
+  assert.equal(listRes.status, 200)
+  assert.deepEqual(listRes.json.sharedFilters.map((f) => f.key), ['cohort', 'age', 'pack_tier'])
+
+  // Subset /query using ONLY domain-pack filter `pack_tier` succeeds (does NOT fail on unrelated required `cohort`,
+  // and does NOT silently inject untouched `age` defaultValue { min: 40, max: 60 } which would hide I2 if T2)
+  const queryPackTier = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsF6',
+    reportId: 'pack-tier-card',
+    sharedFilters: { pack_tier: 'T2' },
+  }))
+  assert.equal(queryPackTier.status, 200, JSON.stringify(queryPackTier.json))
+  assert.deepEqual(queryPackTier.json.table.rows.map((r) => r.id), ['I2'])
+
+  // Explicit null clear on optional range filter `age` succeeds without triggering unrelated required `cohort`
+  const queryClearAge = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsF6',
+    reportId: 'pack-tier-card',
+    sharedFilters: { age: null },
+  }))
+  assert.equal(queryClearAge.status, 200, JSON.stringify(queryClearAge.json))
+  assert.equal(queryClearAge.json.table.rows.length, 2)
+
+  // Invalid option for domain-pack filter `pack_tier` is rejected with 400
+  const badOption = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsF6',
+    reportId: 'pack-tier-card',
+    sharedFilters: { pack_tier: 'NOT_A_TIER' },
+  }))
+  assert.equal(badOption.status, 400)
+
+  // Workspace with zero declared shared filters (and zero domain stageViews) fails closed on undeclared keys
+  const zeroHandler = createWorkspaceReportsHandler(
+    makeCtx({ workspaces: { wsZero: { id: 'wsZero', path: wsZeroDir } } }),
+    { getDomainStageViews: () => [] },
+  )
+  const undeclared = await callHandler(zeroHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsZero',
+    reportId: 'plain-card',
+    sharedFilters: { sneaky: 'x' },
+  }))
+  assert.equal(undeclared.status, 400)
+})

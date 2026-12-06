@@ -21,6 +21,8 @@ import {
   validateReadOnlyReportSql,
   validateReportFilterDefs,
   validateReportFilterValues,
+  validateFocusEntityObject,
+  validateSharedFiltersMap,
   validateReportSlug,
   validateStageAction,
   validateStageContextChipPayload,
@@ -1018,4 +1020,184 @@ test('validateStageContextChipPayload and validateCanvasReplayContext enforce li
     }).ok,
     false,
   );
+});
+
+test('protocol filter parity: set_report_filters supports multiselect/range, partial mode preserves null without defaults/unrelated required, and empty sharedFilterDefs fails closed (Finding 3)', () => {
+  const filterDefsRes = validateReportFilterDefs([
+    {
+      key: 'cohort',
+      label: '队列',
+      type: 'select',
+      required: true,
+      options: [
+        { value: 'A', label: 'A' },
+        { value: 'B', label: 'B' },
+      ],
+    },
+    {
+      key: 'sites',
+      label: '中心',
+      type: 'multiselect',
+      required: false,
+      defaultValue: ['S1'],
+      options: [
+        { value: 'S1', label: 'S1' },
+        { value: 'S2', label: 'S2' },
+      ],
+    },
+    {
+      key: 'age',
+      label: '年龄',
+      type: 'range',
+      required: false,
+      defaultValue: { min: 40, max: 80 },
+      min: 18,
+      max: 100,
+    },
+  ]);
+  assert.equal(filterDefsRes.ok, true);
+  const defs = filterDefsRes.filters;
+
+  // 1. set_report_filters supports string[] and { min, max } both WITHOUT and WITH filterDefs
+  const looseReportFilters = validateStageAction({
+    action: 'set_report_filters',
+    reportId: 'cohort-qc',
+    filters: {
+      sites: ['S1', 'S2'],
+      age: { min: 45, max: 75 },
+      note: null,
+    },
+  });
+  assert.equal(looseReportFilters.ok, true, looseReportFilters.ok ? '' : looseReportFilters.error);
+  assert.deepEqual(looseReportFilters.action.filters, {
+    sites: ['S1', 'S2'],
+    age: { min: 45, max: 75 },
+    note: null,
+  });
+
+  // Malformed range / non-string array still rejected without filterDefs
+  assert.equal(
+    validateStageAction({
+      action: 'set_report_filters',
+      reportId: 'cohort-qc',
+      filters: { age: { min: 90, max: 40 } },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateStageAction({
+      action: 'set_report_filters',
+      reportId: 'cohort-qc',
+      filters: { bad: { nested: true } },
+    }).ok,
+    false,
+  );
+
+  const typedReportFilters = validateStageAction(
+    {
+      action: 'set_report_filters',
+      reportId: 'cohort-qc',
+      filters: { cohort: 'A', sites: ['S2'], age: { min: 50, max: 70 } },
+    },
+    { filterDefs: defs },
+  );
+  assert.equal(typedReportFilters.ok, true, typedReportFilters.ok ? '' : typedReportFilters.error);
+  assert.deepEqual(typedReportFilters.action.filters, {
+    cohort: 'A',
+    sites: ['S2'],
+    age: { min: 50, max: 70 },
+  });
+
+  // 2. partial: true on validateReportFilterValues & validateSharedFiltersMap:
+  //    - preserves explicit null to allow clearing
+  //    - does NOT inject untouched defaults (sites, age)
+  //    - does NOT fail because unrelated filter `cohort` is required: true
+  const partialRes = validateReportFilterValues(defs, { age: null }, { partial: true });
+  assert.equal(partialRes.ok, true, partialRes.ok ? '' : partialRes.error);
+  assert.deepEqual(partialRes.values, { age: null });
+  assert.equal(Object.hasOwn(partialRes.values, 'sites'), false);
+  assert.equal(Object.hasOwn(partialRes.values, 'cohort'), false);
+
+  const partialMapRes = validateSharedFiltersMap(
+    { sites: ['S2'], age: null },
+    { filterDefs: defs, partial: true },
+  );
+  assert.equal(partialMapRes.ok, true, partialMapRes.ok ? '' : partialMapRes.error);
+  assert.deepEqual(partialMapRes.filters, { sites: ['S2'], age: null });
+
+  // Clearing a required key itself with explicit null still fails
+  assert.equal(validateReportFilterValues(defs, { cohort: null }, { partial: true }).ok, false);
+  // Unknown key still fails in partial mode
+  assert.equal(validateReportFilterValues(defs, { undeclared: 'x' }, { partial: true }).ok, false);
+
+  // 3. set_shared_filters partial patch (replace !== true) preserves null & ignores unrelated required/defaults
+  const sharedPatch = validateStageAction(
+    {
+      action: 'set_shared_filters',
+      filters: { age: null },
+    },
+    { sharedFilterDefs: defs },
+  );
+  assert.equal(sharedPatch.ok, true, sharedPatch.ok ? '' : sharedPatch.error);
+  assert.deepEqual(sharedPatch.action.filters, { age: null });
+
+  // set_shared_filters with replace: true still requires full validation (cohort is required)
+  const sharedReplaceMissingReq = validateStageAction(
+    {
+      action: 'set_shared_filters',
+      replace: true,
+      filters: { sites: ['S2'] },
+    },
+    { sharedFilterDefs: defs },
+  );
+  assert.equal(sharedReplaceMissingReq.ok, false);
+
+  // 4. phytory:stage-select partial patch preserves null & ignores unrelated required/defaults
+  const panelPatch = validateIsolatedPanelReturnMessage(
+    {
+      type: 'phytory:stage-select',
+      panelId: 'network-mini',
+      sharedFilters: { age: null, sites: ['S2'] },
+    },
+    { expectedPanelId: 'network-mini', sharedFilterDefs: defs },
+  );
+  assert.equal(panelPatch.ok, true, panelPatch.ok ? '' : panelPatch.error);
+  assert.deepEqual(panelPatch.event.sharedFilters, { age: null, sites: ['S2'] });
+
+  // 5. Explicit empty sharedFilterDefs: [] strictly rejects any undeclared sharedFilters keys (fail-closed!)
+  assert.equal(
+    validateSharedFiltersMap({ sneaky: 'x' }, { filterDefs: [], partial: true }).ok,
+    false,
+  );
+  assert.equal(
+    validateSharedFiltersMap({}, { filterDefs: [], partial: true }).ok,
+    true,
+  );
+  assert.equal(
+    validateIsolatedPanelReturnMessage(
+      {
+        type: 'phytory:stage-select',
+        panelId: 'network-mini',
+        sharedFilters: { sneaky: 'x' },
+      },
+      { expectedPanelId: 'network-mini', sharedFilterDefs: [] },
+    ).ok,
+    false,
+  );
+  assert.equal(
+    validateStageAction(
+      {
+        action: 'set_shared_filters',
+        filters: { sneaky: 'x' },
+      },
+      { sharedFilterDefs: [] },
+    ).ok,
+    false,
+  );
+
+  // 6. Exported validateFocusEntityObject validates clean entity and rejects bad fields
+  const focusOk = validateFocusEntityObject({ key: 'subject_id', value: 'S-1', label: 'Subject 1' });
+  assert.equal(focusOk.ok, true);
+  assert.deepEqual(focusOk.entity, { key: 'subject_id', value: 'S-1', label: 'Subject 1' });
+  assert.equal(validateFocusEntityObject({ key: 'subject_id', value: 'S-1', extra: 1 }).ok, false);
 });

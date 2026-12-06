@@ -27,19 +27,19 @@ import { promisify } from 'node:util'
 import { zstdDecompressSync } from 'node:zlib'
 import {
   DEFAULT_REPORT_QUERY_ROWS,
-  FILTER_KEY_RE,
   MAX_REPORT_QUERY_ROWS,
   REPORT_ID_RE,
   STAGE_ACTION_SCHEMA_VERSION,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   canonicalizeReportFilters,
-  containsUnsafeHtmlOrScript,
   normalizeReportStageCard,
   resolveVariableMissingCodes,
   validateAnalysisIndexManifest,
+  validateFocusEntityObject,
   validateReadOnlyReportSql,
   validateReportFilterValues,
   validateReportSlug,
+  validateSharedFiltersMap,
   validateStageAction,
   validateStageViewDef,
   validateVariableDictionary,
@@ -1069,6 +1069,7 @@ function sliceVariableDictionary(dict, { query = '', group = '', offset = 0, lim
   })
 
   const sliced = filtered.slice(safeOffset, safeOffset + safeLimit)
+  const hasMore = safeOffset + sliced.length < filtered.length
   return {
     id: dict.id,
     title: dict.title,
@@ -1079,7 +1080,8 @@ function sliceVariableDictionary(dict, { query = '', group = '', offset = 0, lim
     returnedVariables: sliced.length,
     offset: safeOffset,
     limit: safeLimit,
-    truncated: safeOffset + sliced.length < filtered.length,
+    truncated: hasMore,
+    hasMore,
     defaultMissingCodes: dict.defaultMissingCodes,
     groups: allGroups,
     variables: sliced,
@@ -1114,6 +1116,18 @@ function collectMissingCodesByColumn(dictionaries, preset) {
   return out
 }
 
+function mergeStageViewsWithDomainViews(workspaceStageViews, domainStageViews, workspaceSignals) {
+  const merged = [...(workspaceStageViews ?? [])]
+  const seenIds = new Set(merged.map((v) => v.id))
+  for (const packView of domainStageViews ?? []) {
+    if (!matchesPresetWorkspaceSignals(packView, workspaceSignals)) continue
+    if (seenIds.has(packView.id)) continue
+    seenIds.add(packView.id)
+    merged.push(packView)
+  }
+  return merged
+}
+
 function collectAllSharedFilterDefs(stageConfig, stageViews) {
   const byKey = new Map()
   for (const f of stageConfig?.sharedFilters ?? []) {
@@ -1128,92 +1142,21 @@ function collectAllSharedFilterDefs(stageConfig, stageViews) {
 }
 
 function validateQueryFocusedEntity(raw) {
-  if (raw === undefined || raw === null) return { ok: true, entity: null }
-  if (!isPlainObject(raw) || containsUnsafeHtmlOrScript(raw)) {
-    return { ok: false, error: 'focusedEntity must be a safe plain object or null' }
-  }
-  for (const k of Object.keys(raw)) {
-    if (k !== 'key' && k !== 'value' && k !== 'label') {
-      return { ok: false, error: `focusedEntity contains unsupported field "${k}"` }
-    }
-  }
-  const key = typeof raw.key === 'string' ? raw.key.trim() : ''
-  if (!key || !FILTER_KEY_RE.test(key)) {
-    return { ok: false, error: 'focusedEntity.key is invalid' }
-  }
-  let value = ''
-  if (typeof raw.value === 'string') {
-    value = raw.value.trim()
-  } else if (typeof raw.value === 'number' && Number.isFinite(raw.value)) {
-    value = String(raw.value)
-  }
-  if (!value || value.length > 128) {
-    return { ok: false, error: 'focusedEntity.value must be a non-empty string or finite number (<= 128 chars)' }
-  }
-  let label
-  if (raw.label !== undefined) {
-    if (typeof raw.label !== 'string' || !raw.label.trim() || raw.label.trim().length > 160) {
-      return { ok: false, error: 'focusedEntity.label is invalid' }
-    }
-    label = raw.label.trim()
-  }
-  return {
-    ok: true,
-    entity: { key, value, ...(label ? { label } : {}) },
-  }
+  if (raw === undefined) return { ok: true, entity: null }
+  return validateFocusEntityObject(raw, { label: 'focusedEntity', allowNull: true })
 }
 
 function validateQuerySharedFilters(rawSharedFilters, declaredDefs) {
   if (rawSharedFilters === undefined || rawSharedFilters === null) {
     return { ok: true, values: {} }
   }
-  if (!isPlainObject(rawSharedFilters) || containsUnsafeHtmlOrScript(rawSharedFilters)) {
-    return { ok: false, error: 'sharedFilters must be a safe plain object' }
-  }
-  if (Array.isArray(declaredDefs) && declaredDefs.length > 0) {
-    const check = validateReportFilterValues(declaredDefs, rawSharedFilters)
-    if (!check.ok) return { ok: false, error: check.error }
-    return { ok: true, values: check.values }
-  }
-  const entries = Object.entries(rawSharedFilters)
-  if (entries.length > 16) {
-    return { ok: false, error: 'sharedFilters supports at most 16 entries' }
-  }
-  const values = {}
-  for (const [k, v] of entries) {
-    if (!FILTER_KEY_RE.test(k)) {
-      return { ok: false, error: `Invalid shared filter key "${k}"` }
-    }
-    if (v === null) {
-      values[k] = null
-    } else if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
-      values[k] = v
-    } else if (typeof v === 'string' && v.length <= 256) {
-      values[k] = v.trim()
-    } else if (Array.isArray(v) && v.length <= 100) {
-      if (v.length === 2 && typeof v[0] === 'number' && typeof v[1] === 'number' && Number.isFinite(v[0]) && Number.isFinite(v[1]) && v[0] <= v[1]) {
-        values[k] = { min: v[0], max: v[1] }
-      } else if (v.every((item) => typeof item === 'string' && item.trim().length > 0 && item.length <= 128)) {
-        values[k] = v.map((item) => item.trim())
-      } else {
-        return { ok: false, error: `Invalid array value for shared filter "${k}"` }
-      }
-    } else if (isPlainObject(v)) {
-      const okMin = v.min === undefined || v.min === null || (typeof v.min === 'number' && Number.isFinite(v.min))
-      const okMax = v.max === undefined || v.max === null || (typeof v.max === 'number' && Number.isFinite(v.max))
-      const validKeys = Object.keys(v).every((rk) => rk === 'min' || rk === 'max')
-      if (!validKeys || !okMin || !okMax || (typeof v.min === 'number' && typeof v.max === 'number' && v.min > v.max)) {
-        return { ok: false, error: `Invalid range value for shared filter "${k}"` }
-      }
-      values[k] = {
-        ...(typeof v.min === 'number' ? { min: v.min } : {}),
-        ...(typeof v.max === 'number' ? { max: v.max } : {}),
-      }
-    } else {
-      return { ok: false, error: `Unsupported value type for shared filter "${k}"` }
-    }
-  }
-  return { ok: true, values }
+  const check = validateSharedFiltersMap(rawSharedFilters, {
+    label: 'sharedFilters',
+    filterDefs: Array.isArray(declaredDefs) ? declaredDefs : null,
+    partial: true,
+  })
+  if (!check.ok) return { ok: false, error: check.error }
+  return { ok: true, values: check.filters }
 }
 
 function buildEffectiveQueryParams(preset, cardFilters, sharedFilters, focusedEntity, excludeSemanticMissing) {
@@ -1232,7 +1175,7 @@ function buildEffectiveQueryParams(preset, cardFilters, sharedFilters, focusedEn
   }
 
   for (const key of subscribedKeys) {
-    if (Object.hasOwn(sharedFilters, key) && sharedFilters[key] !== undefined) {
+    if (Object.hasOwn(sharedFilters, key) && sharedFilters[key] !== undefined && sharedFilters[key] !== null) {
       subscribedShared[key] = sharedFilters[key]
       assignFilterParam(key, sharedFilters[key])
     } else {
@@ -2382,14 +2325,11 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     }
 
     // Merge workspace stageViews + signal-matched domain-pack stageViews
-    const mergedStageViews = [...workspaceStageViews]
-    const seenMergedViewIds = new Set(mergedStageViews.map((v) => v.id))
-    for (const packView of getDomainStageViews()) {
-      if (!matchesPresetWorkspaceSignals(packView, workspaceSignals)) continue
-      if (seenMergedViewIds.has(packView.id)) continue
-      seenMergedViewIds.add(packView.id)
-      mergedStageViews.push(packView)
-    }
+    const mergedStageViews = mergeStageViewsWithDomainViews(
+      workspaceStageViews,
+      getDomainStageViews(),
+      workspaceSignals,
+    )
     const sharedFilters = collectAllSharedFilterDefs(stageConfig, mergedStageViews)
 
     // 5. Historical session artifacts (workspace-scoped when bound, or recent sessions when unbound)
@@ -2464,10 +2404,16 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       })
     }
 
+    const workspaceSignals = workspace ? await detectWorkspaceSignals(workspace.path) : []
     const stageAssets = workspace
       ? await loadWorkspaceStageAssets(workspace.path)
       : { stageConfig: null, stageViews: [], analysisIndexes: [], variableDictionaries: [], warnings: [] }
-    const allSharedFilterDefs = collectAllSharedFilterDefs(stageAssets.stageConfig, stageAssets.stageViews)
+    const mergedStageViews = mergeStageViewsWithDomainViews(
+      stageAssets.stageViews,
+      getDomainStageViews(),
+      workspaceSignals,
+    )
+    const allSharedFilterDefs = collectAllSharedFilterDefs(stageAssets.stageConfig, mergedStageViews)
     const sharedFilterCheck = validateQuerySharedFilters(body.sharedFilters, allSharedFilterDefs)
     if (!sharedFilterCheck.ok) {
       fail(400, sharedFilterCheck.error)

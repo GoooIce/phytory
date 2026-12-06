@@ -859,3 +859,152 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
   const noShift = computeDrawerRevealPan({ x: 0, y: -20, zoom: 1 }, { x: 80, y: 120, width: 380, height: 240 }, safeDocked);
   assert.equal(noShift, null);
 });
+
+test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/post-rebuild opens and post-load applyCanvasViewReplay detects offline rebuilds', async () => {
+  resetStores();
+  const wsId = 'ws-live-probe';
+  let currentServerFp = 'idx-fp-v1-a1b2c3d4';
+  let includeStageView = true;
+  let listCalls = 0;
+  const queryCalls: Array<{ reportId: string; forceRefresh?: boolean }> = [];
+
+  const sharedFilterDefs = [
+    {
+      key: 'site',
+      label: '中心',
+      type: 'select' as const,
+      required: false,
+      options: [{ value: 'SITE-01', label: 'SITE-01' }],
+    },
+  ];
+  const stageViewDef = {
+    id: 'cohort-overview',
+    title: '队列总览',
+    sharedFilters: sharedFilterDefs,
+    readOnly: true as const,
+  };
+
+  const mockClient = createWorkspaceReportsClient({
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.includes('/query')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { reportId: string; forceRefresh?: boolean };
+        queryCalls.push({ reportId: body.reportId, forceRefresh: body.forceRefresh });
+        return new Response(JSON.stringify({
+          ok: true,
+          cached: false,
+          stale: false,
+          fingerprint: 'file-fp-live',
+          analysisIndexFingerprint: currentServerFp,
+          card: sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp }),
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      listCalls += 1;
+      return new Response(JSON.stringify({
+        schemaVersion: 'workspace-report-stage/2',
+        workspaceId: wsId,
+        workspaceBound: true,
+        cards: [sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp })],
+        presets: { domainPackCount: 0, workspaceLocalCount: 1 },
+        stageViews: includeStageView ? [stageViewDef] : [],
+        defaultStageViewId: includeStageView ? 'cohort-overview' : null,
+        sharedFilters: sharedFilterDefs,
+        excludeSemanticMissingDefault: true,
+        analysisIndexFingerprint: currentServerFp,
+        analysisIndexes: [
+          {
+            id: 'cohort-idx',
+            indexPath: '.phytory/analysis-index/cohort.duckdb',
+            engine: 'duckdb',
+            declaredFingerprint: currentServerFp,
+            effectiveFingerprint: currentServerFp,
+            stale: false,
+            exists: true,
+          },
+        ],
+        variableDictionaries: [],
+        warnings: [],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+
+  // 1. Cold Canvas open: workspace has NOT been loaded yet; probeWorkspaceStageIndex populates live fingerprint without setting loading
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).analysisIndexFingerprint, null);
+  const coldProbe = await useSessionStageStore.getState().probeWorkspaceStageIndex(wsId, { client: mockClient });
+  assert.equal(coldProbe.ok, true);
+  assert.equal(listCalls, 1);
+  const afterCold = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(afterCold.loading, false);
+  assert.equal(afterCold.loadedOnce, true);
+  assert.equal(afterCold.analysisIndexFingerprint, 'idx-fp-v1-a1b2c3d4');
+
+  // Seed user state so we verify probe preserves user filters/focus while updating index fingerprint
+  useSessionStageStore.getState().seedStageState(wsId, {
+    sharedFilters: { site: 'SITE-01' },
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-0042', label: 'SUBJ-0042' },
+  });
+
+  // 2. Post-rebuild offline index change (v1 -> v2) while slice.loadedOnce is ALREADY true with stale v1!
+  currentServerFp = 'idx-fp-v2-rebuilt';
+  const replayContext: CanvasReplayContext = {
+    version: 1,
+    workspaceId: wsId,
+    stageViewId: 'cohort-overview',
+    reportId: 'cohort-trajectory-summary',
+    analysisIndexFingerprint: 'idx-fp-v1-a1b2c3d4',
+    excludeSemanticMissing: true,
+    sharedFilters: { site: 'SITE-01' },
+    cardFilters: { visit_window: 'baseline' },
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-0042', label: 'SUBJ-0042' },
+    capturedAt: '2026-12-06T03:00:00.000Z',
+  };
+
+  // Trigger applyCanvasViewReplay on already-loaded workspace (stale cache still holds v1)
+  useSessionStageStore.getState().applyCanvasViewReplay(wsId, replayContext, {
+    sourceNodeId: 'node-snap-1',
+    sourceNodeTitle: '基线冻结快照',
+    refresh: true,
+    client: mockClient,
+  });
+
+  // Wait for async forceRefresh /list probe + re-evaluation + card query
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(listCalls, 2, 'Post-load applyCanvasViewReplay must trigger a fresh forceRefresh /list check');
+  const afterReplay = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(afterReplay.analysisIndexFingerprint, 'idx-fp-v2-rebuilt');
+  assert.ok(afterReplay.viewReplayBanner, 'Offline index rebuild must display non-blocking comparison banner');
+  assert.equal(afterReplay.viewReplayBanner.status, 'index_changed');
+  assert.equal(afterReplay.viewReplayBanner.snapshotIndexFingerprint, 'idx-fp-v1-a1b2c3d4');
+  assert.equal(afterReplay.viewReplayBanner.currentIndexFingerprint, 'idx-fp-v2-rebuilt');
+  assert.ok(queryCalls.some((q) => q.reportId === 'cohort-trajectory-summary' && q.forceRefresh === true));
+
+  // 3. Post-rebuild probe directly from CanvasRightDrawer updates fingerprint even after prior load (bypassing cache)
+  currentServerFp = 'idx-fp-v3-drawer';
+  const drawerProbe = await useSessionStageStore.getState().probeWorkspaceStageIndex(wsId, { client: mockClient });
+  assert.equal(drawerProbe.ok, true);
+  assert.equal(listCalls, 3);
+  const afterDrawerProbe = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(afterDrawerProbe.analysisIndexFingerprint, 'idx-fp-v3-drawer');
+  assert.deepEqual(afterDrawerProbe.sharedFilters, { site: 'SITE-01' });
+
+  // 4. Offline stageView removal detected by post-load applyCanvasViewReplay -> degraded banner
+  includeStageView = false;
+  currentServerFp = 'idx-fp-v1-a1b2c3d4';
+  useSessionStageStore.getState().seedStageState(wsId, {
+    loadedOnce: true,
+    analysisIndexFingerprint: 'idx-fp-v1-a1b2c3d4',
+    stageViews: [stageViewDef],
+  });
+  useSessionStageStore.getState().applyCanvasViewReplay(wsId, replayContext, {
+    sourceNodeId: 'node-snap-2',
+    refresh: true,
+    client: mockClient,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const afterDegrade = useSessionStageStore.getState().getWorkspaceSlice(wsId);
+  assert.ok(afterDegrade.viewReplayBanner);
+  assert.equal(afterDegrade.viewReplayBanner.status, 'degraded');
+  assert.equal(afterDegrade.viewReplayBanner.missingStageViewId, 'cohort-overview');
+
+  resetStores();
+});

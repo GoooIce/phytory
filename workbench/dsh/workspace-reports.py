@@ -496,6 +496,43 @@ def run_duckdb_query(
     }
 
 
+def prepare_duckdb_temp_source(
+    con,
+    alias: str | None,
+    rewritten_sql: str,
+    bound_values: list,
+    missing_codes_map: dict[str, list],
+) -> tuple[str, list]:
+    """Expose `_phytory_raw_data` as `data` / `report_source` / `<stem>` with optional semantic missing masking."""
+    final_sql = rewritten_sql
+    final_bounds = list(bound_values)
+    use_cte_mask = False
+    if missing_codes_map:
+        desc_rows = con.execute("DESCRIBE _phytory_raw_data").fetchall()
+        col_defs = [(str(r[0]), str(r[1] or "")) for r in desc_rows]
+        select_sql, extra_bounds, masked_any = build_masked_select(
+            col_defs, missing_codes_map, strict_typed=True
+        )
+        if masked_any:
+            use_cte_mask = True
+            ctes = [
+                f'"data" AS (SELECT {select_sql} FROM temp."_phytory_raw_data")',
+                '"report_source" AS (SELECT * FROM "data")',
+            ]
+            if alias:
+                ctes.append(f'{quote_ident(alias)} AS (SELECT * FROM "data")')
+            final_sql = prepend_ctes(rewritten_sql, ctes)
+            final_bounds = extra_bounds + final_bounds
+
+    if not use_cte_mask:
+        con.execute('CREATE TEMP VIEW data AS SELECT * FROM "_phytory_raw_data"')
+        con.execute('CREATE TEMP VIEW report_source AS SELECT * FROM data')
+        if alias:
+            con.execute(f'CREATE TEMP VIEW {quote_ident(alias)} AS SELECT * FROM data')
+
+    return final_sql, final_bounds
+
+
 def run_parquet_query(
     path: str,
     rewritten_sql: str,
@@ -515,31 +552,9 @@ def run_parquet_query(
         alias = safe_stem_alias(file_path)
         con.execute("SET enable_external_access = false")
 
-        final_sql = rewritten_sql
-        final_bounds = list(bound_values)
-        use_cte_mask = False
-        if missing_codes_map:
-            desc_rows = con.execute("DESCRIBE _phytory_raw_data").fetchall()
-            col_defs = [(str(r[0]), str(r[1] or "")) for r in desc_rows]
-            select_sql, extra_bounds, masked_any = build_masked_select(
-                col_defs, missing_codes_map, strict_typed=True
-            )
-            if masked_any:
-                use_cte_mask = True
-                ctes = [
-                    f'"data" AS (SELECT {select_sql} FROM temp."_phytory_raw_data")',
-                    '"report_source" AS (SELECT * FROM "data")',
-                ]
-                if alias:
-                    ctes.append(f'{quote_ident(alias)} AS (SELECT * FROM "data")')
-                final_sql = prepend_ctes(rewritten_sql, ctes)
-                final_bounds = extra_bounds + final_bounds
-
-        if not use_cte_mask:
-            con.execute('CREATE TEMP VIEW data AS SELECT * FROM "_phytory_raw_data"')
-            con.execute('CREATE TEMP VIEW report_source AS SELECT * FROM data')
-            if alias:
-                con.execute(f'CREATE TEMP VIEW {quote_ident(alias)} AS SELECT * FROM data')
+        final_sql, final_bounds = prepare_duckdb_temp_source(
+            con, alias, rewritten_sql, bound_values, missing_codes_map
+        )
 
         wrapped = f"SELECT * FROM ({final_sql}) AS _phytory_report_subq LIMIT ?"
         cursor = con.execute(wrapped, final_bounds + [max_rows + 1])
@@ -682,31 +697,9 @@ def run_csv_query(
         alias = safe_stem_alias(file_path)
         con.execute("SET enable_external_access = false")
 
-        final_sql = rewritten_sql
-        final_bounds = list(bound_values)
-        use_cte_mask = False
-        if missing_codes_map:
-            desc_rows = con.execute("DESCRIBE _phytory_raw_data").fetchall()
-            col_defs = [(str(r[0]), str(r[1] or "")) for r in desc_rows]
-            select_sql, extra_bounds, masked_any = build_masked_select(
-                col_defs, missing_codes_map, strict_typed=True
-            )
-            if masked_any:
-                use_cte_mask = True
-                ctes = [
-                    f'"data" AS (SELECT {select_sql} FROM temp."_phytory_raw_data")',
-                    '"report_source" AS (SELECT * FROM "data")',
-                ]
-                if alias:
-                    ctes.append(f'{quote_ident(alias)} AS (SELECT * FROM "data")')
-                final_sql = prepend_ctes(rewritten_sql, ctes)
-                final_bounds = extra_bounds + final_bounds
-
-        if not use_cte_mask:
-            con.execute('CREATE TEMP VIEW data AS SELECT * FROM "_phytory_raw_data"')
-            con.execute('CREATE TEMP VIEW report_source AS SELECT * FROM data')
-            if alias:
-                con.execute(f'CREATE TEMP VIEW {quote_ident(alias)} AS SELECT * FROM data')
+        final_sql, final_bounds = prepare_duckdb_temp_source(
+            con, alias, rewritten_sql, bound_values, missing_codes_map
+        )
 
         wrapped = f"SELECT * FROM ({final_sql}) AS _phytory_report_subq LIMIT ?"
         cursor = con.execute(wrapped, final_bounds + [max_rows + 1])

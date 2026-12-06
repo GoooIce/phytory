@@ -62,6 +62,8 @@ export interface NormalizedCandidateItem {
 
 export interface NormalizedRankedCandidatesModel {
   entityKey: string;
+  thresholdMetric?: string;
+  thresholdDirection: 'asc' | 'desc';
   thresholdLabel: string;
   thresholdMin: number;
   thresholdMax: number;
@@ -74,7 +76,8 @@ export interface NormalizedRankedCandidatesModel {
 
 export interface RankedCandidateResultItem extends NormalizedCandidateItem {
   rank: number;
-  computedScore: number;
+  computedScore: number | null;
+  hasObservedMetrics: boolean;
   normalizedRatio: number;
 }
 
@@ -96,6 +99,10 @@ export interface NormalizedVariableDictionaryModel {
   title: string;
   description?: string;
   totalVariables: number;
+  matchedVariables: number;
+  hasMore: boolean;
+  offset: number;
+  limit: number;
   defaultMissingCodes: SemanticMissingCodeDef[];
   groups: string[];
   entries: NormalizedVariableEntry[];
@@ -254,6 +261,8 @@ export function parseRankedCandidatesPayload(
 
   const defaultEntityKey = cleanText(rec.entityKey, 64) ?? 'candidate_id';
   const defaultWeightsMap = asRecord(rec.defaultWeights) ?? {};
+  const thresholdRec = asRecord(rec.threshold);
+  const thresholdMetric = cleanText(rec.thresholdMetric ?? thresholdRec?.metric, 64);
 
   const rawMetrics = Array.isArray(rec.metrics)
     ? rec.metrics
@@ -340,8 +349,14 @@ export function parseRankedCandidatesPayload(
         }
       }
     }
+    if (thresholdMetric && itemMetrics[thresholdMetric] === undefined) {
+      const directThreshold = it[thresholdMetric];
+      if (typeof directThreshold === 'number' && Number.isFinite(directThreshold)) {
+        itemMetrics[thresholdMetric] = directThreshold;
+      }
+    }
 
-    if (baseScore === undefined && Object.keys(itemMetrics).length === 0) {
+    if (baseScore === undefined && Object.keys(itemMetrics).length === 0 && mRec === null && metrics.length === 0) {
       continue;
     }
 
@@ -371,35 +386,77 @@ export function parseRankedCandidatesPayload(
     return { ok: false, reason: '候选排序块无合法预计算评分条目' };
   }
 
-  const thresholdRec = asRecord(rec.threshold);
-  let scoreMin = 0;
-  let scoreMax = 1;
-  if (metrics.length === 0) {
-    const scores = items.map((i) => i.baseScore ?? 0);
-    scoreMin = Math.min(0, ...scores);
-    scoreMax = Math.max(scoreMin + 1, ...scores);
+  const thresholdCriterion = thresholdMetric
+    ? metrics.find((m) => m.key === thresholdMetric)
+    : undefined;
+  const rawThresholdDirection = typeof thresholdRec?.direction === 'string'
+    ? thresholdRec.direction.trim().toLowerCase()
+    : (typeof rec.thresholdDirection === 'string' ? rec.thresholdDirection.trim().toLowerCase() : '');
+  const thresholdDirection: 'asc' | 'desc' = rawThresholdDirection === 'asc'
+    ? 'asc'
+    : rawThresholdDirection === 'desc'
+      ? 'desc'
+      : thresholdCriterion
+        ? (thresholdCriterion.higherIsBetter ? 'desc' : 'asc')
+        : 'desc';
+
+  let defaultMin = 0;
+  let defaultMax = 1;
+  if (thresholdMetric) {
+    const observedThresholdVals = items
+      .map((i) => i.metrics[thresholdMetric])
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    if (thresholdCriterion) {
+      defaultMin = observedThresholdVals.length > 0
+        ? Math.min(thresholdCriterion.min, ...observedThresholdVals)
+        : thresholdCriterion.min;
+      defaultMax = observedThresholdVals.length > 0
+        ? Math.max(thresholdCriterion.max, ...observedThresholdVals)
+        : thresholdCriterion.max;
+    } else if (observedThresholdVals.length > 0) {
+      defaultMin = Math.min(...observedThresholdVals);
+      defaultMax = Math.max(defaultMin + 1e-6, ...observedThresholdVals);
+    }
+  } else if (metrics.length === 0) {
+    const scores = items
+      .map((i) => i.baseScore)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    if (scores.length > 0) {
+      defaultMin = Math.min(0, ...scores);
+      defaultMax = Math.max(defaultMin + 1, ...scores);
+    }
   }
+
   const thresholdMin = typeof thresholdRec?.min === 'number' && Number.isFinite(thresholdRec.min)
     ? thresholdRec.min
     : typeof rec.minThreshold === 'number' && Number.isFinite(rec.minThreshold)
       ? rec.minThreshold
-      : scoreMin;
+      : defaultMin;
   const thresholdMax = typeof thresholdRec?.max === 'number' && Number.isFinite(thresholdRec.max) && thresholdRec.max > thresholdMin
     ? thresholdRec.max
     : typeof rec.maxThreshold === 'number' && Number.isFinite(rec.maxThreshold) && rec.maxThreshold > thresholdMin
       ? rec.maxThreshold
-      : Math.max(thresholdMin + 1, scoreMax);
+      : Math.max(thresholdMin + (defaultMax > thresholdMin ? defaultMax - thresholdMin : 1), defaultMax);
   const thresholdStep = typeof thresholdRec?.step === 'number' && Number.isFinite(thresholdRec.step) && thresholdRec.step > 0
     ? thresholdRec.step
-    : (thresholdMax - thresholdMin <= 2 ? 0.05 : Number(((thresholdMax - thresholdMin) / 20).toPrecision(2)));
+    : (thresholdMax - thresholdMin <= 2
+      ? Number(((thresholdMax - thresholdMin) / 20).toPrecision(2)) || 0.05
+      : Number(((thresholdMax - thresholdMin) / 20).toPrecision(2)));
+  const rawDefaultThreshold = thresholdRec?.defaultValue
+    ?? (thresholdDirection === 'asc' && thresholdMetric
+      ? (rec.maxThreshold ?? thresholdMax)
+      : rec.minThreshold);
+  const fallbackDefaultThreshold = thresholdDirection === 'asc' && thresholdMetric
+    ? thresholdMax
+    : thresholdMin;
   const defaultThreshold = clampCandidateWeight(
-    thresholdRec?.defaultValue ?? rec.minThreshold,
+    rawDefaultThreshold,
     thresholdMin,
     thresholdMax,
-    thresholdMin,
+    fallbackDefaultThreshold,
   );
   const thresholdLabel = cleanText(thresholdRec?.label, 48)
-    ?? (cleanText(rec.thresholdMetric, 48) ? `${cleanText(rec.thresholdMetric, 48)} 阈值` : '阈值筛选');
+    ?? (thresholdMetric ? `${thresholdCriterion?.label ?? thresholdMetric} 阈值` : '阈值筛选');
   const maxDisplay = typeof rec.maxDisplay === 'number' && Number.isInteger(rec.maxDisplay) && rec.maxDisplay >= 1
     ? Math.min(rec.maxDisplay, 50)
     : 12;
@@ -408,6 +465,8 @@ export function parseRankedCandidatesPayload(
     ok: true,
     model: {
       entityKey: defaultEntityKey,
+      ...(thresholdMetric ? { thresholdMetric } : {}),
+      thresholdDirection,
       thresholdLabel,
       thresholdMin,
       thresholdMax,
@@ -444,23 +503,36 @@ export function rankDeterministicCandidates(
     totalWeight += clamped;
   }
 
-  const scored: Array<{ item: NormalizedCandidateItem; computedScore: number }> = model.items.map((item) => {
+  const scored: Array<{
+    item: NormalizedCandidateItem;
+    computedScore: number | null;
+    hasObservedMetrics: boolean;
+  }> = model.items.map((item) => {
     if (model.metrics.length === 0) {
-      return { item, computedScore: item.baseScore ?? 0 };
+      if (typeof item.baseScore === 'number' && Number.isFinite(item.baseScore)) {
+        return { item, computedScore: item.baseScore, hasObservedMetrics: true };
+      }
+      return { item, computedScore: null, hasObservedMetrics: false };
     }
     if (totalWeight <= 0) {
-      // Equal weight fallback when user drags all weights to 0
+      // Equal weight fallback when user drags all weights to 0: divide only by observed metric count
       let sum = 0;
+      let observedCount = 0;
       for (const criterion of model.metrics) {
         const raw = item.metrics[criterion.key];
         if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
         const span = criterion.max - criterion.min || 1;
         const norm = Math.min(1, Math.max(0, (raw - criterion.min) / span));
         sum += criterion.higherIsBetter ? norm : 1 - norm;
+        observedCount += 1;
       }
-      return { item, computedScore: sum / model.metrics.length };
+      if (observedCount === 0) {
+        return { item, computedScore: null, hasObservedMetrics: false };
+      }
+      return { item, computedScore: sum / observedCount, hasObservedMetrics: true };
     }
     let weightedSum = 0;
+    let observedWeight = 0;
     for (const criterion of model.metrics) {
       const w = appliedWeights[criterion.key] ?? 0;
       if (w <= 0) continue;
@@ -469,29 +541,65 @@ export function rankDeterministicCandidates(
       const span = criterion.max - criterion.min || 1;
       const norm = Math.min(1, Math.max(0, (raw - criterion.min) / span));
       weightedSum += w * (criterion.higherIsBetter ? norm : 1 - norm);
+      observedWeight += w;
     }
-    return { item, computedScore: weightedSum / totalWeight };
+    if (observedWeight <= 0) {
+      return { item, computedScore: null, hasObservedMetrics: false };
+    }
+    return { item, computedScore: weightedSum / observedWeight, hasObservedMetrics: true };
   });
 
-  const passing = scored.filter((entry) => entry.computedScore + 1e-12 >= appliedThreshold);
+  const thresholdMetric = model.thresholdMetric;
+  const thresholdDirection = model.thresholdDirection ?? 'desc';
+  const passing = scored.filter((entry) => {
+    if (thresholdMetric) {
+      const rawThresholdVal = entry.item.metrics[thresholdMetric];
+      if (typeof rawThresholdVal !== 'number' || !Number.isFinite(rawThresholdVal)) {
+        return false;
+      }
+      if (thresholdDirection === 'asc') {
+        return rawThresholdVal <= appliedThreshold + 1e-12;
+      }
+      return rawThresholdVal >= appliedThreshold - 1e-12;
+    }
+    if (entry.computedScore === null) {
+      // Unfiltered floor (threshold at minimum <= 0) preserves missing-score items so they sort after scored ones
+      return appliedThreshold <= model.thresholdMin + 1e-12 && model.thresholdMin <= 0;
+    }
+    return entry.computedScore + 1e-12 >= appliedThreshold;
+  });
+
   passing.sort((a, b) => {
+    if (a.computedScore === null && b.computedScore === null) {
+      return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0;
+    }
+    if (a.computedScore === null) return 1;
+    if (b.computedScore === null) return -1;
     if (Math.abs(b.computedScore - a.computedScore) > 1e-12) {
       return b.computedScore - a.computedScore;
     }
     return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0;
   });
 
-  const maxScore = passing.length > 0
-    ? Math.max(model.thresholdMax, passing[0]!.computedScore, 1e-9)
-    : Math.max(model.thresholdMax, 1);
-  const minScore = Math.min(0, model.thresholdMin);
+  const finiteScores = passing
+    .map((entry) => entry.computedScore)
+    .filter((s): s is number => s !== null && Number.isFinite(s));
+  const minScore = model.metrics.length > 0
+    ? 0
+    : Math.min(0, ...(thresholdMetric ? [] : [model.thresholdMin]), ...finiteScores);
+  const maxScore = model.metrics.length > 0
+    ? Math.max(1, ...finiteScores)
+    : Math.max(minScore + 1, ...(thresholdMetric ? [] : [model.thresholdMax]), ...finiteScores);
   const denom = Math.max(maxScore - minScore, 1e-9);
 
   const ranked: RankedCandidateResultItem[] = passing.map((entry, idx) => ({
     ...entry.item,
     rank: idx + 1,
-    computedScore: Number(entry.computedScore.toFixed(4)),
-    normalizedRatio: Math.min(1, Math.max(0, (entry.computedScore - minScore) / denom)),
+    computedScore: entry.computedScore !== null ? Number(entry.computedScore.toFixed(4)) : null,
+    hasObservedMetrics: entry.hasObservedMetrics,
+    normalizedRatio: entry.computedScore !== null
+      ? Math.min(1, Math.max(0, (entry.computedScore - minScore) / denom))
+      : 0,
   }));
 
   return {
@@ -530,18 +638,38 @@ export function parseVariableDictionaryPayload(
     return { ok: false, reason: '变量字典块载荷未通过只读安全校验' };
   }
 
+  const hasFallbackSlice = Boolean(
+    fallbackSlice && (fallbackSlice.variables.length > 0 || fallbackSlice.totalVariables > 0),
+  );
+  const recDeclaresNonEmptyTotal = Boolean(
+    rec
+    && ((typeof rec.totalVariables === 'number' && Number.isFinite(rec.totalVariables) && rec.totalVariables > 0)
+      || (typeof rec.totalCount === 'number' && Number.isFinite(rec.totalCount) && rec.totalCount > 0)),
+  );
   const useWorkspace = Boolean(
     rec
-    && (rec.useWorkspaceDictionary === true || (Array.isArray(rec.variables) && rec.variables.length === 0))
-    && fallbackSlice
-    && fallbackSlice.variables.length > 0,
+    && (rec.useWorkspaceDictionary === true
+      || (Array.isArray(rec.variables) && rec.variables.length === 0 && !recDeclaresNonEmptyTotal))
+    && hasFallbackSlice,
   );
   const sourceRec: Record<string, unknown> | null = useWorkspace && fallbackSlice
     ? (fallbackSlice as unknown as Record<string, unknown>)
     : rec;
 
-  if (!sourceRec || !Array.isArray(sourceRec.variables) || sourceRec.variables.length === 0) {
-    if (fallbackSlice && fallbackSlice.variables.length > 0 && (!rec || Object.keys(rec).length === 0)) {
+  const sourceTotalVariables = sourceRec
+    ? (typeof sourceRec.totalVariables === 'number' && Number.isFinite(sourceRec.totalVariables)
+      ? sourceRec.totalVariables
+      : typeof sourceRec.totalCount === 'number' && Number.isFinite(sourceRec.totalCount)
+        ? sourceRec.totalCount
+        : null)
+    : null;
+
+  if (
+    !sourceRec
+    || !Array.isArray(sourceRec.variables)
+    || (sourceRec.variables.length === 0 && !(sourceTotalVariables !== null && sourceTotalVariables > 0))
+  ) {
+    if (hasFallbackSlice && fallbackSlice && (!rec || Object.keys(rec).length === 0)) {
       return parseVariableDictionaryPayload(fallbackSlice, null);
     }
     return { ok: false, reason: '变量字典块缺少可检索的变量条目' };
@@ -622,7 +750,7 @@ export function parseVariableDictionaryPayload(
     });
   }
 
-  if (entries.length === 0) {
+  if (entries.length === 0 && !(sourceTotalVariables !== null && sourceTotalVariables > 0)) {
     return { ok: false, reason: '变量字典块无合法变量定义' };
   }
 
@@ -630,11 +758,19 @@ export function parseVariableDictionaryPayload(
     ? sourceRec.groups.filter((g): g is string => typeof g === 'string' && g.trim() !== '')
     : [...new Set(entries.map((e) => e.group || e.form).filter((g): g is string => Boolean(g)))].sort();
 
-  const totalVariables = typeof sourceRec.totalVariables === 'number' && Number.isFinite(sourceRec.totalVariables)
-    ? sourceRec.totalVariables
-    : typeof sourceRec.totalCount === 'number' && Number.isFinite(sourceRec.totalCount)
-      ? sourceRec.totalCount
-      : entries.length;
+  const totalVariables = sourceTotalVariables ?? entries.length;
+  const matchedVariables = typeof sourceRec.matchedVariables === 'number' && Number.isFinite(sourceRec.matchedVariables)
+    ? sourceRec.matchedVariables
+    : entries.length;
+  const offset = typeof sourceRec.offset === 'number' && Number.isFinite(sourceRec.offset)
+    ? Math.max(0, Math.trunc(sourceRec.offset))
+    : 0;
+  const limit = typeof sourceRec.limit === 'number' && Number.isFinite(sourceRec.limit)
+    ? Math.max(1, Math.trunc(sourceRec.limit))
+    : Math.max(entries.length, 200);
+  const hasMore = sourceRec.hasMore === true
+    || sourceRec.truncated === true
+    || (entries.length > 0 && offset + entries.length < matchedVariables);
 
   return {
     ok: true,
@@ -643,6 +779,10 @@ export function parseVariableDictionaryPayload(
       title: cleanText(sourceRec.title, 120) ?? '变量字典',
       ...(cleanText(sourceRec.description, 240) ? { description: cleanText(sourceRec.description, 240) } : {}),
       totalVariables,
+      matchedVariables,
+      hasMore,
+      offset,
+      limit,
       defaultMissingCodes,
       groups,
       entries,

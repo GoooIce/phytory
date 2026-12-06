@@ -42,6 +42,7 @@ import {
 import type {
   PackStageActionEnvelope,
   SelectedVariableRef,
+  VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
@@ -82,6 +83,8 @@ interface StageSurfaceContextValue {
   onCiteEntity?: (chip: StageEntityCitePayload) => void;
   excludeSemanticMissing?: boolean;
   workspaceDictionary?: VariableDictionarySlice | null;
+  dictionaryLoading?: boolean;
+  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
   entityKeyHint?: string | null;
 }
 
@@ -653,6 +656,8 @@ const stageSurfaceCatalog = new SurfaceCatalog<CopilotCatalogComponent>(
                   payload={block.payload}
                   markdown={block.markdown}
                   workspaceDictionary={surfaceCtx.workspaceDictionary}
+                  dictionaryLoading={surfaceCtx.dictionaryLoading}
+                  onQueryVariableDictionary={surfaceCtx.onQueryVariableDictionary}
                   focused={surfaceCtx.focused}
                   locale={surfaceCtx.locale}
                   selectedVariable={surfaceCtx.selectedVariable}
@@ -706,6 +711,8 @@ export function ReportStageBlocksSurface({
   onCiteEntity,
   excludeSemanticMissing,
   workspaceDictionary = null,
+  dictionaryLoading = false,
+  onQueryVariableDictionary,
   entityKeyHint = null,
 }: {
   cardId: string;
@@ -722,6 +729,8 @@ export function ReportStageBlocksSurface({
   onCiteEntity?: (chip: StageEntityCitePayload) => void;
   excludeSemanticMissing?: boolean;
   workspaceDictionary?: VariableDictionarySlice | null;
+  dictionaryLoading?: boolean;
+  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
   entityKeyHint?: string | null;
 }) {
   const surfaceKey = `${cardId}:${blocks.map((b) => `${b.id}:${b.kind}`).join(',')}`;
@@ -797,6 +806,8 @@ export function ReportStageBlocksSurface({
       onCiteEntity,
       excludeSemanticMissing,
       workspaceDictionary,
+      dictionaryLoading,
+      onQueryVariableDictionary,
       entityKeyHint,
     }),
     [
@@ -813,6 +824,8 @@ export function ReportStageBlocksSurface({
       onCiteEntity,
       excludeSemanticMissing,
       workspaceDictionary,
+      dictionaryLoading,
+      onQueryVariableDictionary,
       entityKeyHint,
     ],
   );
@@ -888,6 +901,8 @@ export interface ReportStageCardProps {
   selectedVariable?: SelectedVariableRef | null;
   excludeSemanticMissing?: boolean;
   workspaceDictionary?: VariableDictionarySlice | null;
+  dictionaryLoading?: boolean;
+  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
   entityKeyHint?: string | null;
   locale: WorkbenchLocale;
   onFocus: (card: ReportStageCard) => void;
@@ -913,6 +928,9 @@ export interface ReportStageCardProps {
  * - Band 3: controlled `<CopilotSurface>` blocks / Flint chart / tabular table / read-only `IsolatedDomainPanel`
  * - Band 4: quiet footer action bar (`聚焦展开`, `引用到右侧`, `置顶`, `发送到画布`, `在画布查看`)
  */
+const EMPTY_STAGE_FILTER_MAP: Record<string, unknown> = Object.freeze({});
+const EMPTY_STAGE_SHARED_FILTER_DEFS: readonly ReportFilterDef[] = Object.freeze([]);
+
 export function ReportStageCard({
   card,
   pinned,
@@ -929,6 +947,8 @@ export function ReportStageCard({
   selectedVariable = null,
   excludeSemanticMissing,
   workspaceDictionary = null,
+  dictionaryLoading = false,
+  onQueryVariableDictionary,
   entityKeyHint = null,
   locale,
   onFocus,
@@ -968,6 +988,19 @@ export function ReportStageCard({
   const effectiveCardExcludeMissing = typeof card.excludeSemanticMissing === 'boolean'
     ? card.excludeSemanticMissing
     : excludeSemanticMissing;
+  const resolvedCardActiveFilters = activeFilters ?? card.activeFilters ?? EMPTY_STAGE_FILTER_MAP;
+  const resolvedCardSharedFilters = sharedFilters ?? EMPTY_STAGE_FILTER_MAP;
+  const isolatedPanelPayload = useMemo(
+    () => ({
+      reportId: card.id,
+      filters: resolvedCardActiveFilters,
+      sharedFilters: resolvedCardSharedFilters,
+      focusedEntity: focusedEntity ?? null,
+      excludeSemanticMissing: effectiveCardExcludeMissing,
+      readOnly: true as const,
+    }),
+    [card.id, resolvedCardActiveFilters, resolvedCardSharedFilters, focusedEntity, effectiveCardExcludeMissing],
+  );
 
   return (
     <article
@@ -1067,16 +1100,9 @@ export function ReportStageCard({
             panelId={card.id}
             title={card.title}
             url={card.isolatedPanelUrl}
-            payload={{
-              reportId: card.id,
-              filters: activeFilters ?? card.activeFilters ?? {},
-              sharedFilters: sharedFilters ?? {},
-              focusedEntity: focusedEntity ?? null,
-              excludeSemanticMissing: effectiveCardExcludeMissing,
-              readOnly: true,
-            }}
+            payload={isolatedPanelPayload}
             stageAction={packAction}
-            sharedFilterDefs={sharedFilterDefs}
+            sharedFilterDefs={sharedFilterDefs ?? EMPTY_STAGE_SHARED_FILTER_DEFS}
             onStageSelect={onIsolatedStageSelect}
             onStageCite={onIsolatedStageCite ? (evt) => onIsolatedStageCite(card, evt) : undefined}
             onStageSendCanvas={onIsolatedStageSendCanvas ? (evt) => onIsolatedStageSendCanvas(card, evt) : undefined}
@@ -1097,6 +1123,8 @@ export function ReportStageCard({
             onCiteEntity={onCiteEntity}
             excludeSemanticMissing={effectiveCardExcludeMissing}
             workspaceDictionary={workspaceDictionary}
+            dictionaryLoading={dictionaryLoading}
+            onQueryVariableDictionary={onQueryVariableDictionary}
             entityKeyHint={resolvedCardEntityKey}
           />
         ) : (

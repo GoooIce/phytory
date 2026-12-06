@@ -6,10 +6,10 @@
  * Canvas Composed View Nodes (`CanvasComposedViewCard.tsx`).
  * Strictly fail-closed, light botanical palette (.stitch/DESIGN.md), zero brand leakage.
  */
-import { useId, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { FocusedEntityRef } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
-import type { SelectedVariableRef } from '../lib/session-stage-store.ts';
+import type { SelectedVariableRef, VariableDictionaryQueryOptions } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import {
   filterVariableDictionaryEntries,
@@ -243,7 +243,7 @@ export function StageRankedCandidatesBlockView({
             <label htmlFor={`${idPrefix}-threshold`} className="wb-report-ranked-slider-label">
               <span>{model.thresholdLabel}</span>
               <span className="wb-report-ranked-slider-val" data-ranked-threshold-value="">
-                ≥ {computed.appliedThreshold.toFixed(2)}
+                {model.thresholdMetric && model.thresholdDirection === 'asc' ? '≤' : '≥'} {computed.appliedThreshold.toFixed(model.thresholdStep < 0.01 ? 3 : 2)}
               </span>
             </label>
             <input
@@ -335,7 +335,10 @@ export function StageRankedCandidatesBlockView({
               && focusedEntity.key === entityKey
               && focusedEntity.value === item.entityValue,
             );
-            const pct = Math.max(4, Math.round(item.normalizedRatio * 100));
+            const pct = item.computedScore !== null ? Math.max(4, Math.round(item.normalizedRatio * 100)) : 0;
+            const scoreLabel = item.computedScore !== null
+              ? item.computedScore.toFixed(3)
+              : (isEn ? 'Missing' : '缺失');
             return (
               <li
                 key={item.id}
@@ -349,7 +352,7 @@ export function StageRankedCandidatesBlockView({
                     <span className="wb-report-ranked-label">{item.label}</span>
                     {item.subtitle ? <span className="wb-report-ranked-sub">{item.subtitle}</span> : null}
                   </div>
-                  <span className="wb-report-ranked-score">{item.computedScore.toFixed(3)}</span>
+                  <span className="wb-report-ranked-score">{scoreLabel}</span>
                 </div>
                 <div className="wb-report-ranked-bar-track" aria-hidden="true">
                   <div className="wb-report-ranked-bar-fill" style={{ width: `${pct}%` }} />
@@ -386,8 +389,8 @@ export function StageRankedCandidatesBlockView({
                             reportId: `${cardId}:candidate:${item.id}`,
                             title: item.label,
                             badge: isEn ? 'Candidate' : '候选项',
-                            filterSummary: `${entityKey}=${item.entityValue} · score=${item.computedScore.toFixed(3)}`,
-                            snapshotSummary: item.subtitle || item.note || `排名 #${item.rank}，综合分 ${item.computedScore.toFixed(3)}`,
+                            filterSummary: `${entityKey}=${item.entityValue} · score=${item.computedScore !== null ? item.computedScore.toFixed(3) : 'missing'}`,
+                            snapshotSummary: item.subtitle || item.note || `排名 #${item.rank}，综合分 ${item.computedScore !== null ? item.computedScore.toFixed(3) : '缺失'}`,
                           })}
                         >
                           {isEn ? 'Cite' : '引用'}
@@ -410,6 +413,8 @@ export function StageVariableDictionaryBlockView({
   payload,
   markdown,
   workspaceDictionary,
+  dictionaryLoading = false,
+  onQueryVariableDictionary,
   focused = false,
   locale = 'zh',
   selectedVariable,
@@ -423,6 +428,8 @@ export function StageVariableDictionaryBlockView({
   payload?: unknown;
   markdown?: string;
   workspaceDictionary?: VariableDictionarySlice | null;
+  dictionaryLoading?: boolean;
+  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
   focused?: boolean;
   locale?: WorkbenchLocale;
   selectedVariable?: SelectedVariableRef | null;
@@ -440,6 +447,48 @@ export function StageVariableDictionaryBlockView({
   );
   const [query, setQuery] = useState('');
   const [activeGroup, setActiveGroup] = useState('');
+  const hasInteractedRef = useRef(false);
+  const lastDispatchedQueryRef = useRef('');
+
+  const isWorkspaceBacked = Boolean(
+    onQueryVariableDictionary
+    && workspaceDictionary
+    && (
+      payload === workspaceDictionary
+      || (payload !== null && typeof payload === 'object' && (payload as Record<string, unknown>).useWorkspaceDictionary === true)
+      || (parsed.ok && workspaceDictionary.id === parsed.model.id)
+    ),
+  );
+  const needsServerSearch = Boolean(
+    isWorkspaceBacked
+    && workspaceDictionary
+    && (
+      workspaceDictionary.totalVariables > workspaceDictionary.variables.length
+      || workspaceDictionary.hasMore
+      || workspaceDictionary.matchedVariables !== workspaceDictionary.totalVariables
+    ),
+  );
+  const serverPageLimit = workspaceDictionary?.limit && workspaceDictionary.limit > 0
+    ? workspaceDictionary.limit
+    : 200;
+
+  useEffect(() => {
+    if (!hasInteractedRef.current || !needsServerSearch || !onQueryVariableDictionary) return undefined;
+    const trimmedQuery = query.trim();
+    const queryChanged = trimmedQuery !== lastDispatchedQueryRef.current;
+    const delayMs = queryChanged ? 200 : 0;
+    const timer = setTimeout(() => {
+      lastDispatchedQueryRef.current = trimmedQuery;
+      onQueryVariableDictionary({
+        dictQuery: trimmedQuery,
+        dictGroup: activeGroup,
+        dictOffset: 0,
+        dictLimit: serverPageLimit,
+        append: false,
+      });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [query, activeGroup, needsServerSearch, onQueryVariableDictionary, serverPageLimit]);
 
   const filteredEntries = useMemo(() => {
     if (!parsed.ok) return [];
@@ -461,8 +510,20 @@ export function StageVariableDictionaryBlockView({
   }
 
   const model = parsed.model;
-  const visibleLimit = focused ? 40 : 8;
+  const visibleLimit = focused
+    ? (isWorkspaceBacked ? Math.max(40, filteredEntries.length) : 40)
+    : 8;
   const visibleEntries = filteredEntries.slice(0, visibleLimit);
+  const canLoadMore = Boolean(
+    !readOnly
+    && isWorkspaceBacked
+    && workspaceDictionary
+    && workspaceDictionary.hasMore
+    && onQueryVariableDictionary,
+  );
+  const displayedMatchCount = needsServerSearch && workspaceDictionary
+    ? workspaceDictionary.matchedVariables
+    : filteredEntries.length;
 
   const handlePickVariable = (entry: NormalizedVariableEntry) => {
     const ref: SelectedVariableRef = {
@@ -493,12 +554,15 @@ export function StageVariableDictionaryBlockView({
           data-dict-search-input=""
           placeholder={isEn ? 'Search name, label, group, or code meaning…' : '检索字段名、中英文标签、分组或编码含义…'}
           value={query}
-          onChange={(event) => setQuery(event.currentTarget.value)}
+          onChange={(event) => {
+            hasInteractedRef.current = true;
+            setQuery(event.currentTarget.value);
+          }}
         />
-        <span className="wb-report-dict-count" data-dict-match-count={filteredEntries.length}>
+        <span className="wb-report-dict-count" data-dict-match-count={displayedMatchCount}>
           {isEn
-            ? `${filteredEntries.length} / ${model.totalVariables} vars`
-            : `${filteredEntries.length} / ${model.totalVariables} 变量`}
+            ? `${displayedMatchCount} / ${model.totalVariables} vars`
+            : `${displayedMatchCount} / ${model.totalVariables} 变量`}
         </span>
       </div>
 
@@ -508,7 +572,10 @@ export function StageVariableDictionaryBlockView({
             type="button"
             className={`wb-report-mini-btn${activeGroup === '' ? ' is-active' : ''}`}
             data-dict-group=""
-            onClick={() => setActiveGroup('')}
+            onClick={() => {
+              hasInteractedRef.current = true;
+              setActiveGroup('');
+            }}
           >
             {isEn ? 'All' : '全部'}
           </button>
@@ -518,7 +585,10 @@ export function StageVariableDictionaryBlockView({
               type="button"
               className={`wb-report-mini-btn${activeGroup === group ? ' is-active' : ''}`}
               data-dict-group={group}
-              onClick={() => setActiveGroup(activeGroup === group ? '' : group)}
+              onClick={() => {
+                hasInteractedRef.current = true;
+                setActiveGroup(activeGroup === group ? '' : group);
+              }}
             >
               {group}
             </button>
@@ -650,7 +720,31 @@ export function StageVariableDictionaryBlockView({
         </ul>
       )}
 
-      {filteredEntries.length > visibleEntries.length ? (
+      {canLoadMore && workspaceDictionary ? (
+        <div className="wb-report-table-meta">
+          <button
+            type="button"
+            className="wb-report-mini-btn"
+            data-dict-load-more=""
+            disabled={dictionaryLoading}
+            onClick={() => {
+              onQueryVariableDictionary?.({
+                dictQuery: query.trim(),
+                dictGroup: activeGroup,
+                dictOffset: workspaceDictionary.variables.length,
+                dictLimit: serverPageLimit,
+                append: true,
+              });
+            }}
+          >
+            {dictionaryLoading
+              ? (isEn ? 'Loading…' : '加载中…')
+              : (isEn
+                  ? `Load more (${workspaceDictionary.variables.length} / ${workspaceDictionary.matchedVariables})`
+                  : `加载更多（已载入 ${workspaceDictionary.variables.length} / ${workspaceDictionary.matchedVariables}）`)}
+          </button>
+        </div>
+      ) : filteredEntries.length > visibleEntries.length ? (
         <div className="wb-report-table-meta">
           {isEn
             ? `Showing ${visibleEntries.length} of ${filteredEntries.length} matching variables`

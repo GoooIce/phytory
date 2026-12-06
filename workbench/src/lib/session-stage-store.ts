@@ -43,6 +43,7 @@ import {
   type VariableDictionarySlice,
   type VariableDictionarySummary,
   type WorkspaceReportsClient,
+  type WorkspaceReportsListResult,
 } from './workspace-reports-client.ts';
 
 export type StageCategory = 'overview' | 'presets' | 'artifacts' | `pack:${string}`;
@@ -132,6 +133,8 @@ export interface ApplyCanvasViewReplayOptions {
   sourceNodeId: string;
   sourceNodeTitle?: string;
   refresh?: boolean;
+  /** Re-verify live Analysis Index fingerprint via `forceRefresh: true` `/list` even when `loadedOnce` is already true. */
+  probeLiveIndex?: boolean;
   client?: WorkspaceReportsClient;
 }
 
@@ -163,7 +166,7 @@ export interface ApplyStageActionResult {
   reportId?: string;
   packId?: string;
   needsQueryRefresh?: boolean;
-  filters?: Record<string, string | number | boolean>;
+  filters?: Record<string, ReportFilterValue>;
   fallbackNotice?: string;
   logEntry: StageActionLogEntry;
 }
@@ -201,6 +204,15 @@ export interface ExtractedSessionStageEvent {
   focusedEntity?: FocusedEntityRef | null;
 }
 
+export interface VariableDictionaryQueryOptions {
+  dictQuery?: string;
+  dictGroup?: string;
+  dictOffset?: number;
+  dictLimit?: number;
+  append?: boolean;
+  client?: WorkspaceReportsClient;
+}
+
 export interface WorkspaceStageSlice {
   cards: ReportStageCard[];
   loading: boolean;
@@ -220,6 +232,7 @@ export interface WorkspaceStageSlice {
   analysisIndexFingerprint: string | null;
   analysisIndexes: EvaluatedAnalysisIndex[];
   variableDictionary: VariableDictionarySlice | null;
+  variableDictionaryLoading: boolean;
   variableDictionaries: VariableDictionarySummary[];
   stageContextEnabled: boolean;
   stageContextDismissedForTurn: boolean;
@@ -318,6 +331,7 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     analysisIndexFingerprint: null,
     analysisIndexes: [],
     variableDictionary: null,
+    variableDictionaryLoading: false,
     variableDictionaries: [],
     stageContextEnabled: true,
     stageContextDismissedForTurn: false,
@@ -1400,6 +1414,14 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     options?: { forceRefresh?: boolean; client?: WorkspaceReportsClient },
   ) => Promise<void>;
+  probeWorkspaceStageIndex: (
+    workspaceId: string | null,
+    options?: { forceRefresh?: boolean; client?: WorkspaceReportsClient },
+  ) => Promise<WorkspaceReportsListResult>;
+  queryVariableDictionary: (
+    workspaceId: string | null,
+    options?: VariableDictionaryQueryOptions,
+  ) => Promise<VariableDictionarySlice | null>;
   queryReportCard: (
     workspaceId: string | null,
     reportId: string,
@@ -1590,14 +1612,78 @@ function resolveFilterDefsForReport(
   return undefined;
 }
 
-const pendingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+interface PendingRefreshBatch {
+  timer: ReturnType<typeof setTimeout> | null;
+  keys: Set<string>;
+  semanticMissingChanged: boolean;
+  focusedEntityChanged: boolean;
+  focusEntityKeys: Set<string>;
+  anyFocusEntityKey: boolean;
+  client?: WorkspaceReportsClient;
+  waiters: Array<{
+    resolve: (ids: string[]) => void;
+    reject: (err: unknown) => void;
+  }>;
+}
 
-function clearPendingRefreshTimer(wsKey: string): void {
-  const existing = pendingRefreshTimers.get(wsKey);
-  if (existing !== undefined) {
-    clearTimeout(existing);
-    pendingRefreshTimers.delete(wsKey);
+const pendingRefreshBatches = new Map<string, PendingRefreshBatch>();
+const inFlightIndexProbes = new Map<string, Promise<WorkspaceReportsListResult>>();
+const replayGenerationByWorkspace = new Map<string, number>();
+const dictQueryGenerationByWorkspace = new Map<string, number>();
+
+function createPendingRefreshBatch(client?: WorkspaceReportsClient): PendingRefreshBatch {
+  return {
+    timer: null,
+    keys: new Set<string>(),
+    semanticMissingChanged: false,
+    focusedEntityChanged: false,
+    focusEntityKeys: new Set<string>(),
+    anyFocusEntityKey: false,
+    ...(client ? { client } : {}),
+    waiters: [],
+  };
+}
+
+function mergeStageRefreshChange(batch: PendingRefreshBatch, change: StageRefreshChange): void {
+  if (change.kind === 'shared_filter') {
+    for (const k of change.keys) batch.keys.add(k);
+  } else if (change.kind === 'semantic_missing') {
+    batch.semanticMissingChanged = true;
+  } else if (change.kind === 'focus_entity') {
+    batch.focusedEntityChanged = true;
+    if (change.key) {
+      batch.focusEntityKeys.add(change.key);
+    } else {
+      batch.anyFocusEntityKey = true;
+    }
+  } else if (change.kind === 'reset') {
+    for (const k of change.keys) batch.keys.add(k);
+    if (change.includeSemanticMissing) batch.semanticMissingChanged = true;
+    if (change.includeFocusEntity) {
+      batch.focusedEntityChanged = true;
+      batch.anyFocusEntityKey = true;
+    }
   }
+}
+
+function cardMatchesRefreshBatch(card: ReportStageCard, batch: PendingRefreshBatch): boolean {
+  if (batch.keys.size > 0 && cardSubscribesToChange(card, { kind: 'shared_filter', keys: [...batch.keys] })) {
+    return true;
+  }
+  if (batch.semanticMissingChanged && cardSubscribesToChange(card, { kind: 'semantic_missing' })) {
+    return true;
+  }
+  if (batch.focusedEntityChanged) {
+    if (batch.anyFocusEntityKey && cardSubscribesToChange(card, { kind: 'focus_entity', key: null })) {
+      return true;
+    }
+    for (const key of batch.focusEntityKeys) {
+      if (cardSubscribesToChange(card, { kind: 'focus_entity', key })) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export const useSessionStageStore = create<SessionStageStoreState>((set, get) => ({
@@ -1680,10 +1766,168 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
           sourceNodeId: pending.sourceNodeId,
           sourceNodeTitle: pending.sourceNodeTitle,
           refresh: pending.refresh,
+          probeLiveIndex: false,
           client,
         });
       }
     }
+  },
+
+  async probeWorkspaceStageIndex(workspaceId, options = {}) {
+    const client = options.client ?? workspaceReportsClient;
+    const wsKey = stageWorkspaceKey(workspaceId);
+    const useDefaultDedupe = client === workspaceReportsClient;
+    if (useDefaultDedupe) {
+      const existing = inFlightIndexProbes.get(wsKey);
+      if (existing) return existing;
+    }
+
+    const runProbe = async (): Promise<WorkspaceReportsListResult> => {
+      const result = await client.listReports(workspaceId, {
+        forceRefresh: options.forceRefresh !== false,
+      });
+      const workspaceMatches = !workspaceId || !result.workspaceId || result.workspaceId === workspaceId;
+      if (result.ok && !workspaceMatches) {
+        return {
+          ...result,
+          ok: false,
+          error: `Workspace mismatch: expected ${workspaceId}, received ${result.workspaceId}`,
+        };
+      }
+      if (result.ok) {
+        set((state) => updateSlice(state, workspaceId, (prev) => {
+          const nextStageViews = result.stageViews ?? [];
+          const currentViewStillExists = Boolean(
+            prev.activeStageViewId && nextStageViews.some((view) => view.id === prev.activeStageViewId),
+          );
+          const nextActiveViewId = prev.loadedOnce
+            ? (currentViewStillExists ? prev.activeStageViewId : (prev.activeStageViewId ? (result.defaultStageViewId ?? null) : null))
+            : (prev.activeStageViewId ?? result.defaultStageViewId ?? null);
+
+          const nextSharedFilterDefs = result.sharedFilters ?? [];
+          const activeViewForDefaults = nextActiveViewId
+            ? nextStageViews.find((v) => v.id === nextActiveViewId) ?? null
+            : null;
+          const defaultFilters = defaultSharedFilterValues([
+            ...(activeViewForDefaults?.sharedFilters ?? []),
+            ...nextSharedFilterDefs,
+          ]);
+          const nextSharedFilters = prev.loadedOnce
+            ? prev.sharedFilters
+            : { ...defaultFilters, ...prev.sharedFilters };
+          const nextDefaultExclude = typeof result.excludeSemanticMissingDefault === 'boolean'
+            ? result.excludeSemanticMissingDefault
+            : prev.excludeSemanticMissingDefault;
+          const nextExclude = prev.loadedOnce ? prev.excludeSemanticMissing : nextDefaultExclude;
+
+          return {
+            ...prev,
+            loadedOnce: true,
+            warnings: result.warnings,
+            cards: mergeCardsPreservingState(result.cards, prev),
+            stageViews: nextStageViews,
+            activeStageViewId: nextActiveViewId,
+            sharedFilterDefs: nextSharedFilterDefs,
+            sharedFilters: nextSharedFilters,
+            focusEntityKey: result.focusEntityKey ?? prev.focusEntityKey,
+            excludeSemanticMissing: nextExclude,
+            excludeSemanticMissingDefault: nextDefaultExclude,
+            analysisIndexFingerprint: result.analysisIndexFingerprint ?? null,
+            analysisIndexes: result.analysisIndexes ?? [],
+            variableDictionary: result.variableDictionary ?? prev.variableDictionary,
+            variableDictionaries: result.variableDictionaries ?? prev.variableDictionaries,
+          };
+        }));
+      }
+      return result;
+    };
+
+    const promise = runProbe().finally(() => {
+      if (useDefaultDedupe && inFlightIndexProbes.get(wsKey) === promise) {
+        inFlightIndexProbes.delete(wsKey);
+      }
+    });
+    if (useDefaultDedupe) {
+      inFlightIndexProbes.set(wsKey, promise);
+    }
+    return promise;
+  },
+
+  async queryVariableDictionary(workspaceId, options = {}) {
+    const client = options.client ?? workspaceReportsClient;
+    const wsKey = stageWorkspaceKey(workspaceId);
+    const gen = (dictQueryGenerationByWorkspace.get(wsKey) ?? 0) + 1;
+    dictQueryGenerationByWorkspace.set(wsKey, gen);
+
+    set((state) => updateSlice(state, workspaceId, (prev) => ({
+      ...prev,
+      variableDictionaryLoading: true,
+    })));
+
+    const result = await client.listReports(workspaceId, {
+      forceRefresh: true,
+      ...(options.dictQuery ? { dictQuery: options.dictQuery } : {}),
+      ...(options.dictGroup ? { dictGroup: options.dictGroup } : {}),
+      dictOffset: typeof options.dictOffset === 'number' && Number.isFinite(options.dictOffset)
+        ? Math.max(0, Math.trunc(options.dictOffset))
+        : 0,
+      dictLimit: typeof options.dictLimit === 'number' && Number.isFinite(options.dictLimit)
+        ? Math.max(1, Math.trunc(options.dictLimit))
+        : 200,
+    });
+
+    if (dictQueryGenerationByWorkspace.get(wsKey) !== gen) {
+      return null;
+    }
+
+    if (!result.ok || !result.variableDictionary) {
+      set((state) => updateSlice(state, workspaceId, (prev) => ({
+        ...prev,
+        variableDictionaryLoading: false,
+      })));
+      return null;
+    }
+
+    const incoming = result.variableDictionary;
+    let nextDict: VariableDictionarySlice = incoming;
+
+    set((state) => updateSlice(state, workspaceId, (prev) => {
+      if (
+        options.append === true
+        && prev.variableDictionary
+        && prev.variableDictionary.id === incoming.id
+      ) {
+        const seen = new Set(prev.variableDictionary.variables.map((v) => v.name));
+        const mergedVars = [...prev.variableDictionary.variables];
+        for (const entry of incoming.variables) {
+          if (seen.has(entry.name)) continue;
+          seen.add(entry.name);
+          mergedVars.push(entry);
+        }
+        const hasMore = incoming.hasMore && mergedVars.length < incoming.matchedVariables;
+        nextDict = {
+          ...incoming,
+          offset: 0,
+          returnedVariables: mergedVars.length,
+          truncated: hasMore,
+          hasMore,
+          variables: mergedVars,
+        };
+      } else {
+        nextDict = incoming;
+      }
+
+      return {
+        ...prev,
+        variableDictionary: nextDict,
+        variableDictionaryLoading: false,
+        ...(result.variableDictionaries.length > 0
+          ? { variableDictionaries: result.variableDictionaries }
+          : {}),
+      };
+    }));
+
+    return nextDict;
   },
 
   async queryReportCard(workspaceId, reportId, options = {}) {
@@ -1843,31 +2087,63 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       ? options.debounceMs
       : 0;
 
-    const executeRefresh = async (): Promise<string[]> => {
+    const executeBatchRefresh = async (batch: PendingRefreshBatch): Promise<string[]> => {
       const slice = get().getWorkspaceSlice(workspaceId);
       const visible = resolveVisibleStageCards(slice);
-      const targets = visible.filter((card) => cardSubscribesToChange(card, change));
+      const targets = visible.filter((card) => cardMatchesRefreshBatch(card, batch));
       if (targets.length === 0) return [];
       await Promise.all(
         targets.map((card) => get().queryReportCard(workspaceId, card.id, {
           forceRefresh: false,
-          client: options.client,
+          client: batch.client,
         })),
       );
       return targets.map((card) => card.id);
     };
 
-    clearPendingRefreshTimer(wsKey);
-    if (debounceMs === 0) {
-      return executeRefresh();
+    const existing = pendingRefreshBatches.get(wsKey);
+    const batch = existing ?? createPendingRefreshBatch(options.client);
+    if (options.client) {
+      batch.client = options.client;
+    }
+    mergeStageRefreshChange(batch, change);
+
+    if (batch.timer !== null) {
+      clearTimeout(batch.timer);
+      batch.timer = null;
     }
 
-    return new Promise<string[]>((resolve) => {
-      const timer = setTimeout(() => {
-        pendingRefreshTimers.delete(wsKey);
-        void executeRefresh().then(resolve);
+    if (debounceMs === 0) {
+      pendingRefreshBatches.delete(wsKey);
+      const waiters = batch.waiters.splice(0);
+      try {
+        const ids = await executeBatchRefresh(batch);
+        for (const w of waiters) w.resolve(ids);
+        return ids;
+      } catch (err) {
+        for (const w of waiters) w.reject(err);
+        throw err;
+      }
+    }
+
+    pendingRefreshBatches.set(wsKey, batch);
+    return new Promise<string[]>((resolve, reject) => {
+      batch.waiters.push({ resolve, reject });
+      batch.timer = setTimeout(() => {
+        batch.timer = null;
+        if (pendingRefreshBatches.get(wsKey) === batch) {
+          pendingRefreshBatches.delete(wsKey);
+        }
+        const waiters = batch.waiters.splice(0);
+        void executeBatchRefresh(batch).then(
+          (ids) => {
+            for (const w of waiters) w.resolve(ids);
+          },
+          (err) => {
+            for (const w of waiters) w.reject(err);
+          },
+        );
       }, debounceMs);
-      pendingRefreshTimers.set(wsKey, timer);
     });
   },
 
@@ -2230,6 +2506,9 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     const validated = validateCanvasReplayContext(rawReplayContext);
     const replayContext = validated.ok ? validated.context : rawReplayContext;
     const prevSlice = get().getWorkspaceSlice(workspaceId);
+    const wsKey = stageWorkspaceKey(workspaceId);
+    const replayGen = (replayGenerationByWorkspace.get(wsKey) ?? 0) + 1;
+    replayGenerationByWorkspace.set(wsKey, replayGen);
     const now = Date.now();
 
     const workspaceHasMetadata = Boolean(
@@ -2494,7 +2773,8 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
       viewReplayBanner: banner,
     })));
 
-    if (options.refresh !== false) {
+    const runReplayCardQueries = () => {
+      if (options.refresh === false) return;
       const updatedSlice = get().getWorkspaceSlice(workspaceId);
       const queried = new Set<string>();
       if (restoredReportId && targetCard && isQueryableCardInternal(targetCard)) {
@@ -2517,6 +2797,34 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
           });
         }
       }
+    };
+
+    const shouldProbeLiveIndex = options.probeLiveIndex === true
+      || (options.probeLiveIndex !== false && options.refresh !== false);
+
+    if (shouldProbeLiveIndex) {
+      void get().probeWorkspaceStageIndex(workspaceId, {
+        forceRefresh: true,
+        client: options.client,
+      }).then(
+        (probeResult) => {
+          if (replayGenerationByWorkspace.get(wsKey) !== replayGen) return;
+          if (probeResult.ok) {
+            get().applyCanvasViewReplay(workspaceId, replayContext, {
+              ...options,
+              probeLiveIndex: false,
+            });
+          } else {
+            runReplayCardQueries();
+          }
+        },
+        () => {
+          if (replayGenerationByWorkspace.get(wsKey) !== replayGen) return;
+          runReplayCardQueries();
+        },
+      );
+    } else {
+      runReplayCardQueries();
     }
 
     return {
@@ -2746,7 +3054,7 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
     }
 
     if (validated.action === 'set_report_filters') {
-      const cleanFilters: Record<string, string | number | boolean> = {};
+      const cleanFilters: Record<string, ReportFilterValue> = {};
       for (const [k, v] of Object.entries(validated.filters)) {
         if (v !== null && v !== undefined) {
           cleanFilters[k] = v;
@@ -3040,10 +3348,19 @@ export const useSessionStageStore = create<SessionStageStoreState>((set, get) =>
   },
 
   reset() {
-    for (const timer of pendingRefreshTimers.values()) {
-      clearTimeout(timer);
+    for (const batch of pendingRefreshBatches.values()) {
+      if (batch.timer !== null) {
+        clearTimeout(batch.timer);
+        batch.timer = null;
+      }
+      for (const w of batch.waiters.splice(0)) {
+        w.resolve([]);
+      }
     }
-    pendingRefreshTimers.clear();
+    pendingRefreshBatches.clear();
+    inFlightIndexProbes.clear();
+    replayGenerationByWorkspace.clear();
+    dictQueryGenerationByWorkspace.clear();
     set({ byWorkspace: {}, lastCanvasHandoff: null });
   },
 }));

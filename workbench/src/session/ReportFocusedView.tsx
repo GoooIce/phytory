@@ -17,6 +17,7 @@ import {
 import type {
   PackStageActionEnvelope,
   SelectedVariableRef,
+  VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
@@ -49,6 +50,8 @@ export interface ReportFocusedViewProps {
   selectedVariable?: SelectedVariableRef | null;
   excludeSemanticMissing?: boolean;
   workspaceDictionary?: VariableDictionarySlice | null;
+  dictionaryLoading?: boolean;
+  onQueryVariableDictionary?: (options: Omit<VariableDictionaryQueryOptions, 'client'>) => void;
   entityKeyHint?: string | null;
   locale: WorkbenchLocale;
   onBack: () => void;
@@ -109,6 +112,9 @@ function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): s
   return parts.join(' · ');
 }
 
+const EMPTY_FOCUSED_SHARED_FILTERS: Record<string, ReportFilterValue> = Object.freeze({});
+const EMPTY_FOCUSED_SHARED_FILTER_DEFS: readonly ReportFilterDef[] = Object.freeze([]);
+
 export function ReportFocusedView({
   card,
   pinned,
@@ -127,6 +133,8 @@ export function ReportFocusedView({
   selectedVariable = null,
   excludeSemanticMissing,
   workspaceDictionary = null,
+  dictionaryLoading = false,
+  onQueryVariableDictionary,
   entityKeyHint = null,
   locale,
   onBack,
@@ -166,6 +174,19 @@ export function ReportFocusedView({
   const effectiveExcludeMissing = typeof card.excludeSemanticMissing === 'boolean'
     ? card.excludeSemanticMissing
     : excludeSemanticMissing;
+  const resolvedSharedFilters = sharedFilters ?? EMPTY_FOCUSED_SHARED_FILTERS;
+  const isolatedPanelPayload = useMemo(
+    () => ({
+      reportId: card.id,
+      filters: activeFilters,
+      sharedFilters: resolvedSharedFilters,
+      focusedEntity: focusedEntity ?? null,
+      excludeSemanticMissing: effectiveExcludeMissing,
+      readOnly: true as const,
+      focused: true as const,
+    }),
+    [card.id, activeFilters, resolvedSharedFilters, focusedEntity, effectiveExcludeMissing],
+  );
   const blocks = useMemo(
     () => resolveCardBlocks(card, { omitTableBlock: hasCompanionTable }),
     [card, hasCompanionTable],
@@ -552,17 +573,9 @@ export function ReportFocusedView({
             panelId={card.id}
             title={card.title}
             url={card.isolatedPanelUrl}
-            payload={{
-              reportId: card.id,
-              filters: activeFilters,
-              sharedFilters: sharedFilters ?? {},
-              focusedEntity: focusedEntity ?? null,
-              excludeSemanticMissing: effectiveExcludeMissing,
-              readOnly: true,
-              focused: true,
-            }}
+            payload={isolatedPanelPayload}
             stageAction={packAction}
-            sharedFilterDefs={sharedFilterDefs}
+            sharedFilterDefs={sharedFilterDefs ?? EMPTY_FOCUSED_SHARED_FILTER_DEFS}
             onStageSelect={onIsolatedStageSelect}
             onStageCite={onIsolatedStageCite ? (evt) => onIsolatedStageCite(card, evt) : undefined}
             onStageSendCanvas={onIsolatedStageSendCanvas ? (evt) => onIsolatedStageSendCanvas(card, evt) : undefined}
@@ -587,6 +600,8 @@ export function ReportFocusedView({
                 onCiteEntity={onCiteEntity}
                 excludeSemanticMissing={effectiveExcludeMissing}
                 workspaceDictionary={workspaceDictionary}
+                dictionaryLoading={dictionaryLoading}
+                onQueryVariableDictionary={onQueryVariableDictionary}
                 entityKeyHint={resolvedEntityKey}
               />
             ) : null}

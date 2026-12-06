@@ -17,7 +17,8 @@ import {
   extractStageEventsFromSessionLog,
   useSessionStageStore,
 } from './session-stage-store.ts';
-import { createWorkspaceReportsClient } from './workspace-reports-client.ts';
+import { renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
+import { createWorkspaceReportsClient, type VariableDictionarySlice } from './workspace-reports-client.ts';
 
 const PRESET_CARD: ReportStageCard = {
   id: 'throughput-trend',
@@ -964,4 +965,269 @@ test('composerPrefillDraft and isolated panel snapshot/citation builders preserv
   assert.equal(card.blocks?.length, 1);
   assert.equal(card.provenance?.panelId, 'mini-panel-1');
   assert.ok(card.fingerprint);
+});
+
+test('debounced selective refresh merges queued keys/flags, resolves all pending promises, and propagates rejections cleanly (Finding 7)', async () => {
+  useSessionStageStore.getState().reset();
+  const wsId = 'ws-debounce-merge';
+
+  const cardSite: ReportStageCard = {
+    id: 'card-site',
+    kind: 'preset',
+    title: '中心订阅卡',
+    badge: 'DUCKDB',
+    source: 'workspace_local',
+    subscribesTo: { sharedFilters: ['site'], respectsSemanticMissing: false },
+    status: 'ready',
+    pinned: false,
+    stale: false,
+  };
+  const cardAge: ReportStageCard = {
+    id: 'card-age',
+    kind: 'preset',
+    title: '年龄订阅卡',
+    badge: 'DUCKDB',
+    source: 'workspace_local',
+    subscribesTo: { sharedFilters: ['age'], respectsSemanticMissing: false },
+    status: 'ready',
+    pinned: false,
+    stale: false,
+  };
+  const cardMissing: ReportStageCard = {
+    id: 'card-missing',
+    kind: 'preset',
+    title: '缺失码订阅卡',
+    badge: 'DUCKDB',
+    source: 'workspace_local',
+    subscribesTo: { respectsSemanticMissing: true },
+    status: 'ready',
+    pinned: false,
+    stale: false,
+  };
+  const cardEntity: ReportStageCard = {
+    id: 'card-entity',
+    kind: 'preset',
+    title: '聚焦实体订阅卡',
+    badge: 'DUCKDB',
+    source: 'workspace_local',
+    subscribesTo: { focusEntity: true, focusEntityKey: 'subject_id', respectsSemanticMissing: false },
+    status: 'ready',
+    pinned: false,
+    stale: false,
+  };
+
+  useSessionStageStore.getState().seedCards(wsId, [cardSite, cardAge, cardMissing, cardEntity]);
+  useSessionStageStore.getState().seedStageState(wsId, {
+    loadedOnce: true,
+    excludeSemanticMissing: true,
+  });
+
+  const queriedIds: string[] = [];
+  const mockClient = createWorkspaceReportsClient({
+    fetchImpl: async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { reportId: string };
+      queriedIds.push(body.reportId);
+      const matched = [cardSite, cardAge, cardMissing, cardEntity].find((c) => c.id === body.reportId) ?? cardSite;
+      return new Response(JSON.stringify({
+        ok: true,
+        cached: false,
+        stale: false,
+        fingerprint: 'fp-debounce',
+        card: matched,
+        warnings: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+
+  // 1. Fire 4 rapid debounced updates before the 40ms window expires:
+  //    site filter -> age filter -> semantic missing toggle -> focus entity
+  const p1 = useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S2' }, { debounceMs: 40, client: mockClient });
+  const p2 = useSessionStageStore.getState().setSharedFilters(wsId, { age: { min: 50, max: 70 } }, { debounceMs: 40, client: mockClient });
+  const p3 = useSessionStageStore.getState().setExcludeSemanticMissing(wsId, false, { debounceMs: 40, client: mockClient });
+  const p4 = useSessionStageStore.getState().setFocusedEntity(wsId, { key: 'subject_id', value: 'SUBJ-1' }, { debounceMs: 40, client: mockClient });
+
+  // Every single promise MUST resolve (none leaked/hung) within timeout
+  const settled = await Promise.race([
+    Promise.all([p1, p2, p3, p4]).then(() => 'all-settled'),
+    new Promise<string>((resolve) => setTimeout(() => resolve('timed-out'), 500)),
+  ]);
+  assert.equal(settled, 'all-settled', 'All debounced refresh promises must settle without leaking');
+  assert.deepEqual([...queriedIds].sort(), ['card-age', 'card-entity', 'card-missing', 'card-site']);
+
+  // 2. Debounced call followed immediately by debounceMs: 0 flushes merged keys and settles both promises
+  queriedIds.length = 0;
+  const pDebounced = useSessionStageStore.getState().setSharedFilters(wsId, { site: 'S1' }, { debounceMs: 120, client: mockClient });
+  const pImmediate = useSessionStageStore.getState().setSharedFilters(wsId, { age: { min: 40, max: 60 } }, { debounceMs: 0, client: mockClient });
+  const immediateSettled = await Promise.race([
+    Promise.all([pDebounced, pImmediate]).then(() => 'both-settled'),
+    new Promise<string>((resolve) => setTimeout(() => resolve('timed-out'), 300)),
+  ]);
+  assert.equal(immediateSettled, 'both-settled');
+  assert.deepEqual([...queriedIds].sort(), ['card-age', 'card-site']);
+
+  // 3. Rejection inside underlying client rejects ALL queued debounced promises cleanly (no unhandled rejections)
+  const failingClient = {
+    ...mockClient,
+    async queryReport() {
+      throw new Error('simulated transport explosion');
+    },
+  };
+  const r1 = useSessionStageStore.getState().refreshSubscribedVisibleCards(
+    wsId,
+    { kind: 'shared_filter', keys: ['site'] },
+    { debounceMs: 25, client: failingClient },
+  );
+  const r2 = useSessionStageStore.getState().refreshSubscribedVisibleCards(
+    wsId,
+    { kind: 'shared_filter', keys: ['age'] },
+    { debounceMs: 25, client: failingClient },
+  );
+  const results = await Promise.allSettled([r1, r2]);
+  assert.equal(results[0]?.status, 'rejected');
+  assert.equal(results[1]?.status, 'rejected');
+});
+
+test('Variable Dictionary wires server-side search, group filtering, pagination append, and renders 加载更多 for >200 variables (Finding 9)', async () => {
+  useSessionStageStore.getState().reset();
+  const wsId = 'ws-big-dict';
+
+  // Build 1,050 variables across 2 groups so items beyond 200 are unreachable without server-side query/paging
+  const allVars = Array.from({ length: 1050 }, (_, idx) => {
+    const num = String(idx + 1).padStart(4, '0');
+    return {
+      name: `VAR_${num}`,
+      label: `指标 ${num}`,
+      group: idx % 2 === 0 ? 'Group_A' : 'Group_B',
+      dataType: 'number' as const,
+    };
+  });
+
+  const requestedUrls: string[] = [];
+  const mockClient = createWorkspaceReportsClient({
+    fetchImpl: async (input) => {
+      const urlStr = String(input);
+      requestedUrls.push(urlStr);
+      const parsedUrl = new URL(urlStr, 'http://127.0.0.1');
+      const dictQuery = (parsedUrl.searchParams.get('dictQuery') ?? '').trim().toLowerCase();
+      const dictGroup = (parsedUrl.searchParams.get('dictGroup') ?? '').trim().toLowerCase();
+      const dictOffset = Number.parseInt(parsedUrl.searchParams.get('dictOffset') ?? '0', 10) || 0;
+      const dictLimit = Number.parseInt(parsedUrl.searchParams.get('dictLimit') ?? '200', 10) || 200;
+
+      const matched = allVars.filter((v) => {
+        if (dictGroup && v.group.toLowerCase() !== dictGroup) return false;
+        if (!dictQuery) return true;
+        return v.name.toLowerCase().includes(dictQuery) || v.label.toLowerCase().includes(dictQuery);
+      });
+      const sliced = matched.slice(dictOffset, dictOffset + dictLimit);
+      const truncated = dictOffset + sliced.length < matched.length;
+
+      return new Response(JSON.stringify({
+        schemaVersion: 'workspace-report-stage/2',
+        workspaceId: wsId,
+        workspaceBound: true,
+        cards: [],
+        presets: { domainPackCount: 0, workspaceLocalCount: 0 },
+        stageViews: [],
+        defaultStageViewId: null,
+        sharedFilters: [],
+        excludeSemanticMissingDefault: true,
+        analysisIndexFingerprint: null,
+        analysisIndexes: [],
+        variableDictionary: {
+          id: 'big-cohort-dict',
+          title: '千变量研究字典',
+          totalVariables: allVars.length,
+          matchedVariables: matched.length,
+          returnedVariables: sliced.length,
+          offset: dictOffset,
+          limit: dictLimit,
+          truncated,
+          defaultMissingCodes: [{ code: -4, label: '未采集' }],
+          groups: ['Group_A', 'Group_B'],
+          variables: sliced,
+        },
+        variableDictionaries: [{ id: 'big-cohort-dict', title: '千变量研究字典', totalVariables: allVars.length, defaultMissingCodeCount: 1 }],
+        warnings: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+
+  // 1. Initial load gets first 200 of 1,050 variables with hasMore === true
+  await useSessionStageStore.getState().loadWorkspaceStage(wsId, { client: mockClient, forceRefresh: true });
+  const initialDict = useSessionStageStore.getState().getWorkspaceSlice(wsId).variableDictionary;
+  assert.ok(initialDict);
+  assert.equal(initialDict.totalVariables, 1050);
+  assert.equal(initialDict.variables.length, 200);
+  assert.equal(initialDict.hasMore, true);
+
+  // 2. Load more (append page 2: offset 200, limit 200) -> 400 variables in store, still hasMore === true
+  const page2 = await useSessionStageStore.getState().queryVariableDictionary(wsId, {
+    dictOffset: 200,
+    dictLimit: 200,
+    append: true,
+    client: mockClient,
+  });
+  assert.ok(page2);
+  assert.equal(page2.variables.length, 400);
+  assert.equal(page2.variables[0]?.name, 'VAR_0001');
+  assert.equal(page2.variables[399]?.name, 'VAR_0400');
+  assert.equal(page2.hasMore, true);
+
+  // 3. Server-side search finds VAR_0950 beyond initial 200-item slice
+  const searchRes = await useSessionStageStore.getState().queryVariableDictionary(wsId, {
+    dictQuery: 'VAR_0950',
+    dictOffset: 0,
+    dictLimit: 200,
+    append: false,
+    client: mockClient,
+  });
+  assert.ok(searchRes);
+  assert.equal(searchRes.matchedVariables, 1);
+  assert.deepEqual(searchRes.variables.map((v) => v.name), ['VAR_0950']);
+  assert.equal(searchRes.hasMore, false);
+  assert.ok(requestedUrls.some((u) => u.includes('dictQuery=VAR_0950')));
+
+  // 4. Server-side search with 0 matches still preserves valid dictionary metadata (does not collapse to error fallback)
+  const emptyRes = await useSessionStageStore.getState().queryVariableDictionary(wsId, {
+    dictQuery: 'DOES_NOT_EXIST_9999',
+    dictOffset: 0,
+    dictLimit: 200,
+    append: false,
+    client: mockClient,
+  });
+  assert.ok(emptyRes);
+  assert.equal(emptyRes.matchedVariables, 0);
+  assert.equal(emptyRes.variables.length, 0);
+  assert.equal(emptyRes.totalVariables, 1050);
+
+  // 5. Render StageVariableDictionaryBlockView with truncated dictionary -> renders `加载更多` button;
+  //    render with 0-match server slice -> keeps search input mounted instead of collapsing to fallback
+  const React = await import('react');
+  const { StageVariableDictionaryBlockView } = await import('../session/stage-blocks.tsx');
+  const truncatedSlice: VariableDictionarySlice = initialDict;
+  const htmlWithMore = await renderTsxToStaticMarkup(
+    React.createElement(StageVariableDictionaryBlockView, {
+      cardId: 'workspace-dictionary',
+      payload: truncatedSlice,
+      workspaceDictionary: truncatedSlice,
+      focused: true,
+      locale: 'zh',
+      onQueryVariableDictionary: () => {},
+    }),
+  );
+  assert.match(htmlWithMore, /data-dict-load-more=""/);
+  assert.match(htmlWithMore, /加载更多/);
+
+  const htmlZeroMatches = await renderTsxToStaticMarkup(
+    React.createElement(StageVariableDictionaryBlockView, {
+      cardId: 'workspace-dictionary',
+      payload: emptyRes,
+      workspaceDictionary: emptyRes,
+      focused: true,
+      locale: 'zh',
+      onQueryVariableDictionary: () => {},
+    }),
+  );
+  assert.match(htmlZeroMatches, /data-dict-search-input=""/);
+  assert.doesNotMatch(htmlZeroMatches, /data-report-block-fallback=/);
 });

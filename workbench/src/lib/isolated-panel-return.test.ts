@@ -6,6 +6,7 @@ import {
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  attachIsolatedPanelBridge,
   dispatchIsolatedPanelMessage,
   type IsolatedPanelMessageContext,
 } from '../evidence/IsolatedDomainPanel.tsx';
@@ -410,4 +411,250 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
   assert.equal(citeCalls, 0);
   assert.equal(canvasCalls, 0);
   assert.equal(rejected.length, 2 + mutatingCases.length);
+});
+
+test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspace declares none (Finding 4)', () => {
+  useSessionStageStore.getState().reset();
+  const wsId = 'ws-zero-shared-filters';
+  useSessionStageStore.getState().seedCards(wsId, [PANEL_CARD]);
+  useSessionStageStore.getState().seedStageState(wsId, {
+    loadedOnce: true,
+    sharedFilterDefs: [],
+    stageViews: [],
+  });
+
+  const iframeWindow = makeFakeWindow();
+  const rejected: Array<{ type: string; error: string }> = [];
+  let selectCalls = 0;
+
+  const baseCtx: IsolatedPanelMessageContext = {
+    panelId: 'mini-topology',
+    iframeWindow,
+    expectedOrigin: 'http://localhost:3080',
+    sharedFilterDefs: [],
+    onReady: () => {},
+    onNavigateRoute: () => {},
+    onFocusNode: () => {},
+    onStageSelect: (evt) => {
+      selectCalls += 1;
+      if (evt.sharedFilters) {
+        void useSessionStageStore.getState().setSharedFilters(wsId, evt.sharedFilters, { debounceMs: 0, refresh: false });
+      }
+      if (evt.focusEntity !== undefined) {
+        void useSessionStageStore.getState().setFocusedEntity(wsId, evt.focusEntity, { debounceMs: 0, refresh: false });
+      }
+    },
+    onReturnRejected: (info) => {
+      rejected.push({ type: info.type, error: info.error });
+    },
+  };
+
+  // Explicit empty sharedFilterDefs: [] MUST reject undeclared sharedFilters fail-closed
+  const resEmptyDefs = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-select',
+        panelId: 'mini-topology',
+        sharedFilters: { leaked_key: 'evil' },
+        readOnly: true,
+      },
+    },
+    baseCtx,
+  );
+  assert.equal(resEmptyDefs.handled, false);
+  assert.equal(resEmptyDefs.rejected, true);
+  assert.equal(selectCalls, 0);
+  assert.deepEqual(useSessionStageStore.getState().getWorkspaceSlice(wsId).sharedFilters, {});
+
+  // Omitted sharedFilterDefs (undefined) MUST also fail-closed on undeclared sharedFilters
+  const resUndefinedDefs = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-select',
+        panelId: 'mini-topology',
+        sharedFilters: { leaked_key_2: 'evil' },
+        readOnly: true,
+      },
+    },
+    { ...baseCtx, sharedFilterDefs: undefined },
+  );
+  assert.equal(resUndefinedDefs.handled, false);
+  assert.equal(resUndefinedDefs.rejected, true);
+  assert.equal(selectCalls, 0);
+  assert.equal(rejected.length, 2);
+
+  // Focus-entity-only selection still works when sharedFilterDefs is []
+  const focusOnly = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-select',
+        panelId: 'mini-topology',
+        focusEntity: { key: 'entity_id', value: 'NODE-9', label: 'Node 9' },
+        readOnly: true,
+      },
+    },
+    baseCtx,
+  );
+  assert.equal(focusOnly.handled, true);
+  assert.equal(selectCalls, 1);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice(wsId).focusedEntity?.value, 'NODE-9');
+  assert.deepEqual(useSessionStageStore.getState().getWorkspaceSlice(wsId).sharedFilters, {});
+});
+
+test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin across payload/callback updates (Finding 5)', () => {
+  type MsgHandler = (event: MessageEvent<unknown>) => void;
+  const listeners = new Set<MsgHandler>();
+  let addCount = 0;
+  let removeCount = 0;
+  const fakeHostWindow = {
+    addEventListener(type: string, listener: MsgHandler) {
+      if (type === 'message') {
+        addCount += 1;
+        listeners.add(listener);
+      }
+    },
+    removeEventListener(type: string, listener: MsgHandler) {
+      if (type === 'message') {
+        removeCount += 1;
+        listeners.delete(listener);
+      }
+    },
+  };
+
+  const postedMessages: unknown[] = [];
+  const iframeWindow = {
+    postMessage(data: unknown) {
+      postedMessages.push(data);
+    },
+  } as unknown as Window;
+
+  // Simulate browser WHATWG Origin API for opaque origin pinning
+  class FakeOrigin {
+    readonly opaque = true;
+    readonly id: string;
+    constructor(id: string) {
+      this.id = id;
+    }
+    isSameOrigin(other: FakeOrigin): boolean {
+      return this.id === other.id;
+    }
+    static from(event: unknown): FakeOrigin {
+      const id = (event as { __opaqueOriginId?: string }).__opaqueOriginId ?? 'origin-A';
+      return new FakeOrigin(id);
+    }
+  }
+  const origGlobalOrigin = (globalThis as Record<string, unknown>).Origin;
+  (globalThis as Record<string, unknown>).Origin = FakeOrigin;
+
+  try {
+    let readyFlag = false;
+    const pinnedOpaqueOriginRef = { current: null as { readonly opaque: boolean; isSameOrigin(o: unknown): boolean } | null };
+    let initCalls = 0;
+    const initRef = {
+      current: () => {
+        initCalls += 1;
+        iframeWindow.postMessage({ type: 'phytory:panel-init', rev: initCalls }, '*');
+      },
+    };
+    const panelIdRef = { current: 'mini-topology' };
+    const sharedFilterDefsRef = { current: SHARED_FILTER_DEFS as readonly ReportFilterDef[] };
+    const rejected: Array<{ type: string; error: string }> = [];
+    const onStageSelectRef = { current: (_evt: unknown) => {} };
+    const onStageCiteRef = { current: undefined as ((evt: unknown) => void) | undefined };
+    const onStageSendCanvasRef = { current: undefined as ((evt: unknown) => void) | undefined };
+    const onReturnRejectedRef = { current: (info: { type: string; error: string }) => rejected.push(info) };
+
+    const dispose = attachIsolatedPanelBridge(fakeHostWindow, {
+      expectedOrigin: 'http://localhost:3080',
+      getIframeWindow: () => iframeWindow,
+      panelIdRef,
+      sharedFilterDefsRef,
+      pinnedOpaqueOriginRef: pinnedOpaqueOriginRef as never,
+      onReady: () => {
+        readyFlag = true;
+        initRef.current();
+      },
+      onNavigateRoute: () => {},
+      onFocusNode: () => {},
+      onStageSelectRef: onStageSelectRef as never,
+      onStageCiteRef: onStageCiteRef as never,
+      onStageSendCanvasRef: onStageSendCanvasRef as never,
+      onReturnRejectedRef: onReturnRejectedRef as never,
+    });
+
+    assert.equal(addCount, 1);
+    assert.equal(removeCount, 0);
+
+    // 1. Iframe sends phytory:panel-ready from opaque origin A -> pins origin A & sets ready=true
+    const readyEvent = {
+      source: iframeWindow,
+      origin: 'null',
+      data: { type: 'phytory:panel-ready' },
+      __opaqueOriginId: 'origin-A',
+    } as unknown as MessageEvent<unknown>;
+    for (const l of listeners) l(readyEvent);
+    assert.equal(readyFlag, true);
+    assert.equal(initCalls, 1);
+    assert.ok(pinnedOpaqueOriginRef.current !== null);
+
+    // 2. Simulate parent re-render swapping callback refs and initRef WITHOUT changing src/origin:
+    //    ready stays true, pinnedOpaqueOriginRef stays pinned, listener is NOT torn down!
+    let updatedCallbackHits = 0;
+    onStageSelectRef.current = () => {
+      updatedCallbackHits += 1;
+    };
+    initRef.current = () => {
+      initCalls += 1;
+    };
+
+    assert.equal(addCount, 1);
+    assert.equal(removeCount, 0);
+    assert.equal(readyFlag, true);
+
+    // Same opaque origin A succeeds and invokes the UPDATED callback ref
+    const validEvent = {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-select',
+        panelId: 'mini-topology',
+        sharedFilters: { site: 'S2' },
+        readOnly: true,
+      },
+      __opaqueOriginId: 'origin-A',
+    } as unknown as MessageEvent<unknown>;
+    for (const l of listeners) l(validEvent);
+    assert.equal(updatedCallbackHits, 1);
+
+    // Spoofed opaque origin B MUST still be rejected because pinnedOpaqueOriginRef was NOT reset!
+    const spoofedEvent = {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-select',
+        panelId: 'mini-topology',
+        sharedFilters: { site: 'S1' },
+        readOnly: true,
+      },
+      __opaqueOriginId: 'origin-B',
+    } as unknown as MessageEvent<unknown>;
+    for (const l of listeners) l(spoofedEvent);
+    assert.equal(updatedCallbackHits, 1);
+    assert.equal(rejected.length, 1);
+
+    dispose();
+    assert.equal(removeCount, 1);
+  } finally {
+    if (origGlobalOrigin === undefined) {
+      Reflect.deleteProperty(globalThis, 'Origin');
+    } else {
+      (globalThis as Record<string, unknown>).Origin = origGlobalOrigin;
+    }
+  }
 });
