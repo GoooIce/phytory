@@ -11,6 +11,8 @@ import {
 } from 'flint-chart/react/vegalite';
 import {
   analysisChartProvenanceLabel,
+  extractSelectedDatumFromFlintEvent,
+  normalizeFlintSpecAliases,
   validateAnalysisChart,
   type AnalysisChartPayload,
   type AnalysisChartProvenance,
@@ -34,6 +36,7 @@ export interface FlintChartCardProps {
   };
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
+  onSelectDatum?: (datum: Record<string, unknown>, detail: FlintInteractionEventDetail) => void;
   exportSlot?: (args: {
     payload: AnalysisChartPayload;
     getSvgElement: () => SVGSVGElement | null;
@@ -144,6 +147,7 @@ export function FlintChartCard({
   specTransform,
   onOpenDrawer,
   onOpenFullscreen,
+  onSelectDatum,
   exportSlot,
 }: FlintChartCardProps) {
   const internalValidation = useMemo(
@@ -183,7 +187,7 @@ export function FlintChartCard({
 
   const preparedSpec = useMemo(() => {
     if (!transformed || !transformed.ok) return null;
-    const base = transformed.spec;
+    const base = normalizeFlintSpecAliases(transformed.spec);
     const rawChartSpec = (base.chart_spec ?? {}) as Record<string, unknown>;
     const rawOptions = (base.options ?? {}) as Record<string, unknown>;
     return {
@@ -243,9 +247,13 @@ export function FlintChartCard({
   const chartType = chart.flint_spec.chart_spec.chartType;
 
   const handleInteraction = (detail: FlintInteractionEventDetail) => {
+    const datum = extractSelectedDatumFromFlintEvent(detail);
+    if (datum && onSelectDatum) {
+      onSelectDatum(datum, detail);
+    }
     if (compact) return;
     const summary = typeof detail === 'object' && detail !== null
-      ? `交互事件：${String((detail as { type?: unknown }).type ?? 'select')}`
+      ? `交互事件：${String((detail as { interactionId?: unknown }).interactionId ?? 'select')}`
       : '已选中图表元素';
     setInteractionNote(summary);
   };

@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import type {
+  FocusedEntityRef,
   ReportFilterDef,
+  ReportFilterRangeValue,
+  ReportFilterValue,
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
-import type { PackStageActionEnvelope } from '../lib/session-stage-store.ts';
+import type {
+  PackStageActionEnvelope,
+  SelectedVariableRef,
+} from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
+import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
+import type { StageEntityCitePayload } from './stage-blocks.tsx';
 import {
   ReportStageBlocksSurface,
   ReportStageDataTable,
@@ -25,10 +33,15 @@ export interface ReportFocusedViewProps {
   sentCanvasNodeId?: string | null;
   loading?: boolean;
   error?: string | null;
-  activeFilters: Record<string, string | number | boolean>;
+  activeFilters: Record<string, ReportFilterValue>;
   updatedByAgent: boolean;
   selectedRows: readonly number[];
   packAction?: PackStageActionEnvelope | null;
+  focusedEntity?: FocusedEntityRef | null;
+  selectedVariable?: SelectedVariableRef | null;
+  excludeSemanticMissing?: boolean;
+  workspaceDictionary?: VariableDictionarySlice | null;
+  entityKeyHint?: string | null;
   locale: WorkbenchLocale;
   onBack: () => void;
   onTogglePin: () => void;
@@ -36,27 +49,30 @@ export interface ReportFocusedViewProps {
   onSendToCanvas: () => void;
   onOpenCanvasNode?: (nodeId: string) => void;
   onRefresh: () => void;
-  onApplyFilters: (nextFilters: Record<string, string | number | boolean>) => void;
+  onApplyFilters: (nextFilters: Record<string, ReportFilterValue>) => void;
   onToggleRow: (rowIndex: number) => void;
   onClearRows: () => void;
+  onFocusEntity?: (entity: FocusedEntityRef) => void;
+  onSelectVariable?: (variable: SelectedVariableRef) => void;
+  onCiteEntity?: (chip: StageEntityCitePayload) => void;
 }
 
 function resolveInitialFilterValues(
   defs: readonly ReportFilterDef[],
-  active: Record<string, string | number | boolean>,
-): Record<string, string | number | boolean> {
-  const out: Record<string, string | number | boolean> = {};
+  active: Record<string, ReportFilterValue>,
+): Record<string, ReportFilterValue> {
+  const out: Record<string, ReportFilterValue> = {};
   for (const def of defs) {
     if (Object.prototype.hasOwnProperty.call(active, def.key) && active[def.key] !== undefined) {
       out[def.key] = active[def.key];
-    } else if (
-      typeof def.defaultValue === 'string'
-      || typeof def.defaultValue === 'number'
-      || typeof def.defaultValue === 'boolean'
-    ) {
+    } else if (def.defaultValue !== undefined) {
       out[def.key] = def.defaultValue;
     } else if (def.type === 'boolean') {
       out[def.key] = false;
+    } else if (def.type === 'multiselect') {
+      out[def.key] = [];
+    } else if (def.type === 'range') {
+      out[def.key] = {};
     } else if (def.type === 'select' && def.options && def.options.length > 0) {
       out[def.key] = def.options[0].value;
     } else {
@@ -93,6 +109,11 @@ export function ReportFocusedView({
   updatedByAgent,
   selectedRows,
   packAction = null,
+  focusedEntity = null,
+  selectedVariable = null,
+  excludeSemanticMissing,
+  workspaceDictionary = null,
+  entityKeyHint = null,
   locale,
   onBack,
   onTogglePin,
@@ -103,10 +124,13 @@ export function ReportFocusedView({
   onApplyFilters,
   onToggleRow,
   onClearRows,
+  onFocusEntity,
+  onSelectVariable,
+  onCiteEntity,
 }: ReportFocusedViewProps) {
   const isEn = locale === 'en';
   const filterDefs = useMemo(() => card.filters ?? [], [card.filters]);
-  const [draftFilters, setDraftFilters] = useState<Record<string, string | number | boolean>>(() =>
+  const [draftFilters, setDraftFilters] = useState<Record<string, ReportFilterValue>>(() =>
     resolveInitialFilterValues(filterDefs, activeFilters),
   );
 
@@ -120,13 +144,17 @@ export function ReportFocusedView({
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const hasCompanionTable = Boolean(card.table && card.table.columns.length > 0);
+  const resolvedEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
+  const effectiveExcludeMissing = typeof card.excludeSemanticMissing === 'boolean'
+    ? card.excludeSemanticMissing
+    : excludeSemanticMissing;
   const blocks = useMemo(
     () => resolveCardBlocks(card, { omitTableBlock: hasCompanionTable }),
     [card, hasCompanionTable],
   );
 
-  const commitFilters = (next: Record<string, string | number | boolean>) => {
-    const cleaned: Record<string, string | number | boolean> = {};
+  const commitFilters = (next: Record<string, ReportFilterValue>) => {
+    const cleaned: Record<string, ReportFilterValue> = {};
     for (const def of filterDefs) {
       const val = next[def.key];
       if (def.type === 'number') {
@@ -135,6 +163,21 @@ export function ReportFocusedView({
         if (Number.isFinite(num)) cleaned[def.key] = num;
       } else if (def.type === 'boolean') {
         cleaned[def.key] = Boolean(val);
+      } else if (def.type === 'multiselect') {
+        if (Array.isArray(val) && val.length > 0) {
+          cleaned[def.key] = val.filter((v): v is string => typeof v === 'string' && v.trim() !== '');
+        }
+      } else if (def.type === 'range') {
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+          const r = val as ReportFilterRangeValue;
+          const outRange: ReportFilterRangeValue = {
+            ...(typeof r.min === 'number' && Number.isFinite(r.min) ? { min: r.min } : {}),
+            ...(typeof r.max === 'number' && Number.isFinite(r.max) ? { max: r.max } : {}),
+          };
+          if (outRange.min !== undefined || outRange.max !== undefined) {
+            cleaned[def.key] = outRange;
+          }
+        }
       } else if (typeof val === 'string') {
         if (val.trim() !== '' || def.required) cleaned[def.key] = val.trim();
       }
@@ -168,6 +211,16 @@ export function ReportFocusedView({
             {isEn ? '← Back to overview grid' : '← 返回总览网格'}
           </button>
           <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {effectiveExcludeMissing !== undefined && (card.subscribesTo || typeof card.excludeSemanticMissing === 'boolean') ? (
+            <span
+              className={`wb-report-missing-pill${effectiveExcludeMissing ? ' is-excluded' : ' is-included'}`}
+              data-report-focused-missing-mode={effectiveExcludeMissing ? 'excluded' : 'included'}
+            >
+              {effectiveExcludeMissing
+                ? (isEn ? 'Semantic missing excluded' : '口径：已排除语义缺失码')
+                : (isEn ? 'Raw sentinel codes included' : '口径：含语义缺失码')}
+            </span>
+          ) : null}
           {card.stale ? (
             <button
               type="button"
@@ -280,6 +333,89 @@ export function ReportFocusedView({
                   </label>
                 );
               }
+              if (def.type === 'multiselect') {
+                const selectedList = Array.isArray(currentValue) ? currentValue : [];
+                return (
+                  <div key={def.key} className="wb-report-filter-field" data-report-filter={def.key}>
+                    <span className="wb-report-filter-label">{def.label}</span>
+                    <div className="wb-report-multiselect-pills">
+                      {(def.options ?? []).map((opt) => {
+                        const checked = selectedList.includes(opt.value);
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            className={`wb-report-mini-btn${checked ? ' is-active' : ''}`}
+                            aria-pressed={checked}
+                            disabled={loading}
+                            onClick={() => {
+                              const nextList = checked
+                                ? selectedList.filter((v) => v !== opt.value)
+                                : [...selectedList, opt.value];
+                              const next = { ...draftFilters, [def.key]: nextList };
+                              setDraftFilters(next);
+                              commitFilters(next);
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              }
+              if (def.type === 'range') {
+                const rangeVal = currentValue && typeof currentValue === 'object' && !Array.isArray(currentValue)
+                  ? (currentValue as ReportFilterRangeValue)
+                  : {};
+                return (
+                  <div key={def.key} className="wb-report-filter-field" data-report-filter={def.key}>
+                    <span className="wb-report-filter-label">{def.label}</span>
+                    <div className="wb-report-range-inputs">
+                      <input
+                        type="number"
+                        className="wb-report-filter-input wb-report-filter-input--range"
+                        aria-label={`${def.label} ${isEn ? 'min' : '下限'}`}
+                        placeholder={def.min !== undefined ? String(def.min) : 'min'}
+                        min={def.min}
+                        max={def.max}
+                        step={def.step}
+                        disabled={loading}
+                        value={rangeVal.min === undefined ? '' : String(rangeVal.min)}
+                        onChange={(event) => {
+                          const raw = event.currentTarget.value;
+                          const nextRange: ReportFilterRangeValue = {
+                            ...rangeVal,
+                            ...(raw === '' ? { min: undefined } : { min: Number(raw) }),
+                          };
+                          setDraftFilters((prev) => ({ ...prev, [def.key]: nextRange }));
+                        }}
+                      />
+                      <span className="wb-report-range-sep">–</span>
+                      <input
+                        type="number"
+                        className="wb-report-filter-input wb-report-filter-input--range"
+                        aria-label={`${def.label} ${isEn ? 'max' : '上限'}`}
+                        placeholder={def.max !== undefined ? String(def.max) : 'max'}
+                        min={def.min}
+                        max={def.max}
+                        step={def.step}
+                        disabled={loading}
+                        value={rangeVal.max === undefined ? '' : String(rangeVal.max)}
+                        onChange={(event) => {
+                          const raw = event.currentTarget.value;
+                          const nextRange: ReportFilterRangeValue = {
+                            ...rangeVal,
+                            ...(raw === '' ? { max: undefined } : { max: Number(raw) }),
+                          };
+                          setDraftFilters((prev) => ({ ...prev, [def.key]: nextRange }));
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              }
               if (def.type === 'boolean') {
                 return (
                   <label key={def.key} className="wb-report-filter-field wb-report-filter-field--check">
@@ -338,7 +474,7 @@ export function ReportFocusedView({
                 </label>
               );
             })}
-            {filterDefs.some((f) => f.type === 'text' || f.type === 'number') ? (
+            {filterDefs.some((f) => f.type === 'text' || f.type === 'number' || f.type === 'range') ? (
               <button
                 type="submit"
                 className="wb-toolbar-btn"
@@ -418,6 +554,14 @@ export function ReportFocusedView({
                 selectedRows={selectedRows}
                 onToggleRow={onToggleRow}
                 packAction={packAction}
+                focusedEntity={focusedEntity}
+                onFocusEntity={onFocusEntity}
+                selectedVariable={selectedVariable}
+                onSelectVariable={onSelectVariable}
+                onCiteEntity={onCiteEntity}
+                excludeSemanticMissing={effectiveExcludeMissing}
+                workspaceDictionary={workspaceDictionary}
+                entityKeyHint={resolvedEntityKey}
               />
             ) : null}
 
@@ -453,6 +597,9 @@ export function ReportFocusedView({
                   selectable
                   selectedRows={selectedRows}
                   onToggleRow={onToggleRow}
+                  entityKeyHint={resolvedEntityKey}
+                  focusedEntity={focusedEntity}
+                  onFocusEntity={onFocusEntity}
                   locale={locale}
                 />
               </section>

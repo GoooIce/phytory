@@ -7,10 +7,12 @@ import type {
 import type {
   DomainReportPresetDef,
   DomainStageActionDef,
+  StageViewDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   validateDomainReportPreset,
   validateDomainStageActionDef,
+  validateStageViewDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { WorkbenchGraph, WorkbenchNode } from './model.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
@@ -25,6 +27,7 @@ export type { DomainModeSummary };
 
 export type DomainReportPresetDescriptor = DomainReportPresetDef & { packId: string };
 export type DomainStageActionDescriptor = DomainStageActionDef;
+export type DomainStageViewDescriptor = StageViewDef & { packId: string; packName?: string };
 
 export interface DomainLedgerRouteDescriptor {
   id: WorkbenchRoute | string;
@@ -187,6 +190,7 @@ export interface DomainExtensionDescriptor {
   quickTasks?: readonly DomainQuickTaskDef[];
   reportPresets?: readonly DomainReportPresetDef[];
   stageActions?: readonly DomainStageActionDef[];
+  stageViews?: readonly StageViewDef[];
 }
 
 export interface DomainExtensionRegistryApi {
@@ -211,6 +215,8 @@ export interface DomainExtensionRegistryApi {
   useDomainReportPresets: () => readonly DomainReportPresetDescriptor[];
   getDomainStageActions: () => readonly DomainStageActionDescriptor[];
   useDomainStageActions: () => readonly DomainStageActionDescriptor[];
+  getDomainStageViews: () => readonly DomainStageViewDescriptor[];
+  useDomainStageViews: () => readonly DomainStageViewDescriptor[];
   hydrateDomainExtensionsFromHost: () => Promise<readonly DomainExtensionDescriptor[]>;
 }
 
@@ -221,6 +227,7 @@ let cachedComposedViewBlocks: readonly DomainComposedViewBlockDescriptor[] = Obj
 let cachedDraftForms: readonly DomainDraftFormDescriptor[] = Object.freeze([]);
 let cachedReportPresets: readonly DomainReportPresetDescriptor[] = Object.freeze([]);
 let cachedStageActions: readonly DomainStageActionDescriptor[] = Object.freeze([]);
+let cachedStageViews: readonly DomainStageViewDescriptor[] = Object.freeze([]);
 let cachedDomainModes: readonly DomainModeSummary[] = Object.freeze([]);
 const listeners = new Set<() => void>();
 const loadedModuleUrls = new Set<string>();
@@ -234,6 +241,8 @@ function rebuildDerivedSnapshots(): void {
   const seenPresetIds = new Set<string>();
   const stageActions: DomainStageActionDescriptor[] = [];
   const seenActionNames = new Set<string>();
+  const stageViews: DomainStageViewDescriptor[] = [];
+  const seenStageViewIds = new Set<string>();
   const domainModes: DomainModeSummary[] = [];
   const seenDomainModePresets = new Set<string>();
   for (const ext of registeredExtensions) {
@@ -277,11 +286,24 @@ function rebuildDerivedSnapshots(): void {
         stageActions.push(checked.actionDef);
       }
     }
+    if (Array.isArray(ext.stageViews)) {
+      for (const rawView of ext.stageViews) {
+        const checked = validateStageViewDef(rawView);
+        if (!checked.ok || seenStageViewIds.has(checked.stageView.id)) continue;
+        seenStageViewIds.add(checked.stageView.id);
+        stageViews.push({
+          ...checked.stageView,
+          packId: ext.id,
+          ...(ext.name?.trim() ? { packName: ext.name.trim() } : {}),
+        });
+      }
+    }
   }
   cachedComposedViewBlocks = Object.freeze(blocks);
   cachedDraftForms = Object.freeze(forms);
   cachedReportPresets = Object.freeze(reportPresets);
   cachedStageActions = Object.freeze(stageActions);
+  cachedStageViews = Object.freeze(stageViews);
   cachedDomainModes = Object.freeze(domainModes);
 }
 
@@ -609,6 +631,14 @@ export function useDomainStageActions(): readonly DomainStageActionDescriptor[] 
   return useSyncExternalStore(subscribe, getDomainStageActions, getDomainStageActions);
 }
 
+export function getDomainStageViews(): readonly DomainStageViewDescriptor[] {
+  return cachedStageViews;
+}
+
+export function useDomainStageViews(): readonly DomainStageViewDescriptor[] {
+  return useSyncExternalStore(subscribe, getDomainStageViews, getDomainStageViews);
+}
+
 export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.freeze({
   registerDomainExtension,
   clearDomainExtensions,
@@ -631,6 +661,8 @@ export const domainExtensionRegistryApi: DomainExtensionRegistryApi = Object.fre
   useDomainReportPresets,
   getDomainStageActions,
   useDomainStageActions,
+  getDomainStageViews,
+  useDomainStageViews,
   hydrateDomainExtensionsFromHost,
 });
 
@@ -644,6 +676,7 @@ interface HostExtensionEntry {
   quickTasks?: unknown;
   reportPresets?: unknown;
   stageActions?: unknown;
+  stageViews?: unknown;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -710,11 +743,14 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
       if (!Array.isArray(mergedDescriptor.stageActions) && Array.isArray(entry.stageActions)) {
         mergedDescriptor.stageActions = entry.stageActions;
       }
+      if (!Array.isArray(mergedDescriptor.stageViews) && Array.isArray(entry.stageViews)) {
+        mergedDescriptor.stageViews = entry.stageViews;
+      }
       registerDomainExtension(mergedDescriptor as unknown as DomainExtensionDescriptor);
     } else if (
       typeof entry.id === 'string'
       && entry.id.trim() !== ''
-      && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions) || isObject(entry.domainMode) || Array.isArray(entry.quickTasks))
+      && (Array.isArray(entry.reportPresets) || Array.isArray(entry.stageActions) || Array.isArray(entry.stageViews) || isObject(entry.domainMode) || Array.isArray(entry.quickTasks))
     ) {
       registerDomainExtension({
         id: entry.id.trim(),
@@ -724,6 +760,7 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
         ...(Array.isArray(entry.quickTasks) ? { quickTasks: entry.quickTasks as DomainQuickTaskDef[] } : {}),
         ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
         ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
+        ...(Array.isArray(entry.stageViews) ? { stageViews: entry.stageViews as StageViewDef[] } : {}),
       });
     }
     if (typeof entry.extensionModuleUrl === 'string' && entry.extensionModuleUrl.trim() !== '') {

@@ -1,24 +1,41 @@
-import { useEffect, useMemo, useRef } from 'react';
-import type { ReportStageCard as ReportStageCardModel } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  FocusedEntityRef,
+  ReportFilterDef,
+  ReportFilterRangeValue,
+  ReportFilterValue,
+  ReportStageCard as ReportStageCardModel,
+} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import {
   useDomainExtensions,
   useDomainReportPresets,
+  useDomainStageViews,
 } from '../lib/domain-extensions.ts';
 import { findExistingReportHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   buildReportCitationChip,
-  cardMatchesStageCategory,
+  defaultSharedFilterValues,
+  resolveActiveStageView,
+  resolveEffectiveSharedFilterDefs,
+  resolveVisibleStageCards,
   stageWorkspaceKey,
   synthesizeCardFromDomainPreset,
   useSessionStageStore,
+  type SelectedVariableRef,
   type StageCategory,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
+import type { HydratedStageViewDef } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
 import { ReportFocusedView } from './ReportFocusedView.tsx';
 import { ReportStageCard, isQueryablePresetCard } from './ReportStageCard.tsx';
+import {
+  StageKpiStripBlockView,
+  StageVariableDictionaryBlockView,
+  type StageEntityCitePayload,
+} from './stage-blocks.tsx';
 
 export interface WorkspaceReportStageHandoffBanner {
   kind: 'report' | 'turn';
@@ -36,6 +53,249 @@ export interface WorkspaceReportStageProps {
   onDismissHandoffBanner?: () => void;
   onEnterCanvasMode: () => void;
   onBindWorkspace: () => void;
+}
+
+const INLINE_SHARED_FILTER_LIMIT = 3;
+
+function shortFingerprint(fp: string | null | undefined): string {
+  if (!fp) return '';
+  return fp.length <= 14 ? fp : `${fp.slice(0, 12)}…`;
+}
+
+function resolveStageViewKpiPayload(
+  activeView: HydratedStageViewDef | null,
+  cards: readonly ReportStageCardModel[],
+  excludeSemanticMissing: boolean,
+): Record<string, unknown> | null {
+  const kpiDef = activeView?.kpiStrip;
+  if (!kpiDef) return null;
+
+  if (kpiDef.reportId) {
+    const refCard = cards.find((c) => c.id === kpiDef.reportId);
+    const kpiBlock = refCard?.blocks?.find((b) => b.kind === 'kpi_strip');
+    if (kpiBlock?.payload && typeof kpiBlock.payload === 'object' && !Array.isArray(kpiBlock.payload)) {
+      return {
+        ...(kpiBlock.payload as Record<string, unknown>),
+        excludesSemanticMissing: excludeSemanticMissing,
+        excludeSemanticMissing,
+      };
+    }
+  }
+
+  if (Array.isArray(kpiDef.items) && kpiDef.items.length > 0) {
+    const resolvedItems: Array<Record<string, unknown>> = [];
+    for (const item of kpiDef.items) {
+      const targetReportId = item.reportId ?? kpiDef.reportId;
+      const refCard = targetReportId ? cards.find((c) => c.id === targetReportId) : undefined;
+      let val: string | number | undefined;
+      if (refCard?.table && refCard.table.rows.length > 0 && item.field) {
+        const firstRow = refCard.table.rows[0];
+        let rawCell: unknown;
+        if (Array.isArray(firstRow)) {
+          const colIdx = refCard.table.columns.indexOf(item.field);
+          if (colIdx >= 0) rawCell = firstRow[colIdx];
+        } else if (firstRow && typeof firstRow === 'object') {
+          rawCell = (firstRow as Record<string, unknown>)[item.field];
+        }
+        if (typeof rawCell === 'number' && Number.isFinite(rawCell)) {
+          val = rawCell;
+        } else if (typeof rawCell === 'string' && rawCell.trim()) {
+          val = rawCell.trim();
+        }
+      }
+      if (val !== undefined) {
+        resolvedItems.push({
+          id: item.id,
+          label: item.label,
+          value: val,
+          ...(item.unit ? { unit: item.unit } : {}),
+          ...(item.note ? { note: item.note } : {}),
+        });
+      }
+    }
+    if (resolvedItems.length > 0) {
+      return {
+        items: resolvedItems,
+        excludeSemanticMissing,
+      };
+    }
+  }
+  return null;
+}
+
+function SharedFilterControl({
+  def,
+  value,
+  locale,
+  onChange,
+}: {
+  def: ReportFilterDef;
+  value: ReportFilterValue | undefined;
+  locale: WorkbenchLocale;
+  onChange: (nextVal: ReportFilterValue | null, debounceMs: number) => void;
+}) {
+  const isEn = locale === 'en';
+
+  if (def.type === 'select') {
+    const currentStr = typeof value === 'string' ? value : '';
+    return (
+      <label className="wb-report-shared-field" data-shared-filter-field={def.key}>
+        <span className="wb-report-shared-label">{def.label}</span>
+        <select
+          className="wb-report-shared-input"
+          data-shared-filter={def.key}
+          value={currentStr}
+          onChange={(event) => {
+            const raw = event.currentTarget.value;
+            onChange(raw === '' ? null : raw, 0);
+          }}
+        >
+          {!def.required ? <option value="">{isEn ? 'All' : '全部'}</option> : null}
+          {(def.options ?? []).map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
+  if (def.type === 'multiselect') {
+    const selected = Array.isArray(value) ? value : [];
+    const options = def.options ?? [];
+    return (
+      <div className="wb-report-shared-field wb-report-shared-field--multi" data-shared-filter={def.key}>
+        <span className="wb-report-shared-label">{def.label}</span>
+        <div className="wb-report-multiselect-pills" role="group" aria-label={def.label}>
+          {options.slice(0, 6).map((opt) => {
+            const active = selected.includes(opt.value);
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                className={`wb-report-mini-btn${active ? ' is-active' : ''}`}
+                data-shared-filter-opt={`${def.key}:${opt.value}`}
+                aria-pressed={active}
+                onClick={() => {
+                  const next = active
+                    ? selected.filter((item) => item !== opt.value)
+                    : [...selected, opt.value];
+                  onChange(next.length > 0 ? next : null, 0);
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  if (def.type === 'range') {
+    const rangeVal: ReportFilterRangeValue = value && typeof value === 'object' && !Array.isArray(value)
+      ? value
+      : {};
+    return (
+      <div className="wb-report-shared-field" data-shared-filter={def.key}>
+        <span className="wb-report-shared-label">{def.label}</span>
+        <div className="wb-report-range-inputs">
+          <input
+            type="number"
+            className="wb-report-shared-input wb-report-shared-input--range"
+            data-shared-filter-min={def.key}
+            aria-label={`${def.label} ${isEn ? 'min' : '下限'}`}
+            placeholder={def.min !== undefined ? String(def.min) : 'min'}
+            min={def.min}
+            max={def.max}
+            step={def.step}
+            value={rangeVal.min === undefined ? '' : String(rangeVal.min)}
+            onChange={(event) => {
+              const raw = event.currentTarget.value;
+              const next: ReportFilterRangeValue = {
+                ...rangeVal,
+                ...(raw === '' ? { min: undefined } : { min: Number(raw) }),
+              };
+              onChange(next.min === undefined && next.max === undefined ? null : next, 180);
+            }}
+          />
+          <span className="wb-report-range-sep">–</span>
+          <input
+            type="number"
+            className="wb-report-shared-input wb-report-shared-input--range"
+            data-shared-filter-max={def.key}
+            aria-label={`${def.label} ${isEn ? 'max' : '上限'}`}
+            placeholder={def.max !== undefined ? String(def.max) : 'max'}
+            min={def.min}
+            max={def.max}
+            step={def.step}
+            value={rangeVal.max === undefined ? '' : String(rangeVal.max)}
+            onChange={(event) => {
+              const raw = event.currentTarget.value;
+              const next: ReportFilterRangeValue = {
+                ...rangeVal,
+                ...(raw === '' ? { max: undefined } : { max: Number(raw) }),
+              };
+              onChange(next.min === undefined && next.max === undefined ? null : next, 180);
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (def.type === 'boolean') {
+    return (
+      <label className="wb-report-shared-check" data-shared-filter-field={def.key}>
+        <input
+          type="checkbox"
+          data-shared-filter={def.key}
+          checked={Boolean(value)}
+          onChange={(event) => onChange(event.currentTarget.checked, 0)}
+        />
+        <span>{def.label}</span>
+      </label>
+    );
+  }
+
+  if (def.type === 'number') {
+    return (
+      <label className="wb-report-shared-field" data-shared-filter-field={def.key}>
+        <span className="wb-report-shared-label">{def.label}</span>
+        <input
+          type="number"
+          className="wb-report-shared-input wb-report-shared-input--num"
+          data-shared-filter={def.key}
+          min={def.min}
+          max={def.max}
+          step={def.step}
+          placeholder={def.placeholder ?? ''}
+          value={typeof value === 'number' ? String(value) : ''}
+          onChange={(event) => {
+            const raw = event.currentTarget.value;
+            onChange(raw === '' ? null : Number(raw), 180);
+          }}
+        />
+      </label>
+    );
+  }
+
+  return (
+    <label className="wb-report-shared-field" data-shared-filter-field={def.key}>
+      <span className="wb-report-shared-label">{def.label}</span>
+      <input
+        type="text"
+        className="wb-report-shared-input"
+        data-shared-filter={def.key}
+        maxLength={def.maxLength}
+        placeholder={def.placeholder ?? ''}
+        value={typeof value === 'string' ? value : ''}
+        onChange={(event) => {
+          const raw = event.currentTarget.value;
+          onChange(raw.trim() === '' ? null : raw, 220);
+        }}
+      />
+    </label>
+  );
 }
 
 export function WorkspaceReportStage({
@@ -56,6 +316,12 @@ export function WorkspaceReportStage({
   const loadWorkspaceStage = useSessionStageStore((state) => state.loadWorkspaceStage);
   const queryReportCard = useSessionStageStore((state) => state.queryReportCard);
   const setCategory = useSessionStageStore((state) => state.setCategory);
+  const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
+  const setSharedFilters = useSessionStageStore((state) => state.setSharedFilters);
+  const setExcludeSemanticMissing = useSessionStageStore((state) => state.setExcludeSemanticMissing);
+  const setFocusedEntity = useSessionStageStore((state) => state.setFocusedEntity);
+  const setSelectedVariable = useSessionStageStore((state) => state.setSelectedVariable);
+  const resetSharedFilters = useSessionStageStore((state) => state.resetSharedFilters);
   const focusReport = useSessionStageStore((state) => state.focusReport);
   const togglePinReport = useSessionStageStore((state) => state.togglePinReport);
   const setReportFilters = useSessionStageStore((state) => state.setReportFilters);
@@ -66,10 +332,31 @@ export function WorkspaceReportStage({
 
   const domainExtensions = useDomainExtensions();
   const domainReportPresets = useDomainReportPresets();
+  const domainStageViews = useDomainStageViews();
+  const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
 
   useEffect(() => {
     void loadWorkspaceStage(workspaceId);
   }, [workspaceId, loadWorkspaceStage]);
+
+  // Merge hydrated stageViews with registered domain stageViews before `/list` settles
+  const stageViews = useMemo<HydratedStageViewDef[]>(() => {
+    const out: HydratedStageViewDef[] = [...slice.stageViews];
+    const seen = new Set(out.map((v) => v.id));
+    if (!slice.loadedOnce) {
+      for (const view of domainStageViews) {
+        if (seen.has(view.id)) continue;
+        seen.add(view.id);
+        out.push(view);
+      }
+    }
+    return out;
+  }, [slice.stageViews, slice.loadedOnce, domainStageViews]);
+
+  const effectiveSlice = useMemo(
+    () => (stageViews === slice.stageViews ? slice : { ...slice, stageViews }),
+    [slice, stageViews],
+  );
 
   // Synchronously merge registered domain presets so SSR and initial render immediately
   // show domain-pack presets before `/list` settles, while `/list` cards override them cleanly.
@@ -116,19 +403,20 @@ export function WorkspaceReportStage({
     return entries;
   }, [allCards, domainExtensions]);
 
-  const visibleCards = useMemo(() => {
-    const filtered = allCards.filter((card) => cardMatchesStageCategory(card, slice.category));
-    const pinnedOrder = new Map(slice.pinnedReportIds.map((id, idx) => [id, idx]));
-    return filtered.sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      if (a.pinned && b.pinned) {
-        const ai = pinnedOrder.get(a.id) ?? 999;
-        const bi = pinnedOrder.get(b.id) ?? 999;
-        if (ai !== bi) return ai - bi;
-      }
-      return 0;
-    });
-  }, [allCards, slice.category, slice.pinnedReportIds]);
+  const activeStageView = useMemo(
+    () => resolveActiveStageView(effectiveSlice),
+    [effectiveSlice],
+  );
+
+  const visibleCards = useMemo(
+    () => resolveVisibleStageCards(effectiveSlice, allCards),
+    [effectiveSlice, allCards],
+  );
+
+  const effectiveSharedFilterDefs = useMemo(
+    () => resolveEffectiveSharedFilterDefs(effectiveSlice),
+    [effectiveSlice],
+  );
 
   const focusedCard = useMemo(
     () => (slice.focusedReportId ? allCards.find((card) => card.id === slice.focusedReportId) ?? null : null),
@@ -137,14 +425,15 @@ export function WorkspaceReportStage({
 
   const autoQueriedRef = useRef<Set<string>>(new Set());
 
-  // Auto-load initial visible queryable presets once per workspace entry so the overview grid
-  // immediately renders live read-only data (never auto-rerunning stale background cards).
+  // Auto-load initial visible queryable presets once per (workspace, view) so the grid
+  // immediately renders live read-only data without auto-rerunning stale or background cards.
   useEffect(() => {
     if (!workspaceId || slice.loading) return;
     let launched = 0;
+    const viewScope = slice.activeStageViewId ?? slice.category;
     for (const card of visibleCards) {
-      if (launched >= 4) break;
-      const key = `${wsKey}:${card.id}`;
+      if (launched >= 6) break;
+      const key = `${wsKey}:${viewScope}:${card.id}`;
       if (autoQueriedRef.current.has(key)) continue;
       const hasData = Boolean(
         (card.blocks && card.blocks.length > 0)
@@ -163,7 +452,7 @@ export function WorkspaceReportStage({
         void queryReportCard(workspaceId, card.id);
       }
     }
-  }, [workspaceId, wsKey, slice.loading, visibleCards, slice.queryLoadingByReportId, queryReportCard]);
+  }, [workspaceId, wsKey, slice.loading, slice.activeStageViewId, slice.category, visibleCards, slice.queryLoadingByReportId, queryReportCard]);
 
   // Lazy-load queryable preset data when focusing a card that hasn't been queried yet
   useEffect(() => {
@@ -193,6 +482,64 @@ export function WorkspaceReportStage({
     [slice.citedReports],
   );
 
+  const primaryIndex = slice.analysisIndexes[0] ?? null;
+  const staleIndexes = useMemo(
+    () => slice.analysisIndexes.filter((idx) => idx.stale || !idx.available),
+    [slice.analysisIndexes],
+  );
+  const indexStatusState = slice.analysisIndexes.length === 0
+    ? null
+    : staleIndexes.some((idx) => !idx.available)
+      ? 'unavailable'
+      : staleIndexes.length > 0
+        ? 'stale'
+        : 'ready';
+  const indexStaleTooltip = staleIndexes.flatMap((idx) => idx.staleReasons).slice(0, 3).join('；');
+
+  const hasSemanticMissingControl = useMemo(() => {
+    if (slice.variableDictionary && slice.variableDictionary.defaultMissingCodes.length > 0) return true;
+    if (slice.variableDictionary?.variables.some((v) => (v.missingCodes?.length ?? 0) > 0)) return true;
+    if (activeStageView?.excludeSemanticMissingDefault !== undefined) return true;
+    if (effectiveSharedFilterDefs.length > 0) return true;
+    return allCards.some((card) => card.subscribesTo && card.subscribesTo.respectsSemanticMissing !== false);
+  }, [slice.variableDictionary, activeStageView, effectiveSharedFilterDefs.length, allCards]);
+
+  const showSharedBar = Boolean(
+    effectiveSharedFilterDefs.length > 0
+    || hasSemanticMissingControl
+    || slice.focusedEntity !== null
+    || slice.selectedVariable !== null
+    || slice.variableDictionary !== null,
+  );
+
+  const inlineSharedFilters = effectiveSharedFilterDefs.slice(0, INLINE_SHARED_FILTER_LIMIT);
+  const overflowSharedFilters = effectiveSharedFilterDefs.slice(INLINE_SHARED_FILTER_LIMIT);
+
+  const hasActiveFilterOverrides = useMemo(() => {
+    if (slice.focusedEntity !== null || slice.selectedVariable !== null) return true;
+    if (slice.excludeSemanticMissing !== slice.excludeSemanticMissingDefault) return true;
+    const defaults = defaultSharedFilterValues(effectiveSharedFilterDefs);
+    const allKeys = new Set([...Object.keys(defaults), ...Object.keys(slice.sharedFilters)]);
+    for (const key of allKeys) {
+      if (JSON.stringify(defaults[key] ?? null) !== JSON.stringify(slice.sharedFilters[key] ?? null)) {
+        return true;
+      }
+    }
+    return false;
+  }, [slice.focusedEntity, slice.selectedVariable, slice.excludeSemanticMissing, slice.excludeSemanticMissingDefault, slice.sharedFilters, effectiveSharedFilterDefs]);
+
+  const stageEntityKeyHint = activeStageView?.focusEntityKey ?? slice.focusEntityKey ?? null;
+
+  const topKpiPayload = useMemo(
+    () => resolveStageViewKpiPayload(activeStageView, allCards, slice.excludeSemanticMissing),
+    [activeStageView, allCards, slice.excludeSemanticMissing],
+  );
+
+  const hasInlineDictionaryCard = useMemo(
+    () => visibleCards.some((card) => card.blocks?.some((b) => b.kind === 'variable_dictionary')),
+    [visibleCards],
+  );
+
   const staleBannerTarget = staleCards[0];
   const staleSourceName = typeof staleBannerTarget?.provenance?.sourcePath === 'string'
     ? staleBannerTarget.provenance.sourcePath
@@ -206,8 +553,23 @@ export function WorkspaceReportStage({
       buildReportCitationChip(card, {
         activeFilters,
         selectedRowIndices: selectedRows,
+        ...(Object.keys(slice.sharedFilters).length > 0 ? { sharedFilters: slice.sharedFilters } : {}),
+        ...(slice.focusedEntity ? { focusedEntity: slice.focusedEntity } : {}),
+        ...(hasSemanticMissingControl ? { excludeSemanticMissing: slice.excludeSemanticMissing } : {}),
       }),
     );
+  };
+
+  const handleCiteEntity = (chip: StageEntityCitePayload) => {
+    citeReport(workspaceId, chip);
+  };
+
+  const handleFocusEntity = (entity: FocusedEntityRef) => {
+    void setFocusedEntity(workspaceId, entity, { debounceMs: 0 });
+  };
+
+  const handleSelectVariable = (variable: SelectedVariableRef) => {
+    void setSelectedVariable(workspaceId, variable, { focusAsEntity: true, debounceMs: 0 });
   };
 
   const handleFocusCard = (card: ReportStageCardModel) => {
@@ -239,46 +601,70 @@ export function WorkspaceReportStage({
       className="wb-report-stage"
       data-workspace-report-stage=""
       data-report-stage-mode={focusedCard ? 'focused' : 'grid'}
+      data-report-stage-view={slice.activeStageViewId ?? slice.category}
       aria-label={isEn ? 'Workspace Report Stage' : '工作区报表台'}
     >
-      {/* Top stage toolbar */}
+      {/* Top stage toolbar: Stage View Switcher + Analysis Index badge + actions */}
       <div className="wb-report-stage-bar">
         <div
           className="wb-report-stage-tabs"
           role="tablist"
-          aria-label={isEn ? 'Report stage categories' : '报表台分类'}
+          aria-label={isEn ? 'Report stage views and categories' : '报表台视角与分类'}
         >
           <span className="wb-report-stage-kicker">
             {isEn ? 'Workspace Report Stage' : '工作区报表台'}
           </span>
+
+          {stageViews.map((view) => {
+            const isActive = slice.activeStageViewId === view.id;
+            return (
+              <button
+                key={view.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`wb-report-stage-tab wb-report-stage-tab--view${isActive ? ' is-active' : ''}`}
+                data-report-stage-view-tab={view.id}
+                onClick={() => setActiveStageView(workspaceId, view.id)}
+              >
+                {view.title}
+              </button>
+            );
+          })}
+
           {(
             [
               ['overview', isEn ? 'Overview' : '总览'],
               ['presets', isEn ? 'Preset Reports' : '预设报表'],
               ['artifacts', isEn ? 'Session Artifacts' : '会话产物'],
             ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={slice.category === key}
-              className={`wb-report-stage-tab${slice.category === key ? ' is-active' : ''}`}
-              data-report-stage-tab={key}
-              onClick={() => setCategory(workspaceId, key)}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([key, label]) => {
+            const isActive = slice.activeStageViewId === null && slice.category === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`wb-report-stage-tab${isActive ? ' is-active' : ''}`}
+                data-report-stage-tab={key}
+                onClick={() => setCategory(workspaceId, key)}
+              >
+                {label}
+              </button>
+            );
+          })}
+
           {packFilterEntries.map((pack) => {
             const key: StageCategory = `pack:${pack.packId}`;
+            const isActive = slice.activeStageViewId === null && slice.category === key;
             return (
               <button
                 key={pack.packId}
                 type="button"
                 role="tab"
-                aria-selected={slice.category === key}
-                className={`wb-report-stage-tab${slice.category === key ? ' is-active' : ''}`}
+                aria-selected={isActive}
+                className={`wb-report-stage-tab${isActive ? ' is-active' : ''}`}
                 data-report-stage-tab={key}
                 onClick={() => setCategory(workspaceId, key)}
               >
@@ -289,6 +675,34 @@ export function WorkspaceReportStage({
         </div>
 
         <div className="wb-report-stage-actions">
+          {indexStatusState && primaryIndex ? (
+            indexStatusState === 'ready' ? (
+              <span
+                className="wb-report-index-badge is-ready"
+                data-analysis-index-badge=""
+                data-analysis-index-state="ready"
+                title={`${primaryIndex.title || primaryIndex.id} (${primaryIndex.indexPath}) · fp:${slice.analysisIndexFingerprint ?? primaryIndex.effectiveFingerprint}`}
+              >
+                {isEn
+                  ? `Index ready · ${shortFingerprint(slice.analysisIndexFingerprint ?? primaryIndex.effectiveFingerprint)}`
+                  : `分析索引就绪 · ${shortFingerprint(slice.analysisIndexFingerprint ?? primaryIndex.effectiveFingerprint)}`}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="wb-report-stale-pill"
+                data-analysis-index-badge=""
+                data-analysis-index-state={indexStatusState}
+                title={indexStaleTooltip || (isEn ? 'Source files changed; click to refresh status' : '原始文件已变更，点击刷新索引状态（不自动重算 ETL）')}
+                onClick={() => { void loadWorkspaceStage(workspaceId, { forceRefresh: true }); }}
+              >
+                {indexStatusState === 'unavailable'
+                  ? (isEn ? 'Index unavailable · Check' : '分析索引不可用 · 检查')
+                  : (isEn ? 'Source changed · Index stale' : '源件已变 · 索引待更新')}
+              </button>
+            )
+          ) : null}
+
           {staleCards.length > 0 ? (
             <button
               type="button"
@@ -301,6 +715,7 @@ export function WorkspaceReportStage({
                 : `${staleSourceName || '数据'} 已更新 · 刷新`}
             </button>
           ) : null}
+
           <span className="wb-report-stage-meta" data-report-stage-preset-count={presetCount}>
             {isEn ? `${presetCount} presets` : `${presetCount} 预设报表`}
           </span>
@@ -325,6 +740,140 @@ export function WorkspaceReportStage({
           </button>
         </div>
       </div>
+
+      {/* Compact Shared Stage Filter & Active Entity Bar */}
+      {showSharedBar ? (
+        <div className="wb-report-shared-bar" data-report-shared-filter-bar="">
+          <div className="wb-report-shared-controls">
+            {inlineSharedFilters.map((def) => (
+              <SharedFilterControl
+                key={def.key}
+                def={def}
+                value={slice.sharedFilters[def.key]}
+                locale={locale}
+                onChange={(nextVal, debounceMs) => {
+                  void setSharedFilters(workspaceId, { [def.key]: nextVal }, { debounceMs });
+                }}
+              />
+            ))}
+
+            {overflowSharedFilters.length > 0 ? (
+              <details className="wb-report-more-filters" data-shared-filter-more="">
+                <summary className="wb-toolbar-btn wb-report-more-filters-btn" data-shared-filter-more-btn="">
+                  {isEn
+                    ? `More filters (${overflowSharedFilters.length})`
+                    : `更多筛选 (${overflowSharedFilters.length})`}
+                </summary>
+                <div className="wb-report-more-filters-panel" data-shared-filter-more-panel="">
+                  {overflowSharedFilters.map((def) => (
+                    <SharedFilterControl
+                      key={def.key}
+                      def={def}
+                      value={slice.sharedFilters[def.key]}
+                      locale={locale}
+                      onChange={(nextVal, debounceMs) => {
+                        void setSharedFilters(workspaceId, { [def.key]: nextVal }, { debounceMs });
+                      }}
+                    />
+                  ))}
+                </div>
+              </details>
+            ) : null}
+
+            {hasSemanticMissingControl ? (
+              <label
+                className={`wb-report-missing-toggle${slice.excludeSemanticMissing ? ' is-active' : ' is-raw'}`}
+                data-exclude-semantic-missing-wrap=""
+              >
+                <input
+                  type="checkbox"
+                  data-exclude-semantic-missing-toggle=""
+                  checked={slice.excludeSemanticMissing}
+                  onChange={(event) => {
+                    void setExcludeSemanticMissing(workspaceId, event.currentTarget.checked, { debounceMs: 0 });
+                  }}
+                />
+                <span>
+                  {isEn ? 'Exclude semantic missing codes' : '排除语义缺失码'}
+                </span>
+              </label>
+            ) : null}
+
+            {slice.variableDictionary && !hasInlineDictionaryCard ? (
+              <button
+                type="button"
+                className={`wb-report-mini-btn${dictDrawerOpen ? ' is-active' : ''}`}
+                data-stage-dict-drawer-toggle=""
+                aria-expanded={dictDrawerOpen}
+                onClick={() => setDictDrawerOpen((prev) => !prev)}
+              >
+                {isEn
+                  ? `Dictionary (${slice.variableDictionary.totalVariables})`
+                  : `变量字典 (${slice.variableDictionary.totalVariables})`}
+              </button>
+            ) : null}
+          </div>
+
+          <div className="wb-report-shared-meta">
+            {slice.focusedEntity ? (
+              <span className="wb-report-entity-pill" data-focused-entity-pill={slice.focusedEntity.value}>
+                <span className="wb-report-entity-pill-label">
+                  {isEn ? 'Focused:' : '聚焦：'}
+                  {slice.focusedEntity.label || `${slice.focusedEntity.key}=${slice.focusedEntity.value}`}
+                </span>
+                <button
+                  type="button"
+                  className="wb-report-entity-pill-clear"
+                  data-focused-entity-clear=""
+                  aria-label={isEn ? 'Clear focused entity' : '清除聚焦实体'}
+                  onClick={() => { void setFocusedEntity(workspaceId, null, { debounceMs: 0 }); }}
+                >
+                  ×
+                </button>
+              </span>
+            ) : null}
+
+            {hasActiveFilterOverrides ? (
+              <button
+                type="button"
+                className="wb-report-mini-btn"
+                data-shared-filter-reset=""
+                onClick={() => { void resetSharedFilters(workspaceId, { debounceMs: 0 }); }}
+              >
+                {isEn ? 'Reset' : '重置口径'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* On-demand workspace Variable Dictionary panel when toggled from the shared bar */}
+      {dictDrawerOpen && slice.variableDictionary && !hasInlineDictionaryCard ? (
+        <section className="wb-report-stage-dict-panel" data-stage-dict-panel="">
+          <div className="wb-report-stage-dict-head">
+            <h3 className="wb-report-block-title">{slice.variableDictionary.title}</h3>
+            <button
+              type="button"
+              className="wb-report-mini-btn"
+              onClick={() => setDictDrawerOpen(false)}
+            >
+              {isEn ? 'Close' : '收起'}
+            </button>
+          </div>
+          <StageVariableDictionaryBlockView
+            cardId="workspace-dictionary"
+            payload={slice.variableDictionary}
+            workspaceDictionary={slice.variableDictionary}
+            focused
+            locale={locale}
+            selectedVariable={slice.selectedVariable}
+            focusedEntity={slice.focusedEntity}
+            onSelectVariable={handleSelectVariable}
+            onFocusEntity={handleFocusEntity}
+            onCiteEntity={handleCiteEntity}
+          />
+        </section>
+      ) : null}
 
       {/* Explicit canvas handoff confirmation banner with direct jump-to-canvas button */}
       {handoffBanner ? (
@@ -422,10 +971,26 @@ export function WorkspaceReportStage({
         </div>
       ) : null}
 
-      {/* Dual state: Single-Card Focused View vs 2-column Overview Grid */}
+      {/* Optional Top KPI Strip Band for active StageView */}
+      {!focusedCard && topKpiPayload ? (
+        <section className="wb-report-stage-kpi-band" data-stage-kpi-band="">
+          {activeStageView?.kpiStrip?.title ? (
+            <h3 className="wb-report-block-title">{activeStageView.kpiStrip.title}</h3>
+          ) : null}
+          <StageKpiStripBlockView
+            payload={topKpiPayload}
+            locale={locale}
+            excludeSemanticMissing={slice.excludeSemanticMissing}
+            focusedEntity={slice.focusedEntity}
+            onFocusEntity={handleFocusEntity}
+          />
+        </section>
+      ) : null}
+
+      {/* Dual state: Single-Card Focused View vs Declarative 12-Column Linked Grid */}
       {focusedCard ? (() => {
         const focusedFilters = slice.filtersByReportId[focusedCard.id]
-          ?? (focusedCard.activeFilters as Record<string, string | number | boolean> | undefined)
+          ?? (focusedCard.activeFilters as Record<string, ReportFilterValue> | undefined)
           ?? {};
         const focusedSentNodeId = findExistingReportHandoffNode(canvasNodes, focusedCard, {
           workspaceId,
@@ -448,6 +1013,11 @@ export function WorkspaceReportStage({
               ?? (focusedCard.packId ? slice.packActionByPackId[focusedCard.packId] : null)
               ?? null
             }
+            focusedEntity={slice.focusedEntity}
+            selectedVariable={slice.selectedVariable}
+            excludeSemanticMissing={hasSemanticMissingControl ? slice.excludeSemanticMissing : undefined}
+            workspaceDictionary={slice.variableDictionary}
+            entityKeyHint={stageEntityKeyHint}
             locale={locale}
             onBack={() => focusReport(workspaceId, null)}
             onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
@@ -463,10 +1033,17 @@ export function WorkspaceReportStage({
             }}
             onToggleRow={(rowIdx) => toggleSelectedRow(workspaceId, focusedCard.id, rowIdx)}
             onClearRows={() => clearSelectedRows(workspaceId, focusedCard.id)}
+            onFocusEntity={handleFocusEntity}
+            onSelectVariable={handleSelectVariable}
+            onCiteEntity={handleCiteEntity}
           />
         );
       })() : (
-        <div className="wb-report-stage-grid" data-report-stage-grid="">
+        <div
+          className="wb-report-stage-grid"
+          data-report-stage-grid=""
+          data-stage-grid-columns="12"
+        >
           {visibleCards.map((card) => {
             const cardFilters = slice.filtersByReportId[card.id] ?? card.activeFilters;
             const sentNodeId = findExistingReportHandoffNode(canvasNodes, card, {
@@ -489,6 +1066,11 @@ export function WorkspaceReportStage({
                   ?? (card.packId ? slice.packActionByPackId[card.packId] : null)
                   ?? null
                 }
+                focusedEntity={slice.focusedEntity}
+                selectedVariable={slice.selectedVariable}
+                excludeSemanticMissing={hasSemanticMissingControl ? slice.excludeSemanticMissing : undefined}
+                workspaceDictionary={slice.variableDictionary}
+                entityKeyHint={stageEntityKeyHint}
                 locale={locale}
                 onFocus={handleFocusCard}
                 onCite={handleCiteCard}
@@ -497,12 +1079,15 @@ export function WorkspaceReportStage({
                 onSendToCanvas={onSendReportToCanvas}
                 onOpenCanvasNode={onOpenCanvasNode}
                 onViewInCanvas={onEnterCanvasMode}
+                onFocusEntity={handleFocusEntity}
+                onSelectVariable={handleSelectVariable}
+                onCiteEntity={handleCiteEntity}
               />
             );
           })}
 
           {visibleCards.length === 0 ? (
-            <article className="wb-report-stage-card wb-report-stage-card--empty" data-report-stage-placeholder="">
+            <article className="wb-report-stage-card wb-report-span-full wb-report-stage-card--empty" data-report-stage-placeholder="">
               <div className="wb-report-stage-card-head">
                 <span className="wb-report-stage-chip">
                   {workspaceId

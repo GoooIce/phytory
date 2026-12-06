@@ -4,6 +4,8 @@ import {
   ANALYSIS_CHART_SCHEMA_VERSION,
   analysisChartProvenanceLabel,
   extractAnalysisChartsFromTurn,
+  extractSelectedDatumFromFlintEvent,
+  normalizeFlintSpecAliases,
   validateAnalysisChart,
   type AnalysisChartPayload,
 } from './analysis-chart.ts';
@@ -372,4 +374,105 @@ test('validateAnalysisChart and extractAnalysisChartsFromTurn support emit_publi
   });
   assert.equal(extracted.length, 1);
   assert.equal((extracted[0] as AnalysisChartPayload).journal_profile, 'nature_single');
+});
+
+test('validateAnalysisChart supports ADR-0020 extended Flint chart aliases (heatmap, binned_scatter, longitudinal_trajectory) and datum extraction', () => {
+  const heatmapRes = validateAnalysisChart(sampleScatterPayload({
+    id: 'ext-heatmap',
+    title: '相关矩阵热图',
+    flint_spec: {
+      data: {
+        values: [
+          { row_var: 'M1', col_var: 'M1', corr: 1.0 },
+          { row_var: 'M1', col_var: 'M2', corr: 0.64 },
+          { row_var: 'M2', col_var: 'M1', corr: 0.64 },
+          { row_var: 'M2', col_var: 'M2', corr: 1.0 },
+        ],
+      },
+      chart_spec: {
+        chartType: 'heatmap',
+        encodings: { x: 'row_var', y: 'col_var', color: 'corr' },
+      },
+    },
+  }));
+  assert.equal(heatmapRes.ok, true, `heatmap failed: ${heatmapRes.ok ? '' : heatmapRes.errors.join('; ')}`);
+
+  const binnedRes = validateAnalysisChart(sampleScatterPayload({
+    id: 'ext-binned',
+    title: '分桶散点分布',
+    flint_spec: {
+      data: {
+        values: [
+          { x_bin: 10, y_bin: 20, count: 14, cluster: 'A' },
+          { x_bin: 20, y_bin: 35, count: 29, cluster: 'B' },
+          { x_bin: 30, y_bin: 42, count: 8, cluster: 'A' },
+        ],
+      },
+      chart_spec: {
+        chartType: 'binned_scatter',
+        encodings: { x: 'x_bin', y: 'y_bin', count: 'count', color: 'cluster' },
+      },
+    },
+  }));
+  assert.equal(binnedRes.ok, true, `binned_scatter failed: ${binnedRes.ok ? '' : binnedRes.errors.join('; ')}`);
+
+  const trajRes = validateAnalysisChart(sampleScatterPayload({
+    id: 'ext-trajectory',
+    title: '纵向轨迹变化',
+    flint_spec: {
+      data: {
+        values: [
+          { visit: 0, score: 28, subject_id: 'S01', arm: 'G1' },
+          { visit: 12, score: 26, subject_id: 'S01', arm: 'G1' },
+          { visit: 0, score: 29, subject_id: 'S02', arm: 'G2' },
+          { visit: 12, score: 22, subject_id: 'S02', arm: 'G2' },
+        ],
+      },
+      chart_spec: {
+        chartType: 'longitudinal_trajectory',
+        encodings: { x: 'visit', y: 'score', subject: 'subject_id', color: 'arm' },
+      },
+    },
+  }));
+  assert.equal(trajRes.ok, true, `longitudinal_trajectory failed: ${trajRes.ok ? '' : trajRes.errors.join('; ')}`);
+
+  // Alias normalization maps cleanly to canonical Flint template names
+  const normHeat = normalizeFlintSpecAliases({
+    data: { values: [] },
+    chart_spec: { chartType: 'heatmap', encodings: { x: 'a', y: 'b', color: 'c' } },
+  });
+  assert.equal((normHeat.chart_spec as { chartType: string }).chartType, 'Heatmap');
+
+  // Datum extraction picks committed click record cleanly and ignores hover preview
+  const clicked = extractSelectedDatumFromFlintEvent({
+    chartId: 'c1',
+    interactionId: 'select',
+    timestamp: 1,
+    event: {
+      action: 'select',
+      phase: 'commit',
+      geometry: {},
+      target: {
+        visual: { kind: 'mark', role: 'point' },
+        elements: [{ value: { x_bin: 20 }, records: [{ subject_id: 'S01', visit: 12, score: 26 }] }],
+      },
+    },
+  });
+  assert.deepEqual(clicked, { subject_id: 'S01', visit: 12, score: 26 });
+
+  const hoverIgnored = extractSelectedDatumFromFlintEvent({
+    chartId: 'c1',
+    interactionId: 'hover',
+    timestamp: 2,
+    event: {
+      action: 'inspect',
+      phase: 'preview',
+      geometry: {},
+      target: {
+        visual: { kind: 'mark', role: 'point' },
+        elements: [{ value: { x_bin: 20 }, records: [{ subject_id: 'S01' }] }],
+      },
+    },
+  });
+  assert.equal(hoverIgnored, null);
 });

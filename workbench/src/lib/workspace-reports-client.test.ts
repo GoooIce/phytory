@@ -308,3 +308,220 @@ test('workspace-reports-client fails closed on unsafe card payloads and handles 
   assert.equal(saveCalls, 1);
   assert.equal(client.getCachedWorkspace('ws-1')?.listFetchedAt, 0);
 });
+
+test('workspace-reports-client parses /2 list metadata and forwards linked query params with isolated cache keys', async () => {
+  const queryPayloads: Array<Record<string, unknown>> = [];
+
+  const client = createWorkspaceReportsClient({
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.includes('/list')) {
+        return jsonResponse({
+          schemaVersion: 'workspace-report-stage/2',
+          workspaceId: 'ws-cohort',
+          workspaceBound: true,
+          cards: [
+            {
+              ...SAMPLE_LOCAL_PRESET_META,
+              id: 'cohort-overview',
+              span: 'wide',
+              stageViewId: 'cohort-main',
+              subscribesTo: {
+                sharedFilters: ['site', 'age_band'],
+                focusEntity: true,
+                focusEntityKey: 'subject_id',
+                respectsSemanticMissing: true,
+              },
+            },
+          ],
+          presets: { domainPackCount: 0, workspaceLocalCount: 1 },
+          stageViews: [
+            {
+              id: 'cohort-main',
+              title: '纵向队列总览',
+              sharedFilters: [
+                {
+                  key: 'site',
+                  label: '中心',
+                  type: 'multiselect',
+                  required: false,
+                  options: [
+                    { value: 'S1', label: '中心一' },
+                    { value: 'S2', label: '中心二' },
+                  ],
+                },
+                {
+                  key: 'age_band',
+                  label: '年龄范围',
+                  type: 'range',
+                  required: false,
+                  min: 18,
+                  max: 95,
+                  step: 1,
+                },
+              ],
+              focusEntityKey: 'subject_id',
+              excludeSemanticMissingDefault: true,
+              readOnly: true,
+            },
+          ],
+          defaultStageViewId: 'cohort-main',
+          sharedFilters: [
+            {
+              key: 'site',
+              label: '中心',
+              type: 'multiselect',
+              required: false,
+              options: [
+                { value: 'S1', label: '中心一' },
+                { value: 'S2', label: '中心二' },
+              ],
+            },
+            {
+              key: 'age_band',
+              label: '年龄范围',
+              type: 'range',
+              required: false,
+              min: 18,
+              max: 95,
+              step: 1,
+            },
+          ],
+          focusEntityKey: 'subject_id',
+          excludeSemanticMissingDefault: true,
+          analysisIndexFingerprint: 'idx-fp-v2',
+          analysisIndex: {
+            id: 'cohort-duckdb',
+            title: '队列分析索引库',
+            indexPath: '.phytory/index/cohort.duckdb',
+            engine: 'duckdb',
+            indexFingerprint: 'idx-fp-v2',
+            effectiveFingerprint: 'idx-fp-v2',
+            available: true,
+            stale: false,
+            staleReasons: [],
+            sourceChecks: [],
+          },
+          analysisIndexes: [
+            {
+              id: 'cohort-duckdb',
+              title: '队列分析索引库',
+              indexPath: '.phytory/index/cohort.duckdb',
+              engine: 'duckdb',
+              indexFingerprint: 'idx-fp-v2',
+              effectiveFingerprint: 'idx-fp-v2',
+              available: true,
+              stale: false,
+              staleReasons: [],
+              sourceChecks: [],
+            },
+          ],
+          variableDictionary: {
+            id: 'cohort-dict',
+            title: '变量字典',
+            totalVariables: 2,
+            matchedVariables: 2,
+            returnedVariables: 2,
+            offset: 0,
+            limit: 100,
+            truncated: false,
+            defaultMissingCodes: [{ code: -4, label: '不适用' }, { code: 99, label: '未知' }],
+            groups: ['基础信息'],
+            variables: [
+              { name: 'AGE', label: '年龄', labelEn: 'Age', group: '基础信息', dataType: 'integer' },
+              { name: 'SITE', label: '中心编码', labelEn: 'Site', group: '基础信息', dataType: 'categorical' },
+            ],
+          },
+          variableDictionaries: [
+            { id: 'cohort-dict', title: '变量字典', totalVariables: 2, defaultMissingCodeCount: 2 },
+          ],
+          warnings: [],
+        });
+      }
+      if (url.includes('/query')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        queryPayloads.push(parsed);
+        return jsonResponse({
+          ok: true,
+          cached: false,
+          stale: false,
+          fingerprint: '1000:4096',
+          analysisIndexFingerprint: 'idx-fp-v2',
+          excludeSemanticMissing: parsed.excludeSemanticMissing !== false,
+          card: {
+            ...SAMPLE_QUERIED_CARD,
+            id: String(parsed.reportId),
+            span: 'wide',
+            excludeSemanticMissing: parsed.excludeSemanticMissing !== false,
+          },
+          warnings: [],
+        });
+      }
+      return jsonResponse({}, 404);
+    },
+  });
+
+  const listed = await client.listReports('ws-cohort');
+  assert.equal(listed.ok, true);
+  assert.equal(listed.schemaVersion, 'workspace-report-stage/2');
+  assert.equal(listed.stageViews.length, 1);
+  assert.equal(listed.defaultStageViewId, 'cohort-main');
+  assert.equal(listed.sharedFilters.length, 2);
+  assert.equal(listed.focusEntityKey, 'subject_id');
+  assert.equal(listed.excludeSemanticMissingDefault, true);
+  assert.equal(listed.analysisIndexFingerprint, 'idx-fp-v2');
+  assert.equal(listed.analysisIndexes.length, 1);
+  assert.equal(listed.variableDictionary?.variables.length, 2);
+  assert.equal(listed.cards[0]?.span, 'wide');
+
+  // Cached list retains /2 metadata
+  const cachedList = await client.listReports('ws-cohort');
+  assert.equal(cachedList.cached, true);
+  assert.equal(cachedList.stageViews.length, 1);
+  assert.equal(cachedList.analysisIndexFingerprint, 'idx-fp-v2');
+  assert.equal(cachedList.variableDictionary?.id, 'cohort-dict');
+
+  // Query 1 with sharedFilters + focusedEntity + excludeSemanticMissing=true
+  const q1 = await client.queryReport({
+    workspaceId: 'ws-cohort',
+    reportId: 'cohort-overview',
+    filters: { env: 'prod' },
+    sharedFilters: { site: ['S1'], age_band: { min: 40, max: 80 } },
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-01', label: 'SUBJ-01' },
+    excludeSemanticMissing: true,
+    analysisIndexFingerprint: 'idx-fp-v2',
+  });
+  assert.equal(q1.ok, true);
+  assert.equal(q1.cached, false);
+  assert.equal(queryPayloads.length, 1);
+  assert.deepEqual(queryPayloads[0]?.sharedFilters, { site: ['S1'], age_band: { min: 40, max: 80 } });
+  assert.deepEqual(queryPayloads[0]?.focusedEntity, { key: 'subject_id', value: 'SUBJ-01', label: 'SUBJ-01' });
+  assert.equal(queryPayloads[0]?.excludeSemanticMissing, true);
+
+  // Identical query hits cache
+  const q1Cached = await client.queryReport({
+    workspaceId: 'ws-cohort',
+    reportId: 'cohort-overview',
+    filters: { env: 'prod' },
+    sharedFilters: { age_band: { max: 80, min: 40 }, site: ['S1'] },
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-01', label: 'SUBJ-01' },
+    excludeSemanticMissing: true,
+    analysisIndexFingerprint: 'idx-fp-v2',
+  });
+  assert.equal(q1Cached.cached, true);
+  assert.equal(queryPayloads.length, 1);
+
+  // Toggling excludeSemanticMissing=false misses cache and forwards false
+  const q2 = await client.queryReport({
+    workspaceId: 'ws-cohort',
+    reportId: 'cohort-overview',
+    filters: { env: 'prod' },
+    sharedFilters: { site: ['S1'], age_band: { min: 40, max: 80 } },
+    focusedEntity: { key: 'subject_id', value: 'SUBJ-01', label: 'SUBJ-01' },
+    excludeSemanticMissing: false,
+    analysisIndexFingerprint: 'idx-fp-v2',
+  });
+  assert.equal(q2.cached, false);
+  assert.equal(queryPayloads.length, 2);
+  assert.equal(queryPayloads[1]?.excludeSemanticMissing, false);
+});

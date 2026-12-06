@@ -18,6 +18,7 @@ import {
   getDomainResearchExample,
   getDomainSlashSkills,
   getDomainStageActions,
+  getDomainStageViews,
   hydrateDomainExtensionsFromHost,
   isScientificPreset,
   registerDomainExtension,
@@ -26,6 +27,7 @@ import {
   useDomainExtensions,
   useDomainReportPresets,
   useDomainStageActions,
+  useDomainStageViews,
 } from './domain-extensions.ts';
 
 const originalFetch = globalThis.fetch;
@@ -242,6 +244,14 @@ test('getDomainReportPresets and getDomainStageActions expose validated descript
             },
           },
         ],
+        stageViews: [
+          {
+            id: 'lab-qc-view',
+            title: '实验质控视角',
+            sharedFilters: [{ key: 'batch', label: '批次', type: 'text' }],
+            readOnly: true,
+          },
+        ],
         descriptor: { id: 'lab-pack', name: 'Lab Pack' },
       },
     ],
@@ -250,9 +260,14 @@ test('getDomainReportPresets and getDomainStageActions expose validated descript
   await hydrateDomainExtensionsFromHost();
   const presets = getDomainReportPresets();
   const actions = getDomainStageActions();
+  const views = getDomainStageViews();
+  assert.equal(typeof useDomainStageViews, 'function');
   assert.equal(presets.length, 1);
   assert.equal(presets[0].id, 'lab-qc');
   assert.equal(presets[0].packId, 'lab-pack');
   assert.equal(actions.length, 1);
   assert.equal(actions[0].name, 'lab-pack:select_batch');
+  assert.equal(views.length, 1);
+  assert.equal(views[0].id, 'lab-qc-view');
+  assert.equal(views[0].packId, 'lab-pack');
 });

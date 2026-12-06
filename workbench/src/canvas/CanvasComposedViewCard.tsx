@@ -43,6 +43,11 @@ import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { Icon } from './icons.tsx';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { buildForestThumbModel, type ComposedViewOverviewThumbModel } from '../lib/composed-view-thumb.ts';
+import {
+  StageKpiStripBlockView,
+  StageRankedCandidatesBlockView,
+  StageVariableDictionaryBlockView,
+} from '../session/stage-blocks.tsx';
 
 const surfaceId = 'composed-view';
 const catalogId = 'urn:genieyumi:canvas-composed-view:1';
@@ -438,12 +443,30 @@ function MaterialReading({ slot }: { slot: Slot }) {
           : <p>{material.status ?? '交付证据摘要已关联，打开详情抽屉审阅完整内容。'}</p>}
       </div>;
     case 'kpi_strip':
+      return <div data-composed-structured-block="kpi_strip">
+        <StageKpiStripBlockView
+          payload={component.payload ?? material.payload}
+          markdown={component.markdown ?? material.markdown}
+          readOnly
+        />
+      </div>;
     case 'ranked_candidates':
+      return <div data-composed-structured-block="ranked_candidates">
+        <StageRankedCandidatesBlockView
+          cardId={owner.view.viewId}
+          payload={component.payload ?? material.payload}
+          markdown={component.markdown ?? material.markdown}
+          readOnly
+        />
+      </div>;
     case 'variable_dictionary':
-      return <div data-composed-structured-block={component.kind}>
-        {component.markdown || material.markdown
-          ? <SafeMarkdownView text={component.markdown || material.markdown || ''} />
-          : <p role="status">{material.status ?? `${labels[component.kind] ?? '受控区块'}已固化，打开详情抽屉查看完整内容。`}</p>}
+      return <div data-composed-structured-block="variable_dictionary">
+        <StageVariableDictionaryBlockView
+          cardId={owner.view.viewId}
+          payload={component.payload ?? material.payload}
+          markdown={component.markdown ?? material.markdown}
+          readOnly
+        />
       </div>;
     case 'extension':
       return <ExtensionBlock component={component} material={material} />;

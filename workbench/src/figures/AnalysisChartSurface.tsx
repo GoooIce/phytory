@@ -50,6 +50,7 @@ export interface AnalysisChartHostCallbacks {
   onOpenFullscreen?: () => void;
   onExtractChart?: (index: number) => void;
   isChartExtracted?: (index: number) => boolean;
+  onSelectDatum?: (datum: Record<string, unknown>) => void;
   specTransform?: Parameters<typeof FlintChartCard>[0]['specTransform'];
   exportSlot?: Parameters<typeof FlintChartCard>[0]['exportSlot'];
 }
@@ -273,6 +274,7 @@ function makeAnalysisChartCatalog(extraComponents: readonly CopilotCatalogCompon
         specTransform={host.specTransform ?? defaultSpecTransform}
         onOpenDrawer={host.onOpenDrawer}
         onOpenFullscreen={host.onOpenFullscreen}
+        onSelectDatum={host.onSelectDatum ? (datum) => host.onSelectDatum?.(datum) : undefined}
         exportSlot={host.exportSlot ?? defaultExportSlot}
       />
     )),
@@ -344,6 +346,7 @@ export function AnalysisChartList({
   onOpenFullscreen,
   onExtractChart,
   isChartExtracted,
+  onSelectDatum,
   specTransform,
   exportSlot,
   extraComponents,
@@ -356,6 +359,7 @@ export function AnalysisChartList({
   onOpenFullscreen?: () => void;
   onExtractChart?: (index: number) => void;
   isChartExtracted?: (index: number) => boolean;
+  onSelectDatum?: (datum: Record<string, unknown>) => void;
   specTransform?: Parameters<typeof FlintChartCard>[0]['specTransform'];
   exportSlot?: Parameters<typeof FlintChartCard>[0]['exportSlot'];
   extraComponents?: readonly CopilotCatalogComponent[];
@@ -418,8 +422,8 @@ export function AnalysisChartList({
   }, [layoutKey, charts, ownerId, extraComponents, componentKinds]);
 
   const hostValue = useMemo<AnalysisChartHostCallbacks>(
-    () => ({ nodeId, variant, validations, onOpenDrawer, onOpenFullscreen, onExtractChart, isChartExtracted, specTransform, exportSlot }),
-    [nodeId, variant, validations, onOpenDrawer, onOpenFullscreen, onExtractChart, isChartExtracted, specTransform, exportSlot],
+    () => ({ nodeId, variant, validations, onOpenDrawer, onOpenFullscreen, onExtractChart, isChartExtracted, onSelectDatum, specTransform, exportSlot }),
+    [nodeId, variant, validations, onOpenDrawer, onOpenFullscreen, onExtractChart, isChartExtracted, onSelectDatum, specTransform, exportSlot],
   );
 
   if (charts.length === 0) return null;
