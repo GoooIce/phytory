@@ -28,12 +28,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   CONFINED_ASSET_ALLOWED_METHODS,
   buildConfinedAssetResponseHeaders,
-  checkConfinedAssetSize,
   extractRawUrlPathname,
   isAllowedConfinedAssetOrigin,
   isAllowedConfinedAssetReferer,
   parseConfinedAssetPathname,
 } from '../../packages/workbench-protocols/src/confined-asset-contract.mjs'
+import { readConfinedRootAsset } from '../../packages/workbench-protocols/src/confined-asset-fs.mjs'
 import { DESKTOP_SIDECAR_STATUSES } from '../../packages/workbench-protocols/src/desktop-ipc-contract.mjs'
 import {
   DOMAIN_INDEX_MAX_BYTES,
@@ -53,6 +53,7 @@ import {
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
   HostRouteError,
+  assertTrustedRequestHost,
   failHostRoute as fail,
   fence,
   isPlainObject,
@@ -73,8 +74,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const SCOPE_PLUGIN_URL = pathToFileURL(join(__dirname, 'domain-mode-scope-plugin.mjs')).href
 
 const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
-// eslint-disable-next-line no-control-regex
-const CONFINED_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 const SAFE_RELATIVE_URL_RE = /^\/(?!\/)/
 const BUILTIN_PRESET_IDS = new Set(['standard', 'ptc', 'minimal', 'cordis'])
 const ALLOWED_EXTENSIONS_QUERY_KEYS = new Set(['presetId'])
@@ -1171,19 +1170,17 @@ export function createDomainPackHostRuntime(config = {}) {
       ? item.extensionBundlePath
       : null
 
-    let declaredDatasetSlots = null
+    const declaredDatasetSlots = new Set()
     if (Array.isArray(item.dataRequirements)) {
-      declaredDatasetSlots = new Set(
-        item.dataRequirements
-          .map((req) => (typeof req === 'string' ? req.trim() : (typeof req?.id === 'string' ? req.id.trim() : '')))
-          .filter(Boolean),
-      )
+      for (const req of item.dataRequirements) {
+        const slot = typeof req === 'string' ? req.trim() : (typeof req?.id === 'string' ? req.id.trim() : '')
+        if (slot) declaredDatasetSlots.add(slot)
+      }
     } else if (Array.isArray(item.declaredDatasetSlots)) {
-      declaredDatasetSlots = new Set(
-        item.declaredDatasetSlots
-          .map((slot) => (typeof slot === 'string' ? slot.trim() : ''))
-          .filter(Boolean),
-      )
+      for (const slot of item.declaredDatasetSlots) {
+        const clean = typeof slot === 'string' ? slot.trim() : ''
+        if (clean) declaredDatasetSlots.add(clean)
+      }
     }
 
     const record = {
@@ -1842,25 +1839,7 @@ export function createDomainPackHostRuntime(config = {}) {
     })
 
     const fenceConfinedAssetRequest = (req) => {
-      if (typeof req.headers?.host !== 'string' || !req.headers.host) {
-        fail(403, 'untrusted Host header')
-      }
-      let host
-      try {
-        host = new URL(`http://${req.headers.host}`)
-      } catch {
-        fail(403, 'untrusted Host header')
-      }
-      if (
-        !trusted.has(host.hostname.toLowerCase()) ||
-        host.username ||
-        host.password ||
-        host.pathname !== '/' ||
-        host.search ||
-        host.hash
-      ) {
-        fail(403, 'untrusted Host header')
-      }
+      const host = assertTrustedRequestHost(req, trusted)
 
       if (!CONFINED_ASSET_ALLOWED_METHODS.includes(req.method)) {
         fail(405, 'method not allowed', { allow: CONFINED_ASSET_ALLOWED_METHODS.join(', ') })
@@ -1875,101 +1854,6 @@ export function createDomainPackHostRuntime(config = {}) {
       if (!origin && !isAllowedConfinedAssetReferer(req.headers.referer, expectedSameOrigin)) {
         fail(403, 'untrusted Referer')
       }
-    }
-
-    const readConfinedRootAssetOnDisk = async ({ rootDir, segments, maxBytes, headOnly = false }) => {
-      if (typeof rootDir !== 'string' || !rootDir.trim() || CONFINED_CONTROL_CHAR_RE.test(rootDir)) {
-        fail(403, 'unsafe asset root')
-      }
-      const trimmedRoot = rootDir.trim()
-      if (!isAbsolute(trimmedRoot)) {
-        fail(403, 'unsafe asset root')
-      }
-      const resolvedRootInput = resolve(trimmedRoot)
-      if (dirname(resolvedRootInput) === resolvedRootInput) {
-        fail(403, 'unsafe asset root')
-      }
-
-      let rootLst
-      try {
-        rootLst = await lstat(resolvedRootInput)
-      } catch (error) {
-        if (error?.code === 'ENOENT') fail(404, 'asset root not found')
-        fail(403, 'unsafe asset root')
-      }
-      if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
-        fail(403, 'unsafe asset root')
-      }
-
-      const realRoot = await realpath(resolvedRootInput).catch(() => null)
-      if (!realRoot || dirname(realRoot) === realRoot) {
-        fail(403, 'unsafe asset root')
-      }
-
-      let cur = realRoot
-      let leafStat = null
-      for (let i = 0; i < segments.length; i += 1) {
-        const seg = segments[i]
-        if (
-          typeof seg !== 'string' ||
-          !seg ||
-          seg === '.' ||
-          seg === '..' ||
-          seg.includes('/') ||
-          seg.includes('\\') ||
-          CONFINED_CONTROL_CHAR_RE.test(seg)
-        ) {
-          fail(403, 'path traversal rejected')
-        }
-        const next = resolve(cur, seg)
-        if (next !== cur + sep + seg) {
-          fail(403, 'path traversal rejected')
-        }
-        let st
-        try {
-          st = await lstat(next)
-        } catch (error) {
-          if (error?.code === 'ENOENT') fail(404, 'not found')
-          fail(403, 'asset stat failed')
-        }
-        if (st.isSymbolicLink()) {
-          fail(403, 'symbolic link rejected')
-        }
-        if (i < segments.length - 1) {
-          if (!st.isDirectory()) fail(403, 'expected directory segment')
-        } else {
-          if (!st.isFile()) fail(403, 'expected regular file')
-          leafStat = st
-        }
-        cur = next
-      }
-
-      const realTarget = await realpath(cur).catch(() => null)
-      if (!realTarget || !realTarget.startsWith(realRoot + sep)) {
-        fail(403, 'path traversal rejected')
-      }
-
-      const preSize = checkConfinedAssetSize(leafStat.size, maxBytes)
-      if (!preSize.ok) {
-        fail(preSize.status, preSize.reason || 'payload too large')
-      }
-
-      if (headOnly) {
-        return { body: null, byteLength: leafStat.size }
-      }
-
-      let body
-      try {
-        body = await readFile(realTarget)
-      } catch (error) {
-        if (error?.code === 'ENOENT') fail(404, 'not found')
-        fail(403, 'asset read failed')
-      }
-      const postSize = checkConfinedAssetSize(body.length, maxBytes)
-      if (!postSize.ok) {
-        fail(postSize.status, postSize.reason || 'payload too large')
-      }
-      return { body, byteLength: body.length }
     }
 
     const confinedAssetHandler = async (req, res) => {
@@ -1998,7 +1882,7 @@ export function createDomainPackHostRuntime(config = {}) {
           }
           targetRoot = join(pack.packVersionDir, 'panel')
         } else if (parsed.kind === 'dataset') {
-          if (pack.declaredDatasetSlots && !pack.declaredDatasetSlots.has(parsed.slotId)) {
+          if (!pack.declaredDatasetSlots || !pack.declaredDatasetSlots.has(parsed.slotId)) {
             fail(403, 'undeclared dataset slot')
           }
           const bindings = bindingsGetter(parsed.packId)
@@ -2022,12 +1906,16 @@ export function createDomainPackHostRuntime(config = {}) {
           fail(404, 'unsupported confined asset route')
         }
 
-        const asset = await readConfinedRootAssetOnDisk({
+        const asset = await readConfinedRootAsset({
           rootDir: targetRoot,
           segments: parsed.segments,
+          mimeType: parsed.mimeType,
           maxBytes: parsed.maxBytes,
           headOnly: req.method === 'HEAD',
         })
+        if (!asset.ok) {
+          fail(asset.status, asset.reason || 'confined asset rejected')
+        }
         const headers = buildConfinedAssetResponseHeaders({
           mimeType: parsed.mimeType,
           kind: parsed.kind,

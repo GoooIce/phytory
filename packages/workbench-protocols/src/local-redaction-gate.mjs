@@ -72,7 +72,7 @@ const BLOCKED_EXCERPT_KINDS = Object.freeze(new Set(['pdf-image', 'answer-image'
 const PLACEHOLDER_EXACT_RE = /^(?:<REDACTED>|\[REDACTED_[A-Z_]+\]|\[LOCAL_MEDIA_OMITTED:[a-z0-9._-]+\])$/;
 const PLACEHOLDER_SEGMENT_RE = /(<REDACTED>|\[REDACTED_[A-Z_]+\]|\[LOCAL_MEDIA_OMITTED:[a-z0-9._-]+\])/g;
 const EMAIL_PRECEDING_CHAR_RE = /[A-Za-z0-9._%+-]/;
-const INLINE_MENTION_SCAN_RE = /@"([^"\n]+)"|@([^\s@「」"'\n,，、。；;：:！？!?（）()[\]【】《》<>]+)/g;
+const INLINE_MENTION_SCAN_RE = /@"([^"\n]+)"|@「([^「」\n]+)」|@([^\s@「」"'\n,，、。；;：:！？!?（）()[\]【】《》<>]+)/g;
 
 const OVERLAY_TAG_LINE_RE =
   /(^|\n)([ \t]*(?:CornerTag|OverlayTag|ImageHeader|Watermark|Stamp|影像角标|图像角标|角标|水印|页眉标识)\s*[:：]\s*)([^\r\n]+)/gi;
@@ -311,13 +311,13 @@ export function evaluateLocalRedactionGate(input = {}) {
 
   let text = originalText;
 
-  // 1. Scan & replace blocked inline `@path` / `@"path with spaces"` raw media mentions
+  // 1. Scan & replace blocked inline `@path` / `@"path with spaces"` / `@「path or title」` raw media mentions
   if (text.includes('@')) {
-    text = text.replace(INLINE_MENTION_SCAN_RE, (fullMatch, quotedPath, barePath, offset) => {
+    text = text.replace(INLINE_MENTION_SCAN_RE, (fullMatch, quotedPath, cornerQuotedPath, barePath, offset) => {
       if (offset > 0 && EMAIL_PRECEDING_CHAR_RE.test(text[offset - 1])) {
         return fullMatch;
       }
-      const rawPath = (quotedPath ?? barePath ?? '').trim();
+      const rawPath = (quotedPath ?? cornerQuotedPath ?? barePath ?? '').trim();
       if (!rawPath) return fullMatch;
       const check = isBlockedRawMediaPath(rawPath);
       if (!check.blocked) return fullMatch;
@@ -339,7 +339,7 @@ export function evaluateLocalRedactionGate(input = {}) {
   // 1b. Check any explicit inlineMentions list supplied by caller
   for (const rawMention of inlineMentions) {
     if (typeof rawMention !== 'string' || !rawMention.trim()) continue;
-    const cleaned = rawMention.trim().replace(/^@"?|"?$/g, '');
+    const cleaned = rawMention.trim().replace(/^@(?:"|「)?|(?:"|」)?$/g, '');
     const check = isBlockedRawMediaPath(cleaned);
     if (!check.blocked) continue;
     const normalizedPath = cleaned.replaceAll('\\', '/');

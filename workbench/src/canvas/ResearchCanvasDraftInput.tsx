@@ -72,13 +72,15 @@ import {
 } from '../lib/domain-mode-mounting.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
-import { LocalRedactionGatePreview } from '../components/LocalRedactionGatePreview.tsx';
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import {
-  evaluateLocalRedactionGate,
-  type LocalRedactionGateResult,
-  type LocalRedactionWiredSource,
-} from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
+  LocalRedactionGatePreview,
+  LocalRedactionGateToggle,
+} from '../components/LocalRedactionGatePreview.tsx';
+import {
+  createPendingLocalRedactionState,
+  useLocalRedactionGate,
+} from '../components/useLocalRedactionGate.ts';
+import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
@@ -98,16 +100,9 @@ import {
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
 
-interface PendingCanvasRedactionState {
-  rawText: string;
+interface PendingCanvasRedactionMeta {
   forceOutputCitation: boolean;
   effectiveQuickTaskId: string | null;
-  triggeredByQuickTask: boolean;
-  quickTaskTitle: string | null;
-  cwd: string | null;
-  wiredSources: LocalRedactionWiredSource[];
-  extraTerms: string[];
-  evaluation: LocalRedactionGateResult;
 }
 
 function resolveCanvasWorkspaceCwd(workspaceId: string | undefined): string | null {
@@ -269,29 +264,32 @@ export function ResearchCanvasDraftInput({
     ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined)
     ?? (phytoryWorkspaceId || undefined);
 
-  const [pendingRedactionGate, setPendingRedactionGate] = useState<PendingCanvasRedactionState | null>(() => {
-    if (!initialPendingRedactionOpen || !rawDraftText.trim()) return null;
-    const wiredSources = collectCanvasWiredRedactionSources(nodes, edges, sourceNodeIds, nodeId);
-    const cwd = resolveCanvasWorkspaceCwd(skillWorkspaceId);
-    const matched = pendingQuickTaskId
-      ? activeQuickTasks.find((item) => item.id === pendingQuickTaskId) ?? null
-      : null;
-    return {
-      rawText: rawDraftText,
-      forceOutputCitation: false,
-      effectiveQuickTaskId: matched?.id ?? null,
-      triggeredByQuickTask: matched?.redactionGate === true,
-      quickTaskTitle: matched?.title ?? null,
-      cwd,
-      wiredSources,
-      extraTerms: [],
-      evaluation: evaluateLocalRedactionGate({
-        text: rawDraftText,
+  const focusCanvasDraftInput = useCallback(() => {
+    input.current?.focus({ preventScroll: true });
+  }, []);
+  const redactionGateUi = useLocalRedactionGate<PendingCanvasRedactionMeta>({
+    initialPending: () => {
+      if (!initialPendingRedactionOpen || !rawDraftText.trim()) return null;
+      const wiredSources = collectCanvasWiredRedactionSources(nodes, edges, sourceNodeIds, nodeId);
+      const cwd = resolveCanvasWorkspaceCwd(skillWorkspaceId);
+      const matched = pendingQuickTaskId
+        ? activeQuickTasks.find((item) => item.id === pendingQuickTaskId) ?? null
+        : null;
+      return createPendingLocalRedactionState({
+        sourceText: rawDraftText,
         workspacePath: cwd,
         wiredSources,
-      }),
-    };
+        triggeredByQuickTask: matched?.redactionGate === true,
+        quickTaskTitle: matched?.title ?? null,
+        meta: {
+          forceOutputCitation: false,
+          effectiveQuickTaskId: matched?.id ?? null,
+        },
+      });
+    },
+    onAfterCancel: focusCanvasDraftInput,
   });
+  const pendingRedactionGate = redactionGateUi.pending;
 
   const loadSkills = useCallback((forceRefresh = false) => {
     setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));
@@ -638,6 +636,9 @@ export function ResearchCanvasDraftInput({
       } else {
         setError(caught instanceof Error ? caught.message : String(caught));
       }
+      if (redactionGate?.required) {
+        setManualRedactionGate(true);
+      }
     } finally {
       flight.current = false;
       setBusy(false);
@@ -668,23 +669,17 @@ export function ResearchCanvasDraftInput({
     if (redactionRequired) {
       const wiredSources = collectCanvasWiredRedactionSources(nodes, edges, sourceNodeIds, nodeId);
       const cwd = resolveCanvasWorkspaceCwd(skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined);
-      const evaluation = evaluateLocalRedactionGate({
-        text,
+      setError(null);
+      redactionGateUi.open({
+        sourceText: text,
         workspacePath: cwd,
         wiredSources,
-        extraTerms: [],
-      });
-      setError(null);
-      setPendingRedactionGate({
-        rawText: text,
-        forceOutputCitation,
-        effectiveQuickTaskId,
         triggeredByQuickTask,
         quickTaskTitle: matchedQuickTask?.title ?? null,
-        cwd,
-        wiredSources,
-        extraTerms: [],
-        evaluation,
+        meta: {
+          forceOutputCitation,
+          effectiveQuickTaskId,
+        },
       });
       return;
     }
@@ -696,65 +691,20 @@ export function ResearchCanvasDraftInput({
     });
   };
 
-  const handleAddCanvasRedactionTerm = (term: string) => {
-    setPendingRedactionGate((prev) => {
-      if (!prev) return prev;
-      const cleaned = term.trim();
-      if (!cleaned) return prev;
-      const nextTerms = prev.extraTerms.some((t) => t.toLowerCase() === cleaned.toLowerCase())
-        ? prev.extraTerms
-        : [...prev.extraTerms, cleaned];
-      return {
-        ...prev,
-        extraTerms: nextTerms,
-        evaluation: evaluateLocalRedactionGate({
-          text: prev.rawText,
-          workspacePath: prev.cwd,
-          wiredSources: prev.wiredSources,
-          extraTerms: nextTerms,
-        }),
-      };
-    });
-  };
-
-  const handleRemoveCanvasRedactionTerm = (term: string) => {
-    setPendingRedactionGate((prev) => {
-      if (!prev) return prev;
-      const nextTerms = prev.extraTerms.filter((t) => t !== term);
-      return {
-        ...prev,
-        extraTerms: nextTerms,
-        evaluation: evaluateLocalRedactionGate({
-          text: prev.rawText,
-          workspacePath: prev.cwd,
-          wiredSources: prev.wiredSources,
-          extraTerms: nextTerms,
-        }),
-      };
-    });
-  };
-
-  const handleCancelCanvasRedaction = () => {
-    setPendingRedactionGate(null);
-    requestAnimationFrame(() => {
-      input.current?.focus({ preventScroll: true });
-    });
-  };
-
   const handleConfirmCanvasRedaction = async () => {
     const pending = pendingRedactionGate;
     if (!pending || flight.current) return;
-    setPendingRedactionGate(null);
+    redactionGateUi.clear();
     await dispatchDraftSubmit({
       submitText: pending.evaluation.redactedText,
-      forceOutputCitation: pending.forceOutputCitation,
-      effectiveQuickTaskId: pending.effectiveQuickTaskId,
+      forceOutputCitation: pending.meta.forceOutputCitation,
+      effectiveQuickTaskId: pending.meta.effectiveQuickTaskId,
       redactionGate: {
         required: true,
         confirmed: true,
         blockedSourceNodeIds: [...pending.evaluation.blockedSourceNodeIds],
         extraTerms: pending.extraTerms,
-        workspacePath: pending.cwd,
+        workspacePath: pending.workspacePath,
       },
     });
   };
@@ -1648,28 +1598,15 @@ export function ResearchCanvasDraftInput({
             onSelectQuickTask={handlePickDraftQuickTask}
           />
         ) : null}
-        <button
-          type="button"
-          className={`wb-redaction-toggle${effectiveRedactionGate ? ' is-active' : ''}${quickTaskRequiresRedaction ? ' is-auto-armed' : ''}`}
-          data-draft-redaction-toggle={nodeId}
-          data-redaction-auto-armed={quickTaskRequiresRedaction ? 'true' : 'false'}
-          aria-pressed={effectiveRedactionGate}
+        <LocalRedactionGateToggle
+          scope="draft"
+          nodeId={nodeId}
+          locale={locale}
+          enabled={effectiveRedactionGate}
+          autoArmed={quickTaskRequiresRedaction}
           disabled={locked}
-          title={quickTaskRequiresRedaction
-            ? (locale === 'en'
-              ? 'Local Redaction Gate is required by the selected quick task'
-              : '当前领域快捷任务要求启用本地前置脱敏门禁')
-            : (locale === 'en'
-              ? 'Toggle Local Redaction Gate before sending to model'
-              : '开启/关闭本地前置脱敏门禁（发送前本地确定性脱敏并预览确认）')}
-          onClick={() => {
-            if (quickTaskRequiresRedaction) return;
-            setManualRedactionGate((prev) => !prev);
-          }}
-        >
-          <span className="wb-redaction-toggle-dot" aria-hidden="true" />
-          <span>{locale === 'en' ? 'Pre-redaction' : '前置脱敏'}</span>
-        </button>
+          onToggle={() => setManualRedactionGate((prev) => !prev)}
+        />
         {canToggleContextPassMode ? (
           <div
             className="wb-context-pass-toggle"
@@ -1766,9 +1703,9 @@ export function ResearchCanvasDraftInput({
         triggeredByQuickTask={pendingRedactionGate?.triggeredByQuickTask ?? false}
         quickTaskTitle={pendingRedactionGate?.quickTaskTitle ?? null}
         busy={busy}
-        onAddExtraTerm={handleAddCanvasRedactionTerm}
-        onRemoveExtraTerm={handleRemoveCanvasRedactionTerm}
-        onCancel={handleCancelCanvasRedaction}
+        onAddExtraTerm={redactionGateUi.addExtraTerm}
+        onRemoveExtraTerm={redactionGateUi.removeExtraTerm}
+        onCancel={redactionGateUi.cancel}
         onConfirm={() => { void handleConfirmCanvasRedaction(); }}
       />
     </section>

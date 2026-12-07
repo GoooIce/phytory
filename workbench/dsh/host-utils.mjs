@@ -227,8 +227,7 @@ export function resolveWorkspace(ctx, workspaceId, options = {}) {
   return workspace
 }
 
-export function fence(req, trusted, options = {}) {
-  const { allowedMethods, requireOriginForNonGet = false } = options
+export function assertTrustedRequestHost(req, trusted) {
   if (typeof req.headers?.host !== 'string' || !req.headers.host) {
     failHostRoute(403, 'untrusted Host header')
   }
@@ -248,6 +247,12 @@ export function fence(req, trusted, options = {}) {
   ) {
     failHostRoute(403, 'untrusted Host header')
   }
+  return host
+}
+
+export function fence(req, trusted, options = {}) {
+  const { allowedMethods, requireOriginForNonGet = false } = options
+  const host = assertTrustedRequestHost(req, trusted)
 
   const secFetchSite = req.headers['sec-fetch-site']
   if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {

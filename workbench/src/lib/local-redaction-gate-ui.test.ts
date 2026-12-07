@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  addPendingRedactionExtraTerm,
+  createPendingLocalRedactionState,
+  removePendingRedactionExtraTerm,
+} from '../components/useLocalRedactionGate.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
@@ -15,10 +20,50 @@ interface LocalRedactionUiHarness {
   renderSessionChatPaneRedaction: () => {
     composerToggleHtml: string;
     composerAutoArmedPreviewHtml: string;
+    retryRecoveredHtml: string;
+    recoveredFromQuickTaskFailure: {
+      draft: string;
+      manualRedactionGate: boolean;
+      pendingQuickTaskId: string | null;
+    };
+    retryDecisionUnchanged: {
+      redactionRequired: boolean;
+      triggeredByQuickTask: boolean;
+      activeQuickTaskId: string | null;
+    };
+    retryDecisionEdited: {
+      redactionRequired: boolean;
+      triggeredByQuickTask: boolean;
+      activeQuickTaskId: string | null;
+    };
+    recoveredNonRedactedFailure: {
+      draft: string;
+      manualRedactionGate: boolean;
+      pendingQuickTaskId: string | null;
+    };
   };
   renderCanvasDraftRedaction: () => {
     canvasToggleHtml: string;
     canvasPreviewHtml: string;
+  };
+  renderAudienceExportSurface: () => {
+    focusedDefaultHtml: string;
+    focusedOptInHtml: string;
+    presentationBarHtml: string;
+    defaultBrief: {
+      policy: { includeRedactedMedia: boolean; includeRawUnredactedMedia: false };
+      includedRedactedPaths: string[];
+      excludedRawPaths: string[];
+      excludedRedactedPaths: string[];
+      markdown: string;
+    };
+    optInBrief: {
+      policy: { includeRedactedMedia: boolean; includeRawUnredactedMedia: false };
+      includedRedactedPaths: string[];
+      excludedRawPaths: string[];
+      excludedRedactedPaths: string[];
+      markdown: string;
+    };
   };
 }
 
@@ -40,7 +85,10 @@ const harnessPromise = (async () => {
         AudienceExportMediaOptIn,
         LocalRedactionGatePreview,
       } from '../components/LocalRedactionGatePreview.tsx';
-      import { SessionChatPane } from '../session/SessionChatPane.tsx';
+      import { SessionChatPane, recoverSessionComposerAfterTurnError, resolveSessionSendRedactionRequirement } from '../session/SessionChatPane.tsx';
+      import { ReportFocusedView } from '../session/ReportFocusedView.tsx';
+      import { WorkspaceReportStage } from '../session/WorkspaceReportStage.tsx';
+      import { buildAudienceExportBrief } from '../session/audience-export.ts';
       import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
       import { decodeGraph } from './model.ts';
       import { prepareCanvasDraft } from './canvas-drafts.ts';
@@ -120,7 +168,70 @@ const harnessPromise = (async () => {
             }),
           );
 
-          return { composerToggleHtml, composerAutoArmedPreviewHtml };
+          const quickTasks = [
+            {
+              id: 'qt-redacted-brief',
+              group: 'diagnostics',
+              groupLabel: '诊断核查',
+              title: '脱敏摘要核查',
+              displayPrompt: '请整理脱敏记录',
+              inputMode: 'data' as const,
+              redactionGate: true,
+            },
+          ];
+          const rawRetryDraft = '请整理脱敏记录：姓名：张明 手机号：13812345678 @scans/raw.png';
+          const recoveredFromQuickTaskFailure = recoverSessionComposerAfterTurnError({
+            currentDraft: '',
+            restoreDraftOnError: rawRetryDraft,
+            currentPendingQuickTaskId: null,
+            activeQuickTaskId: 'qt-redacted-brief',
+            currentManualRedactionGate: false,
+            redactionGateRequired: true,
+          });
+          const retryDecisionUnchanged = resolveSessionSendRedactionRequirement({
+            manualRedactionGate: recoveredFromQuickTaskFailure.manualRedactionGate,
+            pendingQuickTaskId: recoveredFromQuickTaskFailure.pendingQuickTaskId,
+            trimmedDraft: recoveredFromQuickTaskFailure.draft.trim(),
+            effectiveAgentPreset: 'neutral-redact-mode',
+            activeQuickTasks: quickTasks,
+          });
+          const retryDecisionEdited = resolveSessionSendRedactionRequirement({
+            manualRedactionGate: recoveredFromQuickTaskFailure.manualRedactionGate,
+            pendingQuickTaskId: recoveredFromQuickTaskFailure.pendingQuickTaskId,
+            trimmedDraft: '改为自由追问：姓名：张明 手机号：13812345678 @scans/raw.png',
+            effectiveAgentPreset: 'neutral-redact-mode',
+            activeQuickTasks: quickTasks,
+          });
+          const recoveredNonRedactedFailure = recoverSessionComposerAfterTurnError({
+            currentDraft: '',
+            restoreDraftOnError: '普通追问内容',
+            currentPendingQuickTaskId: null,
+            activeQuickTaskId: null,
+            currentManualRedactionGate: false,
+            redactionGateRequired: false,
+          });
+          const retryRecoveredHtml = renderToStaticMarkup(
+            React.createElement(SessionChatPane, {
+              workspaceId: 'ws-redact',
+              sessionId: null,
+              locale: 'zh',
+              onSelectSession: () => {},
+              onSendTurnToCanvas: () => {},
+              initialDraft: recoveredFromQuickTaskFailure.draft,
+              initialRedactionGateEnabled: recoveredFromQuickTaskFailure.manualRedactionGate,
+              initialQuickTaskId: recoveredFromQuickTaskFailure.pendingQuickTaskId,
+            }),
+          );
+
+          return {
+            composerToggleHtml,
+            composerAutoArmedPreviewHtml,
+            retryRecoveredHtml,
+            recoveredFromQuickTaskFailure,
+            retryDecisionUnchanged,
+            retryDecisionEdited,
+            recoveredNonRedactedFailure,
+          };
         } finally {
           Object.assign(init, prev);
           clearDomainExtensions();
@@ -300,6 +411,127 @@ const harnessPromise = (async () => {
 
         return { sessionOpenHtml, canvasClosedHtml, audienceExportDefaultHtml };
       }
+
+      export function renderAudienceExportSurface() {
+        const sampleCard = {
+          id: 'smoke-stage-panel',
+          kind: 'preset' as const,
+          title: '受众汇报面板',
+          subtitle: '机构：北辰实验中心 · 姓名：张明',
+          badge: '面板',
+          source: 'domain_pack' as const,
+          packId: 'smoke-fixture-pack',
+          span: 'wide' as const,
+          status: 'ready' as const,
+          pinned: false,
+          stale: false,
+          fingerprint: 'fp-audience-1',
+          blocks: [
+            {
+              id: 'b-summary',
+              kind: 'summary' as const,
+              title: '关键观察',
+              markdown: '受试者姓名：张明，手机号：13812345678，详见 @scans/raw-inline.png 与结构观察。',
+            },
+          ],
+          provenance: {
+            mode: 'isolated-panel',
+            mediaItems: [
+              { id: 'm-raw', path: 'scans/raw-unredacted.png', name: 'raw-unredacted.png', redacted: false },
+              { id: 'm-unmarked', path: 'scans/unmarked.jpg', name: 'unmarked.jpg' },
+              { id: 'm-redacted', path: 'scans/redacted-slice.png', name: 'redacted-slice.png', redacted: true },
+            ],
+          },
+        };
+
+        const defaultResult = buildAudienceExportBrief({
+          card: sampleCard,
+          locale: 'zh',
+          workspaceId: 'ws-audience-1',
+        });
+        const optInResult = buildAudienceExportBrief({
+          card: sampleCard,
+          locale: 'zh',
+          workspaceId: 'ws-audience-1',
+          includeRedactedMedia: true,
+        });
+
+        const baseFocusedProps = {
+          card: sampleCard,
+          pinned: false,
+          cited: false,
+          activeFilters: {},
+          updatedByAgent: false,
+          selectedRows: [] as number[],
+          workspaceId: 'ws-audience-1',
+          locale: 'zh' as const,
+          onBack: () => {},
+          onTogglePin: () => {},
+          onCite: () => {},
+          onSendToCanvas: () => {},
+          onRefresh: () => {},
+          onApplyFilters: () => {},
+          onToggleRow: () => {},
+          onClearRows: () => {},
+        };
+
+        const focusedDefaultHtml = renderToStaticMarkup(
+          React.createElement(ReportFocusedView, {
+            ...baseFocusedProps,
+            initialAudienceExportOpen: true,
+          }),
+        );
+        const focusedOptInHtml = renderToStaticMarkup(
+          React.createElement(ReportFocusedView, {
+            ...baseFocusedProps,
+            initialAudienceExportOpen: true,
+            initialIncludeRedactedMedia: true,
+          }),
+        );
+
+        useSessionStageStore.getState().reset();
+        useSessionStageStore.getState().seedCards('ws-audience-1', [sampleCard]);
+        useSessionStageStore.getState().focusReport('ws-audience-1', sampleCard.id);
+        useSessionStageStore.getState().setPresentationMode('ws-audience-1', true);
+        const stInit = useSessionStageStore.getInitialState();
+        const prevByWs = stInit.byWorkspace;
+        stInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
+        let presentationBarHtml = '';
+        try {
+          presentationBarHtml = renderToStaticMarkup(
+            React.createElement(WorkspaceReportStage, {
+              workspaceId: 'ws-audience-1',
+              locale: 'zh',
+              onSendReportToCanvas: () => {},
+              onEnterCanvasMode: () => {},
+              onBindWorkspace: () => {},
+            }),
+          );
+        } finally {
+          stInit.byWorkspace = prevByWs;
+          useSessionStageStore.getState().reset();
+        }
+
+        return {
+          focusedDefaultHtml,
+          focusedOptInHtml,
+          presentationBarHtml,
+          defaultBrief: {
+            policy: defaultResult.policy,
+            includedRedactedPaths: defaultResult.includedRedactedMedia.map((i) => i.path ?? ''),
+            excludedRawPaths: defaultResult.excludedRawMedia.map((i) => i.path ?? ''),
+            excludedRedactedPaths: defaultResult.excludedRedactedMedia.map((i) => i.path ?? ''),
+            markdown: defaultResult.markdown,
+          },
+          optInBrief: {
+            policy: optInResult.policy,
+            includedRedactedPaths: optInResult.includedRedactedMedia.map((i) => i.path ?? ''),
+            excludedRawPaths: optInResult.excludedRawMedia.map((i) => i.path ?? ''),
+            excludedRedactedPaths: optInResult.excludedRedactedMedia.map((i) => i.path ?? ''),
+            markdown: optInResult.markdown,
+          },
+        };
+      }
     `,
   });
   disposeHarness = harness.dispose;
@@ -352,7 +584,15 @@ test('LocalRedactionGatePreview renders accessible native <dialog> with masked c
 
 test('SessionChatPane exposes explicit pre-redaction toggle and opens LocalRedactionGatePreview for redactionGate:true quick tasks', async () => {
   const { renderSessionChatPaneRedaction } = await harnessPromise;
-  const { composerToggleHtml, composerAutoArmedPreviewHtml } = renderSessionChatPaneRedaction();
+  const {
+    composerToggleHtml,
+    composerAutoArmedPreviewHtml,
+    retryRecoveredHtml,
+    recoveredFromQuickTaskFailure,
+    retryDecisionUnchanged,
+    retryDecisionEdited,
+    recoveredNonRedactedFailure,
+  } = renderSessionChatPaneRedaction();
 
   assert.match(composerToggleHtml, /data-session-redaction-toggle=""/);
   assert.match(composerToggleHtml, /前置脱敏/);
@@ -365,6 +605,17 @@ test('SessionChatPane exposes explicit pre-redaction toggle and opens LocalRedac
   const payloadMatch = /<pre[^>]*data-redaction-payload-preview=""[^>]*>([\s\S]*?)<\/pre>/.exec(composerAutoArmedPreviewHtml);
   assert.ok(payloadMatch, 'expected open redaction payload preview in SessionChatPane');
   assert.doesNotMatch(payloadMatch[1], /张明|13812345678|@scans\/raw\.png/);
+
+  // Finding 3 regression: failed redaction-gated turn restores raw draft with gate re-armed & quickTaskId preserved
+  assert.equal(recoveredFromQuickTaskFailure.manualRedactionGate, true);
+  assert.equal(recoveredFromQuickTaskFailure.pendingQuickTaskId, 'qt-redacted-brief');
+  assert.match(recoveredFromQuickTaskFailure.draft, /张明/);
+  assert.equal(retryDecisionUnchanged.redactionRequired, true);
+  assert.equal(retryDecisionUnchanged.activeQuickTaskId, 'qt-redacted-brief');
+  assert.equal(retryDecisionEdited.redactionRequired, true, 'Even if restored raw draft is edited so quick task no longer matches, armed gate must still require redaction preview');
+  assert.equal(recoveredNonRedactedFailure.manualRedactionGate, false);
+  assert.match(retryRecoveredHtml, /data-session-redaction-toggle=""/);
+  assert.match(retryRecoveredHtml, /aria-pressed="true"/);
 });
 
 test('ResearchCanvasDraftInput exposes pre-redaction toggle and opens LocalRedactionGatePreview listing both inline and wired raw media', async () => {
@@ -384,4 +635,82 @@ test('ResearchCanvasDraftInput exposes pre-redaction toggle and opens LocalRedac
   assert.ok(payloadMatch, 'expected open redaction payload preview in ResearchCanvasDraftInput');
   assert.doesNotMatch(payloadMatch[1], /张明|13812345678|@scans\/inline\.jpg/);
   assert.match(payloadMatch[1], /\[LOCAL_MEDIA_OMITTED:jpg\]/);
+});
+
+test('Finding 5: ReportFocusedView and WorkspaceReportStage Presentation Mode wire AudienceExportMediaOptIn defaulting includeRedactedMedia to false and unconditionally excluding raw unredacted media', async () => {
+  const { renderAudienceExportSurface } = await harnessPromise;
+  const {
+    focusedDefaultHtml,
+    focusedOptInHtml,
+    presentationBarHtml,
+    defaultBrief,
+    optInBrief,
+  } = renderAudienceExportSurface();
+
+  // Default policy & filtering
+  assert.equal(defaultBrief.policy.includeRedactedMedia, false);
+  assert.equal(defaultBrief.policy.includeRawUnredactedMedia, false);
+  assert.deepEqual(defaultBrief.includedRedactedPaths, []);
+  assert.deepEqual(defaultBrief.excludedRawPaths, ['scans/raw-unredacted.png', 'scans/unmarked.jpg']);
+  assert.deepEqual(defaultBrief.excludedRedactedPaths, ['scans/redacted-slice.png']);
+  assert.doesNotMatch(defaultBrief.markdown, /张明|13812345678|北辰实验中心/);
+  assert.doesNotMatch(defaultBrief.markdown, /scans\/raw-unredacted\.png|scans\/unmarked\.jpg|scans\/redacted-slice\.png|scans\/raw-inline\.png/);
+
+  // Explicit opt-in includes ONLY explicitly redacted 2D media, NEVER raw unredacted media
+  assert.equal(optInBrief.policy.includeRedactedMedia, true);
+  assert.equal(optInBrief.policy.includeRawUnredactedMedia, false);
+  assert.deepEqual(optInBrief.includedRedactedPaths, ['scans/redacted-slice.png']);
+  assert.deepEqual(optInBrief.excludedRawPaths, ['scans/raw-unredacted.png', 'scans/unmarked.jpg']);
+  assert.deepEqual(optInBrief.excludedRedactedPaths, []);
+  assert.match(optInBrief.markdown, /scans\/redacted-slice\.png/);
+  assert.doesNotMatch(optInBrief.markdown, /scans\/raw-unredacted\.png|scans\/unmarked\.jpg/);
+
+  // Real ReportFocusedView production UI: default dialog unchecked, raw media excluded
+  assert.match(focusedDefaultHtml, /data-report-focused-audience-export=""/);
+  assert.match(focusedDefaultHtml, /data-audience-export-dialog=""/);
+  assert.match(focusedDefaultHtml, /data-include-redacted-media="false"/);
+  assert.match(focusedDefaultHtml, /data-audience-export-redacted-media=""/);
+  assert.doesNotMatch(focusedDefaultHtml, /data-audience-export-media-checkbox=""[^>]*checked/);
+  const defaultPreview = /<pre[^>]*data-audience-export-preview=""[^>]*>([\s\S]*?)<\/pre>/.exec(focusedDefaultHtml);
+  assert.ok(defaultPreview, 'expected audience export preview in ReportFocusedView');
+  assert.doesNotMatch(defaultPreview[1], /scans\/raw-unredacted\.png|scans\/redacted-slice\.png|张明|13812345678/);
+
+  // Real ReportFocusedView production UI: explicit opt-in checks box & includes only redacted media
+  assert.match(focusedOptInHtml, /data-include-redacted-media="true"/);
+  const optInPreview = /<pre[^>]*data-audience-export-preview=""[^>]*>([\s\S]*?)<\/pre>/.exec(focusedOptInHtml);
+  assert.ok(optInPreview, 'expected opt-in audience export preview in ReportFocusedView');
+  assert.match(optInPreview[1], /scans\/redacted-slice\.png/);
+  assert.doesNotMatch(optInPreview[1], /scans\/raw-unredacted\.png|scans\/unmarked\.jpg/);
+
+  // Real WorkspaceReportStage Presentation Mode bar exposes audience export action
+  assert.match(presentationBarHtml, /data-stage-presentation-export=""/);
+});
+
+test('Finding 8: shared useLocalRedactionGate pure helpers add, dedupe, re-evaluate, and remove custom terms deterministically', () => {
+  const initial = createPendingLocalRedactionState({
+    sourceText: '实验组内部代号Beta 与内部代号beta 在 302 室记录完成。',
+    workspacePath: '/tmp/ws-case',
+    triggeredByQuickTask: false,
+    quickTaskTitle: null,
+    meta: { scope: 'shared' },
+  });
+  assert.equal(initial.extraTerms.length, 0);
+  assert.match(initial.evaluation.redactedText, /内部代号Beta/);
+
+  const added = addPendingRedactionExtraTerm(initial, '  内部代号Beta  ');
+  assert.ok(added);
+  assert.deepEqual(added.extraTerms, ['内部代号Beta']);
+  assert.doesNotMatch(added.evaluation.redactedText, /内部代号Beta|内部代号beta/);
+  assert.match(added.evaluation.redactedText, /\[REDACTED_TERM\]/);
+
+  // Case-insensitive duplicate is ignored cleanly
+  const deduped = addPendingRedactionExtraTerm(added, '内部代号beta');
+  assert.ok(deduped);
+  assert.deepEqual(deduped.extraTerms, ['内部代号Beta']);
+
+  // Removing restores original text for that term
+  const removed = removePendingRedactionExtraTerm(deduped, '内部代号Beta');
+  assert.ok(removed);
+  assert.deepEqual(removed.extraTerms, []);
+  assert.match(removed.evaluation.redactedText, /内部代号Beta/);
 });

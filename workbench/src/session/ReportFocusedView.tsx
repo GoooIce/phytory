@@ -7,6 +7,7 @@ import type {
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
+import { AudienceExportDialog } from '../components/AudienceExportDialog.tsx';
 import {
   IsolatedDomainPanel,
   type IsolatedPanelStageReturnHandler,
@@ -54,6 +55,8 @@ export interface ReportFocusedViewProps {
   entityKeyHint?: string | null;
   workspaceId?: string | null;
   presentationMode?: boolean;
+  initialAudienceExportOpen?: boolean;
+  initialIncludeRedactedMedia?: boolean;
   locale: WorkbenchLocale;
   onBack: () => void;
   onEnterPresentation?: () => void;
@@ -139,6 +142,8 @@ export function ReportFocusedView({
   entityKeyHint = null,
   workspaceId = null,
   presentationMode = false,
+  initialAudienceExportOpen = false,
+  initialIncludeRedactedMedia,
   locale,
   onBack,
   onEnterPresentation,
@@ -160,6 +165,7 @@ export function ReportFocusedView({
   const [draftFilters, setDraftFilters] = useState<Record<string, ReportFilterValue>>(() =>
     resolveInitialFilterValues(filterDefs, activeFilters),
   );
+  const [audienceExportOpen, setAudienceExportOpen] = useState(initialAudienceExportOpen);
 
   const activeFiltersKey = JSON.stringify(activeFilters);
   useEffect(() => {
@@ -329,6 +335,14 @@ export function ReportFocusedView({
               onClick={onCite}
             >
               {citeLabel}
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-report-focused-audience-export=""
+              onClick={() => setAudienceExportOpen(true)}
+            >
+              <span>{isEn ? 'Export Brief' : '导出受众摘要'}</span>
             </button>
             <button
               type="button"
@@ -699,6 +713,17 @@ export function ReportFocusedView({
           <code className="wb-report-provenance-fp">fp:{card.fingerprint.slice(0, 18)}</code>
         ) : null}
       </footer>
+
+      <AudienceExportDialog
+        open={audienceExportOpen}
+        card={card}
+        locale={locale}
+        workspaceId={workspaceId}
+        focusedEntity={focusedEntity}
+        activeFilters={activeFilters}
+        initialIncludeRedactedMedia={initialIncludeRedactedMedia}
+        onClose={() => setAudienceExportOpen(false)}
+      />
     </section>
   );
 }

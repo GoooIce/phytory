@@ -344,3 +344,57 @@ export function AudienceExportMediaOptIn({
     </div>
   );
 }
+
+export interface LocalRedactionGateToggleProps {
+  scope: 'session' | 'draft';
+  nodeId?: string;
+  locale: WorkbenchLocale;
+  enabled: boolean;
+  autoArmed: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}
+
+/**
+ * Shared Local Redaction Gate composer toggle button reused by both
+ * `SessionChatPane` and `ResearchCanvasDraftInput` (ADR-0022).
+ */
+export function LocalRedactionGateToggle({
+  scope,
+  nodeId,
+  locale,
+  enabled,
+  autoArmed,
+  disabled = false,
+  onToggle,
+}: LocalRedactionGateToggleProps) {
+  const isEn = locale === 'en';
+  const scopeAttr = scope === 'session'
+    ? { 'data-session-redaction-toggle': '' }
+    : { 'data-draft-redaction-toggle': nodeId ?? '' };
+
+  return (
+    <button
+      type="button"
+      className={`wb-redaction-toggle${enabled ? ' is-active' : ''}${autoArmed ? ' is-auto-armed' : ''}`}
+      {...scopeAttr}
+      data-redaction-auto-armed={autoArmed ? 'true' : 'false'}
+      aria-pressed={enabled}
+      disabled={disabled}
+      title={autoArmed
+        ? (isEn
+          ? 'Local Redaction Gate is required by the selected quick task'
+          : '当前领域快捷任务要求启用本地前置脱敏门禁')
+        : (isEn
+          ? 'Toggle Local Redaction Gate before sending to model'
+          : '开启/关闭本地前置脱敏门禁（发送前本地确定性脱敏并预览确认）')}
+      onClick={() => {
+        if (autoArmed) return;
+        onToggle();
+      }}
+    >
+      <span className="wb-redaction-toggle-dot" aria-hidden="true" />
+      <span>{isEn ? 'Pre-redaction' : '前置脱敏'}</span>
+    </button>
+  );
+}

@@ -7,7 +7,7 @@ import {
 import { useWorkbench } from '../store.ts';
 import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 import { decodeGraph } from './model.ts';
-import { prepareCanvasDraft } from './canvas-drafts.ts';
+import { applyCanvasDraftCommand, prepareCanvasDraft } from './canvas-drafts.ts';
 import { corpusGraph } from './corpus.ts';
 import { emptyHistory } from './history.ts';
 import { ReferenceSourceGateError } from './materials/reference-submission-gate.ts';
@@ -26,6 +26,7 @@ import {
   refreshCanvasExecution,
   replayEvidenceNode,
   requestBranchSend,
+  restoreBranchSendQueue,
   retryThoughtNodeRequest,
   sendDshTurn,
   startBranchSendQueue,
@@ -2751,6 +2752,453 @@ test('ADR-0022 Canvas Mode: executeDraftSubmitWithGates & sendDshTurn fail close
       assert.match(payload, /@tables\/metrics\.csv/);
     }
     assert.deepEqual(env.host.submittedPrompts[0]?.attachments, []);
+  } finally {
+    clearDomainExtensions();
+  }
+});
+
+test('ADR-0022 Finding 2a: structured Canvas dispatch enforces redactionGate confirmation, excludes blocked raw media, and scrubs final prompt symmetrically with dsh-track', async () => {
+  clearDomainExtensions();
+  registerDomainExtension({
+    id: 'neutral-struct-redact',
+    name: '结构化脱敏包',
+    domainMode: {
+      presetId: 'neutral-struct-mode',
+      name: '结构化脱敏模式',
+      description: '测试结构化画布脱敏门禁对称性',
+      basePreset: 'standard',
+      skillMounting: 'dynamic',
+    },
+    quickTasks: [
+      {
+        id: 'qt-struct-redacted',
+        group: 'diagnostics',
+        groupLabel: '诊断核查',
+        title: '结构化脱敏分析',
+        displayPrompt: '请核查结构化样本',
+        inputMode: 'data',
+        redactionGate: true,
+      },
+    ],
+  });
+
+  const projectId = 'proj-struct-redact';
+  const rawQuestion = '机构：东岳实验中心\n姓名：王明，手机号：13911112222\n请结合 @scans/raw-struct.png 与 @tables/metrics.csv 给出结论。';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'struct-img-raw',
+        data: {
+          kind: 'file',
+          question: 'raw-wired.png',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'scans/raw-wired.png',
+          workspacePathStatus: 'matched',
+          materialPreview: { kind: 'image', title: 'raw-wired.png', size: 1024 },
+        },
+      },
+      {
+        id: 'struct-csv-safe',
+        data: {
+          kind: 'file',
+          question: 'metrics.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'tables/metrics.csv',
+          workspacePathStatus: 'matched',
+          materialPreview: { kind: 'table', title: 'metrics.csv', size: 128 },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  // Structured draft (has researchGoal => shouldUseStructuredDraftDispatch(draft) === true)
+  const draft = prepareCanvasDraft({
+    projectId,
+    requestId: 'struct-draft-1',
+    intent: 'fan-in',
+    sourceNodeIds: ['struct-img-raw', 'struct-csv-safe'],
+    contextPassMode: 'output-citation',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-07T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
+    researchGoal: {
+      text: rawQuestion,
+      maxCalls: 3,
+      deadlineMs: 60_000,
+    },
+    workspaceId: 'ws-struct-redact',
+  });
+
+  const graph = decodeGraph({
+    nodes: [
+      ...baseGraph.nodes,
+      {
+        id: 'struct-draft-1',
+        data: {
+          kind: 'thought',
+          question: rawQuestion,
+          dshPreset: 'neutral-struct-mode',
+          questionDraft: draft,
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-s-img', source: 'struct-img-raw', target: 'struct-draft-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-s-csv', source: 'struct-csv-safe', target: 'struct-draft-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+    ],
+  })!;
+
+  const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      onCreateSession: async () => 'sess-struct-redact',
+      resolveRpcId: () => 'rpc-struct-redact',
+      sessionLogs: {
+        'sess-struct-redact': [
+          { type: 'session', seq: 1, id: 'sess-struct-redact' },
+          { type: 'turn/start', seq: 2, data: { turn: 1 } },
+          { type: 'user/message', seq: 3, data: { id: 'u-sr', source: { kind: 'user', rpcId: 'rpc-struct-redact' }, content: 'Q' } },
+          { type: 'assistant/message', seq: 4, data: { message: { id: 'a-sr', content: '结构化脱敏完成。' } } },
+          { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+        ].map((e) => JSON.stringify(e)).join('\n'),
+      },
+    },
+    materials: {
+      workspaces: [{
+        workspaceId: 'ws-struct-redact',
+        files: {
+          'scans/raw-wired.png': 'PNG_RAW_BYTES',
+          'tables/metrics.csv': 'metric,value\na,1.2\n',
+        },
+      }],
+    },
+    graph: {
+      projectId,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      phytoryWorkspaceId: 'ws-struct-redact',
+    },
+  });
+
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: '结构化脱敏画布',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    phytoryWorkspaceId: 'ws-struct-redact',
+    agentPreset: 'neutral-struct-mode',
+    history: emptyHistory(),
+  });
+
+  try {
+    // 1) Unconfirmed structured submitInlineCanvasDraft must fail closed
+    await assert.rejects(
+      () => submitInlineCanvasDraft('struct-draft-1', {
+        text: rawQuestion,
+        quickTaskId: 'qt-struct-redacted',
+        redactionGate: { required: true, confirmed: false },
+        ports: env.ports,
+      }),
+      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
+    );
+    assert.equal(env.host.createCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
+
+    // 2) Unconfirmed direct dispatchCanvasRequest must fail closed
+    const freshBefore = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'struct-draft-1')!.data.questionDraft!;
+    await assert.rejects(
+      () => dispatchCanvasRequest('struct-draft-1', freshBefore.contextText, freshBefore, projectId, {
+        ports: env.ports,
+        redactionGate: { required: true, confirmed: false },
+      } as Parameters<typeof dispatchCanvasRequest>[4]),
+      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
+    );
+    assert.equal(env.host.createCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
+
+    // 3) Confirmed submitInlineCanvasDraft through structured track excludes raw image, scrubs prompt, and sends attachments=[]
+    const wiredSources = collectCanvasWiredRedactionSources(graph.nodes, graph.edges, draft.sourceNodeIds, 'struct-draft-1');
+    const evaluation = evaluateLocalRedactionGate({ text: rawQuestion, wiredSources });
+    const res = await submitInlineCanvasDraft('struct-draft-1', {
+      text: evaluation.redactedText,
+      quickTaskId: 'qt-struct-redacted',
+      redactionGate: {
+        required: true,
+        confirmed: true,
+        blockedSourceNodeIds: evaluation.blockedSourceNodeIds,
+        extraTerms: [],
+      },
+      ports: env.ports,
+    });
+    assert.equal(res.status, 'sent');
+    assert.equal(env.host.submittedPrompts.length, 1);
+
+    const submitted = env.host.submittedPrompts[0]!;
+    assert.doesNotMatch(submitted.prompt, /王明|13911112222|东岳实验中心/);
+    assert.doesNotMatch(submitted.prompt, /raw-wired\.png|raw-struct\.png/);
+    assert.match(submitted.prompt, /\[LOCAL_MEDIA_OMITTED:png\]/);
+    assert.match(submitted.prompt, /@tables\/metrics\.csv/);
+    assert.deepEqual(submitted.attachments, []);
+    await refreshCanvasExecution(projectId, 'struct-draft-1');
+  } finally {
+    clearDomainExtensions();
+  }
+});
+
+test('ADR-0022 Finding 2b & 2c: queued follow-up excludes blocked raw media before reference gating, survives store ticks & restoreBranchSendQueue, and fails closed if edited after confirmation', async () => {
+  clearDomainExtensions();
+  registerDomainExtension({
+    id: 'neutral-queue-redact',
+    name: '排队脱敏包',
+    domainMode: {
+      presetId: 'neutral-queue-mode',
+      name: '排队脱敏模式',
+      description: '测试排队追问脱敏门禁持久化与编辑失效',
+      basePreset: 'standard',
+      skillMounting: 'dynamic',
+    },
+    quickTasks: [
+      {
+        id: 'qt-queue-redacted',
+        group: 'diagnostics',
+        groupLabel: '诊断核查',
+        title: '排队脱敏追问',
+        displayPrompt: '请整理脱敏追问',
+        inputMode: 'data',
+        redactionGate: true,
+      },
+    ],
+  });
+
+  const projectId = 'proj-queue-redact';
+  const rawQuestion = '机构：南山中心\n姓名：赵华，手机号：13700009999\n请对照 @scans/inline-q.png 与 @tables/metrics.csv 汇总。';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-waiting',
+        data: {
+          kind: 'thought',
+          question: '父轮仍在运行',
+          dshTurnState: 'running',
+          dshPreset: 'neutral-queue-mode',
+        },
+      },
+      {
+        id: 'blocked-missing-img',
+        data: {
+          kind: 'file',
+          question: 'missing-raw.png',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'scans/missing-raw.png',
+          // Intentionally missing in workspace: if NOT excluded before reconcileAndGateReferenceSources, queuing throws ReferenceSourceGateError!
+          workspacePathStatus: 'missing',
+          materialPreview: { kind: 'image', title: 'missing-raw.png', size: 512 },
+        },
+      },
+      {
+        id: 'safe-csv',
+        data: {
+          kind: 'file',
+          question: 'metrics.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'tables/metrics.csv',
+          workspacePathStatus: 'matched',
+          materialPreview: { kind: 'table', title: 'metrics.csv', size: 64 },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const wiredSources = collectCanvasWiredRedactionSources(
+    baseGraph.nodes,
+    [],
+    ['parent-waiting', 'blocked-missing-img', 'safe-csv'],
+  );
+  const evalGood = evaluateLocalRedactionGate({ text: rawQuestion, wiredSources });
+
+  const makeDraft = (requestId: string) => prepareCanvasDraft({
+    projectId,
+    requestId,
+    intent: 'branch',
+    sourceNodeIds: ['parent-waiting', 'blocked-missing-img', 'safe-csv'],
+    contextPassMode: 'output-citation',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-07T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    branchQuestionText: evalGood.redactedText,
+    workspaceId: 'ws-queue-redact',
+  });
+
+  const draftRestore = makeDraft('queued-restore-node');
+  const draftEdited = makeDraft('queued-edited-node');
+
+  const graph = decodeGraph({
+    nodes: [
+      ...baseGraph.nodes,
+      {
+        id: 'queued-restore-node',
+        data: {
+          kind: 'thought',
+          question: evalGood.redactedText,
+          dshPreset: 'neutral-queue-mode',
+          questionDraft: draftRestore,
+        },
+      },
+      {
+        id: 'queued-edited-node',
+        data: {
+          kind: 'thought',
+          question: evalGood.redactedText,
+          dshPreset: 'neutral-queue-mode',
+          questionDraft: draftEdited,
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-q1-p', source: 'parent-waiting', target: 'queued-restore-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-q1-img', source: 'blocked-missing-img', target: 'queued-restore-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-q1-csv', source: 'safe-csv', target: 'queued-restore-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-q2-p', source: 'parent-waiting', target: 'queued-edited-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-q2-img', source: 'blocked-missing-img', target: 'queued-edited-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-q2-csv', source: 'safe-csv', target: 'queued-edited-node', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+    ],
+  })!;
+
+  const completedLog = [
+    { type: 'session', seq: 1, id: 'sess-queue-redact' },
+    { type: 'turn/start', seq: 2, data: { turn: 1 } },
+    { type: 'user/message', seq: 3, data: { id: 'u-qr', source: { kind: 'user', rpcId: 'rpc-qr' }, content: 'Q' } },
+    { type: 'assistant/message', seq: 4, data: { message: { id: 'a-qr', content: '排队脱敏完成。' } } },
+    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((e) => JSON.stringify(e)).join('\n');
+
+  const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      onCreateSession: async () => 'sess-queue-redact',
+      resolveRpcId: () => 'rpc-qr',
+      sessionLogs: { 'sess-queue-redact': completedLog },
+    },
+    materials: {
+      workspaces: [{
+        workspaceId: 'ws-queue-redact',
+        files: {
+          'tables/metrics.csv': 'metric,value\na,1.2\n',
+        },
+      }],
+    },
+    graph: {
+      projectId,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      phytoryWorkspaceId: 'ws-queue-redact',
+    },
+  });
+
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: '排队脱敏画布',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    phytoryWorkspaceId: 'ws-queue-redact',
+    agentPreset: 'neutral-queue-mode',
+    history: emptyHistory(),
+  });
+
+  try {
+    // 1) Queuing while parent is waiting MUST exclude blocked-missing-img BEFORE reconcileAndGateReferenceSources
+    const q1 = await requestBranchSend('queued-restore-node', {
+      dispatchMode: 'dsh',
+      preset: 'neutral-queue-mode',
+      quickTaskId: 'qt-queue-redacted',
+      redactionGate: {
+        required: true,
+        confirmed: true,
+        blockedSourceNodeIds: evalGood.blockedSourceNodeIds,
+        extraTerms: ['内部代号Z'],
+      },
+      ports: env.ports,
+    });
+    assert.equal(q1, 'waiting');
+
+    const q2 = await requestBranchSend('queued-edited-node', {
+      dispatchMode: 'dsh',
+      preset: 'neutral-queue-mode',
+      quickTaskId: 'qt-queue-redacted',
+      redactionGate: {
+        required: true,
+        confirmed: true,
+        blockedSourceNodeIds: evalGood.blockedSourceNodeIds,
+      },
+      ports: env.ports,
+    });
+    assert.equal(q2, 'waiting');
+
+    // Persisted marker must exist on branchSendIntent
+    const gAfterQueue = env.graph.getProjectGraph(projectId)!;
+    const intent1 = gAfterQueue.nodes.find((n) => n.id === 'queued-restore-node')?.data.questionDraft?.branchSendIntent;
+    assert.equal(intent1?.redactionGate?.required, true);
+    assert.equal(intent1?.redactionGate?.confirmed, true);
+    assert.equal(typeof intent1?.redactionGate?.confirmedTextHash, 'string');
+    assert.ok((intent1?.redactionGate?.confirmedTextHash?.length ?? 0) >= 32);
+    assert.deepEqual(intent1?.redactionGate?.blockedSourceNodeIds, ['blocked-missing-img']);
+
+    // 2) Simulate store ticks (`observe()`) and reload (`restoreBranchSendQueue`) — confirmation must survive!
+    useWorkbench.setState({ nodes: gAfterQueue.nodes, edges: gAfterQueue.edges });
+    startBranchSendQueue();
+    useWorkbench.setState({ projectName: '排队脱敏画布-tick' });
+    await restoreBranchSendQueue(env.ports);
+
+    // 3) Edit queued-edited-node AFTER confirmation -> must invalidate confirmation
+    const editedRes = applyCanvasDraftCommand(
+      { projectId, nodes: env.graph.getProjectGraph(projectId)!.nodes, edges: env.graph.getProjectGraph(projectId)!.edges },
+      { type: 'update-text', nodeId: 'queued-edited-node', text: '补加新隐私：姓名：李四 手机号：13688887777' },
+      { now: '2026-12-07T02:01:00Z' },
+    );
+    await env.ports.graph.updateProjectGraph(projectId, () => ({
+      ...env.graph.getProjectGraph(projectId)!,
+      nodes: [...editedRes.graph.nodes],
+      edges: [...editedRes.graph.edges],
+    }));
+
+    // Complete parent turn so both queued drafts become ready
+    await env.ports.graph.updateProjectGraph(projectId, (cur) => ({
+      ...cur,
+      nodes: cur.nodes.map((n) => (
+        n.id === 'parent-waiting'
+          ? { ...n, data: { ...n.data, dshTurnState: 'completed', response: '父轮已完成分析。' } }
+          : n
+      )),
+    }));
+
+    // 4) Draining queued-edited-node MUST fail closed: zero dispatch, reverted to editable with queueRevertReason
+    await drainQueuedCanvasTurn(projectId, 'queued-edited-node', env.ports);
+    assert.equal(env.host.submittedPrompts.length, 0, 'post-confirm edited queued draft must NOT dispatch');
+    const editedNodeAfter = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'queued-edited-node')!;
+    assert.equal(editedNodeAfter.data.questionDraft?.branchSendIntent, undefined, 'invalidated queued draft must be reverted');
+    assert.ok(editedNodeAfter.data.questionDraft?.queueRevertReason, 'reverted draft must explain re-confirmation is required');
+
+    // 5) Draining queued-restore-node (unedited after confirmation & restore) MUST succeed with redacted payload & excluded raw image
+    await drainQueuedCanvasTurn(projectId, 'queued-restore-node', env.ports);
+    assert.equal(env.host.submittedPrompts.length, 1);
+    const submitted = env.host.submittedPrompts[0]!;
+    assert.doesNotMatch(submitted.prompt, /赵华|13700009999|南山中心|missing-raw\.png|inline-q\.png/);
+    assert.match(submitted.prompt, /@tables\/metrics\.csv/);
+    assert.deepEqual(submitted.attachments, []);
   } finally {
     clearDomainExtensions();
   }

@@ -2,6 +2,7 @@ import type { LocalRedactionWiredSource } from '../../../../packages/workbench-p
 import {
   isCarryableThoughtNode,
   inspectCanvasDraft,
+  type CanvasQuestionDraft,
 } from '../canvas-drafts.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { getDomainPresets, isScientificPreset } from '../domain-extensions.ts';
@@ -511,23 +512,27 @@ export async function prepareThoughtTurnInternal(
   if (input.track === 'structured') {
     const draft = input.draft!;
     if (input.compiledSourceIds) {
-      structuredCompiledIds = [...input.compiledSourceIds];
+      structuredCompiledIds = input.compiledSourceIds.filter(id => !excludeSourceSet.has(id));
     } else {
       const checked = inspectCanvasDraft(draft, {
         projectId: input.projectId,
         requestId: input.nodeId,
         nodes: workingNodes,
-        edges: workingEdges,
+        edges: effectiveEdges,
       });
-      structuredCompiledIds = checked.compilation.sources.map(src => src.nodeId);
+      structuredCompiledIds = checked.compilation.sources
+        .map(src => src.nodeId)
+        .filter(id => !excludeSourceSet.has(id));
       structuredMaterialIds = checked.compilation.sources
-        .filter(src => src.layer === 'material')
+        .filter(src => src.layer === 'material' && !excludeSourceSet.has(src.nodeId))
         .map(src => src.nodeId);
     }
     const allSourceIds = [...new Set([...effectiveSourceNodeIds, ...structuredCompiledIds])];
     if (input.compiledSourceIds) {
       const nodeById = new Map(workingNodes.map(item => [item.id, item]));
-      structuredMaterialIds = allSourceIds.filter(id => isMaterialSourceNode(nodeById.get(id)));
+      structuredMaterialIds = allSourceIds.filter(
+        id => !excludeSourceSet.has(id) && isMaterialSourceNode(nodeById.get(id)),
+      );
     }
     strategy = {
       kind: 'create',
@@ -608,6 +613,27 @@ export async function prepareThoughtTurnInternal(
 
   if (input.track === 'structured') {
     const draft = input.draft!;
+    if (excludeSourceSet.size > 0) {
+      const sanitizedDraft: CanvasQuestionDraft = {
+        ...draft,
+        sourceNodeIds: effectiveSourceNodeIds,
+        ...(draft.branchParentNodeId && excludeSourceSet.has(draft.branchParentNodeId)
+          ? { branchParentNodeId: undefined }
+          : {}),
+        ...(effectiveSourceNodeIds.length === 0 && draft.intent !== 'root'
+          ? { intent: 'root' }
+          : {}),
+      };
+      const sanitizedInspection = inspectCanvasDraft(sanitizedDraft, {
+        projectId: input.projectId,
+        requestId: input.nodeId,
+        nodes: effectiveNodes,
+        edges: effectiveEdges,
+      });
+      if (sanitizedInspection.compilation.text.trim()) {
+        promptText = sanitizedInspection.compilation.text;
+      }
+    }
     const materialNodes = effectiveNodes.filter(item => structuredMaterialIds.includes(item.id));
     const prepared = await prepareResearchSubmission(
       promptText,
@@ -618,7 +644,7 @@ export async function prepareThoughtTurnInternal(
       {
         projectId: input.projectId,
         host: ports.materials,
-        edges: workingEdges,
+        edges: effectiveEdges,
         requestId: input.nodeId,
         skipFlushAndReconcile: true,
         skipGate: true,
@@ -634,7 +660,7 @@ export async function prepareThoughtTurnInternal(
       effectiveNodes = effectiveNodes.map(item => byId.get(item.id) ?? item);
     }
     assertPostAwaitTargetWritable(ports, input, effectiveNodes);
-    consumedSourceIds = [...new Set([...draft.sourceNodeIds, ...structuredCompiledIds])];
+    consumedSourceIds = [...new Set([...effectiveSourceNodeIds, ...structuredCompiledIds])];
   } else if (!isResumingSession && strategy) {
     if (strategy.kind === 'create' && strategy.compileContext && effectiveSourceNodeIds.length > 0) {
       let datasetVersion: string | undefined;

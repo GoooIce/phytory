@@ -7,6 +7,7 @@ import type {
   ReportStageCard as ReportStageCardModel,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
+import { AudienceExportDialog } from '../components/AudienceExportDialog.tsx';
 import {
   useDomainExtensions,
   useDomainReportPresets,
@@ -378,6 +379,7 @@ export function WorkspaceReportStage({
   const domainReportPresets = useDomainReportPresets();
   const domainStageViews = useDomainStageViews();
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
+  const [presentationExportOpen, setPresentationExportOpen] = useState(false);
   const presentToggleBtnRef = useRef<HTMLButtonElement>(null);
   const presentExitBtnRef = useRef<HTMLButtonElement>(null);
   const pendingPresentationFocusRef = useRef<'exit' | 'toggle' | null>(null);
@@ -713,6 +715,16 @@ export function WorkspaceReportStage({
             </span>
           </div>
           <div className="wb-stage-presentation-actions">
+            {focusedCard ?? visibleCards[0] ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-stage-presentation-export=""
+                onClick={() => setPresentationExportOpen(true)}
+              >
+                {isEn ? 'Export Brief' : '导出受众摘要'}
+              </button>
+            ) : null}
             <button
               ref={presentExitBtnRef}
               type="button"
@@ -1406,6 +1418,16 @@ export function WorkspaceReportStage({
           ) : null}
         </div>
       )}
+
+      <AudienceExportDialog
+        open={presentationExportOpen}
+        card={focusedCard ?? visibleCards[0] ?? null}
+        locale={locale}
+        workspaceId={workspaceId}
+        focusedEntity={slice.focusedEntity}
+        activeFilters={focusedCard ? (slice.filtersByReportId[focusedCard.id] ?? focusedCard.activeFilters) : slice.sharedFilters}
+        onClose={() => setPresentationExportOpen(false)}
+      />
     </section>
   );
 }

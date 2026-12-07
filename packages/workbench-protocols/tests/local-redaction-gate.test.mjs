@@ -188,6 +188,49 @@ test('evaluateLocalRedactionGate strips blocked raw media/binary inline @path me
   assert.equal(second.blockedAttachments.length, 0);
 });
 
+test('evaluateLocalRedactionGate detects and strips unwired @「...」 inline media mentions while preserving non-media @「...」 mentions', () => {
+  const text = [
+    '请直接核对 @「scan.png」 与 @「dir/image.jpg」 及 @「captures/slice 03.webp」 的文本说明。',
+    '同时忽略非媒体引用 @「notes/summary.md」 和 @「tables/metrics.csv」。',
+    '显式补充提及 @「extra/raw.dcm」。',
+  ].join('\n');
+
+  const res = evaluateLocalRedactionGate({
+    text,
+    inlineMentions: ['@「extra/raw.dcm」'],
+  });
+
+  assert.equal(res.changed, true);
+  assert.match(res.redactedText, /\[LOCAL_MEDIA_OMITTED:png\]/);
+  assert.match(res.redactedText, /\[LOCAL_MEDIA_OMITTED:jpg\]/);
+  assert.match(res.redactedText, /\[LOCAL_MEDIA_OMITTED:webp\]/);
+  assert.match(res.redactedText, /\[LOCAL_MEDIA_OMITTED:dcm\]/);
+
+  for (const forbidden of [
+    '@「scan.png」',
+    '@「dir/image.jpg」',
+    '@「captures/slice 03.webp」',
+    '@「extra/raw.dcm」',
+  ]) {
+    assert.equal(res.redactedText.includes(forbidden), false, `unwired mention "${forbidden}" leaked`);
+  }
+
+  assert.match(res.redactedText, /@「notes\/summary\.md」/);
+  assert.match(res.redactedText, /@「tables\/metrics\.csv」/);
+
+  assert.equal(res.blockedAttachments.some((a) => a.source === 'inline-mention' && a.path === 'scan.png'), true);
+  assert.equal(res.blockedAttachments.some((a) => a.source === 'inline-mention' && a.path === 'dir/image.jpg'), true);
+  assert.equal(res.blockedAttachments.some((a) => a.source === 'inline-mention' && a.path === 'captures/slice 03.webp'), true);
+  assert.equal(res.blockedAttachments.some((a) => a.source === 'inline-mention' && a.path === 'extra/raw.dcm'), true);
+  assert.deepEqual(res.attachments, []);
+
+  // Idempotent on re-run
+  const second = evaluateLocalRedactionGate({ text: res.redactedText });
+  assert.equal(second.redactedText, res.redactedText);
+  assert.equal(second.changed, false);
+  assert.equal(second.blockedAttachments.length, 0);
+});
+
 test('assertRedactionGateConfirmed fails closed when required gate is unconfirmed or attachments are non-empty', () => {
   assert.throws(
     () => assertRedactionGateConfirmed({ required: true, confirmed: false, attachments: [] }),
