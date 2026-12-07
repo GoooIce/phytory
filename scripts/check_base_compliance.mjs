@@ -90,6 +90,7 @@ const SKIP_DIRS = new Set([
 const BINARY_EXTENSIONS = new Set([
   '.pyc', '.pyo', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.svgz',
   '.woff', '.woff2', '.ttf', '.eot', '.pdf', '.zip', '.gz', '.tar', '.xz',
+  '.glb', '.wasm', '.bin',
   '.duckdb', '.sqlite', '.sqlite3', '.so', '.dylib', '.dll', '.pyd', '.exe', '.node',
 ]);
 

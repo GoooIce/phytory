@@ -5,38 +5,417 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Smoke Fixture Domain Panel</title>
     <style>
+      :root {
+        color-scheme: light;
+        --ink: #1c1917;
+        --muted: #57534e;
+        --line: #e7e5e4;
+        --surface: #ffffff;
+        --paper: #faf9f6;
+        --accent: #2f5d50;
+        --accent-soft: #eef5f2;
+      }
       body {
-        font-family: system-ui, -apple-system, sans-serif;
-        margin: 24px;
-        color: #1f2937;
-        background: #f9fafb;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        margin: 16px;
+        color: var(--ink);
+        background: var(--paper);
+        font-size: 13px;
+        line-height: 1.5;
       }
       .card {
-        background: #ffffff;
-        border: 1px solid #e5e7eb;
-        border-radius: 8px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 10px;
         padding: 16px;
-        max-width: 640px;
+        max-width: 760px;
+        display: grid;
+        gap: 12px;
+      }
+      .head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .meta {
+        margin: 0;
+        display: grid;
+        grid-template-columns: 112px minmax(0, 1fr);
+        gap: 4px 10px;
+        font-size: 12px;
+      }
+      .meta dt {
+        color: var(--muted);
+        font-weight: 500;
+      }
+      .meta dd {
+        margin: 0;
+        word-break: break-all;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        background: #f5f5f4;
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .probe-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .probe-row input {
+        flex: 1 1 220px;
+        min-width: 180px;
+        padding: 5px 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        font-size: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        color: var(--ink);
+        background: var(--surface);
+      }
+      button {
+        appearance: none;
+        border: 1px solid #d6d3d1;
+        border-radius: 6px;
+        background: var(--surface);
+        color: var(--ink);
+        padding: 6px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button.primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #ffffff;
+      }
+      pre {
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: var(--paper);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-word;
       }
     </style>
   </head>
   <body>
-    <main class="card">
-      <h1>Smoke Fixture Pack 隔离面板</h1>
-      <p id="status">等待宿主初始化…</p>
+    <main class="card" data-smoke-panel-root="">
+      <div class="head">
+        <h1>Smoke Fixture Pack 隔离面板</h1>
+        <span class="badge" id="presentation-badge" data-smoke-presentation-badge="">标准模式</span>
+      </div>
+      <p id="status" data-smoke-status="">等待宿主初始化…</p>
+
+      <dl class="meta" data-smoke-init-meta="">
+        <dt>Panel ID</dt>
+        <dd><code id="meta-panel-id">smoke-panel</code></dd>
+        <dt>Workspace ID</dt>
+        <dd><code id="meta-workspace-id">—</code></dd>
+        <dt>Presentation</dt>
+        <dd><code id="meta-presentation-mode">false</code></dd>
+        <dt>Panel Base</dt>
+        <dd><code id="meta-base-panel">—</code></dd>
+        <dt>Datasets Base</dt>
+        <dd><code id="meta-base-datasets">—</code></dd>
+        <dt>Workspace Base</dt>
+        <dd><code id="meta-base-workspace">—</code></dd>
+        <dt>Stage Action</dt>
+        <dd><code id="meta-stage-action">—</code></dd>
+      </dl>
+
+      <section class="controls" aria-label="演示态与只读回传操作">
+        <button type="button" class="primary" id="btn-toggle-presentation" data-smoke-toggle-presentation="">
+          进入演示态
+        </button>
+        <button type="button" id="btn-stage-select" data-smoke-stage-select="">
+          聚焦中性实体
+        </button>
+        <button type="button" id="btn-stage-cite" data-smoke-stage-cite="">
+          引用到右侧草稿
+        </button>
+        <button type="button" id="btn-stage-send-canvas" data-smoke-stage-send-canvas="">
+          发送只读快照到画布
+        </button>
+      </section>
+
+      <section class="probe-row" aria-label="受控资产读取探测">
+        <input
+          id="dataset-rel-path"
+          data-smoke-dataset-path=""
+          type="text"
+          value="smoke-knowledge/knowledge/index.md"
+          aria-label="受控数据包相对路径"
+        />
+        <button type="button" id="btn-fetch-dataset" data-smoke-fetch-dataset="">
+          读取受控数据包资产
+        </button>
+      </section>
+
+      <section class="probe-row" aria-label="受控工作区资产读取探测">
+        <input
+          id="workspace-rel-path"
+          data-smoke-workspace-path=""
+          type="text"
+          value=".phytory/scenes/smoke-scene.json"
+          aria-label="受控工作区相对路径"
+        />
+        <button type="button" id="btn-fetch-workspace" data-smoke-fetch-workspace="">
+          读取受控工作区资产
+        </button>
+      </section>
+
+      <pre id="asset-result" data-smoke-asset-result="">尚未读取受控资产。</pre>
     </main>
+
     <script>
-      window.addEventListener('message', (event) => {
-        if (event.origin !== window.location.origin) return;
-        const msg = event.data;
-        if (msg && msg.type === 'phytory:panel-init') {
-          document.getElementById('status').textContent =
-            '已连接宿主：' + String(msg.panelId || 'smoke-panel');
+      (function () {
+        const state = {
+          panelId: 'smoke-panel',
+          workspaceId: null,
+          presentationMode: false,
+          assetBases: null,
+          lastStageAction: null,
+        };
+
+        const $ = (id) => document.getElementById(id);
+
+        function postToParent(payload) {
+          if (!window.parent || window.parent === window) return;
+          // Under <iframe sandbox="allow-scripts"> (opaque origin "null"), targetOrigin MUST be '*'.
+          window.parent.postMessage(payload, '*');
         }
-      });
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ type: 'phytory:panel-ready', panelId: 'smoke-panel' }, window.location.origin);
-      }
+
+        function resolveAssetUrl(base, relPath) {
+          const cleanBase = typeof base === 'string' ? base.trim() : '';
+          const cleanRel = typeof relPath === 'string' ? relPath.trim().replace(/^\/+/, '') : '';
+          if (!cleanBase || !cleanRel) return null;
+          const combined = cleanBase.endsWith('/') ? cleanBase + cleanRel : cleanBase + '/' + cleanRel;
+          try {
+            if (window.location && typeof window.location.href === 'string' && window.location.href !== 'about:blank') {
+              return new URL(combined, window.location.href).href;
+            }
+          } catch {
+            // Fall back to relative path when location.href is non-hierarchical.
+          }
+          return combined;
+        }
+
+        function renderState() {
+          const statusEl = $('status');
+          if (statusEl) {
+            statusEl.textContent = '已连接宿主：' + state.panelId;
+          }
+          const badgeEl = $('presentation-badge');
+          if (badgeEl) {
+            badgeEl.textContent = state.presentationMode ? '演示态 · Esc 退出' : '标准模式';
+          }
+          const toggleBtn = $('btn-toggle-presentation');
+          if (toggleBtn) {
+            toggleBtn.textContent = state.presentationMode ? '退出演示态' : '进入演示态';
+          }
+          const setText = (id, value) => {
+            const el = $(id);
+            if (el) el.textContent = value;
+          };
+          setText('meta-panel-id', state.panelId);
+          setText('meta-workspace-id', state.workspaceId || '—');
+          setText('meta-presentation-mode', String(Boolean(state.presentationMode)));
+          setText('meta-base-panel', (state.assetBases && state.assetBases.panel) || '—');
+          setText('meta-base-datasets', (state.assetBases && state.assetBases.datasets) || '—');
+          setText('meta-base-workspace', (state.assetBases && state.assetBases.workspace) || '—');
+          setText('meta-stage-action', state.lastStageAction || '—');
+        }
+
+        async function fetchConfinedAsset(base, relPath, label) {
+          const resultEl = $('asset-result');
+          const targetUrl = resolveAssetUrl(base, relPath);
+          if (!targetUrl) {
+            if (resultEl) resultEl.textContent = label + '：未配置有效的受控资产基址或路径';
+            return { ok: false, error: 'missing_base_or_path' };
+          }
+          try {
+            const res = await fetch(targetUrl, { method: 'GET' });
+            const contentType = res.headers && typeof res.headers.get === 'function'
+              ? (res.headers.get('content-type') || 'unknown')
+              : 'unknown';
+            const buf = await res.arrayBuffer();
+            const summary = [
+              label + ': HTTP ' + res.status,
+              'url=' + targetUrl,
+              'content-type=' + contentType,
+              'bytes=' + buf.byteLength,
+            ].join(' | ');
+            if (resultEl) resultEl.textContent = summary;
+            return { ok: res.ok, status: res.status, contentType, byteLength: buf.byteLength, url: targetUrl };
+          } catch (err) {
+            const message = err && err.message ? err.message : String(err);
+            if (resultEl) resultEl.textContent = label + ' 读取失败：' + message;
+            return { ok: false, error: message };
+          }
+        }
+
+        function requestPresentation(active) {
+          const msg = {
+            type: 'phytory:stage-presentation',
+            panelId: state.panelId,
+            active: Boolean(active),
+            readOnly: true,
+          };
+          if (active) {
+            msg.notice = '演示态 · 烟测微面板仅供展示参考';
+          }
+          postToParent(msg);
+        }
+
+        window.addEventListener('message', (event) => {
+          // Validate sender WindowProxy directly because sandbox="allow-scripts" has opaque origin "null".
+          if (event.source !== window.parent) return;
+          const msg = event.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'phytory:panel-init') {
+            if (typeof msg.panelId === 'string' && msg.panelId.trim()) {
+              state.panelId = msg.panelId.trim();
+            }
+            const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
+            state.workspaceId = typeof payload.workspaceId === 'string' ? payload.workspaceId : null;
+            state.presentationMode = payload.presentationMode === true;
+            state.assetBases = payload.assetBases && typeof payload.assetBases === 'object'
+              ? {
+                  panel: typeof payload.assetBases.panel === 'string' ? payload.assetBases.panel : null,
+                  datasets: typeof payload.assetBases.datasets === 'string' ? payload.assetBases.datasets : null,
+                  workspace: typeof payload.assetBases.workspace === 'string' ? payload.assetBases.workspace : null,
+                }
+              : null;
+            renderState();
+          } else if (msg.type === 'phytory:stage-action' && typeof msg.action === 'string') {
+            state.lastStageAction = msg.action;
+            renderState();
+          }
+        });
+
+        window.addEventListener('keydown', (event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+          if (event.metaKey || event.ctrlKey || event.altKey) return;
+          if (!state.presentationMode) return;
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          requestPresentation(false);
+        });
+
+        const toggleBtn = $('btn-toggle-presentation');
+        if (toggleBtn) {
+          toggleBtn.addEventListener('click', () => {
+            requestPresentation(!state.presentationMode);
+          });
+        }
+
+        const selectBtn = $('btn-stage-select');
+        if (selectBtn) {
+          selectBtn.addEventListener('click', () => {
+            postToParent({
+              type: 'phytory:stage-select',
+              panelId: state.panelId,
+              focusEntity: { key: 'item_id', value: 'SMOKE-01', label: '中性样本 SMOKE-01' },
+              readOnly: true,
+            });
+          });
+        }
+
+        const citeBtn = $('btn-stage-cite');
+        if (citeBtn) {
+          citeBtn.addEventListener('click', () => {
+            postToParent({
+              type: 'phytory:stage-cite',
+              panelId: state.panelId,
+              citation: {
+                title: '中性烟测隔离面板观察',
+                summary: '来自沙箱微面板的只读引用摘录（草稿态，需人工确认发送）。',
+                entityId: 'SMOKE-01',
+                entityLabel: '中性样本 SMOKE-01',
+              },
+              draftPrompt: '请结合中性烟测面板中 SMOKE-01 的观察继续核对。',
+              readOnly: true,
+            });
+          });
+        }
+
+        const sendCanvasBtn = $('btn-stage-send-canvas');
+        if (sendCanvasBtn) {
+          sendCanvasBtn.addEventListener('click', () => {
+            postToParent({
+              type: 'phytory:stage-send-canvas',
+              panelId: state.panelId,
+              report: {
+                id: 'smoke-panel-snapshot',
+                title: '中性烟测面板冻结快照',
+                badge: '烟测快照',
+                blocks: [
+                  {
+                    id: 'smoke-summary-1',
+                    kind: 'summary',
+                    title: '冻结视图摘要',
+                    markdown: '只读中性面板冻结快照，用于验证画布视角回放与演示态往返。',
+                  },
+                ],
+                provenance: {
+                  panelId: state.panelId,
+                  workspaceId: state.workspaceId || 'unbound',
+                },
+              },
+              readOnly: true,
+            });
+          });
+        }
+
+        const fetchDatasetBtn = $('btn-fetch-dataset');
+        if (fetchDatasetBtn) {
+          fetchDatasetBtn.addEventListener('click', () => {
+            const input = $('dataset-rel-path');
+            const rel = input && typeof input.value === 'string' ? input.value : '';
+            void fetchConfinedAsset(state.assetBases && state.assetBases.datasets, rel, '受控数据包资产');
+          });
+        }
+
+        const fetchWorkspaceBtn = $('btn-fetch-workspace');
+        if (fetchWorkspaceBtn) {
+          fetchWorkspaceBtn.addEventListener('click', () => {
+            const input = $('workspace-rel-path');
+            const rel = input && typeof input.value === 'string' ? input.value : '';
+            void fetchConfinedAsset(state.assetBases && state.assetBases.workspace, rel, '受控工作区资产');
+          });
+        }
+
+        postToParent({ type: 'phytory:panel-ready', panelId: state.panelId, readOnly: true });
+      })();
     </script>
   </body>
 </html>

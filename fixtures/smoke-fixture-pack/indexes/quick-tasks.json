@@ -49,6 +49,29 @@
       "stopConditions": [
         "输出完整简报并标明待人工确认项后停止"
       ]
+    },
+    {
+      "id": "smoke-redacted-brief",
+      "group": "synthesis",
+      "groupLabel": "综合汇总",
+      "title": "前置脱敏摘要核查",
+      "displayPrompt": "请基于经本地前置脱敏确认后的工作区记录，整理一份结构化中性摘要并标明证据边界。",
+      "inputMode": "data",
+      "entrySkill": "smoke-summary-brief",
+      "conditionalSkills": [
+        {
+          "skill": "smoke-check",
+          "when": "当脱敏文本结构仍需核对基线完整性时挂载"
+        }
+      ],
+      "redactionGate": true,
+      "deliverables": [
+        "脱敏后结构化中性摘要",
+        "已阻断原始媒体清单与证据边界说明"
+      ],
+      "stopConditions": [
+        "完成脱敏摘要输出并标明待人工确认项后停止"
+      ]
     }
   ]
 }

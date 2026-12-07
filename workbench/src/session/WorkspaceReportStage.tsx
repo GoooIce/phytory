@@ -1298,6 +1298,7 @@ export function WorkspaceReportStage({
             dictionaryLoading={slice.variableDictionaryLoading}
             onQueryVariableDictionary={handleQueryVariableDictionary}
             entityKeyHint={stageEntityKeyHint}
+            workspaceId={workspaceId}
             presentationMode={presentationMode}
             locale={locale}
             onBack={() => focusReport(workspaceId, null)}
@@ -1365,6 +1366,7 @@ export function WorkspaceReportStage({
                 dictionaryLoading={slice.variableDictionaryLoading}
                 onQueryVariableDictionary={handleQueryVariableDictionary}
                 entityKeyHint={stageEntityKeyHint}
+                workspaceId={workspaceId}
                 locale={locale}
                 onFocus={handleFocusCard}
                 onCite={handleCiteCard}

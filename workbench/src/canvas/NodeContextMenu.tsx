@@ -704,17 +704,30 @@ export function NodeContextMenu({
         </button>
       ) : null}
       {capabilities.canReplayNodeViewInSessionMode ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-context-replay-view=""
-          onClick={run(() => {
-            void replayNodeViewInSessionMode(node.id);
-          }, false)}
-        >
-          <Icon name="refresh" /><span>在会话模式恢复此视角</span>
-        </button>
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item"
+            data-context-replay-view=""
+            onClick={run(() => {
+              void replayNodeViewInSessionMode(node.id);
+            }, false)}
+          >
+            <Icon name="refresh" /><span>在会话模式恢复此视角</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item"
+            data-context-replay-presentation=""
+            onClick={run(() => {
+              void replayNodeViewInSessionMode(node.id, { presentationMode: true });
+            }, false)}
+          >
+            <Icon name="fit" /><span>视角回放并进入演示态</span>
+          </button>
+        </>
       ) : null}
       {capabilities.canOpenSession && typeof sessionId === 'string' ? (
         <button
