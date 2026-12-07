@@ -14,6 +14,7 @@ import {
 import { emptyHistory } from './history.ts';
 import { sendReportCardToCanvas } from './session-canvas-handoff.ts';
 import {
+  buildIsolatedPanelInitPayload,
   buildStageContextSnapshot,
   createSessionStageStore,
 } from './session-stage-store.ts';
@@ -646,4 +647,134 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
       (globalThis as Record<string, unknown>).Origin = origGlobalOrigin;
     }
   }
+});
+
+test('Session stage store presentation mode auto-focuses primary isolated panel, handles phytory:stage-presentation round-trip, and stays independent of Canvas read-only presentation', () => {
+  resetWorkbenchStore({
+    ready: true,
+    source: 'project',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    route: 'session',
+    locale: 'zh',
+    projectId: 'proj-present',
+    projectName: '演示态测试画布',
+    sessionModeWorkspaceId: 'ws-present',
+    sessionModeSessionId: 'sess-present-1',
+    nodes: [],
+    edges: [],
+    history: emptyHistory(),
+  });
+
+  const wsId = 'ws-present';
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  stageStore.getState().seedCards(wsId, [SUBSCRIBED_CARD, PANEL_CARD]);
+  stageStore.getState().seedStageState(wsId, { loadedOnce: true });
+
+  const initial = stageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(initial.presentationMode, false);
+  assert.equal(initial.presentationNotice, null);
+  assert.equal(initial.focusedReportId, null);
+
+  // Entering presentation mode from grid auto-focuses the isolated-panel card over non-isolated cards
+  stageStore.getState().setPresentationMode(wsId, true, { notice: '演示态 · 仅用于结构展示' });
+  const presenting = stageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(presenting.presentationMode, true);
+  assert.equal(presenting.presentationNotice, '演示态 · 仅用于结构展示');
+  assert.equal(presenting.focusedReportId, 'mini-topology');
+  assert.equal(useWorkbench.getState().presentation, false, 'Canvas read-only presentation must remain untouched');
+
+  // buildIsolatedPanelInitPayload carries presentationMode without breaking readOnly
+  const initPayload = buildIsolatedPanelInitPayload({
+    reportId: PANEL_CARD.id,
+    focused: true,
+    presentationMode: presenting.presentationMode,
+  });
+  assert.equal(initPayload.presentationMode, true);
+  assert.equal(initPayload.readOnly, true);
+
+  // Exiting restores presentationMode=false and clears notice while preserving focusedReportId
+  stageStore.getState().togglePresentationMode(wsId);
+  const afterToggleOff = stageStore.getState().getWorkspaceSlice(wsId);
+  assert.equal(afterToggleOff.presentationMode, false);
+  assert.equal(afterToggleOff.presentationNotice, null);
+  assert.equal(afterToggleOff.focusedReportId, 'mini-topology');
+
+  // Entering from grid when no isolated panel exists auto-focuses first visible card
+  const wsNeutral = 'ws-present-neutral';
+  stageStore.getState().seedCards(wsNeutral, [SUBSCRIBED_CARD]);
+  stageStore.getState().setPresentationMode(wsNeutral, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsNeutral).focusedReportId, SUBSCRIBED_CARD.id);
+
+  // IsolatedDomainPanel return event phytory:stage-presentation enter & exit (Esc from iframe)
+  const iframeWindow = makeFakeWindow();
+  const ctx: IsolatedPanelMessageContext = {
+    panelId: 'mini-topology',
+    iframeWindow,
+    expectedOrigin: 'http://localhost:3080',
+    onReady: () => {},
+    onNavigateRoute: () => {},
+    onFocusNode: () => {},
+    onStageReturn: (rawMessage, transportRejection) =>
+      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
+        refresh: false,
+        transportRejection,
+      }),
+  };
+
+  stageStore.getState().focusReport(wsId, null);
+  const enterRes = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-presentation',
+        panelId: 'mini-topology',
+        active: true,
+        notice: '演示态 · 仅供展示参考',
+        readOnly: true,
+      },
+    },
+    ctx,
+  );
+  assert.equal(enterRes.handled, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, '演示态 · 仅供展示参考');
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'mini-topology');
+
+  // Malformed presentation events fail closed without mutating presentationMode
+  const badCases: unknown[] = [
+    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: 'false', readOnly: true },
+    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, notice: '<script>x</script>', readOnly: true },
+    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, readOnly: false },
+    { type: 'phytory:stage-presentation', panelId: 'mini-topology', active: false, extra: 1, readOnly: true },
+    { type: 'phytory:stage-presentation', panelId: 'wrong-panel', active: false, readOnly: true },
+  ];
+  for (const bad of badCases) {
+    const res = dispatchIsolatedPanelMessage({ source: iframeWindow, origin: 'null', data: bad }, ctx);
+    assert.equal(res.handled, false);
+    assert.equal(res.rejected, true);
+  }
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, badCases.length);
+
+  // Valid exit from iframe (e.g. Esc forwarded via postMessage)
+  const exitRes = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-presentation',
+        panelId: 'mini-topology',
+        active: false,
+        readOnly: true,
+      },
+    },
+    ctx,
+  );
+  assert.equal(exitRes.handled, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, null);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'mini-topology');
 });

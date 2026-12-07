@@ -531,6 +531,7 @@ export function buildIsolatedPanelInitPayload(params: {
   focusedEntity?: FocusedEntityRef | null;
   excludeSemanticMissing?: boolean;
   focused?: boolean;
+  presentationMode?: boolean;
   workspaceId?: string | null;
   packId?: string | null;
   isolatedPanelUrl?: string | null;
@@ -550,6 +551,7 @@ export function buildIsolatedPanelInitPayload(params: {
     excludeSemanticMissing: params.excludeSemanticMissing,
     readOnly: true as const,
     ...(params.focused ? { focused: true as const } : {}),
+    ...(typeof params.presentationMode === 'boolean' ? { presentationMode: params.presentationMode } : {}),
     ...(normalizedWorkspaceId !== null ? { workspaceId: normalizedWorkspaceId } : {}),
     ...(assetBases ? { assetBases } : {}),
   };

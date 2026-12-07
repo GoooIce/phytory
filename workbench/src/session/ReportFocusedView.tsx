@@ -52,8 +52,10 @@ export interface ReportFocusedViewProps {
   dictionaryLoading?: boolean;
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
+  presentationMode?: boolean;
   locale: WorkbenchLocale;
   onBack: () => void;
+  onEnterPresentation?: () => void;
   onTogglePin: () => void;
   onCite: () => void;
   onSendToCanvas: () => void;
@@ -134,8 +136,10 @@ export function ReportFocusedView({
   dictionaryLoading = false,
   onQueryVariableDictionary,
   entityKeyHint = null,
+  presentationMode = false,
   locale,
   onBack,
+  onEnterPresentation,
   onTogglePin,
   onCite,
   onSendToCanvas,
@@ -178,8 +182,9 @@ export function ReportFocusedView({
       focusedEntity,
       excludeSemanticMissing: effectiveExcludeMissing,
       focused: true,
+      presentationMode,
     }),
-    [card.id, activeFilters, resolvedSharedFilters, focusedEntity, effectiveExcludeMissing],
+    [card.id, activeFilters, resolvedSharedFilters, focusedEntity, effectiveExcludeMissing, presentationMode],
   );
   const handlePanelReturn = useCallback<IsolatedPanelStageReturnHandler>(
     (rawMessage, transportRejection) => onIsolatedPanelReturn?.(card, rawMessage, transportRejection),
@@ -232,8 +237,9 @@ export function ReportFocusedView({
 
   return (
     <section
-      className="wb-report-focused"
+      className={`wb-report-focused${presentationMode ? ' is-stage-presenting' : ''}`}
       data-report-focused-view={card.id}
+      data-stage-presentation={presentationMode ? 'on' : 'off'}
       aria-label={card.title}
     >
       {/* Breadcrumb & title header */}
@@ -279,6 +285,17 @@ export function ReportFocusedView({
             ) : null}
           </div>
           <div className="wb-report-focused-actions">
+            {onEnterPresentation ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-report-focused-present=""
+                onClick={onEnterPresentation}
+              >
+                <Icon name="fit" size={13} />
+                <span>{isEn ? 'Present' : '进入演示态'}</span>
+              </button>
+            ) : null}
             <button
               type="button"
               className={`wb-toolbar-btn${pinned ? ' is-pressed' : ''}`}
@@ -575,6 +592,7 @@ export function ReportFocusedView({
             stageAction={packAction}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact={false}
+            presentationMode={presentationMode}
           />
         ) : (
           <>
