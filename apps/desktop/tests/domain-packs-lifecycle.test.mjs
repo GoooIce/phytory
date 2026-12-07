@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
 import { validateDatasetRequirement } from '../src/domain-packs/pack-manager.mjs';
 import { buildDomainPackArchive, makeTestPackDirs } from './test-helpers.mjs';
@@ -575,4 +576,39 @@ test('bindDataset, setMcpServerState, and setEnabled fail closed when an install
   assert.equal(enableAfterManifestTamper.ok, false);
   assert.equal(enableAfterManifestTamper.code, 'ERR_INTEGRITY_MISMATCH');
   assert.equal(await readFile(statePath, 'utf8'), stateBeforeTamper);
+});
+
+test('fixtures/smoke-fixture-pack panel emitted panelId and report.id stay aligned with manifest declarations', async () => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+  const fixtureDir = join(repoRoot, 'fixtures', 'smoke-fixture-pack');
+  const manifest = JSON.parse(await readFile(join(fixtureDir, 'manifest.json'), 'utf8'));
+  const panelHtml = await readFile(join(fixtureDir, 'panel', 'index.html'), 'utf8');
+
+  const declaredIds = new Set([
+    ...(Array.isArray(manifest.isolatedPanels) ? manifest.isolatedPanels.map((p) => p?.id).filter(Boolean) : []),
+    ...(Array.isArray(manifest.reportPresets) ? manifest.reportPresets.map((p) => p?.id).filter(Boolean) : []),
+    ...(Array.isArray(manifest.workbenchExtensions?.ledgerRoutes)
+      ? manifest.workbenchExtensions.ledgerRoutes.map((r) => (typeof r === 'object' ? r?.id : r)).filter(Boolean)
+      : []),
+  ]);
+  assert.ok(declaredIds.size > 0, 'smoke-fixture-pack manifest must declare at least one panel or reportPreset id');
+
+  const emittedPanelIds = [...panelHtml.matchAll(/panelId\s*:\s*['"]([a-z0-9][a-z0-9_-]*)['"]/gi)].map((m) => m[1]);
+  assert.ok(emittedPanelIds.length > 0, 'smoke-fixture-pack panel/index.html must emit at least one panelId');
+  for (const id of emittedPanelIds) {
+    assert.ok(
+      declaredIds.has(id),
+      `smoke-fixture-pack panel/index.html emits panelId "${id}" which is missing from manifest.json (${[...declaredIds].join(', ')})`,
+    );
+  }
+
+  const emittedReportIds = [
+    ...panelHtml.matchAll(/report\s*:\s*\{[\s\S]{0,200}?\bid\s*:\s*['"]([a-z0-9][a-z0-9_-]*)['"]/gi),
+  ].map((m) => m[1]);
+  for (const id of emittedReportIds) {
+    assert.ok(
+      declaredIds.has(id),
+      `smoke-fixture-pack panel/index.html emits report.id "${id}" which is missing from manifest.json (${[...declaredIds].join(', ')})`,
+    );
+  }
 });

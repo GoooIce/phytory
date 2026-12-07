@@ -38,6 +38,21 @@ export default [
       'react-hooks/rules-of-hooks': 'error',
       'react-hooks/exhaustive-deps': 'error',
       'react-hooks/refs': 'error',
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "JSXOpeningElement[name.name='IsolatedDomainPanel'] JSXAttribute[name.name='payload'] > JSXExpressionContainer > CallExpression",
+          message:
+            'Memoize the payload prop passed to <IsolatedDomainPanel> with useMemo instead of calling a builder inline (CODING_STANDARDS.md).',
+        },
+        {
+          selector:
+            "JSXOpeningElement[name.name='IsolatedDomainPanel'] JSXAttribute[name.name='payload'] > JSXExpressionContainer > ObjectExpression",
+          message:
+            'Memoize the payload prop passed to <IsolatedDomainPanel> with useMemo instead of passing an inline object literal (CODING_STANDARDS.md).',
+        },
+      ],
     },
   },
   {

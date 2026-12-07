@@ -282,6 +282,19 @@ export function reconcilePendingQuickTask(
   return pendingQuickTaskId;
 }
 
+export function restoreSessionDraftOnError(input: {
+  currentDraft: string;
+  currentPendingQuickTaskId: string | null;
+  submittedText: string;
+  submittedQuickTaskId: string | null;
+}): { draft: string; pendingQuickTaskId: string | null } {
+  const draft = input.currentDraft || input.submittedText;
+  const pendingQuickTaskId = input.currentDraft
+    ? input.currentPendingQuickTaskId
+    : (input.currentPendingQuickTaskId ?? input.submittedQuickTaskId);
+  return { draft, pendingQuickTaskId };
+}
+
 export function classifyLocalPreMount(input: {
   agentPreset: string;
   prompt: string;
