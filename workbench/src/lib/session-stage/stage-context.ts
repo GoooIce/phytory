@@ -525,6 +525,7 @@ export function buildIsolatedPanelInitPayload(params: {
   focusedEntity?: FocusedEntityRef | null;
   excludeSemanticMissing?: boolean;
   focused?: boolean;
+  presentationMode?: boolean;
 }): IsolatedPanelInitPayload {
   return {
     reportId: params.reportId,
@@ -534,6 +535,7 @@ export function buildIsolatedPanelInitPayload(params: {
     excludeSemanticMissing: params.excludeSemanticMissing,
     readOnly: true as const,
     ...(params.focused ? { focused: true as const } : {}),
+    ...(typeof params.presentationMode === 'boolean' ? { presentationMode: params.presentationMode } : {}),
   };
 }
 

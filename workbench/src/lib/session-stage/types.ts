@@ -212,6 +212,7 @@ export interface IsolatedPanelInitPayload {
   excludeSemanticMissing: boolean | undefined;
   readOnly: true;
   focused?: true;
+  presentationMode?: boolean;
 }
 
 export interface IsolatedPanelReturnRejectedInfo {
@@ -273,6 +274,8 @@ export interface WorkspaceStageSlice {
   stageContextDismissedForTurn: boolean;
   composerPrefillDraft: ComposerPrefillDraft | null;
   focusedReportId: string | null;
+  presentationMode: boolean;
+  presentationNotice: string | null;
   pinnedReportIds: string[];
   filtersByReportId: Record<string, Record<string, ReportFilterValue>>;
   agentUpdatedFilterReportIds: Record<string, boolean>;
@@ -387,6 +390,15 @@ export interface SessionStageStoreState {
     options?: { debounceMs?: number },
   ) => Promise<string[]>;
   focusReport: (workspaceId: string | null, reportId: string | null) => void;
+  setPresentationMode: (
+    workspaceId: string | null,
+    active: boolean,
+    options?: { reportId?: string | null; notice?: string | null },
+  ) => void;
+  togglePresentationMode: (
+    workspaceId: string | null,
+    options?: { reportId?: string | null; notice?: string | null },
+  ) => void;
   togglePinReport: (workspaceId: string | null, reportId: string, pinned?: boolean) => void;
   setReportFilters: (
     workspaceId: string | null,
@@ -434,6 +446,8 @@ export interface SessionStageStoreState {
         | 'agentUpdatedStageView'
         | 'category'
         | 'loadedOnce'
+        | 'presentationMode'
+        | 'presentationNotice'
       >
     >,
   ) => void;
@@ -526,6 +540,8 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     stageContextDismissedForTurn: false,
     composerPrefillDraft: null,
     focusedReportId: null,
+    presentationMode: false,
+    presentationNotice: null,
     pinnedReportIds: [],
     filtersByReportId: {},
     agentUpdatedFilterReportIds: {},

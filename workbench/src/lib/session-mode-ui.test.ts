@@ -23,6 +23,18 @@ interface SessionModeUiHarness {
     extendedStageActionsHtml: string;
     focusedIsolatedPanelHtml: string;
     nonOverwritingPrefillHtml: string;
+    presentationModeHtml: string;
+    presentationDefaultNoticeHtml: string;
+    presentationAppShellHtml: string;
+  };
+  testPresentationEscape: () => {
+    plainEscapeExited: boolean;
+    plainEscapePrevented: boolean;
+    composingExited: boolean;
+    modifiedExited: boolean;
+    otherKeyExited: boolean;
+    openDetailsClosedOnly: boolean;
+    openDetailsExited: boolean;
   };
   testSplitUserPrompt: () => {
     stageContext: { view?: string; missingMode?: string; focusedEntity?: string; summaryLine: string } | null;
@@ -47,7 +59,8 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { ReactFlowProvider } from '@xyflow/react';
-      import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
+      import { SessionModeRoute, handleStagePresentationKeyDown } from '../session/SessionModeRoute.tsx';
+      import { WorkbenchApp } from '../App.tsx';
       import { SessionHeaderIdentity } from '../session/SessionHeaderIdentity.tsx';
       import { ReportStageBlocksSurface } from '../session/ReportStageCard.tsx';
       import { clearSharedSkillCatalogCache, loadHostSkillsCatalog } from './host-turn-runtime.ts';
@@ -124,6 +137,41 @@ const harnessPromise = (async () => {
               React.createElement(SessionModeRoute, props),
             ),
           );
+        } finally {
+          Object.assign(init, prev);
+          stageInit.byWorkspace = prevStageByWorkspace;
+        }
+      }
+
+      function renderAppShell(wbPatch) {
+        const merged = {
+          ready: true,
+          source: 'project',
+          readOnly: false,
+          presentation: false,
+          switchingProject: false,
+          route: 'session',
+          locale: 'zh',
+          projectId: 'proj-session',
+          projectName: '工作台演示画布',
+          nodes: [],
+          edges: [],
+          history: emptyHistory(),
+          ...wbPatch,
+        };
+        resetWorkbenchStore(merged);
+        const init = useWorkbench.getInitialState();
+        const prev = {};
+        const current = useWorkbench.getState();
+        for (const k of Object.keys(merged)) {
+          prev[k] = init[k];
+          init[k] = current[k];
+        }
+        const stageInit = useSessionStageStore.getInitialState();
+        const prevStageByWorkspace = stageInit.byWorkspace;
+        stageInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
+        try {
+          return renderToStaticMarkup(React.createElement(WorkbenchApp));
         } finally {
           Object.assign(init, prev);
           stageInit.byWorkspace = prevStageByWorkspace;
@@ -964,6 +1012,37 @@ const harnessPromise = (async () => {
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
 
+          // Presentation Mode (ADR-0022): custom notice + mounted iframe + mounted SessionChatPane draft
+          useSessionStageStore.getState().setComposerPrefillDraft(wsT3, null);
+          useSessionStageStore.getState().setPresentationMode(wsT3, true, {
+            reportId: 'mini-net-card',
+            notice: '演示态 · 仅用于结构展示',
+          });
+          const presentationModeHtml = renderRoute(
+            { initialDraft: '保留中的未发送草稿' },
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
+          // Presentation Mode with default fallback notice
+          useSessionStageStore.getState().setPresentationMode(wsT3, true, {
+            reportId: 'mini-net-card',
+            notice: null,
+          });
+          const presentationDefaultNoticeHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
+          );
+
+          // WorkbenchApp shell reflects data-stage-presentation="on" while keeping Canvas presentation="off"
+          const presentationAppShellHtml = renderAppShell({
+            route: 'session',
+            presentation: false,
+            sessionModeWorkspaceId: wsT3,
+            sessionModeSessionId: 'sess-t3',
+          });
+
+          useSessionStageStore.getState().setPresentationMode(wsT3, false);
+
           clearDomainExtensions();
           useSessionStageStore.getState().reset();
           resetWorkbenchStore();
@@ -984,8 +1063,104 @@ const harnessPromise = (async () => {
             extendedStageActionsHtml,
             focusedIsolatedPanelHtml,
             nonOverwritingPrefillHtml,
+            presentationModeHtml,
+            presentationDefaultNoticeHtml,
+            presentationAppShellHtml,
           };
         });
+      }
+      export function testPresentationEscape() {
+        let plainEscapeExited = false;
+        let plainEscapePrevented = false;
+        handleStagePresentationKeyDown(
+          {
+            key: 'Escape',
+            defaultPrevented: false,
+            isComposing: false,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            target: null,
+            preventDefault() { plainEscapePrevented = true; },
+          },
+          () => { plainEscapeExited = true; },
+        );
+
+        let composingExited = false;
+        handleStagePresentationKeyDown(
+          {
+            key: 'Escape',
+            defaultPrevented: false,
+            isComposing: true,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            target: null,
+            preventDefault() {},
+          },
+          () => { composingExited = true; },
+        );
+
+        let modifiedExited = false;
+        handleStagePresentationKeyDown(
+          {
+            key: 'Escape',
+            defaultPrevented: false,
+            isComposing: false,
+            metaKey: false,
+            ctrlKey: true,
+            altKey: false,
+            target: null,
+            preventDefault() {},
+          },
+          () => { modifiedExited = true; },
+        );
+
+        let otherKeyExited = false;
+        handleStagePresentationKeyDown(
+          {
+            key: 'Enter',
+            defaultPrevented: false,
+            isComposing: false,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            target: null,
+            preventDefault() {},
+          },
+          () => { otherKeyExited = true; },
+        );
+
+        const fakeDetails = { open: true };
+        const fakeTarget = {
+          closest(selector) {
+            return selector === 'details[open]' ? fakeDetails : null;
+          },
+        };
+        let openDetailsExited = false;
+        handleStagePresentationKeyDown(
+          {
+            key: 'Escape',
+            defaultPrevented: false,
+            isComposing: false,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            target: fakeTarget,
+            preventDefault() {},
+          },
+          () => { openDetailsExited = true; },
+        );
+
+        return {
+          plainEscapeExited,
+          plainEscapePrevented,
+          composingExited,
+          modifiedExited,
+          otherKeyExited,
+          openDetailsClosedOnly: fakeDetails.open === false,
+          openDetailsExited,
+        };
       }
       export function testSplitUserPrompt() {
         return splitUserCitedPrefix(
@@ -1030,6 +1205,9 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     extendedStageActionsHtml,
     focusedIsolatedPanelHtml,
     nonOverwritingPrefillHtml,
+    presentationModeHtml,
+    presentationDefaultNoticeHtml,
+    presentationAppShellHtml,
   } = harness.renderScenarios();
 
   // 1. Bound workspace WITH domain pack (grid state)
@@ -1196,11 +1374,47 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(extendedStageActionsHtml, /data-focused-entity-agent-badge=""/);
   assert.match(extendedStageActionsHtml, /data-stage-fallback-notices=""/);
 
-  // Both grid card and focused view wire IsolatedDomainPanel 3-event return bridge with sandbox="allow-scripts"
-  assert.match(boundWithPackGridHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas"/);
+  // Both grid card and focused view wire IsolatedDomainPanel 4-event return bridge with sandbox="allow-scripts"
+  assert.match(boundWithPackGridHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas,stage-presentation"/);
   assert.match(focusedIsolatedPanelHtml, /data-isolated-domain-panel="mini-net-card"/);
-  assert.match(focusedIsolatedPanelHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas"/);
+  assert.match(focusedIsolatedPanelHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas,stage-presentation"/);
   assert.match(focusedIsolatedPanelHtml, /sandbox="allow-scripts"/);
+
+  // 10b. Workspace Report Stage Presentation Mode (ADR-0022): toolbar toggle, compact presentation top bar, CSS-only hide preserving iframe & chat draft, Escape helper
+  assert.match(boundWithPackGridHtml, /data-stage-presentation="off"/);
+  assert.match(boundWithPackGridHtml, /data-stage-presentation-toggle=""/);
+  assert.match(boundWithPackGridHtml, /aria-pressed="false"/);
+  assert.match(boundWithPackGridHtml, /演示态/);
+  assert.doesNotMatch(boundWithPackGridHtml, /data-stage-presentation-bar=""/);
+
+  assert.match(presentationModeHtml, /class="wb-session-stage-shell is-stage-presenting"/);
+  assert.match(presentationModeHtml, /data-stage-presentation="on"/);
+  assert.match(presentationModeHtml, /class="wb-report-stage is-stage-presenting"/);
+  assert.match(presentationModeHtml, /data-stage-presentation-bar=""/);
+  assert.match(presentationModeHtml, /role="toolbar"/);
+  assert.match(presentationModeHtml, /data-stage-presentation-title=""[^>]*>关联拓扑微面板</);
+  assert.match(presentationModeHtml, /data-stage-presentation-notice=""[^>]*>演示态 · 仅用于结构展示</);
+  assert.match(presentationModeHtml, /data-stage-presentation-exit=""[^>]*>退出演示态 \(Esc\)</);
+  assert.match(presentationModeHtml, /data-report-shared-filter-bar=""/);
+  assert.match(presentationModeHtml, /data-shared-filter="site"/);
+  assert.match(presentationModeHtml, /data-isolated-domain-panel="mini-net-card"/);
+  assert.match(presentationModeHtml, /data-session-chat-pane=""/);
+  assert.match(presentationModeHtml, /保留中的未发送草稿/);
+
+  assert.match(presentationDefaultNoticeHtml, /data-stage-presentation-notice=""[^>]*>演示态 · 仅供展示参考</);
+
+  assert.match(presentationAppShellHtml, /class="wb-shell is-stage-presenting"/);
+  assert.match(presentationAppShellHtml, /data-stage-presentation="on"/);
+  assert.match(presentationAppShellHtml, /data-workbench-presentation="off"/);
+
+  const escCheck = harness.testPresentationEscape();
+  assert.equal(escCheck.plainEscapeExited, true);
+  assert.equal(escCheck.plainEscapePrevented, true);
+  assert.equal(escCheck.composingExited, false);
+  assert.equal(escCheck.modifiedExited, false);
+  assert.equal(escCheck.otherKeyExited, false);
+  assert.equal(escCheck.openDetailsClosedOnly, true);
+  assert.equal(escCheck.openDetailsExited, false);
 
   // Pending draftPrompt from phytory:stage-cite NEVER silently overwrites existing user draft
   assert.match(nonOverwritingPrefillHtml, /用户正在编写的未发送草稿/);
@@ -1234,6 +1448,9 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     extendedStageActionsHtml,
     focusedIsolatedPanelHtml,
     nonOverwritingPrefillHtml,
+    presentationModeHtml,
+    presentationDefaultNoticeHtml,
+    presentationAppShellHtml,
   ]) {
     assert.doesNotMatch(html, /CopilotKit|A2UI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, or CopilotReadable brand strings');
   }

@@ -22,6 +22,7 @@ import {
   resolveActiveStageView,
   resolveEffectiveSharedFilterDefs,
   resolveVisibleStageCards,
+  selectPrimaryPresentationCardId,
   stageWorkspaceKey,
   synthesizeCardFromDomainPreset,
   useSessionStageStore,
@@ -364,6 +365,7 @@ export function WorkspaceReportStage({
   const setSelectedVariable = useSessionStageStore((state) => state.setSelectedVariable);
   const resetSharedFilters = useSessionStageStore((state) => state.resetSharedFilters);
   const focusReport = useSessionStageStore((state) => state.focusReport);
+  const setPresentationMode = useSessionStageStore((state) => state.setPresentationMode);
   const togglePinReport = useSessionStageStore((state) => state.togglePinReport);
   const setReportFilters = useSessionStageStore((state) => state.setReportFilters);
   const toggleSelectedRow = useSessionStageStore((state) => state.toggleSelectedRow);
@@ -376,6 +378,22 @@ export function WorkspaceReportStage({
   const domainReportPresets = useDomainReportPresets();
   const domainStageViews = useDomainStageViews();
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
+  const presentToggleBtnRef = useRef<HTMLButtonElement>(null);
+  const presentExitBtnRef = useRef<HTMLButtonElement>(null);
+  const pendingPresentationFocusRef = useRef<'exit' | 'toggle' | null>(null);
+  const presentationMode = slice.presentationMode === true;
+  const presentationNotice = slice.presentationNotice;
+
+  useEffect(() => {
+    const pending = pendingPresentationFocusRef.current;
+    if (!pending) return;
+    pendingPresentationFocusRef.current = null;
+    if (presentationMode && pending === 'exit') {
+      presentExitBtnRef.current?.focus();
+    } else if (!presentationMode && pending === 'toggle') {
+      presentToggleBtnRef.current?.focus();
+    }
+  }, [presentationMode]);
 
   useEffect(() => {
     void loadWorkspaceStage(workspaceId);
@@ -629,6 +647,20 @@ export function WorkspaceReportStage({
     focusReport(workspaceId, card.id);
   };
 
+  const handleEnterPresentation = useCallback((targetCardId?: string) => {
+    const resolvedReportId = targetCardId
+      ?? focusedCard?.id
+      ?? selectPrimaryPresentationCardId(visibleCards)
+      ?? selectPrimaryPresentationCardId(allCards);
+    setPresentationMode(workspaceId, true, {
+      ...(resolvedReportId ? { reportId: resolvedReportId } : {}),
+    });
+  }, [focusedCard, visibleCards, allCards, setPresentationMode, workspaceId]);
+
+  const handleExitPresentation = useCallback(() => {
+    setPresentationMode(workspaceId, false);
+  }, [setPresentationMode, workspaceId]);
+
   const handleRefreshSingleCard = (card: ReportStageCardModel) => {
     if (isQueryablePresetCard(card)) {
       void queryReportCard(workspaceId, card.id, { forceRefresh: true });
@@ -649,14 +681,54 @@ export function WorkspaceReportStage({
     void loadWorkspaceStage(workspaceId, { forceRefresh: true });
   };
 
+  const presentationTitle = focusedCard?.title
+    ?? activeStageView?.title
+    ?? (isEn ? 'Workspace Report Stage' : '工作区报表台');
+  const presentationNoticeText = presentationNotice
+    || (isEn ? 'Presentation Mode · For demonstration reference only' : '演示态 · 仅供展示参考');
+
   return (
     <section
-      className="wb-report-stage"
+      className={`wb-report-stage${presentationMode ? ' is-stage-presenting' : ''}`}
       data-workspace-report-stage=""
       data-report-stage-mode={focusedCard ? 'focused' : 'grid'}
       data-report-stage-view={slice.activeStageViewId ?? slice.category}
+      data-stage-presentation={presentationMode ? 'on' : 'off'}
       aria-label={isEn ? 'Workspace Report Stage' : '工作区报表台'}
     >
+      {/* Compact Presentation Mode Top Strip (ADR-0022; sibling slot preserves ReportFocusedView / iframe mount) */}
+      {presentationMode ? (
+        <div
+          className="wb-stage-presentation-bar"
+          role="toolbar"
+          aria-label={isEn ? 'Presentation mode controls' : '演示态控制条'}
+          data-stage-presentation-bar=""
+        >
+          <div className="wb-stage-presentation-identity">
+            <h2 className="wb-stage-presentation-title" data-stage-presentation-title="">
+              {presentationTitle}
+            </h2>
+            <span className="wb-stage-presentation-notice" data-stage-presentation-notice="">
+              {presentationNoticeText}
+            </span>
+          </div>
+          <div className="wb-stage-presentation-actions">
+            <button
+              ref={presentExitBtnRef}
+              type="button"
+              className="wb-toolbar-btn wb-stage-presentation-exit-btn"
+              data-stage-presentation-exit=""
+              onClick={() => {
+                pendingPresentationFocusRef.current = 'toggle';
+                handleExitPresentation();
+              }}
+            >
+              {isEn ? 'Exit Presentation Mode (Esc)' : '退出演示态 (Esc)'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Top stage toolbar: Stage View Switcher + Analysis Index badge + actions */}
       <div className="wb-report-stage-bar">
         <div
@@ -782,6 +854,25 @@ export function WorkspaceReportStage({
             onClick={() => { void loadWorkspaceStage(workspaceId, { forceRefresh: true }); }}
           >
             <Icon name="refresh" size={14} />
+          </button>
+          <button
+            ref={presentToggleBtnRef}
+            type="button"
+            className={`wb-toolbar-btn wb-report-stage-present-btn${presentationMode ? ' is-pressed' : ''}`}
+            data-stage-presentation-toggle=""
+            aria-pressed={presentationMode}
+            onClick={() => {
+              if (presentationMode) {
+                pendingPresentationFocusRef.current = 'toggle';
+                handleExitPresentation();
+              } else {
+                pendingPresentationFocusRef.current = 'exit';
+                handleEnterPresentation();
+              }
+            }}
+          >
+            <Icon name="fit" size={13} />
+            <span>{isEn ? 'Presentation Mode' : '演示态'}</span>
           </button>
           <button
             type="button"
@@ -1207,8 +1298,13 @@ export function WorkspaceReportStage({
             dictionaryLoading={slice.variableDictionaryLoading}
             onQueryVariableDictionary={handleQueryVariableDictionary}
             entityKeyHint={stageEntityKeyHint}
+            presentationMode={presentationMode}
             locale={locale}
             onBack={() => focusReport(workspaceId, null)}
+            onEnterPresentation={() => {
+              pendingPresentationFocusRef.current = 'exit';
+              handleEnterPresentation(focusedCard.id);
+            }}
             onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
             onCite={() => handleCiteCard(focusedCard)}
             onSendToCanvas={() => onSendReportToCanvas(focusedCard)}

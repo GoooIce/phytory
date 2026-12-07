@@ -6365,6 +6365,84 @@
     transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
     @apply mr-1.5 shrink-0 cursor-pointer rounded-[5px] border border-status-warn/40 bg-status-warn-tint px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-status-warn hover:border-status-warn hover:bg-status-warn-tint/80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
+
+  /* ── ADR-0022 Workspace Report Stage Presentation Mode (演示态) ───────── */
+  .wb-shell.is-stage-presenting > .wb-header {
+    display: none;
+  }
+
+  .wb-session-stage-shell.is-stage-presenting > .wb-session-chat-pane {
+    display: none;
+  }
+
+  .wb-report-stage.is-stage-presenting {
+    @apply gap-2.5 px-4 py-3;
+  }
+
+  .wb-report-stage.is-stage-presenting > .wb-report-stage-bar,
+  .wb-report-stage.is-stage-presenting > .wb-report-stage-dict-panel,
+  .wb-report-stage.is-stage-presenting > .wb-report-replay-banner,
+  .wb-report-stage.is-stage-presenting > .wb-session-handoff-banner,
+  .wb-report-stage.is-stage-presenting > .wb-report-fallback-notices,
+  .wb-report-stage.is-stage-presenting > .wb-report-stage-unbound,
+  .wb-report-stage.is-stage-presenting > .wb-report-stage-kpi-band,
+  .wb-report-stage.is-stage-presenting [data-stage-dict-drawer-toggle] {
+    display: none;
+  }
+
+  .wb-report-stage.is-stage-presenting > .wb-report-shared-bar {
+    @apply gap-2 px-3 py-1.5;
+  }
+
+  .wb-report-stage-present-btn {
+    @apply gap-1.5;
+  }
+
+  .wb-stage-presentation-bar {
+    @apply flex min-w-0 flex-none flex-wrap items-center justify-between gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface px-3.5 py-2 shadow-[0_1px_2px_rgba(24,24,27,0.04)];
+  }
+
+  .wb-stage-presentation-identity {
+    @apply flex min-w-0 flex-1 flex-wrap items-center gap-2.5;
+  }
+
+  .wb-stage-presentation-title {
+    @apply m-0 min-w-0 truncate text-[14px] font-semibold leading-snug tracking-[-0.01em] text-ink;
+  }
+
+  .wb-stage-presentation-notice {
+    @apply inline-flex max-w-full shrink-0 items-center truncate rounded-full border border-status-warn/30 bg-status-warn-tint px-2.5 py-0.5 text-[11.5px] font-medium text-status-warn;
+  }
+
+  .wb-stage-presentation-actions {
+    @apply flex shrink-0 items-center gap-2;
+  }
+
+  .wb-stage-presentation-exit-btn {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply min-h-[28px] min-w-[28px] border-botanical-line bg-botanical-tint font-semibold text-botanical-hover hover:border-botanical/50 hover:bg-botanical-tint/80 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
+  }
+
+  .wb-report-focused.is-stage-presenting {
+    @apply min-h-0 flex-1 gap-0 overflow-hidden p-0;
+  }
+
+  .wb-report-focused.is-stage-presenting > .wb-report-focused-head,
+  .wb-report-focused.is-stage-presenting > .wb-report-provenance-footer {
+    display: none;
+  }
+
+  .wb-report-focused.is-stage-presenting > .wb-report-filter-bar {
+    @apply rounded-none border-x-0 border-t-0 border-b border-line px-3.5 py-2;
+  }
+
+  .wb-report-focused.is-stage-presenting > .wb-report-focused-body {
+    @apply min-h-0 flex-1 gap-3 p-0;
+  }
+
+  .wb-report-focused.is-stage-presenting > .wb-report-focused-body:not(:has(> .wb-isolated-domain-panel)) {
+    @apply overflow-y-auto p-4;
+  }
 }
 
 @keyframes wb-skill-shimmer-sweep {
