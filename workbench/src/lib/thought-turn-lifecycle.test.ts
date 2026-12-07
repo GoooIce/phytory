@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import {
+  LocalRedactionGateError,
+  evaluateLocalRedactionGate,
+} from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import { useWorkbench } from '../store.ts';
+import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 import { decodeGraph } from './model.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { corpusGraph } from './corpus.ts';
@@ -13,8 +18,10 @@ import {
   cancelCanvasQuestion,
   cancelDshTurn,
   cancelLiveSessionQuestion,
+  collectCanvasWiredRedactionSources,
   dispatchCanvasRequest,
   drainQueuedCanvasTurn,
+  executeDraftSubmitWithGates,
   executionKey,
   refreshCanvasExecution,
   replayEvidenceNode,
@@ -2497,5 +2504,254 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
       `optimistic mounted capsule must be replaced by host phase=${hostPhase}`,
     );
     assert.deepEqual(updated.data.dynamicSkillMount?.mountedSkills, []);
+  }
+});
+
+test('ADR-0022 Canvas Mode: executeDraftSubmitWithGates & sendDshTurn fail closed without confirmation, strip wired/inline raw media, and dispatch redacted payload after confirmation', async () => {
+  clearDomainExtensions();
+  registerDomainExtension({
+    id: 'neutral-canvas-redact',
+    name: '中性画布脱敏包',
+    domainMode: {
+      presetId: 'neutral-canvas-redact-mode',
+      name: '画布脱敏模式',
+      description: '测试画布本地前置脱敏门禁',
+      basePreset: 'standard',
+      skillMounting: 'dynamic',
+    },
+    quickTasks: [
+      {
+        id: 'qt-redacted-canvas',
+        group: 'diagnostics',
+        groupLabel: '诊断核查',
+        title: '画布脱敏分析',
+        displayPrompt: '请整理脱敏记录',
+        inputMode: 'data',
+        redactionGate: true,
+      },
+    ],
+  });
+
+  const projectId = 'proj-canvas-redact';
+  const rawText = '机构：北辰实验中心\n姓名：张明，手机号：13812345678\n请对照 @scans/inline-02.jpg 与 @tables/metrics.csv 汇总要点。';
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'node-img-raw',
+        data: {
+          kind: 'file',
+          question: 'raw-01.png',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'scans/raw-01.png',
+          workspacePathStatus: 'matched',
+          materialPreview: { kind: 'image', title: 'raw-01.png', size: 1024 },
+        },
+      },
+      {
+        id: 'node-ex-img',
+        data: {
+          kind: 'thought',
+          question: '页面截图摘录',
+          researchExcerpt: {
+            kind: 'pdf-image',
+            filename: 'report.pdf',
+            persistedPath: '.phytory/materials/ex-1.png',
+            persistenceStatus: 'persisted',
+            workspaceId: 'ws-redact',
+          },
+        },
+      },
+      {
+        id: 'node-csv-safe',
+        data: {
+          kind: 'file',
+          question: 'metrics.csv',
+          sourceOrigin: 'workspace-ref',
+          workspacePath: 'tables/metrics.csv',
+          workspacePathStatus: 'matched',
+          materialPreview: { kind: 'table', title: 'metrics.csv', size: 128 },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  const draft = prepareCanvasDraft({
+    projectId,
+    requestId: 'draft-redact-1',
+    intent: 'branch',
+    sourceNodeIds: ['node-img-raw', 'node-ex-img', 'node-csv-safe'],
+    contextPassMode: 'output-citation',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-07T02:00:00Z',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+    branchQuestionText: rawText,
+    workspaceId: 'ws-redact',
+  });
+
+  const graph = decodeGraph({
+    nodes: [
+      ...baseGraph.nodes,
+      {
+        id: 'draft-redact-1',
+        data: {
+          kind: 'thought',
+          question: rawText,
+          dshPreset: 'neutral-canvas-redact-mode',
+          questionDraft: draft,
+        },
+      },
+    ],
+    edges: [
+      { id: 'e-img', source: 'node-img-raw', target: 'draft-redact-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-ex', source: 'node-ex-img', target: 'draft-redact-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+      { id: 'e-csv', source: 'node-csv-safe', target: 'draft-redact-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+    ],
+  })!;
+
+  const completedLog = [
+    { type: 'session', seq: 1, id: 'sess-canvas-redact' },
+    { type: 'turn/start', seq: 2, data: { turn: 1 } },
+    { type: 'user/message', seq: 3, data: { id: 'u-cr', source: { kind: 'user', rpcId: 'rpc-cr' }, content: 'Q' } },
+    { type: 'assistant/message', seq: 4, data: { message: { id: 'a-cr', content: '脱敏摘要完成。' } } },
+    { type: 'turn/end', seq: 5, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((e) => JSON.stringify(e)).join('\n');
+
+  const env = createInMemoryTurnLifecycleEnv({
+    host: {
+      onCreateSession: async () => 'sess-canvas-redact',
+      resolveRpcId: () => 'rpc-cr',
+      sessionLogs: { 'sess-canvas-redact': completedLog },
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'quick_task_narrow',
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'neutral-audit', subdomain: '核查', packId: 'neutral-canvas-redact', summary: '核查' }],
+        decisionDurationMs: 5,
+        reasonCode: 'ok',
+        driver: 'local',
+        quickTaskId: req.quickTaskId ?? undefined,
+      }),
+    },
+    materials: {
+      workspaces: [{
+        workspaceId: 'ws-redact',
+        files: {
+          'scans/raw-01.png': 'PNG_RAW_BYTES',
+          '.phytory/materials/ex-1.png': 'PNG_EXCERPT_BYTES',
+          'tables/metrics.csv': 'metric,value\na,1.2\n',
+        },
+      }],
+    },
+    graph: {
+      projectId,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      phytoryWorkspaceId: 'ws-redact',
+    },
+  });
+
+  // Sync store state for executeDraftSubmitWithGates
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId,
+    projectName: '脱敏画布',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    phytoryWorkspaceId: 'ws-redact',
+    agentPreset: 'neutral-canvas-redact-mode',
+    history: emptyHistory(),
+  });
+
+  try {
+    // 1) Programmatic unconfirmed dispatch with redactionGate.required=true fails closed with status='blocked-redaction'
+    const unconfirmedManual = await executeDraftSubmitWithGates({
+      nodeId: 'draft-redact-1',
+      text: rawText,
+      preset: 'neutral-canvas-redact-mode',
+      effectiveWorkspaceId: 'ws-redact',
+      redactionGate: { required: true, confirmed: false },
+      ports: env.ports,
+    });
+    assert.equal(unconfirmedManual.status, 'blocked-redaction');
+    assert.equal(env.host.createCalls.length, 0);
+    assert.equal(env.host.mountSkillCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
+
+    // 2) Programmatic unconfirmed dispatch with redactionGate:true quickTaskId fails closed
+    const unconfirmedQt = await executeDraftSubmitWithGates({
+      nodeId: 'draft-redact-1',
+      text: rawText,
+      preset: 'neutral-canvas-redact-mode',
+      quickTaskId: 'qt-redacted-canvas',
+      effectiveWorkspaceId: 'ws-redact',
+      ports: env.ports,
+    });
+    assert.equal(unconfirmedQt.status, 'blocked-redaction');
+    assert.equal(env.host.createCalls.length, 0);
+    assert.equal(env.host.mountSkillCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
+
+    // 3) Direct sendDshTurn bypass without confirmation throws LocalRedactionGateError
+    await assert.rejects(
+      () => sendDshTurn('draft-redact-1', rawText, {
+        preset: 'neutral-canvas-redact-mode',
+        quickTaskId: 'qt-redacted-canvas',
+        ports: env.ports,
+      }),
+      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
+    );
+    assert.equal(env.host.createCalls.length, 0);
+    assert.equal(env.host.mountSkillCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
+
+    // 4) Collect wired sources & evaluate locally before confirmation
+    const wiredSources = collectCanvasWiredRedactionSources(graph.nodes, graph.edges, draft.sourceNodeIds, 'draft-redact-1');
+    const evaluation = evaluateLocalRedactionGate({
+      text: rawText,
+      wiredSources,
+    });
+    assert.deepEqual([...evaluation.blockedSourceNodeIds].sort(), ['node-ex-img', 'node-img-raw']);
+    assert.equal(evaluation.blockedAttachments.some((item) => item.path === 'scans/inline-02.jpg'), true);
+    assert.equal(evaluation.blockedAttachments.some((item) => item.nodeId === 'node-csv-safe'), false);
+
+    // 5) Confirmed dispatch sends strictly redacted text to BOTH skill mounting AND observer.submit,
+    //    excludes raw media sources from prompt materialization, keeps safe CSV, and enforces attachments=[]
+    const dispatched = await executeDraftSubmitWithGates({
+      nodeId: 'draft-redact-1',
+      text: evaluation.redactedText,
+      preset: 'neutral-canvas-redact-mode',
+      quickTaskId: 'qt-redacted-canvas',
+      effectiveWorkspaceId: 'ws-redact',
+      redactionGate: {
+        required: true,
+        confirmed: true,
+        blockedSourceNodeIds: evaluation.blockedSourceNodeIds,
+        extraTerms: [],
+      },
+      ports: env.ports,
+    });
+    assert.equal(dispatched.status, 'dispatched');
+    assert.equal(env.host.mountSkillCalls.length, 1);
+    assert.equal(env.host.submittedPrompts.length, 1);
+
+    const mountPrompt = env.host.mountSkillCalls[0]!.prompt;
+    const submittedPrompt = env.host.submittedPrompts[0]!.prompt;
+    for (const payload of [mountPrompt, submittedPrompt]) {
+      assert.doesNotMatch(payload, /张明|13812345678|北辰实验中心/);
+      assert.doesNotMatch(payload, /scans\/raw-01\.png|ex-1\.png|scans\/inline-02\.jpg/);
+      assert.match(payload, /\[LOCAL_MEDIA_OMITTED:jpg\]/);
+      assert.match(payload, /@tables\/metrics\.csv/);
+    }
+    assert.deepEqual(env.host.submittedPrompts[0]?.attachments, []);
+  } finally {
+    clearDomainExtensions();
   }
 });

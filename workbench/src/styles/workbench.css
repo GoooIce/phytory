@@ -6442,3 +6442,184 @@
     opacity: 0.35;
   }
 }
+
+/* ADR-0022 Local Redaction Gate */
+@layer components {
+  .wb-redaction-toggle {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply inline-flex min-h-[26px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-line bg-surface px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-ink-muted hover:border-line-strong hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-redaction-toggle.is-active {
+    @apply border-botanical-line bg-botanical-tint text-botanical-hover;
+  }
+
+  .wb-redaction-toggle.is-auto-armed {
+    @apply border-status-warn/40 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-redaction-toggle-dot {
+    @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong;
+  }
+
+  .wb-redaction-toggle.is-active .wb-redaction-toggle-dot {
+    @apply bg-botanical;
+  }
+
+  .wb-redaction-toggle.is-auto-armed .wb-redaction-toggle-dot {
+    @apply bg-status-warn;
+  }
+
+  dialog.wb-redaction-dialog {
+    @apply m-auto w-[min(640px,calc(100vw-32px))] max-h-[86vh] overflow-y-auto rounded-[var(--radius-shell)] border border-line-strong bg-surface p-5 text-ink shadow-[0_16px_44px_rgba(24,24,27,0.18)];
+  }
+
+  dialog.wb-redaction-dialog[open] {
+    @apply flex flex-col gap-3.5;
+  }
+
+  dialog.wb-redaction-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog.wb-redaction-dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgba(24, 24, 27, 0.34);
+    backdrop-filter: blur(2px);
+  }
+
+  .wb-redaction-head {
+    @apply flex flex-col gap-1.5 border-b border-line pb-3;
+  }
+
+  .wb-redaction-title-group {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-redaction-title {
+    @apply m-0 text-[15px] font-semibold leading-snug tracking-[-0.015em] text-ink;
+  }
+
+  .wb-redaction-origin-badge {
+    @apply inline-flex items-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical-hover;
+  }
+
+  .wb-redaction-origin-badge.is-quick-task {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-redaction-sub {
+    @apply m-0 text-[12px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-redaction-section {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-redaction-section-label {
+    @apply flex items-center justify-between gap-2 text-[12px] font-semibold text-ink;
+  }
+
+  .wb-redaction-count-total,
+  .wb-redaction-attachments-badge {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply rounded-[4px] border border-line bg-wash px-1.5 py-0.5 text-[11px] font-medium text-ink-muted;
+  }
+
+  .wb-redaction-chip-row {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-redaction-cat-chip {
+    font-variant-numeric: tabular-nums;
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11.5px] font-medium text-botanical-hover;
+  }
+
+  .wb-redaction-cat-num {
+    font-family: var(--font-mono);
+    @apply text-[11px] font-semibold;
+  }
+
+  .wb-redaction-empty-note {
+    @apply text-[12px] text-ink-muted;
+  }
+
+  .wb-redaction-blocked-box {
+    @apply flex flex-col gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-3 py-2.5 text-[12px] text-status-warn;
+  }
+
+  .wb-redaction-blocked-head {
+    @apply flex flex-wrap items-center justify-between gap-2 text-[12px];
+  }
+
+  .wb-redaction-blocked-policy {
+    font-family: var(--font-mono);
+    @apply text-[11px] font-medium text-status-warn-hover;
+  }
+
+  .wb-redaction-blocked-list {
+    @apply m-0 flex list-disc flex-col gap-1 pl-5;
+  }
+
+  .wb-redaction-blocked-item {
+    @apply text-[11.5px] leading-snug text-ink;
+  }
+
+  .wb-redaction-blocked-path {
+    font-family: var(--font-mono);
+    @apply mr-1.5 font-medium text-status-warn-hover;
+  }
+
+  .wb-redaction-blocked-meta {
+    @apply text-[11px] text-ink-muted;
+  }
+
+  .wb-redaction-extra-row {
+    @apply flex items-center gap-2;
+  }
+
+  .wb-redaction-extra-input {
+    transition: border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply min-w-0 flex-1 rounded-[var(--radius-control)] border border-line-strong bg-surface px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-ink-faint focus-visible:border-botanical focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-redaction-term-chip {
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-line-strong bg-wash px-2 py-0.5 text-[11.5px] text-ink;
+  }
+
+  .wb-redaction-term-remove {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-[12px] leading-none text-ink-muted hover:bg-line hover:text-ink;
+  }
+
+  .wb-redaction-payload-pre {
+    font-family: var(--font-mono);
+    @apply m-0 max-h-[220px] overflow-auto rounded-[var(--radius-control)] border border-line bg-paper p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-words text-ink;
+  }
+
+  .wb-redaction-actions {
+    @apply mt-1 flex items-center justify-end gap-2 border-t border-line pt-3;
+  }
+
+  .wb-audience-export-media-optin {
+    @apply flex flex-col gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2;
+  }
+
+  .wb-audience-export-media-row {
+    @apply flex items-start gap-2;
+  }
+
+  .wb-audience-export-media-checkbox {
+    @apply mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-botanical;
+  }
+
+  .wb-audience-export-media-label {
+    @apply cursor-pointer text-[12.5px] font-medium leading-snug text-ink;
+  }
+
+  .wb-audience-export-media-hint {
+    @apply m-0 pl-6 text-[11.5px] leading-snug text-ink-muted;
+  }
+}
