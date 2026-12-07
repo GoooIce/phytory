@@ -16,6 +16,7 @@ export {
   type CanvasApprovalCard,
   type CanvasApprovalDecision,
   type CanvasExecutionView,
+  type CanvasRedactionGateOptions,
   type CanvasTurnStateSnapshot,
   type CommitComposerDraftOptions,
   type CommitComposerDraftResult,
@@ -77,6 +78,7 @@ export {
 } from './interactions.ts';
 
 export {
+  collectCanvasWiredRedactionSources,
   resolveTurnSessionStrategy,
 } from './prepare.ts';
 

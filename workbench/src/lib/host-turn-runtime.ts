@@ -16,7 +16,8 @@
  */
 
 import type { DynamicSkillRouteKind } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
-import { getDomainPresets, isScientificPreset } from './domain-extensions.ts';
+import { assertRedactionGateConfirmed } from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
+import { getDomainModes, getDomainPresets, isScientificPreset } from './domain-extensions.ts';
 import {
   classifyLocalPreMount,
   ensureBlankSessionTargetPreset,
@@ -1388,6 +1389,9 @@ export interface RunSessionModeTurnInput {
   workspaceSignals?: readonly string[];
   knownSkills?: readonly DshSkillOption[];
   activePackId?: string | null;
+  redactionGateRequired?: boolean;
+  redactionConfirmed?: boolean;
+  attachments?: readonly unknown[];
   initialEvents?: ReadonlyArray<Record<string, unknown>>;
   initialSeq?: number;
   pollDelayMs?: (elapsedMs: number) => number;
@@ -1417,9 +1421,36 @@ export interface RunSessionModeTurnResult {
   cancelled: boolean;
 }
 
+/**
+ * Return true when the active domain preset's quick task declares `redactionGate: true` (ADR-0022).
+ */
+export function quickTaskRequiresRedactionGate(
+  agentPreset: string | null | undefined,
+  quickTaskId: string | null | undefined,
+): boolean {
+  if (!agentPreset || !quickTaskId) return false;
+  const cleanPreset = agentPreset.trim();
+  const cleanTaskId = quickTaskId.trim();
+  if (!cleanPreset || !cleanTaskId) return false;
+  const mode = getDomainModes().find((item) => item.presetId === cleanPreset);
+  if (!mode) return false;
+  return mode.quickTasks.some((task) => task.id === cleanTaskId && task.redactionGate === true);
+}
+
 export async function runSessionModeTurn(
   input: RunSessionModeTurnInput,
 ): Promise<RunSessionModeTurnResult> {
+  const effectiveRedactionRequired = Boolean(
+    input.redactionGateRequired
+    || quickTaskRequiresRedactionGate(input.agentPreset, input.quickTaskId),
+  );
+  // Defense-in-depth fail-closed guard BEFORE createSession, dynamic skill mounting, observer.submit, or /stream.
+  assertRedactionGateConfirmed({
+    required: effectiveRedactionRequired,
+    confirmed: input.redactionConfirmed === true,
+    attachments: input.attachments ?? [],
+  });
+
   const host = input.host ?? getDefaultHostTurnPort();
   const normalizedReasoningEffort = typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()
     ? input.reasoningEffort.trim()
@@ -1598,7 +1629,7 @@ export async function runSessionModeTurn(
         input.outgoingPrompt,
         async () => { /* session id already tracked */ },
         undefined,
-        undefined,
+        effectiveRedactionRequired ? [] : undefined,
         {
           agentPreset: input.agentPreset,
           model: toCanvasModelId(input.model),

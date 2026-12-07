@@ -12,7 +12,12 @@ import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
+import { LocalRedactionGatePreview } from '../components/LocalRedactionGatePreview.tsx';
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import {
+  evaluateLocalRedactionGate,
+  type LocalRedactionGateResult,
+} from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import {
   isBuiltinPresetId,
   reconcilePendingQuickTask,
@@ -95,6 +100,23 @@ export interface SessionChatPaneProps {
   initialSkills?: readonly DshSkillOption[];
   /** Optional initial expanded state for the Stage Context preview panel (SSR / UI tests). */
   initialStageContextPreviewOpen?: boolean;
+  /** Optional initial manual pre-redaction toggle state (SSR / UI tests). */
+  initialRedactionGateEnabled?: boolean;
+  /** Optional initial pending quick task ID (SSR / UI tests). */
+  initialQuickTaskId?: string | null;
+  /** Optional initial open state for the Local Redaction Gate preview modal (SSR / UI tests). */
+  initialPendingRedactionOpen?: boolean;
+}
+
+interface PendingSessionRedactionState {
+  rawDraft: string;
+  outgoingPrompt: string;
+  activeQuickTaskId: string | null;
+  triggeredByQuickTask: boolean;
+  quickTaskTitle: string | null;
+  cwd: string | null;
+  extraTerms: string[];
+  evaluation: LocalRedactionGateResult;
 }
 
 interface SessionViewData {
@@ -379,6 +401,9 @@ export function SessionChatPane({
   initialDraft = '',
   initialSkills,
   initialStageContextPreviewOpen = false,
+  initialRedactionGateEnabled = false,
+  initialQuickTaskId = null,
+  initialPendingRedactionOpen = false,
 }: SessionChatPaneProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
@@ -425,7 +450,8 @@ export function SessionChatPane({
   // Live streaming & Runtime Host Approval state
   const [draft, setDraft] = useState(initialDraft);
   const [stageCtxPreviewOpen, setStageCtxPreviewOpen] = useState(initialStageContextPreviewOpen);
-  const [pendingQuickTaskId, setPendingQuickTaskId] = useState<string | null>(null);
+  const [pendingQuickTaskId, setPendingQuickTaskId] = useState<string | null>(initialQuickTaskId);
+  const [manualRedactionGate, setManualRedactionGate] = useState(initialRedactionGateEnabled);
   const [sending, setSending] = useState(false);
   const [streamText, setStreamText] = useState('');
   const [activeToolHint, setActiveToolHint] = useState<string | null>(null);
@@ -491,6 +517,39 @@ export function SessionChatPane({
     () => activeDomainMode?.quickTasks ?? [],
     [activeDomainMode],
   );
+  const activeQuickTask = useMemo(
+    () => (pendingQuickTaskId ? activeQuickTasks.find((t) => t.id === pendingQuickTaskId) ?? null : null),
+    [activeQuickTasks, pendingQuickTaskId],
+  );
+  const quickTaskRequiresRedaction = activeQuickTask?.redactionGate === true;
+  const effectiveRedactionGate = manualRedactionGate || quickTaskRequiresRedaction;
+
+  const [pendingRedactionGate, setPendingRedactionGate] = useState<PendingSessionRedactionState | null>(() => {
+    if (!initialPendingRedactionOpen || !initialDraft.trim()) return null;
+    const initialTrimmed = initialDraft.trim();
+    const initialOutgoing = composeSessionTurnPrompt({
+      userText: initialTrimmed,
+      workspaceId,
+      slice,
+    });
+    const initialCwd = resolveWorkspaceCwd(workspaceId);
+    const matchedTask = initialQuickTaskId
+      ? activeQuickTasks.find((t) => t.id === initialQuickTaskId) ?? null
+      : null;
+    return {
+      rawDraft: initialTrimmed,
+      outgoingPrompt: initialOutgoing,
+      activeQuickTaskId: matchedTask?.id ?? null,
+      triggeredByQuickTask: matchedTask?.redactionGate === true,
+      quickTaskTitle: matchedTask?.title ?? null,
+      cwd: initialCwd,
+      extraTerms: [],
+      evaluation: evaluateLocalRedactionGate({
+        text: initialOutgoing,
+        workspacePath: initialCwd,
+      }),
+    };
+  });
 
   // Clear pendingQuickTaskId immediately when switching back to builtin mode or leaving the pack.
   useEffect(() => {
@@ -806,28 +865,23 @@ export function SessionChatPane({
     setApprovals((prev) => prev.filter((item) => item.id !== approval.id));
   };
 
-  const handleSend = async () => {
-    const trimmed = draft.trim();
-    if (!trimmed || sending || writeBlocked) return;
-
-    const skillErr = slashSkillInvocationError(trimmed);
-    if (skillErr) {
-      setSendError(skillErr);
-      return;
-    }
-
-    const outgoingPrompt = composeSessionTurnPrompt({
-      userText: trimmed,
-      workspaceId,
-      slice,
-    });
-    const cwd = resolveWorkspaceCwd(workspaceId);
-    const activeQuickTaskId = reconcilePendingQuickTask(
-      pendingQuickTaskId,
-      trimmed,
-      effectiveAgentPreset,
-      activeQuickTasks,
-    );
+  const dispatchSessionTurn = async ({
+    displayPrompt,
+    outgoingPrompt,
+    activeQuickTaskId,
+    cwd,
+    redactionGateRequired,
+    redactionConfirmed,
+    restoreDraftOnError,
+  }: {
+    displayPrompt: string;
+    outgoingPrompt: string;
+    activeQuickTaskId: string | null;
+    cwd: string | null;
+    redactionGateRequired: boolean;
+    redactionConfirmed: boolean;
+    restoreDraftOnError: string;
+  }) => {
     const expectedTurnIndex = parsedSession.turns.length;
 
     setSendError(null);
@@ -843,7 +897,7 @@ export function SessionChatPane({
         sessionId,
         turnsCount: parsedSession.turns.length,
         recordedAgentPreset: parsedSession.agentPreset,
-        displayPrompt: trimmed,
+        displayPrompt,
         outgoingPrompt,
         agentPreset: effectiveAgentPreset,
         model: agentModel,
@@ -854,6 +908,9 @@ export function SessionChatPane({
         workspaceSignals,
         knownSkills: hostSkills,
         activePackId: activeDomainMode?.packId,
+        redactionGateRequired,
+        redactionConfirmed,
+        attachments: [],
         initialEvents: sessionData.rawEvents,
         initialSeq: sessionData.lastSeq,
         onControllerReady: (controller) => {
@@ -902,7 +959,7 @@ export function SessionChatPane({
       }
     } catch (error) {
       setSendError(error instanceof Error ? error.message : '发送消息失败');
-      setDraft((prev) => prev || trimmed);
+      setDraft((prev) => prev || restoreDraftOnError);
     } finally {
       activeTurnRef.current = null;
       setSending(false);
@@ -911,6 +968,129 @@ export function SessionChatPane({
       setActiveToolHint(null);
       feedEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
     }
+  };
+
+  const handleSend = async () => {
+    const trimmed = draft.trim();
+    if (!trimmed || sending || writeBlocked || pendingRedactionGate) return;
+
+    const skillErr = slashSkillInvocationError(trimmed);
+    if (skillErr) {
+      setSendError(skillErr);
+      return;
+    }
+
+    const outgoingPrompt = composeSessionTurnPrompt({
+      userText: trimmed,
+      workspaceId,
+      slice,
+    });
+    const cwd = resolveWorkspaceCwd(workspaceId);
+    const activeQuickTaskId = reconcilePendingQuickTask(
+      pendingQuickTaskId,
+      trimmed,
+      effectiveAgentPreset,
+      activeQuickTasks,
+    );
+    const matchedQuickTask = activeQuickTaskId
+      ? activeQuickTasks.find((t) => t.id === activeQuickTaskId) ?? null
+      : null;
+    const triggeredByQuickTask = matchedQuickTask?.redactionGate === true;
+    const redactionRequired = manualRedactionGate || triggeredByQuickTask;
+
+    // ADR-0022 Local Redaction Gate: execute strictly BEFORE Dynamic Skill Mounting & host dispatch.
+    if (redactionRequired) {
+      const evaluation = evaluateLocalRedactionGate({
+        text: outgoingPrompt,
+        workspacePath: cwd,
+        extraTerms: [],
+      });
+      setSendError(null);
+      setPendingRedactionGate({
+        rawDraft: trimmed,
+        outgoingPrompt,
+        activeQuickTaskId,
+        triggeredByQuickTask,
+        quickTaskTitle: matchedQuickTask?.title ?? null,
+        cwd,
+        extraTerms: [],
+        evaluation,
+      });
+      return;
+    }
+
+    await dispatchSessionTurn({
+      displayPrompt: trimmed,
+      outgoingPrompt,
+      activeQuickTaskId,
+      cwd,
+      redactionGateRequired: false,
+      redactionConfirmed: false,
+      restoreDraftOnError: trimmed,
+    });
+  };
+
+  const handleAddSessionRedactionTerm = (term: string) => {
+    setPendingRedactionGate((prev) => {
+      if (!prev) return prev;
+      const cleaned = term.trim();
+      if (!cleaned) return prev;
+      const nextTerms = prev.extraTerms.some((t) => t.toLowerCase() === cleaned.toLowerCase())
+        ? prev.extraTerms
+        : [...prev.extraTerms, cleaned];
+      return {
+        ...prev,
+        extraTerms: nextTerms,
+        evaluation: evaluateLocalRedactionGate({
+          text: prev.outgoingPrompt,
+          workspacePath: prev.cwd,
+          extraTerms: nextTerms,
+        }),
+      };
+    });
+  };
+
+  const handleRemoveSessionRedactionTerm = (term: string) => {
+    setPendingRedactionGate((prev) => {
+      if (!prev) return prev;
+      const nextTerms = prev.extraTerms.filter((t) => t !== term);
+      return {
+        ...prev,
+        extraTerms: nextTerms,
+        evaluation: evaluateLocalRedactionGate({
+          text: prev.outgoingPrompt,
+          workspacePath: prev.cwd,
+          extraTerms: nextTerms,
+        }),
+      };
+    });
+  };
+
+  const handleCancelSessionRedaction = () => {
+    setPendingRedactionGate(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
+
+  const handleConfirmSessionRedaction = async () => {
+    const pending = pendingRedactionGate;
+    if (!pending || sending || writeBlocked) return;
+    setPendingRedactionGate(null);
+    const redactedDisplay = evaluateLocalRedactionGate({
+      text: pending.rawDraft,
+      workspacePath: pending.cwd,
+      extraTerms: pending.extraTerms,
+    }).redactedText;
+    await dispatchSessionTurn({
+      displayPrompt: redactedDisplay,
+      outgoingPrompt: pending.evaluation.redactedText,
+      activeQuickTaskId: pending.activeQuickTaskId,
+      cwd: pending.cwd,
+      redactionGateRequired: true,
+      redactionConfirmed: true,
+      restoreDraftOnError: pending.rawDraft,
+    });
   };
 
   const applySelectedPopupItem = (idx: number) => {
@@ -1794,6 +1974,29 @@ export function SessionChatPane({
                   setAgentReasoningEffort(nextEffort);
                 }}
               />
+
+              <button
+                type="button"
+                className={`wb-redaction-toggle${effectiveRedactionGate ? ' is-active' : ''}${quickTaskRequiresRedaction ? ' is-auto-armed' : ''}`}
+                data-session-redaction-toggle=""
+                data-redaction-auto-armed={quickTaskRequiresRedaction ? 'true' : 'false'}
+                aria-pressed={effectiveRedactionGate}
+                disabled={writeBlocked}
+                title={quickTaskRequiresRedaction
+                  ? (isEn
+                    ? 'Local Redaction Gate is required by the selected quick task'
+                    : '当前领域快捷任务要求启用本地前置脱敏门禁')
+                  : (isEn
+                    ? 'Toggle Local Redaction Gate before sending to model'
+                    : '开启/关闭本地前置脱敏门禁（发送前本地确定性脱敏并预览确认）')}
+                onClick={() => {
+                  if (quickTaskRequiresRedaction) return;
+                  setManualRedactionGate((prev) => !prev);
+                }}
+              >
+                <span className="wb-redaction-toggle-dot" aria-hidden="true" />
+                <span>{isEn ? 'Pre-redaction' : '前置脱敏'}</span>
+              </button>
             </div>
 
             {sending ? (
@@ -1819,6 +2022,21 @@ export function SessionChatPane({
           </div>
         </div>
       </div>
+
+      <LocalRedactionGatePreview
+        open={pendingRedactionGate !== null}
+        scope="session"
+        locale={locale}
+        evaluation={pendingRedactionGate?.evaluation ?? null}
+        extraTerms={pendingRedactionGate?.extraTerms ?? []}
+        triggeredByQuickTask={pendingRedactionGate?.triggeredByQuickTask ?? false}
+        quickTaskTitle={pendingRedactionGate?.quickTaskTitle ?? null}
+        busy={sending}
+        onAddExtraTerm={handleAddSessionRedactionTerm}
+        onRemoveExtraTerm={handleRemoveSessionRedactionTerm}
+        onCancel={handleCancelSessionRedaction}
+        onConfirm={() => { void handleConfirmSessionRedaction(); }}
+      />
     </aside>
   );
 }

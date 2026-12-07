@@ -36,6 +36,7 @@ import {
 import {
   isTurnContextWritable,
   isTurnTargetWritable,
+  type CanvasRedactionGateOptions,
   type PreparedThoughtTurn,
   type QueueSourceEvaluation,
   type RequestBranchSendOptions,
@@ -224,6 +225,7 @@ export async function requestBranchSend(
     projectId,
     nodeId,
     ...((options.ports || options.materialsHost) ? { ports } : {}),
+    ...(options.redactionGate ? { redactionGate: options.redactionGate } : {}),
   });
   if (waiting) {
     schedule();
@@ -323,7 +325,12 @@ async function releaseDispatchingClaim(
 }
 
 type RunOutcome = { gateError?: ReferenceSourceGateError };
-const pending = new Map<string, { projectId: string; nodeId: string; ports?: TurnLifecyclePorts }>();
+const pending = new Map<string, {
+  projectId: string;
+  nodeId: string;
+  ports?: TurnLifecyclePorts;
+  redactionGate?: CanvasRedactionGateOptions;
+}>();
 const running = new Map<string, Promise<RunOutcome>>();
 const rerun = new Set<string>();
 let started = false;
@@ -462,6 +469,11 @@ async function executeWaiting(
         publishBranchSendView(projectId, nodeId, { state: 'waiting' });
         return {};
       }
+      const pendingEntry = pending.get(key);
+      const queuedRedactionGate = pendingEntry?.redactionGate;
+      const excludeSourceNodeIds = queuedRedactionGate?.confirmed && queuedRedactionGate.blockedSourceNodeIds?.length
+        ? queuedRedactionGate.blockedSourceNodeIds
+        : undefined;
       return await claimAndDispatchQueuedTurn<{
         text: string;
         preset?: string;
@@ -480,6 +492,7 @@ async function executeWaiting(
             nodeId,
             rawQuestion: draftText,
             sourceNodeIds: draft.sourceNodeIds,
+            ...(excludeSourceNodeIds ? { excludeSourceNodeIds } : {}),
             nodes: graph.nodes,
             edges: graph.edges,
             draft,
@@ -540,6 +553,7 @@ async function executeWaiting(
             ...(claimed.reasoningEffort ? { reasoningEffort: claimed.reasoningEffort } : {}),
             ...(intent.dshOptions?.quickTaskId ? { quickTaskId: intent.dshOptions.quickTaskId } : {}),
             ...(intent.dshOptions?.workspaceSignals?.length ? { workspaceSignals: intent.dshOptions.workspaceSignals } : {}),
+            ...(queuedRedactionGate ? { redactionGate: queuedRedactionGate } : {}),
             ports,
           },
           claimed.text === draftText
