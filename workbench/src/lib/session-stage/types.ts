@@ -2,6 +2,7 @@
  * Shared types, constants, and core slice factories for Session Mode's
  * Workspace Report Stage (ADR-0016).
  */
+import type { ConfinedAssetBases } from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import type {
   CanvasReplayContext,
   DomainStageActionDef,
@@ -213,6 +214,8 @@ export interface IsolatedPanelInitPayload {
   readOnly: true;
   focused?: true;
   presentationMode?: boolean;
+  workspaceId?: string;
+  assetBases?: ConfinedAssetBases;
 }
 
 export interface IsolatedPanelReturnRejectedInfo {

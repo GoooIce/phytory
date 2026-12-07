@@ -200,7 +200,7 @@ test('domain pack bundle route rejects path traversal, invalid packId, symlinks,
   assert.equal(crossSite.status, 403)
 })
 
-test('registerExtensionsRoutes mounts ONLY canonical /api/workbench/extensions and /domain-packs (no /api/domain-extensions)', (t) => {
+test('registerExtensionsRoutes mounts canonical /api/workbench/extensions, /thoughtdag/domain-packs, and /domain-packs (no /api/domain-extensions)', (t) => {
   const routes = []
   const ctx = {
     webServer: { register: (route) => { routes.push(route); return () => {} } },
@@ -213,6 +213,7 @@ test('registerExtensionsRoutes mounts ONLY canonical /api/workbench/extensions a
   assert.deepEqual(routes.map((r) => [r.kind, r.path]), [
     ['exact', '/thoughtdag/api/workbench/extensions'],
     ['prefix', '/thoughtdag/domain-packs'],
+    ['prefix', '/domain-packs'],
   ])
 })
 
@@ -500,4 +501,209 @@ test('canonical shared helpers resolve workspace CWD, detect git signals, and re
     getBindingsForPack: () => ({ slot1: { path: '/from-fn', schemaVersion: null, required: false } }),
   })
   assert.equal(withFn('pack-a').slot1.path, '/from-fn')
+})
+
+test('dsh Confined Asset Route matches desktop parity for Origin: null, extended MIME, dataset slots, workspace media/scenes, and fail-closed security guards', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'domain-runtime-confined-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const packVersionDir = join(root, 'pack-v1')
+  await mkdir(join(packVersionDir, 'panel', 'models'), { recursive: true })
+  await mkdir(join(packVersionDir, 'panel', 'runtime'), { recursive: true })
+  await mkdir(join(packVersionDir, 'panel', 'media'), { recursive: true })
+
+  const glbBytes = Buffer.from([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00])
+  const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+  const webpBytes = Buffer.from('RIFF\x00\x00\x00\x00WEBP', 'binary')
+  await writeFile(join(packVersionDir, 'panel', 'index.html'), '<h1>panel</h1>', 'utf8')
+  await writeFile(join(packVersionDir, 'panel', 'models', 'mesh.glb'), glbBytes)
+  await writeFile(join(packVersionDir, 'panel', 'models', 'mesh.gltf'), '{"asset":{"version":"2.0"}}', 'utf8')
+  await writeFile(join(packVersionDir, 'panel', 'models', 'mesh.bin'), Buffer.from([1, 2, 3, 4]))
+  await writeFile(join(packVersionDir, 'panel', 'runtime', 'core.wasm'), wasmBytes)
+  await writeFile(join(packVersionDir, 'panel', 'media', 'img.jpg'), jpgBytes)
+  await writeFile(join(packVersionDir, 'panel', 'media', 'img.jpeg'), jpgBytes)
+  await writeFile(join(packVersionDir, 'panel', 'media', 'img.webp'), webpBytes)
+
+  const datasetDir = join(root, 'dataset-atlas')
+  await mkdir(join(datasetDir, 'meshes'), { recursive: true })
+  await writeFile(join(datasetDir, 'meshes', 'part.glb'), glbBytes)
+  await writeFile(join(datasetDir, 'evil.html'), '<script>alert(1)</script>', 'utf8')
+
+  const wsDir = join(root, 'ws-case-02')
+  await mkdir(join(wsDir, 'media'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'scenes'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'human-records'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'human-decisions'), { recursive: true })
+  await writeFile(join(wsDir, 'media', 'frame.webp'), webpBytes)
+  await writeFile(join(wsDir, '.phytory', 'scenes', 'scene-a.json'), '{"layers":["a"]}\n', 'utf8')
+  await writeFile(join(wsDir, '.phytory', 'scenes', 'oversized.json'), Buffer.alloc(4 * 1024 * 1024 + 32, 0x20))
+  await writeFile(join(wsDir, '.phytory', 'human-records', 'rec.json'), '{"restricted":true}\n', 'utf8')
+  await writeFile(join(wsDir, '.phytory', 'human-decisions', 'dec.json'), '{"restricted":true}\n', 'utf8')
+  await writeFile(join(wsDir, 'config.json'), '{"secret":"no"}\n', 'utf8')
+  await writeFile(join(wsDir, '.env'), 'SECRET=1\n', 'utf8')
+
+  const outsideSecret = join(root, 'outside.glb')
+  await writeFile(outsideSecret, glbBytes)
+  await symlink(outsideSecret, join(packVersionDir, 'panel', 'models', 'escape.glb'))
+  await symlink(outsideSecret, join(datasetDir, 'meshes', 'escape.glb'))
+  await symlink(outsideSecret, join(wsDir, 'media', 'escape.glb'))
+
+  const ctx = {
+    workspaceRegistry: {
+      get: (id) => (id === 'ws-case-02' ? { id: 'ws-case-02', path: wsDir } : undefined),
+    },
+  }
+
+  const runtime = createDomainPackHostRuntime({
+    mountPrefix: '/thoughtdag',
+    domainExtensions: [
+      {
+        id: 'viewer-pack',
+        name: 'Viewer Pack',
+        packVersionDir,
+        dataRequirements: [{ id: 'mesh-atlas', required: true }],
+      },
+    ],
+    domainPackBindings: {
+      'viewer-pack': {
+        'mesh-atlas': { path: datasetDir, schemaVersion: '1.0', required: true },
+        'undeclared-slot': { path: datasetDir, schemaVersion: null, required: false },
+      },
+    },
+  })
+  t.after(() => runtime.dispose())
+  runtime.bindContext(ctx)
+
+  const { confinedAssetHandler } = runtime.createExtensionsHandlers()
+  assert.equal(typeof confinedAssetHandler, 'function')
+
+  // 1. Opaque-origin sandboxed iframe requests (`Origin: null` + `Sec-Fetch-Site: cross-site`)
+  const opaqueHeaders = { origin: 'null', 'sec-fetch-site': 'cross-site' }
+  const expectedPanelAssets = [
+    ['models/mesh.glb', 'model/gltf-binary'],
+    ['models/mesh.gltf', 'model/gltf+json'],
+    ['models/mesh.bin', 'application/octet-stream'],
+    ['runtime/core.wasm', 'application/wasm'],
+    ['media/img.jpg', 'image/jpeg'],
+    ['media/img.jpeg', 'image/jpeg'],
+    ['media/img.webp', 'image/webp'],
+  ]
+  for (const [relPath, expectedMime] of expectedPanelAssets) {
+    const res = await callHandler(
+      confinedAssetHandler,
+      mockReq('GET', `/domain-packs/viewer-pack/${relPath}`, opaqueHeaders),
+    )
+    assert.equal(res.status, 200, `Expected 200 for ${relPath}`)
+    assert.equal(res.headers['content-type'], expectedMime)
+    assert.equal(res.headers['access-control-allow-origin'], '*')
+    assert.equal(res.headers['x-content-type-options'], 'nosniff')
+    assert.equal(res.headers['cache-control'], 'no-store')
+    assert.equal(Object.hasOwn(res.headers, 'content-security-policy'), false)
+  }
+
+  // HEAD request returns content-length with empty body
+  const headRes = await callHandler(
+    confinedAssetHandler,
+    mockReq('HEAD', '/domain-packs/viewer-pack/models/mesh.glb', opaqueHeaders),
+  )
+  assert.equal(headRes.status, 200)
+  assert.equal(headRes.headers['content-length'], String(glbBytes.length))
+  assert.equal(headRes.body.length, 0)
+
+  // 2. Validated dataset slot with sandbox CSP
+  const dsRes = await callHandler(
+    confinedAssetHandler,
+    mockReq('GET', '/domain-packs/viewer-pack/datasets/mesh-atlas/meshes/part.glb', opaqueHeaders),
+  )
+  assert.equal(dsRes.status, 200)
+  assert.equal(dsRes.headers['content-type'], 'model/gltf-binary')
+  assert.equal(dsRes.headers['access-control-allow-origin'], '*')
+  assert.equal(dsRes.headers['content-security-policy'], "default-src 'none'; sandbox")
+  assert.deepEqual(dsRes.body, glbBytes)
+
+  // 3. Workspace whitelisted media & confined `.phytory/scenes/*.json` with sandbox CSP
+  const wsMedia = await callHandler(
+    confinedAssetHandler,
+    mockReq('GET', '/domain-packs/viewer-pack/workspace/ws-case-02/media/frame.webp', opaqueHeaders),
+  )
+  assert.equal(wsMedia.status, 200)
+  assert.equal(wsMedia.headers['content-type'], 'image/webp')
+  assert.equal(wsMedia.headers['content-security-policy'], "default-src 'none'; sandbox")
+
+  const wsScene = await callHandler(
+    confinedAssetHandler,
+    mockReq('GET', '/domain-packs/viewer-pack/workspace/ws-case-02/.phytory/scenes/scene-a.json', opaqueHeaders),
+  )
+  assert.equal(wsScene.status, 200)
+  assert.equal(wsScene.headers['content-type'], 'application/json; charset=utf-8')
+  assert.equal(wsScene.headers['content-security-policy'], "default-src 'none'; sandbox")
+  assert.deepEqual(JSON.parse(wsScene.body.toString('utf8')), { layers: ['a'] })
+
+  // Oversized scene JSON (> 4 MiB) -> 413
+  const hugeScene = await callHandler(
+    confinedAssetHandler,
+    mockReq('GET', '/domain-packs/viewer-pack/workspace/ws-case-02/.phytory/scenes/oversized.json', opaqueHeaders),
+  )
+  assert.equal(hugeScene.status, 413)
+
+  // 4. Non-GET/HEAD -> 405
+  for (const method of ['POST', 'PUT', 'DELETE']) {
+    const res = await callHandler(
+      confinedAssetHandler,
+      mockReq(method, '/domain-packs/viewer-pack/index.html', opaqueHeaders),
+    )
+    assert.equal(res.status, 405)
+    assert.equal(res.headers.allow, 'GET, HEAD')
+  }
+
+  // 5. Remote third-party Origin, third-party Referer, or untrusted Host -> 403
+  assert.equal(
+    (await callHandler(
+      confinedAssetHandler,
+      mockReq('GET', '/domain-packs/viewer-pack/models/mesh.glb', { origin: 'https://evil.example' }),
+    )).status,
+    403,
+  )
+  assert.equal(
+    (await callHandler(
+      confinedAssetHandler,
+      mockReq('GET', '/domain-packs/viewer-pack/models/mesh.glb', { referer: 'https://evil.example/leak' }),
+    )).status,
+    403,
+  )
+  assert.equal(
+    (await callHandler(
+      confinedAssetHandler,
+      mockReq('GET', '/domain-packs/viewer-pack/models/mesh.glb', { host: 'evil.example:3080' }),
+    )).status,
+    403,
+  )
+
+  // 6. Security rejections: symlinks, traversal (`..` / `%2e%2e` / `\`), undeclared/unverified slots, ledgers, non-whitelisted files
+  const rejectedCases = [
+    ['/domain-packs/viewer-pack/models/escape.glb', 403],
+    ['/domain-packs/viewer-pack/datasets/mesh-atlas/meshes/escape.glb', 403],
+    ['/domain-packs/viewer-pack/workspace/ws-case-02/media/escape.glb', 403],
+    ['/domain-packs/viewer-pack/datasets/undeclared-slot/meshes/part.glb', 403],
+    ['/domain-packs/viewer-pack/datasets/unbound-slot/meshes/part.glb', 403],
+    ['/domain-packs/viewer-pack/datasets/mesh-atlas/evil.html', 403],
+    ['/domain-packs/viewer-pack/workspace/ws-case-02/.phytory/human-records/rec.json', 403],
+    ['/domain-packs/viewer-pack/workspace/ws-case-02/.phytory/human-decisions/dec.json', 403],
+    ['/domain-packs/viewer-pack/workspace/ws-case-02/config.json', 403],
+    ['/domain-packs/viewer-pack/workspace/ws-case-02/.env', 403],
+    ['/domain-packs/viewer-pack/../manifest.json', 403],
+    ['/domain-packs/viewer-pack/%2e%2e/manifest.json', 403],
+    ['/domain-packs/viewer-pack/models/%2e%2e/index.html', 403],
+    ['/domain-packs/viewer-pack/models\\mesh.glb', 403],
+    ['/domain-packs/viewer-pack/workspace/unknown-ws/media/frame.webp', 404],
+    ['/domain-packs/missing-pack/index.html', 404],
+  ]
+  for (const [badPath, expectedStatus] of rejectedCases) {
+    const res = await callHandler(
+      confinedAssetHandler,
+      mockReq('GET', badPath, opaqueHeaders),
+    )
+    assert.equal(res.status, expectedStatus, `Expected ${expectedStatus} for ${badPath}, got ${res.status}`)
+  }
 })
