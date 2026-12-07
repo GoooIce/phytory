@@ -175,7 +175,7 @@ test(
       assert.equal(domExtPayload.domainModes[0].presetId, 'smoke-neutral');
       assert.equal(domExtPayload.domainModes[0].subdomainCount, 2);
       assert.equal(domExtPayload.domainModes[0].dynamicSkillCount, 4);
-      assert.equal(domExtPayload.domainModes[0].quickTaskCount, 2);
+      assert.equal(domExtPayload.domainModes[0].quickTaskCount, 3);
       assert.equal(domExtPayload.domainModes[0].readOnlyToolCount, 1);
 
       const stdDomExtRes = await fetch(`${ready.baseUrl}/thoughtdag/api/workbench/extensions?presetId=standard`, { headers });

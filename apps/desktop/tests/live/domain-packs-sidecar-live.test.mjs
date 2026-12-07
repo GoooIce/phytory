@@ -205,7 +205,7 @@ test('built fixtures/smoke-fixture-pack.phytorypack imports, serves panel, boots
   assert.equal(dry.summary.quickTasksIndex, 'indexes/quick-tasks.json');
   assert.equal(dry.summary.capabilities.subdomainCount, 2);
   assert.equal(dry.summary.capabilities.dynamicSkillCount, 4);
-  assert.equal(dry.summary.capabilities.quickTaskCount, 2);
+  assert.equal(dry.summary.capabilities.quickTaskCount, 3);
   assert.equal(dry.summary.capabilities.readOnlyToolCount, 1);
 
   const installed = await ctrl.importArchive({ archivePath: builtPackPath, confirmed: true });

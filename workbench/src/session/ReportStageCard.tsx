@@ -893,6 +893,7 @@ export interface ReportStageCardProps {
   dictionaryLoading?: boolean;
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
+  workspaceId?: string | null;
   locale: WorkbenchLocale;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
@@ -938,6 +939,7 @@ export function ReportStageCard({
   dictionaryLoading = false,
   onQueryVariableDictionary,
   entityKeyHint = null,
+  workspaceId = null,
   locale,
   onFocus,
   onCite,
@@ -983,8 +985,20 @@ export function ReportStageCard({
       focusedEntity,
       excludeSemanticMissing: effectiveCardExcludeMissing,
       presentationMode: false,
+      workspaceId,
+      packId: card.packId,
+      isolatedPanelUrl: card.isolatedPanelUrl,
     }),
-    [card.id, resolvedCardActiveFilters, resolvedCardSharedFilters, focusedEntity, effectiveCardExcludeMissing],
+    [
+      card.id,
+      card.packId,
+      card.isolatedPanelUrl,
+      resolvedCardActiveFilters,
+      resolvedCardSharedFilters,
+      focusedEntity,
+      effectiveCardExcludeMissing,
+      workspaceId,
+    ],
   );
   const handlePanelReturn = useCallback<IsolatedPanelStageReturnHandler>(
     (rawMessage, transportRejection) => onIsolatedPanelReturn?.(card, rawMessage, transportRejection),

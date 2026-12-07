@@ -924,6 +924,20 @@ function SnapshotReplayDrawerSection({
           >
             在会话模式恢复此视角
           </button>
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-drawer-replay-cta"
+            data-drawer-replay-presentation=""
+            onClick={() => {
+              void replayNodeViewInSessionMode(node.id, { presentationMode: true }).then((res) => {
+                if (!res.ok && res.message) {
+                  notify('error', res.message);
+                }
+              });
+            }}
+          >
+            视角回放并进入演示态
+          </button>
         </div>
       ) : null}
     </section>

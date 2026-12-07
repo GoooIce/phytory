@@ -24,6 +24,7 @@ import {
 } from './lib/domain-extensions.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
+  buildIsolatedPanelInitPayload,
   stageWorkspaceKey,
   useSessionStageStore,
 } from './lib/session-stage-store.ts';
@@ -71,13 +72,24 @@ export function handleWorkbenchGlobalShortcut(
   return true;
 }
 
-function renderLedgerDescriptor(descriptor: DomainLedgerRouteDescriptor, locale: 'zh' | 'en') {
+function renderLedgerDescriptor(
+  descriptor: DomainLedgerRouteDescriptor,
+  locale: 'zh' | 'en',
+  workspaceId: string | null,
+) {
   if (descriptor.isolatedPanelUrl) {
+    const payload = buildIsolatedPanelInitPayload({
+      reportId: String(descriptor.id),
+      workspaceId,
+      isolatedPanelUrl: descriptor.isolatedPanelUrl,
+      presentationMode: false,
+    });
     return (
       <IsolatedDomainPanel
         panelId={String(descriptor.id)}
         title={locale === 'zh' ? descriptor.labelZh : descriptor.labelEn}
         url={descriptor.isolatedPanelUrl}
+        payload={payload}
       />
     );
   }
@@ -212,6 +224,7 @@ export function WorkbenchApp() {
   const domainExtensions = useDomainExtensions();
   const domainReportPresets = useDomainReportPresets();
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const sessionStageSlice = useSessionStageStore(
     (state) => state.byWorkspace[stageWorkspaceKey(sessionModeWorkspaceId)] ?? EMPTY_WORKSPACE_STAGE_SLICE,
   );
@@ -541,7 +554,7 @@ export function WorkbenchApp() {
         ) : route === 'aux' ? (
           <SettingsRoute />
         ) : activeLedgerDescriptor ? (
-          renderLedgerDescriptor(activeLedgerDescriptor, locale) ?? <CanvasRoute />
+          renderLedgerDescriptor(activeLedgerDescriptor, locale, sessionModeWorkspaceId ?? phytoryWorkspaceId) ?? <CanvasRoute />
         ) : (
           <CanvasRoute />
         )}

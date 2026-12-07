@@ -52,6 +52,7 @@ export interface ReportFocusedViewProps {
   dictionaryLoading?: boolean;
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
+  workspaceId?: string | null;
   presentationMode?: boolean;
   locale: WorkbenchLocale;
   onBack: () => void;
@@ -136,6 +137,7 @@ export function ReportFocusedView({
   dictionaryLoading = false,
   onQueryVariableDictionary,
   entityKeyHint = null,
+  workspaceId = null,
   presentationMode = false,
   locale,
   onBack,
@@ -183,8 +185,21 @@ export function ReportFocusedView({
       excludeSemanticMissing: effectiveExcludeMissing,
       focused: true,
       presentationMode,
+      workspaceId,
+      packId: card.packId,
+      isolatedPanelUrl: card.isolatedPanelUrl,
     }),
-    [card.id, activeFilters, resolvedSharedFilters, focusedEntity, effectiveExcludeMissing, presentationMode],
+    [
+      card.id,
+      card.packId,
+      card.isolatedPanelUrl,
+      activeFilters,
+      resolvedSharedFilters,
+      focusedEntity,
+      effectiveExcludeMissing,
+      presentationMode,
+      workspaceId,
+    ],
   );
   const handlePanelReturn = useCallback<IsolatedPanelStageReturnHandler>(
     (rawMessage, transportRejection) => onIsolatedPanelReturn?.(card, rawMessage, transportRejection),

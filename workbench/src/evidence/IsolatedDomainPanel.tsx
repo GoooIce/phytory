@@ -428,12 +428,19 @@ export function IsolatedDomainPanel({
 
   const minHeight = compact ? '260px' : presentationMode ? '360px' : '640px';
   const hasReturnBridge = Boolean(onStageReturn);
+  const payloadRecord = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  const hasAssetBases = Boolean(payloadRecord && payloadRecord.assetBases && typeof payloadRecord.assetBases === 'object');
+  const payloadWorkspaceId = typeof payloadRecord?.workspaceId === 'string' && payloadRecord.workspaceId.trim()
+    ? payloadRecord.workspaceId.trim()
+    : undefined;
 
   return (
     <section
       className={`wb-isolated-domain-panel${compact ? ' is-compact' : ''}${presentationMode ? ' is-stage-presenting' : ''}`}
       data-isolated-domain-panel={panelId}
       data-isolated-panel-ready={ready ? 'true' : 'false'}
+      data-isolated-has-asset-bases={hasAssetBases ? 'true' : 'false'}
+      data-isolated-workspace-id={payloadWorkspaceId}
       data-isolated-stage-action={isValidReadOnlyStageAction(stageAction) ? stageAction.action : ''}
       data-isolated-return-bridge={hasReturnBridge ? 'stage-select,stage-cite,stage-send-canvas,stage-presentation' : undefined}
       aria-label={title}
