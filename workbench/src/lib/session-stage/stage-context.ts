@@ -3,6 +3,12 @@
  * and isolated-panel return payload helpers for Session Mode.
  */
 import {
+  CONFINED_PACK_ID_RE,
+  buildConfinedAssetBases,
+  extractPackIdFromIsolatedPanelUrl,
+  normalizeConfinedWorkspaceId,
+} from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import {
   REPORT_ID_RE,
   canonicalizeReportFilters,
   normalizeReportStageCard,
@@ -525,7 +531,17 @@ export function buildIsolatedPanelInitPayload(params: {
   focusedEntity?: FocusedEntityRef | null;
   excludeSemanticMissing?: boolean;
   focused?: boolean;
+  workspaceId?: string | null;
+  packId?: string | null;
+  isolatedPanelUrl?: string | null;
 }): IsolatedPanelInitPayload {
+  const normalizedWorkspaceId = normalizeConfinedWorkspaceId(params.workspaceId);
+  const resolvedPackId =
+    (typeof params.packId === 'string' && CONFINED_PACK_ID_RE.test(params.packId.trim()) ? params.packId.trim() : null)
+    ?? extractPackIdFromIsolatedPanelUrl(params.isolatedPanelUrl);
+  const assetBases = resolvedPackId
+    ? buildConfinedAssetBases({ packId: resolvedPackId, workspaceId: normalizedWorkspaceId })
+    : null;
   return {
     reportId: params.reportId,
     filters: params.filters ?? EMPTY_PANEL_FILTER_MAP,
@@ -534,6 +550,8 @@ export function buildIsolatedPanelInitPayload(params: {
     excludeSemanticMissing: params.excludeSemanticMissing,
     readOnly: true as const,
     ...(params.focused ? { focused: true as const } : {}),
+    ...(normalizedWorkspaceId !== null ? { workspaceId: normalizedWorkspaceId } : {}),
+    ...(assetBases ? { assetBases } : {}),
   };
 }
 
