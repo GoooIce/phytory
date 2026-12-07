@@ -997,10 +997,31 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
     focusedEntity: { key: 'node', value: 'G-42' },
     excludeSemanticMissing: true,
     focused: true,
+    workspaceId: 'ws-case-01',
+    packId: 'metrics-pack',
   });
   assert.equal(initPayload.readOnly, true);
   assert.equal(initPayload.focused, true);
   assert.equal(initPayload.reportId, 'mini-panel-1');
+  assert.equal(initPayload.workspaceId, 'ws-case-01');
+  assert.deepEqual(initPayload.assetBases, {
+    panel: '/domain-packs/metrics-pack/',
+    datasets: '/domain-packs/metrics-pack/datasets/',
+    workspace: '/domain-packs/metrics-pack/workspace/ws-case-01/',
+  });
+
+  // Derive packId from isolatedPanelUrl when packId omitted, and never leak host absolute paths
+  const derivedPayload = buildIsolatedPanelInitPayload({
+    reportId: 'mini-panel-2',
+    isolatedPanelUrl: '/domain-packs/viewer-pack/index.html',
+    workspaceId: '/srv/host/secret-path',
+  });
+  assert.equal(derivedPayload.workspaceId, undefined);
+  assert.deepEqual(derivedPayload.assetBases, {
+    panel: '/domain-packs/viewer-pack/',
+    datasets: '/domain-packs/viewer-pack/datasets/',
+    workspace: null,
+  });
 });
 
 test('debounced selective refresh merges queued keys/flags, resolves all pending promises, and propagates rejections cleanly (Finding 7)', async () => {
