@@ -707,3 +707,77 @@ test('dsh Confined Asset Route matches desktop parity for Origin: null, extended
     assert.equal(res.status, expectedStatus, `Expected ${expectedStatus} for ${badPath}, got ${res.status}`)
   }
 })
+
+test('confinedAssetHandler fails closed on datasets when declaredDatasetSlots/dataRequirements are omitted or empty', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-confined-failclosed-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const packVersionDir = join(root, 'pack')
+  const datasetDir = join(root, 'dataset')
+  await mkdir(join(packVersionDir, 'panel'), { recursive: true })
+  await mkdir(join(datasetDir, 'meshes'), { recursive: true })
+  await writeFile(join(packVersionDir, 'panel', 'index.html'), '<h1>ok</h1>', 'utf8')
+  await writeFile(join(datasetDir, 'meshes', 'part.glb'), Buffer.from([0x67, 0x6c, 0x54, 0x46]))
+
+  const runtime = createDomainPackHostRuntime({
+    domainExtensions: [
+      {
+        id: 'legacy-pack',
+        name: 'Legacy Pack Without Declared Slots',
+        packVersionDir,
+      },
+      {
+        id: 'empty-pack',
+        name: 'Pack With Empty Declared Slots',
+        packVersionDir,
+        declaredDatasetSlots: [],
+      },
+      {
+        id: 'explicit-pack',
+        name: 'Pack With Declared Slots Array',
+        packVersionDir,
+        declaredDatasetSlots: ['mesh-atlas'],
+      },
+    ],
+    domainPackBindings: {
+      'legacy-pack': {
+        'leaked-slot': { path: datasetDir, schemaVersion: '1.0', required: false },
+      },
+      'empty-pack': {
+        'leaked-slot': { path: datasetDir, schemaVersion: '1.0', required: false },
+      },
+      'explicit-pack': {
+        'mesh-atlas': { path: datasetDir, schemaVersion: '1.0', required: true },
+        'leaked-slot': { path: datasetDir, schemaVersion: '1.0', required: false },
+      },
+    },
+  })
+  t.after(() => runtime.dispose())
+
+  const { confinedAssetHandler } = runtime.createExtensionsHandlers()
+  const opaqueHeaders = { origin: 'null', 'sec-fetch-site': 'cross-site' }
+
+  const legacyRes = await callHandler(
+    confinedAssetHandler,
+    mockReq('GET', '/domain-packs/legacy-pack/datasets/leaked-slot/meshes/part.glb', opaqueHeaders),
+  )
+  assert.equal(legacyRes.status, 403, 'Pack omitting declaredDatasetSlots/dataRequirements must fail closed')
+
+  const emptyRes = await callHandler(
+    confinedAssetHandler,
+    mockReq('GET', '/domain-packs/empty-pack/datasets/leaked-slot/meshes/part.glb', opaqueHeaders),
+  )
+  assert.equal(emptyRes.status, 403, 'Pack with empty declaredDatasetSlots must reject bound dataset slot')
+
+  const allowedRes = await callHandler(
+    confinedAssetHandler,
+    mockReq('GET', '/domain-packs/explicit-pack/datasets/mesh-atlas/meshes/part.glb', opaqueHeaders),
+  )
+  assert.equal(allowedRes.status, 200, 'Pack with declaredDatasetSlots allows explicitly declared slot')
+
+  const rejectedRes = await callHandler(
+    confinedAssetHandler,
+    mockReq('GET', '/domain-packs/explicit-pack/datasets/leaked-slot/meshes/part.glb', opaqueHeaders),
+  )
+  assert.equal(rejectedRes.status, 403, 'Pack with declaredDatasetSlots rejects undeclared bound slot')
+})

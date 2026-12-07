@@ -72,24 +72,48 @@ export function handleWorkbenchGlobalShortcut(
   return true;
 }
 
+function IsolatedLedgerPanelView({
+  panelId,
+  title,
+  url,
+  workspaceId,
+}: {
+  panelId: string;
+  title: string;
+  url: string;
+  workspaceId: string | null;
+}) {
+  const payload = useMemo(
+    () => buildIsolatedPanelInitPayload({
+      reportId: panelId,
+      workspaceId,
+      isolatedPanelUrl: url,
+      presentationMode: false,
+    }),
+    [panelId, workspaceId, url],
+  );
+  return (
+    <IsolatedDomainPanel
+      panelId={panelId}
+      title={title}
+      url={url}
+      payload={payload}
+    />
+  );
+}
+
 function renderLedgerDescriptor(
   descriptor: DomainLedgerRouteDescriptor,
   locale: 'zh' | 'en',
   workspaceId: string | null,
 ) {
   if (descriptor.isolatedPanelUrl) {
-    const payload = buildIsolatedPanelInitPayload({
-      reportId: String(descriptor.id),
-      workspaceId,
-      isolatedPanelUrl: descriptor.isolatedPanelUrl,
-      presentationMode: false,
-    });
     return (
-      <IsolatedDomainPanel
+      <IsolatedLedgerPanelView
         panelId={String(descriptor.id)}
         title={locale === 'zh' ? descriptor.labelZh : descriptor.labelEn}
         url={descriptor.isolatedPanelUrl}
-        payload={payload}
+        workspaceId={workspaceId}
       />
     );
   }

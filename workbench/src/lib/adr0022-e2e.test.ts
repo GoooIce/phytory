@@ -605,8 +605,48 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   assert.match(stageStore.getState().getWorkspaceSlice(wsId).composerPrefillDraft?.text ?? '', /SMOKE-01/);
   elements.get('btn-stage-send-canvas')?.click();
   assert.equal(handedOffSnapshots.length, 1);
-  assert.equal(handedOffSnapshots[0]?.id, 'smoke-panel-snapshot');
+  assert.equal(handedOffSnapshots[0]?.id, 'smoke-stage-panel');
   assert.ok(postedTargetOrigins.every((origin) => origin === '*'));
+
+  // Exact View Replay focus from the snapshot emitted by smoke-fixture-pack/panel/index.html
+  resetWorkbenchStore({
+    ready: true,
+    source: 'project',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    route: 'canvas',
+    locale: 'zh',
+    projectId: 'proj-panel-snapshot-replay',
+    projectName: '面板快照精确回放',
+    phytoryWorkspaceId: wsId,
+    sessionModeWorkspaceId: wsId,
+    sessionModeSessionId: 'sess-panel-replay-1',
+    selectedId: null,
+    selectedIds: [],
+    nodes: [],
+    edges: [],
+    history: emptyHistory(),
+  });
+  const sentSnapshot = sendReportCardToCanvas(handedOffSnapshots[0]!, {
+    workspaceId: wsId,
+    sessionId: 'sess-panel-replay-1',
+    stageStore,
+  });
+  assert.equal(sentSnapshot.ok, true);
+  assert.ok(sentSnapshot.nodeId);
+  stageStore.getState().focusReport(wsId, null);
+  const replayedFromPanelSnapshot = await replayNodeViewInPresentationMode(sentSnapshot.nodeId, {
+    refresh: false,
+    stageStore,
+  });
+  assert.equal(replayedFromPanelSnapshot.ok, true);
+  assert.equal(
+    stageStore.getState().getWorkspaceSlice(wsId).focusedReportId,
+    'smoke-stage-panel',
+    'View Replay of snapshot emitted by smoke panel must focus exact reportPreset id "smoke-stage-panel"',
+  );
+  stageStore.getState().setPresentationMode(wsId, false);
 });
 
 test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay enters Presentation Mode, coordinates outer sidebar bridge, exits via Escape, and keeps Canvas snapshot immutable', async () => {

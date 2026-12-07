@@ -433,6 +433,9 @@ export async function submitInlineCanvasDraft(
     if (canQueueOrBranch) {
       const branchStatus = await requestBranchSend(nodeId, {
         dispatchMode: 'branch',
+        ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
+        ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
+        ...(options.redactionGate ? { redactionGate: options.redactionGate } : {}),
         ports,
       });
       return { status: branchStatus };
@@ -440,7 +443,11 @@ export async function submitInlineCanvasDraft(
 
     await ports.graph.persistActiveCanvas();
     const freshDraft = ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.questionDraft ?? latestDraft;
-    await dispatchCanvasRequest(nodeId, freshDraft.contextText, freshDraft, undefined, { ports });
+    await dispatchCanvasRequest(nodeId, freshDraft.contextText, freshDraft, undefined, {
+      ports,
+      ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
+      ...(options.redactionGate ? { redactionGate: options.redactionGate } : {}),
+    });
     return { status: 'sent' };
   }
 

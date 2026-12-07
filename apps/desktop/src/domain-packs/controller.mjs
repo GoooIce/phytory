@@ -270,11 +270,21 @@ function buildOverlayExtensionEntry(
     resolvedSkills.length === 0 && Array.isArray(ext.slashSkills) && ext.slashSkills.length > 0
       ? ext.slashSkills
       : [];
+  const declaredDatasetSlots = Array.isArray(manifest.dataRequirements)
+    ? Array.from(
+        new Set(
+          manifest.dataRequirements
+            .filter((r) => r && typeof r === 'object' && typeof r.id === 'string' && r.id.trim())
+            .map((r) => r.id.trim()),
+        ),
+      )
+    : [];
 
   return {
     id: packId,
     name: manifest.name || packId,
     packVersionDir: versionDir,
+    declaredDatasetSlots,
     ...(extensionModulePath
       ? {
           extensionModuleUrl: `/thoughtdag/domain-packs/${packId}/extension.mjs`,

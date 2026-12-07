@@ -274,6 +274,7 @@ export interface PreparedThoughtTurn {
 export interface CanvasRedactionGateOptions {
   required: boolean;
   confirmed?: boolean;
+  confirmedTextHash?: string;
   blockedSourceNodeIds?: readonly string[];
   extraTerms?: readonly string[];
   workspacePath?: string | null;
@@ -319,6 +320,8 @@ export interface SendDshTurnOptions {
 export interface DispatchCanvasRequestOptions {
   ports?: TurnLifecyclePorts;
   materialsHost?: MaterialsHost;
+  quickTaskId?: string | null;
+  redactionGate?: CanvasRedactionGateOptions;
 }
 
 export interface RequestBranchSendOptions {

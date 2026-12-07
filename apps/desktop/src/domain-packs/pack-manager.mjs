@@ -15,12 +15,12 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   CONFINED_MEDIA_MAX_BYTES,
   PANEL_MIME_TYPES,
-  checkConfinedAssetSize,
 } from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import { readConfinedRootAsset } from '../../../../packages/workbench-protocols/src/confined-asset-fs.mjs';
 import { DOMAIN_INDEX_MAX_BYTES } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { parseMarkdownFrontmatter } from '../../../../packages/workbench-protocols/src/frontmatter.mjs';
 import {
@@ -48,10 +48,7 @@ function sha256FileStream(filePath) {
 
 const STATE_SCHEMA_VERSION = 1;
 
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-
-export { PANEL_MIME_TYPES };
+export { PANEL_MIME_TYPES, readConfinedRootAsset };
 
 export class PackManagerError extends Error {
   constructor(code, message) {
@@ -500,139 +497,6 @@ export async function validateDatasetRequirement(requirement, binding) {
     status: 'ok',
     resolvedPath: realDirRoot,
     schemaVersion: extractedSchemaVersion,
-  };
-}
-
-/**
- * Strictly confined, symlink-rejecting, byte-capped read beneath an authorized
- * directory root (`panel/`, validated dataset slot root, or registered workspace root).
- */
-export async function readConfinedRootAsset({
-  rootDir,
-  segments,
-  mimeType,
-  maxBytes = CONFINED_MEDIA_MAX_BYTES,
-  headOnly = false,
-}) {
-  if (typeof rootDir !== 'string' || !rootDir.trim() || CONTROL_CHAR_RE.test(rootDir)) {
-    return { ok: false, status: 403, reason: 'unsafe_root' };
-  }
-  const trimmedRoot = rootDir.trim();
-  if (!isAbsolute(trimmedRoot)) {
-    return { ok: false, status: 403, reason: 'unsafe_root' };
-  }
-  const resolvedRootInput = resolve(trimmedRoot);
-  if (dirname(resolvedRootInput) === resolvedRootInput) {
-    return { ok: false, status: 403, reason: 'unsafe_root' };
-  }
-  if (!Array.isArray(segments) || segments.length === 0) {
-    return { ok: false, status: 404, reason: 'not_found' };
-  }
-
-  let rootLst;
-  try {
-    rootLst = await lstat(resolvedRootInput);
-  } catch (err) {
-    if (err?.code === 'ENOENT') return { ok: false, status: 404, reason: 'root_not_found' };
-    return { ok: false, status: 403, reason: 'unsafe_root' };
-  }
-  if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
-    return { ok: false, status: 403, reason: 'unsafe_root' };
-  }
-
-  let realRoot;
-  try {
-    realRoot = await realpath(resolvedRootInput);
-  } catch {
-    return { ok: false, status: 403, reason: 'unsafe_root' };
-  }
-  if (dirname(realRoot) === realRoot) {
-    return { ok: false, status: 403, reason: 'unsafe_root' };
-  }
-
-  let cur = realRoot;
-  let leafStat = null;
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i];
-    if (
-      typeof seg !== 'string' ||
-      !seg ||
-      seg === '.' ||
-      seg === '..' ||
-      seg.includes('/') ||
-      seg.includes('\\') ||
-      CONTROL_CHAR_RE.test(seg)
-    ) {
-      return { ok: false, status: 403, reason: 'escape' };
-    }
-    const next = resolve(cur, seg);
-    if (next !== cur + sep + seg) {
-      return { ok: false, status: 403, reason: 'escape' };
-    }
-    let st;
-    try {
-      st = await lstat(next);
-    } catch (err) {
-      if (err?.code === 'ENOENT') return { ok: false, status: 404, reason: 'not_found' };
-      return { ok: false, status: 403, reason: 'stat_failed' };
-    }
-    if (st.isSymbolicLink()) {
-      return { ok: false, status: 403, reason: 'symlink' };
-    }
-    if (i < segments.length - 1) {
-      if (!st.isDirectory()) return { ok: false, status: 403, reason: 'not_directory' };
-    } else {
-      if (!st.isFile()) return { ok: false, status: 403, reason: 'not_file' };
-      leafStat = st;
-    }
-    cur = next;
-  }
-
-  let realTarget;
-  try {
-    realTarget = await realpath(cur);
-  } catch {
-    return { ok: false, status: 404, reason: 'not_found' };
-  }
-  if (!realTarget.startsWith(realRoot + sep)) {
-    return { ok: false, status: 403, reason: 'escape' };
-  }
-
-  const preSize = checkConfinedAssetSize(leafStat.size, maxBytes);
-  if (!preSize.ok) {
-    return { ok: false, status: preSize.status, reason: preSize.reason };
-  }
-
-  if (headOnly) {
-    return {
-      ok: true,
-      status: 200,
-      body: null,
-      byteLength: leafStat.size,
-      mimeType: mimeType || 'application/octet-stream',
-      target: realTarget,
-    };
-  }
-
-  let body;
-  try {
-    body = await readFile(realTarget);
-  } catch (err) {
-    if (err?.code === 'ENOENT') return { ok: false, status: 404, reason: 'not_found' };
-    return { ok: false, status: 403, reason: 'read_failed' };
-  }
-  const postSize = checkConfinedAssetSize(body.length, maxBytes);
-  if (!postSize.ok) {
-    return { ok: false, status: postSize.status, reason: postSize.reason };
-  }
-
-  return {
-    ok: true,
-    status: 200,
-    body,
-    byteLength: body.length,
-    mimeType: mimeType || 'application/octet-stream',
-    target: realTarget,
   };
 }
 

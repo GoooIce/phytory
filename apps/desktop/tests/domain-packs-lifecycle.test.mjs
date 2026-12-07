@@ -623,3 +623,59 @@ test('resolveConfinedAsset fails closed in safeMode and when a pack is disabled 
   assert.equal(disabledDs.ok, false);
   assert.equal(disabledDs.status, 403);
 });
+
+test('getOverlayContribution propagates declaredDatasetSlots from manifest.dataRequirements (defaulting to [])', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'd6-overlay-slots-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = makeTestPackDirs(root);
+
+  const packWithSlotsArchive = join(root, 'with-slots-1.0.0.phytorypack');
+  await writeFile(
+    packWithSlotsArchive,
+    buildPackBuffer({
+      packId: 'with-slots-pack',
+      name: 'With Slots Pack',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      isolatedPanels: [{ id: 'with-slots-panel', entry: 'panel/index.html' }],
+      dataRequirements: [
+        { id: 'primary-atlas', required: true, requiredFiles: ['info.json'] },
+        { id: 'optional-ref', required: false },
+      ],
+    }),
+  );
+
+  const packNoSlotsArchive = join(root, 'no-slots-1.0.0.phytorypack');
+  await writeFile(
+    packNoSlotsArchive,
+    buildPackBuffer({
+      packId: 'no-slots-pack',
+      name: 'No Slots Pack',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      isolatedPanels: [{ id: 'no-slots-panel', entry: 'panel/index.html' }],
+    }),
+  );
+
+  const dsDir = join(root, 'ds');
+  await mkdir(dsDir, { recursive: true });
+  await writeFile(join(dsDir, 'info.json'), '{"ok":true}\n', 'utf8');
+
+  const ctrl = createDomainPackController({ dirs });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  assert.equal((await ctrl.importArchive({ archivePath: packWithSlotsArchive, confirmed: true })).ok, true);
+  assert.equal((await ctrl.importArchive({ archivePath: packNoSlotsArchive, confirmed: true })).ok, true);
+  assert.equal(
+    (await ctrl.bindDataset({ packId: 'with-slots-pack', requirementId: 'primary-atlas', directoryPath: dsDir })).ok,
+    true,
+  );
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+
+  const overlay = ctrl.getOverlayContribution();
+  const withSlotsEntry = overlay.domainExtensions.find((entry) => entry.id === 'with-slots-pack');
+  const noSlotsEntry = overlay.domainExtensions.find((entry) => entry.id === 'no-slots-pack');
+  assert.ok(withSlotsEntry, 'with-slots-pack must be present in overlay.domainExtensions');
+  assert.ok(noSlotsEntry, 'no-slots-pack must be present in overlay.domainExtensions');
+  assert.deepEqual(withSlotsEntry.declaredDatasetSlots, ['primary-atlas', 'optional-ref']);
+  assert.deepEqual(noSlotsEntry.declaredDatasetSlots, []);
+});
