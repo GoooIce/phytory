@@ -4,8 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const WORKBENCH_DIR = join(REPO_ROOT, 'workbench');
+const WORKBENCH_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ESLINT_BIN = join(
   WORKBENCH_DIR,
   'node_modules',
@@ -13,7 +12,16 @@ const ESLINT_BIN = join(
   process.platform === 'win32' ? 'eslint.cmd' : 'eslint',
 );
 
-function lintTsxSnippet(code) {
+interface EslintMessage {
+  ruleId?: string | null;
+  message: string;
+}
+
+interface EslintFileResult {
+  messages: EslintMessage[];
+}
+
+function lintTsxSnippet(code: string): { exitCode: number; results: EslintFileResult[] } {
   try {
     const stdout = execFileSync(
       ESLINT_BIN,
@@ -25,11 +33,12 @@ function lintTsxSnippet(code) {
         stdio: ['pipe', 'pipe', 'pipe'],
       },
     );
-    return { exitCode: 0, results: JSON.parse(stdout) };
-  } catch (err) {
+    return { exitCode: 0, results: JSON.parse(stdout) as EslintFileResult[] };
+  } catch (err: unknown) {
+    const execErr = err as { status?: number; stdout?: string | Buffer };
     return {
-      exitCode: typeof err?.status === 'number' ? err.status : 1,
-      results: JSON.parse(String(err?.stdout || '[]')),
+      exitCode: typeof execErr?.status === 'number' ? execErr.status : 1,
+      results: JSON.parse(String(execErr?.stdout || '[]')) as EslintFileResult[],
     };
   }
 }
