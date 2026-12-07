@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import {
   apply as applyDomainModeScopePlugin,
 } from './domain-mode-scope-plugin.mjs'
+import { registerDomainPackMcpPreExecuteGuard } from './domain-pack-mcp.mjs'
 import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import {
   DYNAMIC_SKILL_AUDIT_PATH,
@@ -1529,3 +1530,223 @@ test('Canvas & brand-new Session /mount followed by handleDynamicSkillPreStep wi
   assert.ok(consumedWithoutPreStepTurnKey, 'rec.sessionId === null must match when pre-step has no turnKey')
   assert.equal(consumedWithoutPreStepTurnKey.quickTaskGuidance?.quickTaskId, 'qt-e2e')
 })
+
+test(
+  'cross-seam baseline: POST /mount -> fresh rpcId agent/pre-step -> scoped tools/pre-execute enforces declared read-only auto-allow and fails closed on undeclared or cross-preset calls',
+  { skip: !dshHarnessPkg && 'dsh runtime package not installed' },
+  async (t) => {
+    const require = createRequire(dshHarnessPkg)
+    const { Context } = await import(require.resolve('@deepseek-ai/cordis'))
+    const { bindScopeParent, createScope } = await import(require.resolve('@deepseek-ai/dsh-scope'))
+    const { createUserMessage } = await import(require.resolve('@deepseek-ai/dsh-llm'))
+    const { renderSkillContent } = await import(require.resolve('@deepseek-ai/dsh-skill'))
+    const { default: SystemPrompt } = await import(require.resolve('@deepseek-ai/dsh-system-prompt'))
+    const { default: ToolRuntime } = await import(require.resolve('@deepseek-ai/dsh-tools'))
+
+    const root = await mkdtemp(join(tmpdir(), 'dsh-cross-seam-baseline-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+
+    const mock = await startMockDecisionServer(t, (record, res) => {
+      if (record.method === 'GET' && record.url === '/v1/models') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ data: [{ id: 'mock-decider', kind: 'decision', native_endpoints: ['/v1/decisions'] }] }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        answers: { 'mount_neutral-skill-002': { probability: 0.92 } },
+        usage: { prompt_tokens: 30, completion_tokens: 8 },
+      }))
+    })
+
+    const { extensionEntry } = await createSyntheticDomainPack(root, {
+      skillCount: 2,
+      quickTasks: [
+        {
+          id: 'qt-seam',
+          group: 'subdomain-01',
+          groupLabel: '子域 1',
+          title: '跨接缝回归任务',
+          displayPrompt: 'Run cross-seam verification.',
+          inputMode: 'topic',
+          entrySkill: 'neutral-skill-001',
+          conditionalSkills: [{ skill: 'neutral-skill-002', when: 'When verification is requested' }],
+        },
+      ],
+    })
+    extensionEntry.mcpServers = [
+      {
+        serverName: 'seam_srv',
+        transport: 'stdio',
+        endpointScope: 'local_stdio',
+        requiresRemoteAuthorization: false,
+        runtime: 'node',
+        entry: 'mcp/stub.mjs',
+        readOnly: true,
+        enabled: true,
+        remoteAuthorized: false,
+        active: true,
+        declaredTools: [{ name: 'seam_lookup', readOnly: true, summary: 'Read-only lookup' }],
+      },
+    ]
+
+    const runtime = createDomainPackHostRuntime({ domainExtensions: [extensionEntry] })
+    t.after(() => runtime.dispose())
+    await runtime.loadCatalog()
+
+    const ctx = new Context()
+    t.after(async () => { await ctx.fiber.dispose() })
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    const approvalRequests = []
+    ctx.provide('approval', {
+      async request(req) {
+        approvalRequests.push(req)
+        return 'rejected'
+      },
+    })
+    const stubOutput = {
+      schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+      render: (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] }),
+    }
+    ctx.tools.register({
+      name: 'mcp__seam_srv__seam_lookup',
+      description: 'Declared read-only lookup',
+      parameters: { type: 'object', properties: { q: { type: 'string' } } },
+      output: stubOutput,
+      async execute() { return { ok: true } },
+    })
+    ctx.tools.register({
+      name: 'mcp__seam_srv__undeclared_dynamic_tool',
+      description: 'Undeclared dynamic tool',
+      parameters: { type: 'object', properties: {} },
+      output: stubOutput,
+      async execute() { return { ok: true } },
+    })
+    const domainPresetKey = { id: 'neutral-mode', preset: 'neutral-mode' }
+    const standardPresetKey = { id: 'standard', preset: 'standard' }
+    const domainScope = createScope(ctx, domainPresetKey)
+    const standardScope = createScope(ctx, standardPresetKey)
+
+    const service = createDynamicSkillMountingService(
+      createMockCtx({ magpieBaseUrl: mock.baseOrigin }),
+      {
+        domainRuntime: runtime,
+        auditFile: join(root, 'dynamic-audit.jsonl'),
+        renderSkillContent,
+        createUserMessage,
+      },
+    )
+    runtime.setDynamicSkillMountingService(service)
+    const mountHandler = createDynamicSkillMountingHandler(
+      createMockCtx({ magpieBaseUrl: mock.baseOrigin }),
+      { domainRuntime: runtime },
+      service,
+    )
+
+    registerDomainPackMcpPreExecuteGuard(ctx, {
+      domainRuntime: runtime,
+      stateDir: join(root, 'state'),
+    })
+    registerDomainPackMcpPreExecuteGuard(domainScope.ctx, {
+      domainRuntime: runtime,
+      presetId: 'neutral-mode',
+      stateDir: join(root, 'state'),
+    })
+    applyDomainModeScopePlugin(domainScope.ctx, {
+      domainRuntime: runtime,
+      packId: 'neutral-pack',
+      packName: 'Pack neutral-pack',
+      presetId: 'neutral-mode',
+      basePreset: 'standard',
+      skillMounting: 'dynamic',
+    })
+
+    // 1. Stage via HTTP /mount (no turnKey, matching frontend pre-submit)
+    const promptText = 'Run cross-seam verification on neutral sample.'
+    const mountRes = await apiJson(mountHandler, `/thoughtdag${DYNAMIC_SKILL_MOUNT_PATH}`, {
+      method: 'POST',
+      body: {
+        sessionId: 'sess-seam-1',
+        agentPreset: 'neutral-mode',
+        prompt: promptText,
+        quickTaskId: 'qt-seam',
+      },
+    })
+    assert.equal(mountRes.status, 200)
+    assert.equal(mountRes.json.phase, 'mounted')
+
+    // 2. Real Cordis agent/pre-step with a fresh rpcId consumes staged entry once
+    const domainAgent = {
+      id: 'sess-seam-1',
+      session: { id: 'sess-seam-1', preset: 'neutral-mode' },
+      ctx: null,
+    }
+    const domainAgentScope = createScope(ctx, domainAgent)
+    domainAgent.ctx = domainAgentScope.ctx
+    bindScopeParent(domainAgent, domainPresetKey)
+
+    const userMsg = createUserMessage({
+      content: [{ type: 'text', text: promptText }],
+      source: { kind: 'user', rpcId: 'rpc-fresh-seam-77' },
+    })
+    const stepOut = await domainScope.ctx.waterfall(
+      'agent/pre-step',
+      {
+        agent: domainAgent,
+        messages: [userMsg],
+        turn: 1,
+        step: 1,
+        signal: new AbortController().signal,
+      },
+      async () => ({ kind: 'enter', messages: [userMsg] }),
+    )
+    assert.equal(stepOut.kind, 'enter')
+    assert.deepEqual(
+      stepOut.messages.filter((m) => m.source?.kind === 'skill-invocation').map((m) => m.source.name),
+      ['neutral-skill-001', 'neutral-skill-002'],
+    )
+    assert.equal(service.stagedCount(), 0)
+
+    // 3. Real dsh-tools execute + tools/pre-execute guard on the same domain agent vs standard agent
+    const allowDeclared = await ctx.tools.execute({
+      callId: 'seam-call-1',
+      name: 'mcp__seam_srv__seam_lookup',
+      arguments: { q: 'x' },
+      agent: domainAgent,
+      signal: new AbortController().signal,
+    })
+    assert.equal(allowDeclared.isError, false)
+    assert.equal(approvalRequests.length, 0, 'declared local stdio readOnly tool must auto-allow in domain preset')
+
+    const blockUndeclared = await ctx.tools.execute({
+      callId: 'seam-call-2',
+      name: 'mcp__seam_srv__undeclared_dynamic_tool',
+      arguments: {},
+      agent: domainAgent,
+      signal: new AbortController().signal,
+    })
+    assert.equal(blockUndeclared.isError, true)
+    assert.equal(approvalRequests.length, 1, 'undeclared dynamic tool must fail closed to approval')
+
+    const standardAgent = {
+      id: 'sess-std-1',
+      session: { id: 'sess-std-1', preset: 'standard' },
+      ctx: null,
+    }
+    const standardAgentScope = createScope(ctx, standardAgent)
+    standardAgent.ctx = standardAgentScope.ctx
+    bindScopeParent(standardAgent, standardPresetKey)
+
+    const blockCrossPreset = await ctx.tools.execute({
+      callId: 'seam-call-3',
+      name: 'mcp__seam_srv__seam_lookup',
+      arguments: { q: 'x' },
+      agent: standardAgent,
+      signal: new AbortController().signal,
+    })
+    assert.equal(blockCrossPreset.isError, true)
+    assert.equal(approvalRequests.length, 2, 'cross-preset domain MCP call in standard mode must fail closed to approval')
+    assert.ok(standardScope)
+  },
+)

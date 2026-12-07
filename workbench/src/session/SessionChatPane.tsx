@@ -16,6 +16,7 @@ import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/s
 import {
   isBuiltinPresetId,
   reconcilePendingQuickTask,
+  restoreSessionDraftOnError,
   type DomainModeTurnMountState,
 } from '../lib/domain-mode-mounting.ts';
 import {
@@ -902,7 +903,18 @@ export function SessionChatPane({
       }
     } catch (error) {
       setSendError(error instanceof Error ? error.message : '发送消息失败');
-      setDraft((prev) => prev || trimmed);
+      setDraft((prev) => {
+        const restored = restoreSessionDraftOnError({
+          currentDraft: prev,
+          currentPendingQuickTaskId: null,
+          submittedText: trimmed,
+          submittedQuickTaskId: activeQuickTaskId,
+        });
+        if (restored.pendingQuickTaskId) {
+          setPendingQuickTaskId((prevQt) => prevQt ?? restored.pendingQuickTaskId);
+        }
+        return restored.draft;
+      });
     } finally {
       activeTurnRef.current = null;
       setSending(false);

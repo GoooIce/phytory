@@ -72,7 +72,7 @@ const box = await page.evaluate(() => {
 // Guard finite coordinates before calling page.mouse.move / click / down / up.
 ```
 
-When interacting with repeated controls (such as identical row or toolbar buttons), target unique `data-*` selectors or a snapshot `ref` so `ego-browser` resolves a single element cleanly without `ElementResolutionError`.
+When interacting with repeated controls (such as identical row or toolbar buttons), target unique `data-*` selectors or a snapshot `ref` so `ego-browser` resolves a single element cleanly without `ElementResolutionError`. After route, presentation-mode, or isolated-panel preset transitions, take a fresh snapshot or re-query elements instead of reusing pre-transition `ref` handles (prevents `element is not connected`).
 
 ## 4. Capture screenshots and clean up
 
@@ -83,3 +83,16 @@ await page.screenshot({ path: '/absolute/path/to/01-state.png' });
 ```
 
 Inspect every captured screenshot with `read_file` before reporting done. During CSS polish iterations, run the fast gate (`npm --prefix workbench run build && node scripts/check_design_tokens.mjs && make workbench-lint`) between captures and save the full `make check` for once after visual verification passes. When cleaning up, finish only the temporary verification script's printed `taskSpaceId` (`keep: []`) so existing user-retained preview spaces remain untouched, terminate the background server task, and delete the `/tmp/phytory-verify-*` directories.
+
+## 5. Preview an external `.phytorypack` domain pack
+
+To visually verify an external `.phytorypack` (and optional read-only dataset slots) inside the live workbench without writing ad-hoc overlay scripts, build the workbench bundle (`npm --prefix workbench run build`) and launch the neutral preview runner as a background daemon (`WaitMsBeforeAsync: 5000`, `IsDaemon: true`):
+
+```bash
+rtk bypass node scripts/preview_domain_pack.mjs \
+  --pack /abs/path/to/dist/<packId>-<semver>.phytorypack \
+  --bind <slotId>=/abs/path/to/dataset-dir \
+  --port 3095
+```
+
+Read the printed `dsh web: http://127.0.0.1:3095/?token=...` URL from the daemon log and navigate `ego-browser` to it. Stopping the daemon cleans up its temporary `PHYTORY_DATA_DIR` automatically (pass `--overlay-only` to inspect the generated overlay without starting `dsh`).
