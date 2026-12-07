@@ -215,6 +215,12 @@ export function WorkbenchApp() {
   const sessionStageSlice = useSessionStageStore(
     (state) => state.byWorkspace[stageWorkspaceKey(sessionModeWorkspaceId)] ?? EMPTY_WORKSPACE_STAGE_SLICE,
   );
+  const isStagePresenting = route === 'session' && sessionStageSlice.presentationMode === true;
+  useEffect(() => {
+    if (route !== 'session' && sessionStageSlice.presentationMode) {
+      useSessionStageStore.getState().setPresentationMode(sessionModeWorkspaceId, false);
+    }
+  }, [route, sessionModeWorkspaceId, sessionStageSlice.presentationMode]);
   const sessionStageCounts = useMemo(() => {
     const presetIds = new Set<string>(domainReportPresets.map((preset) => preset.id));
     let artifacts = 0;
@@ -324,10 +330,11 @@ export function WorkbenchApp() {
   return (
     <WorkbenchCopilotProvider>
     <div
-      className={`wb-shell${presentation ? ' is-presenting' : ''}`}
+      className={`wb-shell${presentation ? ' is-presenting' : ''}${isStagePresenting ? ' is-stage-presenting' : ''}`}
       data-workbench-shell=""
       data-paper={paper}
       data-workbench-presentation={presentation ? 'on' : 'off'}
+      data-stage-presentation={isStagePresenting ? 'on' : 'off'}
       data-workbench-route={route}
       data-workbench-selected={selectedId ?? ''}
       data-workbench-selected-count={selectedIds.length}

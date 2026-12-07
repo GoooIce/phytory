@@ -849,8 +849,9 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
 }
 
 /**
- * Fail-closed validator for IsolatedDomainPanel read-only return postMessages (ADR-0020).
- * Whitelists ONLY `phytory:stage-select`, `phytory:stage-cite`, `phytory:stage-send-canvas`.
+ * Fail-closed validator for IsolatedDomainPanel read-only return postMessages (ADR-0020 / ADR-0022).
+ * Whitelists ONLY `phytory:stage-select`, `phytory:stage-cite`, `phytory:stage-send-canvas`,
+ * and `phytory:stage-presentation`.
  * Rejects `phytory:send-prompt`, write flags, auto-send flags, HTML/JS, prototype pollution,
  * and oversized payloads.
  */
@@ -1016,6 +1017,37 @@ export function validateIsolatedPanelReturnMessage(rawMessage, options = {}) {
         panelId,
         citation,
         ...(draftPrompt ? { draftPrompt } : {}),
+        readOnly: true,
+      },
+    };
+  }
+
+  if (type === 'phytory:stage-presentation') {
+    for (const k of Object.keys(rawMessage)) {
+      if (!['type', 'panelId', 'active', 'notice', 'readOnly'].includes(k)) {
+        return { ok: false, error: `phytory:stage-presentation contains unsupported field "${k}"` };
+      }
+    }
+    if (rawMessage.readOnly !== undefined && rawMessage.readOnly !== true) {
+      return { ok: false, error: 'phytory:stage-presentation.readOnly must be true when provided' };
+    }
+    if (typeof rawMessage.active !== 'boolean') {
+      return { ok: false, error: 'phytory:stage-presentation requires a boolean active field' };
+    }
+    let notice;
+    if (rawMessage.notice !== undefined) {
+      notice = cleanShortString(rawMessage.notice, 200);
+      if (!notice) {
+        return { ok: false, error: 'phytory:stage-presentation.notice must be a safe non-empty string within 200 characters' };
+      }
+    }
+    return {
+      ok: true,
+      event: {
+        type: 'phytory:stage-presentation',
+        panelId,
+        active: rawMessage.active,
+        ...(notice ? { notice } : {}),
         readOnly: true,
       },
     };

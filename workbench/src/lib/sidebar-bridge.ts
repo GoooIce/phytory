@@ -12,6 +12,7 @@ import {
 import { DEFAULT_CANVAS_TITLE, type ProjectMeta, type TitleSource } from './model.ts';
 import { buildDeterministicCanvasTitleFallback, getTitleActionHandlers } from './title-actions.ts';
 import { useWorkbench } from '../store.ts';
+import { stageWorkspaceKey, useSessionStageStore } from './session-stage-store.ts';
 import { sessionLabel } from './session-label.ts';
 import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
@@ -49,6 +50,7 @@ export interface WorkbenchModeSnapshot {
   sessionId: string | null;
   workspaceId: string | null;
   workspaceFilter: string;
+  stagePresentation: boolean;
 }
 
 function projectRow(
@@ -164,6 +166,12 @@ export function setSidebarWorkspaceFilter(workspaceId: string): void {
   }
 }
 
+function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
+  if (state.route !== 'session') return false;
+  const slice = useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(state.sessionModeWorkspaceId)];
+  return slice?.presentationMode === true;
+}
+
 export function readWorkbenchMode(): WorkbenchModeSnapshot {
   const state = useWorkbench.getState();
   return {
@@ -171,21 +179,37 @@ export function readWorkbenchMode(): WorkbenchModeSnapshot {
     sessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
     workspaceId: state.sessionModeWorkspaceId,
     workspaceFilter: state.sidebarWorkspaceFilter,
+    stagePresentation: readStagePresentationActive(state),
   };
 }
 
 export function subscribeWorkbenchMode(listener: () => void): () => void {
-  return useWorkbench.subscribe((state, previous) => {
+  let lastStagePresentation = readStagePresentationActive(useWorkbench.getState());
+  const offWorkbench = useWorkbench.subscribe((state, previous) => {
+    const nextStagePresentation = readStagePresentationActive(state);
     if (
       state.route !== previous.route
       || state.sessionModeSessionId !== previous.sessionModeSessionId
       || state.sessionModeWorkspaceId !== previous.sessionModeWorkspaceId
       || state.sidebarWorkspaceFilter !== previous.sidebarWorkspaceFilter
       || state.reading.session?.id !== previous.reading.session?.id
+      || nextStagePresentation !== lastStagePresentation
     ) {
+      lastStagePresentation = nextStagePresentation;
       listener();
     }
   });
+  const offStage = useSessionStageStore.subscribe(() => {
+    const nextStagePresentation = readStagePresentationActive(useWorkbench.getState());
+    if (nextStagePresentation !== lastStagePresentation) {
+      lastStagePresentation = nextStagePresentation;
+      listener();
+    }
+  });
+  return () => {
+    offWorkbench();
+    offStage();
+  };
 }
 
 // Write verbs. The workbench panel may be unmounted while the sidebar is up,

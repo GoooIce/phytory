@@ -16,6 +16,7 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand';
 import {
   BASE_STAGE_VIEWS,
   canonicalizeReportFilters,
+  containsUnsafeHtmlOrScript,
   normalizeReportStageCard,
   validateIsolatedPanelReturnMessage,
   type FocusedEntityRef,
@@ -55,6 +56,7 @@ import {
   createPendingRefreshBatch,
   defaultSharedFilterValues,
   hasRenderedPayload,
+  isIsolatedPanelCard,
   isQueryablePresetCard,
   mergeCardsPreservingState,
   mergeStageRefreshChange,
@@ -163,6 +165,28 @@ interface CachedReportSnapshot {
   fetchedAt: number;
   stale: boolean;
   latestFingerprint?: string | null;
+}
+
+export function selectPrimaryPresentationCardId(cards: readonly ReportStageCard[]): string | null {
+  if (cards.length === 0) return null;
+  const readyIsolated = cards.find((card) => isIsolatedPanelCard(card) && card.status === 'ready');
+  if (readyIsolated) return readyIsolated.id;
+  const anyIsolated = cards.find((card) => isIsolatedPanelCard(card));
+  if (anyIsolated) return anyIsolated.id;
+  const firstReady = cards.find((card) => card.status === 'ready');
+  return (firstReady ?? cards[0])?.id ?? null;
+}
+
+// eslint-disable-next-line no-control-regex
+const PRESENTATION_NOTICE_CTRL_RE = /[\u0000-\u001F\u007F]/;
+
+function sanitizePresentationNotice(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  if (PRESENTATION_NOTICE_CTRL_RE.test(trimmed)) return null;
+  if (containsUnsafeHtmlOrScript(trimmed)) return null;
+  return trimmed;
 }
 
 function updateSlice(
@@ -1208,6 +1232,18 @@ export function createSessionStageStore(
         return { handled: true, event: verified };
       }
 
+      if (verified.type === 'phytory:stage-presentation') {
+        if (verified.active) {
+          get().setPresentationMode(workspaceId, true, {
+            reportId: card.id,
+            notice: verified.notice ?? null,
+          });
+        } else {
+          get().setPresentationMode(workspaceId, false);
+        }
+        return { handled: true, event: verified };
+      }
+
       // phytory:stage-send-canvas
       const snapshotCard = buildCardFromIsolatedPanelSendCanvas(card, verified, get().getWorkspaceSlice(workspaceId));
       if (!snapshotCard) {
@@ -1234,6 +1270,46 @@ export function createSessionStageStore(
           ...(shouldResetCategory ? { category: 'overview' as const } : {}),
         };
       }));
+    },
+
+    setPresentationMode(workspaceId, active, options) {
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        if (!active) {
+          if (!prev.presentationMode && prev.presentationNotice === null) return prev;
+          return {
+            ...prev,
+            presentationMode: false,
+            presentationNotice: null,
+          };
+        }
+        const explicitId = typeof options?.reportId === 'string' && options.reportId.trim()
+          ? options.reportId.trim()
+          : null;
+        let nextFocusedId = explicitId ?? prev.focusedReportId;
+        if (!nextFocusedId) {
+          const visible = resolveVisibleStageCards(prev);
+          nextFocusedId = selectPrimaryPresentationCardId(visible)
+            ?? selectPrimaryPresentationCardId(prev.cards);
+        }
+        const target = nextFocusedId ? prev.cards.find((c) => c.id === nextFocusedId) : null;
+        const shouldResetCategory = target ? !cardMatchesStageCategory(target, prev.category) : false;
+        const hasNoticeOption = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'notice'));
+        const nextNotice = hasNoticeOption
+          ? sanitizePresentationNotice(options?.notice)
+          : (prev.presentationMode ? prev.presentationNotice : null);
+        return {
+          ...prev,
+          presentationMode: true,
+          presentationNotice: nextNotice,
+          focusedReportId: nextFocusedId,
+          ...(shouldResetCategory ? { category: 'overview' as const } : {}),
+        };
+      }));
+    },
+
+    togglePresentationMode(workspaceId, options) {
+      const current = get().getWorkspaceSlice(workspaceId);
+      get().setPresentationMode(workspaceId, !current.presentationMode, options);
     },
 
     togglePinReport(workspaceId, reportId, pinned) {

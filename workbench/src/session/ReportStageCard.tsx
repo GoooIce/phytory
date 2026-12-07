@@ -982,6 +982,7 @@ export function ReportStageCard({
       sharedFilters: resolvedCardSharedFilters,
       focusedEntity,
       excludeSemanticMissing: effectiveCardExcludeMissing,
+      presentationMode: false,
     }),
     [card.id, resolvedCardActiveFilters, resolvedCardSharedFilters, focusedEntity, effectiveCardExcludeMissing],
   );

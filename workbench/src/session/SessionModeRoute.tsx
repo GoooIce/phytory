@@ -1,15 +1,70 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';
 import {
   sendReportCardToCanvas,
   sendSessionTurnToCanvas,
 } from '../lib/session-canvas-handoff.ts';
-import { useSessionStageStore } from '../lib/session-stage-store.ts';
+import {
+  stageWorkspaceKey,
+  useSessionStageStore,
+} from '../lib/session-stage-store.ts';
 import type { SessionTurn } from '../lib/session-turns.ts';
 import { useWorkbench } from '../store.ts';
 import { SessionChatPane } from './SessionChatPane.tsx';
 import { WorkspaceReportStage } from './WorkspaceReportStage.tsx';
+
+export interface StagePresentationKeyEventLike {
+  key: string;
+  defaultPrevented: boolean;
+  isComposing?: boolean;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  target: EventTarget | { closest?: (selector: string) => unknown } | null;
+  composedPath?: () => unknown[];
+  preventDefault: () => void;
+}
+
+/**
+ * Pure Escape-key handler for Workspace Report Stage Presentation Mode (ADR-0022).
+ * Ignores IME composition, modified shortcuts, and already-handled events; if focus sits
+ * inside an open `<details>` filter popover, closes that disclosure first before exiting.
+ */
+export function handleStagePresentationKeyDown(
+  event: StagePresentationKeyEventLike,
+  onExit: () => void,
+): boolean {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  for (const node of path) {
+    if (
+      node
+      && typeof node === 'object'
+      && 'open' in node
+      && (node as { tagName?: string }).tagName?.toUpperCase() === 'DETAILS'
+      && (node as { open?: boolean }).open === true
+    ) {
+      (node as { open: boolean }).open = false;
+      event.preventDefault();
+      return false;
+    }
+  }
+
+  const target = event.target as { closest?: (selector: string) => { open?: boolean } | null } | null;
+  const openDetails = typeof target?.closest === 'function' ? target.closest('details[open]') : null;
+  if (openDetails && openDetails.open === true) {
+    openDetails.open = false;
+    event.preventDefault();
+    return false;
+  }
+
+  event.preventDefault();
+  onExit();
+  return true;
+}
 
 export interface SessionModeRouteProps {
   /** Optional override for report-to-canvas handoff (defaults to `sendReportCardToCanvas`). */
@@ -50,6 +105,34 @@ export function SessionModeRoute({
   const lastCanvasHandoff = useSessionStageStore((state) => state.lastCanvasHandoff);
   const recordCanvasHandoff = useSessionStageStore((state) => state.recordCanvasHandoff);
   const clearCanvasHandoff = useSessionStageStore((state) => state.clearCanvasHandoff);
+  const setPresentationMode = useSessionStageStore((state) => state.setPresentationMode);
+  const stageWsKey = stageWorkspaceKey(sessionModeWorkspaceId);
+  const stagePresentationMode = useSessionStageStore(
+    (state) => state.byWorkspace[stageWsKey]?.presentationMode === true,
+  );
+
+  // Auto-exit Presentation Mode cleanly when leaving Session Mode or switching workspace.
+  useEffect(() => {
+    const activeWorkspaceId = sessionModeWorkspaceId;
+    return () => {
+      const store = useSessionStageStore.getState();
+      if (store.getWorkspaceSlice(activeWorkspaceId).presentationMode) {
+        store.setPresentationMode(activeWorkspaceId, false);
+      }
+    };
+  }, [sessionModeWorkspaceId]);
+
+  // Parent-window Escape listener exits Presentation Mode (iframe Escape is bridged via phytory:stage-presentation).
+  useEffect(() => {
+    if (!stagePresentationMode || typeof window === 'undefined') return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      handleStagePresentationKeyDown(event, () => {
+        setPresentationMode(sessionModeWorkspaceId, false);
+      });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [stagePresentationMode, sessionModeWorkspaceId, setPresentationMode]);
 
   const isEn = locale === 'en';
   const canSendToCanvas = !readOnly && !presentation && !switchingProject;
@@ -201,8 +284,9 @@ export function SessionModeRoute({
 
   return (
     <div
-      className="wb-session-stage-shell"
+      className={`wb-session-stage-shell${stagePresentationMode ? ' is-stage-presenting' : ''}`}
       data-session-mode-route=""
+      data-stage-presentation={stagePresentationMode ? 'on' : 'off'}
       data-session-workspace-id={sessionModeWorkspaceId ?? ''}
       data-session-active-id={sessionModeSessionId ?? ''}
     >

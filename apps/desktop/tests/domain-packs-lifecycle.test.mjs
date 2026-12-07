@@ -576,3 +576,50 @@ test('bindDataset, setMcpServerState, and setEnabled fail closed when an install
   assert.equal(enableAfterManifestTamper.code, 'ERR_INTEGRITY_MISMATCH');
   assert.equal(await readFile(statePath, 'utf8'), stateBeforeTamper);
 });
+
+test('resolveConfinedAsset fails closed in safeMode and when a pack is disabled on boot', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'd6-confined-state-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = makeTestPackDirs(root);
+
+  const manifest = {
+    packId: 'gated-viewer',
+    name: 'Gated Viewer',
+    version: '1.0.0',
+    compatibleHostContract: '^2.0.0',
+    isolatedPanels: [{ id: 'p1', entry: 'panel/index.html' }],
+    dataRequirements: [{ id: 'ref-slot', required: true, requiredFiles: ['info.json'] }],
+  };
+  const archivePath = join(root, 'gated-1.0.0.phytorypack');
+  await writeFile(
+    archivePath,
+    buildPackBuffer(manifest, { 'panel/mesh.glb': Buffer.from([1, 2, 3, 4]) }),
+  );
+  const dsDir = join(root, 'ds');
+  await mkdir(dsDir, { recursive: true });
+  await writeFile(join(dsDir, 'info.json'), '{"ok":true}\n', 'utf8');
+
+  const ctrl = createDomainPackController({ dirs });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  assert.equal((await ctrl.importArchive({ archivePath, confirmed: true })).ok, true);
+  assert.equal((await ctrl.bindDataset({ packId: 'gated-viewer', requirementId: 'ref-slot', directoryPath: dsDir })).ok, true);
+
+  // Safe mode rejects panel & dataset confined routes
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: true });
+  const safePanel = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/mesh.glb');
+  assert.equal(safePanel.ok, false);
+  assert.equal(safePanel.status, 403);
+  const safeDs = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/datasets/ref-slot/info.json');
+  assert.equal(safeDs.ok, false);
+  assert.equal(safeDs.status, 403);
+
+  // Disabled pack rejects panel & dataset confined routes after boot
+  await ctrl.setEnabled({ packId: 'gated-viewer', enabled: false });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  const disabledPanel = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/mesh.glb');
+  assert.equal(disabledPanel.ok, false);
+  assert.equal(disabledPanel.status, 403);
+  const disabledDs = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/datasets/ref-slot/info.json');
+  assert.equal(disabledDs.ok, false);
+  assert.equal(disabledDs.status, 403);
+});

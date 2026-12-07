@@ -88,6 +88,7 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
     'phytory:stage-select',
     'phytory:stage-cite',
     'phytory:stage-send-canvas',
+    'phytory:stage-presentation',
   ]);
 });
 
@@ -941,7 +942,7 @@ test('validateStageAction supports 3 new base read-only actions and 3 new contro
   );
 });
 
-test('validateIsolatedPanelReturnMessage whitelists only 3 read-only events and rejects send-prompt, HTML, prototype pollution, and oversized payloads', () => {
+test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and rejects send-prompt, HTML, prototype pollution, and oversized payloads', () => {
   const selectOk = validateIsolatedPanelReturnMessage(
     {
       type: 'phytory:stage-select',
@@ -982,6 +983,80 @@ test('validateIsolatedPanelReturnMessage whitelists only 3 read-only events and 
     },
   });
   assert.equal(sendCanvasOk.ok, true, sendCanvasOk.ok ? '' : sendCanvasOk.error);
+
+  const presentEnterOk = validateIsolatedPanelReturnMessage(
+    {
+      type: 'phytory:stage-presentation',
+      panelId: 'network-mini',
+      active: true,
+      notice: '演示态 · 仅供展示参考',
+      readOnly: true,
+    },
+    { expectedPanelId: 'network-mini' },
+  );
+  assert.equal(presentEnterOk.ok, true, presentEnterOk.ok ? '' : presentEnterOk.error);
+  if (presentEnterOk.ok) {
+    assert.deepEqual(presentEnterOk.event, {
+      type: 'phytory:stage-presentation',
+      panelId: 'network-mini',
+      active: true,
+      notice: '演示态 · 仅供展示参考',
+      readOnly: true,
+    });
+  }
+
+  const presentExitOk = validateIsolatedPanelReturnMessage(
+    {
+      type: 'phytory:stage-presentation',
+      panelId: 'network-mini',
+      active: false,
+    },
+    { expectedPanelId: 'network-mini' },
+  );
+  assert.equal(presentExitOk.ok, true, presentExitOk.ok ? '' : presentExitOk.error);
+  if (presentExitOk.ok) {
+    assert.deepEqual(presentExitOk.event, {
+      type: 'phytory:stage-presentation',
+      panelId: 'network-mini',
+      active: false,
+      readOnly: true,
+    });
+  }
+
+  // Fail-closed rejections for phytory:stage-presentation
+  const badPresentationCases = [
+    { type: 'phytory:stage-presentation', panelId: 'network-mini' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: 'true' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: 1 },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: null },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '<script>alert(1)</script>' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '<img src=x onerror=alert(1)>' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'javascript:alert(1)' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '   ' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'x'.repeat(201) },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'line1\nline2' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: null },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, extraField: 'nope' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, readOnly: false },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, readOnly: 'true' },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, writesTruth: true },
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, autoSend: true },
+    JSON.parse('{"type":"phytory:stage-presentation","panelId":"network-mini","active":true,"__proto__":{"polluted":true}}'),
+  ];
+  for (const bad of badPresentationCases) {
+    assert.equal(
+      validateIsolatedPanelReturnMessage(bad, { expectedPanelId: 'network-mini' }).ok,
+      false,
+      `should reject malformed phytory:stage-presentation payload: ${JSON.stringify(bad)}`,
+    );
+  }
+  assert.equal(
+    validateIsolatedPanelReturnMessage(
+      { type: 'phytory:stage-presentation', panelId: 'other-panel', active: true, readOnly: true },
+      { expectedPanelId: 'network-mini' },
+    ).ok,
+    false,
+  );
 
   // Fail-closed rejections: phytory:send-prompt, write flags, HTML/JS, prototype pollution, oversized, mismatched panelId
   assert.equal(

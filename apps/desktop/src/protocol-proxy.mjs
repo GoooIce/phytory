@@ -5,6 +5,14 @@
  */
 import { extname } from 'node:path';
 import {
+  buildConfinedAssetResponseHeaders,
+  extractRawUrlPathname,
+  isAllowedConfinedAssetOrigin,
+  isAllowedConfinedAssetReferer,
+  isConfinedAssetRoutePathname,
+  parseConfinedAssetPathname,
+} from '../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import {
   DESKTOP_APP_ORIGIN,
   DESKTOP_APP_SCHEME,
   DESKTOP_SHELL_ORIGIN,
@@ -190,11 +198,24 @@ export async function forwardToLoopbackHost(
   return new Response(response.body, { status: response.status, headers: outgoing });
 }
 
+function confinedErrorResponse(status, extraHeaders = {}) {
+  return new Response(null, {
+    status,
+    headers: {
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      ...extraHeaders,
+    },
+  });
+}
+
 export function createDesktopProtocolHandler({
   shellDir,
   webRootDir = null,
   getHostSession, // () => { baseUrl, cookie } | null
   resolveDomainPackAsset = null, // async (packId, relPath) => { body, mimeType } | null
+  resolveConfinedAsset = null, // async (rawPathname, { resolveWorkspaceRootById, headOnly, parsedRoute }) => { ok, status, body, byteLength, mimeType, kind }
+  resolveWorkspaceRootById = null, // async (workspaceId) => string | null
   workbenchDevOrigin = null,
   fetchFn = globalThis.fetch,
 }) {
@@ -209,20 +230,70 @@ export function createDesktopProtocolHandler({
       return new Response('Forbidden origin', { status: 403 });
     }
 
-    // D6 isolated domain panels mounted under phytory-app://app/domain-packs/<packId>/<asset>
-    const domainPanelMatch = /^\/domain-packs\/([a-z0-9][a-z0-9-]{0,63})\/(.*)$/.exec(parsed.pathname);
-    if (domainPanelMatch && typeof resolveDomainPackAsset === 'function') {
-      const resolved = await resolveDomainPackAsset(domainPanelMatch[1], domainPanelMatch[2] || 'index.html');
-      if (resolved) {
+    // ADR-0022 Confined Asset Route (`phytory-app://app/domain-packs/<packId>/*`)
+    // Always fail closed here — never fall through to `forwardToLoopbackHost`.
+    const rawPathname = extractRawUrlPathname(request.url) ?? parsed.pathname;
+    if (isConfinedAssetRoutePathname(rawPathname) || isConfinedAssetRoutePathname(parsed.pathname)) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return confinedErrorResponse(405, { allow: 'GET, HEAD' });
+      }
+      const originHeader = request.headers.get('origin');
+      if (!isAllowedConfinedAssetOrigin(originHeader, DESKTOP_APP_ORIGIN)) {
+        return confinedErrorResponse(403);
+      }
+      if (!originHeader && !isAllowedConfinedAssetReferer(request.headers.get('referer'), DESKTOP_APP_ORIGIN)) {
+        return confinedErrorResponse(403);
+      }
+
+      const parsedRoute = parseConfinedAssetPathname(rawPathname);
+      if (!parsedRoute.ok) {
+        return confinedErrorResponse(parsedRoute.status);
+      }
+
+      if (typeof resolveConfinedAsset === 'function') {
+        const resolved = await resolveConfinedAsset(rawPathname, {
+          resolveWorkspaceRootById,
+          headOnly: request.method === 'HEAD',
+          parsedRoute,
+        });
+        if (!resolved || !resolved.ok) {
+          return confinedErrorResponse(resolved?.status || 404);
+        }
+        const byteLength =
+          typeof resolved.byteLength === 'number'
+            ? resolved.byteLength
+            : resolved.body?.byteLength;
+        const headers = buildConfinedAssetResponseHeaders({
+          mimeType: resolved.mimeType || parsedRoute.mimeType,
+          kind: resolved.kind || parsedRoute.kind,
+          byteLength,
+        });
         return new Response(request.method === 'HEAD' ? null : resolved.body, {
           status: 200,
-          headers: {
-            'content-type': resolved.mimeType || 'text/html; charset=utf-8',
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-          },
+          headers,
         });
       }
+
+      if (typeof resolveDomainPackAsset === 'function') {
+        if (parsedRoute.kind !== 'panel') {
+          return confinedErrorResponse(404);
+        }
+        const resolved = await resolveDomainPackAsset(parsedRoute.packId, parsedRoute.relPath);
+        if (!resolved) {
+          return confinedErrorResponse(404);
+        }
+        const headers = buildConfinedAssetResponseHeaders({
+          mimeType: resolved.mimeType || parsedRoute.mimeType,
+          kind: 'panel',
+          byteLength: resolved.body?.byteLength,
+        });
+        return new Response(request.method === 'HEAD' ? null : resolved.body, {
+          status: 200,
+          headers,
+        });
+      }
+
+      return confinedErrorResponse(404);
     }
 
     const session = getHostSession?.();
