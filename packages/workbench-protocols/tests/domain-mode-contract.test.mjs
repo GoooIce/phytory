@@ -360,6 +360,50 @@ test('validateDomainPackQuickTasksIndex validates structure and blocks dangling 
   );
   assert.equal(dupId.ok, false);
   assert.match(dupId.error, /duplicate/i);
+
+  // Optional redactionGate boolean declaration (ADR-0022, backward-compatible with 2.0.0)
+  const gated = validateDomainPackQuickTasksIndex(
+    [
+      {
+        id: 'qt-redacted',
+        group: 'diagnostics',
+        groupLabel: '诊断核查',
+        title: '脱敏摘要核查',
+        displayPrompt: '请先脱敏再核查记录',
+        inputMode: 'data',
+        redactionGate: true,
+      },
+      {
+        id: 'qt-plain',
+        group: 'diagnostics',
+        groupLabel: '诊断核查',
+        title: '普通核查',
+        displayPrompt: '请执行普通核查',
+        inputMode: 'topic',
+      },
+    ],
+    { declaredSkillNames: [] },
+  );
+  assert.equal(gated.ok, true);
+  assert.equal(gated.quickTasks[0].redactionGate, true);
+  assert.equal(Object.hasOwn(gated.quickTasks[1], 'redactionGate'), false);
+
+  const badGate = validateDomainPackQuickTasksIndex(
+    [
+      {
+        id: 'qt-bad-gate',
+        group: 'diagnostics',
+        groupLabel: '诊断核查',
+        title: '非法脱敏配置',
+        displayPrompt: 'Prompt',
+        inputMode: 'data',
+        redactionGate: 'true',
+      },
+    ],
+    { declaredSkillNames: [] },
+  );
+  assert.equal(badGate.ok, false);
+  assert.match(badGate.error, /redactionGate/i);
 });
 
 test('computeDomainModeStaticCapabilities aggregates zero-process counts and evaluateSkillDatasetReadiness computes dual-tier status', () => {

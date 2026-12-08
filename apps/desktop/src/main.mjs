@@ -310,6 +310,24 @@ export function startDesktopApp({
     }
   }
 
+  async function resolveWorkspaceRootById(workspaceId) {
+    if (!hostSession?.baseUrl || !workspaceId) return null;
+    try {
+      const url = new URL('/thoughtdag/api/phytory/status', hostSession.baseUrl);
+      url.searchParams.set('workspaceId', workspaceId);
+      const response = await fetchFn(url, {
+        headers: hostSession.cookie ? { cookie: hostSession.cookie } : {},
+      });
+      if (!response.ok) return null;
+      const payload = await response.json().catch(() => null);
+      return typeof payload?.workspacePath === 'string' && payload.workspacePath.trim()
+        ? payload.workspacePath.trim()
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   function registerIpcHandlers() {
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
       if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
@@ -410,23 +428,7 @@ export function startDesktopApp({
       ipcMain,
       isAllowedSender: (event) => isAllowedOriginSender(event, mainWindow),
       openPath: (targetPath) => shell.openPath(targetPath),
-      resolveWorkspaceRootById: async (workspaceId) => {
-        if (!hostSession?.baseUrl || !workspaceId) return null;
-        try {
-          const url = new URL('/thoughtdag/api/phytory/status', hostSession.baseUrl);
-          url.searchParams.set('workspaceId', workspaceId);
-          const response = await fetchFn(url, {
-            headers: hostSession.cookie ? { cookie: hostSession.cookie } : {},
-          });
-          if (!response.ok) return null;
-          const payload = await response.json().catch(() => null);
-          return typeof payload?.workspacePath === 'string' && payload.workspacePath.trim()
-            ? payload.workspacePath.trim()
-            : null;
-        } catch {
-          return null;
-        }
-      },
+      resolveWorkspaceRootById,
     });
 
     registerWizardSecretIpcHandlers({
@@ -660,6 +662,8 @@ export function startDesktopApp({
         shellDir: join(APP_ROOT, 'shell'),
         getHostSession: () => hostSession,
         resolveDomainPackAsset: (packId, relPath) => domainPackController.resolvePanelAsset?.(packId, relPath) ?? null,
+        resolveConfinedAsset: (rawPathname, options) => domainPackController.resolveConfinedAsset?.(rawPathname, options) ?? null,
+        resolveWorkspaceRootById,
         workbenchDevOrigin,
         fetchFn,
       }),

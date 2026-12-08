@@ -1,6 +1,8 @@
+import type { LocalRedactionWiredSource } from '../../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import {
   isCarryableThoughtNode,
   inspectCanvasDraft,
+  type CanvasQuestionDraft,
 } from '../canvas-drafts.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { getDomainPresets, isScientificPreset } from '../domain-extensions.ts';
@@ -9,7 +11,11 @@ import { localizePresetLabel } from '../execution-channel.ts';
 import { compileExecutionContext } from '../execution-context.ts';
 import { appendShortCodeLegendToPrompt } from '../inline-citations.ts';
 import { markUsedReferenceEdges } from '../materials/context-summary.ts';
-import { diffReferenceSourceNodePatch, reconcileWorkspaceReferences } from '../materials/reference-lifecycle.ts';
+import {
+  diffReferenceSourceNodePatch,
+  readReferenceSourceMetadata,
+  reconcileWorkspaceReferences,
+} from '../materials/reference-lifecycle.ts';
 import {
   collectWiredReferenceNodeIds,
   inspectReferenceSourcesForSubmission,
@@ -238,6 +244,61 @@ function isMaterialSourceNode(node: WorkbenchNode | undefined): boolean {
     || Boolean(node.data.researchExcerpt);
 }
 
+/**
+ * Collect wired Reference Source and Source Excerpt metadata participating in
+ * a Canvas draft turn so the Local Redaction Gate can detect and block raw
+ * media / binary nodes before prompt materialization (ADR-0022).
+ */
+export function collectCanvasWiredRedactionSources(
+  nodes: readonly WorkbenchNode[],
+  edges: readonly WorkbenchEdge[],
+  sourceNodeIds: readonly string[],
+  requestId?: string,
+): LocalRedactionWiredSource[] {
+  const wiredIds = collectWiredReferenceNodeIds(nodes, sourceNodeIds, edges, requestId);
+  const allIds = [...new Set([...sourceNodeIds, ...wiredIds])];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const sources: LocalRedactionWiredSource[] = [];
+
+  for (const id of allIds) {
+    const node = byId.get(id);
+    if (!node || node.data.archived) continue;
+    const excerptRaw = node.data.researchExcerpt;
+    if (excerptRaw && typeof excerptRaw === 'object') {
+      const excerpt = excerptRaw as Record<string, unknown>;
+      const excerptKind = typeof excerpt.kind === 'string' ? excerpt.kind : undefined;
+      const persistedPath = typeof excerpt.persistedPath === 'string' && excerpt.persistedPath.trim()
+        ? excerpt.persistedPath.trim()
+        : undefined;
+      const filename = typeof excerpt.filename === 'string' && excerpt.filename.trim()
+        ? excerpt.filename.trim()
+        : undefined;
+      sources.push({
+        nodeId: node.id,
+        title: node.data.question || filename || node.id,
+        ...(filename ? { name: filename } : {}),
+        ...(persistedPath ? { persistedPath } : {}),
+        ...(excerptKind ? { excerptKind } : {}),
+        kind: 'excerpt',
+      });
+      continue;
+    }
+    if (node.data.kind === 'file') {
+      const meta = readReferenceSourceMetadata(node);
+      sources.push({
+        nodeId: node.id,
+        title: meta.title,
+        name: meta.title,
+        ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
+        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
+        materialKind: meta.kind,
+        kind: 'file',
+      });
+    }
+  }
+  return sources;
+}
+
 export interface ReconcileAndGateReferenceSourcesInput {
   projectId: string;
   nodeId: string;
@@ -414,12 +475,19 @@ export async function prepareThoughtTurnInternal(
     throw new Error('请在原画布中保存并选择问题草稿');
   }
 
-  const effectiveSourceNodeIds = input.sourceNodeIds.length > 0
+  const rawSourceNodeIds = input.sourceNodeIds.length > 0
     ? [...new Set(input.sourceNodeIds)]
     : (targetNode.data.questionDraft?.sourceNodeIds
       ?? workingEdges
         .filter(edge => edge.target === input.nodeId && isContextEdge(edge))
         .map(edge => edge.source));
+  const excludeSourceSet = new Set(input.excludeSourceNodeIds ?? []);
+  const effectiveSourceNodeIds = excludeSourceSet.size > 0
+    ? rawSourceNodeIds.filter(id => !excludeSourceSet.has(id))
+    : rawSourceNodeIds;
+  const effectiveEdges = excludeSourceSet.size > 0
+    ? workingEdges.filter(edge => !(edge.target === input.nodeId && excludeSourceSet.has(edge.source)))
+    : workingEdges;
 
   const preset = input.track === 'structured'
     ? (input.preset?.trim() || (input.draft?.researchGoal ? 'research' : DEFAULT_DSH_PRESET))
@@ -444,23 +512,27 @@ export async function prepareThoughtTurnInternal(
   if (input.track === 'structured') {
     const draft = input.draft!;
     if (input.compiledSourceIds) {
-      structuredCompiledIds = [...input.compiledSourceIds];
+      structuredCompiledIds = input.compiledSourceIds.filter(id => !excludeSourceSet.has(id));
     } else {
       const checked = inspectCanvasDraft(draft, {
         projectId: input.projectId,
         requestId: input.nodeId,
         nodes: workingNodes,
-        edges: workingEdges,
+        edges: effectiveEdges,
       });
-      structuredCompiledIds = checked.compilation.sources.map(src => src.nodeId);
+      structuredCompiledIds = checked.compilation.sources
+        .map(src => src.nodeId)
+        .filter(id => !excludeSourceSet.has(id));
       structuredMaterialIds = checked.compilation.sources
-        .filter(src => src.layer === 'material')
+        .filter(src => src.layer === 'material' && !excludeSourceSet.has(src.nodeId))
         .map(src => src.nodeId);
     }
     const allSourceIds = [...new Set([...effectiveSourceNodeIds, ...structuredCompiledIds])];
     if (input.compiledSourceIds) {
       const nodeById = new Map(workingNodes.map(item => [item.id, item]));
-      structuredMaterialIds = allSourceIds.filter(id => isMaterialSourceNode(nodeById.get(id)));
+      structuredMaterialIds = allSourceIds.filter(
+        id => !excludeSourceSet.has(id) && isMaterialSourceNode(nodeById.get(id)),
+      );
     }
     strategy = {
       kind: 'create',
@@ -469,12 +541,12 @@ export async function prepareThoughtTurnInternal(
       passMode: allSourceIds.length > 0 ? 'output-citation' : 'root',
     };
   } else if (!isResumingSession) {
-    const resolved = resolveTurnSessionStrategy({
+      const resolved = resolveTurnSessionStrategy({
       nodeId: input.nodeId,
       targetPreset: preset,
       sourceNodeIds: effectiveSourceNodeIds,
       nodes: workingNodes,
-      edges: workingEdges,
+      edges: effectiveEdges,
       forceFork: targetNode.data.forceFork,
       branchParentNodeId: targetNode.data.questionDraft?.branchParentNodeId,
       contextPassMode: targetNode.data.questionDraft?.contextPassMode,
@@ -506,7 +578,7 @@ export async function prepareThoughtTurnInternal(
     driftedNodeIds = internalReconciled.driftedNodeIds;
     didAsyncPrep = false;
     const gateReport = inspectReferenceSourcesForSubmission(reconciledNodes, effectiveSourceNodeIds, {
-      edges: workingEdges,
+      edges: effectiveEdges,
       requestId: input.nodeId,
       workspaceId,
     });
@@ -520,7 +592,7 @@ export async function prepareThoughtTurnInternal(
         nodeId: input.nodeId,
         sourceNodeIds: effectiveSourceNodeIds,
         nodes: workingNodes,
-        edges: workingEdges,
+        edges: effectiveEdges,
         workspaceId,
       },
       ports,
@@ -541,6 +613,27 @@ export async function prepareThoughtTurnInternal(
 
   if (input.track === 'structured') {
     const draft = input.draft!;
+    if (excludeSourceSet.size > 0) {
+      const sanitizedDraft: CanvasQuestionDraft = {
+        ...draft,
+        sourceNodeIds: effectiveSourceNodeIds,
+        ...(draft.branchParentNodeId && excludeSourceSet.has(draft.branchParentNodeId)
+          ? { branchParentNodeId: undefined }
+          : {}),
+        ...(effectiveSourceNodeIds.length === 0 && draft.intent !== 'root'
+          ? { intent: 'root' }
+          : {}),
+      };
+      const sanitizedInspection = inspectCanvasDraft(sanitizedDraft, {
+        projectId: input.projectId,
+        requestId: input.nodeId,
+        nodes: effectiveNodes,
+        edges: effectiveEdges,
+      });
+      if (sanitizedInspection.compilation.text.trim()) {
+        promptText = sanitizedInspection.compilation.text;
+      }
+    }
     const materialNodes = effectiveNodes.filter(item => structuredMaterialIds.includes(item.id));
     const prepared = await prepareResearchSubmission(
       promptText,
@@ -551,7 +644,7 @@ export async function prepareThoughtTurnInternal(
       {
         projectId: input.projectId,
         host: ports.materials,
-        edges: workingEdges,
+        edges: effectiveEdges,
         requestId: input.nodeId,
         skipFlushAndReconcile: true,
         skipGate: true,
@@ -567,7 +660,7 @@ export async function prepareThoughtTurnInternal(
       effectiveNodes = effectiveNodes.map(item => byId.get(item.id) ?? item);
     }
     assertPostAwaitTargetWritable(ports, input, effectiveNodes);
-    consumedSourceIds = [...new Set([...draft.sourceNodeIds, ...structuredCompiledIds])];
+    consumedSourceIds = [...new Set([...effectiveSourceNodeIds, ...structuredCompiledIds])];
   } else if (!isResumingSession && strategy) {
     if (strategy.kind === 'create' && strategy.compileContext && effectiveSourceNodeIds.length > 0) {
       let datasetVersion: string | undefined;
@@ -583,18 +676,20 @@ export async function prepareThoughtTurnInternal(
         intent: effectiveSourceNodeIds.length > 1 ? 'fan-in' : 'branch',
         sourceNodeIds: effectiveSourceNodeIds,
         nodes: effectiveNodes,
-        edges: workingEdges,
+        edges: effectiveEdges,
         omitMaterials: true,
       });
       promptText = compiled.text || trimmedQuestion;
       consumedSourceIds = compiled.sources.map(src => src.nodeId);
-      const materialIds = compiled.sources.filter(src => src.layer === 'material').map(src => src.nodeId);
+      const materialIds = compiled.sources
+        .filter(src => src.layer === 'material' && !excludeSourceSet.has(src.nodeId))
+        .map(src => src.nodeId);
       const materialNodes = effectiveNodes.filter(item => materialIds.includes(item.id));
       if (materialNodes.length > 0 || workspaceId) {
         const prepared = await prepareResearchSubmission(promptText, materialNodes, materialIds, workspaceId, undefined, {
           projectId: input.projectId,
           host: ports.materials,
-          edges: workingEdges,
+          edges: effectiveEdges,
           requestId: input.nodeId,
           skipFlushAndReconcile: true,
           skipGate: true,
@@ -611,7 +706,7 @@ export async function prepareThoughtTurnInternal(
         assertPostAwaitTargetWritable(ports, input, effectiveNodes);
       }
     } else if ((strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0) {
-      const extraIds = strategy.extraSourceIds;
+      const extraIds = strategy.extraSourceIds.filter(id => !excludeSourceSet.has(id));
       const compiled = compileExecutionContext({
         projectId: input.projectId,
         requestId: input.nodeId,
@@ -619,20 +714,22 @@ export async function prepareThoughtTurnInternal(
         intent: extraIds.length > 1 ? 'fan-in' : 'branch',
         sourceNodeIds: extraIds,
         nodes: effectiveNodes,
-        edges: workingEdges,
+        edges: effectiveEdges,
         omitMaterials: true,
         incremental: true,
       });
       promptText = compiled.text || trimmedQuestion;
       consumedSourceIds = compiled.sources.map(src => src.nodeId);
-      const materialIds = compiled.sources.filter(src => src.layer === 'material').map(src => src.nodeId);
+      const materialIds = compiled.sources
+        .filter(src => src.layer === 'material' && !excludeSourceSet.has(src.nodeId))
+        .map(src => src.nodeId);
       const materialNodes = effectiveNodes.filter(item => materialIds.includes(item.id));
       if (materialNodes.length > 0) {
         const prepared = await prepareResearchSubmission(promptText, materialNodes, materialIds, workspaceId, undefined, {
           projectId: input.projectId,
           includeConvention: false,
           host: ports.materials,
-          edges: workingEdges,
+          edges: effectiveEdges,
           requestId: input.nodeId,
           skipFlushAndReconcile: true,
           skipGate: true,

@@ -10,6 +10,7 @@ import type {
   IsolatedPanelReturnRejectedInfo,
 } from '../lib/session-stage/types.ts';
 import { useWorkbench } from '../store.ts';
+import { normalizeWorkbenchTheme, type WorkbenchTheme } from '../lib/settings.ts';
 import { isWorkbenchRoute, type WorkbenchRoute } from '../lib/ui-slice.ts';
 
 export type IsolatedPanelStageSelectEvent = Extract<
@@ -23,6 +24,10 @@ export type IsolatedPanelStageCiteEvent = Extract<
 export type IsolatedPanelStageSendCanvasEvent = Extract<
   IsolatedPanelReadOnlyReturnEvent,
   { type: 'phytory:stage-send-canvas' }
+>;
+export type IsolatedPanelStagePresentationEvent = Extract<
+  IsolatedPanelReadOnlyReturnEvent,
+  { type: 'phytory:stage-presentation' }
 >;
 export type { IsolatedPanelReturnRejectedInfo };
 
@@ -56,6 +61,8 @@ export interface IsolatedDomainPanelProps {
   onStageReturn?: IsolatedPanelStageReturnHandler;
   /** Compact height variant for inline Workspace Report Stage mini-panels. */
   compact?: boolean;
+  /** Full-viewport height adjustment when Presentation Mode is active (preserves iframe mount). */
+  presentationMode?: boolean;
 }
 
 interface RuntimeOrigin {
@@ -289,6 +296,25 @@ export function attachIsolatedPanelBridge(
   return () => hostWindow.removeEventListener('message', onMessage);
 }
 
+export interface IsolatedPanelThemeChangedMessage {
+  type: 'phytory:theme-changed';
+  panelId: string;
+  theme: WorkbenchTheme;
+  readOnly: true;
+}
+
+export function buildIsolatedPanelThemeMessage(
+  panelId: string,
+  theme: WorkbenchTheme,
+): IsolatedPanelThemeChangedMessage {
+  return {
+    type: 'phytory:theme-changed',
+    panelId,
+    theme: normalizeWorkbenchTheme(theme),
+    readOnly: true,
+  };
+}
+
 /**
  * ADR 0041 / ADR-0016 / ADR-0020 isolated domain panel container: mounts a domain-pack static page
  * inside a sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`) and communicates
@@ -302,6 +328,7 @@ export function IsolatedDomainPanel({
   stageAction = null,
   onStageReturn,
   compact = false,
+  presentationMode = false,
 }: IsolatedDomainPanelProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const lastForwardedActionIdRef = useRef<string | null>(null);
@@ -310,12 +337,16 @@ export function IsolatedDomainPanel({
   const onStageReturnRef = useRef(onStageReturn);
   const [ready, setReady] = useState(false);
   const locale = useWorkbench((state) => state.locale);
+  const theme = useWorkbench((state) => state.theme);
   const projectId = useWorkbench((state) => state.projectId);
+  const themeRef = useRef<WorkbenchTheme>(theme);
+  const lastSentThemeRef = useRef<WorkbenchTheme | null>(null);
 
   useEffect(() => {
     panelIdRef.current = panelId;
     onStageReturnRef.current = onStageReturn;
-  }, [panelId, onStageReturn]);
+    themeRef.current = theme;
+  }, [panelId, onStageReturn, theme]);
 
   const safePanel = useMemo(() => {
     const trimmed = typeof url === 'string' ? url.trim() : '';
@@ -335,6 +366,8 @@ export function IsolatedDomainPanel({
   const sendInit = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win || !safePanel.origin) return;
+    const currentTheme = normalizeWorkbenchTheme(themeRef.current);
+    lastSentThemeRef.current = currentTheme;
     // With sandbox="allow-scripts" (no allow-same-origin), child origin is opaque ('null');
     // targetOrigin '*' is restricted strictly to the validated child WindowProxy ref.
     win.postMessage(
@@ -342,6 +375,7 @@ export function IsolatedDomainPanel({
         type: 'phytory:panel-init',
         panelId,
         locale,
+        theme: currentTheme,
         projectId,
         payload: payload ?? null,
       },
@@ -383,6 +417,7 @@ export function IsolatedDomainPanel({
     lastForwardedActionIdRef.current = null;
     pinnedOpaqueOriginRef.current = null;
     lastSentInitRef.current = null;
+    lastSentThemeRef.current = null;
     if (typeof window === 'undefined' || !safePanel.src || !safePanel.origin) return undefined;
     return attachIsolatedPanelBridge(window, {
       expectedOrigin: safePanel.origin,
@@ -407,6 +442,16 @@ export function IsolatedDomainPanel({
   }, [safePanel.src, safePanel.origin]);
 
   useEffect(() => {
+    if (!ready) return;
+    const nextTheme = normalizeWorkbenchTheme(theme);
+    if (lastSentThemeRef.current === nextTheme) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win || !safePanel.origin) return;
+    lastSentThemeRef.current = nextTheme;
+    win.postMessage(buildIsolatedPanelThemeMessage(panelId, nextTheme), '*');
+  }, [ready, theme, panelId, safePanel.origin]);
+
+  useEffect(() => {
     if (!ready || !stageAction) return;
     forwardStageAction(stageAction);
   }, [ready, stageAction, forwardStageAction]);
@@ -419,16 +464,24 @@ export function IsolatedDomainPanel({
     );
   }
 
-  const minHeight = compact ? '260px' : '640px';
+  const minHeight = compact ? '260px' : presentationMode ? '360px' : '640px';
   const hasReturnBridge = Boolean(onStageReturn);
+  const payloadRecord = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  const hasAssetBases = Boolean(payloadRecord && payloadRecord.assetBases && typeof payloadRecord.assetBases === 'object');
+  const payloadWorkspaceId = typeof payloadRecord?.workspaceId === 'string' && payloadRecord.workspaceId.trim()
+    ? payloadRecord.workspaceId.trim()
+    : undefined;
 
   return (
     <section
-      className={`wb-isolated-domain-panel${compact ? ' is-compact' : ''}`}
+      className={`wb-isolated-domain-panel${compact ? ' is-compact' : ''}${presentationMode ? ' is-stage-presenting' : ''}`}
       data-isolated-domain-panel={panelId}
       data-isolated-panel-ready={ready ? 'true' : 'false'}
+      data-isolated-panel-theme={theme}
+      data-isolated-has-asset-bases={hasAssetBases ? 'true' : 'false'}
+      data-isolated-workspace-id={payloadWorkspaceId}
       data-isolated-stage-action={isValidReadOnlyStageAction(stageAction) ? stageAction.action : ''}
-      data-isolated-return-bridge={hasReturnBridge ? 'stage-select,stage-cite,stage-send-canvas' : undefined}
+      data-isolated-return-bridge={hasReturnBridge ? 'stage-select,stage-cite,stage-send-canvas,stage-presentation' : undefined}
       aria-label={title}
       style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight }}
     >

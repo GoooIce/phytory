@@ -1,3 +1,7 @@
+import {
+  assertRedactionGateConfirmed,
+  evaluateLocalRedactionGate,
+} from '../../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import { useWorkbench } from '../../store.ts';
 import { openComparativeReplayDraft } from '../canvas-draft-store.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from '../canvas-execution-state.ts';
@@ -21,6 +25,7 @@ import {
   getFallbackDshPresets,
   listAvailableHostPresets,
   nextTurnPollDelayMs,
+  quickTaskRequiresRedactionGate,
   runDynamicSkillMountForTurn,
 } from '../host-turn-runtime.ts';
 import { isCompletedThoughtNode, isContextEdge, type WorkbenchNode } from '../model.ts';
@@ -38,6 +43,7 @@ import { answerTurnLiveQuestion, cancelTurnLiveQuestion } from './interactions.t
 import {
   applyPreparedMaterialPatches,
   applyPreparedUsedEdgePlan,
+  collectCanvasWiredRedactionSources,
   prepareThoughtTurnInternal,
 } from './prepare.ts';
 import {
@@ -50,6 +56,7 @@ import {
   updateLiveQaForNode,
 } from './state.ts';
 import {
+  DEFAULT_DSH_PRESET,
   isTurnContextWritable,
   isTurnTargetWritable,
   SessionCarryBlockedError,
@@ -341,11 +348,42 @@ export async function executeDshTurnInternal(
     throw new Error('已完成思维节点不可原地重跑，请使用「对照重跑」派生新节点');
   }
 
+  const effectivePreset = (options?.preset ?? node.data.dshPreset ?? ctx.agentPreset ?? DEFAULT_DSH_PRESET).trim()
+    || DEFAULT_DSH_PRESET;
+  const effectiveRedactionRequired = Boolean(
+    options?.redactionGate?.required
+    || quickTaskRequiresRedactionGate(effectivePreset, options?.quickTaskId),
+  );
+  // Defense-in-depth fail-closed guard BEFORE prepareThoughtTurnInternal, createSession,
+  // Dynamic Skill Mounting, or observer.submit (ADR-0022).
+  assertRedactionGateConfirmed({
+    required: effectiveRedactionRequired,
+    confirmed: options?.redactionGate?.confirmed === true,
+    attachments: [],
+  });
+
   inFlightTurns.add(turnKey);
   try {
     const sourceNodeIds = options?.sourceNodeIds ?? (node.data.questionDraft?.sourceNodeIds ?? ctx.edges
       .filter(edge => edge.target === nodeId && isContextEdge(edge))
       .map(edge => edge.source));
+
+    let excludeSourceNodeIds: string[] = [];
+    if (effectiveRedactionRequired) {
+      const wiredSources = collectCanvasWiredRedactionSources(ctx.nodes, ctx.edges, sourceNodeIds, nodeId);
+      const detected = evaluateLocalRedactionGate({
+        text: rawQuestion,
+        workspacePath: options?.redactionGate?.workspacePath,
+        wiredSources,
+        extraTerms: options?.redactionGate?.extraTerms,
+      });
+      excludeSourceNodeIds = [
+        ...new Set([
+          ...(options?.redactionGate?.blockedSourceNodeIds ?? []),
+          ...detected.blockedSourceNodeIds,
+        ]),
+      ];
+    }
 
     let prepared: PreparedThoughtTurn;
     try {
@@ -356,6 +394,7 @@ export async function executeDshTurnInternal(
           nodeId,
           rawQuestion,
           sourceNodeIds,
+          ...(excludeSourceNodeIds.length > 0 ? { excludeSourceNodeIds } : {}),
           preset: options?.preset,
           model: options?.model,
           reasoningEffort: options?.reasoningEffort,
@@ -385,11 +424,28 @@ export async function executeDshTurnInternal(
       preset,
       model,
       reasoningEffort,
-      promptText,
-      displayQuestion,
+      promptText: preparedPromptText,
+      displayQuestion: preparedDisplayQuestion,
       turnProvenance,
       researchSendSnapshot,
     } = prepared;
+
+    // Final deterministic idempotent scrub on composed promptText & displayQuestion so
+    // neither Dynamic Skill Mounting nor observer.submit can ever see unredacted text or blocked media.
+    const promptText = effectiveRedactionRequired
+      ? evaluateLocalRedactionGate({
+        text: preparedPromptText,
+        workspacePath: options?.redactionGate?.workspacePath,
+        extraTerms: options?.redactionGate?.extraTerms,
+      }).redactedText
+      : preparedPromptText;
+    const displayQuestion = effectiveRedactionRequired
+      ? evaluateLocalRedactionGate({
+        text: preparedDisplayQuestion,
+        workspacePath: options?.redactionGate?.workspacePath,
+        extraTerms: options?.redactionGate?.extraTerms,
+      }).redactedText
+      : preparedDisplayQuestion;
 
     // Fast in-memory patch for 60fps streaming deltas (#118 TOCTOU guarded in port).
     const patchNodeLive = (patch: Partial<WorkbenchNode['data']>) => {

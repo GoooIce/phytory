@@ -8,6 +8,7 @@ import { startBranchSendQueue } from './lib/canvas-turn/index.ts';
 import { startSessionCopies } from './lib/session-copy-runtime.ts';
 import { cleanInvitationUrl, installUuidFallback } from './lib/browser-compat.ts';
 import { composeShadowStylesheet, hoistShadowProperties } from './lib/shadow-tailwind.ts';
+import { loadSettings } from './lib/settings.ts';
 
 installUuidFallback();
 if (typeof window !== 'undefined') {
@@ -42,9 +43,13 @@ export function mountWorkbench(host: HTMLElement): WorkbenchHandle {
   style.setAttribute('data-workbench-style', '');
   style.textContent = hoistShadowProperties(composeShadowStylesheet(xyflowCss, workbenchCss));
 
+  const initialTheme = loadSettings().theme;
+  host.setAttribute('data-theme', initialTheme);
+
   const mount = document.createElement('div');
   mount.className = 'wb-root';
   mount.setAttribute('data-workbench-root', '');
+  mount.setAttribute('data-theme', initialTheme);
 
   shadow.append(style, mount);
   const root = createRoot(mount);

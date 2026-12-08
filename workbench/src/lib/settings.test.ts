@@ -15,8 +15,10 @@ import {
   AGENT_ROLE_KEY,
   LOCALE_KEY,
   PAPER_KEY,
+  THEME_KEY,
   PRESENTATION_KEY,
   TUTORIAL_KEY,
+  DEFAULT_WORKBENCH_THEME,
   DEFAULT_AGENT_MODEL,
   DEFAULT_AGENT_PRESET,
   DEFAULT_AGENT_REASONING_EFFORT,
@@ -51,6 +53,7 @@ import {
   saveAgentRole,
   saveLocale,
   savePaper,
+  saveTheme,
   savePresentation,
   saveTutorialDone,
 } from './settings.ts';
@@ -81,6 +84,7 @@ test('settings default to the harness agent, standard preset, empty reasoning ef
     presentation: false,
     tutorialDone: false,
     paper: 'plain',
+    theme: DEFAULT_WORKBENCH_THEME,
     locale: 'zh',
     autoTitleEnabled: DEFAULT_AUTO_TITLE_ENABLED,
     autoTitleModel: DEFAULT_AUTO_TITLE_MODEL,
@@ -101,6 +105,7 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
   const role = { id: 'reviewer', name: '审稿人', prompt: '严格审稿' };
   saveAgentRole(role);
   savePaper('grid');
+  saveTheme('precision-dark');
   savePresentation(true);
   saveTutorialDone(true);
   saveLocale('en');
@@ -120,6 +125,7 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
     presentation: true,
     tutorialDone: true,
     paper: 'grid',
+    theme: 'precision-dark',
     locale: 'en',
     autoTitleEnabled: false,
     autoTitleModel: 'harness/agent/deepseek-account/deepseek-chat',
@@ -242,11 +248,13 @@ test('a corrupt role falls back to no role without touching the other facts', ()
   reset();
   values.set(AGENT_ROLE_KEY, '{not json');
   values.set(PAPER_KEY, 'dotted');
+  values.set(THEME_KEY, 'neon-violet');
   values.set(PRESENTATION_KEY, 'yes');
   values.set(TUTORIAL_KEY, 'true');
   const settings = loadSettings();
   assert.equal(settings.agentRole, null);
   assert.equal(settings.paper, 'plain');
+  assert.equal(settings.theme, DEFAULT_WORKBENCH_THEME);
   assert.equal(settings.presentation, false);
   assert.equal(settings.tutorialDone, false);
 });
@@ -283,6 +291,7 @@ test('the settings keys stay namespaced and never hold credentials', () => {
     EXECUTION_BUDGET_KEY,
     AGENT_ROLE_KEY,
     PAPER_KEY,
+    THEME_KEY,
     PRESENTATION_KEY,
     TUTORIAL_KEY,
     LOCALE_KEY,

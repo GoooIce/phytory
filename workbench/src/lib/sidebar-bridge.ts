@@ -12,12 +12,14 @@ import {
 import { DEFAULT_CANVAS_TITLE, type ProjectMeta, type TitleSource } from './model.ts';
 import { buildDeterministicCanvasTitleFallback, getTitleActionHandlers } from './title-actions.ts';
 import { useWorkbench } from '../store.ts';
+import { stageWorkspaceKey, useSessionStageStore } from './session-stage-store.ts';
 import { sessionLabel } from './session-label.ts';
 import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import { resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
 
 /** The host sidebar reads only this projection; it never touches the graph. */
@@ -49,6 +51,7 @@ export interface WorkbenchModeSnapshot {
   sessionId: string | null;
   workspaceId: string | null;
   workspaceFilter: string;
+  stagePresentation: boolean;
 }
 
 function projectRow(
@@ -164,6 +167,12 @@ export function setSidebarWorkspaceFilter(workspaceId: string): void {
   }
 }
 
+function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
+  if (state.route !== 'session') return false;
+  const slice = useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(state.sessionModeWorkspaceId)];
+  return slice?.presentationMode === true;
+}
+
 export function readWorkbenchMode(): WorkbenchModeSnapshot {
   const state = useWorkbench.getState();
   return {
@@ -171,21 +180,37 @@ export function readWorkbenchMode(): WorkbenchModeSnapshot {
     sessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
     workspaceId: state.sessionModeWorkspaceId,
     workspaceFilter: state.sidebarWorkspaceFilter,
+    stagePresentation: readStagePresentationActive(state),
   };
 }
 
 export function subscribeWorkbenchMode(listener: () => void): () => void {
-  return useWorkbench.subscribe((state, previous) => {
+  let lastStagePresentation = readStagePresentationActive(useWorkbench.getState());
+  const offWorkbench = useWorkbench.subscribe((state, previous) => {
+    const nextStagePresentation = readStagePresentationActive(state);
     if (
       state.route !== previous.route
       || state.sessionModeSessionId !== previous.sessionModeSessionId
       || state.sessionModeWorkspaceId !== previous.sessionModeWorkspaceId
       || state.sidebarWorkspaceFilter !== previous.sidebarWorkspaceFilter
       || state.reading.session?.id !== previous.reading.session?.id
+      || nextStagePresentation !== lastStagePresentation
     ) {
+      lastStagePresentation = nextStagePresentation;
       listener();
     }
   });
+  const offStage = useSessionStageStore.subscribe(() => {
+    const nextStagePresentation = readStagePresentationActive(useWorkbench.getState());
+    if (nextStagePresentation !== lastStagePresentation) {
+      lastStagePresentation = nextStagePresentation;
+      listener();
+    }
+  });
+  return () => {
+    offWorkbench();
+    offStage();
+  };
 }
 
 // Write verbs. The workbench panel may be unmounted while the sidebar is up,
@@ -316,6 +341,23 @@ export async function referenceSidebarSession(sessionId: string, projectId: stri
   referenceCanvasSession(projectId, project.name ?? '未命名画布', sessionId);
 }
 
+export function readWorkbenchTheme(): WorkbenchTheme {
+  const state = useWorkbench.getState();
+  return normalizeWorkbenchTheme(state.theme ?? loadSettings().theme);
+}
+
+export function setWorkbenchTheme(theme: WorkbenchTheme): void {
+  useWorkbench.getState().setTheme(normalizeWorkbenchTheme(theme));
+}
+
+export function subscribeWorkbenchTheme(listener: (theme: WorkbenchTheme) => void): () => void {
+  return useWorkbench.subscribe((state, previous) => {
+    if (state.theme !== previous.theme) {
+      listener(normalizeWorkbenchTheme(state.theme));
+    }
+  });
+}
+
 export const sidebarBridge = {
   sessionLabel,
   snapshot: readSidebarProjects,
@@ -326,6 +368,9 @@ export const sidebarBridge = {
   setWorkspaceFilter: setSidebarWorkspaceFilter,
   readWorkbenchMode,
   subscribeWorkbenchMode,
+  readTheme: readWorkbenchTheme,
+  setTheme: setWorkbenchTheme,
+  subscribeTheme: subscribeWorkbenchTheme,
   subscribe: subscribeSidebarProjects,
   createProject: createSidebarCanvas,
   renameProject: renameSidebarCanvas,

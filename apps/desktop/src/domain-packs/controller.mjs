@@ -8,6 +8,9 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  parseConfinedAssetPathname,
+} from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import {
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
 } from '../../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
@@ -29,6 +32,7 @@ import {
   installVerifiedPack,
   loadPackBindings,
   loadPacksState,
+  readConfinedRootAsset,
   readInstalledPackMetadata,
   resolveSafePackAsset,
   savePackBindings,
@@ -266,11 +270,21 @@ function buildOverlayExtensionEntry(
     resolvedSkills.length === 0 && Array.isArray(ext.slashSkills) && ext.slashSkills.length > 0
       ? ext.slashSkills
       : [];
+  const declaredDatasetSlots = Array.isArray(manifest.dataRequirements)
+    ? Array.from(
+        new Set(
+          manifest.dataRequirements
+            .filter((r) => r && typeof r === 'object' && typeof r.id === 'string' && r.id.trim())
+            .map((r) => r.id.trim()),
+        ),
+      )
+    : [];
 
   return {
     id: packId,
     name: manifest.name || packId,
     packVersionDir: versionDir,
+    declaredDatasetSlots,
     ...(extensionModulePath
       ? {
           extensionModuleUrl: `/thoughtdag/domain-packs/${packId}/extension.mjs`,
@@ -749,18 +763,20 @@ export function createDomainPackController({
     };
   }
 
+  const DISABLED_RUNTIME_STATUSES = new Set([
+    'disabled',
+    'incompatible_disabled',
+    'conflict_disabled',
+    'corrupt_disabled',
+    'safe_mode_disabled',
+  ]);
+
   async function resolvePanelAsset(packId, relPath) {
     if (safeModeActive) return null;
     if (typeof packId !== 'string' || !PACK_ID_RE.test(packId)) return null;
     const runtime = runtimePacks.get(packId);
     if (!runtime || !runtime.versionDir) return null;
-    if (
-      runtime.status === 'disabled' ||
-      runtime.status === 'incompatible_disabled' ||
-      runtime.status === 'conflict_disabled' ||
-      runtime.status === 'corrupt_disabled' ||
-      runtime.status === 'safe_mode_disabled'
-    ) {
+    if (DISABLED_RUNTIME_STATUSES.has(runtime.status)) {
       return null;
     }
     return resolveSafePackAsset({
@@ -768,6 +784,94 @@ export function createDomainPackController({
       panelSubdir: 'panel',
       relPath,
     });
+  }
+
+  async function resolveConfinedAsset(
+    rawPathname,
+    { resolveWorkspaceRootById = null, headOnly = false, parsedRoute = null } = {},
+  ) {
+    const parsed = parsedRoute || parseConfinedAssetPathname(rawPathname);
+    if (!parsed || !parsed.ok) {
+      return {
+        ok: false,
+        status: parsed?.status || 400,
+        reason: parsed?.reason || 'invalid_route',
+      };
+    }
+    if (safeModeActive) {
+      return { ok: false, status: 403, reason: 'safe_mode_active' };
+    }
+    const runtime = runtimePacks.get(parsed.packId);
+    if (!runtime) {
+      return { ok: false, status: 404, reason: 'pack_not_found' };
+    }
+    if (DISABLED_RUNTIME_STATUSES.has(runtime.status)) {
+      return { ok: false, status: 403, reason: 'pack_disabled' };
+    }
+    if (!runtime.versionDir) {
+      return { ok: false, status: 404, reason: 'pack_unavailable' };
+    }
+
+    if (parsed.kind === 'panel') {
+      const res = await readConfinedRootAsset({
+        rootDir: join(runtime.versionDir, 'panel'),
+        segments: parsed.segments,
+        mimeType: parsed.mimeType,
+        maxBytes: parsed.maxBytes,
+        headOnly,
+      });
+      return { ...res, kind: 'panel', sandboxCsp: false };
+    }
+
+    if (parsed.kind === 'dataset') {
+      const declaredSlots = new Set(
+        Array.isArray(runtime.manifest?.dataRequirements)
+          ? runtime.manifest.dataRequirements
+              .map((req) => (typeof req?.id === 'string' ? req.id.trim() : ''))
+              .filter(Boolean)
+          : [],
+      );
+      if (!declaredSlots.has(parsed.slotId)) {
+        return { ok: false, status: 403, reason: 'undeclared_dataset_slot' };
+      }
+      const validated = runtime.validatedBindings?.[parsed.slotId];
+      if (!validated || typeof validated.path !== 'string' || !validated.path.trim()) {
+        return { ok: false, status: 403, reason: 'dataset_slot_unverified' };
+      }
+      const res = await readConfinedRootAsset({
+        rootDir: validated.path,
+        segments: parsed.segments,
+        mimeType: parsed.mimeType,
+        maxBytes: parsed.maxBytes,
+        headOnly,
+      });
+      return { ...res, kind: 'dataset', sandboxCsp: true };
+    }
+
+    if (parsed.kind === 'workspace-media' || parsed.kind === 'workspace-scene') {
+      if (typeof resolveWorkspaceRootById !== 'function') {
+        return { ok: false, status: 403, reason: 'workspace_resolver_unavailable' };
+      }
+      let workspaceRoot = null;
+      try {
+        workspaceRoot = await resolveWorkspaceRootById(parsed.workspaceId);
+      } catch {
+        workspaceRoot = null;
+      }
+      if (typeof workspaceRoot !== 'string' || !workspaceRoot.trim()) {
+        return { ok: false, status: 404, reason: 'workspace_not_found' };
+      }
+      const res = await readConfinedRootAsset({
+        rootDir: workspaceRoot,
+        segments: parsed.segments,
+        mimeType: parsed.mimeType,
+        maxBytes: parsed.maxBytes,
+        headOnly,
+      });
+      return { ...res, kind: parsed.kind, sandboxCsp: true };
+    }
+
+    return { ok: false, status: 404, reason: 'unsupported_route_kind' };
   }
 
   async function list() {
@@ -1170,6 +1274,7 @@ export function createDomainPackController({
     prepareForBoot,
     getOverlayContribution,
     resolvePanelAsset,
+    resolveConfinedAsset,
     startSidecars,
     stopAllSidecars,
     list,

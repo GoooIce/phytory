@@ -136,6 +136,10 @@ export type ReplayNodeViewFailureReason =
 export interface ReplayNodeViewOptions extends SessionCanvasHandoffPorts {
   refresh?: boolean;
   probeLiveIndex?: boolean;
+  /** Enter Workspace Report Stage Presentation Mode immediately after restoring replay context (ADR-0022). */
+  presentationMode?: boolean;
+  /** Optional sanitized notice shown in the Presentation Mode top strip. */
+  presentationNotice?: string | null;
 }
 
 export interface ReplayNodeViewResult {
@@ -148,6 +152,7 @@ export interface ReplayNodeViewResult {
   replayContext?: CanvasReplayContext;
   status?: ViewReplayStatus;
   banner?: StageViewReplayBanner | null;
+  presentationMode?: boolean;
 }
 
 const MAX_COMPOSED_COMPONENTS = 64;
@@ -1585,6 +1590,23 @@ export async function replayNodeViewInSessionMode(
   );
 
   const after = workbenchStore.getState();
+  const stillInReplayedSession = after.route === 'session'
+    && after.sessionModeWorkspaceId === targetWorkspaceId;
+  if (options.presentationMode === true && stillInReplayedSession) {
+    stageStore.getState().setPresentationMode(
+      targetWorkspaceId,
+      true,
+      options.presentationNotice !== undefined
+        ? { notice: options.presentationNotice }
+        : undefined,
+    );
+  } else if (options.presentationMode !== true) {
+    const slice = stageStore.getState().getWorkspaceSlice(targetWorkspaceId);
+    if (slice.presentationMode) {
+      stageStore.getState().setPresentationMode(targetWorkspaceId, false);
+    }
+  }
+
   return {
     ok: true,
     nodeId: node.id,
@@ -1593,5 +1615,21 @@ export async function replayNodeViewInSessionMode(
     replayContext,
     status: replayResult.status,
     banner: replayResult.banner,
+    presentationMode: stageStore.getState().getWorkspaceSlice(targetWorkspaceId).presentationMode === true,
   };
+}
+
+/**
+ * Convenience entry for ADR-0022: replay a frozen Canvas snapshot into Session Mode
+ * and enter Workspace Report Stage Presentation Mode in one click without mutating
+ * the original frozen Canvas node or mounting live WebGL contexts on Canvas.
+ */
+export function replayNodeViewInPresentationMode(
+  nodeOrId: string | WorkbenchNode,
+  options: Omit<ReplayNodeViewOptions, 'presentationMode'> = {},
+): Promise<ReplayNodeViewResult> {
+  return replayNodeViewInSessionMode(nodeOrId, {
+    ...options,
+    presentationMode: true,
+  });
 }

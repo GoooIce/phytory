@@ -52,6 +52,7 @@ export declare const ISOLATED_PANEL_RETURN_EVENT_TYPES: readonly [
   'phytory:stage-select',
   'phytory:stage-cite',
   'phytory:stage-send-canvas',
+  'phytory:stage-presentation',
 ];
 export declare const REPORT_LOCAL_DATA_EXTENSIONS: readonly [
   '.sqlite',
@@ -604,6 +605,13 @@ export type IsolatedPanelReadOnlyReturnEvent =
         blocks: ReportStageBlock[];
         provenance?: Record<string, string | number | boolean>;
       };
+      readOnly: true;
+    }
+  | {
+      type: 'phytory:stage-presentation';
+      panelId: string;
+      active: boolean;
+      notice?: string;
       readOnly: true;
     };
 

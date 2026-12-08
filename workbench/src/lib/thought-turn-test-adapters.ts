@@ -94,6 +94,7 @@ export interface InMemoryTurnExecutionPort extends TurnExecutionHostPort {
     sessionId: string;
     prompt: string;
     requestId: string;
+    attachments?: readonly unknown[];
     options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean };
   }>;
   readonly logReads: string[];
@@ -262,10 +263,16 @@ export function createInMemoryTurnExecutionPort(
           if (seed.onCancelSession) return seed.onCancelSession(sessionId);
           return { ok: true };
         },
-        async submit(text, beforePrompt, _task, _materials, options) {
+        async submit(text, beforePrompt, _task, materials, options) {
           const requestId = seed.resolveRpcId ? seed.resolveRpcId(sessionId) : `mem-rpc-${++seqCounter}`;
           await beforePrompt(requestId);
-          submittedPrompts.push({ sessionId, prompt: text, requestId, ...(options ? { options } : {}) });
+          submittedPrompts.push({
+            sessionId,
+            prompt: text,
+            requestId,
+            ...(materials !== undefined ? { attachments: materials } : {}),
+            ...(options ? { options } : {}),
+          });
           if (seed.onSubmitPrompt) {
             return seed.onSubmitPrompt({ sessionId, prompt: text, requestId, options });
           }

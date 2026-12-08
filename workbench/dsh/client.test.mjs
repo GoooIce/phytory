@@ -861,6 +861,7 @@ async function mountSidebar(t, options = {}) {
     sessionId: options.initialMode?.sessionId ?? null,
     workspaceId: options.initialMode?.workspaceId ?? null,
     workspaceFilter: options.initialMode?.workspaceFilter ?? '',
+    stagePresentation: options.initialMode?.stagePresentation ?? false,
   }
   const modeListeners = new Set()
   const notifyMode = () => {
@@ -1244,6 +1245,11 @@ async function mountSidebar(t, options = {}) {
     },
     setWorkspaces(next) { workspaceItems = next; return mounted.rerender() },
     setDefaultWorkspace(nextId) { defaultWorkspaceId = nextId },
+    setWorkbenchMode(patch) {
+      Object.assign(workbenchMode, patch)
+      notifyMode()
+      return mounted.rerender()
+    },
     dispatchWindowEvent(type, detail) {
       for (const fn of windowListeners.get(type) ?? []) fn({ type, detail })
       return mounted.rerender()
@@ -2098,10 +2104,20 @@ test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Wor
   const missingDarkTokens = [...lightVars.keys()].filter(name => !darkVars.has(name))
   assert.deepEqual(missingDarkTokens, [], 'every light --td-* token must have a dark-theme counterpart under [data-ds-dark-theme] .dsh-td-sidebar, [data-ds-dark-theme] .dsh-td-ws')
 
-  // 5. All component rules outside the two theme token blocks route colors through --td-* variables (no hardcoded hex literals)
+  for (const themeId of ['precision-dark', 'command-dark']) {
+    const themeMatch = css.match(new RegExp(`\\[data-phytory-theme="${themeId}"\\]\\s*\\.dsh-td-sidebar\\s*,\\s*\\[data-phytory-theme="${themeId}"\\]\\s*\\.dsh-td-ws\\{([^}]*)\\}`))
+    assert.ok(themeMatch, `sidebar stylesheet must declare Phytory theme tokens for ${themeId}`)
+    const themeVars = parseVars(themeMatch[1])
+    const missingThemeTokens = [...lightVars.keys()].filter(name => !themeVars.has(name))
+    assert.deepEqual(missingThemeTokens, [], `every light --td-* token must have a ${themeId} counterpart`)
+  }
+
+  // 5. All component rules outside the theme token blocks route colors through --td-* variables (no hardcoded hex literals)
   const componentCss = css
     .replace(/(?:^|\n)\.dsh-td-sidebar\s*,\s*\.dsh-td-ws\{[^}]*\}/g, '')
     .replace(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\s*,\s*\[data-ds-dark-theme\]\s*\.dsh-td-ws\{[^}]*\}/g, '')
+    .replace(/(?:html|body)\[data-phytory-theme="[^"]+"\]\{[^}]*\}/g, '')
+    .replace(/\[data-phytory-theme="[^"]+"\]\s*\.dsh-td-sidebar\s*,\s*\[data-phytory-theme="[^"]+"\]\s*\.dsh-td-ws\{[^}]*\}/g, '')
   const strayHexes = componentCss.match(/#[0-9a-f]{3,8}\b/gi) ?? []
   assert.deepEqual(strayHexes, [], 'sidebar component rules must route all colors through --td-* custom properties rather than hardcoded hex values')
 
@@ -2941,5 +2957,69 @@ test('canvasExecution.selectPreset switches blank session preset via remote.agen
   await assert.rejects(
     () => observer.submit('hello again', async () => {}, undefined, [], { agentPreset: 'other-mode' }),
     /无法确认目标 Agent preset/,
+  )
+})
+
+test('CanvasSidebar collapses on stagePresentation without stealing focus and restores exact prior collapsed state on exit or route switch', async t => {
+  // Case 1: Expanded sidebar -> collapses on presentation enter (no focus steal) -> restores on exit
+  const expanded = await mountSidebar(t, {
+    activePanel: 'native-workbench',
+    collapsed: false,
+    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+  })
+  assert.equal(expanded.collapsed, false)
+  assert.equal(expanded.focusLog.length, 0)
+
+  expanded.setWorkbenchMode({ stagePresentation: true })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, true, 'expanded sidebar must collapse when entering stage presentation')
+  assert.equal(expanded.focusLog.length, 0, 'programmatic presentation collapse must not steal keyboard focus')
+  assert.equal(
+    findOne(expanded.tree(), n => 'data-td-sidebar' in n.props)?.props['data-td-sidebar-collapsed'],
+    'true',
+  )
+
+  expanded.setWorkbenchMode({ stagePresentation: false })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, false, 'sidebar must restore to expanded state on presentation exit')
+  assert.equal(expanded.focusLog.length, 0, 'programmatic presentation restore must not steal keyboard focus')
+
+  // Case 2: Expanded -> enter presentation -> route switch away from session restores expanded sidebar
+  expanded.setWorkbenchMode({ route: 'session', stagePresentation: true })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, true)
+  expanded.setWorkbenchMode({ route: 'canvas', stagePresentation: false })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, false, 'leaving session mode must restore prior expanded sidebar')
+
+  // Case 3: User manually re-expands during presentation -> exiting presentation must NOT re-collapse
+  expanded.setWorkbenchMode({ route: 'session', stagePresentation: true })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, true)
+  const toggleBtn = findOne(expanded.tree(), n => n.tag === 'button' && 'data-td-sidebar-toggle' in n.props)
+  toggleBtn.props.onClick()
+  await expanded.flush()
+  assert.equal(expanded.collapsed, false)
+  expanded.setWorkbenchMode({ stagePresentation: false })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, false, 'manual expand during presentation must stay expanded on exit')
+
+  // Case 4: Already-collapsed sidebar stays collapsed on enter and exit (zero toggleSidebar calls)
+  const preCollapsed = await mountSidebar(t, {
+    activePanel: 'native-workbench',
+    collapsed: true,
+    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+  })
+  const togglesBefore = preCollapsed.calls.filter(c => c.kind === 'toggleSidebar').length
+  preCollapsed.setWorkbenchMode({ stagePresentation: true })
+  await preCollapsed.flush()
+  assert.equal(preCollapsed.collapsed, true)
+  preCollapsed.setWorkbenchMode({ stagePresentation: false })
+  await preCollapsed.flush()
+  assert.equal(preCollapsed.collapsed, true, 'pre-collapsed sidebar must remain collapsed after presentation exit')
+  assert.equal(
+    preCollapsed.calls.filter(c => c.kind === 'toggleSidebar').length,
+    togglesBefore,
+    'pre-collapsed sidebar must not call toggleSidebar during presentation enter/exit',
   )
 })

@@ -587,6 +587,9 @@ test('fixtures/smoke-fixture-pack panel emitted panelId and report.id stay align
   const declaredIds = new Set([
     ...(Array.isArray(manifest.isolatedPanels) ? manifest.isolatedPanels.map((p) => p?.id).filter(Boolean) : []),
     ...(Array.isArray(manifest.reportPresets) ? manifest.reportPresets.map((p) => p?.id).filter(Boolean) : []),
+    ...(Array.isArray(manifest.workbenchExtensions?.reportPresets)
+      ? manifest.workbenchExtensions.reportPresets.map((p) => p?.id).filter(Boolean)
+      : []),
     ...(Array.isArray(manifest.workbenchExtensions?.ledgerRoutes)
       ? manifest.workbenchExtensions.ledgerRoutes.map((r) => (typeof r === 'object' ? r?.id : r)).filter(Boolean)
       : []),
@@ -611,4 +614,107 @@ test('fixtures/smoke-fixture-pack panel emitted panelId and report.id stay align
       `smoke-fixture-pack panel/index.html emits report.id "${id}" which is missing from manifest.json (${[...declaredIds].join(', ')})`,
     );
   }
+});
+
+test('resolveConfinedAsset fails closed in safeMode and when a pack is disabled on boot', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'd6-confined-state-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = makeTestPackDirs(root);
+
+  const manifest = {
+    packId: 'gated-viewer',
+    name: 'Gated Viewer',
+    version: '1.0.0',
+    compatibleHostContract: '^2.0.0',
+    isolatedPanels: [{ id: 'p1', entry: 'panel/index.html' }],
+    dataRequirements: [{ id: 'ref-slot', required: true, requiredFiles: ['info.json'] }],
+  };
+  const archivePath = join(root, 'gated-1.0.0.phytorypack');
+  await writeFile(
+    archivePath,
+    buildPackBuffer(manifest, { 'panel/mesh.glb': Buffer.from([1, 2, 3, 4]) }),
+  );
+  const dsDir = join(root, 'ds');
+  await mkdir(dsDir, { recursive: true });
+  await writeFile(join(dsDir, 'info.json'), '{"ok":true}\n', 'utf8');
+
+  const ctrl = createDomainPackController({ dirs });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  assert.equal((await ctrl.importArchive({ archivePath, confirmed: true })).ok, true);
+  assert.equal((await ctrl.bindDataset({ packId: 'gated-viewer', requirementId: 'ref-slot', directoryPath: dsDir })).ok, true);
+
+  // Safe mode rejects panel & dataset confined routes
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: true });
+  const safePanel = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/mesh.glb');
+  assert.equal(safePanel.ok, false);
+  assert.equal(safePanel.status, 403);
+  const safeDs = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/datasets/ref-slot/info.json');
+  assert.equal(safeDs.ok, false);
+  assert.equal(safeDs.status, 403);
+
+  // Disabled pack rejects panel & dataset confined routes after boot
+  await ctrl.setEnabled({ packId: 'gated-viewer', enabled: false });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  const disabledPanel = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/mesh.glb');
+  assert.equal(disabledPanel.ok, false);
+  assert.equal(disabledPanel.status, 403);
+  const disabledDs = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/datasets/ref-slot/info.json');
+  assert.equal(disabledDs.ok, false);
+  assert.equal(disabledDs.status, 403);
+});
+
+test('getOverlayContribution propagates declaredDatasetSlots from manifest.dataRequirements (defaulting to [])', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'd6-overlay-slots-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = makeTestPackDirs(root);
+
+  const packWithSlotsArchive = join(root, 'with-slots-1.0.0.phytorypack');
+  await writeFile(
+    packWithSlotsArchive,
+    buildPackBuffer({
+      packId: 'with-slots-pack',
+      name: 'With Slots Pack',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      isolatedPanels: [{ id: 'with-slots-panel', entry: 'panel/index.html' }],
+      dataRequirements: [
+        { id: 'primary-atlas', required: true, requiredFiles: ['info.json'] },
+        { id: 'optional-ref', required: false },
+      ],
+    }),
+  );
+
+  const packNoSlotsArchive = join(root, 'no-slots-1.0.0.phytorypack');
+  await writeFile(
+    packNoSlotsArchive,
+    buildPackBuffer({
+      packId: 'no-slots-pack',
+      name: 'No Slots Pack',
+      version: '1.0.0',
+      compatibleHostContract: '^2.0.0',
+      isolatedPanels: [{ id: 'no-slots-panel', entry: 'panel/index.html' }],
+    }),
+  );
+
+  const dsDir = join(root, 'ds');
+  await mkdir(dsDir, { recursive: true });
+  await writeFile(join(dsDir, 'info.json'), '{"ok":true}\n', 'utf8');
+
+  const ctrl = createDomainPackController({ dirs });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  assert.equal((await ctrl.importArchive({ archivePath: packWithSlotsArchive, confirmed: true })).ok, true);
+  assert.equal((await ctrl.importArchive({ archivePath: packNoSlotsArchive, confirmed: true })).ok, true);
+  assert.equal(
+    (await ctrl.bindDataset({ packId: 'with-slots-pack', requirementId: 'primary-atlas', directoryPath: dsDir })).ok,
+    true,
+  );
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+
+  const overlay = ctrl.getOverlayContribution();
+  const withSlotsEntry = overlay.domainExtensions.find((entry) => entry.id === 'with-slots-pack');
+  const noSlotsEntry = overlay.domainExtensions.find((entry) => entry.id === 'no-slots-pack');
+  assert.ok(withSlotsEntry, 'with-slots-pack must be present in overlay.domainExtensions');
+  assert.ok(noSlotsEntry, 'no-slots-pack must be present in overlay.domainExtensions');
+  assert.deepEqual(withSlotsEntry.declaredDatasetSlots, ['primary-atlas', 'optional-ref']);
+  assert.deepEqual(noSlotsEntry.declaredDatasetSlots, []);
 });

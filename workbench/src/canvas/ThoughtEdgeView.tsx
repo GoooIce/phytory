@@ -13,12 +13,12 @@ import { describeCanvasWire } from '../lib/canvas-wire-reading.ts';
 import { useEdgeLineageState } from './CanvasSemanticContexts.tsx';
 
 const EDGE_COLOR: Record<'structural' | 'reference' | 'watch' | 'derivation' | 'dependency' | 'provenance', string> = {
-  structural: '#71717a',
-  reference: '#1f5e4b',
-  watch: '#a62626',
-  derivation: '#94a3b8',
-  dependency: '#9a5b13',
-  provenance: '#64748b',
+  structural: 'var(--color-ink-faint, #71717a)',
+  reference: 'var(--color-botanical, #1f5e4b)',
+  watch: 'var(--color-status-danger, #a62626)',
+  derivation: 'var(--color-line-strong, #94a3b8)',
+  dependency: 'var(--color-status-warn, #9a5b13)',
+  provenance: 'var(--color-ink-muted, #64748b)',
 };
 
 function readMeasuredRect(internal: ReturnType<typeof useInternalNode>): MeasuredRect | undefined {
@@ -135,7 +135,9 @@ export function ThoughtEdgeView({
   );
   const style = selected
     ? {
-        stroke: kind === 'dependency' ? (dependencySatisfied ? '#1f6e50' : '#9a5b13') : '#1f5e4b',
+        stroke: kind === 'dependency'
+          ? (dependencySatisfied ? 'var(--color-status-ok, #1f6e50)' : 'var(--color-status-warn, #9a5b13)')
+          : 'var(--color-botanical, #1f5e4b)',
         opacity: 1,
         strokeDasharray: kind === 'derivation' || kind === 'provenance'
           ? '3 4'
@@ -146,10 +148,10 @@ export function ThoughtEdgeView({
               : undefined,
       }
     : queuedEdge
-      ? { stroke: '#9a5b13', opacity: 0.95, strokeDasharray: '6 4' }
+      ? { stroke: 'var(--color-status-warn, #9a5b13)', opacity: 0.95, strokeDasharray: '6 4' }
       : kind === 'dependency'
         ? {
-            stroke: dependencySatisfied ? '#1f6e50' : EDGE_COLOR.dependency,
+            stroke: dependencySatisfied ? 'var(--color-status-ok, #1f6e50)' : EDGE_COLOR.dependency,
             strokeWidth: dependencySatisfied ? 1.8 : 2.2,
             opacity: dependencySatisfied ? 0.78 : 0.96,
             strokeDasharray: dependencySatisfied ? '6 4' : undefined,
@@ -167,11 +169,11 @@ export function ThoughtEdgeView({
                   : { stroke: EDGE_COLOR.structural, opacity: 0.88 };
 
   const lineageRoleStyle = lineageState.role === 'session-carry'
-    ? { stroke: '#18181b', strokeWidth: 2.4, opacity: 1 }
+    ? { stroke: 'var(--color-ink, #18181b)', strokeWidth: 2.4, opacity: 1 }
     : lineageState.role === 'cited-input'
-      ? { stroke: '#1f5e4b', strokeWidth: 2.2, opacity: 1, strokeDasharray: '6 4' }
+      ? { stroke: 'var(--color-botanical, #1f5e4b)', strokeWidth: 2.2, opacity: 1, strokeDasharray: '6 4' }
       : lineageState.role === 'drift-impact'
-        ? { stroke: '#9a5b13', strokeWidth: 2.2, opacity: 1, strokeDasharray: '5 3' }
+        ? { stroke: 'var(--color-status-warn, #9a5b13)', strokeWidth: 2.2, opacity: 1, strokeDasharray: '5 3' }
         : undefined;
 
   const effectiveMarkerEnd = kind === 'derivation'

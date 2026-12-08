@@ -79,6 +79,7 @@ export const ISOLATED_PANEL_RETURN_EVENT_TYPES = Object.freeze([
   'phytory:stage-select',
   'phytory:stage-cite',
   'phytory:stage-send-canvas',
+  'phytory:stage-presentation',
 ]);
 
 export const REPORT_LOCAL_DATA_EXTENSIONS = Object.freeze([

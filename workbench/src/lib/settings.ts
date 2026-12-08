@@ -13,6 +13,7 @@ export const AGENT_ROLE_KEY = 'thoughtdag.workbench.agentRole';
 export const PRESENTATION_KEY = 'thoughtdag.workbench.presentation';
 export const TUTORIAL_KEY = 'thoughtdag.workbench.tutorialDone';
 export const PAPER_KEY = 'thoughtdag.workbench.paper';
+export const THEME_KEY = 'thoughtdag.workbench.theme';
 export const LOCALE_KEY = 'thoughtdag.workbench.locale';
 export const AUTO_TITLE_ENABLED_KEY = 'thoughtdag.workbench.autoTitleEnabled';
 export const AUTO_TITLE_MODEL_KEY = 'thoughtdag.workbench.autoTitleModel';
@@ -24,6 +25,9 @@ export const CARD_VIEW_CUSTOM_ENDPOINT_KEY = 'thoughtdag.workbench.cardViewCusto
 
 export type { CardViewDecisionStrategy };
 export type WorkbenchLocale = 'zh' | 'en';
+export const WORKBENCH_THEMES = ['archival-light', 'precision-dark', 'command-dark'] as const;
+export type WorkbenchTheme = (typeof WORKBENCH_THEMES)[number];
+export const DEFAULT_WORKBENCH_THEME: WorkbenchTheme = 'archival-light';
 
 export interface AutoTitleModelOverrideSpec {
   provider: string;
@@ -50,6 +54,7 @@ export interface WorkbenchSettings {
   presentation: boolean;
   tutorialDone: boolean;
   paper: 'plain' | 'grid';
+  theme: WorkbenchTheme;
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
@@ -71,6 +76,16 @@ export const DEFAULT_CARD_VIEW_STRATEGY: CardViewDecisionStrategy = 'auto';
 export const DEFAULT_CARD_VIEW_DECISION_MODEL = '';
 export const DEFAULT_CARD_VIEW_FALLBACK_MODEL = '';
 export const DEFAULT_CARD_VIEW_CUSTOM_ENDPOINT = '';
+
+export function isWorkbenchTheme(value: unknown): value is WorkbenchTheme {
+  return typeof value === 'string' && (WORKBENCH_THEMES as readonly string[]).includes(value);
+}
+
+export function normalizeWorkbenchTheme(raw: unknown): WorkbenchTheme {
+  if (typeof raw !== 'string') return DEFAULT_WORKBENCH_THEME;
+  const trimmed = raw.trim();
+  return isWorkbenchTheme(trimmed) ? trimmed : DEFAULT_WORKBENCH_THEME;
+}
 
 /** Native chat only runs dsh harness models; anything else falls back. */
 export function normalizeAgentModel(model: string): string {
@@ -258,6 +273,7 @@ export function loadSettings(): WorkbenchSettings {
     presentation: read(PRESENTATION_KEY) === 'on',
     tutorialDone: read(TUTORIAL_KEY) === '1',
     paper: read(PAPER_KEY) === 'grid' ? 'grid' : 'plain',
+    theme: normalizeWorkbenchTheme(read(THEME_KEY)),
     locale: read(LOCALE_KEY) === 'en' ? 'en' : 'zh',
     autoTitleEnabled,
     autoTitleModel: normalizeAutoTitleModel(read(AUTO_TITLE_MODEL_KEY) ?? DEFAULT_AUTO_TITLE_MODEL),
@@ -308,6 +324,10 @@ export function saveTutorialDone(done: boolean): void {
 
 export function savePaper(paper: 'plain' | 'grid'): void {
   write(PAPER_KEY, paper);
+}
+
+export function saveTheme(theme: WorkbenchTheme): void {
+  write(THEME_KEY, normalizeWorkbenchTheme(theme));
 }
 
 export function saveLocale(locale: WorkbenchLocale): void {

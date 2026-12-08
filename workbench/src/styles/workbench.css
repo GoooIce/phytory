@@ -13,6 +13,11 @@
   color-scheme: light;
 }
 
+:host([data-theme="precision-dark"]),
+:host([data-theme="command-dark"]) {
+  color-scheme: dark;
+}
+
 :host([hidden]) {
   display: none;
 }
@@ -41,10 +46,100 @@
   min-height: 0;
   background: var(--color-paper);
   color: var(--color-ink);
+  accent-color: var(--color-botanical);
   font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+.wb-root[data-theme="precision-dark"],
+.wb-shell[data-theme="precision-dark"] {
+  --color-paper: #0a0f14;
+  --color-surface: #101720;
+  --color-wash: #16202c;
+  --color-line: #233142;
+  --color-line-strong: #33475e;
+  --color-ink: #eef4f8;
+  --color-ink-muted: #9fb0c3;
+  --color-ink-faint: #73879c;
+  --color-botanical: #22c58b;
+  --color-botanical-hover: #38d69d;
+  --color-botanical-tint: #122a24;
+  --color-botanical-line: #1f4f41;
+  --color-on-botanical: #04150f;
+  --color-status-ok: #22c58b;
+  --color-status-warn: #e5a93c;
+  --color-status-warn-hover: #f2c265;
+  --color-status-warn-tint: #261e11;
+  --color-status-danger: #ef6b6b;
+  --color-status-danger-tint: #2b1518;
+  --color-on-status: #081016;
+  --wb-warm-bar: #e5a93c;
+  color-scheme: dark;
+  scrollbar-color: #33475e #0a0f14;
+}
+
+.wb-root[data-theme="command-dark"],
+.wb-shell[data-theme="command-dark"] {
+  --color-paper: #050c17;
+  --color-surface: #091527;
+  --color-wash: #0f2038;
+  --color-line: #1b3252;
+  --color-line-strong: #2a4a73;
+  --color-ink: #f1f6fb;
+  --color-ink-muted: #9eb4cc;
+  --color-ink-faint: #718aa8;
+  --color-botanical: #2ee68a;
+  --color-botanical-hover: #56f0a2;
+  --color-botanical-tint: #0c2b26;
+  --color-botanical-line: #1d5e4b;
+  --color-on-botanical: #03160f;
+  --color-status-ok: #2ee68a;
+  --color-status-warn: #f5b82e;
+  --color-status-warn-hover: #ffd066;
+  --color-status-warn-tint: #281f0d;
+  --color-status-danger: #f87171;
+  --color-status-danger-tint: #2e1419;
+  --color-on-status: #050c17;
+  --wb-warm-bar: #f5b82e;
+  color-scheme: dark;
+  scrollbar-color: #2a4a73 #050c17;
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-legend-dot--frontier {
+  background: #38bdf8;
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-legend-dot--prov {
+  background: #94a3b8;
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='thought'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='file'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='prompt'] {
+  --badge-bg: var(--color-botanical-tint);
+  --badge-ink: var(--color-botanical);
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='workflow'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='draft'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='note'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='human'] {
+  --badge-bg: var(--color-status-warn-tint);
+  --badge-ink: var(--color-status-warn);
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='link'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='composed'] {
+  --badge-bg: #102838;
+  --badge-ink: #38bdf8;
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='excerpt'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='fold'] {
+  --badge-bg: var(--color-wash);
+  --badge-ink: var(--color-ink-muted);
 }
 
 .wb-root,
@@ -106,7 +201,7 @@
   }
 
   .wb-skip-navigation {
-    @apply sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-[var(--radius-control)] focus:bg-botanical focus:px-3 focus:py-1.5 focus:text-xs focus:font-semibold focus:text-white;
+    @apply sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-[var(--radius-control)] focus:bg-botanical focus:px-3 focus:py-1.5 focus:text-xs focus:font-semibold focus:text-on-botanical;
   }
 
   .wb-header {
@@ -693,7 +788,7 @@
   }
 
   .wb-report-foot-btn--accent {
-    @apply border-botanical-line bg-botanical-tint text-botanical hover:bg-botanical hover:text-white;
+    @apply border-botanical-line bg-botanical-tint text-botanical hover:bg-botanical hover:text-on-botanical;
   }
 
   .wb-report-surface,
@@ -1443,7 +1538,7 @@
   }
 
   .wb-session-stage-chip {
-    @apply inline-flex cursor-pointer items-center gap-1 rounded-full border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical-hover transition-colors duration-150 hover:bg-botanical hover:text-white disabled:cursor-default disabled:opacity-70;
+    @apply inline-flex cursor-pointer items-center gap-1 rounded-full border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical-hover transition-colors duration-150 hover:bg-botanical hover:text-on-botanical disabled:cursor-default disabled:opacity-70;
   }
 
   .wb-session-stage-chip.is-blocked {
@@ -1679,11 +1774,11 @@
   }
 
   .wb-session-send-btn {
-    @apply inline-flex h-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-botanical px-3 text-[12px] font-semibold text-white transition-colors duration-150 hover:bg-botanical-hover active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex h-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-botanical px-3 text-[12px] font-semibold text-on-botanical transition-colors duration-150 hover:bg-botanical-hover active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .wb-session-send-btn.is-stop {
-    @apply bg-status-danger hover:bg-status-danger/90;
+    @apply bg-status-danger text-on-status hover:bg-status-danger/90;
   }
 
   .wb-subnav {
@@ -1702,12 +1797,75 @@
     @apply ml-auto flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-[11px] tabular-nums text-ink-faint;
   }
 
+  .wb-theme-switcher {
+    @apply inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] border border-line bg-wash p-0.5;
+  }
+
+  .wb-theme-btn {
+    @apply inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-transparent bg-transparent px-2 text-[11.5px] font-medium text-ink-muted transition-colors duration-150 hover:bg-surface/70 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-theme-btn.is-active {
+    @apply border-line-strong bg-surface font-semibold text-ink;
+  }
+
+  .wb-theme-swatch {
+    @apply inline-block h-2.5 w-2.5 shrink-0 rounded-full border;
+  }
+
+  .wb-theme-swatch--archival-light {
+    background: #faf9f6;
+    border-color: #1f5e4b;
+  }
+
+  .wb-theme-swatch--precision-dark {
+    background: #101720;
+    border-color: #22c58b;
+  }
+
+  .wb-theme-swatch--command-dark {
+    background: #091527;
+    border-color: #f5b82e;
+  }
+
+  .wb-settings-theme-grid {
+    @apply grid grid-cols-1 gap-2 sm:grid-cols-3;
+  }
+
+  .wb-settings-theme-card {
+    @apply flex cursor-pointer flex-col gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2.5 text-left transition-colors duration-150 hover:border-line-strong hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-settings-theme-card.is-active {
+    @apply border-botanical bg-botanical-tint;
+  }
+
+  .wb-settings-theme-card-head {
+    @apply flex items-center gap-1.5;
+  }
+
+  .wb-settings-theme-card-name {
+    @apply text-[12.5px] font-semibold text-ink;
+  }
+
+  .wb-settings-theme-card-badge {
+    @apply ml-auto rounded-[4px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted;
+  }
+
+  .wb-settings-theme-card.is-active .wb-settings-theme-card-badge {
+    @apply border-botanical-line bg-surface text-botanical-hover;
+  }
+
+  .wb-settings-theme-card-desc {
+    @apply text-[11px] text-ink-muted;
+  }
+
   .wb-agent-activity-pill {
-    @apply ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-semibold text-botanical transition-colors hover:bg-botanical hover:text-white;
+    @apply ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-semibold text-botanical transition-colors hover:bg-botanical hover:text-on-botanical;
   }
 
   .wb-agent-activity-pill.is-attention {
-    @apply border-status-warn/30 bg-status-warn-tint text-status-warn hover:bg-status-warn hover:text-white;
+    @apply border-status-warn/30 bg-status-warn-tint text-status-warn hover:bg-status-warn hover:text-on-status;
   }
 
   .wb-agent-activity-dot {
@@ -1772,7 +1930,7 @@
   .wb-toolbar-btn--accent,
   .wb-btn.is-primary,
   .wb-btn-primary {
-    @apply border-botanical bg-botanical text-white hover:border-botanical-hover hover:bg-botanical-hover;
+    @apply border-botanical bg-botanical text-on-botanical hover:border-botanical-hover hover:bg-botanical-hover;
   }
 
   .wb-toolbar-btn.is-active,
@@ -1781,13 +1939,13 @@
   }
 
   .wb-toolbar-btn--queued {
-    @apply border-status-warn/35 bg-status-warn-tint text-status-warn hover:bg-status-warn hover:text-white;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn hover:bg-status-warn hover:text-on-status;
   }
 
   .wb-toolbar-btn.is-danger,
   .wb-toolbar-btn--danger,
   .wb-btn.is-danger {
-    @apply border-status-danger/30 bg-status-danger-tint text-status-danger hover:bg-status-danger hover:text-white;
+    @apply border-status-danger/30 bg-status-danger-tint text-status-danger hover:bg-status-danger hover:text-on-status;
   }
 
   .wb-icon-btn {
@@ -1901,7 +2059,7 @@
   }
 
   .wb-toolbar-badge {
-    @apply pointer-events-none absolute -right-1 -top-1 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full border border-surface bg-botanical px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-white;
+    @apply pointer-events-none absolute -right-1 -top-1 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full border border-surface bg-botanical px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-on-botanical;
   }
 
   .wb-toolbar-more-menu {
@@ -2754,7 +2912,7 @@
 
   .wb-node.is-selected .wb-overview-badge {
     background: var(--badge-ink);
-    color: #ffffff;
+    color: var(--color-on-botanical);
   }
 
   .wb-overview-icon {
@@ -2771,7 +2929,7 @@
     width: clamp(9px, calc(8px / var(--wb-zoom, 1)), 14px);
     height: clamp(9px, calc(8px / var(--wb-zoom, 1)), 14px);
     border-radius: 50%;
-    border: 2px solid #ffffff;
+    border: 2px solid var(--color-surface);
     background: var(--color-status-ok);
   }
 
@@ -2913,7 +3071,7 @@
     transform: translate(-50%, -50%);
     width: clamp(7px, calc(8px / var(--wb-zoom, 1)), 20px);
     height: clamp(7px, calc(8px / var(--wb-zoom, 1)), 20px);
-    border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid #ffffff;
+    border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid var(--color-surface);
     background: var(--color-ink);
   }
 
@@ -2925,9 +3083,9 @@
     width: clamp(14px, calc(16px / var(--wb-zoom, 1)), 32px);
     height: clamp(14px, calc(16px / var(--wb-zoom, 1)), 32px);
     font: 700 clamp(10px, calc(11px / var(--wb-zoom, 1)), 22px)/1 var(--font-sans);
-    color: #ffffff;
+    color: var(--color-on-botanical);
     background: var(--color-botanical);
-    border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid #ffffff;
+    border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid var(--color-surface);
     box-shadow: 0 2px 6px rgba(31, 94, 75, 0.28);
   }
 
@@ -2998,7 +3156,7 @@
 
   .wb-flowwrap .react-flow__edgeupdater {
     r: clamp(6px, calc(9px / var(--wb-zoom, 1)), 24px);
-    fill: #ffffff;
+    fill: var(--color-surface);
     stroke: var(--wb-accent);
     stroke-width: clamp(1px, calc(1.8px / var(--wb-zoom, 1)), 6px);
     cursor: grab;
@@ -3253,11 +3411,11 @@
   .wb-radial-item.is-active,
   .wb-radial-item.is-active .wb-radial-item-icon,
   .wb-radial-item.is-active .wb-radial-item-label {
-    @apply text-white;
+    @apply text-on-botanical;
   }
 
   .wb-radial-item-cue {
-    @apply mt-0.5 rounded-[4px] bg-white/18 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tracking-[0.02em] text-white;
+    @apply mt-0.5 rounded-[4px] bg-white/18 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tracking-[0.02em] text-on-botanical;
   }
 
   .wb-radial-cancel {
@@ -3928,7 +4086,7 @@
   }
 
   .wb-auto-title-notice {
-    @apply rounded-[var(--radius-control)] border border-[#d6c2a0] bg-[#fdf6ec] px-3 py-2 text-[12px] leading-relaxed text-[#78440c];
+    @apply rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-3 py-2 text-[12px] leading-relaxed text-status-warn-hover;
   }
 
   .wb-auto-title-audit {
@@ -3940,11 +4098,11 @@
   }
 
   .wb-auto-title-audit-tag {
-    @apply rounded-[5px] border border-[#c6ddd4] bg-[#eef5f2] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#17493a];
+    @apply rounded-[5px] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-botanical-hover;
   }
 
   .wb-auto-title-offline {
-    @apply rounded-[var(--radius-control)] border border-[#d6c2a0] bg-[#fdf6ec] px-2.5 py-2 text-[11.5px] leading-relaxed text-[#78440c];
+    @apply rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-2.5 py-2 text-[11.5px] leading-relaxed text-status-warn-hover;
   }
 
   .wb-auto-title-empty {
@@ -3988,7 +4146,7 @@
   }
 
   .wb-auto-title-badge.is-renamed {
-    @apply border-[#c6ddd4] bg-[#eef5f2] text-[#17493a];
+    @apply border-botanical-line bg-botanical-tint text-botanical-hover;
   }
 
   .wb-auto-title-badge.is-kept {
@@ -4000,11 +4158,11 @@
   }
 
   .wb-auto-title-badge.is-fallback {
-    @apply border-[#e2caa5] bg-[#fdf6ec] text-[#78440c];
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-auto-title-badge.is-error {
-    @apply border-[#e9bcbc] bg-[#fdf2f2] text-[#7f1d1d];
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
   }
 
   .wb-auto-title-event-model {
@@ -4073,7 +4231,7 @@
   }
 
   .wb-card-view-chain-pill.is-active-fallback {
-    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-card-view-group {
@@ -4151,7 +4309,7 @@
   }
 
   .wb-card-view-model-tag.is-group {
-    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-card-view-model-rec {
@@ -4228,7 +4386,7 @@
   }
 
   .wb-auto-title-audit-tag.is-fallback {
-    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-auto-title-audit-tag.is-local {
@@ -4261,7 +4419,7 @@
   }
 
   .wb-card-view-driver-pill.is-llm {
-    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-card-view-driver-pill.is-fallback {
@@ -4326,7 +4484,7 @@
   }
 
   .wb-evidence-chip {
-    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[11px] font-medium text-botanical hover:bg-botanical hover:text-white;
+    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[11px] font-medium text-botanical hover:bg-botanical hover:text-on-botanical;
   }
 
   .wb-toolbar-channel-group {
@@ -4528,7 +4686,7 @@
   }
 
   .wb-tutorial-dot.active {
-    @apply border-botanical bg-botanical text-white;
+    @apply border-botanical bg-botanical text-on-botanical;
   }
 
   .wb-tutorial-action-buttons {
@@ -4540,7 +4698,7 @@
   }
 
   .wb-tutorial-btn--primary {
-    @apply border-botanical bg-botanical text-white hover:bg-botanical-hover;
+    @apply border-botanical bg-botanical text-on-botanical hover:bg-botanical-hover;
   }
 
   .wb-tutorial-exit-btn {
@@ -5797,7 +5955,7 @@
 
   .wb-card-action-primary {
     transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
-    @apply cursor-pointer rounded-[6px] border border-botanical bg-botanical px-2.5 py-1 text-[11.5px] font-semibold leading-snug text-white hover:bg-botanical-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
+    @apply cursor-pointer rounded-[6px] border border-botanical bg-botanical px-2.5 py-1 text-[11.5px] font-semibold leading-snug text-on-botanical hover:bg-botanical-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
   }
 
   .wb-card-action-secondary {
@@ -6365,6 +6523,85 @@
     transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
     @apply mr-1.5 shrink-0 cursor-pointer rounded-[5px] border border-status-warn/40 bg-status-warn-tint px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-status-warn hover:border-status-warn hover:bg-status-warn-tint/80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
+
+  /* ── ADR-0022 Workspace Report Stage Presentation Mode (演示态) ───────── */
+  .wb-shell.is-stage-presenting > .wb-header,
+  .wb-shell.is-stage-presenting > .wb-subnav {
+    display: none;
+  }
+
+  .wb-session-stage-shell.is-stage-presenting > .wb-session-chat-pane {
+    display: none;
+  }
+
+  .wb-report-stage.is-stage-presenting {
+    @apply gap-2.5 px-4 py-3;
+  }
+
+  .wb-report-stage.is-stage-presenting > .wb-report-stage-bar,
+  .wb-report-stage.is-stage-presenting > .wb-report-stage-dict-panel,
+  .wb-report-stage.is-stage-presenting > .wb-report-replay-banner,
+  .wb-report-stage.is-stage-presenting > .wb-session-handoff-banner,
+  .wb-report-stage.is-stage-presenting > .wb-report-fallback-notices,
+  .wb-report-stage.is-stage-presenting > .wb-report-stage-unbound,
+  .wb-report-stage.is-stage-presenting > .wb-report-stage-kpi-band,
+  .wb-report-stage.is-stage-presenting [data-stage-dict-drawer-toggle] {
+    display: none;
+  }
+
+  .wb-report-stage.is-stage-presenting > .wb-report-shared-bar {
+    @apply gap-2 px-3 py-1.5;
+  }
+
+  .wb-report-stage-present-btn {
+    @apply gap-1.5;
+  }
+
+  .wb-stage-presentation-bar {
+    @apply flex min-w-0 flex-none flex-wrap items-center justify-between gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface px-3.5 py-2 shadow-[0_1px_2px_rgba(24,24,27,0.04)];
+  }
+
+  .wb-stage-presentation-identity {
+    @apply flex min-w-0 flex-1 flex-wrap items-center gap-2.5;
+  }
+
+  .wb-stage-presentation-title {
+    @apply m-0 min-w-0 truncate text-[14px] font-semibold leading-snug tracking-[-0.01em] text-ink;
+  }
+
+  .wb-stage-presentation-notice {
+    @apply inline-flex max-w-full shrink-0 items-center truncate rounded-full border border-status-warn/30 bg-status-warn-tint px-2.5 py-0.5 text-[11.5px] font-medium text-status-warn;
+  }
+
+  .wb-stage-presentation-actions {
+    @apply flex shrink-0 items-center gap-2;
+  }
+
+  .wb-stage-presentation-exit-btn {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply min-h-[28px] min-w-[28px] border-botanical-line bg-botanical-tint font-semibold text-botanical-hover hover:border-botanical/50 hover:bg-botanical-tint/80 active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
+  }
+
+  .wb-report-focused.is-stage-presenting {
+    @apply min-h-0 flex-1 gap-0 overflow-hidden p-0;
+  }
+
+  .wb-report-focused.is-stage-presenting > .wb-report-focused-head,
+  .wb-report-focused.is-stage-presenting > .wb-report-provenance-footer {
+    display: none;
+  }
+
+  .wb-report-focused.is-stage-presenting > .wb-report-filter-bar {
+    @apply rounded-none border-x-0 border-t-0 border-b border-line px-3.5 py-2;
+  }
+
+  .wb-report-focused.is-stage-presenting > .wb-report-focused-body {
+    @apply min-h-0 flex-1 gap-3 p-0;
+  }
+
+  .wb-report-focused.is-stage-presenting > .wb-report-focused-body:not(:has(> .wb-isolated-domain-panel)) {
+    @apply overflow-y-auto p-4;
+  }
 }
 
 @keyframes wb-skill-shimmer-sweep {
@@ -6440,5 +6677,186 @@
     animation: none;
     stroke-dasharray: none;
     opacity: 0.35;
+  }
+}
+
+/* ADR-0022 Local Redaction Gate */
+@layer components {
+  .wb-redaction-toggle {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply inline-flex min-h-[26px] cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-line bg-surface px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-ink-muted hover:border-line-strong hover:bg-wash hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-redaction-toggle.is-active {
+    @apply border-botanical-line bg-botanical-tint text-botanical-hover;
+  }
+
+  .wb-redaction-toggle.is-auto-armed {
+    @apply border-status-warn/40 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-redaction-toggle-dot {
+    @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong;
+  }
+
+  .wb-redaction-toggle.is-active .wb-redaction-toggle-dot {
+    @apply bg-botanical;
+  }
+
+  .wb-redaction-toggle.is-auto-armed .wb-redaction-toggle-dot {
+    @apply bg-status-warn;
+  }
+
+  dialog.wb-redaction-dialog {
+    @apply m-auto w-[min(640px,calc(100vw-32px))] max-h-[86vh] overflow-y-auto rounded-[var(--radius-shell)] border border-line-strong bg-surface p-5 text-ink shadow-[0_16px_44px_rgba(24,24,27,0.18)];
+  }
+
+  dialog.wb-redaction-dialog[open] {
+    @apply flex flex-col gap-3.5;
+  }
+
+  dialog.wb-redaction-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog.wb-redaction-dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgba(24, 24, 27, 0.34);
+    backdrop-filter: blur(2px);
+  }
+
+  .wb-redaction-head {
+    @apply flex flex-col gap-1.5 border-b border-line pb-3;
+  }
+
+  .wb-redaction-title-group {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-redaction-title {
+    @apply m-0 text-[15px] font-semibold leading-snug tracking-[-0.015em] text-ink;
+  }
+
+  .wb-redaction-origin-badge {
+    @apply inline-flex items-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical-hover;
+  }
+
+  .wb-redaction-origin-badge.is-quick-task {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-redaction-sub {
+    @apply m-0 text-[12px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-redaction-section {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-redaction-section-label {
+    @apply flex items-center justify-between gap-2 text-[12px] font-semibold text-ink;
+  }
+
+  .wb-redaction-count-total,
+  .wb-redaction-attachments-badge {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply rounded-[4px] border border-line bg-wash px-1.5 py-0.5 text-[11px] font-medium text-ink-muted;
+  }
+
+  .wb-redaction-chip-row {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-redaction-cat-chip {
+    font-variant-numeric: tabular-nums;
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11.5px] font-medium text-botanical-hover;
+  }
+
+  .wb-redaction-cat-num {
+    font-family: var(--font-mono);
+    @apply text-[11px] font-semibold;
+  }
+
+  .wb-redaction-empty-note {
+    @apply text-[12px] text-ink-muted;
+  }
+
+  .wb-redaction-blocked-box {
+    @apply flex flex-col gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-3 py-2.5 text-[12px] text-status-warn;
+  }
+
+  .wb-redaction-blocked-head {
+    @apply flex flex-wrap items-center justify-between gap-2 text-[12px];
+  }
+
+  .wb-redaction-blocked-policy {
+    font-family: var(--font-mono);
+    @apply text-[11px] font-medium text-status-warn-hover;
+  }
+
+  .wb-redaction-blocked-list {
+    @apply m-0 flex list-disc flex-col gap-1 pl-5;
+  }
+
+  .wb-redaction-blocked-item {
+    @apply text-[11.5px] leading-snug text-ink;
+  }
+
+  .wb-redaction-blocked-path {
+    font-family: var(--font-mono);
+    @apply mr-1.5 font-medium text-status-warn-hover;
+  }
+
+  .wb-redaction-blocked-meta {
+    @apply text-[11px] text-ink-muted;
+  }
+
+  .wb-redaction-extra-row {
+    @apply flex items-center gap-2;
+  }
+
+  .wb-redaction-extra-input {
+    transition: border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply min-w-0 flex-1 rounded-[var(--radius-control)] border border-line-strong bg-surface px-2.5 py-1.5 text-[12.5px] text-ink placeholder:text-ink-faint focus-visible:border-botanical focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-redaction-term-chip {
+    @apply inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-line-strong bg-wash px-2 py-0.5 text-[11.5px] text-ink;
+  }
+
+  .wb-redaction-term-remove {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-[12px] leading-none text-ink-muted hover:bg-line hover:text-ink;
+  }
+
+  .wb-redaction-payload-pre {
+    font-family: var(--font-mono);
+    @apply m-0 max-h-[220px] overflow-auto rounded-[var(--radius-control)] border border-line bg-paper p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-words text-ink;
+  }
+
+  .wb-redaction-actions {
+    @apply mt-1 flex items-center justify-end gap-2 border-t border-line pt-3;
+  }
+
+  .wb-audience-export-media-optin {
+    @apply flex flex-col gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2;
+  }
+
+  .wb-audience-export-media-row {
+    @apply flex items-start gap-2;
+  }
+
+  .wb-audience-export-media-checkbox {
+    @apply mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-botanical;
+  }
+
+  .wb-audience-export-media-label {
+    @apply cursor-pointer text-[12.5px] font-medium leading-snug text-ink;
+  }
+
+  .wb-audience-export-media-hint {
+    @apply m-0 pl-6 text-[11.5px] leading-snug text-ink-muted;
   }
 }

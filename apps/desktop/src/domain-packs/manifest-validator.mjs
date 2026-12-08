@@ -947,6 +947,9 @@ export function summarizePackCapabilities(
     quickTasks: effectiveQuickTasks,
     mcpServers: manifest.mcpServers,
   });
+  const redactionGatedQuickTasks = effectiveQuickTasks
+    .filter((qt) => qt && qt.redactionGate === true && typeof qt.id === 'string')
+    .map((qt) => qt.id);
   return {
     packId: manifest.packId,
     name: manifest.name,
@@ -965,6 +968,7 @@ export function summarizePackCapabilities(
       : null,
     skillsIndex: typeof manifest.skillsIndex === 'string' ? manifest.skillsIndex : null,
     quickTasksIndex: typeof manifest.quickTasksIndex === 'string' ? manifest.quickTasksIndex : null,
+    ...(redactionGatedQuickTasks.length > 0 ? { redactionGatedQuickTasks } : {}),
     capabilities,
     hasDshPlugin: Boolean(manifest.dshPlugin?.entry),
     hasSidecar: Boolean(manifest.sidecar),

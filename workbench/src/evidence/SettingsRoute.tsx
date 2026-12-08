@@ -26,8 +26,10 @@ import {
   normalizeAutoTitleModel,
   normalizeCardViewCustomEndpoint,
   normalizeCardViewFallbackModel,
+  normalizeWorkbenchTheme,
   type CardViewDecisionStrategy,
   type WorkbenchLocale,
+  type WorkbenchTheme,
 } from '../lib/settings.ts';
 import {
   defaultCanvasTitleClient,
@@ -2000,6 +2002,7 @@ export function SettingsRoute() {
   const executionBudget = useWorkbench((state) => state.executionBudget);
   const setExecutionBudget = useWorkbench((state) => state.setExecutionBudget);
   const paper = useWorkbench((state) => state.paper);
+  const theme = useWorkbench((state) => state.theme);
   const locale = useWorkbench((state) => state.locale);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
@@ -2009,6 +2012,7 @@ export function SettingsRoute() {
   const setTutorialDone = useWorkbench((state) => state.setTutorialDone);
   const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
   const setPaper = useWorkbench((state) => state.setPaper);
+  const setTheme = useWorkbench((state) => state.setTheme);
   const setLocale = useWorkbench((state) => state.setLocale);
   const setRoute = useWorkbench((state) => state.setRoute);
   const requestFit = useWorkbench((state) => state.requestFit);
@@ -2514,6 +2518,44 @@ ${rows}
         <section className="wb-settings-card" data-settings-section="appearance">
           <h2>外观</h2>
           <label className="wb-settings-field">
+            <span>工作台主题</span>
+            <select
+              value={theme}
+              onChange={(event) => setTheme(normalizeWorkbenchTheme(event.target.value))}
+              data-theme-select=""
+            >
+              <option value="archival-light">档案浅屏（默认 · 暖白档案纸）</option>
+              <option value="precision-dark">精密暗屏（低眩光暗岩工作台）</option>
+              <option value="command-dark">指挥暗屏（深海高对比大屏风格）</option>
+            </select>
+          </label>
+          <div className="wb-settings-theme-grid" role="group" aria-label="快捷切换工作台主题" data-settings-theme-grid="">
+            {([
+              { id: 'archival-light', name: '档案浅屏', desc: '暖白纸面 · 植物深绿', badge: '默认' },
+              { id: 'precision-dark', name: '精密暗屏', desc: '暗岩哑光 · 翡翠细线', badge: '低眩光' },
+              { id: 'command-dark', name: '指挥暗屏', desc: '深海蓝黑 · 高对比投影', badge: '大屏态' },
+            ] as Array<{ id: WorkbenchTheme; name: string; desc: string; badge: string }>).map((item) => {
+              const active = theme === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`wb-settings-theme-card${active ? ' is-active' : ''}`}
+                  data-settings-theme-option={item.id}
+                  aria-pressed={active}
+                  onClick={() => setTheme(item.id)}
+                >
+                  <span className="wb-settings-theme-card-head">
+                    <span className={`wb-theme-swatch wb-theme-swatch--${item.id}`} aria-hidden="true" />
+                    <span className="wb-settings-theme-card-name">{item.name}</span>
+                    <span className="wb-settings-theme-card-badge">{item.badge}</span>
+                  </span>
+                  <span className="wb-settings-theme-card-desc">{item.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          <label className="wb-settings-field">
             <span>界面语言</span>
             <select value={locale} onChange={(event) => setLocale(event.target.value === 'en' ? 'en' : 'zh')} data-locale-select="">
               <option value="zh">中文</option>
@@ -2527,7 +2569,9 @@ ${rows}
               <option value="grid">网格</option>
             </select>
           </label>
-          <p className="wb-settings-note">中英切换作用于工作台 shell/导航；证据正文保持原文。浅色主题固定；dark mode 不在本 goal 范围。</p>
+          <p className="wb-settings-note">
+            中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、会话报表台与弹窗，并实时同步至已挂载的领域包隔离面板（面板默认跟随宿主，允许局部或场景覆写）。
+          </p>
         </section>
 
         <section className="wb-settings-card" data-settings-section="data">

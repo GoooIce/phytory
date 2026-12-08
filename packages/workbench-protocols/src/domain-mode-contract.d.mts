@@ -94,6 +94,7 @@ export interface DomainQuickTaskDef {
   readonly dataRequirements?: readonly string[];
   readonly deliverables?: readonly string[];
   readonly stopConditions?: readonly string[];
+  readonly redactionGate?: boolean;
 }
 
 export interface DomainPackQuickTasksIndexFile {
