@@ -14,8 +14,9 @@
  *     [--port 3095] [--default-preset standard] [--overlay-only]
  */
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -123,6 +124,11 @@ export function parsePreviewArgs(argv) {
     if (arg === '--host' || arg.startsWith('--host=')) {
       const val = readVal('--host').trim();
       if (!val) throw new Error('--host requires a non-empty address');
+      if (isIP(val) === 0) {
+        throw new Error(
+          `Invalid --host "${val}": dsh-host-webserver requires an IPv4 or IPv6 literal (e.g., 127.0.0.1)`,
+        );
+      }
       opts.host = val;
       continue;
     }
@@ -243,6 +249,56 @@ export function resolvePreviewDshCommand({
   };
 }
 
+export function inspectPreviewEnvironment({
+  repoRoot = DEFAULT_REPO_ROOT,
+  domainExtensions = [],
+} = {}) {
+  const warnings = [];
+  const workbenchBundlePath = resolve(repoRoot, 'workbench', 'dist', 'workbench.mjs');
+  const hasWorkbenchBundle = existsSync(workbenchBundlePath);
+  if (!hasWorkbenchBundle) {
+    warnings.push(
+      `Workbench bundle not found at ${workbenchBundlePath}; run "make worktree-deps && npm --prefix workbench run build" before opening the browser preview.`,
+    );
+  }
+
+  const runtimePath = resolve(repoRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs');
+  let hasConfinedPanelRoutes = false;
+  if (existsSync(runtimePath)) {
+    try {
+      const source = readFileSync(runtimePath, 'utf8');
+      hasConfinedPanelRoutes = source.includes('confinedAssetHandler');
+    } catch {
+      hasConfinedPanelRoutes = false;
+    }
+  }
+
+  const isolatedPanelPacks = [];
+  for (const ext of Array.isArray(domainExtensions) ? domainExtensions : []) {
+    if (!ext || typeof ext !== 'object') continue;
+    const hasIsolatedPreset = Array.isArray(ext.reportPresets)
+      && ext.reportPresets.some((p) => p && typeof p === 'object' && p.mode === 'isolated-panel');
+    const hasIsolatedLedger = Array.isArray(ext.ledgerRoutes)
+      && ext.ledgerRoutes.some((r) => r && typeof r === 'object' && typeof r.isolatedPanelUrl === 'string' && r.isolatedPanelUrl.trim());
+    if (hasIsolatedPreset || hasIsolatedLedger) {
+      isolatedPanelPacks.push(ext.id || 'unknown-pack');
+    }
+  }
+
+  if (isolatedPanelPacks.length > 0 && !hasConfinedPanelRoutes) {
+    warnings.push(
+      `Imported pack(s) [${isolatedPanelPacks.join(', ')}] declare isolatedPanels, but ${runtimePath} does not expose ADR-0022 confined /domain-packs/<packId>/* routes; preset/skills/quick-tasks will work, while embedded isolated-panel cards will render blank until previewed on an ADR-0022 host build.`,
+    );
+  }
+
+  return {
+    hasWorkbenchBundle,
+    hasConfinedPanelRoutes,
+    isolatedPanelPacks,
+    warnings,
+  };
+}
+
 export async function prepareDomainPackPreview({
   packs,
   bindings = [],
@@ -333,6 +389,10 @@ export async function prepareDomainPackPreview({
   await mkdir(patchesDir, { recursive: true });
   const overlayFile = join(patchesDir, 'domain-pack-preview.overlay.json');
   await writeFile(overlayFile, `${JSON.stringify(overlay, null, 2)}\n`, 'utf8');
+  const envCheck = inspectPreviewEnvironment({
+    repoRoot,
+    domainExtensions: overlayContribution.domainExtensions,
+  });
 
   return {
     dataDir: resolvedDataDir,
@@ -344,6 +404,7 @@ export async function prepareDomainPackPreview({
     boundSlots,
     bootPacks: boot.packs,
     bootBanners: boot.banners,
+    warnings: envCheck.warnings,
     dshNodeModulesDir,
     pythonBin,
   };
@@ -381,6 +442,7 @@ async function main() {
           boundSlots: prepared.boundSlots,
           bootPacks: prepared.bootPacks,
           bootBanners: prepared.bootBanners,
+          warnings: prepared.warnings,
         },
         null,
         2,
@@ -404,6 +466,11 @@ async function main() {
   if (prepared.bootBanners.length > 0) {
     for (const banner of prepared.bootBanners) {
       process.stderr.write(`[preview-domain-pack] banner: ${JSON.stringify(banner)}\n`);
+    }
+  }
+  if (Array.isArray(prepared.warnings) && prepared.warnings.length > 0) {
+    for (const warning of prepared.warnings) {
+      process.stderr.write(`[preview-domain-pack] WARN: ${warning}\n`);
     }
   }
 

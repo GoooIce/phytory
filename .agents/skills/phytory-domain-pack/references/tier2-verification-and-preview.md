@@ -8,7 +8,7 @@ Source of truth: `apps/desktop/src/domain-packs/controller.mjs` and `apps/deskto
 import { resolveDesktopPaths } from '<PHYTORY_BASE_DIR>/apps/desktop/src/paths.mjs';
 import { createDomainPackController } from '<PHYTORY_BASE_DIR>/apps/desktop/src/domain-packs/controller.mjs';
 
-const dirs = resolveDesktopPaths({ env: { ...process.env, PHYTORY_DATA_DIR: tempRoot } });
+const dirs = resolveDesktopPaths({ env: { ...process.env, PHYTORY_DATA_DIR: tempRoot } }); // { dataDir, packagesDir, dshHomeDir, ... }
 const ctrl = createDomainPackController({ dirs });
 
 await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
@@ -55,6 +55,7 @@ rtk bypass node scripts/preview_domain_pack.mjs \
   --port 3095
 ```
 
-- Run as a background daemon (`WaitMsBeforeAsync: 5000`, `IsDaemon: true`), read the printed `dsh web: http://127.0.0.1:<port>/?token=...` URL from stdout/log, and inspect in `ego-browser` following `docs/agents/ui-verification.md`.
+- Read `docs/agents/ui-verification.md` before writing `ego-browser` scripts (covers Shadow Root `[data-workbench-root]` querying, non-Playwright API, single-use `?token=` handling, and clearing stale `127.0.0.1` loopback cookies via `Storage.clearDataForOrigin`).
+- Run as a background daemon (`WaitMsBeforeAsync: 5000`, `IsDaemon: true`), read the printed `dsh web: http://127.0.0.1:<port>/?token=...` URL from stdout/log, and inspect in `ego-browser`. On `main`, `preview_domain_pack.mjs` previews preset/skills/quick-tasks only; live `<iframe src="/domain-packs/<packId>/*">` rendering requires an ADR-0022 host build (`anatomy_visualization_outpatient_tool` until merged).
 - Always inspect every captured screenshot with `read_file` before reporting done.
 - When finished, stop the background task (which cleans its temp `PHYTORY_DATA_DIR` / `dsh-home`) and finish the temporary `ego-browser` task space.

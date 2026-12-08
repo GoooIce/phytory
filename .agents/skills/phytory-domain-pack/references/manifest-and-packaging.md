@@ -18,7 +18,7 @@ Canonical validators in MIT Base:
   - Single object: `{ presetId, name, description, order?, basePreset: "standard" | "ptc", skillMounting: "dynamic" | "static", environmentNote? }`.
   - `environmentNote`: plain text `≤ 2,000` chars; injected only into the domain `agentPreset` scope after base ledger-isolation and approval guardrails. Use it to explain tool/skill routing so pure skill+MCP packs need zero custom `dshPlugin` JS.
 - **Indexes vs inline arrays**:
-  - Large packs (`> 20` skills or quick tasks): store verified relative JSON paths `skillsIndex: "indexes/skills.json"` and `quickTasksIndex: "indexes/quick-tasks.json"` (`≤ DOMAIN_INDEX_MAX_BYTES`) so `manifest.json` stays tiny during IPC/overview reads.
+  - Large packs (`> 20` skills or quick tasks): store verified relative JSON paths `skillsIndex: "indexes/skills.json"` and `quickTasksIndex: "indexes/quick-tasks.json"` (`≤ DOMAIN_INDEX_MAX_BYTES`) so `manifest.json` stays tiny during IPC/overview reads. Each entry in `indexes/skills.json` requires `"role": "research-action"`.
   - Small packs: inline `skills[]` / `quickTasks[]` or verified index files are equally validated.
 - **Static symbol collision guards (`BASE_RESERVED_SYMBOLS`)**:
   - Presets: never collide with `['standard', 'ptc', 'minimal', 'cordis']`.

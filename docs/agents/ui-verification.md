@@ -4,7 +4,16 @@ Reference for live browser verification of Phytory UI changes (`workbench/src/`,
 
 ## 1. Launch an isolated local server
 
-Use a fresh ephemeral port, `--dsh-home`, and `--state-dir` so verification starts clean without mutating user workspaces: `ego-browser` persists `localStorage` and IndexedDB per origin (`127.0.0.1:<port>`), so pick an unused port for each run (or clear `localStorage` and IndexedDB on first load) to avoid leftover canvas or workspace state from earlier verification runs.
+Use a fresh ephemeral port, `--dsh-home`, and `--state-dir` so verification starts clean without mutating user workspaces: `ego-browser` persists `localStorage` and IndexedDB per origin (`127.0.0.1:<port>`), so pick an unused port for each run. Because Chrome scopes `HttpOnly` session cookies by host (`127.0.0.1`) rather than port, a stale cookie from an earlier preview daemon can trigger `401` (`ERR_HTTP_RESPONSE_CODE_FAILURE`) even on a fresh port; clear loopback cookies for the target origin immediately before navigating to the tokenized URL:
+
+```js
+await page.cdp('Storage.clearDataForOrigin', {
+  origin: 'http://127.0.0.1:3089',
+  storageTypes: 'cookies',
+});
+```
+
+Keep `--host` as an IP literal (`127.0.0.1`, not `localhost`, which `dsh-host-webserver` rejects), and open the printed `?token=...` URL directly in `ego-browser` without probing it with `curl` first (the bootstrap token is single-use).
 
 Build the workbench bundle first (`npm --prefix workbench run build`), then start the launcher directly with `rtk bypass` and unbuffered Python stdout so the startup URL (including its `?token=...` auth query) prints immediately instead of being buffered by `rtk` or delayed behind a rebuild:
 
@@ -95,4 +104,4 @@ rtk bypass node scripts/preview_domain_pack.mjs \
   --port 3095
 ```
 
-Read the printed `dsh web: http://127.0.0.1:3095/?token=...` URL from the daemon log and navigate `ego-browser` to it. Stopping the daemon cleans up its temporary `PHYTORY_DATA_DIR` automatically (pass `--overlay-only` to inspect the generated overlay without starting `dsh`).
+Read the printed `dsh web: http://127.0.0.1:3095/?token=...` URL from the daemon log, clear stale loopback cookies via `Storage.clearDataForOrigin`, and navigate `ego-browser` to that exact URL. Stopping the daemon cleans up its temporary `PHYTORY_DATA_DIR` automatically (pass `--overlay-only` to inspect the generated overlay without starting `dsh`). Note that live embedded `<iframe src="/domain-packs/<packId>/*">` rendering requires a host build with ADR-0022 confined asset routes enabled; on hosts without those routes, preview covers preset/skills/quick-tasks while isolated-panel cards render blank.

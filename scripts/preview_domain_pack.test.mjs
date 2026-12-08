@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  inspectPreviewEnvironment,
   parseBindSpec,
   parsePreviewArgs,
   prepareDomainPackPreview,
@@ -42,6 +43,43 @@ test('parsePreviewArgs & parseBindSpec parse packs, bindings, and reject malform
   assert.throws(() => parseBindSpec('missing-equals'), /Invalid --bind spec/);
   assert.throws(() => parseBindSpec(':slot=/tmp/x'), /must be non-empty/);
   assert.throws(() => parsePreviewArgs(['--pack', 'a.phytorypack', '--port', '99999']), /Invalid --port/);
+  assert.throws(() => parsePreviewArgs(['--pack', 'a.phytorypack', '--host', 'localhost']), /IPv4 or IPv6 literal/);
+  assert.equal(parsePreviewArgs(['--pack', 'a.phytorypack', '--host', '::1']).host, '::1');
+});
+
+test('inspectPreviewEnvironment warns when workbench bundle or ADR-0022 panel route is missing', async (t) => {
+  const tempRoot = await mkdtemp(join(tmpdir(), 'preview-env-check-'));
+  t.after(() => rm(tempRoot, { recursive: true, force: true }));
+
+  const extWithPanel = [
+    {
+      id: 'sample-pack',
+      reportPresets: [{ id: 'sample-stage', mode: 'isolated-panel' }],
+    },
+  ];
+
+  // Missing workbench/dist and missing confinedAssetHandler -> 2 warnings
+  await mkdir(join(tempRoot, 'workbench', 'dsh'), { recursive: true });
+  await writeFile(join(tempRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'), 'export function registerExtensionsRoutes() {}\n', 'utf8');
+  const missingBoth = inspectPreviewEnvironment({ repoRoot: tempRoot, domainExtensions: extWithPanel });
+  assert.equal(missingBoth.hasWorkbenchBundle, false);
+  assert.equal(missingBoth.hasConfinedPanelRoutes, false);
+  assert.equal(missingBoth.warnings.length, 2);
+  assert.ok(missingBoth.warnings.some((w) => /make worktree-deps/.test(w)));
+  assert.ok(missingBoth.warnings.some((w) => /ADR-0022/.test(w)));
+
+  // Present workbench/dist and present confinedAssetHandler -> 0 warnings
+  await mkdir(join(tempRoot, 'workbench', 'dist'), { recursive: true });
+  await writeFile(join(tempRoot, 'workbench', 'dist', 'workbench.mjs'), '// bundle\n', 'utf8');
+  await writeFile(
+    join(tempRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'),
+    'const confinedAssetHandler = () => {}; export { confinedAssetHandler };\n',
+    'utf8',
+  );
+  const readyBoth = inspectPreviewEnvironment({ repoRoot: tempRoot, domainExtensions: extWithPanel });
+  assert.equal(readyBoth.hasWorkbenchBundle, true);
+  assert.equal(readyBoth.hasConfinedPanelRoutes, true);
+  assert.equal(readyBoth.warnings.length, 0);
 });
 
 test('prepareDomainPackPreview imports smoke-fixture-pack, validates Markdown dataset binding, and emits neutral overlay JSON', async (t) => {
