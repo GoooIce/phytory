@@ -16,7 +16,7 @@ Canonical MIT Base modules:
 - **Static tool allowlist & approval boundary**:
   - For local `readOnly: true` `stdio` servers, declare every tool in `declaredTools: [{ name, readOnly, summary }]`.
   - Aim for **5–15 coarse-grained, strongly typed tools** per pack (`> 15` triggers static context-budget warning); stable tool lists preserve KV Cache across turns.
-  - Host `tools/pre-execute` auto-allows a tool **only** when the server is local `stdio`, server `readOnly === true`, the tool exists in `declaredTools` with `readOnly === true`, and the call matches the active `agentPreset` scope. Any undeclared/dynamic tool, write tool, or remote HTTPS tool fails closed to **Runtime Host Approval**.
+  - Host `tools/pre-execute` (`evaluateMcpToolPreExecutePolicy`) returns `{ handled: true, decision: "auto_allow", reasonCode: "declared_local_stdio_readonly" }` **only** when the server is local `stdio`, server `readOnly === true`, the tool exists in `declaredTools` with `readOnly === true`, and the call matches the active `agentPreset` scope. Any undeclared/dynamic tool, write tool, or remote HTTPS tool fails closed to `{ kind: "ask" }` (**Runtime Host Approval**).
   - Every read-only MCP call is recorded in Tool-Read Receipt (`kind: "mcp-read"`, `provenance: "external/not_evidence"`).
 - **Single-file zero-dep Node `stdio` MCP implementation pattern**:
   - Support **both** newline-delimited JSON-RPC (NDJSON) and `Content-Length: <n>\r\n\r\n` stdio framing on `stdin`/`stdout` (write diagnostics only to `stderr`).

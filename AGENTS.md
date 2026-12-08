@@ -6,6 +6,7 @@
 - **Verification tiers**: use `scripts/verify.mjs` (`make check-fast`, `make check`, `make check-live`, or `node scripts/verify.mjs --stage <name>`).
 - **Runtime vs. agent skills**: `.dsh/skills/` holds Phytory end-user runtime skills; coding-agent workflow skills (including `disable-model-invocation` workflows such as `/to-spec`, `/to-tickets`, `/implement-spec`, and `/retro`) load from the user's global agent skills directory.
 - **Secondary worktrees**: run `make worktree-deps` once inside a fresh `git worktree` / `Workspace: "share"` checkout to symlink `workbench/node_modules`, `apps/desktop/node_modules`, `.venv`, and `.build/dsh-runtime` from the main checkout when lockfiles match.
+- **Live browser UI verification** (Shadow Root selectors, `ego-browser` non-Playwright API, `dsh web` single-use token & loopback cookie cleanup, external `.phytorypack` preview): read `docs/agents/ui-verification.md`.
 
 ### Issue tracker
 
