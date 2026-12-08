@@ -7,6 +7,7 @@ import type {
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
+import { AudienceExportDialog } from '../components/AudienceExportDialog.tsx';
 import {
   IsolatedDomainPanel,
   type IsolatedPanelStageReturnHandler,
@@ -52,8 +53,13 @@ export interface ReportFocusedViewProps {
   dictionaryLoading?: boolean;
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
+  workspaceId?: string | null;
+  presentationMode?: boolean;
+  initialAudienceExportOpen?: boolean;
+  initialIncludeRedactedMedia?: boolean;
   locale: WorkbenchLocale;
   onBack: () => void;
+  onEnterPresentation?: () => void;
   onTogglePin: () => void;
   onCite: () => void;
   onSendToCanvas: () => void;
@@ -134,8 +140,13 @@ export function ReportFocusedView({
   dictionaryLoading = false,
   onQueryVariableDictionary,
   entityKeyHint = null,
+  workspaceId = null,
+  presentationMode = false,
+  initialAudienceExportOpen = false,
+  initialIncludeRedactedMedia,
   locale,
   onBack,
+  onEnterPresentation,
   onTogglePin,
   onCite,
   onSendToCanvas,
@@ -154,6 +165,7 @@ export function ReportFocusedView({
   const [draftFilters, setDraftFilters] = useState<Record<string, ReportFilterValue>>(() =>
     resolveInitialFilterValues(filterDefs, activeFilters),
   );
+  const [audienceExportOpen, setAudienceExportOpen] = useState(initialAudienceExportOpen);
 
   const activeFiltersKey = JSON.stringify(activeFilters);
   useEffect(() => {
@@ -178,8 +190,22 @@ export function ReportFocusedView({
       focusedEntity,
       excludeSemanticMissing: effectiveExcludeMissing,
       focused: true,
+      presentationMode,
+      workspaceId,
+      packId: card.packId,
+      isolatedPanelUrl: card.isolatedPanelUrl,
     }),
-    [card.id, activeFilters, resolvedSharedFilters, focusedEntity, effectiveExcludeMissing],
+    [
+      card.id,
+      card.packId,
+      card.isolatedPanelUrl,
+      activeFilters,
+      resolvedSharedFilters,
+      focusedEntity,
+      effectiveExcludeMissing,
+      presentationMode,
+      workspaceId,
+    ],
   );
   const handlePanelReturn = useCallback<IsolatedPanelStageReturnHandler>(
     (rawMessage, transportRejection) => onIsolatedPanelReturn?.(card, rawMessage, transportRejection),
@@ -232,8 +258,9 @@ export function ReportFocusedView({
 
   return (
     <section
-      className="wb-report-focused"
+      className={`wb-report-focused${presentationMode ? ' is-stage-presenting' : ''}`}
       data-report-focused-view={card.id}
+      data-stage-presentation={presentationMode ? 'on' : 'off'}
       aria-label={card.title}
     >
       {/* Breadcrumb & title header */}
@@ -279,6 +306,17 @@ export function ReportFocusedView({
             ) : null}
           </div>
           <div className="wb-report-focused-actions">
+            {onEnterPresentation ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-report-focused-present=""
+                onClick={onEnterPresentation}
+              >
+                <Icon name="fit" size={13} />
+                <span>{isEn ? 'Present' : '进入演示态'}</span>
+              </button>
+            ) : null}
             <button
               type="button"
               className={`wb-toolbar-btn${pinned ? ' is-pressed' : ''}`}
@@ -297,6 +335,14 @@ export function ReportFocusedView({
               onClick={onCite}
             >
               {citeLabel}
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-report-focused-audience-export=""
+              onClick={() => setAudienceExportOpen(true)}
+            >
+              <span>{isEn ? 'Export Brief' : '导出受众摘要'}</span>
             </button>
             <button
               type="button"
@@ -575,6 +621,7 @@ export function ReportFocusedView({
             stageAction={packAction}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact={false}
+            presentationMode={presentationMode}
           />
         ) : (
           <>
@@ -666,6 +713,17 @@ export function ReportFocusedView({
           <code className="wb-report-provenance-fp">fp:{card.fingerprint.slice(0, 18)}</code>
         ) : null}
       </footer>
+
+      <AudienceExportDialog
+        open={audienceExportOpen}
+        card={card}
+        locale={locale}
+        workspaceId={workspaceId}
+        focusedEntity={focusedEntity}
+        activeFilters={activeFilters}
+        initialIncludeRedactedMedia={initialIncludeRedactedMedia}
+        onClose={() => setAudienceExportOpen(false)}
+      />
     </section>
   );
 }

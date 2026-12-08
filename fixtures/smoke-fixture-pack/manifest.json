@@ -43,6 +43,19 @@
         "labelEn": "Smoke Panel",
         "isolatedPanelUrl": "/domain-packs/smoke-fixture-pack/index.html"
       }
+    ],
+    "reportPresets": [
+      {
+        "id": "smoke-stage-panel",
+        "title": "中性烟测隔离面板",
+        "description": "验证沙箱不透明源握手、受控资产读取与工作区报表台演示态切换的中性隔离面板预设。",
+        "badge": "烟测微面板",
+        "span": "wide",
+        "mode": "isolated-panel",
+        "panelId": "smoke-panel",
+        "isolatedPanelUrl": "/domain-packs/smoke-fixture-pack/index.html",
+        "readOnly": true
+      }
     ]
   },
   "isolatedPanels": [

@@ -751,6 +751,14 @@ export function validateDomainPackQuickTasksIndex(
     });
     if (!stopCondsRes.ok) return stopCondsRes;
 
+    let redactionGate;
+    if (raw.redactionGate !== undefined && raw.redactionGate !== null) {
+      if (typeof raw.redactionGate !== 'boolean') {
+        return { ok: false, error: `${label}.redactionGate must be a boolean` };
+      }
+      redactionGate = raw.redactionGate;
+    }
+
     quickTasks.push({
       id,
       group,
@@ -764,6 +772,7 @@ export function validateDomainPackQuickTasksIndex(
       ...(dataReqsRes.values.length > 0 ? { dataRequirements: dataReqsRes.values } : {}),
       ...(deliverablesRes.values.length > 0 ? { deliverables: deliverablesRes.values } : {}),
       ...(stopCondsRes.values.length > 0 ? { stopConditions: stopCondsRes.values } : {}),
+      ...(redactionGate !== undefined ? { redactionGate } : {}),
     });
   }
 

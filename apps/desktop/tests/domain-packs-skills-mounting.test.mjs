@@ -237,6 +237,53 @@ test('validateAndVerifyPackEntries rejects frontmatter drift, non-research-actio
     assert.equal(res.ok, false, `expected ${forbidden} to collide`);
     assert.equal(res.collisions[0].kind, 'slash_command');
   }
+
+  // 5. ADR-0022 optional quickTask redactionGate propagation and invalid type rejection
+  const gatedEntries = buildDomainPackEntries(makePureIndexedPackManifest(), {
+    includeDefaultPlugin: false,
+    extraFiles: makePureIndexedExtraFiles({
+      quickTasks: [
+        {
+          id: 'qt-redacted-brief',
+          group: 'diagnostics',
+          groupLabel: '诊断核查',
+          title: '脱敏摘要整理',
+          displayPrompt: '请基于脱敏记录整理摘要',
+          inputMode: 'data',
+          entrySkill: 'neutral-check',
+          redactionGate: true,
+        },
+      ],
+    }),
+  });
+  const validatedGated = validateAndVerifyPackEntries(gatedEntries);
+  assert.equal(validatedGated.resolvedQuickTasks[0]?.redactionGate, true);
+  const gatedSummary = summarizePackCapabilities(validatedGated.manifest, validatedGated.sha256Map, {
+    resolvedSkills: validatedGated.resolvedSkills,
+    resolvedQuickTasks: validatedGated.resolvedQuickTasks,
+  });
+  assert.equal(gatedSummary.capabilities.quickTaskCount, 1);
+
+  const badGatedEntries = buildDomainPackEntries(makePureIndexedPackManifest(), {
+    includeDefaultPlugin: false,
+    extraFiles: makePureIndexedExtraFiles({
+      quickTasks: [
+        {
+          id: 'qt-redacted-invalid',
+          group: 'diagnostics',
+          groupLabel: '诊断核查',
+          title: '非法脱敏字段',
+          displayPrompt: 'Run invalid',
+          inputMode: 'data',
+          redactionGate: 'yes',
+        },
+      ],
+    }),
+  });
+  assert.throws(
+    () => validateAndVerifyPackEntries(badGatedEntries),
+    (err) => err && err.code === 'ERR_MANIFEST_INVALID' && /redactionGate/i.test(err.message),
+  );
 });
 
 test('DomainPackController imports pure-skill indexed pack, blocks cross-pack skillsIndex collisions, detects tampered disk index, and exposes overlay descriptors', async () => {

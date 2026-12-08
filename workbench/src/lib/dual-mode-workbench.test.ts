@@ -41,25 +41,44 @@ interface DualModeHarness {
         sessionId: string | null;
         workspaceId: string | null;
         workspaceFilter: string;
+        stagePresentation: boolean;
       };
       modeAfterFilterInSession: {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
         workspaceFilter: string;
+        stagePresentation: boolean;
       };
       modeAfterFilterInCanvas: {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
         workspaceFilter: string;
+        stagePresentation: boolean;
       };
       modeAfterCreateNew: {
         route: string;
         sessionId: string | null;
         workspaceId: string | null;
         workspaceFilter: string;
+        stagePresentation: boolean;
       };
+      modeDuringPresentation: {
+        route: string;
+        sessionId: string | null;
+        workspaceId: string | null;
+        workspaceFilter: string;
+        stagePresentation: boolean;
+      };
+      modeAfterLeaveSession: {
+        route: string;
+        sessionId: string | null;
+        workspaceId: string | null;
+        workspaceFilter: string;
+        stagePresentation: boolean;
+      };
+      presentNotificationsDelta: number;
     };
     shortcutChecks: {
       cmd2Route: string;
@@ -101,6 +120,7 @@ const harnessPromise = (async () => {
       } from '../App.tsx';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { sidebarBridge } from './sidebar-bridge.ts';
+      import { useSessionStageStore } from './session-stage-store.ts';
       import {
         rememberCanvasWorkspace,
         resetWorkspaceOnboardingCache,
@@ -295,6 +315,17 @@ const harnessPromise = (async () => {
 
           sidebarBridge.createSessionInMode('ws-cache');
           const modeAfterCreateNew = sidebarBridge.readWorkbenchMode();
+
+          // Stage Presentation Mode updates WorkbenchModeSnapshot.stagePresentation and triggers subscribeWorkbenchMode
+          const notificationsBeforePresent = modeNotifications;
+          useSessionStageStore.getState().setPresentationMode('ws-cache', true);
+          const modeDuringPresentation = sidebarBridge.readWorkbenchMode();
+          const notificationsAfterEnterPresent = modeNotifications;
+
+          // Switching route away from session immediately drops stagePresentation to false
+          sidebarBridge.openCanvas();
+          const modeAfterLeaveSession = sidebarBridge.readWorkbenchMode();
+          useSessionStageStore.getState().setPresentationMode('ws-cache', false);
           offMode();
 
           // 6. Global keyboard shortcuts Cmd/Ctrl+1 & Cmd/Ctrl+2
@@ -348,6 +379,9 @@ const harnessPromise = (async () => {
               modeAfterFilterInSession,
               modeAfterFilterInCanvas,
               modeAfterCreateNew,
+              modeDuringPresentation,
+              modeAfterLeaveSession,
+              presentNotificationsDelta: notificationsAfterEnterPresent - notificationsBeforePresent,
             },
             shortcutChecks: {
               cmd2Route,
@@ -505,25 +539,39 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-cache',
     workspaceFilter: '',
+    stagePresentation: false,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterFilterInSession, {
     route: 'session',
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-perf',
     workspaceFilter: 'ws-perf',
+    stagePresentation: false,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterFilterInCanvas, {
     route: 'canvas',
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-perf',
     workspaceFilter: 'ws-cache',
+    stagePresentation: false,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterCreateNew, {
     route: 'session',
     sessionId: null,
     workspaceId: 'ws-cache',
     workspaceFilter: 'ws-cache',
+    stagePresentation: false,
   });
+  assert.equal(result.bridgeChecks.presentNotificationsDelta, 1);
+  assert.deepEqual(result.bridgeChecks.modeDuringPresentation, {
+    route: 'session',
+    sessionId: null,
+    workspaceId: 'ws-cache',
+    workspaceFilter: 'ws-cache',
+    stagePresentation: true,
+  });
+  assert.equal(result.bridgeChecks.modeAfterLeaveSession.route, 'canvas');
+  assert.equal(result.bridgeChecks.modeAfterLeaveSession.stagePresentation, false);
 
   assert.equal(result.shortcutChecks.cmd2Route, 'session');
   assert.equal(result.shortcutChecks.cmd2Prevented, true);

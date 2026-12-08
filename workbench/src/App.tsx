@@ -24,6 +24,7 @@ import {
 } from './lib/domain-extensions.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
+  buildIsolatedPanelInitPayload,
   stageWorkspaceKey,
   useSessionStageStore,
 } from './lib/session-stage-store.ts';
@@ -71,13 +72,48 @@ export function handleWorkbenchGlobalShortcut(
   return true;
 }
 
-function renderLedgerDescriptor(descriptor: DomainLedgerRouteDescriptor, locale: 'zh' | 'en') {
+function IsolatedLedgerPanelView({
+  panelId,
+  title,
+  url,
+  workspaceId,
+}: {
+  panelId: string;
+  title: string;
+  url: string;
+  workspaceId: string | null;
+}) {
+  const payload = useMemo(
+    () => buildIsolatedPanelInitPayload({
+      reportId: panelId,
+      workspaceId,
+      isolatedPanelUrl: url,
+      presentationMode: false,
+    }),
+    [panelId, workspaceId, url],
+  );
+  return (
+    <IsolatedDomainPanel
+      panelId={panelId}
+      title={title}
+      url={url}
+      payload={payload}
+    />
+  );
+}
+
+function renderLedgerDescriptor(
+  descriptor: DomainLedgerRouteDescriptor,
+  locale: 'zh' | 'en',
+  workspaceId: string | null,
+) {
   if (descriptor.isolatedPanelUrl) {
     return (
-      <IsolatedDomainPanel
+      <IsolatedLedgerPanelView
         panelId={String(descriptor.id)}
         title={locale === 'zh' ? descriptor.labelZh : descriptor.labelEn}
         url={descriptor.isolatedPanelUrl}
+        workspaceId={workspaceId}
       />
     );
   }
@@ -212,9 +248,16 @@ export function WorkbenchApp() {
   const domainExtensions = useDomainExtensions();
   const domainReportPresets = useDomainReportPresets();
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
+  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const sessionStageSlice = useSessionStageStore(
     (state) => state.byWorkspace[stageWorkspaceKey(sessionModeWorkspaceId)] ?? EMPTY_WORKSPACE_STAGE_SLICE,
   );
+  const isStagePresenting = route === 'session' && sessionStageSlice.presentationMode === true;
+  useEffect(() => {
+    if (route !== 'session' && sessionStageSlice.presentationMode) {
+      useSessionStageStore.getState().setPresentationMode(sessionModeWorkspaceId, false);
+    }
+  }, [route, sessionModeWorkspaceId, sessionStageSlice.presentationMode]);
   const sessionStageCounts = useMemo(() => {
     const presetIds = new Set<string>(domainReportPresets.map((preset) => preset.id));
     let artifacts = 0;
@@ -324,10 +367,11 @@ export function WorkbenchApp() {
   return (
     <WorkbenchCopilotProvider>
     <div
-      className={`wb-shell${presentation ? ' is-presenting' : ''}`}
+      className={`wb-shell${presentation ? ' is-presenting' : ''}${isStagePresenting ? ' is-stage-presenting' : ''}`}
       data-workbench-shell=""
       data-paper={paper}
       data-workbench-presentation={presentation ? 'on' : 'off'}
+      data-stage-presentation={isStagePresenting ? 'on' : 'off'}
       data-workbench-route={route}
       data-workbench-selected={selectedId ?? ''}
       data-workbench-selected-count={selectedIds.length}
@@ -534,7 +578,7 @@ export function WorkbenchApp() {
         ) : route === 'aux' ? (
           <SettingsRoute />
         ) : activeLedgerDescriptor ? (
-          renderLedgerDescriptor(activeLedgerDescriptor, locale) ?? <CanvasRoute />
+          renderLedgerDescriptor(activeLedgerDescriptor, locale, sessionModeWorkspaceId ?? phytoryWorkspaceId) ?? <CanvasRoute />
         ) : (
           <CanvasRoute />
         )}

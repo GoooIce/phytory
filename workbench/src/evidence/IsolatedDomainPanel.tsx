@@ -24,6 +24,10 @@ export type IsolatedPanelStageSendCanvasEvent = Extract<
   IsolatedPanelReadOnlyReturnEvent,
   { type: 'phytory:stage-send-canvas' }
 >;
+export type IsolatedPanelStagePresentationEvent = Extract<
+  IsolatedPanelReadOnlyReturnEvent,
+  { type: 'phytory:stage-presentation' }
+>;
 export type { IsolatedPanelReturnRejectedInfo };
 
 export interface IsolatedPanelStageAction {
@@ -56,6 +60,8 @@ export interface IsolatedDomainPanelProps {
   onStageReturn?: IsolatedPanelStageReturnHandler;
   /** Compact height variant for inline Workspace Report Stage mini-panels. */
   compact?: boolean;
+  /** Full-viewport height adjustment when Presentation Mode is active (preserves iframe mount). */
+  presentationMode?: boolean;
 }
 
 interface RuntimeOrigin {
@@ -302,6 +308,7 @@ export function IsolatedDomainPanel({
   stageAction = null,
   onStageReturn,
   compact = false,
+  presentationMode = false,
 }: IsolatedDomainPanelProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const lastForwardedActionIdRef = useRef<string | null>(null);
@@ -419,16 +426,23 @@ export function IsolatedDomainPanel({
     );
   }
 
-  const minHeight = compact ? '260px' : '640px';
+  const minHeight = compact ? '260px' : presentationMode ? '360px' : '640px';
   const hasReturnBridge = Boolean(onStageReturn);
+  const payloadRecord = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  const hasAssetBases = Boolean(payloadRecord && payloadRecord.assetBases && typeof payloadRecord.assetBases === 'object');
+  const payloadWorkspaceId = typeof payloadRecord?.workspaceId === 'string' && payloadRecord.workspaceId.trim()
+    ? payloadRecord.workspaceId.trim()
+    : undefined;
 
   return (
     <section
-      className={`wb-isolated-domain-panel${compact ? ' is-compact' : ''}`}
+      className={`wb-isolated-domain-panel${compact ? ' is-compact' : ''}${presentationMode ? ' is-stage-presenting' : ''}`}
       data-isolated-domain-panel={panelId}
       data-isolated-panel-ready={ready ? 'true' : 'false'}
+      data-isolated-has-asset-bases={hasAssetBases ? 'true' : 'false'}
+      data-isolated-workspace-id={payloadWorkspaceId}
       data-isolated-stage-action={isValidReadOnlyStageAction(stageAction) ? stageAction.action : ''}
-      data-isolated-return-bridge={hasReturnBridge ? 'stage-select,stage-cite,stage-send-canvas' : undefined}
+      data-isolated-return-bridge={hasReturnBridge ? 'stage-select,stage-cite,stage-send-canvas,stage-presentation' : undefined}
       aria-label={title}
       style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight }}
     >

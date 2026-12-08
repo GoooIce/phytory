@@ -1596,6 +1596,11 @@ window.__ModuleLoader__.load({
       const CanvasSidebar = ({ collapsed, usePanelInfo, renderSlot }) => {
         const activePanel = usePanelInfo((info) => info.activePanelId)
         const toggleRef = React.useRef(null)
+        const collapsedRef = React.useRef(collapsed)
+        collapsedRef.current = collapsed
+        const stagePresentingRef = React.useRef(false)
+        const collapsedBeforePresentationRef = React.useRef(null)
+        const suppressCollapsedFocusRef = React.useRef(false)
         const [toolsOpen, setToolsOpen] = React.useState(false)
         const [workspaceManagementOpen, setWorkspaceManagementOpen] = React.useState(false)
         const [homeError, setHomeError] = React.useState(null)
@@ -1606,8 +1611,50 @@ window.__ModuleLoader__.load({
           .sort((a, b) => a.order - b.order)
         const [panels, setPanels] = React.useState(readPanels)
         React.useEffect(() => {
-          if (collapsed) toggleRef.current?.focus()
+          if (!collapsed) return
+          if (suppressCollapsedFocusRef.current) {
+            suppressCollapsedFocusRef.current = false
+            return
+          }
+          toggleRef.current?.focus()
         }, [collapsed])
+        React.useEffect(() => {
+          let alive = true
+          let offMode = () => {}
+          bridgeReady.then((bridge) => {
+            if (!alive || !bridge || typeof bridge.readWorkbenchMode !== 'function') return
+            const syncStagePresentation = () => {
+              if (!alive) return
+              try {
+                const mode = bridge.readWorkbenchMode()
+                const nextPresenting = Boolean(mode && mode.stagePresentation === true && mode.route === 'session')
+                if (nextPresenting === stagePresentingRef.current) return
+                stagePresentingRef.current = nextPresenting
+                if (nextPresenting) {
+                  collapsedBeforePresentationRef.current = collapsedRef.current
+                  if (!collapsedRef.current) {
+                    suppressCollapsedFocusRef.current = true
+                    ctx.layout.toggleSidebar()
+                  }
+                } else {
+                  const prevCollapsed = collapsedBeforePresentationRef.current
+                  collapsedBeforePresentationRef.current = null
+                  if (prevCollapsed === false && collapsedRef.current) {
+                    ctx.layout.toggleSidebar()
+                  }
+                }
+              } catch { /* ignore */ }
+            }
+            syncStagePresentation()
+            if (typeof bridge.subscribeWorkbenchMode === 'function') {
+              offMode = bridge.subscribeWorkbenchMode(syncStagePresentation) || (() => {})
+            }
+          }).catch(() => {})
+          return () => {
+            alive = false
+            offMode()
+          }
+        }, [])
         React.useEffect(() => {
           const sync = () => setPanels(readPanels())
           const offPanels = ctx.slots.subscribe('sidebar.panellist', sync)
@@ -1616,6 +1663,7 @@ window.__ModuleLoader__.load({
           return () => { offPanels(); offLocale() }
         }, [])
         const toggle = () => {
+          suppressCollapsedFocusRef.current = false
           toggleRef.current?.focus()
           ctx.layout.toggleSidebar()
         }

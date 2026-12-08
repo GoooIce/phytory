@@ -1,24 +1,33 @@
+import {
+  LocalRedactionGateError,
+  assertRedactionGateConfirmed,
+  evaluateLocalRedactionGate,
+} from '../../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import { subscribeCanvasProjectWrites, useWorkbench } from '../../store.ts';
 import { QUEUE_REVERT_REASONS } from '../canvas-delete-protection.ts';
 import {
   applyCanvasDraftCommand,
   canvasDraftVersionIssue,
   classifySourceStatus as classifySourceStatusPure,
+  computeConfirmedRedactionTextHash,
   inspectCanvasDraft,
   prepareCanvasDraft,
   supportsBranchFollowUp,
   type BranchDispatchMode,
   type BranchSendIntent,
   type CanvasQuestionDraft,
+  type PersistedBranchRedactionGate,
   type SourceRunStatus,
 } from '../canvas-drafts.ts';
 import { assertExampleReadyForDispatch } from '../canvas-example-guard.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
+import { quickTaskRequiresRedactionGate } from '../host-turn-runtime.ts';
 import { ReferenceSourceGateError } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchNode } from '../model.ts';
 import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
 import { executeDshTurnInternal } from './dsh-track.ts';
 import {
+  collectCanvasWiredRedactionSources,
   prepareThoughtTurnInternal,
   reconcileAndGateReferenceSources,
 } from './prepare.ts';
@@ -34,8 +43,10 @@ import {
   executeStructuredTurnInternal,
 } from './structured-track.ts';
 import {
+  DEFAULT_DSH_PRESET,
   isTurnContextWritable,
   isTurnTargetWritable,
+  type CanvasRedactionGateOptions,
   type PreparedThoughtTurn,
   type QueueSourceEvaluation,
   type RequestBranchSendOptions,
@@ -152,8 +163,72 @@ export async function requestBranchSend(
   if (evaluation.status === 'revert') {
     throw new Error(evaluation.revertReason ?? '来源轮不可用，请核对后再发送');
   }
+
+  const effectivePreset = (
+    options.preset
+    ?? node?.data.dshPreset
+    ?? state.agentPreset
+    ?? DEFAULT_DSH_PRESET
+  ).trim() || DEFAULT_DSH_PRESET;
+  const effectiveRedactionRequired = Boolean(
+    options.redactionGate?.required
+    || quickTaskRequiresRedactionGate(effectivePreset, options.quickTaskId),
+  );
+  // Fail closed BEFORE gating reference sources or persisting a waiting intent (ADR-0022).
+  assertRedactionGateConfirmed({
+    required: effectiveRedactionRequired,
+    confirmed: options.redactionGate?.confirmed === true,
+    attachments: [],
+  });
+
+  const confirmedDraftText = (draft.branchDraftText ?? draft.question).trim();
+  let blockedSourceNodeIds: string[] = [];
+  if (effectiveRedactionRequired) {
+    const wiredSources = collectCanvasWiredRedactionSources(state.nodes, state.edges, draft.sourceNodeIds, nodeId);
+    const detected = evaluateLocalRedactionGate({
+      text: confirmedDraftText,
+      workspacePath: options.redactionGate?.workspacePath,
+      wiredSources,
+      extraTerms: options.redactionGate?.extraTerms,
+    });
+    blockedSourceNodeIds = [
+      ...new Set([
+        ...(options.redactionGate?.blockedSourceNodeIds ?? []),
+        ...detected.blockedSourceNodeIds,
+      ]),
+    ];
+  }
+  const blockedSourceSet = new Set(blockedSourceNodeIds);
+  const confirmedTextHash = effectiveRedactionRequired
+    ? computeConfirmedRedactionTextHash(confirmedDraftText)
+    : undefined;
+  const persistedRedactionGate: PersistedBranchRedactionGate | undefined = effectiveRedactionRequired && confirmedTextHash
+    ? {
+      required: true,
+      confirmed: true,
+      confirmedTextHash,
+      ...(blockedSourceNodeIds.length > 0 ? { blockedSourceNodeIds } : {}),
+    }
+    : undefined;
+  const normalizedInMemoryRedactionGate: CanvasRedactionGateOptions | undefined = effectiveRedactionRequired
+    ? {
+      required: true,
+      confirmed: true,
+      ...(confirmedTextHash ? { confirmedTextHash } : {}),
+      ...(blockedSourceNodeIds.length > 0 ? { blockedSourceNodeIds } : {}),
+      ...(options.redactionGate?.extraTerms?.length ? { extraTerms: [...options.redactionGate.extraTerms] } : {}),
+      ...(options.redactionGate?.workspacePath ? { workspacePath: options.redactionGate.workspacePath } : {}),
+    }
+    : undefined;
+
   const waiting = evaluation.status === 'waiting';
   if (waiting) {
+    const gatedSourceNodeIds = blockedSourceSet.size > 0
+      ? draft.sourceNodeIds.filter(sid => !blockedSourceSet.has(sid))
+      : draft.sourceNodeIds;
+    const gatedEdges = blockedSourceSet.size > 0
+      ? state.edges.filter(edge => !(edge.target === nodeId && blockedSourceSet.has(edge.source)))
+      : state.edges;
     const effectiveWorkspaceId = draft.workspaceId
       ?? inheritedCanvasWorkspace(projectId, draft.sourceNodeIds, state.nodes)
       ?? (state.phytoryWorkspaceId || undefined);
@@ -161,9 +236,9 @@ export async function requestBranchSend(
       {
         projectId,
         nodeId,
-        sourceNodeIds: draft.sourceNodeIds,
+        sourceNodeIds: gatedSourceNodeIds,
         nodes: state.nodes,
-        edges: state.edges,
+        edges: gatedEdges,
         workspaceId: effectiveWorkspaceId,
       },
       ports,
@@ -189,7 +264,12 @@ export async function requestBranchSend(
       ...(normalizedQuickTaskId ? { quickTaskId: normalizedQuickTaskId } : {}),
       ...(normalizedWorkspaceSignals.length > 0 ? { workspaceSignals: normalizedWorkspaceSignals } : {}),
     }
-    : undefined;
+    : (normalizedQuickTaskId || normalizedWorkspaceSignals.length > 0)
+      ? {
+        ...(normalizedQuickTaskId ? { quickTaskId: normalizedQuickTaskId } : {}),
+        ...(normalizedWorkspaceSignals.length > 0 ? { workspaceSignals: normalizedWorkspaceSignals } : {}),
+      }
+      : undefined;
   let stored = false;
   await ports.graph.updateProjectGraph(projectId, graph => {
     const current = graph.nodes.find(item => item.id === nodeId);
@@ -208,6 +288,7 @@ export async function requestBranchSend(
       basis: JSON.stringify(cleanDraft),
       dispatchMode,
       ...(dshOptions && Object.keys(dshOptions).length > 0 ? { dshOptions } : {}),
+      ...(persistedRedactionGate ? { redactionGate: persistedRedactionGate } : {}),
     };
     stored = true;
     return {
@@ -224,12 +305,14 @@ export async function requestBranchSend(
     projectId,
     nodeId,
     ...((options.ports || options.materialsHost) ? { ports } : {}),
+    ...(normalizedInMemoryRedactionGate ? { redactionGate: normalizedInMemoryRedactionGate } : {}),
   });
   if (waiting) {
     schedule();
     return 'waiting';
   }
   const outcome = await runOne(projectId, nodeId, ports);
+  if (outcome?.redactionError) throw outcome.redactionError;
   if (outcome?.gateError) throw outcome.gateError;
   const view = useBranchSendState.getState().views[executionKey(projectId, nodeId)];
   if (view?.state === 'error') throw new Error(view.error ?? '发送失败');
@@ -322,8 +405,79 @@ async function releaseDispatchingClaim(
   });
 }
 
-type RunOutcome = { gateError?: ReferenceSourceGateError };
-const pending = new Map<string, { projectId: string; nodeId: string; ports?: TurnLifecyclePorts }>();
+type RunOutcome = { gateError?: ReferenceSourceGateError; redactionError?: LocalRedactionGateError };
+const pending = new Map<string, {
+  projectId: string;
+  nodeId: string;
+  ports?: TurnLifecyclePorts;
+  redactionGate?: CanvasRedactionGateOptions;
+}>();
+
+function restoreRedactionGateFromIntent(
+  intent: BranchSendIntent | undefined,
+  existingInMemory?: CanvasRedactionGateOptions,
+): CanvasRedactionGateOptions | undefined {
+  const persisted = intent?.redactionGate;
+  if (!persisted) return existingInMemory;
+  const blockedSourceNodeIds = Array.from(
+    new Set([
+      ...(persisted.blockedSourceNodeIds ?? []),
+      ...(existingInMemory?.blockedSourceNodeIds ?? []),
+    ]),
+  );
+  return {
+    required: persisted.required,
+    confirmed: persisted.confirmed && existingInMemory?.confirmed !== false,
+    confirmedTextHash: persisted.confirmedTextHash,
+    ...(blockedSourceNodeIds.length > 0 ? { blockedSourceNodeIds } : {}),
+    ...(existingInMemory?.extraTerms?.length ? { extraTerms: [...existingInMemory.extraTerms] } : {}),
+    ...(existingInMemory?.workspacePath ? { workspacePath: existingInMemory.workspacePath } : {}),
+  };
+}
+
+function resolveQueuedRedactionGate({
+  intent,
+  pendingRedactionGate,
+  draftText,
+  effectivePreset,
+}: {
+  intent: BranchSendIntent;
+  pendingRedactionGate?: CanvasRedactionGateOptions;
+  draftText: string;
+  effectivePreset: string;
+}): { required: false } | { required: true; valid: false } | { required: true; valid: true; gate: CanvasRedactionGateOptions; expectedHash?: string } {
+  const merged = restoreRedactionGateFromIntent(intent, pendingRedactionGate);
+  const required = Boolean(
+    merged?.required
+    || quickTaskRequiresRedactionGate(effectivePreset, intent.dshOptions?.quickTaskId),
+  );
+  if (!required) {
+    return { required: false };
+  }
+  if (!merged || merged.confirmed !== true) {
+    return { required: true, valid: false };
+  }
+  const expectedHash = intent.redactionGate?.confirmedTextHash ?? merged.confirmedTextHash;
+  if (expectedHash && computeConfirmedRedactionTextHash(draftText) !== expectedHash) {
+    return { required: true, valid: false };
+  }
+  if (intent.redactionGate && intent.redactionGate.confirmed !== true) {
+    return { required: true, valid: false };
+  }
+  return {
+    required: true,
+    valid: true,
+    gate: {
+      required: true,
+      confirmed: true,
+      ...(expectedHash ? { confirmedTextHash: expectedHash } : {}),
+      ...(merged.blockedSourceNodeIds?.length ? { blockedSourceNodeIds: [...merged.blockedSourceNodeIds] } : {}),
+      ...(merged.extraTerms?.length ? { extraTerms: [...merged.extraTerms] } : {}),
+      ...(merged.workspacePath ? { workspacePath: merged.workspacePath } : {}),
+    },
+    ...(expectedHash ? { expectedHash } : {}),
+  };
+}
 const running = new Map<string, Promise<RunOutcome>>();
 const rerun = new Set<string>();
 let started = false;
@@ -456,12 +610,40 @@ async function executeWaiting(
       return {};
     }
 
+    const pendingEntry = pending.get(key);
+    const effectivePreset = (
+      node!.data.dshPreset
+      ?? intent.dshOptions?.preset
+      ?? active.agentPreset
+      ?? DEFAULT_DSH_PRESET
+    ).trim() || DEFAULT_DSH_PRESET;
+    const redactionCheck = resolveQueuedRedactionGate({
+      intent,
+      pendingRedactionGate: pendingEntry?.redactionGate,
+      draftText,
+      effectivePreset,
+    });
+    if (redactionCheck.required && !redactionCheck.valid) {
+      await revertQueuedDraft(projectId, nodeId, intent.id, QUEUE_REVERT_REASONS.redactionReconfirmRequired, [], ports);
+      return {
+        redactionError: new LocalRedactionGateError(
+          'LOCAL_REDACTION_GATE_UNCONFIRMED',
+          QUEUE_REVERT_REASONS.redactionReconfirmRequired,
+        ),
+      };
+    }
+    const queuedRedactionGate = redactionCheck.required ? redactionCheck.gate : undefined;
+    const queuedExpectedTextHash = redactionCheck.required ? redactionCheck.expectedHash : undefined;
+
     if (dispatchMode === 'dsh') {
       // Native dsh turns execute on the active workbench project.
       if (!isActiveProject || !isTurnTargetWritable(active, projectId, nodeId)) {
         publishBranchSendView(projectId, nodeId, { state: 'waiting' });
         return {};
       }
+      const excludeSourceNodeIds = queuedRedactionGate?.confirmed && queuedRedactionGate.blockedSourceNodeIds?.length
+        ? queuedRedactionGate.blockedSourceNodeIds
+        : undefined;
       return await claimAndDispatchQueuedTurn<{
         text: string;
         preset?: string;
@@ -480,6 +662,7 @@ async function executeWaiting(
             nodeId,
             rawQuestion: draftText,
             sourceNodeIds: draft.sourceNodeIds,
+            ...(excludeSourceNodeIds ? { excludeSourceNodeIds } : {}),
             nodes: graph.nodes,
             edges: graph.edges,
             draft,
@@ -503,6 +686,12 @@ async function executeWaiting(
             if (recheck.status !== 'ready') return null;
             const currentText = (currentDraft.branchDraftText ?? currentDraft.question).trim();
             if (!currentText) return null;
+            if (queuedExpectedTextHash && computeConfirmedRedactionTextHash(currentText) !== queuedExpectedTextHash) {
+              throw new LocalRedactionGateError(
+                'LOCAL_REDACTION_GATE_UNCONFIRMED',
+                QUEUE_REVERT_REASONS.redactionReconfirmRequired,
+              );
+            }
             const clean = stripTransientQueueFields(currentDraft);
             const next = prepareCanvasDraft({
               ...clean,
@@ -540,6 +729,7 @@ async function executeWaiting(
             ...(claimed.reasoningEffort ? { reasoningEffort: claimed.reasoningEffort } : {}),
             ...(intent.dshOptions?.quickTaskId ? { quickTaskId: intent.dshOptions.quickTaskId } : {}),
             ...(intent.dshOptions?.workspaceSignals?.length ? { workspaceSignals: intent.dshOptions.workspaceSignals } : {}),
+            ...(queuedRedactionGate ? { redactionGate: queuedRedactionGate } : {}),
             ports,
           },
           claimed.text === draftText
@@ -582,7 +772,13 @@ async function executeWaiting(
     }
     const preInspection = inspectCanvasDraft(candidateDraft, { projectId, requestId: nodeId, nodes: graph.nodes, edges: graph.edges });
     if (preInspection.reconciliation.length) throw new Error(preInspection.reconciliation.join('\n'));
-    const candidateMaterialIds = preInspection.compilation.sources.filter(src => src.layer === 'material').map(src => src.nodeId);
+    const branchExcludeIds = queuedRedactionGate?.confirmed && queuedRedactionGate.blockedSourceNodeIds?.length
+      ? queuedRedactionGate.blockedSourceNodeIds
+      : [];
+    const branchExcludeSet = new Set(branchExcludeIds);
+    const candidateMaterialIds = preInspection.compilation.sources
+      .filter(src => src.layer === 'material' && !branchExcludeSet.has(src.nodeId))
+      .map(src => src.nodeId);
     const candidateMaterialNodes = graph.nodes.filter(item => candidateMaterialIds.includes(item.id));
 
     return await claimAndDispatchQueuedTurn<BranchDraft>({
@@ -598,12 +794,15 @@ async function executeWaiting(
           nodeId,
           rawQuestion: candidateDraft.contextText,
           sourceNodeIds: candidateDraft.sourceNodeIds,
+          ...(branchExcludeIds.length > 0 ? { excludeSourceNodeIds: branchExcludeIds } : {}),
           nodes: graph.nodes,
           edges: graph.edges,
           otherProject: !isActiveProject,
           draft: candidateDraft,
           workspaceId: candidateDraft.workspaceId,
-          compiledSourceIds: preInspection.compilation.sources.map(src => src.nodeId),
+          compiledSourceIds: preInspection.compilation.sources
+            .map(src => src.nodeId)
+            .filter(id => !branchExcludeSet.has(id)),
           initialMaterialSnapshot: candidateMaterialNodes,
         },
         ports,
@@ -619,6 +818,13 @@ async function executeWaiting(
           if (!basisMatches(currentDraft, intent.basis)) throw new Error('等待期间草稿已变化，请取消等待并重新核对。');
           const recheck = evaluateQueueSources(currentDraft, current.nodes, 'branch');
           if (recheck.status !== 'ready') return null;
+          const currentText = (currentDraft.branchDraftText ?? currentDraft.question).trim();
+          if (queuedExpectedTextHash && computeConfirmedRedactionTextHash(currentText) !== queuedExpectedTextHash) {
+            throw new LocalRedactionGateError(
+              'LOCAL_REDACTION_GATE_UNCONFIRMED',
+              QUEUE_REVERT_REASONS.redactionReconfirmRequired,
+            );
+          }
           const clean = stripTransientQueueFields(currentDraft);
           const next = prepareCanvasDraft({
             ...clean,
@@ -648,7 +854,11 @@ async function executeWaiting(
         claimedDraft.contextText,
         claimedDraft,
         projectId,
-        { ports },
+        {
+          ports,
+          ...(intent.dshOptions?.quickTaskId ? { quickTaskId: intent.dshOptions.quickTaskId } : {}),
+          ...(queuedRedactionGate ? { redactionGate: queuedRedactionGate } : {}),
+        },
         claimedDraft.contextText === candidateDraft.contextText
           ? { prepared }
           : { reconciledReferences: prepared.reconciledReferences },
@@ -708,7 +918,14 @@ export async function restoreBranchSendQueue(
       const intent = (node.data.questionDraft as BranchDraft | undefined)?.branchSendIntent;
       const key = executionKey(project.id, node.id);
       if (intent?.state === 'waiting' && !node.data.canvasExecution) {
-        pending.set(key, { projectId: project.id, nodeId: node.id, ports });
+        const existingPending = pending.get(key);
+        const restoredRedactionGate = restoreRedactionGateFromIntent(intent, existingPending?.redactionGate);
+        pending.set(key, {
+          projectId: project.id,
+          nodeId: node.id,
+          ports,
+          ...(restoredRedactionGate ? { redactionGate: restoredRedactionGate } : {}),
+        });
         publishBranchSendView(project.id, node.id, { state: 'waiting' });
       } else if (intent?.state === 'dispatching' && !node.data.canvasExecution && !node.data.dshSessionId && !running.has(key)) {
         publishBranchSendView(project.id, node.id, { state: 'error', error: '发送结果未确认，请核对原请求；不会自动重发。' });
@@ -737,7 +954,14 @@ export function startBranchSendQueue(): void {
       const key = executionKey(ctx.projectId, node.id);
       if (intent?.state === 'waiting' && !node.data.canvasExecution) {
         activeWaitingKeys.add(key);
-        pending.set(key, { projectId: ctx.projectId, nodeId: node.id });
+        const existingPending = pending.get(key);
+        const restoredRedactionGate = restoreRedactionGateFromIntent(intent, existingPending?.redactionGate);
+        pending.set(key, {
+          projectId: ctx.projectId,
+          nodeId: node.id,
+          ...(existingPending?.ports ? { ports: existingPending.ports } : {}),
+          ...(restoredRedactionGate ? { redactionGate: restoredRedactionGate } : {}),
+        });
         publishBranchSendView(ctx.projectId, node.id, { state: 'waiting' });
       } else if (intent?.state === 'dispatching' && !node.data.canvasExecution && !node.data.dshSessionId && !running.has(key)) {
         publishBranchSendView(ctx.projectId, node.id, { state: 'error', error: '发送结果未确认，请核对原请求；不会自动重发。' });

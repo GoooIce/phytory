@@ -1,3 +1,7 @@
+import {
+  assertRedactionGateConfirmed,
+  evaluateLocalRedactionGate,
+} from '../../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import { placeCanvasNodes, updateCanvasProject, useWorkbench } from '../../store.ts';
 import { showBranchCompletion } from '../branch-notification.ts';
 import { readCanvasViewReceipts } from '../canvas-composed-view.ts';
@@ -9,6 +13,7 @@ import type {
   ResearchQuestionAnswer,
 } from '../canvas-execution-state.ts';
 import { readCanvasPredictions } from '../canvas-view-prediction.ts';
+import { quickTaskRequiresRedactionGate } from '../host-turn-runtime.ts';
 import { observeExecution } from '../execution-observation.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
 import { projectResearchInvestigation } from '../research-investigation.ts';
@@ -34,6 +39,7 @@ import {
   applyPreparedMaterialPatches,
   applyPreparedUsedEdgePlan,
   assertMaterialSelectionUnchanged,
+  collectCanvasWiredRedactionSources,
   prepareThoughtTurnInternal,
 } from './prepare.ts';
 import {
@@ -42,6 +48,7 @@ import {
   useCanvasExecutions,
 } from './state.ts';
 import {
+  DEFAULT_DSH_PRESET,
   isTurnContextWritable,
   isTurnTargetWritable,
   type CanvasExecutionView,
@@ -300,6 +307,19 @@ export async function executeStructuredTurnInternal(
       throw new Error('来源轮正在保存完整回答，请稍后再发送追问');
     }
   }
+  const effectivePreset = (node?.data.dshPreset ?? state.agentPreset ?? DEFAULT_DSH_PRESET).trim()
+    || DEFAULT_DSH_PRESET;
+  const effectiveRedactionRequired = Boolean(
+    options?.redactionGate?.required
+    || quickTaskRequiresRedactionGate(effectivePreset, options?.quickTaskId),
+  );
+  // Defense-in-depth fail-closed guard symmetrically matching dsh-track.ts (ADR-0022).
+  assertRedactionGateConfirmed({
+    required: effectiveRedactionRequired,
+    confirmed: options?.redactionGate?.confirmed === true,
+    attachments: [],
+  });
+
   const key = executionKey(state.projectId, nodeId);
   if (jobs.has(key) || node?.data.canvasExecution) throw new Error('此请求已有执行记录；不会重复发送');
   const checked = inspectCanvasDraft(draft, { projectId: state.projectId, requestId: nodeId, nodes: state.nodes, edges: state.edges });
@@ -326,9 +346,31 @@ export async function executeStructuredTurnInternal(
     if (issue) throw new Error(issue);
   }
 
-  const materialIds = checked.compilation.sources.filter(source => source.layer === 'material').map(source => source.nodeId);
+  let excludeSourceNodeIds: string[] = [];
+  if (effectiveRedactionRequired) {
+    const wiredSources = collectCanvasWiredRedactionSources(state.nodes, state.edges, draft.sourceNodeIds, nodeId);
+    const detected = evaluateLocalRedactionGate({
+      text: confirmedText,
+      workspacePath: options?.redactionGate?.workspacePath,
+      wiredSources,
+      extraTerms: options?.redactionGate?.extraTerms,
+    });
+    excludeSourceNodeIds = [
+      ...new Set([
+        ...(options?.redactionGate?.blockedSourceNodeIds ?? []),
+        ...detected.blockedSourceNodeIds,
+      ]),
+    ];
+  }
+  const excludeSourceSet = new Set(excludeSourceNodeIds);
+
+  const materialIds = checked.compilation.sources
+    .filter(source => source.layer === 'material' && !excludeSourceSet.has(source.nodeId))
+    .map(source => source.nodeId);
   const materialNodes = state.nodes.filter(item => materialIds.includes(item.id));
-  const compiledSourceIds = checked.compilation.sources.map(src => src.nodeId);
+  const compiledSourceIds = checked.compilation.sources
+    .map(src => src.nodeId)
+    .filter(id => !excludeSourceSet.has(id));
 
   const preparedTurn = internalCache?.prepared ?? await prepareThoughtTurnInternal(
     {
@@ -337,6 +379,7 @@ export async function executeStructuredTurnInternal(
       nodeId,
       rawQuestion: confirmedText,
       sourceNodeIds: draft.sourceNodeIds,
+      ...(excludeSourceNodeIds.length > 0 ? { excludeSourceNodeIds } : {}),
       nodes: state.nodes,
       edges: state.edges,
       otherProject,
@@ -441,7 +484,22 @@ export async function executeStructuredTurnInternal(
       throw new Error(hasMaterialsOrConvention ? '原请求不可用；引用资料未发送' : '原请求不可用；问题未发送');
     }
 
-    const result = await job.observer.submit(preparedTurn.promptText, async requestId => {
+    // Final deterministic idempotent scrub on composed promptText and strict attachments=[] enforcement (ADR-0022).
+    const submitPromptText = effectiveRedactionRequired
+      ? evaluateLocalRedactionGate({
+        text: preparedTurn.promptText,
+        workspacePath: options?.redactionGate?.workspacePath,
+        extraTerms: options?.redactionGate?.extraTerms,
+      }).redactedText
+      : preparedTurn.promptText;
+    const submitAttachments = effectiveRedactionRequired ? [] : preparedTurn.attachments;
+    assertRedactionGateConfirmed({
+      required: effectiveRedactionRequired,
+      confirmed: options?.redactionGate?.confirmed === true,
+      attachments: submitAttachments,
+    });
+
+    const result = await job.observer.submit(submitPromptText, async requestId => {
       job.execution = {
         ...job.execution,
         requestId,
@@ -451,7 +509,7 @@ export async function executeStructuredTurnInternal(
       const ownedReq = await saveJob(job);
       job.execution = ports.graph.recordCanvasSession(job.execution);
       if (!ownedReq || !(await saveJob(job))) throw new Error('原请求已删除；问题未发送');
-    }, job.execution.task, preparedTurn.attachments);
+    }, job.execution.task, submitAttachments);
     // An observed user/message outranks an ambiguous admission reply.
     job.execution = {
       ...job.execution,

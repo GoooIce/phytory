@@ -16,6 +16,11 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { extname, isAbsolute, join, resolve, sep } from 'node:path';
+import {
+  CONFINED_MEDIA_MAX_BYTES,
+  PANEL_MIME_TYPES,
+} from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import { readConfinedRootAsset } from '../../../../packages/workbench-protocols/src/confined-asset-fs.mjs';
 import { DOMAIN_INDEX_MAX_BYTES } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { parseMarkdownFrontmatter } from '../../../../packages/workbench-protocols/src/frontmatter.mjs';
 import {
@@ -43,19 +48,7 @@ function sha256FileStream(filePath) {
 
 const STATE_SCHEMA_VERSION = 1;
 
-const PANEL_MIME_TYPES = Object.freeze({
-  '.html': 'text/html; charset=utf-8',
-  '.htm': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.json': 'application/json; charset=utf-8',
-  '.woff2': 'font/woff2',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.txt': 'text/plain; charset=utf-8',
-});
+export { PANEL_MIME_TYPES, readConfinedRootAsset };
 
 export class PackManagerError extends Error {
   constructor(code, message) {
@@ -515,27 +508,21 @@ export async function resolveSafePackAsset({ versionDir, panelSubdir = 'panel', 
   } catch {
     return null;
   }
+  const segments = cleanRel.split('/').filter(Boolean);
+  if (segments.length === 0 || segments.some((seg) => seg.startsWith('.'))) return null;
+  const ext = extname(segments[segments.length - 1]).toLowerCase();
+  if (!Object.hasOwn(PANEL_MIME_TYPES, ext)) return null;
 
   const panelRoot = resolve(versionDir, panelSubdir);
   if (!existsSync(panelRoot)) return null;
 
-  let realPanelRoot;
-  try {
-    const rootLst = await lstat(panelRoot);
-    if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) return null;
-    realPanelRoot = await realpath(panelRoot);
-  } catch {
-    return null;
-  }
-
-  let asset;
-  try {
-    asset = await readConfinedAsset(panelRoot, cleanRel, { resolvedRoot: realPanelRoot });
-  } catch {
-    return null;
-  }
-  if (asset.status !== 200) return null;
-
-  const mimeType = PANEL_MIME_TYPES[extname(asset.target).toLowerCase()] ?? 'application/octet-stream';
-  return { body: asset.body, mimeType };
+  const asset = await readConfinedRootAsset({
+    rootDir: panelRoot,
+    segments,
+    mimeType: PANEL_MIME_TYPES[ext],
+    maxBytes: CONFINED_MEDIA_MAX_BYTES,
+    headOnly: false,
+  });
+  if (!asset.ok) return null;
+  return { body: asset.body, mimeType: asset.mimeType };
 }

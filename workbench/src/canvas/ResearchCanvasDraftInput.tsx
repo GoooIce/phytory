@@ -11,6 +11,7 @@ import {
 import {
   cancelBranchSend,
   classifySourceStatus,
+  collectCanvasWiredRedactionSources,
   DEFAULT_DSH_PRESET,
   editResearchCanvasDraft,
   executeDraftSubmitWithGates,
@@ -22,6 +23,7 @@ import {
   SessionCarryBlockedError,
   subscribeSessionCarryBlock,
   useBranchSendState,
+  type CanvasRedactionGateOptions,
   type SessionCarryBlockedInfo,
 } from '../lib/canvas-turn/index.ts';
 import {
@@ -56,6 +58,7 @@ import {
   detectSlashQuery,
   groupAndFilterSlashSkills,
   shouldSubmitExactSlashOnEnter,
+  slashSkillInvocationError,
 } from '../lib/canvas-slash-skills.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
 import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
@@ -69,6 +72,14 @@ import {
 } from '../lib/domain-mode-mounting.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
+import {
+  LocalRedactionGatePreview,
+  LocalRedactionGateToggle,
+} from '../components/LocalRedactionGatePreview.tsx';
+import {
+  createPendingLocalRedactionState,
+  useLocalRedactionGate,
+} from '../components/useLocalRedactionGate.ts';
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
@@ -82,11 +93,27 @@ import {
   type HostSkillsFetchStatus,
 } from '../lib/host-turn-runtime.ts';
 import {
+  defaultMaterialsHost,
   searchWorkspaceFiles,
   type DshPresetOption,
   type DshSkillOption,
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
+
+interface PendingCanvasRedactionMeta {
+  forceOutputCitation: boolean;
+  effectiveQuickTaskId: string | null;
+}
+
+function resolveCanvasWorkspaceCwd(workspaceId: string | undefined): string | null {
+  if (!workspaceId) return null;
+  try {
+    const matched = defaultMaterialsHost.listWorkspaces().find((item) => item.workspaceId === workspaceId);
+    return typeof matched?.path === 'string' && matched.path.trim() ? matched.path.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Focus a draft textarea and place the caret at the end of its current value. */
 export function focusDraftTextareaAtEnd(el: HTMLTextAreaElement): number {
@@ -107,9 +134,13 @@ export function focusDraftTextareaAtEnd(el: HTMLTextAreaElement): number {
 export function ResearchCanvasDraftInput({
   nodeId,
   initialSkills,
+  initialRedactionGateEnabled = false,
+  initialPendingRedactionOpen = false,
 }: {
   nodeId: string;
   initialSkills?: readonly DshSkillOption[];
+  initialRedactionGateEnabled?: boolean;
+  initialPendingRedactionOpen?: boolean;
 }) {
   const node = useWorkbench(state => state.nodes.find(item => item.id === nodeId));
   const nodes = useWorkbench(state => state.nodes);
@@ -124,7 +155,7 @@ export function ResearchCanvasDraftInput({
   const pendingQuickTaskId = useSyncExternalStore(
     subscribePendingQuickTaskForDraft,
     () => getPendingQuickTaskForDraft(nodeId),
-    () => null,
+    () => getPendingQuickTaskForDraft(nodeId),
   );
   const selected = useWorkbench(state => state.selectedId === nodeId);
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
@@ -189,6 +220,13 @@ export function ResearchCanvasDraftInput({
     () => activeDomainMode?.quickTasks ?? [],
     [activeDomainMode],
   );
+  const [manualRedactionGate, setManualRedactionGate] = useState(initialRedactionGateEnabled);
+  const activeQuickTask = useMemo(
+    () => (pendingQuickTaskId ? activeQuickTasks.find((item) => item.id === pendingQuickTaskId) ?? null : null),
+    [activeQuickTasks, pendingQuickTaskId],
+  );
+  const quickTaskRequiresRedaction = activeQuickTask?.redactionGate === true;
+  const effectiveRedactionGate = manualRedactionGate || quickTaskRequiresRedaction;
 
   useEffect(() => {
     let active = true;
@@ -225,6 +263,33 @@ export function ResearchCanvasDraftInput({
   const skillWorkspaceId = draft?.workspaceId
     ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined)
     ?? (phytoryWorkspaceId || undefined);
+
+  const focusCanvasDraftInput = useCallback(() => {
+    input.current?.focus({ preventScroll: true });
+  }, []);
+  const redactionGateUi = useLocalRedactionGate<PendingCanvasRedactionMeta>({
+    initialPending: () => {
+      if (!initialPendingRedactionOpen || !rawDraftText.trim()) return null;
+      const wiredSources = collectCanvasWiredRedactionSources(nodes, edges, sourceNodeIds, nodeId);
+      const cwd = resolveCanvasWorkspaceCwd(skillWorkspaceId);
+      const matched = pendingQuickTaskId
+        ? activeQuickTasks.find((item) => item.id === pendingQuickTaskId) ?? null
+        : null;
+      return createPendingLocalRedactionState({
+        sourceText: rawDraftText,
+        workspacePath: cwd,
+        wiredSources,
+        triggeredByQuickTask: matched?.redactionGate === true,
+        quickTaskTitle: matched?.title ?? null,
+        meta: {
+          forceOutputCitation: false,
+          effectiveQuickTaskId: matched?.id ?? null,
+        },
+      });
+    },
+    onAfterCancel: focusCanvasDraftInput,
+  });
+  const pendingRedactionGate = redactionGateUi.pending;
 
   const loadSkills = useCallback((forceRefresh = false) => {
     setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));
@@ -523,30 +588,39 @@ export function ResearchCanvasDraftInput({
     }
   };
 
-  const runSubmit = async (forceOutputCitation: boolean) => {
-    if (!canSubmit || flight.current) return;
+  const dispatchDraftSubmit = async ({
+    submitText,
+    forceOutputCitation,
+    effectiveQuickTaskId,
+    redactionGate,
+  }: {
+    submitText: string;
+    forceOutputCitation: boolean;
+    effectiveQuickTaskId: string | null;
+    redactionGate?: CanvasRedactionGateOptions;
+  }) => {
+    if (flight.current) return;
     flight.current = true;
     setBusy(true);
     setError(null);
     try {
-      const effectiveQuickTaskId = reconcilePendingQuickTask(
-        pendingQuickTaskId,
-        text,
-        activePreset,
-        activeQuickTasks,
-      );
       const result = await executeDraftSubmitWithGates({
         nodeId,
-        text,
+        text: submitText,
         preset: activePreset,
         model: activeModel,
         quickTaskId: effectiveQuickTaskId,
         workspaceSignals,
+        ...(redactionGate ? { redactionGate } : {}),
         effectiveWorkspaceId: skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined,
         referenceGate,
         forceOutputCitation,
       });
-      if (result.status === 'blocked-slash' || result.status === 'blocked-reference') {
+      if (
+        result.status === 'blocked-slash'
+        || result.status === 'blocked-reference'
+        || result.status === 'blocked-redaction'
+      ) {
         setError(result.error ?? null);
         return;
       }
@@ -562,10 +636,77 @@ export function ResearchCanvasDraftInput({
       } else {
         setError(caught instanceof Error ? caught.message : String(caught));
       }
+      if (redactionGate?.required) {
+        setManualRedactionGate(true);
+      }
     } finally {
       flight.current = false;
       setBusy(false);
     }
+  };
+
+  const runSubmit = async (forceOutputCitation: boolean) => {
+    if (!canSubmit || flight.current || pendingRedactionGate) return;
+    const invocationError = slashSkillInvocationError(text);
+    if (invocationError) {
+      setError(invocationError);
+      return;
+    }
+    const effectiveQuickTaskId = reconcilePendingQuickTask(
+      pendingQuickTaskId,
+      text,
+      activePreset,
+      activeQuickTasks,
+    );
+    const matchedQuickTask = effectiveQuickTaskId
+      ? activeQuickTasks.find((item) => item.id === effectiveQuickTaskId) ?? null
+      : null;
+    const triggeredByQuickTask = matchedQuickTask?.redactionGate === true;
+    const redactionRequired = manualRedactionGate || triggeredByQuickTask;
+
+    // ADR-0022 Local Redaction Gate: run locally and require single-step confirmation
+    // BEFORE executeDraftSubmitWithGates, Dynamic Skill Mounting, or dsh dispatch.
+    if (redactionRequired) {
+      const wiredSources = collectCanvasWiredRedactionSources(nodes, edges, sourceNodeIds, nodeId);
+      const cwd = resolveCanvasWorkspaceCwd(skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined);
+      setError(null);
+      redactionGateUi.open({
+        sourceText: text,
+        workspacePath: cwd,
+        wiredSources,
+        triggeredByQuickTask,
+        quickTaskTitle: matchedQuickTask?.title ?? null,
+        meta: {
+          forceOutputCitation,
+          effectiveQuickTaskId,
+        },
+      });
+      return;
+    }
+
+    await dispatchDraftSubmit({
+      submitText: text,
+      forceOutputCitation,
+      effectiveQuickTaskId,
+    });
+  };
+
+  const handleConfirmCanvasRedaction = async () => {
+    const pending = pendingRedactionGate;
+    if (!pending || flight.current) return;
+    redactionGateUi.clear();
+    await dispatchDraftSubmit({
+      submitText: pending.evaluation.redactedText,
+      forceOutputCitation: pending.meta.forceOutputCitation,
+      effectiveQuickTaskId: pending.meta.effectiveQuickTaskId,
+      redactionGate: {
+        required: true,
+        confirmed: true,
+        blockedSourceNodeIds: [...pending.evaluation.blockedSourceNodeIds],
+        extraTerms: pending.extraTerms,
+        workspacePath: pending.workspacePath,
+      },
+    });
   };
 
   const submit = async () => runSubmit(false);
@@ -1457,6 +1598,15 @@ export function ResearchCanvasDraftInput({
             onSelectQuickTask={handlePickDraftQuickTask}
           />
         ) : null}
+        <LocalRedactionGateToggle
+          scope="draft"
+          nodeId={nodeId}
+          locale={locale}
+          enabled={effectiveRedactionGate}
+          autoArmed={quickTaskRequiresRedaction}
+          disabled={locked}
+          onToggle={() => setManualRedactionGate((prev) => !prev)}
+        />
         {canToggleContextPassMode ? (
           <div
             className="wb-context-pass-toggle"
@@ -1543,6 +1693,21 @@ export function ResearchCanvasDraftInput({
           同模型通道已有 {runningSameModelCount} 张卡片运行中，并发发送可能触发限流重试
         </div>
       ) : null}
+
+      <LocalRedactionGatePreview
+        open={pendingRedactionGate !== null}
+        scope="canvas"
+        locale={locale}
+        evaluation={pendingRedactionGate?.evaluation ?? null}
+        extraTerms={pendingRedactionGate?.extraTerms ?? []}
+        triggeredByQuickTask={pendingRedactionGate?.triggeredByQuickTask ?? false}
+        quickTaskTitle={pendingRedactionGate?.quickTaskTitle ?? null}
+        busy={busy}
+        onAddExtraTerm={redactionGateUi.addExtraTerm}
+        onRemoveExtraTerm={redactionGateUi.removeExtraTerm}
+        onCancel={redactionGateUi.cancel}
+        onConfirm={() => { void handleConfirmCanvasRedaction(); }}
+      />
     </section>
   );
 }
