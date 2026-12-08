@@ -2104,10 +2104,20 @@ test('sidebar stylesheet aligns light and dark tokens with Phytory Botanical Wor
   const missingDarkTokens = [...lightVars.keys()].filter(name => !darkVars.has(name))
   assert.deepEqual(missingDarkTokens, [], 'every light --td-* token must have a dark-theme counterpart under [data-ds-dark-theme] .dsh-td-sidebar, [data-ds-dark-theme] .dsh-td-ws')
 
-  // 5. All component rules outside the two theme token blocks route colors through --td-* variables (no hardcoded hex literals)
+  for (const themeId of ['precision-dark', 'command-dark']) {
+    const themeMatch = css.match(new RegExp(`\\[data-phytory-theme="${themeId}"\\]\\s*\\.dsh-td-sidebar\\s*,\\s*\\[data-phytory-theme="${themeId}"\\]\\s*\\.dsh-td-ws\\{([^}]*)\\}`))
+    assert.ok(themeMatch, `sidebar stylesheet must declare Phytory theme tokens for ${themeId}`)
+    const themeVars = parseVars(themeMatch[1])
+    const missingThemeTokens = [...lightVars.keys()].filter(name => !themeVars.has(name))
+    assert.deepEqual(missingThemeTokens, [], `every light --td-* token must have a ${themeId} counterpart`)
+  }
+
+  // 5. All component rules outside the theme token blocks route colors through --td-* variables (no hardcoded hex literals)
   const componentCss = css
     .replace(/(?:^|\n)\.dsh-td-sidebar\s*,\s*\.dsh-td-ws\{[^}]*\}/g, '')
     .replace(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\s*,\s*\[data-ds-dark-theme\]\s*\.dsh-td-ws\{[^}]*\}/g, '')
+    .replace(/(?:html|body)\[data-phytory-theme="[^"]+"\]\{[^}]*\}/g, '')
+    .replace(/\[data-phytory-theme="[^"]+"\]\s*\.dsh-td-sidebar\s*,\s*\[data-phytory-theme="[^"]+"\]\s*\.dsh-td-ws\{[^}]*\}/g, '')
   const strayHexes = componentCss.match(/#[0-9a-f]{3,8}\b/gi) ?? []
   assert.deepEqual(strayHexes, [], 'sidebar component rules must route all colors through --td-* custom properties rather than hardcoded hex values')
 

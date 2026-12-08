@@ -142,28 +142,28 @@ function EdgeArrowDefs() {
     <svg className="wb-edge-defs" aria-hidden="true" focusable="false">
       <defs>
         <marker id="wb-arrow-structural" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 1 2 L 10 6 L 1 10 z" fill="#71717a" />
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="var(--color-ink-faint, #71717a)" />
         </marker>
         <marker id="wb-arrow-reference" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 1 2 L 10 6 L 1 10 z" fill="#1f5e4b" />
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="var(--color-botanical, #1f5e4b)" />
         </marker>
         <marker id="wb-arrow-watch" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 1 2 L 10 6 L 1 10 z" fill="#a62626" />
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="var(--color-status-danger, #a62626)" />
         </marker>
         <marker id="wb-arrow-dependency" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 1 2 L 10 6 L 1 10 z" fill="#9a5b13" />
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="var(--color-status-warn, #9a5b13)" />
         </marker>
         <marker id="wb-arrow-dependency-done" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 1 2 L 10 6 L 1 10 z" fill="#1f6e50" />
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="var(--color-status-ok, #1f6e50)" />
         </marker>
         <marker id="wb-arrow-provenance" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 1 2 L 10 6 L 1 10 z" fill="#64748b" />
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="var(--color-ink-muted, #64748b)" />
         </marker>
         <marker id="wb-arrow-carry" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={arrowSize} markerHeight={arrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 1 2 L 10 6 L 1 10 z" fill="#18181b" />
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="var(--color-ink, #18181b)" />
         </marker>
         <marker id="wb-arrow-selected" viewBox="0 0 12 12" refX="10" refY="6" markerWidth={selectedArrowSize} markerHeight={selectedArrowSize} markerUnits="userSpaceOnUse" orient="auto-start-reverse">
-          <path d="M 1 2 L 10 6 L 1 10 z" fill="#1f5e4b" />
+          <path d="M 1 2 L 10 6 L 1 10 z" fill="var(--color-botanical, #1f5e4b)" />
         </marker>
       </defs>
     </svg>
@@ -376,6 +376,7 @@ function CanvasSurface() {
   const setPresentation = useWorkbench((state) => state.setPresentation);
   const selectedId = useWorkbench((state) => state.selectedId);
   const selectedEdgeId = useWorkbench((state) => state.selectedEdgeId);
+  const theme = useWorkbench((state) => state.theme);
   const viewport = useWorkbench((state) => state.viewport);
   const restoredViewport = useWorkbench((state) => state.restoredViewport);
   const fitRequest = useWorkbench((state) => state.fitRequest);
@@ -1888,7 +1889,12 @@ function CanvasSurface() {
           proOptions={{ hideAttribution: true }}
           aria-label="工作台画布"
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#dcd7ce" />
+          <Background
+            variant={BackgroundVariant.Dots}
+            gap={20}
+            size={1.2}
+            color={theme === 'command-dark' ? '#1e3a5f' : theme === 'precision-dark' ? '#253548' : '#dcd7ce'}
+          />
           <ConnectionFeedback />
         </ReactFlow>
         </ReconnectingEdge.Provider>

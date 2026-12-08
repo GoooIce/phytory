@@ -17,6 +17,7 @@
   --color-botanical-hover: #17493a;
   --color-botanical-tint: #eef5f2;
   --color-botanical-line: #c6ddd4;
+  --color-on-botanical: #ffffff;
 
   /* Functional States */
   --color-status-ok: #1f6e50;
@@ -25,6 +26,7 @@
   --color-status-warn-tint: #fdf6ec;
   --color-status-danger: #a62626;
   --color-status-danger-tint: #fdf2f2;
+  --color-on-status: #ffffff;
 
   /* Typography */
   --font-sans: "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;

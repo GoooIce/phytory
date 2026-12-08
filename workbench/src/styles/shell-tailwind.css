@@ -3,6 +3,83 @@
 @source "../../../apps/desktop/shell/*.html";
 
 @layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="archival-light"]) {
+      --color-paper: #0a0f14;
+      --color-surface: #101720;
+      --color-wash: #16202c;
+      --color-line: #233142;
+      --color-line-strong: #33475e;
+      --color-ink: #eef4f8;
+      --color-ink-muted: #9fb0c3;
+      --color-ink-faint: #73879c;
+      --color-botanical: #22c58b;
+      --color-botanical-hover: #38d69d;
+      --color-botanical-tint: #122a24;
+      --color-botanical-line: #1f4f41;
+      --color-on-botanical: #04150f;
+      --color-status-ok: #22c58b;
+      --color-status-warn: #e5a93c;
+      --color-status-warn-hover: #f2c265;
+      --color-status-warn-tint: #261e11;
+      --color-status-danger: #ef6b6b;
+      --color-status-danger-tint: #2b1518;
+      --color-on-status: #081016;
+    }
+  }
+
+  :root[data-theme="precision-dark"] {
+    color-scheme: dark;
+    --color-paper: #0a0f14;
+    --color-surface: #101720;
+    --color-wash: #16202c;
+    --color-line: #233142;
+    --color-line-strong: #33475e;
+    --color-ink: #eef4f8;
+    --color-ink-muted: #9fb0c3;
+    --color-ink-faint: #73879c;
+    --color-botanical: #22c58b;
+    --color-botanical-hover: #38d69d;
+    --color-botanical-tint: #122a24;
+    --color-botanical-line: #1f4f41;
+    --color-on-botanical: #04150f;
+    --color-status-ok: #22c58b;
+    --color-status-warn: #e5a93c;
+    --color-status-warn-hover: #f2c265;
+    --color-status-warn-tint: #261e11;
+    --color-status-danger: #ef6b6b;
+    --color-status-danger-tint: #2b1518;
+    --color-on-status: #081016;
+  }
+
+  :root[data-theme="command-dark"] {
+    color-scheme: dark;
+    --color-paper: #050c17;
+    --color-surface: #091527;
+    --color-wash: #0f2038;
+    --color-line: #1b3252;
+    --color-line-strong: #2a4a73;
+    --color-ink: #f1f6fb;
+    --color-ink-muted: #9eb4cc;
+    --color-ink-faint: #718aa8;
+    --color-botanical: #2ee68a;
+    --color-botanical-hover: #56f0a2;
+    --color-botanical-tint: #0c2b26;
+    --color-botanical-line: #1d5e4b;
+    --color-on-botanical: #03160f;
+    --color-status-ok: #2ee68a;
+    --color-status-warn: #f5b82e;
+    --color-status-warn-hover: #ffd066;
+    --color-status-warn-tint: #281f0d;
+    --color-status-danger: #f87171;
+    --color-status-danger-tint: #2e1419;
+    --color-on-status: #050c17;
+  }
+
   html,
   body {
     font-family: var(--font-sans);

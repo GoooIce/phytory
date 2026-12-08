@@ -99,34 +99,49 @@ spacing:
 
 ## 1. Visual Theme & Atmosphere
 
-Phytory (禾络) is a local-first desktop scientific research canvas and evidence ledger. Its visual atmosphere blends the calm clarity of an archival botanical herbarium with the crisp precision of a modern laboratory instrument. Surfaces rest on warm archival paper (`#FAF9F6`) paired with crisp white elevated work surfaces (`#FFFFFF`) and structural 1px hairline dividers (`#E4E2DA`), eliminating visual noise so researchers can focus on graphs, hypotheses, citations, and reproducible statistical outputs.
+Phytory (禾络) is a local-first desktop scientific research canvas and evidence ledger. It provides a unified three-theme palette across the entire application—outer `dsh` navigation chrome, Shadow DOM workbench (Canvas Mode, Session Mode, Report Stage, Settings, and modals), Electron desktop shell pages, and sandboxed Domain Pack panels (which follow the active global theme by default while permitting temporary local or scene-level overrides):
 
-Calibrated for desktop scientific productivity (**Density 6.5/10**, **Variance 3.5/10**, **Motion 3/10**): layouts prioritize clear spatial zones, restrained hierarchy, and high information legibility over theatrical marketing flourishes. Color is strictly disciplined—neutral paper and charcoal ink carry 95% of the interface, while a single low-saturation botanical forest green (`#1F5E4B`) anchors primary actions, active states, and focus rings.
+1. **Archival Light (`archival-light`, default)** — Calm archival botanical herbarium on warm archival paper (`#FAF9F6`), crisp white elevated work surfaces (`#FFFFFF`), 1px hairline dividers (`#E4E2DA`), charcoal ink (`#18181B`), and a single muted botanical forest green accent (`#1F5E4B`).
+2. **Precision Dark (`precision-dark`)** — Low-glare matte studio instrument dark theme on slate charcoal (`#0A0F14` canvas / `#101720` elevated surfaces / `#16202C` recessed wells), 1px structural borders (`#233142`), cool alabaster ink (`#EEF4F8`), and calibrated emerald accent (`#22C58B`, high-contrast dark ink `#04150F` on solid buttons).
+3. **Command Dark (`command-dark`)** — High-contrast marine command-center surface for projection, multi-module monitoring, and showcase briefings on deep navy (`#050C17` canvas / `#091527` panels / `#0F2038` recessed wells), crisp marine hairlines (`#1B3252`), bright emerald primary accent (`#2EE68A`, ink `#03160F` on solid buttons), and amber gold warning/signal emphasis (`#F5B82E`).
+
+Calibrated for desktop scientific productivity (**Density 6.5/10**, **Variance 3.5/10**, **Motion 3/10**): layouts prioritize clear spatial zones, restrained hierarchy, and high information legibility over theatrical marketing flourishes. Across all three themes, color stays strictly disciplined—neutral surfaces and ink carry 95% of the interface, while a single botanical/emerald primary accent anchors primary actions, active states, and focus rings (zero purple, zero neon cyan/magenta, zero pure `#000000`).
 
 ## 2. Color Palette & Roles
 
-### Primary Foundation
+### Three-Theme Semantic Token Matrix
+
+| Semantic Token | Archival Light (`archival-light`, default) | Precision Dark (`precision-dark`) | Command Dark (`command-dark`) | Role |
+| --- | --- | --- | --- | --- |
+| `--color-paper` | `#FAF9F6` | `#0A0F14` | `#050C17` | Primary application canvas & shell backdrop |
+| `--color-surface` | `#FFFFFF` | `#101720` | `#091527` | Cards, header bar, dialogs, drawers, elevated panels |
+| `--color-wash` | `#F2F1EC` | `#16202C` | `#0F2038` | Recessed wells, segmented rails, table headers, subtle hover fills |
+| `--color-line` | `#E4E2DA` | `#233142` | `#1B3252` | Default 1px structural borders and dividers |
+| `--color-line-strong` | `#CBC8BC` | `#33475E` | `#2A4A73` | Strong control borders, active input edges, separators |
+| `--color-ink` | `#18181B` | `#EEF4F8` | `#F1F6FB` | Primary headings, body copy, active controls |
+| `--color-ink-muted` | `#52525B` | `#9FB0C3` | `#9EB4CC` | Secondary copy, metadata labels, inactive tabs |
+| `--color-ink-faint` | `#71717A` | `#73879C` | `#718AA8` | Timestamps, helper captions, tertiary annotations |
+| `--color-botanical` | `#1F5E4B` | `#22C58B` | `#2EE68A` | Single primary accent for CTA fills, focus rings, active highlights |
+| `--color-botanical-hover` | `#17493A` | `#38D69D` | `#56F0A2` | Hover state & high-contrast accent ink on tinted surfaces |
+| `--color-botanical-tint` | `#EEF5F2` | `#122A24` | `#0C2B26` | Subtle tinted fill for active tags, inline highlights, selected rows |
+| `--color-botanical-line` | `#C6DDD4` | `#1F4F41` | `#1D5E4B` | Border pairing for tinted badges and callouts |
+| `--color-on-botanical` | `#FFFFFF` | `#04150F` | `#03160F` | WCAG AA+ foreground ink on solid `--color-botanical` buttons |
+| `--color-status-ok` | `#1F6E50` | `#22C58B` | `#2EE68A` | Verified evidence, passing checks, healthy runtime |
+| `--color-status-warn` | `#9A5B13` | `#E5A93C` | `#F5B82E` | Warnings, degraded packs, recovery notices |
+| `--color-status-warn-hover` | `#78440C` | `#F2C265` | `#FFD066` | High-contrast warning text on `--color-status-warn-tint` |
+| `--color-status-warn-tint` | `#FDF6EC` | `#261E11` | `#281F0D` | Warning banner & callout container fill |
+| `--color-status-danger` | `#A62626` | `#EF6B6B` | `#F87171` | Destructive actions, errors, failed startup diagnostics |
+| `--color-status-danger-tint` | `#FDF2F2` | `#2B1518` | `#2E1419` | Danger banner & alert container fill |
+| `--color-on-status` | `#FFFFFF` | `#081016` | `#050C17` | High-contrast foreground ink on solid warn/danger hover fills |
+
+### Archival Light Reference Roles (Default)
 - **Archival Paper** (`#FAF9F6`) — Primary application canvas and shell backdrop; warm neutral that reduces desktop glare during long reading sessions.
 - **Laboratory White** (`#FFFFFF`) — Primary cards, dialogs, drawers, and elevated panels.
 - **Linen Wash** (`#F2F1EC`) — Secondary recessed panels, table headers, subtle hover fills, and status wells.
-- **Hairline Stone** (`#E4E2DA`) — Default 1px structural borders and dividers.
-- **Graphite Border** (`#CBC8BC`) — Strong control borders, active input edges, and panel separators.
-
-### Accent & Interactive (Single Accent Rule)
-- **Botanical Forest Green** (`#1F5E4B`) — Single primary accent for primary CTA buttons, active focus rings, selected states, and brand identity.
-- **Deep Canopy Green** (`#17493A`) — Primary button hover/pressed state and high-contrast text on botanical tint surfaces.
-- **Botanical Mist** (`#EEF5F2`) — Subtle tinted fill for active tags, inline highlights, and selected rows.
-- **Sage Hairline** (`#C6DDD4`) — Border pairing for botanical mist badges and callout containers.
-
-### Typography & Text Hierarchy
-- **Charcoal Ink** (`#18181B`) — Primary headings, body copy, and interactive control labels (never pure `#000000`).
-- **Muted Slate** (`#52525B`) — Secondary descriptions, metadata labels, and inactive tabs.
-- **Faint Graphite** (`#71717A`) — Timestamps, helper captions, and tertiary annotations.
-
-### Functional States
-- **Verified Moss** (`#1F6E50`) — Verified evidence, passing checks, healthy runtime status.
-- **Amber Ochre** (`#9A5B13`) on **Warm Parchment** (`#FDF6EC`) — Warnings, degraded domain packs, recovery notices.
-- **Crimson Rust** (`#A62626`) on **Rose Wash** (`#FDF2F2`) — Destructive actions, errors, failed startup diagnostics.
+- **Hairline Stone** (`#E4E2DA`) & **Graphite Border** (`#CBC8BC`) — Structural 1px hairlines and active control borders.
+- **Botanical Forest Green** (`#1F5E4B`) / **Deep Canopy Green** (`#17493A`) / **Botanical Mist** (`#EEF5F2`) — Single primary accent family.
+- **Charcoal Ink** (`#18181B`) / **Muted Slate** (`#52525B`) / **Faint Graphite** (`#71717A`) — Never pure `#000000`.
+- **Functional States** — **Verified Moss** (`#1F6E50`), **Amber Ochre** (`#9A5B13` on `#FDF6EC`), **Crimson Rust** (`#A62626` on `#FDF2F2`).
 
 ## 3. Typography Rules
 

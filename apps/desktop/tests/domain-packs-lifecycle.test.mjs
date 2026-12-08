@@ -587,6 +587,9 @@ test('fixtures/smoke-fixture-pack panel emitted panelId and report.id stay align
   const declaredIds = new Set([
     ...(Array.isArray(manifest.isolatedPanels) ? manifest.isolatedPanels.map((p) => p?.id).filter(Boolean) : []),
     ...(Array.isArray(manifest.reportPresets) ? manifest.reportPresets.map((p) => p?.id).filter(Boolean) : []),
+    ...(Array.isArray(manifest.workbenchExtensions?.reportPresets)
+      ? manifest.workbenchExtensions.reportPresets.map((p) => p?.id).filter(Boolean)
+      : []),
     ...(Array.isArray(manifest.workbenchExtensions?.ledgerRoutes)
       ? manifest.workbenchExtensions.ledgerRoutes.map((r) => (typeof r === 'object' ? r?.id : r)).filter(Boolean)
       : []),

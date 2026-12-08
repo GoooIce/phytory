@@ -19,6 +19,7 @@ import { readSessionAssociationViews, referenceCanvasSession,
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import { resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
 
 /** The host sidebar reads only this projection; it never touches the graph. */
@@ -340,6 +341,23 @@ export async function referenceSidebarSession(sessionId: string, projectId: stri
   referenceCanvasSession(projectId, project.name ?? '未命名画布', sessionId);
 }
 
+export function readWorkbenchTheme(): WorkbenchTheme {
+  const state = useWorkbench.getState();
+  return normalizeWorkbenchTheme(state.theme ?? loadSettings().theme);
+}
+
+export function setWorkbenchTheme(theme: WorkbenchTheme): void {
+  useWorkbench.getState().setTheme(normalizeWorkbenchTheme(theme));
+}
+
+export function subscribeWorkbenchTheme(listener: (theme: WorkbenchTheme) => void): () => void {
+  return useWorkbench.subscribe((state, previous) => {
+    if (state.theme !== previous.theme) {
+      listener(normalizeWorkbenchTheme(state.theme));
+    }
+  });
+}
+
 export const sidebarBridge = {
   sessionLabel,
   snapshot: readSidebarProjects,
@@ -350,6 +368,9 @@ export const sidebarBridge = {
   setWorkspaceFilter: setSidebarWorkspaceFilter,
   readWorkbenchMode,
   subscribeWorkbenchMode,
+  readTheme: readWorkbenchTheme,
+  setTheme: setWorkbenchTheme,
+  subscribeTheme: subscribeWorkbenchTheme,
   subscribe: subscribeSidebarProjects,
   createProject: createSidebarCanvas,
   renameProject: renameSidebarCanvas,

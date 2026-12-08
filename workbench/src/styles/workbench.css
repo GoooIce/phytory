@@ -13,6 +13,11 @@
   color-scheme: light;
 }
 
+:host([data-theme="precision-dark"]),
+:host([data-theme="command-dark"]) {
+  color-scheme: dark;
+}
+
 :host([hidden]) {
   display: none;
 }
@@ -41,10 +46,100 @@
   min-height: 0;
   background: var(--color-paper);
   color: var(--color-ink);
+  accent-color: var(--color-botanical);
   font-family: var(--font-sans);
   font-size: 13px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+.wb-root[data-theme="precision-dark"],
+.wb-shell[data-theme="precision-dark"] {
+  --color-paper: #0a0f14;
+  --color-surface: #101720;
+  --color-wash: #16202c;
+  --color-line: #233142;
+  --color-line-strong: #33475e;
+  --color-ink: #eef4f8;
+  --color-ink-muted: #9fb0c3;
+  --color-ink-faint: #73879c;
+  --color-botanical: #22c58b;
+  --color-botanical-hover: #38d69d;
+  --color-botanical-tint: #122a24;
+  --color-botanical-line: #1f4f41;
+  --color-on-botanical: #04150f;
+  --color-status-ok: #22c58b;
+  --color-status-warn: #e5a93c;
+  --color-status-warn-hover: #f2c265;
+  --color-status-warn-tint: #261e11;
+  --color-status-danger: #ef6b6b;
+  --color-status-danger-tint: #2b1518;
+  --color-on-status: #081016;
+  --wb-warm-bar: #e5a93c;
+  color-scheme: dark;
+  scrollbar-color: #33475e #0a0f14;
+}
+
+.wb-root[data-theme="command-dark"],
+.wb-shell[data-theme="command-dark"] {
+  --color-paper: #050c17;
+  --color-surface: #091527;
+  --color-wash: #0f2038;
+  --color-line: #1b3252;
+  --color-line-strong: #2a4a73;
+  --color-ink: #f1f6fb;
+  --color-ink-muted: #9eb4cc;
+  --color-ink-faint: #718aa8;
+  --color-botanical: #2ee68a;
+  --color-botanical-hover: #56f0a2;
+  --color-botanical-tint: #0c2b26;
+  --color-botanical-line: #1d5e4b;
+  --color-on-botanical: #03160f;
+  --color-status-ok: #2ee68a;
+  --color-status-warn: #f5b82e;
+  --color-status-warn-hover: #ffd066;
+  --color-status-warn-tint: #281f0d;
+  --color-status-danger: #f87171;
+  --color-status-danger-tint: #2e1419;
+  --color-on-status: #050c17;
+  --wb-warm-bar: #f5b82e;
+  color-scheme: dark;
+  scrollbar-color: #2a4a73 #050c17;
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-legend-dot--frontier {
+  background: #38bdf8;
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-legend-dot--prov {
+  background: #94a3b8;
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='thought'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='file'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='prompt'] {
+  --badge-bg: var(--color-botanical-tint);
+  --badge-ink: var(--color-botanical);
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='workflow'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='draft'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='note'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='human'] {
+  --badge-bg: var(--color-status-warn-tint);
+  --badge-ink: var(--color-status-warn);
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='link'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='composed'] {
+  --badge-bg: #102838;
+  --badge-ink: #38bdf8;
+}
+
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='excerpt'],
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-overview-badge[data-overview-badge='fold'] {
+  --badge-bg: var(--color-wash);
+  --badge-ink: var(--color-ink-muted);
 }
 
 .wb-root,
@@ -106,7 +201,7 @@
   }
 
   .wb-skip-navigation {
-    @apply sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-[var(--radius-control)] focus:bg-botanical focus:px-3 focus:py-1.5 focus:text-xs focus:font-semibold focus:text-white;
+    @apply sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-[var(--radius-control)] focus:bg-botanical focus:px-3 focus:py-1.5 focus:text-xs focus:font-semibold focus:text-on-botanical;
   }
 
   .wb-header {
@@ -693,7 +788,7 @@
   }
 
   .wb-report-foot-btn--accent {
-    @apply border-botanical-line bg-botanical-tint text-botanical hover:bg-botanical hover:text-white;
+    @apply border-botanical-line bg-botanical-tint text-botanical hover:bg-botanical hover:text-on-botanical;
   }
 
   .wb-report-surface,
@@ -1443,7 +1538,7 @@
   }
 
   .wb-session-stage-chip {
-    @apply inline-flex cursor-pointer items-center gap-1 rounded-full border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical-hover transition-colors duration-150 hover:bg-botanical hover:text-white disabled:cursor-default disabled:opacity-70;
+    @apply inline-flex cursor-pointer items-center gap-1 rounded-full border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11px] font-medium text-botanical-hover transition-colors duration-150 hover:bg-botanical hover:text-on-botanical disabled:cursor-default disabled:opacity-70;
   }
 
   .wb-session-stage-chip.is-blocked {
@@ -1679,11 +1774,11 @@
   }
 
   .wb-session-send-btn {
-    @apply inline-flex h-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-botanical px-3 text-[12px] font-semibold text-white transition-colors duration-150 hover:bg-botanical-hover active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex h-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border-0 bg-botanical px-3 text-[12px] font-semibold text-on-botanical transition-colors duration-150 hover:bg-botanical-hover active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .wb-session-send-btn.is-stop {
-    @apply bg-status-danger hover:bg-status-danger/90;
+    @apply bg-status-danger text-on-status hover:bg-status-danger/90;
   }
 
   .wb-subnav {
@@ -1702,12 +1797,75 @@
     @apply ml-auto flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-[11px] tabular-nums text-ink-faint;
   }
 
+  .wb-theme-switcher {
+    @apply inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] border border-line bg-wash p-0.5;
+  }
+
+  .wb-theme-btn {
+    @apply inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-transparent bg-transparent px-2 text-[11.5px] font-medium text-ink-muted transition-colors duration-150 hover:bg-surface/70 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-theme-btn.is-active {
+    @apply border-line-strong bg-surface font-semibold text-ink;
+  }
+
+  .wb-theme-swatch {
+    @apply inline-block h-2.5 w-2.5 shrink-0 rounded-full border;
+  }
+
+  .wb-theme-swatch--archival-light {
+    background: #faf9f6;
+    border-color: #1f5e4b;
+  }
+
+  .wb-theme-swatch--precision-dark {
+    background: #101720;
+    border-color: #22c58b;
+  }
+
+  .wb-theme-swatch--command-dark {
+    background: #091527;
+    border-color: #f5b82e;
+  }
+
+  .wb-settings-theme-grid {
+    @apply grid grid-cols-1 gap-2 sm:grid-cols-3;
+  }
+
+  .wb-settings-theme-card {
+    @apply flex cursor-pointer flex-col gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2.5 text-left transition-colors duration-150 hover:border-line-strong hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-settings-theme-card.is-active {
+    @apply border-botanical bg-botanical-tint;
+  }
+
+  .wb-settings-theme-card-head {
+    @apply flex items-center gap-1.5;
+  }
+
+  .wb-settings-theme-card-name {
+    @apply text-[12.5px] font-semibold text-ink;
+  }
+
+  .wb-settings-theme-card-badge {
+    @apply ml-auto rounded-[4px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted;
+  }
+
+  .wb-settings-theme-card.is-active .wb-settings-theme-card-badge {
+    @apply border-botanical-line bg-surface text-botanical-hover;
+  }
+
+  .wb-settings-theme-card-desc {
+    @apply text-[11px] text-ink-muted;
+  }
+
   .wb-agent-activity-pill {
-    @apply ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-semibold text-botanical transition-colors hover:bg-botanical hover:text-white;
+    @apply ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-semibold text-botanical transition-colors hover:bg-botanical hover:text-on-botanical;
   }
 
   .wb-agent-activity-pill.is-attention {
-    @apply border-status-warn/30 bg-status-warn-tint text-status-warn hover:bg-status-warn hover:text-white;
+    @apply border-status-warn/30 bg-status-warn-tint text-status-warn hover:bg-status-warn hover:text-on-status;
   }
 
   .wb-agent-activity-dot {
@@ -1772,7 +1930,7 @@
   .wb-toolbar-btn--accent,
   .wb-btn.is-primary,
   .wb-btn-primary {
-    @apply border-botanical bg-botanical text-white hover:border-botanical-hover hover:bg-botanical-hover;
+    @apply border-botanical bg-botanical text-on-botanical hover:border-botanical-hover hover:bg-botanical-hover;
   }
 
   .wb-toolbar-btn.is-active,
@@ -1781,13 +1939,13 @@
   }
 
   .wb-toolbar-btn--queued {
-    @apply border-status-warn/35 bg-status-warn-tint text-status-warn hover:bg-status-warn hover:text-white;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn hover:bg-status-warn hover:text-on-status;
   }
 
   .wb-toolbar-btn.is-danger,
   .wb-toolbar-btn--danger,
   .wb-btn.is-danger {
-    @apply border-status-danger/30 bg-status-danger-tint text-status-danger hover:bg-status-danger hover:text-white;
+    @apply border-status-danger/30 bg-status-danger-tint text-status-danger hover:bg-status-danger hover:text-on-status;
   }
 
   .wb-icon-btn {
@@ -1901,7 +2059,7 @@
   }
 
   .wb-toolbar-badge {
-    @apply pointer-events-none absolute -right-1 -top-1 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full border border-surface bg-botanical px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-white;
+    @apply pointer-events-none absolute -right-1 -top-1 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-full border border-surface bg-botanical px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-on-botanical;
   }
 
   .wb-toolbar-more-menu {
@@ -2754,7 +2912,7 @@
 
   .wb-node.is-selected .wb-overview-badge {
     background: var(--badge-ink);
-    color: #ffffff;
+    color: var(--color-on-botanical);
   }
 
   .wb-overview-icon {
@@ -2771,7 +2929,7 @@
     width: clamp(9px, calc(8px / var(--wb-zoom, 1)), 14px);
     height: clamp(9px, calc(8px / var(--wb-zoom, 1)), 14px);
     border-radius: 50%;
-    border: 2px solid #ffffff;
+    border: 2px solid var(--color-surface);
     background: var(--color-status-ok);
   }
 
@@ -2913,7 +3071,7 @@
     transform: translate(-50%, -50%);
     width: clamp(7px, calc(8px / var(--wb-zoom, 1)), 20px);
     height: clamp(7px, calc(8px / var(--wb-zoom, 1)), 20px);
-    border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid #ffffff;
+    border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid var(--color-surface);
     background: var(--color-ink);
   }
 
@@ -2925,9 +3083,9 @@
     width: clamp(14px, calc(16px / var(--wb-zoom, 1)), 32px);
     height: clamp(14px, calc(16px / var(--wb-zoom, 1)), 32px);
     font: 700 clamp(10px, calc(11px / var(--wb-zoom, 1)), 22px)/1 var(--font-sans);
-    color: #ffffff;
+    color: var(--color-on-botanical);
     background: var(--color-botanical);
-    border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid #ffffff;
+    border: clamp(1.5px, calc(1.5px / var(--wb-zoom, 1)), 3px) solid var(--color-surface);
     box-shadow: 0 2px 6px rgba(31, 94, 75, 0.28);
   }
 
@@ -2998,7 +3156,7 @@
 
   .wb-flowwrap .react-flow__edgeupdater {
     r: clamp(6px, calc(9px / var(--wb-zoom, 1)), 24px);
-    fill: #ffffff;
+    fill: var(--color-surface);
     stroke: var(--wb-accent);
     stroke-width: clamp(1px, calc(1.8px / var(--wb-zoom, 1)), 6px);
     cursor: grab;
@@ -3253,11 +3411,11 @@
   .wb-radial-item.is-active,
   .wb-radial-item.is-active .wb-radial-item-icon,
   .wb-radial-item.is-active .wb-radial-item-label {
-    @apply text-white;
+    @apply text-on-botanical;
   }
 
   .wb-radial-item-cue {
-    @apply mt-0.5 rounded-[4px] bg-white/18 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tracking-[0.02em] text-white;
+    @apply mt-0.5 rounded-[4px] bg-white/18 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none tracking-[0.02em] text-on-botanical;
   }
 
   .wb-radial-cancel {
@@ -3928,7 +4086,7 @@
   }
 
   .wb-auto-title-notice {
-    @apply rounded-[var(--radius-control)] border border-[#d6c2a0] bg-[#fdf6ec] px-3 py-2 text-[12px] leading-relaxed text-[#78440c];
+    @apply rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-3 py-2 text-[12px] leading-relaxed text-status-warn-hover;
   }
 
   .wb-auto-title-audit {
@@ -3940,11 +4098,11 @@
   }
 
   .wb-auto-title-audit-tag {
-    @apply rounded-[5px] border border-[#c6ddd4] bg-[#eef5f2] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#17493a];
+    @apply rounded-[5px] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-botanical-hover;
   }
 
   .wb-auto-title-offline {
-    @apply rounded-[var(--radius-control)] border border-[#d6c2a0] bg-[#fdf6ec] px-2.5 py-2 text-[11.5px] leading-relaxed text-[#78440c];
+    @apply rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint px-2.5 py-2 text-[11.5px] leading-relaxed text-status-warn-hover;
   }
 
   .wb-auto-title-empty {
@@ -3988,7 +4146,7 @@
   }
 
   .wb-auto-title-badge.is-renamed {
-    @apply border-[#c6ddd4] bg-[#eef5f2] text-[#17493a];
+    @apply border-botanical-line bg-botanical-tint text-botanical-hover;
   }
 
   .wb-auto-title-badge.is-kept {
@@ -4000,11 +4158,11 @@
   }
 
   .wb-auto-title-badge.is-fallback {
-    @apply border-[#e2caa5] bg-[#fdf6ec] text-[#78440c];
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-auto-title-badge.is-error {
-    @apply border-[#e9bcbc] bg-[#fdf2f2] text-[#7f1d1d];
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
   }
 
   .wb-auto-title-event-model {
@@ -4073,7 +4231,7 @@
   }
 
   .wb-card-view-chain-pill.is-active-fallback {
-    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-card-view-group {
@@ -4151,7 +4309,7 @@
   }
 
   .wb-card-view-model-tag.is-group {
-    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-card-view-model-rec {
@@ -4228,7 +4386,7 @@
   }
 
   .wb-auto-title-audit-tag.is-fallback {
-    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-auto-title-audit-tag.is-local {
@@ -4261,7 +4419,7 @@
   }
 
   .wb-card-view-driver-pill.is-llm {
-    @apply border-[#e2caa5] bg-status-warn-tint text-status-warn-hover;
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn-hover;
   }
 
   .wb-card-view-driver-pill.is-fallback {
@@ -4326,7 +4484,7 @@
   }
 
   .wb-evidence-chip {
-    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[11px] font-medium text-botanical hover:bg-botanical hover:text-white;
+    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[11px] font-medium text-botanical hover:bg-botanical hover:text-on-botanical;
   }
 
   .wb-toolbar-channel-group {
@@ -4528,7 +4686,7 @@
   }
 
   .wb-tutorial-dot.active {
-    @apply border-botanical bg-botanical text-white;
+    @apply border-botanical bg-botanical text-on-botanical;
   }
 
   .wb-tutorial-action-buttons {
@@ -4540,7 +4698,7 @@
   }
 
   .wb-tutorial-btn--primary {
-    @apply border-botanical bg-botanical text-white hover:bg-botanical-hover;
+    @apply border-botanical bg-botanical text-on-botanical hover:bg-botanical-hover;
   }
 
   .wb-tutorial-exit-btn {
@@ -5797,7 +5955,7 @@
 
   .wb-card-action-primary {
     transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
-    @apply cursor-pointer rounded-[6px] border border-botanical bg-botanical px-2.5 py-1 text-[11.5px] font-semibold leading-snug text-white hover:bg-botanical-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
+    @apply cursor-pointer rounded-[6px] border border-botanical bg-botanical px-2.5 py-1 text-[11.5px] font-semibold leading-snug text-on-botanical hover:bg-botanical-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
   }
 
   .wb-card-action-secondary {
@@ -6367,7 +6525,8 @@
   }
 
   /* ── ADR-0022 Workspace Report Stage Presentation Mode (演示态) ───────── */
-  .wb-shell.is-stage-presenting > .wb-header {
+  .wb-shell.is-stage-presenting > .wb-header,
+  .wb-shell.is-stage-presenting > .wb-subnav {
     display: none;
   }
 

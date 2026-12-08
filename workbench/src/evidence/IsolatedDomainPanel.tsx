@@ -10,6 +10,7 @@ import type {
   IsolatedPanelReturnRejectedInfo,
 } from '../lib/session-stage/types.ts';
 import { useWorkbench } from '../store.ts';
+import { normalizeWorkbenchTheme, type WorkbenchTheme } from '../lib/settings.ts';
 import { isWorkbenchRoute, type WorkbenchRoute } from '../lib/ui-slice.ts';
 
 export type IsolatedPanelStageSelectEvent = Extract<
@@ -295,6 +296,25 @@ export function attachIsolatedPanelBridge(
   return () => hostWindow.removeEventListener('message', onMessage);
 }
 
+export interface IsolatedPanelThemeChangedMessage {
+  type: 'phytory:theme-changed';
+  panelId: string;
+  theme: WorkbenchTheme;
+  readOnly: true;
+}
+
+export function buildIsolatedPanelThemeMessage(
+  panelId: string,
+  theme: WorkbenchTheme,
+): IsolatedPanelThemeChangedMessage {
+  return {
+    type: 'phytory:theme-changed',
+    panelId,
+    theme: normalizeWorkbenchTheme(theme),
+    readOnly: true,
+  };
+}
+
 /**
  * ADR 0041 / ADR-0016 / ADR-0020 isolated domain panel container: mounts a domain-pack static page
  * inside a sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`) and communicates
@@ -317,12 +337,16 @@ export function IsolatedDomainPanel({
   const onStageReturnRef = useRef(onStageReturn);
   const [ready, setReady] = useState(false);
   const locale = useWorkbench((state) => state.locale);
+  const theme = useWorkbench((state) => state.theme);
   const projectId = useWorkbench((state) => state.projectId);
+  const themeRef = useRef<WorkbenchTheme>(theme);
+  const lastSentThemeRef = useRef<WorkbenchTheme | null>(null);
 
   useEffect(() => {
     panelIdRef.current = panelId;
     onStageReturnRef.current = onStageReturn;
-  }, [panelId, onStageReturn]);
+    themeRef.current = theme;
+  }, [panelId, onStageReturn, theme]);
 
   const safePanel = useMemo(() => {
     const trimmed = typeof url === 'string' ? url.trim() : '';
@@ -342,6 +366,8 @@ export function IsolatedDomainPanel({
   const sendInit = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win || !safePanel.origin) return;
+    const currentTheme = normalizeWorkbenchTheme(themeRef.current);
+    lastSentThemeRef.current = currentTheme;
     // With sandbox="allow-scripts" (no allow-same-origin), child origin is opaque ('null');
     // targetOrigin '*' is restricted strictly to the validated child WindowProxy ref.
     win.postMessage(
@@ -349,6 +375,7 @@ export function IsolatedDomainPanel({
         type: 'phytory:panel-init',
         panelId,
         locale,
+        theme: currentTheme,
         projectId,
         payload: payload ?? null,
       },
@@ -390,6 +417,7 @@ export function IsolatedDomainPanel({
     lastForwardedActionIdRef.current = null;
     pinnedOpaqueOriginRef.current = null;
     lastSentInitRef.current = null;
+    lastSentThemeRef.current = null;
     if (typeof window === 'undefined' || !safePanel.src || !safePanel.origin) return undefined;
     return attachIsolatedPanelBridge(window, {
       expectedOrigin: safePanel.origin,
@@ -412,6 +440,16 @@ export function IsolatedDomainPanel({
       onStageReturnRef,
     });
   }, [safePanel.src, safePanel.origin]);
+
+  useEffect(() => {
+    if (!ready) return;
+    const nextTheme = normalizeWorkbenchTheme(theme);
+    if (lastSentThemeRef.current === nextTheme) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win || !safePanel.origin) return;
+    lastSentThemeRef.current = nextTheme;
+    win.postMessage(buildIsolatedPanelThemeMessage(panelId, nextTheme), '*');
+  }, [ready, theme, panelId, safePanel.origin]);
 
   useEffect(() => {
     if (!ready || !stageAction) return;
@@ -439,6 +477,7 @@ export function IsolatedDomainPanel({
       className={`wb-isolated-domain-panel${compact ? ' is-compact' : ''}${presentationMode ? ' is-stage-presenting' : ''}`}
       data-isolated-domain-panel={panelId}
       data-isolated-panel-ready={ready ? 'true' : 'false'}
+      data-isolated-panel-theme={theme}
       data-isolated-has-asset-bases={hasAssetBases ? 'true' : 'false'}
       data-isolated-workspace-id={payloadWorkspaceId}
       data-isolated-stage-action={isValidReadOnlyStageAction(stageAction) ? stageAction.action : ''}

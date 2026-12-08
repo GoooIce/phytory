@@ -94,6 +94,7 @@ import {
   normalizeCardViewDecisionModel,
   normalizeCardViewDecisionStrategy,
   normalizeCardViewFallbackModel,
+  normalizeWorkbenchTheme,
   saveAgentModel,
   saveAgentPreset,
   saveAgentReasoningEffort,
@@ -108,11 +109,13 @@ import {
   saveAgentRole,
   saveLocale,
   savePaper,
+  saveTheme,
   savePresentation,
   saveTutorialDone,
   type AgentRoleChoice,
   type CardViewDecisionStrategy,
   type WorkbenchLocale,
+  type WorkbenchTheme,
   type ExecutionBudget,
 } from './lib/settings.ts';
 import { rememberImportedSessionTitleForProject } from './lib/session-copies.ts';
@@ -330,6 +333,7 @@ export interface WorkbenchState {
   setTutorialStep: (index: number) => void;
   exitGuidedTutorial: () => void;
   paper: 'plain' | 'grid';
+  theme: WorkbenchTheme;
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
@@ -537,6 +541,7 @@ export interface WorkbenchState {
   stopPresentation: () => void;
   setTutorialDone: (done: boolean) => void;
   setPaper: (paper: 'plain' | 'grid') => void;
+  setTheme: (theme: WorkbenchTheme) => void;
   setLocale: (locale: WorkbenchLocale) => void;
   setAutoTitleEnabled: (enabled: boolean) => void;
   setAutoTitleModel: (model: string) => void;
@@ -816,6 +821,7 @@ export function createWorkbenchStore() {
       tutorialStep: 0,
       tutorialReturnSnapshot: null,
       paper: settings.paper,
+      theme: settings.theme,
       locale: settings.locale,
       autoTitleEnabled: settings.autoTitleEnabled,
       autoTitleModel: settings.autoTitleModel,
@@ -2412,6 +2418,11 @@ export function createWorkbenchStore() {
   setPaper: (paper) => {
     savePaper(paper);
     set({ paper });
+  },
+  setTheme: (theme) => {
+    const normalized = normalizeWorkbenchTheme(theme);
+    saveTheme(normalized);
+    set({ theme: normalized });
   },
   setLocale: (locale) => {
     saveLocale(locale);

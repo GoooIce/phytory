@@ -1400,6 +1400,14 @@ window.__ModuleLoader__.load({
       workspacesStyle.textContent = `
 .dsh-td-sidebar,.dsh-td-ws{--td-surface:#faf9f6;--td-card:#ffffff;--td-hover:#f2f1ec;--td-line:#e4e2da;--td-border-strong:#cbc8bc;--td-ink:#18181b;--td-muted:#52525b;--td-faint:#71717a;--td-accent:#1f5e4b;--td-accent-hover:#17493a;--td-on-accent:#ffffff;--td-selection:#eef5f2;--td-badge-bg:#eef5f2;--td-badge-ink:#17493a;--td-badge-border:#c6ddd4;--td-return-border:#c6ddd4;--td-return-ink:#17493a;--td-return-hover:#e2efe9;--td-danger:#a62626;--td-shadow:0 12px 30px rgb(24 24 27/18%)}
 [data-ds-dark-theme] .dsh-td-sidebar,[data-ds-dark-theme] .dsh-td-ws{--td-surface:var(--dsw-specific-sidebar-fill,#18181b);--td-card:#202024;--td-hover:#27272a;--td-line:#2e2e32;--td-border-strong:#46464c;--td-ink:#f4f4f5;--td-muted:#a1a1aa;--td-faint:#8e8e96;--td-accent:#7ec4ac;--td-accent-hover:#9ad3bf;--td-on-accent:#0f1f1a;--td-selection:#1f2e29;--td-badge-bg:#1f2e29;--td-badge-ink:#7ec4ac;--td-badge-border:#2d4a40;--td-return-border:#2d4a40;--td-return-ink:#7ec4ac;--td-return-hover:#263b34;--td-danger:#f87171;--td-shadow:0 12px 30px rgb(0 0 0/45%)}
+html[data-phytory-theme="archival-light"]{color-scheme:light;background-color:#faf9f6}
+html[data-phytory-theme="precision-dark"]{color-scheme:dark;background-color:#0a0f14}
+html[data-phytory-theme="command-dark"]{color-scheme:dark;background-color:#050c17}
+body[data-phytory-theme="archival-light"]{--dsw-specific-sidebar-fill:#faf9f6;--dsw-alias-bg-base:#faf9f6;--dsw-alias-bg-layer-1:#ffffff;--dsw-alias-border-l3:#e4e2da;background-color:#faf9f6;color:#18181b}
+body[data-phytory-theme="precision-dark"]{--dsw-specific-sidebar-fill:#0a0f14;--dsw-alias-bg-base:#0a0f14;--dsw-alias-bg-layer-1:#101720;--dsw-alias-border-l3:#233142;background-color:#0a0f14;color:#eef4f8}
+body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--dsw-alias-bg-base:#050c17;--dsw-alias-bg-layer-1:#091527;--dsw-alias-border-l3:#1b3252;background-color:#050c17;color:#f1f6fb}
+[data-phytory-theme="precision-dark"] .dsh-td-sidebar,[data-phytory-theme="precision-dark"] .dsh-td-ws{--td-surface:#0a0f14;--td-card:#101720;--td-hover:#16202c;--td-line:#233142;--td-border-strong:#33475e;--td-ink:#eef4f8;--td-muted:#9fb0c3;--td-faint:#73879c;--td-accent:#22c58b;--td-accent-hover:#38d69d;--td-on-accent:#04150f;--td-selection:#122a24;--td-badge-bg:#122a24;--td-badge-ink:#38d69d;--td-badge-border:#1f4f41;--td-return-border:#1f4f41;--td-return-ink:#38d69d;--td-return-hover:#16372e;--td-danger:#ef6b6b;--td-shadow:0 12px 30px rgb(0 0 0/55%)}
+[data-phytory-theme="command-dark"] .dsh-td-sidebar,[data-phytory-theme="command-dark"] .dsh-td-ws{--td-surface:#050c17;--td-card:#091527;--td-hover:#0f2038;--td-line:#1b3252;--td-border-strong:#2a4a73;--td-ink:#f1f6fb;--td-muted:#9eb4cc;--td-faint:#718aa8;--td-accent:#2ee68a;--td-accent-hover:#56f0a2;--td-on-accent:#03160f;--td-selection:#0c2b26;--td-badge-bg:#0c2b26;--td-badge-ink:#56f0a2;--td-badge-border:#1d5e4b;--td-return-border:#1d5e4b;--td-return-ink:#56f0a2;--td-return-hover:#123b33;--td-danger:#f87171;--td-shadow:0 12px 30px rgb(0 0 0/65%)}
 .dsh-td-sidebar{box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--td-ink);background:var(--td-surface);font:13px/1.5 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding:0 12px;border-right:1px solid var(--td-line)}
 .dsh-td-sidebar *, .dsh-td-ws *{box-sizing:border-box}
 .dsh-td-sidebar [hidden],.dsh-td-ws [hidden]{display:none!important}
@@ -1653,6 +1661,64 @@ window.__ModuleLoader__.load({
           return () => {
             alive = false
             offMode()
+          }
+        }, [])
+        React.useEffect(() => {
+          const PHYTORY_THEME_KEY = 'thoughtdag.workbench.theme'
+          const normalizePhytoryTheme = (raw) => (
+            raw === 'precision-dark' || raw === 'command-dark' || raw === 'archival-light'
+              ? raw
+              : 'archival-light'
+          )
+          const applyHostPhytoryTheme = (rawTheme) => {
+            const nextTheme = normalizePhytoryTheme(rawTheme)
+            const wantDark = nextTheme !== 'archival-light'
+            try {
+              document.documentElement.setAttribute('data-phytory-theme', nextTheme)
+              document.body?.setAttribute?.('data-phytory-theme', nextTheme)
+            } catch { /* ignore */ }
+            try {
+              const themeSvc = (typeof ctx.get === 'function' ? ctx.get('theme') : null) ?? ctx.theme
+              if (typeof themeSvc?.setTheme === 'function') {
+                const currentScheme = typeof themeSvc.getTheme === 'function' ? themeSvc.getTheme()?.active?.colorScheme : null
+                const targetScheme = wantDark ? 'dark' : 'light'
+                if (currentScheme !== targetScheme) {
+                  themeSvc.setTheme(targetScheme)
+                }
+              } else if (document.body) {
+                if (wantDark) document.body.setAttribute('data-ds-dark-theme', '')
+                else document.body.removeAttribute('data-ds-dark-theme')
+              }
+            } catch { /* ignore */ }
+          }
+          try {
+            applyHostPhytoryTheme(window.localStorage.getItem(PHYTORY_THEME_KEY))
+          } catch {
+            applyHostPhytoryTheme('archival-light')
+          }
+          let alive = true
+          let offTheme = () => {}
+          bridgeReady.then((bridge) => {
+            if (!alive || !bridge) return
+            if (typeof bridge.readTheme === 'function') {
+              applyHostPhytoryTheme(bridge.readTheme())
+            }
+            if (typeof bridge.subscribeTheme === 'function') {
+              offTheme = bridge.subscribeTheme((nextTheme) => {
+                if (alive) applyHostPhytoryTheme(nextTheme)
+              }) || (() => {})
+            }
+          }).catch(() => {})
+          const onStorage = (event) => {
+            if (event.key === PHYTORY_THEME_KEY) {
+              applyHostPhytoryTheme(event.newValue)
+            }
+          }
+          window.addEventListener('storage', onStorage)
+          return () => {
+            alive = false
+            offTheme()
+            window.removeEventListener('storage', onStorage)
           }
         }, [])
         React.useEffect(() => {
@@ -3489,6 +3555,22 @@ window.__ModuleLoader__.load({
           dialog.dsh-td-mc-dialog{width:min(504px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow-y:auto;box-sizing:border-box;margin:auto;padding:24px;border-radius:12px;border:1px solid #e4e2da;background:#ffffff;color:#18181b;box-shadow:0 24px 64px rgba(24,24,27,0.18);font:13px/1.55 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif}
           dialog.dsh-td-mc-dialog::backdrop{background:rgba(24,24,27,0.30);backdrop-filter:blur(2px)}
           [data-ds-dark-theme] dialog.dsh-td-mc-dialog{background:#202024;color:#f4f4f5;border-color:#2e2e32}
+          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog{background:#101720;color:#eef4f8;border-color:#233142}
+          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog{background:#091527;color:#f1f6fb;border-color:#1b3252}
+          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog :is(button,input,select):focus-visible{outline-color:#22c58b}
+          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog :is(button,input,select):focus-visible{outline-color:#2ee68a}
+          [data-phytory-theme="precision-dark"] .dsh-td-mc-sub,[data-phytory-theme="precision-dark"] .dsh-td-mc-help,[data-phytory-theme="precision-dark"] .dsh-td-mc-card-copy,[data-phytory-theme="precision-dark"] .dsh-td-mc-adv-label,[data-phytory-theme="precision-dark"] .dsh-td-mc-adv-summary{color:#9fb0c3}
+          [data-phytory-theme="command-dark"] .dsh-td-mc-sub,[data-phytory-theme="command-dark"] .dsh-td-mc-help,[data-phytory-theme="command-dark"] .dsh-td-mc-card-copy,[data-phytory-theme="command-dark"] .dsh-td-mc-adv-label,[data-phytory-theme="command-dark"] .dsh-td-mc-adv-summary{color:#9eb4cc}
+          [data-phytory-theme="precision-dark"] .dsh-td-mc-tabs,[data-phytory-theme="precision-dark"] .dsh-td-mc-adv,[data-phytory-theme="precision-dark"] .dsh-td-mc-card,[data-phytory-theme="precision-dark"] .dsh-td-mc-note{background:#0a0f14;border-color:#233142;color:#9fb0c3}
+          [data-phytory-theme="command-dark"] .dsh-td-mc-tabs,[data-phytory-theme="command-dark"] .dsh-td-mc-adv,[data-phytory-theme="command-dark"] .dsh-td-mc-card,[data-phytory-theme="command-dark"] .dsh-td-mc-note{background:#050c17;border-color:#1b3252;color:#9eb4cc}
+          [data-phytory-theme="precision-dark"] .dsh-td-mc-row,[data-phytory-theme="precision-dark"] .dsh-td-mc-adv-body,[data-phytory-theme="precision-dark"] .dsh-td-mc-input,[data-phytory-theme="precision-dark"] .dsh-td-mc-select,[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-btn{background:#16202c;border-color:#33475e;color:#eef4f8}
+          [data-phytory-theme="command-dark"] .dsh-td-mc-row,[data-phytory-theme="command-dark"] .dsh-td-mc-adv-body,[data-phytory-theme="command-dark"] .dsh-td-mc-input,[data-phytory-theme="command-dark"] .dsh-td-mc-select,[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-btn{background:#0f2038;border-color:#2a4a73;color:#f1f6fb}
+          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"]{background:#16202c;color:#eef4f8}
+          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"]{background:#0f2038;color:#f1f6fb}
+          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary{border-color:#22c58b;background:#22c58b;color:#04150f}
+          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary{border-color:#2ee68a;background:#2ee68a;color:#03160f}
+          [data-phytory-theme="precision-dark"] .dsh-td-mc-note.is-ok,[data-phytory-theme="precision-dark"] .dsh-td-mc-tab-badge{border-color:#1f4f41;background:#122a24;color:#38d69d}
+          [data-phytory-theme="command-dark"] .dsh-td-mc-note.is-ok,[data-phytory-theme="command-dark"] .dsh-td-mc-tab-badge{border-color:#1d5e4b;background:#0c2b26;color:#56f0a2}
           dialog.dsh-td-mc-dialog *{box-sizing:border-box}
           dialog.dsh-td-mc-dialog :is(button,input,select):focus-visible{outline:2px solid #1f5e4b;outline-offset:2px}
           .dsh-td-mc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
