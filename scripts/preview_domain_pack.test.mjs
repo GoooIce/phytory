@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -122,14 +122,23 @@ test('prepareDomainPackPreview imports smoke-fixture-pack, validates Markdown da
   assert.equal(prepared.boundSlots.length, 1);
   assert.equal(prepared.boundSlots[0].requirementId, 'smoke-knowledge');
   assert.equal(existsSync(prepared.overlayFile), true);
+  if (process.platform !== 'win32') {
+    const overlayStat = await stat(prepared.overlayFile);
+    assert.equal(overlayStat.mode & 0o777, 0o600);
+  }
 
   const writtenOverlay = JSON.parse(await readFile(prepared.overlayFile, 'utf8'));
+  const disabledIds = writtenOverlay.filter((item) => item.disabled === true).map((item) => item.id);
+  for (const id of ['ui-sidebar', 'desktop-product-telemetry', 'product-analytics', 'hmr', 'client-hmr']) {
+    assert.ok(disabledIds.includes(id), `preview overlay must disable ${id}`);
+  }
   const thoughtdagPatch = writtenOverlay.find(
     (item) => Array.isArray(item.insert) && item.insert.some((entry) => entry.id === 'thoughtdag'),
   );
   assert.ok(thoughtdagPatch, 'overlay must insert thoughtdag host plugin');
   const thoughtdagConfig = thoughtdagPatch.insert.find((entry) => entry.id === 'thoughtdag').config;
   assert.equal(thoughtdagConfig.safeMode, false);
+  assert.deepEqual(thoughtdagConfig.pythonArgs, ['-s', '-B', '-E']);
   assert.deepEqual(thoughtdagConfig.disabledDomainPackIds, []);
   assert.equal(thoughtdagConfig.domainExtensions.length, 1);
   assert.equal(thoughtdagConfig.domainExtensions[0].id, 'smoke-fixture-pack');
