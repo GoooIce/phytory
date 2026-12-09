@@ -7,7 +7,7 @@
  *   2. design-forbidden-purple-neon - No purple, indigo, violet, fuchsia, or neon hex accents in UI surfaces
  *   3. design-transition-allowlist - Raw CSS `transition:` / `transition-property:` declarations stay within
  *                                    approved visual properties (no `all`, `color`, or layout-thrashing properties)
- *   4. design-reduced-motion-guard - Base stylesheets (`workbench.css`, `workbench/dsh/client.js`) retain
+ *   4. design-reduced-motion-guard - Base stylesheets (`workbench.css`, `workbench/dsh/client-src/client.css`) retain
  *                                    `prefers-reduced-motion: reduce` protection
  *   5. design-edge-svg-fill-none   - Canvas edge `<path>` elements (`workbench/src/canvas/*Edge*.tsx`) declare
  *                                    an explicit `fill` attribute (e.g. `fill="none"`) to prevent SVG black fills
@@ -25,7 +25,7 @@ const SCRIPT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const DESIGN_TARGET_PATHS = Object.freeze({
   workbenchSrcDir: 'workbench/src',
   desktopShellDir: 'apps/desktop/shell',
-  dshClientFile: 'workbench/dsh/client.js',
+  dshClientCssFile: 'workbench/dsh/client-src/client.css',
 });
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', '__pycache__']);
@@ -307,8 +307,8 @@ function scanFile(root, absFile, violations) {
   const relFile = toPosix(relative(root, absFile));
   const raw = readFileSync(absFile, 'utf8');
   const lines = raw.split(/\r?\n/);
-  const isDshClient = relFile === DESIGN_TARGET_PATHS.dshClientFile;
-  const isCssLike = relFile.endsWith('.css') || isDshClient;
+  const isDshClientCss = relFile === DESIGN_TARGET_PATHS.dshClientCssFile;
+  const isCssLike = relFile.endsWith('.css');
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -336,7 +336,7 @@ function scanFile(root, absFile, violations) {
     const isUiStyleSurface =
       relFile.startsWith('workbench/src/styles/')
       || relFile.startsWith('apps/desktop/shell/')
-      || isDshClient
+      || isDshClientCss
       || (relFile.endsWith('.tsx') && /\bstyle=\{\{/.test(line));
     if (isUiStyleSurface) {
       FORBIDDEN_HEX_RE.lastIndex = 0;
@@ -379,7 +379,7 @@ function scanFile(root, absFile, violations) {
   }
 
   // 4. Reduced-motion guard on primary stylesheets
-  if (relFile === 'workbench/src/styles/workbench.css' || isDshClient) {
+  if (relFile === 'workbench/src/styles/workbench.css' || isDshClientCss) {
     if (!/prefers-reduced-motion\s*:\s*reduce/.test(raw)) {
       violations.push({
         rule: 'design-reduced-motion-guard',
@@ -409,7 +409,7 @@ export function scanDesignTokens({ root = SCRIPT_REPO_ROOT, scope } = {}) {
     : [
         DESIGN_TARGET_PATHS.workbenchSrcDir,
         DESIGN_TARGET_PATHS.desktopShellDir,
-        DESIGN_TARGET_PATHS.dshClientFile,
+        DESIGN_TARGET_PATHS.dshClientCssFile,
       ];
 
   const files = new Set();

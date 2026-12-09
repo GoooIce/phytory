@@ -477,18 +477,13 @@ test('WorkspaceInitDialog mounts in App shell across Canvas and Session routes w
 });
 
 test('Model Connection Modal CSS defines dark-theme tokens AFTER base rules with dark surfaces and zero blazing light overrides', () => {
-  const clientJs = readFileSync(resolve(repoRoot, 'workbench/dsh/client.js'), 'utf8');
-  const start = clientJs.indexOf("const MODEL_CONNECTION_CSS_ID = 'dsh-thoughtdag/model-connection.css'");
-  assert.ok(start > 0, 'Model Connection CSS block must exist in workbench/dsh/client.js');
-  const end = clientJs.indexOf('document.head.append(mcStyle)', start);
-  assert.ok(end > start);
-  const cssBlock = clientJs.slice(start, end);
+  const css = readFileSync(resolve(repoRoot, 'workbench/dsh/client-src/client.css'), 'utf8');
 
-  const baseDialogIdx = cssBlock.indexOf('dialog.dsh-td-mc-dialog{');
-  const dangerOutlineIdx = cssBlock.indexOf('button.dsh-td-mc-btn.is-danger-outline{');
-  const linkRowInputIdx = cssBlock.indexOf('.dsh-td-mc-link-row .dsh-td-mc-input{');
-  const precisionDarkIdx = cssBlock.indexOf('[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog{');
-  const commandDarkIdx = cssBlock.indexOf('[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog{');
+  const baseDialogIdx = css.search(/dialog\.dsh-td-mc-dialog\s*\{/);
+  const dangerOutlineIdx = css.search(/button\.dsh-td-mc-btn\.is-danger-outline\s*\{/);
+  const linkRowInputIdx = css.search(/\.dsh-td-mc-link-row\s+\.dsh-td-mc-input\s*\{/);
+  const precisionDarkIdx = css.search(/\[data-phytory-theme="precision-dark"\]\s+dialog\.dsh-td-mc-dialog\s*\{/);
+  const commandDarkIdx = css.search(/\[data-phytory-theme="command-dark"\]\s+dialog\.dsh-td-mc-dialog\s*\{/);
 
   assert.ok(baseDialogIdx > 0 && dangerOutlineIdx > baseDialogIdx && linkRowInputIdx > baseDialogIdx);
   assert.ok(
@@ -501,27 +496,27 @@ test('Model Connection Modal CSS defines dark-theme tokens AFTER base rules with
   );
 
   // Key modal selectors must use semantic --mc-* CSS variables instead of hardcoded light hex colors
-  assert.match(cssBlock, /\.dsh-td-mc-link-row \.dsh-td-mc-input\{[^}]*background:var\(--mc-control\)/);
-  assert.match(cssBlock, /button\.dsh-td-mc-btn:hover:not\(:disabled\)\{background:var\(--mc-control-hover\)\}/);
-  assert.match(cssBlock, /button\.dsh-td-mc-btn\.is-danger-outline\{border-color:var\(--mc-danger-line\);background:var\(--mc-danger-outline-bg\);color:var\(--mc-danger\)\}/);
-  assert.match(cssBlock, /button\.dsh-td-mc-ghost\{[^}]*color:var\(--mc-ink-muted\)/);
-  assert.match(cssBlock, /button\.dsh-td-mc-tab:hover\{color:var\(--mc-ink\)\}/);
-  assert.match(cssBlock, /\.dsh-td-mc-alert\{[^}]*background:var\(--mc-danger-tint\);color:var\(--mc-danger-text\)/);
-  assert.match(cssBlock, /\.dsh-td-mc-confirm\{[^}]*background:var\(--mc-danger-tint\);color:var\(--mc-danger-text\)/);
-  assert.match(cssBlock, /\.dsh-td-mc-stored\{[^}]*color:var\(--mc-ok\)\}/);
-  assert.match(cssBlock, /button\.dsh-td-mc-close:hover\{background:var\(--mc-wash\);color:var\(--mc-ink\)\}/);
-  assert.match(cssBlock, /button\.dsh-td-mc-eye:hover\{color:var\(--mc-ink\);background:var\(--mc-wash\)\}/);
-  assert.match(cssBlock, /button\.dsh-td-mc-adv-toggle:hover\{background:var\(--mc-wash\)\}/);
-  assert.match(cssBlock, /\.dsh-td-mc-progress-track\{[^}]*background:var\(--mc-track\)/);
-  assert.match(cssBlock, /\.dsh-td-mc-progress-bar\{[^}]*background:var\(--mc-accent\)/);
+  assert.match(css, /\.dsh-td-mc-link-row\s+\.dsh-td-mc-input\s*\{[^}]*background:\s*var\(--mc-control\)/);
+  assert.match(css, /button\.dsh-td-mc-btn:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--mc-control-hover\)/);
+  assert.match(css, /button\.dsh-td-mc-btn\.is-danger-outline\s*\{[^}]*border-color:\s*var\(--mc-danger-line\);\s*background:\s*var\(--mc-danger-outline-bg\);\s*color:\s*var\(--mc-danger\)/);
+  assert.match(css, /button\.dsh-td-mc-ghost\s*\{[^}]*color:\s*var\(--mc-ink-muted\)/);
+  assert.match(css, /button\.dsh-td-mc-tab:hover\s*\{[^}]*color:\s*var\(--mc-ink\)/);
+  assert.match(css, /\.dsh-td-mc-alert\s*\{[^}]*background:\s*var\(--mc-danger-tint\);\s*color:\s*var\(--mc-danger-text\)/);
+  assert.match(css, /\.dsh-td-mc-confirm\s*\{[^}]*background:\s*var\(--mc-danger-tint\);\s*color:\s*var\(--mc-danger-text\)/);
+  assert.match(css, /\.dsh-td-mc-stored\s*\{[^}]*color:\s*var\(--mc-ok\)/);
+  assert.match(css, /button\.dsh-td-mc-close:hover\s*\{[^}]*background:\s*var\(--mc-wash\);\s*color:\s*var\(--mc-ink\)/);
+  assert.match(css, /button\.dsh-td-mc-eye:hover\s*\{[^}]*color:\s*var\(--mc-ink\);\s*background:\s*var\(--mc-wash\)/);
+  assert.match(css, /button\.dsh-td-mc-adv-toggle:hover\s*\{[^}]*background:\s*var\(--mc-wash\)/);
+  assert.match(css, /\.dsh-td-mc-progress-track\s*\{[^}]*background:\s*var\(--mc-track\)/);
+  assert.match(css, /\.dsh-td-mc-progress-bar\s*\{[^}]*background:\s*var\(--mc-accent\)/);
 
   // Dark themes define dark danger-outline backgrounds (never #ffffff)
-  const precisionRule = cssBlock.slice(precisionDarkIdx, cssBlock.indexOf('}', precisionDarkIdx) + 1);
-  const commandRule = cssBlock.slice(commandDarkIdx, cssBlock.indexOf('}', commandDarkIdx) + 1);
-  assert.match(precisionRule, /--mc-danger-outline-bg:#2b1518/);
-  assert.match(precisionRule, /color-scheme:dark/);
-  assert.match(commandRule, /--mc-danger-outline-bg:#2e1419/);
-  assert.match(commandRule, /color-scheme:dark/);
+  const precisionRule = css.slice(precisionDarkIdx, css.indexOf('}', precisionDarkIdx) + 1);
+  const commandRule = css.slice(commandDarkIdx, css.indexOf('}', commandDarkIdx) + 1);
+  assert.match(precisionRule, /--mc-danger-outline-bg:\s*#2b1518/);
+  assert.match(precisionRule, /color-scheme:\s*dark/);
+  assert.match(commandRule, /--mc-danger-outline-bg:\s*#2e1419/);
+  assert.match(commandRule, /color-scheme:\s*dark/);
 });
 
 test('IsolatedDomainPanel renders loading overlay and localized invalid-URL alert, and Extension Panel gates missing required datasets (#F4/#F5)', async () => {

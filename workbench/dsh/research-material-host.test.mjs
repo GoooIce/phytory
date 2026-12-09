@@ -4,11 +4,10 @@ import { mkdtemp, mkdir, readFile, rm, symlink, truncate, writeFile } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { Script } from 'node:vm'
+import { createDshThoughtDagPlugin } from './client-src/entry.mjs'
+import { createHostBridge } from './client-src/host-bridge.mjs'
 import { createMaterialsHandler } from './materials.mjs'
 import { inject as hostPluginInject } from './index.mjs'
-
-const source = await readFile(new URL('./client.js', import.meta.url), 'utf8')
 
 function loadAdapter(t, overrides = {}) {
   const calls = [], cleanups = []
@@ -44,19 +43,13 @@ function loadAdapter(t, overrides = {}) {
     effect(fn) { cleanups.push(fn()) },
     ...overrides,
   }
-  let plugin
-  const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
-  new Script(source, { importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
-    window,
-    Uint8Array,
-    AbortSignal,
-    console: { warn() {}, info() {}, error() {} },
-    performance: { now: () => 0 },
-    localStorage: { getItem: () => null },
-    location: { search: '?tdPanel=off' },
-    URLSearchParams,
-    URL,
-    document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+  const win = { setTimeout() {}, clearTimeout() {} }
+  const plugin = createDshThoughtDagPlugin(() => ({ createElement() {} }), {
+    win,
+    doc: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
+    storage: { getItem: () => null },
+    loc: { search: '?tdPanel=off', protocol: 'http:', origin: 'http://127.0.0.1:3080' },
+    importWorkbench: () => new Promise(() => {}),
   })
   const declaredInject = new Set(Array.isArray(plugin.inject) ? plugin.inject : [])
   const createGuardedRemote = (extraInjected = new Set()) => new Proxy(rawRemote, {
@@ -100,7 +93,7 @@ function loadAdapter(t, overrides = {}) {
   })
   plugin.apply(ctx)
   t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
-  return { plugin, calls, host: window.__dshThoughtDagHost }
+  return { plugin, calls, host: win.__dshThoughtDagHost }
 }
 
 test('zero-upload @path 协议下禁止上传字节或发送 base64 图片附件，仅发送 text part', async t => {
@@ -241,43 +234,20 @@ test('.phytory/materials/ 摘录路由落盘 .md 与 .png 并拒绝路径穿越�
   assert.equal(await readFile(join(outsideDir, 'target.md'), 'utf8'), 'outside')
 })
 
-test('client.js researchMaterials 仅保留 ctx 能力并移除全部 /thoughtdag/api/materials/* HTTP 方法', async t => {
+test('host-bridge researchMaterials 仅保留 ctx 能力并移除全部 /thoughtdag/api/materials/* HTTP 方法', async () => {
   const fetchCalls = []
-  const { host } = (() => {
-    const cleanups = []
-    const ctx = {
-      sessions: { list: { getSnapshot: () => ({ byId: {} }) }, retain: () => ({ ready: Promise.resolve({}), release() {} }) },
-      workspaces: { list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: [{ workspaceId: 'ws-empty', title: '无会话工作区', path: '/ws/empty', sessionIds: [] }] }) } },
-      uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
-      slots: { inject() {}, register: () => () => {} },
-      layout: {},
-      locale: { register: () => () => {}, bind: () => key => key },
-      effect(fn) { cleanups.push(fn()) },
-    }
-    let plugin
-    const window = { __ModuleLoader__: { load(spec) { plugin = spec.factory(() => ({ createElement() {} })) } }, setTimeout() {} }
-    new Script(source, { importModuleDynamically: () => new Promise(() => {}) }).runInNewContext({
-      window,
-      Uint8Array,
-      AbortSignal,
-      console: { warn() {}, info() {}, error() {} },
-      performance: { now: () => 0 },
-      localStorage: { getItem: () => null },
-      location: { search: '?tdPanel=off' },
-      URLSearchParams,
-      URL,
-      document: { head: { querySelector: () => ({ textContent: '' }), querySelectorAll: () => [] } },
-      fetch: async (url, init) => {
-        fetchCalls.push({ url: String(url), init })
-        return { ok: true, status: 200, async json() { return {} } }
-      },
-    })
-    plugin.apply(ctx)
-    t.after(() => { for (const cleanup of cleanups.reverse()) cleanup?.() })
-    return { host: window.__dshThoughtDagHost }
-  })()
+  const bridge = createHostBridge({
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) }, retain: () => ({ ready: Promise.resolve({}), release() {} }) },
+    workspaces: { list: { getSnapshot: () => ({ phase: 'ready', state: 'ready', items: [{ workspaceId: 'ws-empty', title: '无会话工作区', path: '/ws/empty', sessionIds: [] }] }) } },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    layout: {},
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url: String(url), init })
+      return { ok: true, status: 200, async json() { return {} } }
+    },
+  })
 
-  const rm = host.researchMaterials
+  const rm = bridge.researchMaterials
   for (const removed of [
     'listWorkspaceTree',
     'searchWorkspaceFiles',
@@ -290,7 +260,7 @@ test('client.js researchMaterials 仅保留 ctx 能力并移除全部 /thoughtda
     'readWorkspaceText',
     'openWorkspacePath',
   ]) {
-    assert.equal(rm[removed], undefined, `expected ${removed} to be removed from client.js`)
+    assert.equal(rm[removed], undefined, `expected ${removed} to be removed from researchMaterials`)
   }
   for (const kept of [
     'listWorkspaces',
@@ -302,12 +272,12 @@ test('client.js researchMaterials 仅保留 ctx 能力并移除全部 /thoughtda
     'listFileReferences',
     'findWorkspaceMatches',
   ]) {
-    assert.equal(typeof rm[kept], 'function', `expected ${kept} to remain on client.js`)
+    assert.equal(typeof rm[kept], 'function', `expected ${kept} to remain on researchMaterials`)
   }
 
-  const noSessionRefs = JSON.parse(JSON.stringify(await rm.listFileReferences('ws-empty', 'counts.csv')))
+  const noSessionRefs = await rm.listFileReferences('ws-empty', 'counts.csv')
   assert.deepEqual(noSessionRefs, { available: false, reason: 'unavailable', items: [] })
-  const noSessionMatches = JSON.parse(JSON.stringify(await rm.findWorkspaceMatches('ws-empty', 'counts.csv', false)))
+  const noSessionMatches = await rm.findWorkspaceMatches('ws-empty', 'counts.csv', false)
   assert.deepEqual(noSessionMatches, { status: 'unmatched', candidates: [], reason: 'unavailable' })
   assert.equal(fetchCalls.filter(call => call.url.includes('/thoughtdag/api/materials')).length, 0)
 })

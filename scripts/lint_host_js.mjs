@@ -26,6 +26,7 @@ try {
       '--no-config-lookup',
       '--max-warnings=0',
       'workbench/dsh',
+      'workbench/scripts',
       'apps/desktop/src',
       'packages/workbench-protocols/src',
       'scripts',

@@ -37,9 +37,9 @@ test('flags sub-10px arbitrary font classes, forbidden purple/neon hexes, and di
         '.wb-ok { color: #1f5e4b; transition: transform 140ms ease, opacity 120ms ease; }',
         '@media (prefers-reduced-motion: reduce) { .wb-root * { transition-duration: 0.01ms !important; } }',
       ].join('\n'),
-      'workbench/dsh/client.js': [
-        'const css = `.dsh-btn{transition:background-color 140ms ease,color 140ms ease}`;',
-        'const rm = `@media(prefers-reduced-motion:reduce){.dsh-btn{transition:none!important}}`;',
+      'workbench/dsh/client-src/client.css': [
+        '.dsh-btn { transition: background-color 140ms ease, color 140ms ease; }',
+        '@media (prefers-reduced-motion: reduce) { .dsh-btn { transition: none !important; } }',
       ].join('\n'),
       'workbench/src/canvas/Widget.tsx': [
         'export const A = () => <span className="text-[8px]" />;',
@@ -55,7 +55,7 @@ test('flags sub-10px arbitrary font classes, forbidden purple/neon hexes, and di
       const summary = res.violations.map((v) => `${v.file}:${v.line}:${v.rule}`).sort();
       assert.deepEqual(summary, [
         'apps/desktop/shell/loading.html:1:design-forbidden-purple-neon',
-        'workbench/dsh/client.js:1:design-transition-allowlist',
+        'workbench/dsh/client-src/client.css:1:design-transition-allowlist',
         'workbench/src/canvas/Widget.tsx:1:design-sub-10px-font',
         'workbench/src/canvas/Widget.tsx:3:design-forbidden-purple-neon',
         'workbench/src/styles/workbench.css:1:design-sub-10px-font',
@@ -71,13 +71,13 @@ test('flags missing prefers-reduced-motion guard on primary stylesheets', () => 
   withFixture(
     {
       'workbench/src/styles/workbench.css': '.wb-ok { transition: opacity 120ms ease; }\n',
-      'workbench/dsh/client.js': 'const css = `.dsh-ok{transition:transform 140ms ease}`;\n',
+      'workbench/dsh/client-src/client.css': '.dsh-ok { transition: transform 140ms ease; }\n',
     },
     (root) => {
       const res = scanDesignTokens({ root });
       assert.equal(res.ok, false);
       const guards = res.violations.filter((v) => v.rule === 'design-reduced-motion-guard').map((v) => v.file).sort();
-      assert.deepEqual(guards, ['workbench/dsh/client.js', 'workbench/src/styles/workbench.css']);
+      assert.deepEqual(guards, ['workbench/dsh/client-src/client.css', 'workbench/src/styles/workbench.css']);
     },
   );
 });
@@ -249,9 +249,9 @@ test('clean multi-surface fixture passes all design-token guardrails and support
         '@media (prefers-reduced-motion: reduce) { .wb-root * { transition-duration: 0.01ms !important; } }',
       ].join('\n'),
       'apps/desktop/shell/loading.html': '<style>.accent { color: #1f5e4b; }</style>\n',
-      'workbench/dsh/client.js': [
-        'const css = `.dsh-btn{transition:transform 140ms ease,opacity 120ms ease}`;',
-        'const rm = `@media(prefers-reduced-motion:reduce){.dsh-btn{transition:none!important}}`;',
+      'workbench/dsh/client-src/client.css': [
+        '.dsh-btn { transition: transform 140ms ease, opacity 120ms ease; }',
+        '@media (prefers-reduced-motion: reduce) { .dsh-btn { transition: none !important; } }',
       ].join('\n'),
     },
     (root) => {
