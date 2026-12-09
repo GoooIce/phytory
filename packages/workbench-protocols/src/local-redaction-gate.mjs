@@ -83,13 +83,34 @@ const INSTITUTION_HEADER_LINE_RE =
   /(^|\n)([ \t]*(?:所属机构|出具单位|来文单位|机构|单位|抬头|部门|中心|实验室|课题组|Institution|Organization|Department|Letterhead)\s*[:：]\s*)([^\r\n]+)/gi;
 
 const PERSON_NAME_FIELD_RE =
-  /((?:姓名|联系人|报告人|当事人|负责人|签发人|经办人|参与者|Full\s*Name|Contact\s*Name|Participant\s*Name|Name)\s*[:：]\s*)([^\r\n,，;；|｜/／\t]+?)(?=\s+(?:证件号|身份证|编号|档案号|案号|记录号|样本编号|学号|工号|电话|手机|联系电话|座机|邮箱|电子邮箱|机构|单位|部门|(?:ID|Case|Record|Badge|Tel|Phone|Mobile|Email|Department|Institution)\b)|\s+\[LOCAL_MEDIA_OMITTED:|\s+@|\s*[,，;；|｜/／\t\r\n]|$)/gi;
+  /((?:姓名|联系人|报告人|当事人|负责人|签发人|经办人|参与者|Full\s*Name|Contact\s*Name|Participant\s*Name|Name)\s*[:：]\s*)([^\r\n,，;；|｜/／\t]+?)(?=\s+(?:证件号|身份证|编号|档案号|案号|记录号|样本编号|学号|工号|[\u4e00-\u9fff]{1,3}号(?:码)?|电话|手机|联系电话|座机|邮箱|电子邮箱|机构|单位|部门|(?:ID|MRN|Case|Record|Subject|Member|Order|Badge|Tel|Phone|Mobile|Email|Department|Institution)\b)|\s+\[LOCAL_MEDIA_OMITTED:|\s+@|\s*[,，;；|｜/／\t\r\n]|$)/gi;
+
+const CHINESE_ROLE_HONORIFIC_NAME_RE =
+  /((?:受试者|参与者|当事人|联系人|来访者|申报人|患者|客户|成员|访客)\s*)([\u4e00-\u9fff]{1,3}(?:女士|先生|小姐|同志|某))/g;
+
+const CHINESE_ROLE_BARE_NAME_RE =
+  /((?:受试者|参与者|当事人|联系人|患者)\s*)([\u4e00-\u9fff]{2,3})(?=[，,。；;：:（）()\s]|$)/g;
+
+const CHINESE_ROLE_NON_NAME_WORDS = Object.freeze(new Set([
+  '本人', '家属', '信息', '资料', '病史', '情况', '报告', '记录', '数据', '隐私',
+  '沟通', '宣教', '随访', '教育', '样本', '群体', '队列', '列表', '同意', '知情',
+  '无明显', '既往',
+  // Common field labels & neutral prose nouns that follow a role prefix before punctuation
+  '姓名', '名字', '编号', '号码', '证件', '电话', '手机', '邮箱', '地址', '年龄',
+  '性别', '主诉', '现病史', '既往史', '家族史', '诊断', '评估', '检查', '检验', '影像',
+  '摘要', '结论', '结果', '建议', '方案', '解说', '说明', '手册', '带走', '视角', '模式',
+]));
 
 const RESIDENT_ID_18_RE =
   /(?<![0-9A-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[0-9Xx](?![0-9A-Za-z])/g;
 
 const LABELED_ID_RE =
-  /((?:证件号码|证件号|身份证号码|身份证号|身份证|档案号|案号|记录号|样本编号|编号|学号|工号|护照号|Record\s*(?:ID|No\.?|#)|Case\s*(?:ID|No\.?|#)|Badge\s*(?:ID|No\.?)|ID\s*(?:No\.?|Number|#)?)\s*(?:[:：#]\s*|\s+))((?=[A-Za-z0-9_.-]*\d)[A-Za-z0-9][A-Za-z0-9_.-]{2,31})\b/gi;
+  /((?:证件号码|证件号|身份证号码|身份证号|身份证|档案号|案号|记录号|样本编号|编号|学号|工号|护照号|MRN(?:\s*(?:No\.?|#))?|Subject\s*(?:ID|No\.?|#)|Member\s*(?:ID|No\.?|#)|Order\s*(?:ID|No\.?|#)|Record\s*(?:ID|No\.?|#)|Case\s*(?:ID|No\.?|#)|Badge\s*(?:ID|No\.?)|ID\s*(?:No\.?|Number|#)?)\s*(?:[:：#]\s*|\s+))((?=[A-Za-z0-9_.-]*\d)[A-Za-z0-9][A-Za-z0-9_.-]{2,31})\b/gi;
+
+const CHINESE_COMPACT_LABELED_ID_RE =
+  /([\u4e00-\u9fff]{1,3}号(?:码)?\s*(?:[:：#]\s*)?)((?=[A-Za-z0-9_.-]*\d)(?:[A-Za-z]{1,6}[-_.]?\d{4,}|\d{6,})[A-Za-z0-9_.-]*)/g;
+
+const CHINESE_PHONE_LABEL_SUFFIX_RE = /(?:手机|电话|座机|传真|分机)号(?:码)?\s*[:：#]?\s*$/;
 
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
@@ -444,7 +465,7 @@ export function evaluateLocalRedactionGate(input = {}) {
     counts,
   );
 
-  // 6. Labeled person-name fields
+  // 6. Labeled person-name fields and Chinese role/salutation-prefixed names
   text = applyPattern(
     text,
     PERSON_NAME_FIELD_RE,
@@ -455,8 +476,28 @@ export function evaluateLocalRedactionGate(input = {}) {
     },
     counts,
   );
+  text = applyPatternOutsidePlaceholders(
+    text,
+    CHINESE_ROLE_HONORIFIC_NAME_RE,
+    'person-name',
+    (match, prefix, value) => {
+      if (isAlreadyPlaceholder(value)) return match;
+      return `${prefix}${LOCAL_REDACTION_PLACEHOLDERS['person-name']}`;
+    },
+    counts,
+  );
+  text = applyPatternOutsidePlaceholders(
+    text,
+    CHINESE_ROLE_BARE_NAME_RE,
+    'person-name',
+    (match, prefix, value) => {
+      if (isAlreadyPlaceholder(value) || CHINESE_ROLE_NON_NAME_WORDS.has(value)) return match;
+      return `${prefix}${LOCAL_REDACTION_PLACEHOLDERS['person-name']}`;
+    },
+    counts,
+  );
 
-  // 7. Resident ID (18-digit) and labeled record/case/badge/gov IDs
+  // 7. Resident ID (18-digit) and labeled record/case/badge/gov IDs (including compact no-colon Chinese X号 IDs)
   text = applyPatternOutsidePlaceholders(
     text,
     RESIDENT_ID_18_RE,
@@ -470,6 +511,16 @@ export function evaluateLocalRedactionGate(input = {}) {
     'gov-or-case-id',
     (match, prefix, value) => {
       if (isAlreadyPlaceholder(value)) return match;
+      return `${prefix}${LOCAL_REDACTION_PLACEHOLDERS['gov-or-case-id']}`;
+    },
+    counts,
+  );
+  text = applyPatternOutsidePlaceholders(
+    text,
+    CHINESE_COMPACT_LABELED_ID_RE,
+    'gov-or-case-id',
+    (match, prefix, value) => {
+      if (isAlreadyPlaceholder(value) || CHINESE_PHONE_LABEL_SUFFIX_RE.test(prefix)) return match;
       return `${prefix}${LOCAL_REDACTION_PLACEHOLDERS['gov-or-case-id']}`;
     },
     counts,

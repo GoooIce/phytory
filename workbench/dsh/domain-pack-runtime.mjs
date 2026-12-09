@@ -1171,15 +1171,29 @@ export function createDomainPackHostRuntime(config = {}) {
       : null
 
     const declaredDatasetSlots = new Set()
+    const requiredDatasetSlots = new Set()
     if (Array.isArray(item.dataRequirements)) {
       for (const req of item.dataRequirements) {
         const slot = typeof req === 'string' ? req.trim() : (typeof req?.id === 'string' ? req.id.trim() : '')
-        if (slot) declaredDatasetSlots.add(slot)
+        if (!slot) continue
+        declaredDatasetSlots.add(slot)
+        if (typeof req === 'string' || req?.required !== false) {
+          requiredDatasetSlots.add(slot)
+        }
       }
     } else if (Array.isArray(item.declaredDatasetSlots)) {
       for (const slot of item.declaredDatasetSlots) {
         const clean = typeof slot === 'string' ? slot.trim() : ''
         if (clean) declaredDatasetSlots.add(clean)
+      }
+    }
+    if (Array.isArray(item.requiredDatasetSlots)) {
+      for (const slot of item.requiredDatasetSlots) {
+        const clean = typeof slot === 'string' ? slot.trim() : ''
+        if (clean) {
+          declaredDatasetSlots.add(clean)
+          requiredDatasetSlots.add(clean)
+        }
       }
     }
 
@@ -1188,6 +1202,7 @@ export function createDomainPackHostRuntime(config = {}) {
       packName,
       packVersionDir: realVersionDir,
       declaredDatasetSlots,
+      requiredDatasetSlots,
       domainMode,
       skills: hostSkills,
       quickTasks: validatedQuickTasks,
@@ -1726,6 +1741,44 @@ export function createDomainPackHostRuntime(config = {}) {
       }
     }
 
+    const bindingsGetter = resolvePackBindingsGetter({
+      domainRuntime: runtime,
+      ctx: effectiveConfig.ctx ?? boundRootCtx,
+      domainPackBindings: effectiveConfig.domainPackBindings,
+      getBindingsForPack: effectiveConfig.getBindingsForPack,
+    })
+
+    const enrichPublicExtensionWithDatasetStatus = (ext) => {
+      const record = byPackId.get(ext.id)
+      if (!record) return ext
+      const bindings = bindingsGetter(ext.id)
+      const bindingsObj = isPlainObject(bindings) ? bindings : {}
+      const boundDatasetSlots = Object.keys(bindingsObj)
+        .map((slot) => slot.trim())
+        .filter((slot) => slot && Boolean(bindingsObj[slot]))
+      const boundSet = new Set(boundDatasetSlots)
+
+      const requiredSlots = new Set(record.requiredDatasetSlots ?? [])
+      for (const preset of record.reportPresets ?? []) {
+        if (Array.isArray(preset.datasetRequirements)) {
+          for (const slot of preset.datasetRequirements) {
+            if (typeof slot === 'string' && slot.trim()) requiredSlots.add(slot.trim())
+          }
+        }
+      }
+
+      if (requiredSlots.size === 0 && boundDatasetSlots.length === 0) {
+        return ext
+      }
+      const missingDatasetSlots = [...requiredSlots].filter((slot) => !boundSet.has(slot))
+      return {
+        ...ext,
+        ...(requiredSlots.size > 0 ? { requiredDatasetSlots: [...requiredSlots] } : {}),
+        ...(boundDatasetSlots.length > 0 ? { boundDatasetSlots } : {}),
+        ...(missingDatasetSlots.length > 0 ? { missingDatasetSlots } : {}),
+      }
+    }
+
     const metadataHandler = async (req, res) => {
       try {
         fence(req, trusted, { allowedMethods: ['GET'] })
@@ -1748,6 +1801,7 @@ export function createDomainPackHostRuntime(config = {}) {
 
         const domainModes = getDomainModes()
         const quickTasksByPreset = getQuickTasksByPreset()
+        const enrichedExtensions = publicExtensions.map(enrichPublicExtensionWithDatasetStatus)
 
         const rawPresetId = url.searchParams.get('presetId')
         if (rawPresetId !== null && rawPresetId.trim() !== '') {
@@ -1757,7 +1811,7 @@ export function createDomainPackHostRuntime(config = {}) {
           }
           const matched = domainModes.find((dm) => dm.presetId === presetId) ?? null
           return send(res, 200, {
-            extensions: matched ? publicExtensions.filter((e) => e.id === matched.packId) : [],
+            extensions: matched ? enrichedExtensions.filter((e) => e.id === matched.packId) : [],
             presetId,
             isDomainMode: matched !== null,
             domainMode: matched,
@@ -1769,7 +1823,7 @@ export function createDomainPackHostRuntime(config = {}) {
         }
 
         return send(res, 200, {
-          extensions: publicExtensions,
+          extensions: enrichedExtensions,
           domainModes,
           quickTasksByPreset,
         })
@@ -1830,13 +1884,6 @@ export function createDomainPackHostRuntime(config = {}) {
         return send(res, 500, { error: 'domain extension unavailable' })
       }
     }
-
-    const bindingsGetter = resolvePackBindingsGetter({
-      domainRuntime: runtime,
-      ctx: effectiveConfig.ctx ?? boundRootCtx,
-      domainPackBindings: effectiveConfig.domainPackBindings,
-      getBindingsForPack: effectiveConfig.getBindingsForPack,
-    })
 
     const fenceConfinedAssetRequest = (req) => {
       const host = assertTrustedRequestHost(req, trusted)

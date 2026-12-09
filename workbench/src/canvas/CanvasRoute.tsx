@@ -85,7 +85,6 @@ import { GuidedTutorialStepper } from './GuidedTutorialStepper.tsx';
 import { RetroProposalCard } from './RetroProposalCard.tsx';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
-import { WorkspaceInitDialog } from './WorkspaceInitDialog.tsx';
 import { PhytoryWizardDrawer } from './PhytoryWizardDrawer.tsx';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from '../lib/host-bridge.ts';
 import {
@@ -1311,15 +1310,6 @@ function CanvasSurface() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cancelWire, flowStore, clearSelection, closeMenu, composerEntry, deleteSelection, redo, requestFit, undo]);
 
-  const point = (event: { clientX: number; clientY: number }) => {
-    const wrapper = wrapperRef.current;
-    const rect = wrapper?.getBoundingClientRect();
-    return {
-      x: (event.clientX - (rect?.left ?? 0)) * (rect?.width ? wrapper!.clientWidth / rect.width : 1),
-      y: (event.clientY - (rect?.top ?? 0)) * (rect?.height ? wrapper!.clientHeight / rect.height : 1),
-    };
-  };
-
   const launchInlineNode = useCallback((options?: {
     position?: { x: number; y: number };
     initialText?: string;
@@ -1713,8 +1703,8 @@ function CanvasSurface() {
             if (!useWorkbench.getState().selectedIds.includes(node.id)) {
               useWorkbench.getState().select(node.id);
             }
-            const where = point(event);
-            openMenu('node', where.x, where.y, node.id);
+            // `.wb-menu` uses `position: fixed`, so pass viewport coordinates directly.
+            openMenu('node', event.clientX, event.clientY, node.id);
           }}
           onPaneContextMenu={event => {
             event.preventDefault();
@@ -1915,17 +1905,19 @@ function CanvasSurface() {
               {tierLabel(tier)}
             </span>
           </div>
-          <div className="wb-canvas-legend nodrag nopan" data-canvas-legend="" aria-label="双层画布图例">
-            <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />思维节点</span>
-            <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />前沿 Frontier</span>
-            <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />阻塞依赖</span>
-            <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />溯源引用</span>
-            {phytorySnapshot?.wikiPages?.some(page => page.derivedStale) ? (
-              <span className="wb-legend-stale" data-wiki-stale-badge="">
-                百科待复核（{phytorySnapshot.wikiPages.filter(page => page.derivedStale).length}）
-              </span>
-            ) : null}
-          </div>
+          {nodes.length > 0 ? (
+            <div className="wb-canvas-legend nodrag nopan" data-canvas-legend="" aria-label="双层画布图例">
+              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />思维节点</span>
+              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />前沿 Frontier</span>
+              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />阻塞依赖</span>
+              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />溯源引用</span>
+              {phytorySnapshot?.wikiPages?.some(page => page.derivedStale) ? (
+                <span className="wb-legend-stale" data-wiki-stale-badge="">
+                  百科待复核（{phytorySnapshot.wikiPages.filter(page => page.derivedStale).length}）
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {lineageActive ? (
             <div className="wb-semantic-lineage-legend nodrag nopan" data-semantic-lineage-legend="" aria-label="语义来源路径图例">
               {lineage ? (
@@ -2071,7 +2063,6 @@ function CanvasSurface() {
         onNewNode={() => { if (!readOnly && !presentation && !switchingProject) launchInlineNode(); }}
         onImport={() => { if (!readOnly && !presentation && !switchingProject) setImportPrompt({ position: { x: 160, y: 120 } }); }}
       />
-      <WorkspaceInitDialog />
       <WorkItemPromotionDialog />
       <TriageCreateDialog />
       <PhytoryWizardDrawer />

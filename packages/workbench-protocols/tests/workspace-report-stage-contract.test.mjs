@@ -5,6 +5,8 @@ import {
   CHART_TOOL_NAMES,
   DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
   ISOLATED_PANEL_RETURN_EVENT_TYPES,
+  MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES,
+  MAX_ISOLATED_PANEL_MESSAGE_BYTES,
   MAX_REPORT_QUERY_ROWS,
   MAX_SQL_IN_LIST_ITEMS,
   MAX_VARIABLE_DICTIONARY_SLICE_LIMIT,
@@ -89,7 +91,9 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
     'phytory:stage-cite',
     'phytory:stage-send-canvas',
     'phytory:stage-presentation',
+    'phytory:stage-export-image',
   ]);
+  assert.equal(MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES, 4 * 1024 * 1024);
 });
 
 test('validateReadOnlyReportSql allows single SELECT and WITH ... SELECT with named params and harmless literals', () => {
@@ -1122,6 +1126,97 @@ test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and 
     }).ok,
     false,
   );
+});
+
+test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up to 4MB and fails closed on unsafe payloads', () => {
+  const smallPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const smallPngUrl = `data:image/png;base64,${smallPngBase64}`;
+
+  const validSmall = validateIsolatedPanelReturnMessage(
+    {
+      type: 'phytory:stage-export-image',
+      panelId: 'figure-panel',
+      filename: 'volcano_plot-2026.png',
+      dataUrl: smallPngUrl,
+      mimeType: 'image/png',
+      readOnly: true,
+    },
+    { expectedPanelId: 'figure-panel' },
+  );
+  assert.equal(validSmall.ok, true, validSmall.ok ? '' : validSmall.error);
+  if (validSmall.ok) {
+    assert.deepEqual(validSmall.event, {
+      type: 'phytory:stage-export-image',
+      panelId: 'figure-panel',
+      filename: 'volcano_plot-2026.png',
+      mimeType: 'image/png',
+      dataUrl: smallPngUrl,
+      readOnly: true,
+    });
+  }
+
+  // Larger than 128KB general cap but under 4MB export cap succeeds cleanly
+  const largePngUrl = `data:image/png;base64,${'A'.repeat(MAX_ISOLATED_PANEL_MESSAGE_BYTES + 65_536)}`;
+  const validLarge = validateIsolatedPanelReturnMessage(
+    {
+      type: 'phytory:stage-export-image',
+      panelId: 'figure-panel',
+      filename: 'highres_chart.png',
+      dataUrl: largePngUrl,
+    },
+    { expectedPanelId: 'figure-panel' },
+  );
+  assert.equal(validLarge.ok, true, validLarge.ok ? '' : validLarge.error);
+  if (validLarge.ok) {
+    assert.equal(validLarge.event.mimeType, 'image/png');
+    assert.equal(validLarge.event.readOnly, true);
+  }
+
+  // Exceeds 4MB cap -> fail-closed
+  const oversizedPngUrl = `data:image/png;base64,${'A'.repeat(MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES + 64)}`;
+  assert.equal(
+    validateIsolatedPanelReturnMessage(
+      {
+        type: 'phytory:stage-export-image',
+        panelId: 'figure-panel',
+        filename: 'too_big.png',
+        dataUrl: oversizedPngUrl,
+        readOnly: true,
+      },
+      { expectedPanelId: 'figure-panel' },
+    ).ok,
+    false,
+  );
+
+  // Non-PNG, path traversal, bad filename, short base64, readOnly: false, extra fields, HTML/script, proto pollution
+  const invalidCases = [
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.jpg', dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '../escape.png', dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'sub/dir.png', dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'sub\\dir.png', dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'a..b.png', dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '.hidden.png', dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: `${'a'.repeat(121)}.png`, dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '<script>.png', dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', mimeType: 'image/jpeg', dataUrl: smallPngUrl },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: `data:image/jpeg;base64,${smallPngBase64}` },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: `data:image/svg+xml;base64,${smallPngBase64}` },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: 'data:image/png;base64,short' },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: '<script>alert(1)</script>' },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, readOnly: false },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, readOnly: 'true' },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, writesTruth: true },
+    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, extraKey: 'bad' },
+    { type: 'phytory:stage-export-image', panelId: 'other-panel', filename: 'plot.png', dataUrl: smallPngUrl },
+    JSON.parse(`{"type":"phytory:stage-export-image","panelId":"figure-panel","filename":"plot.png","dataUrl":"${smallPngUrl}","__proto__":{"polluted":true}}`),
+  ];
+  for (const bad of invalidCases) {
+    assert.equal(
+      validateIsolatedPanelReturnMessage(bad, { expectedPanelId: 'figure-panel' }).ok,
+      false,
+      `should reject invalid phytory:stage-export-image payload: ${JSON.stringify(bad).slice(0, 140)}`,
+    );
+  }
 });
 
 test('validateStageContextChipPayload and validateCanvasReplayContext enforce lightweight metadata without raw table rows', () => {

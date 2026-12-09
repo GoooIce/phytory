@@ -7,6 +7,7 @@ import {
   FILTER_KEY_RE,
   ISOLATED_PANEL_RETURN_EVENT_TYPES,
   MAX_CANVAS_REPLAY_CONTEXT_BYTES,
+  MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES,
   MAX_ISOLATED_PANEL_MESSAGE_BYTES,
   MAX_REPORT_FILTERS,
   MAX_STAGE_BLOCKS,
@@ -37,6 +38,8 @@ import {
 const BASE_STAGE_ACTION_SET = new Set(BASE_STAGE_ACTIONS);
 const ISOLATED_PANEL_EVENT_SET = new Set(ISOLATED_PANEL_RETURN_EVENT_TYPES);
 const PARAM_PROP_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/;
+const EXPORT_IMAGE_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.png$/;
+const EXPORT_IMAGE_PNG_DATA_URL_RE = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/;
 
 const STAGE_ACTION_DEF_ALLOWED_KEYS = new Set([
   'name',
@@ -851,22 +854,38 @@ export function validateStageAction(rawAction, optionsOrRegistered = {}) {
 /**
  * Fail-closed validator for IsolatedDomainPanel read-only return postMessages (ADR-0020 / ADR-0022).
  * Whitelists ONLY `phytory:stage-select`, `phytory:stage-cite`, `phytory:stage-send-canvas`,
- * and `phytory:stage-presentation`.
+ * `phytory:stage-presentation`, and `phytory:stage-export-image`.
  * Rejects `phytory:send-prompt`, write flags, auto-send flags, HTML/JS, prototype pollution,
  * and oversized payloads.
  */
 export function validateIsolatedPanelReturnMessage(rawMessage, options = {}) {
-  const maxBytes = Number.isInteger(options?.maxBytes) && options.maxBytes > 0
-    ? Math.min(options.maxBytes, MAX_ISOLATED_PANEL_MESSAGE_BYTES)
-    : MAX_ISOLATED_PANEL_MESSAGE_BYTES;
-
   if (!isPlainObject(rawMessage)) {
     return { ok: false, error: 'Isolated panel message must be a plain object' };
   }
   if (hasUnsafeTree(rawMessage, { maxDepth: 12, maxNodes: 2000, forbidDynamicKeys: true })) {
     return { ok: false, error: 'Isolated panel message contains forbidden keys, unsafe structure, or prototype pollution' };
   }
-  if (containsUnsafeHtmlOrScript(rawMessage, { maxDepth: 12, maxNodes: 2000 })) {
+
+  const rawType = typeof rawMessage.type === 'string' ? rawMessage.type.trim() : '';
+  const isExportImage = rawType === 'phytory:stage-export-image';
+  const byteCeiling = isExportImage ? MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES : MAX_ISOLATED_PANEL_MESSAGE_BYTES;
+  const maxBytes = Number.isInteger(options?.maxBytes) && options.maxBytes > 0
+    ? Math.min(options.maxBytes, byteCeiling)
+    : byteCeiling;
+
+  if (isExportImage) {
+    // Check all metadata fields for unsafe HTML/script without running regex scans over megabytes of base64.
+    const metaOnly = {};
+    for (const k of Object.keys(rawMessage)) {
+      if (k !== 'dataUrl') metaOnly[k] = rawMessage[k];
+    }
+    if (containsUnsafeHtmlOrScript(metaOnly, { maxDepth: 12, maxNodes: 2000 })) {
+      return { ok: false, error: 'Isolated panel message must not contain raw HTML or script payloads' };
+    }
+    if (typeof rawMessage.dataUrl === 'string' && utf8ByteLength(rawMessage.dataUrl) > maxBytes) {
+      return { ok: false, error: `Isolated panel message exceeds max size of ${maxBytes} bytes` };
+    }
+  } else if (containsUnsafeHtmlOrScript(rawMessage, { maxDepth: 12, maxNodes: 2000 })) {
     return { ok: false, error: 'Isolated panel message must not contain raw HTML or script payloads' };
   }
 
@@ -893,7 +912,7 @@ export function validateIsolatedPanelReturnMessage(rawMessage, options = {}) {
     return { ok: false, error: 'Isolated panel return events must be strictly read-only and never auto-send prompts' };
   }
 
-  const type = typeof rawMessage.type === 'string' ? rawMessage.type.trim() : '';
+  const type = rawType;
   if (type === 'phytory:send-prompt') {
     return { ok: false, error: 'phytory:send-prompt is explicitly forbidden; isolated panels cannot auto-submit prompts' };
   }
@@ -1048,6 +1067,54 @@ export function validateIsolatedPanelReturnMessage(rawMessage, options = {}) {
         panelId,
         active: rawMessage.active,
         ...(notice ? { notice } : {}),
+        readOnly: true,
+      },
+    };
+  }
+
+  if (type === 'phytory:stage-export-image') {
+    for (const k of Object.keys(rawMessage)) {
+      if (!['type', 'panelId', 'filename', 'dataUrl', 'mimeType', 'readOnly'].includes(k)) {
+        return { ok: false, error: `phytory:stage-export-image contains unsupported field "${k}"` };
+      }
+    }
+    if (rawMessage.readOnly !== undefined && rawMessage.readOnly !== true) {
+      return { ok: false, error: 'phytory:stage-export-image.readOnly must be true when provided' };
+    }
+    if (rawMessage.mimeType !== undefined && rawMessage.mimeType !== 'image/png') {
+      return { ok: false, error: 'phytory:stage-export-image.mimeType must be "image/png" when provided' };
+    }
+    if (
+      typeof rawMessage.filename !== 'string'
+      || rawMessage.filename.includes('..')
+      || !EXPORT_IMAGE_FILENAME_RE.test(rawMessage.filename)
+    ) {
+      return { ok: false, error: 'phytory:stage-export-image requires a safe .png basename filename' };
+    }
+    if (typeof rawMessage.dataUrl !== 'string') {
+      return { ok: false, error: 'phytory:stage-export-image requires a PNG base64 dataUrl string' };
+    }
+    if (utf8ByteLength(rawMessage.dataUrl) > MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES) {
+      return {
+        ok: false,
+        error: `phytory:stage-export-image.dataUrl exceeds max size of ${MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES} bytes`,
+      };
+    }
+    const dataUrlMatch = EXPORT_IMAGE_PNG_DATA_URL_RE.exec(rawMessage.dataUrl);
+    if (!dataUrlMatch || dataUrlMatch[1].length < 16) {
+      return {
+        ok: false,
+        error: 'phytory:stage-export-image.dataUrl must be a valid non-empty image/png base64 data URL',
+      };
+    }
+    return {
+      ok: true,
+      event: {
+        type: 'phytory:stage-export-image',
+        panelId,
+        filename: rawMessage.filename,
+        mimeType: 'image/png',
+        dataUrl: rawMessage.dataUrl,
         readOnly: true,
       },
     };

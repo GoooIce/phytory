@@ -4,6 +4,7 @@ import type { WorkbenchNode } from '../../lib/model.ts';
 import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
+import { isImeComposing } from '../../lib/a11y.ts';
 import { Icon } from '../icons.tsx';
 import { KIND_LABEL } from '../node-meta.ts';
 import type { WorkbenchCardProps } from '../types.ts';
@@ -173,6 +174,7 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
                   event.preventDefault();
+                  if (isImeComposing(event)) return;
                   commitTitle();
                 }
               }}

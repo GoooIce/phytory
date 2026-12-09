@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { WaitWhatExplanationResult } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import { requestWaitWhat } from '../lib/phytory-handoff-client.ts';
 import { useWorkbench } from '../store.ts';
+import { isImeComposing } from '../lib/a11y.ts';
 
 /**
  * Zero-side-effect inline `/wait-what` explanation card (Spec #33, Ticket #48).
@@ -91,6 +92,7 @@ export function WaitWhatInlineBox({
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               event.preventDefault();
+              if (isImeComposing(event)) return;
               void handleAskTerm();
             }
           }}

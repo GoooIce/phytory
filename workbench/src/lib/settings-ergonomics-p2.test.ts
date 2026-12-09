@@ -1,0 +1,825 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { loadTsxHarness } from './test-tsx-ssr.ts';
+
+const LIB_DIR = dirname(fileURLToPath(import.meta.url));
+const WORKBENCH_SRC_DIR = resolve(LIB_DIR, '..');
+
+interface P2Harness {
+  runSettingsScenarios: () => {
+    allHtml: string;
+    modelsWorkspaceHtml: string;
+    packsDesktopHtml: string;
+    packsWebFallbackHtml: string;
+    appearanceHtml: string;
+    advancedHtml: string;
+    deepLinkState: {
+      route: string;
+      settingsCategory: string;
+      settingsFocusSection: string | null;
+    };
+    deepLinkHtml: string;
+  };
+  runHeaderScenarios: () => {
+    canvasHeader: string;
+    auxHeaderZh: string;
+    auxHeaderEn: string;
+    ledgerHeaderZh: string;
+    ledgerHeaderEn: string;
+  };
+  runDomainModeAndQuickTasksScenarios: () => {
+    modeWithDomainHtml: string;
+    modeWithoutDomainHtml: string;
+    quickTasksMultiGroupHtml: string;
+    quickTasksSingleGroupHtml: string;
+    filteredByGroupCount: number;
+    filteredByDataModeCount: number;
+    filteredByTopicModeCount: number;
+    filteredByComboIds: string[];
+    keyboardDownFrom0: number;
+    keyboardDownWrap: number;
+    keyboardUpWrap: number;
+  };
+  runSessionChatScenarios: () => {
+    persistedLockAfterRemountHtml: string;
+    unlockedAfterToggleHtml: string;
+    streamingGuardHtml: string;
+    composerWithDomainHtml: string;
+  };
+  runContextMenuAndDrawerScenarios: () => {
+    clampedRightBottom: { left: number; top: number };
+    clampedTallMenu: { left: number; top: number };
+    clampedNegativeCoords: { left: number; top: number };
+    thoughtMenuNoReplayHtml: string;
+    thoughtMenuWithReplayHtml: string;
+    drawerHtml: string;
+  };
+}
+
+let disposeHarness: (() => Promise<void>) | undefined;
+after(async () => {
+  await disposeHarness?.();
+});
+
+const harnessPromise = (async () => {
+  const harness = await loadTsxHarness<P2Harness>({
+    resolveDir: LIB_DIR,
+    sourcefile: 'settings-ergonomics-p2-harness.tsx',
+    portalInline: true,
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { WorkbenchApp } from '../App.tsx';
+      import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
+      import { NodeContextMenu, clampContextMenuPosition } from '../canvas/NodeContextMenu.tsx';
+      import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
+      import {
+        DomainQuickTasksPopover,
+        applyQuickTaskFacetFilters,
+        stepQuickTaskKeyboardIndex,
+      } from '../components/DomainQuickTasksPopover.tsx';
+      import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
+      import { SessionChatPane } from '../session/SessionChatPane.tsx';
+      import { resetWorkbenchStore, useWorkbench } from '../store.ts';
+      import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
+      import { emptyHistory } from './history.ts';
+      import { useSessionStageStore } from './session-stage-store.ts';
+
+      function withBrowserEnv<T>(opts: { withDesktop?: boolean }, fn: () => T): T {
+        const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+        const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          value: {
+            title: '',
+            body: { setAttribute: () => {} },
+            documentElement: { setAttribute: () => {} },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          },
+        });
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          value: {
+            innerWidth: 1280,
+            innerHeight: 800,
+            location: { href: 'http://localhost:3080/', origin: 'http://localhost:3080', search: '', hash: '' },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => true,
+            localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+            ...(opts.withDesktop ? {
+              phytoryDesktop: {
+                domainPacks: {
+                  list: async () => ({ ok: true, packs: [], banners: [] }),
+                  importArchive: async () => ({ ok: true }),
+                  setEnabled: async () => ({ ok: true }),
+                  bindDataset: async () => ({ ok: true }),
+                  restartEngine: async () => ({ ok: true }),
+                  onStatusChanged: () => () => {},
+                },
+                releaseInfo: {
+                  get: async () => ({ currentVersion: '0.2.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
+                  openReleasesPage: async () => true,
+                },
+              },
+            } : {}),
+          },
+        });
+        try {
+          return fn();
+        } finally {
+          if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
+          else Reflect.deleteProperty(globalThis, 'window');
+          if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
+          else Reflect.deleteProperty(globalThis, 'document');
+        }
+      }
+
+      function withWorkbenchPatch<T>(patch: Record<string, unknown>, fn: () => T): T {
+        useWorkbench.setState(patch);
+        const init = useWorkbench.getInitialState() as Record<string, unknown>;
+        const prev: Record<string, unknown> = {};
+        for (const k of Object.keys(patch)) prev[k] = init[k];
+        Object.assign(init, patch);
+        try {
+          return fn();
+        } finally {
+          Object.assign(init, prev);
+        }
+      }
+
+      function headerOf(html: string): string {
+        return html.match(/<header class="wb-header">([\\s\\S]*?)<\\/header>/)?.[1] ?? '';
+      }
+
+      const SAMPLE_DOMAIN_MODE = {
+        packId: 'neutral-pack',
+        presetId: 'neutral-lab-mode',
+        name: '通用实验模式',
+        description: '领域中立分析与质控工作流',
+        basePreset: 'standard' as const,
+        skillMounting: 'dynamic' as const,
+        capabilities: {
+          subdomainCount: 2,
+          dynamicSkillCount: 8,
+          totalSkillCount: 8,
+          quickTaskCount: 3,
+          readOnlyToolCount: 4,
+          subdomains: [
+            { group: 'qc', groupLabel: '质量检查', skillCount: 4 },
+            { group: 'stats', groupLabel: '统计汇总', skillCount: 4 },
+          ],
+        },
+        quickTasks: [
+          {
+            id: 'qt-qc-1',
+            group: 'qc',
+            groupLabel: '质量检查',
+            title: '批次缺失值检查',
+            displayPrompt: '请对当前数据表执行批次缺失值检查。',
+            inputMode: 'data' as const,
+          },
+          {
+            id: 'qt-qc-2',
+            group: 'qc',
+            groupLabel: '质量检查',
+            title: '实验质控文献综述',
+            displayPrompt: '请梳理近三年实验质控方法学文献。',
+            inputMode: 'topic' as const,
+          },
+          {
+            id: 'qt-stats-1',
+            group: 'stats',
+            groupLabel: '统计汇总',
+            title: '分组方差检验',
+            displayPrompt: '请按实验组别运行方差齐性与显著性检验。',
+            inputMode: 'data' as const,
+          },
+        ],
+      };
+
+      export function runSettingsScenarios() {
+        const basePatch = {
+          ready: true,
+          source: 'project',
+          readOnly: false,
+          route: 'aux',
+          locale: 'zh',
+          projectId: 'proj-p2',
+          projectName: 'P2 测试画布',
+          nodes: [],
+          edges: [],
+          history: emptyHistory(),
+        };
+
+        const allHtml = withBrowserEnv({ withDesktop: true }, () =>
+          withWorkbenchPatch({ ...basePatch, settingsCategory: 'all', settingsFocusSection: null }, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute)),
+          ),
+        );
+        const modelsWorkspaceHtml = withBrowserEnv({ withDesktop: true }, () =>
+          withWorkbenchPatch({ ...basePatch, settingsCategory: 'models-workspace', settingsFocusSection: null }, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute)),
+          ),
+        );
+        const packsDesktopHtml = withBrowserEnv({ withDesktop: true }, () =>
+          withWorkbenchPatch({ ...basePatch, settingsCategory: 'packs', settingsFocusSection: null }, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute)),
+          ),
+        );
+        const packsWebFallbackHtml = withBrowserEnv({ withDesktop: false }, () =>
+          withWorkbenchPatch({ ...basePatch, settingsCategory: 'packs', settingsFocusSection: null }, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute)),
+          ),
+        );
+        const appearanceHtml = withBrowserEnv({ withDesktop: true }, () =>
+          withWorkbenchPatch({ ...basePatch, settingsCategory: 'appearance', settingsFocusSection: null }, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute)),
+          ),
+        );
+        const advancedHtml = withBrowserEnv({ withDesktop: true }, () =>
+          withWorkbenchPatch({ ...basePatch, settingsCategory: 'advanced', settingsFocusSection: null }, () =>
+            renderToStaticMarkup(React.createElement(SettingsRoute)),
+          ),
+        );
+
+        resetWorkbenchStore({
+          ready: true,
+          route: 'session',
+          source: 'project',
+          projectId: 'proj-p2',
+          projectName: 'P2 测试画布',
+          history: emptyHistory(),
+        });
+        useWorkbench.getState().openSettingsSection('desktop-domain-packs');
+        const snap = useWorkbench.getState();
+        const deepLinkState = {
+          route: snap.route,
+          settingsCategory: snap.settingsCategory,
+          settingsFocusSection: snap.settingsFocusSection,
+        };
+        const deepLinkHtml = withBrowserEnv({ withDesktop: true }, () =>
+          withWorkbenchPatch({
+            ...basePatch,
+            route: snap.route,
+            settingsCategory: snap.settingsCategory,
+            settingsFocusSection: snap.settingsFocusSection,
+          }, () => renderToStaticMarkup(React.createElement(SettingsRoute))),
+        );
+        resetWorkbenchStore();
+
+        return {
+          allHtml,
+          modelsWorkspaceHtml,
+          packsDesktopHtml,
+          packsWebFallbackHtml,
+          appearanceHtml,
+          advancedHtml,
+          deepLinkState,
+          deepLinkHtml,
+        };
+      }
+
+      export function runHeaderScenarios() {
+        return withBrowserEnv({ withDesktop: false }, () => {
+          clearDomainExtensions();
+          registerDomainExtension({
+            id: 'neutral-pack',
+            name: '通用实验领域包',
+            ledgerRoutes: [
+              {
+                id: 'neutral-explorer',
+                labelZh: '结构总览面板',
+                labelEn: 'Structure Explorer',
+                isolatedPanelUrl: '/domain-packs/neutral-pack/index.html',
+              },
+            ],
+          });
+
+          const base = {
+            ready: true,
+            source: 'project',
+            projectId: 'proj-hdr',
+            projectName: '不应该出现在设置顶栏的画布名',
+            readOnly: false,
+            tutorialActive: false,
+            presentation: false,
+            nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Q', response: 'A' } }],
+            edges: [],
+            history: emptyHistory(),
+          };
+
+          const canvasHtml = withWorkbenchPatch({ ...base, route: 'canvas', locale: 'zh' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const auxZhHtml = withWorkbenchPatch({ ...base, route: 'aux', locale: 'zh' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const auxEnHtml = withWorkbenchPatch({ ...base, route: 'aux', locale: 'en' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const ledgerZhHtml = withWorkbenchPatch({ ...base, route: 'neutral-explorer', locale: 'zh' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const ledgerEnHtml = withWorkbenchPatch({ ...base, route: 'neutral-explorer', locale: 'en' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+
+          clearDomainExtensions();
+          resetWorkbenchStore();
+          return {
+            canvasHeader: headerOf(canvasHtml),
+            auxHeaderZh: headerOf(auxZhHtml),
+            auxHeaderEn: headerOf(auxEnHtml),
+            ledgerHeaderZh: headerOf(ledgerZhHtml),
+            ledgerHeaderEn: headerOf(ledgerEnHtml),
+          };
+        });
+      }
+
+      export function runDomainModeAndQuickTasksScenarios() {
+        const modeWithDomainHtml = renderToStaticMarkup(
+          React.createElement(DomainModePresetSelector, {
+            scope: 'toolbar',
+            value: 'standard',
+            presets: [],
+            domainModes: [SAMPLE_DOMAIN_MODE],
+            locale: 'zh',
+            defaultOpen: true,
+            onSelect: () => {},
+          }),
+        );
+        const modeWithoutDomainHtml = renderToStaticMarkup(
+          React.createElement(DomainModePresetSelector, {
+            scope: 'toolbar',
+            value: 'standard',
+            presets: [],
+            domainModes: [],
+            locale: 'zh',
+            defaultOpen: true,
+            onSelect: () => {},
+          }),
+        );
+        const quickTasksMultiGroupHtml = renderToStaticMarkup(
+          React.createElement(DomainQuickTasksPopover, {
+            scope: 'session',
+            modeName: SAMPLE_DOMAIN_MODE.name,
+            capabilities: SAMPLE_DOMAIN_MODE.capabilities,
+            quickTasks: SAMPLE_DOMAIN_MODE.quickTasks,
+            locale: 'zh',
+            defaultOpen: true,
+            initialActiveIndex: 1,
+            onSelectQuickTask: () => {},
+          }),
+        );
+        const quickTasksSingleGroupHtml = renderToStaticMarkup(
+          React.createElement(DomainQuickTasksPopover, {
+            scope: 'session',
+            modeName: SAMPLE_DOMAIN_MODE.name,
+            capabilities: SAMPLE_DOMAIN_MODE.capabilities,
+            quickTasks: SAMPLE_DOMAIN_MODE.quickTasks.filter((t) => t.group === 'qc'),
+            locale: 'zh',
+            defaultOpen: true,
+            onSelectQuickTask: () => {},
+          }),
+        );
+
+        const byGroup = applyQuickTaskFacetFilters(SAMPLE_DOMAIN_MODE.quickTasks, { query: '', group: 'qc' });
+        const byData = applyQuickTaskFacetFilters(SAMPLE_DOMAIN_MODE.quickTasks, { query: '', inputMode: 'data' });
+        const byTopic = applyQuickTaskFacetFilters(SAMPLE_DOMAIN_MODE.quickTasks, { query: '', inputMode: 'topic' });
+        const byCombo = applyQuickTaskFacetFilters(SAMPLE_DOMAIN_MODE.quickTasks, {
+          query: '缺失',
+          group: 'qc',
+          inputMode: 'data',
+        });
+
+        return {
+          modeWithDomainHtml,
+          modeWithoutDomainHtml,
+          quickTasksMultiGroupHtml,
+          quickTasksSingleGroupHtml,
+          filteredByGroupCount: byGroup.flatMap((g) => g.items).length,
+          filteredByDataModeCount: byData.flatMap((g) => g.items).length,
+          filteredByTopicModeCount: byTopic.flatMap((g) => g.items).length,
+          filteredByComboIds: byCombo.flatMap((g) => g.items).map((t) => t.id),
+          keyboardDownFrom0: stepQuickTaskKeyboardIndex(0, 'ArrowDown', 3),
+          keyboardDownWrap: stepQuickTaskKeyboardIndex(2, 'ArrowDown', 3),
+          keyboardUpWrap: stepQuickTaskKeyboardIndex(0, 'ArrowUp', 3),
+        };
+      }
+
+      export function runSessionChatScenarios() {
+        return withBrowserEnv({ withDesktop: false }, () => {
+          clearDomainExtensions();
+          registerDomainExtension({
+            id: SAMPLE_DOMAIN_MODE.packId,
+            name: '通用实验领域包',
+            domainModes: [SAMPLE_DOMAIN_MODE],
+          });
+
+          const stageStore = useSessionStageStore;
+          stageStore.getState().reset();
+          stageStore.getState().setSessionTitleLocked('sess-persist-1', true);
+
+          const stInit = stageStore.getInitialState() as Record<string, unknown>;
+          const prevLocked = stInit.lockedTitleBySession;
+          stInit.lockedTitleBySession = stageStore.getState().lockedTitleBySession;
+          let persistedLockAfterRemountHtml = '';
+          let unlockedAfterToggleHtml = '';
+          let streamingGuardHtml = '';
+          let composerWithDomainHtml = '';
+          try {
+            // Simulate remounting SessionChatPane after switching Canvas <-> Session
+            persistedLockAfterRemountHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+              renderToStaticMarkup(
+                React.createElement(SessionChatPane, {
+                  workspaceId: 'ws-1',
+                  sessionId: 'sess-persist-1',
+                  locale: 'zh',
+                  onSelectSession: () => {},
+                  onSendTurnToCanvas: () => {},
+                }),
+              ),
+            );
+
+            stageStore.getState().toggleSessionTitleLocked('sess-persist-1');
+            stInit.lockedTitleBySession = stageStore.getState().lockedTitleBySession;
+            unlockedAfterToggleHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+              renderToStaticMarkup(
+                React.createElement(SessionChatPane, {
+                  workspaceId: 'ws-1',
+                  sessionId: 'sess-persist-1',
+                  locale: 'zh',
+                  onSelectSession: () => {},
+                  onSendTurnToCanvas: () => {},
+                }),
+              ),
+            );
+
+            streamingGuardHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+              renderToStaticMarkup(
+                React.createElement(SessionChatPane, {
+                  workspaceId: 'ws-1',
+                  sessionId: 'sess-stream-1',
+                  locale: 'zh',
+                  onSelectSession: () => {},
+                  onSendTurnToCanvas: () => {},
+                  initialSending: true,
+                  initialConfirmNewWhileStreaming: true,
+                }),
+              ),
+            );
+
+            composerWithDomainHtml = withWorkbenchPatch({ agentPreset: SAMPLE_DOMAIN_MODE.presetId }, () =>
+              renderToStaticMarkup(
+                React.createElement(SessionChatPane, {
+                  workspaceId: 'ws-1',
+                  sessionId: null,
+                  locale: 'zh',
+                  onSelectSession: () => {},
+                  onSendTurnToCanvas: () => {},
+                }),
+              ),
+            );
+          } finally {
+            stInit.lockedTitleBySession = prevLocked;
+            stageStore.getState().reset();
+            clearDomainExtensions();
+            resetWorkbenchStore();
+          }
+
+          return {
+            persistedLockAfterRemountHtml,
+            unlockedAfterToggleHtml,
+            streamingGuardHtml,
+            composerWithDomainHtml,
+          };
+        });
+      }
+
+      export function runContextMenuAndDrawerScenarios() {
+        const clampedRightBottom = clampContextMenuPosition(1260, 790, 220, 340, 1280, 800);
+        const clampedTallMenu = clampContextMenuPosition(500, 600, 220, 900, 1280, 720);
+        const clampedNegativeCoords = clampContextMenuPosition(-40, -10, 220, 340, 1280, 800);
+
+        const baseNodeData = {
+          kind: 'thought' as const,
+          question: '测试节点提问',
+          response: '测试节点回答正文',
+          summary: '',
+          topic: '',
+          branchContext: '',
+          instruction: '',
+          linkTitle: '',
+          linkUrl: '',
+          attachmentNames: [],
+          tokenCount: 120,
+          highlightCount: 0,
+          isRoot: true,
+          isBranch: false,
+          isEvaluator: false,
+          isCollapsed: false,
+          archived: false,
+          frameColor: 'neutral' as const,
+          frameCarry: false,
+          evidence: null,
+          evidenceSummary: '',
+          dshSessionId: 'sess-ctx-1',
+          dshTurnState: 'completed' as const,
+          createdAt: '2026-01-01T00:00:00Z',
+          modifiedAt: '2026-01-01T00:00:00Z',
+        };
+
+        const nodeNoReplay = {
+          id: 'node-no-replay',
+          position: { x: 0, y: 0 },
+          data: baseNodeData,
+        };
+        const nodeWithReplay = {
+          id: 'node-with-replay',
+          position: { x: 0, y: 0 },
+          data: {
+            ...baseNodeData,
+            replayContext: {
+              version: 1,
+              workspaceId: 'ws-replay',
+              capturedAt: '2026-01-01T00:00:00Z',
+              stageViewId: 'overview',
+              sharedFilters: {},
+              excludeSemanticMissing: true,
+            },
+          },
+        };
+
+        const thoughtMenuNoReplayHtml = withWorkbenchPatch({
+          readOnly: false,
+          presentation: false,
+          switchingProject: false,
+          source: 'project',
+          projectId: 'proj-ctx',
+          phytoryWorkspaceId: 'ws-replay',
+          locale: 'zh',
+          nodes: [nodeNoReplay],
+          menu: { kind: 'node', x: 200, y: 200, nodeId: nodeNoReplay.id },
+        }, () => renderToStaticMarkup(React.createElement(NodeContextMenu, { onOpenDrawer: () => {} })));
+
+        const thoughtMenuWithReplayHtml = withWorkbenchPatch({
+          readOnly: false,
+          presentation: false,
+          switchingProject: false,
+          source: 'project',
+          projectId: 'proj-ctx',
+          phytoryWorkspaceId: 'ws-replay',
+          locale: 'zh',
+          nodes: [nodeWithReplay],
+          menu: { kind: 'node', x: 200, y: 200, nodeId: nodeWithReplay.id },
+        }, () => renderToStaticMarkup(React.createElement(NodeContextMenu, { onOpenDrawer: () => {} })));
+
+        const drawerHtml = withWorkbenchPatch({
+          readOnly: false,
+          presentation: false,
+          switchingProject: false,
+          source: 'project',
+          projectId: 'proj-ctx',
+          phytoryWorkspaceId: 'ws-replay',
+          locale: 'zh',
+          nodes: [nodeNoReplay],
+        }, () => renderToStaticMarkup(
+          React.createElement(CanvasRightDrawer, {
+            node: nodeNoReplay,
+            onClose: () => {},
+          }),
+        ));
+
+        resetWorkbenchStore();
+        return {
+          clampedRightBottom,
+          clampedTallMenu,
+          clampedNegativeCoords,
+          thoughtMenuNoReplayHtml,
+          thoughtMenuWithReplayHtml,
+          drawerHtml,
+        };
+      }
+    `,
+  });
+  disposeHarness = harness.dispose;
+  return harness.exports;
+})();
+
+test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/stale/jargon cleanup', async () => {
+  const harness = await harnessPromise;
+  const out = harness.runSettingsScenarios();
+
+  // 1. Default 'all' renders 5-tab nav and preserves all sections
+  assert.match(out.allHtml, /data-settings-category-nav=""/);
+  assert.match(out.allHtml, /role="tablist"/);
+  for (const tabId of ['all', 'models-workspace', 'packs', 'appearance', 'advanced']) {
+    assert.match(out.allHtml, new RegExp(`data-settings-category-tab="${tabId}"`));
+  }
+  assert.match(out.allHtml, /data-settings-category-tab="all"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-settings-category-tab="all"/);
+  for (const section of [
+    'models', 'auto-titling', 'card-interactive-view', 'workspace-conventions',
+    'roles', 'keys', 'execution-budget', 'notifications', 'appearance',
+    'data', 'presentation', 'tutorial', 'diagnostics', 'operations', 'desktop-domain-packs', 'desktop-release', 'brand',
+  ]) {
+    assert.match(out.allHtml, new RegExp(`data-settings-section="${section}"`), `default all tab must retain ${section}`);
+  }
+
+  // 2. Category filtering isolates expected cards per tab
+  assert.match(out.modelsWorkspaceHtml, /data-settings-section="models"/);
+  assert.match(out.modelsWorkspaceHtml, /data-settings-section="keys"/);
+  assert.match(out.modelsWorkspaceHtml, /data-settings-section="workspace-conventions"/);
+  assert.match(out.modelsWorkspaceHtml, /data-settings-section="roles"/);
+  assert.match(out.modelsWorkspaceHtml, /data-settings-section="execution-budget"/);
+  assert.match(out.modelsWorkspaceHtml, /data-settings-section="auto-titling"/);
+  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="appearance"/);
+  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="diagnostics"/);
+  assert.doesNotMatch(out.modelsWorkspaceHtml, /data-settings-section="desktop-domain-packs"/);
+
+  assert.match(out.packsDesktopHtml, /data-settings-section="desktop-domain-packs"/);
+  assert.match(out.packsDesktopHtml, /data-settings-section="desktop-release"/);
+  assert.doesNotMatch(out.packsDesktopHtml, /data-settings-section="models"/);
+  assert.doesNotMatch(out.packsDesktopHtml, /data-settings-section="appearance"/);
+  assert.match(out.packsWebFallbackHtml, /data-settings-section="desktop-domain-packs"/);
+
+  assert.match(out.appearanceHtml, /data-settings-section="appearance"/);
+  assert.match(out.appearanceHtml, /data-settings-section="tutorial"/);
+  assert.match(out.appearanceHtml, /data-settings-section="operations"/);
+  assert.doesNotMatch(out.appearanceHtml, /data-settings-section="models"/);
+  assert.doesNotMatch(out.appearanceHtml, /data-settings-section="diagnostics"/);
+
+  assert.match(out.advancedHtml, /data-settings-section="card-interactive-view"/);
+  assert.match(out.advancedHtml, /data-settings-section="diagnostics"/);
+  assert.doesNotMatch(out.advancedHtml, /data-settings-section="models"/);
+  assert.doesNotMatch(out.advancedHtml, /data-settings-section="appearance"/);
+  // CardInteractiveViewSettingsCard folds probe & ledger in collapsed <details> by default
+  assert.match(out.advancedHtml, /<details[^>]*data-card-view-advanced-details=""/);
+  assert.doesNotMatch(out.advancedHtml, /<details[^>]*open[^>]*data-card-view-advanced-details=""/);
+
+  // 3. openSettingsSection('desktop-domain-packs') deep-link state & focused section marker
+  assert.deepEqual(out.deepLinkState, {
+    route: 'aux',
+    settingsCategory: 'packs',
+    settingsFocusSection: 'desktop-domain-packs',
+  });
+  assert.match(out.deepLinkHtml, /data-settings-section="desktop-domain-packs"[^>]*data-settings-focused="true"/);
+
+  // 4. Dead buttons, stale W1-W5 changelog, and jargon removed cleanly
+  assert.doesNotMatch(out.allHtml, /data-operation-condense|data-operation-fanout|压缩到 chat|分叉到 chat/);
+  assert.match(out.allHtml, /data-operation-import=""/);
+  assert.match(out.allHtml, /导入会话/);
+  assert.doesNotMatch(out.allHtml, /data-release-notes|2026-10-24|W1|W5/);
+  assert.doesNotMatch(out.allHtml, /查看只读轨迹/);
+  assert.match(out.allHtml, /工作区报表台/);
+  assert.match(out.allHtml, /线性对话/);
+  assert.doesNotMatch(
+    out.allHtml,
+    /Judge provider|dsh host|harness extraContext|大屏风格|大屏态|ctx\.llm|\/v1\/decisions|\/v1\/systemone|API 模型未用于原生对话/,
+  );
+
+  // 5. CSS align-items: start on .wb-settings-grid prevents 500px stretch on short cards
+  const css = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
+  assert.match(css, /\.wb-settings-grid\s*\{[^}]*align-items:\s*start;/);
+});
+
+test('#F10 WorkbenchApp header hides canvas title, binding chip, and node count on aux and ledger routes', async () => {
+  const harness = await harnessPromise;
+  const out = harness.runHeaderScenarios();
+
+  // Canvas retains title pill, workspace chip, and node/edge count
+  assert.match(out.canvasHeader, /data-workbench-canvas-title=""/);
+  assert.match(out.canvasHeader, /data-header-workspace-chip=""/);
+  assert.match(out.canvasHeader, /wb-status--on-canvas/);
+
+  // Settings (aux) displays clean route identity pill and hides canvas chrome
+  assert.match(out.auxHeaderZh, /data-workbench-route-identity="aux"/);
+  assert.match(out.auxHeaderZh, />设置</);
+  assert.doesNotMatch(out.auxHeaderZh, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
+  assert.match(out.auxHeaderEn, /data-workbench-route-identity="aux"/);
+  assert.match(out.auxHeaderEn, />Settings</);
+
+  // Extension panel (ledger) displays active panel title and hides canvas chrome
+  assert.match(out.ledgerHeaderZh, /data-workbench-route-identity="ledger"/);
+  assert.match(out.ledgerHeaderZh, />结构总览面板</);
+  assert.doesNotMatch(out.ledgerHeaderZh, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
+  assert.match(out.ledgerHeaderEn, /data-workbench-route-identity="ledger"/);
+  assert.match(out.ledgerHeaderEn, />Structure Explorer</);
+});
+
+test('#F11 DomainModePresetSelector promotes installed domain modes above built-in modes and clamps built-in copy to 1 line', async () => {
+  const harness = await harnessPromise;
+  const out = harness.runDomainModeAndQuickTasksScenarios();
+
+  const domainIdx = out.modeWithDomainHtml.indexOf('data-domain-mode-group="domain"');
+  const builtinIdx = out.modeWithDomainHtml.indexOf('data-domain-mode-group="builtin"');
+  assert.ok(domainIdx >= 0 && builtinIdx >= 0, 'both domain and builtin groups must render');
+  assert.ok(domainIdx < builtinIdx, 'installed domain pack modes must render ABOVE built-in general modes');
+  assert.match(out.modeWithDomainHtml, /wb-dm-option-desc is-single-line/);
+
+  const emptyBuiltinIdx = out.modeWithoutDomainHtml.indexOf('data-domain-mode-group="builtin"');
+  const emptyDomainIdx = out.modeWithoutDomainHtml.indexOf('data-domain-mode-group="domain"');
+  assert.ok(emptyBuiltinIdx >= 0 && emptyBuiltinIdx < emptyDomainIdx, 'when zero domain modes are installed, built-in modes remain first');
+});
+
+test('#F11 DomainQuickTasksPopover supports subdomain/inputMode facet filtering and combobox keyboard navigation', async () => {
+  const harness = await harnessPromise;
+  const out = harness.runDomainModeAndQuickTasksScenarios();
+
+  // Multi-group popover renders subdomain strip + inputMode toggle + combobox ARIA + plain skill-matching copy
+  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-subdomain-filters=""/);
+  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-subdomain-chip="all"/);
+  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-subdomain-chip="qc"/);
+  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-subdomain-chip="stats"/);
+  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-mode-filters=""/);
+  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-mode-chip="data"/);
+  assert.match(out.quickTasksMultiGroupHtml, /data-quick-tasks-mode-chip="topic"/);
+  assert.match(out.quickTasksMultiGroupHtml, /role="combobox"/);
+  assert.match(out.quickTasksMultiGroupHtml, /aria-activedescendant="[^"]+qt-qc-2"/);
+  assert.match(out.quickTasksMultiGroupHtml, /data-quick-task-item="qt-qc-2"[^>]*data-quick-task-active="true"/);
+  assert.doesNotMatch(out.quickTasksMultiGroupHtml, /窄池精判/);
+  assert.match(out.quickTasksMultiGroupHtml, /按需自动匹配对应专业技能/);
+
+  // Single-group popover keeps header compact without redundant subdomain strip
+  assert.doesNotMatch(out.quickTasksSingleGroupHtml, /data-quick-tasks-subdomain-filters=""/);
+
+  // Pure facet filter & keyboard index stepping
+  assert.equal(out.filteredByGroupCount, 2);
+  assert.equal(out.filteredByDataModeCount, 2);
+  assert.equal(out.filteredByTopicModeCount, 1);
+  assert.deepEqual(out.filteredByComboIds, ['qt-qc-1']);
+  assert.equal(out.keyboardDownFrom0, 1);
+  assert.equal(out.keyboardDownWrap, 0);
+  assert.equal(out.keyboardUpWrap, 2);
+});
+
+test('#F11 SessionChatPane persists lockedTitleBySession in store, structures 2-row composer, guards streaming new session, and closes overflow menu on outside/Escape', async () => {
+  const harness = await harnessPromise;
+  const out = harness.runSessionChatScenarios();
+
+  // 1. Title lock survives unmount/remount via useSessionStageStore
+  assert.match(out.persistedLockAfterRemountHtml, /data-session-title-locked="true"/);
+  assert.match(out.unlockedAfterToggleHtml, /data-session-title-locked="false"/);
+
+  // 2. Streaming new-session boundary confirmation guard
+  assert.match(out.streamingGuardHtml, /data-session-new-streaming-guard=""/);
+  assert.match(out.streamingGuardHtml, /data-session-chat-new-confirming="true"/);
+  assert.match(out.streamingGuardHtml, /确认中断并新建/);
+  assert.match(out.streamingGuardHtml, /data-session-new-streaming-confirm=""/);
+  assert.match(out.streamingGuardHtml, /data-session-new-streaming-cancel=""/);
+
+  // 3. 2-row compact composer toolbar with right-aligned send button
+  assert.match(out.composerWithDomainHtml, /data-session-composer-row="primary"/);
+  assert.match(out.composerWithDomainHtml, /data-session-composer-row="secondary"/);
+  assert.match(out.composerWithDomainHtml, /wb-session-send-btn--end/);
+
+  // 4. Static contract check for outside pointerdown & Escape closing `moreOpen` and openSettingsSection deep-link
+  const paneSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'session/SessionChatPane.tsx'), 'utf8');
+  assert.match(paneSrc, /addEventListener\('pointerdown', onPointerDown, true\)/);
+  assert.match(paneSrc, /event\.key !== 'Escape'/);
+  assert.match(paneSrc, /openSettingsSection\('desktop-domain-packs'\)/);
+});
+
+test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action convergence, and copy toast', async () => {
+  const harness = await harnessPromise;
+  const out = harness.runContextMenuAndDrawerScenarios();
+
+  // 1. Viewport clamping math
+  assert.deepEqual(out.clampedRightBottom, { left: 1052, top: 452 });
+  assert.deepEqual(out.clampedTallMenu, { left: 500, top: 8 });
+  assert.deepEqual(out.clampedNegativeCoords, { left: 8, top: 8 });
+
+  // 2. NodeContextMenu without replay context hides replay items and moves raw host chat below copy
+  assert.match(out.thoughtMenuNoReplayHtml, /data-context-continue-in-session=""/);
+  assert.doesNotMatch(out.thoughtMenuNoReplayHtml, /data-context-replay-view|data-context-replay-presentation/);
+  assert.doesNotMatch(out.thoughtMenuNoReplayHtml, /在对话会话中打开/);
+  assert.match(out.thoughtMenuNoReplayHtml, /在原生宿主对话打开/);
+  const copyIdx = out.thoughtMenuNoReplayHtml.indexOf('data-workbench-menu-copy=""');
+  const hostOpenIdx = out.thoughtMenuNoReplayHtml.indexOf('data-workbench-menu-open-dsh=""');
+  assert.ok(copyIdx >= 0 && hostOpenIdx > copyIdx, 'raw host chat button must sit in lower secondary area after Copy');
+
+  // 3. NodeContextMenu with replay context shows replay actions while keeping raw host chat secondary
+  assert.match(out.thoughtMenuWithReplayHtml, /data-context-replay-view=""/);
+  assert.match(out.thoughtMenuWithReplayHtml, /data-context-replay-presentation=""/);
+  assert.match(out.thoughtMenuWithReplayHtml, /在原生宿主对话打开/);
+
+  // 4. CanvasRightDrawer keeps primary session CTA in header and moves host chat to lower secondary footer
+  const drawerHead = out.drawerHtml.match(/<header class="wb-right-drawer-head">([\s\S]*?)<\/header>/)?.[1] ?? '';
+  const drawerSecondary = out.drawerHtml.match(/<footer class="wb-right-drawer-secondary"[^>]*>([\s\S]*?)<\/footer>/)?.[1] ?? '';
+  assert.match(drawerHead, /data-drawer-continue-in-session=""/);
+  assert.doesNotMatch(drawerHead, /data-drawer-open-dsh|在对话中打开/);
+  assert.match(drawerSecondary, /data-drawer-open-dsh=""/);
+  assert.match(drawerSecondary, /在原生宿主对话打开/);
+
+  // 5. CSS max-height scroll, CanvasRoute viewport clientX/clientY coordinates, and copy toast contract
+  const css = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
+  assert.match(css, /\.wb-menu,\s*\.wb-context-menu\s*\{[^}]*max-height:\s*min\(76vh,\s*520px\);[^}]*overflow-y:\s*auto;/);
+  const canvasRouteSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'canvas/CanvasRoute.tsx'), 'utf8');
+  assert.match(canvasRouteSrc, /openMenu\('node', event\.clientX, event\.clientY, node\.id\)/);
+  const menuSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'canvas/NodeContextMenu.tsx'), 'utf8');
+  assert.match(menuSrc, /已复制到剪贴板/);
+});

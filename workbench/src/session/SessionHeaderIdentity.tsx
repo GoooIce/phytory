@@ -112,22 +112,20 @@ export function SessionHeaderIdentity() {
         packNames.push(ext?.name?.trim() || packId);
       }
       if (packNames.length === 1) {
-        return isEn
-          ? `${packNames[0]} · ${presetCount} preset reports`
-          : `${packNames[0]} · ${presetCount} 预设报表`;
+        return packNames[0];
       }
       return isEn
-        ? `${packNames[0]} +${packNames.length - 1} · ${presetCount} preset reports`
-        : `${packNames[0]} 等 ${packNames.length} 个扩展包 · ${presetCount} 预设报表`;
+        ? `${packNames[0]} +${packNames.length - 1}`
+        : `${packNames[0]} 等 ${packNames.length} 个领域包`;
     }
     if (domainExtensions.length > 0) {
       const first = domainExtensions[0];
       const name = first.name?.trim() || first.id;
       return isEn
-        ? (domainExtensions.length === 1 ? `${name} · 0 preset reports` : `${domainExtensions.length} packs · 0 preset reports`)
-        : (domainExtensions.length === 1 ? `${name} · 0 预设报表` : `${domainExtensions.length} 个扩展包 · 0 预设报表`);
+        ? (domainExtensions.length === 1 ? name : `${domainExtensions.length} domain packs`)
+        : (domainExtensions.length === 1 ? name : `${domainExtensions.length} 个领域包`);
     }
-    return isEn ? 'MIT Base Workbench' : 'MIT 通用底座';
+    return isEn ? 'General Workbench' : '通用工作台';
   }, [domainExtensions, domainReportPresets, isEn]);
 
   const workspaceLabel = activeWorkspaceId

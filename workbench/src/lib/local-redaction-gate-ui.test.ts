@@ -47,6 +47,7 @@ interface LocalRedactionUiHarness {
     canvasPreviewHtml: string;
   };
   renderAudienceExportSurface: () => {
+    standaloneFocusedHtml: string;
     focusedDefaultHtml: string;
     focusedOptInHtml: string;
     presentationBarHtml: string;
@@ -475,29 +476,46 @@ const harnessPromise = (async () => {
           onClearRows: () => {},
         };
 
-        const focusedDefaultHtml = renderToStaticMarkup(
+        const standaloneFocusedHtml = renderToStaticMarkup(
           React.createElement(ReportFocusedView, {
             ...baseFocusedProps,
-            initialAudienceExportOpen: true,
-          }),
-        );
-        const focusedOptInHtml = renderToStaticMarkup(
-          React.createElement(ReportFocusedView, {
-            ...baseFocusedProps,
-            initialAudienceExportOpen: true,
-            initialIncludeRedactedMedia: true,
+            onOpenAudienceExport: () => {},
           }),
         );
 
         useSessionStageStore.getState().reset();
         useSessionStageStore.getState().seedCards('ws-audience-1', [sampleCard]);
         useSessionStageStore.getState().focusReport('ws-audience-1', sampleCard.id);
-        useSessionStageStore.getState().setPresentationMode('ws-audience-1', true);
         const stInit = useSessionStageStore.getInitialState();
         const prevByWs = stInit.byWorkspace;
         stInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
+        let focusedDefaultHtml = '';
+        let focusedOptInHtml = '';
         let presentationBarHtml = '';
         try {
+          focusedDefaultHtml = renderToStaticMarkup(
+            React.createElement(WorkspaceReportStage, {
+              workspaceId: 'ws-audience-1',
+              locale: 'zh',
+              initialAudienceExportOpen: true,
+              onSendReportToCanvas: () => {},
+              onEnterCanvasMode: () => {},
+              onBindWorkspace: () => {},
+            }),
+          );
+          focusedOptInHtml = renderToStaticMarkup(
+            React.createElement(WorkspaceReportStage, {
+              workspaceId: 'ws-audience-1',
+              locale: 'zh',
+              initialAudienceExportOpen: true,
+              initialIncludeRedactedMedia: true,
+              onSendReportToCanvas: () => {},
+              onEnterCanvasMode: () => {},
+              onBindWorkspace: () => {},
+            }),
+          );
+          useSessionStageStore.getState().setPresentationMode('ws-audience-1', true);
+          stInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
           presentationBarHtml = renderToStaticMarkup(
             React.createElement(WorkspaceReportStage, {
               workspaceId: 'ws-audience-1',
@@ -513,6 +531,7 @@ const harnessPromise = (async () => {
         }
 
         return {
+          standaloneFocusedHtml,
           focusedDefaultHtml,
           focusedOptInHtml,
           presentationBarHtml,
@@ -556,6 +575,8 @@ test('LocalRedactionGatePreview renders accessible native <dialog> with masked c
   assert.match(sessionOpenHtml, /data-redaction-category="phone"/);
   assert.match(sessionOpenHtml, /data-redaction-blocked-media=""/);
   assert.match(sessionOpenHtml, /仅本机展示、绝不入模/);
+  assert.match(sessionOpenHtml, /原始附件已拦截（0 项入模）/);
+  assert.doesNotMatch(sessionOpenHtml, /attachments:\s*\[\]|attachments\s*=\s*\[\]/);
   assert.match(sessionOpenHtml, /scans\/raw-01\.png/);
   assert.match(sessionOpenHtml, /scans\/slice-02\.jpg/);
   assert.match(sessionOpenHtml, /data-redaction-extra-term="内部代号Omega"/);
@@ -640,6 +661,7 @@ test('ResearchCanvasDraftInput exposes pre-redaction toggle and opens LocalRedac
 test('Finding 5: ReportFocusedView and WorkspaceReportStage Presentation Mode wire AudienceExportMediaOptIn defaulting includeRedactedMedia to false and unconditionally excluding raw unredacted media', async () => {
   const { renderAudienceExportSurface } = await harnessPromise;
   const {
+    standaloneFocusedHtml,
     focusedDefaultHtml,
     focusedOptInHtml,
     presentationBarHtml,
@@ -665,9 +687,13 @@ test('Finding 5: ReportFocusedView and WorkspaceReportStage Presentation Mode wi
   assert.match(optInBrief.markdown, /scans\/redacted-slice\.png/);
   assert.doesNotMatch(optInBrief.markdown, /scans\/raw-unredacted\.png|scans\/unmarked\.jpg/);
 
-  // Real ReportFocusedView production UI: default dialog unchecked, raw media excluded
+  // ReportFocusedView delegates export to WorkspaceReportStage's single AudienceExportDialog (#F6)
+  assert.match(standaloneFocusedHtml, /data-report-focused-audience-export=""/);
+  assert.doesNotMatch(standaloneFocusedHtml, /data-audience-export-dialog=""/, 'ReportFocusedView must not mount a duplicate AudienceExportDialog');
+
+  // Real WorkspaceReportStage + ReportFocusedView production UI: single dialog unchecked, raw media excluded
   assert.match(focusedDefaultHtml, /data-report-focused-audience-export=""/);
-  assert.match(focusedDefaultHtml, /data-audience-export-dialog=""/);
+  assert.equal((focusedDefaultHtml.match(/data-audience-export-dialog=""/g) ?? []).length, 1);
   assert.match(focusedDefaultHtml, /data-include-redacted-media="false"/);
   assert.match(focusedDefaultHtml, /data-audience-export-redacted-media=""/);
   assert.doesNotMatch(focusedDefaultHtml, /data-audience-export-media-checkbox=""[^>]*checked/);

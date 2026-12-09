@@ -88,10 +88,10 @@ const EXCERPT_DEMO_CHART_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
   + `<rect width="320" height="112" rx="8" fill="#faf9f7"/>`
   + `<text x="14" y="24" font-family="system-ui,sans-serif" font-size="12" fill="#5f5a54">图 1  去重后的记录数</text>`
   + `<text x="14" y="57" font-family="system-ui,sans-serif" font-size="12" fill="#5f5a54">甲组</text>`
-  + `<rect x="52" y="45" width="132" height="16" rx="4" fill="#6b5ce7"/>`
+  + `<rect x="52" y="45" width="132" height="16" rx="4" fill="#1f5e4b"/>`
   + `<text x="192" y="57" font-family="system-ui,sans-serif" font-size="12" fill="#1a1a1a">12 条</text>`
   + `<text x="14" y="90" font-family="system-ui,sans-serif" font-size="12" fill="#5f5a54">乙组</text>`
-  + `<rect x="52" y="78" width="198" height="16" rx="4" fill="#6b5ce7"/>`
+  + `<rect x="52" y="78" width="198" height="16" rx="4" fill="#1f5e4b"/>`
   + `<text x="258" y="90" font-family="system-ui,sans-serif" font-size="12" fill="#1a1a1a">18 条</text>`
   + `</svg>`,
 )}`;

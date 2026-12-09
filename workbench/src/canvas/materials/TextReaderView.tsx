@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { preferredScrollBehavior } from '../../lib/a11y.ts';
 import type { CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import {
   resolveSourceTargetDescriptor,
@@ -137,7 +138,7 @@ export function TextReaderView(props: TextReaderViewProps) {
     if (!activeAnchor || !chunkState || !containerRef.current) return;
     const match = containerRef.current.querySelector<HTMLElement>('[data-source-highlight-match="true"]');
     if (match && typeof match.scrollIntoView === 'function') {
-      match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      match.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' });
     }
   }, [activeAnchor, chunkState, highlight?.nonce]);
 

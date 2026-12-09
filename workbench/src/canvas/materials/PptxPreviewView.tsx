@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isImeComposing, preferredScrollBehavior } from '../../lib/a11y.ts';
 import type { CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { syncCompanionMarkdownCache } from '../../lib/materials/ooxml-cache.ts';
 import { classifyOoxmlError } from '../../lib/materials/ooxml-zip.ts';
@@ -137,6 +138,7 @@ export function PptxDeckBody({
                 event.stopPropagation();
                 if (event.key === 'Enter') {
                   event.preventDefault();
+                  if (isImeComposing(event)) return;
                   onApplyRangeDraft();
                 }
               }}
@@ -504,7 +506,7 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
         ? containerRef.current.querySelector<HTMLElement>(`[data-slide-number="${activeAnchor.slideNumber}"]`)
         : null);
     if (match && typeof match.scrollIntoView === 'function') {
-      match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      match.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' });
     }
   }, [activeAnchor, deck, highlight?.nonce]);
 
@@ -542,7 +544,7 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
     if (!containerRef.current) return;
     const target = containerRef.current.querySelector<HTMLElement>(`[data-slide-number="${slideNumber}"]`);
     if (target && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      target.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' });
     }
   };
 

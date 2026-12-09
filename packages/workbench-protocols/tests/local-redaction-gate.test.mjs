@@ -275,3 +275,81 @@ test('audience export media policy defaults includeRedactedMedia to false and al
   assert.deepEqual(optInOut.included.map((i) => i.id), ['img-redacted', 'doc-md']);
   assert.deepEqual(optInOut.excluded.map((i) => i.id), ['img-raw', 'img-unknown']);
 });
+
+test('evaluateLocalRedactionGate masks compact Chinese X号 IDs and role-prefixed names without false positives on technical prose', () => {
+  const sample = [
+    '登记信息：住院号ZY20260912，门诊号OP20261209，病历号: MRN-884120，学号202610482。',
+    '外文编号：MRN: 884120 | Subject ID: SUB-202601 | Member ID: MEM-99410 | Order ID: ORD-77881',
+    '人物记录：患者李女士，受试者王先生，患者张三，女，38岁，受试者姓名：张明，姓名：赵四 住院号ZY20260999。',
+    '保留项：手机号：13812345678（仍归类为 phone）；参数 FIGO 2+5、病灶 42×36mm、2号通道、型号A1、版本v2.1、2026年12月9号。',
+    '中性语句：患者病史显示无明显异常，患者病史：无异常，患者知情同意，患者家属沟通完成。',
+  ].join('\n');
+
+  const res = evaluateLocalRedactionGate({ text: sample });
+  assert.equal(res.changed, true);
+
+  // Sensitive compact IDs and role-prefixed names must be fully stripped
+  for (const leaked of [
+    'ZY20260912',
+    'OP20261209',
+    'MRN-884120',
+    '202610482',
+    '884120',
+    'SUB-202601',
+    'MEM-99410',
+    'ORD-77881',
+    '李女士',
+    '王先生',
+    '张三',
+    '张明',
+    '赵四',
+    'ZY20260999',
+    '13812345678',
+  ]) {
+    assert.equal(
+      res.redactedText.includes(leaked),
+      false,
+      `expected "${leaked}" to be redacted:\n${res.redactedText}`,
+    );
+  }
+
+  // Exact structural preservation around masked tokens
+  assert.match(res.redactedText, /住院号\[REDACTED_ID\]/);
+  assert.match(res.redactedText, /门诊号\[REDACTED_ID\]/);
+  assert.match(res.redactedText, /病历号: \[REDACTED_ID\]/);
+  assert.match(res.redactedText, /学号\[REDACTED_ID\]/);
+  assert.match(res.redactedText, /患者\[REDACTED_NAME\]，受试者\[REDACTED_NAME\]，患者\[REDACTED_NAME\]，女，38岁/);
+  assert.match(res.redactedText, /受试者姓名：\[REDACTED_NAME\]/);
+  assert.match(res.redactedText, /姓名：\[REDACTED_NAME\] 住院号\[REDACTED_ID\]/);
+  assert.match(res.redactedText, /手机号：\[REDACTED_PHONE\]/);
+
+  // Negative checks: scientific / technical labels and non-name role phrases stay untouched
+  for (const preserved of [
+    'FIGO 2+5',
+    '42×36mm',
+    '2号通道',
+    '型号A1',
+    '版本v2.1',
+    '2026年12月9号',
+    '患者病史显示无明显异常',
+    '患者病史：无异常',
+    '患者知情同意',
+    '患者家属沟通完成',
+  ]) {
+    assert.equal(
+      res.redactedText.includes(preserved),
+      true,
+      `expected non-PII "${preserved}" to remain untouched:\n${res.redactedText}`,
+    );
+  }
+
+  // Phone remains categorized as phone (not misclassified as gov-or-case-id)
+  const phoneMatch = res.matches.find((m) => m.category === 'phone');
+  assert.equal(phoneMatch?.count, 1);
+
+  // Strict idempotence on re-run
+  const second = evaluateLocalRedactionGate({ text: res.redactedText });
+  assert.equal(second.redactedText, res.redactedText);
+  assert.equal(second.changed, false);
+  assert.equal(second.redactedCount, 0);
+});

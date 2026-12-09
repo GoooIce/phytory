@@ -281,7 +281,7 @@ export function SpecReviewDeliveryPanel({
       },
       region.regionId,
     );
-    notify('success', `已将交付证据摘要「${brief.slug}」钉到画布展开态`);
+    notify('success', `已将交付证据摘要「${brief.slug}」钉到画布工作档`);
   };
 
   const handleOpenBriefInDrawer = () => {
@@ -684,7 +684,7 @@ export function DeliveryBriefDrawerPanel({
               },
               node.id,
             );
-            notify('success', `已将交付证据摘要「${brief.slug}」钉到画布展开态`);
+            notify('success', `已将交付证据摘要「${brief.slug}」钉到画布工作档`);
           },
         } : {})}
       />

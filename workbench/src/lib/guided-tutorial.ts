@@ -156,6 +156,8 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
     }),
     makeTutorialNode('tut-node-1-root', 'thought', { x: 80, y: 112 }, {
       isRoot: true,
+      displayTitle: '边界：缓存失效边界与重试策略',
+      titleSource: 'user',
       question: '如何整理当前缓存层的失效边界与重试策略？',
       response: '建议按三层边界拆分：内存热缓存采用短 TTL，本地 WAL 负责写入缓冲，对象存储作为冷备兜底。',
       summary: '三层缓存边界与重试分层建议。',
@@ -164,11 +166,13 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
     }),
     makeTutorialNode('tut-node-1-branch', 'thought', { x: 520, y: 112 }, {
       isBranch: true,
+      displayTitle: '对比：深度推理评估高并发锁冲突',
+      titleSource: 'user',
       question: '换用深度推理模型评估高并发锁冲突风险',
       response: '右键单卡可临时覆盖本节点模型，与主线并行对比不同模型的推理深度，并在卡头以轻量徽章标明覆盖。',
       summary: '单卡覆盖模型进行分支对比。',
       topic: '并发评估',
-      dshModel: 'harness/agent/deepseek-r1',
+      dshModel: 'deepseek-r1',
       dshTurnState: 'completed',
     }),
 
@@ -187,6 +191,8 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
     }),
     makeTutorialNode('tut-node-2-question', 'thought', { x: 1480, y: 112 }, {
       isBranch: true,
+      displayTitle: '梳理：接口契约易漏测边界场景',
+      titleSource: 'user',
       question: '结合左侧接口契约，梳理最容易漏测的边界场景',
       response: '拖入便签、文档或 CSV 表格后，连线即可自动成为提问上下文；也可点击引用资料卡底部「基于此引用资料提问」一键拉起追问。',
       summary: '连线引用本地资料发起定向追问。',
@@ -202,6 +208,8 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
       question: '3. 区域框与语义缩放',
     }),
     makeTutorialNode('tut-node-3-cluster-a', 'thought', { x: 80, y: 532 }, {
+      displayTitle: '方案：架构边界定稿',
+      titleSource: 'user',
       question: '阶段一：架构边界定稿',
       response: '将相关节点归入同一区域框，开启携带开关后可整组移动；缩小画布时区域框标题自动抬升为空间地标。',
       summary: '区域框归纳与概览档地标。',
@@ -210,6 +218,8 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
     }),
     makeTutorialNode('tut-node-3-cluster-b', 'thought', { x: 520, y: 532 }, {
       isBranch: true,
+      displayTitle: '验证：确定性门禁与验收',
+      titleSource: 'user',
       question: '阶段二：确定性门禁与验收',
       response: '在概览档快速浏览拓扑全局，放大回到工作档即可精读正文或点击「详情 / 全屏」深入审阅。',
       summary: '双档语义缩放与精读入口。',
@@ -225,6 +235,8 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
       question: '4. /技能、升格与组合视图',
     }),
     makeTutorialNode('tut-node-4-thought', 'thought', { x: 1040, y: 532 }, {
+      displayTitle: '方案：/to-spec 规格与组合视图',
+      titleSource: 'user',
       question: '/to-spec 将当前讨论沉淀为可验收规格并生成组合视图',
       response: '输入 / 可调用方法论与专项技能；右键任意思维节点可显式升格为工作项，保留原探索分支与溯源边。',
       summary: '斜杠技能与显式升格入口。',
@@ -232,6 +244,8 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
       dshTurnState: 'completed',
     }),
     makeTutorialNode('tut-node-4-composed', 'thought', { x: 1480, y: 532 }, {
+      displayTitle: '总结：架构评审组合视图',
+      titleSource: 'user',
       question: '架构评审组合视图',
       topic: '组合视图',
       canvasResearchView: makeTutorialComposedView(),

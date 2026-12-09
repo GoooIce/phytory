@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import { nodeDisplayTitle, noteText, type StepKind, type WorkbenchNode } from '../../lib/model.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
+import { isImeComposing } from '../../lib/a11y.ts';
 import { Icon, type IconName } from '../icons.tsx';
 import { KIND_LABEL } from '../node-meta.ts';
 import { OverviewCardShell, type OverviewAccentTone } from './OverviewCardShell.tsx';
@@ -555,7 +556,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             onBlur={commitAliasEdit}
             onKeyDown={(event) => {
               event.stopPropagation();
-              if (event.nativeEvent.isComposing || aliasComposingRef.current || event.nativeEvent.keyCode === 229) return;
+              if (isImeComposing(event, aliasComposingRef.current)) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
                 commitAliasEdit();
@@ -635,6 +636,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 }}
                 onKeyDown={(event) => {
                   event.stopPropagation();
+                  if (isImeComposing(event)) return;
                   if (event.key === 'Enter') {
                     event.preventDefault();
                     commitWorkspacePathDraft();
@@ -832,7 +834,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 onBlur={commitAliasEdit}
                 onKeyDown={(event) => {
                   event.stopPropagation();
-                  if (event.nativeEvent.isComposing || aliasComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (isImeComposing(event, aliasComposingRef.current)) return;
                   if (event.key === 'Enter') {
                     event.preventDefault();
                     commitAliasEdit();
@@ -1177,7 +1179,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       onBlur={commitAliasEdit}
                       onKeyDown={(event) => {
                         event.stopPropagation();
-                        if (event.nativeEvent.isComposing || aliasComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                        if (isImeComposing(event, aliasComposingRef.current)) return;
                         if (event.key === 'Enter') {
                           event.preventDefault();
                           commitAliasEdit();

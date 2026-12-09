@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { preferredScrollBehavior } from '../../lib/a11y.ts';
 import type { CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import {
   parseDocx,
@@ -497,7 +498,7 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
     if (!activeAnchor || !doc || !containerRef.current) return;
     const match = containerRef.current.querySelector<HTMLElement>('[data-source-highlight-match="true"]');
     if (match && typeof match.scrollIntoView === 'function') {
-      match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      match.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' });
     }
   }, [activeAnchor, doc, highlight?.nonce]);
 
@@ -532,7 +533,7 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
     const targets = [...containerRef.current.querySelectorAll<HTMLElement>('[data-heading-id]')];
     const match = targets.find((el) => el.dataset.headingId === headingId);
     if (match && typeof match.scrollIntoView === 'function') {
-      match.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      match.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' });
     }
   };
 

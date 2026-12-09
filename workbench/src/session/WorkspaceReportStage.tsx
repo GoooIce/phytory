@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { resolveTablistArrowTarget } from '../lib/a11y.ts';
 import type {
   FocusedEntityRef,
+  IsolatedPanelReadOnlyReturnEvent,
   ReportFilterDef,
   ReportFilterRangeValue,
   ReportFilterValue,
   ReportStageCard as ReportStageCardModel,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import type { IsolatedPanelImageExportResult } from '../lib/isolated-panel-export.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { AudienceExportDialog } from '../components/AudienceExportDialog.tsx';
 import {
@@ -55,11 +58,18 @@ export interface WorkspaceReportStageProps {
   canSendToCanvas?: boolean;
   handoffBanner?: WorkspaceReportStageHandoffBanner | null;
   onSendReportToCanvas: (card: ReportStageCardModel) => void;
+  onExportIsolatedPanelImage?: (
+    event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-export-image' }>,
+  ) => IsolatedPanelImageExportResult;
   onOpenCanvasNode?: (nodeId: string) => void;
   onReturnToSnapshotNode?: (nodeId: string) => void;
   onDismissHandoffBanner?: () => void;
   onEnterCanvasMode: () => void;
   onBindWorkspace: () => void;
+  /** Optional initial open state for the single AudienceExportDialog (SSR/UI testing). */
+  initialAudienceExportOpen?: boolean;
+  /** Optional initial redacted-media opt-in override (SSR/UI testing). */
+  initialIncludeRedactedMedia?: boolean;
 }
 
 const INLINE_SHARED_FILTER_LIMIT = 3;
@@ -344,11 +354,14 @@ export function WorkspaceReportStage({
   canSendToCanvas = true,
   handoffBanner = null,
   onSendReportToCanvas,
+  onExportIsolatedPanelImage,
   onOpenCanvasNode,
   onReturnToSnapshotNode,
   onDismissHandoffBanner,
   onEnterCanvasMode,
   onBindWorkspace,
+  initialAudienceExportOpen = false,
+  initialIncludeRedactedMedia,
 }: WorkspaceReportStageProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
@@ -379,7 +392,7 @@ export function WorkspaceReportStage({
   const domainReportPresets = useDomainReportPresets();
   const domainStageViews = useDomainStageViews();
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
-  const [presentationExportOpen, setPresentationExportOpen] = useState(false);
+  const [audienceExportOpen, setAudienceExportOpen] = useState(initialAudienceExportOpen);
   const presentToggleBtnRef = useRef<HTMLButtonElement>(null);
   const presentExitBtnRef = useRef<HTMLButtonElement>(null);
   const pendingPresentationFocusRef = useRef<'exit' | 'toggle' | null>(null);
@@ -474,6 +487,7 @@ export function WorkspaceReportStage({
     () => resolveVisibleStageCards(effectiveSlice, allCards),
     [effectiveSlice, allCards],
   );
+  const hasPresentableContent = visibleCards.length > 0;
 
   const effectiveSharedFilterDefs = useMemo(
     () => resolveEffectiveSharedFilterDefs(effectiveSlice),
@@ -640,9 +654,10 @@ export function WorkspaceReportStage({
       locale,
       sharedFilterDefs: effectiveSharedFilterDefs,
       onSendReportToCanvas,
+      onExportImage: onExportIsolatedPanelImage,
       transportRejection,
     }),
-    [handleStageIsolatedPanelReturn, workspaceId, locale, effectiveSharedFilterDefs, onSendReportToCanvas],
+    [handleStageIsolatedPanelReturn, workspaceId, locale, effectiveSharedFilterDefs, onSendReportToCanvas, onExportIsolatedPanelImage],
   );
 
   const handleFocusCard = (card: ReportStageCardModel) => {
@@ -650,14 +665,15 @@ export function WorkspaceReportStage({
   };
 
   const handleEnterPresentation = useCallback((targetCardId?: string) => {
+    if (!hasPresentableContent && !targetCardId) return;
     const resolvedReportId = targetCardId
       ?? focusedCard?.id
-      ?? selectPrimaryPresentationCardId(visibleCards)
-      ?? selectPrimaryPresentationCardId(allCards);
+      ?? selectPrimaryPresentationCardId(visibleCards);
+    if (!resolvedReportId) return;
     setPresentationMode(workspaceId, true, {
-      ...(resolvedReportId ? { reportId: resolvedReportId } : {}),
+      reportId: resolvedReportId,
     });
-  }, [focusedCard, visibleCards, allCards, setPresentationMode, workspaceId]);
+  }, [hasPresentableContent, focusedCard, visibleCards, setPresentationMode, workspaceId]);
 
   const handleExitPresentation = useCallback(() => {
     setPresentationMode(workspaceId, false);
@@ -720,7 +736,7 @@ export function WorkspaceReportStage({
                 type="button"
                 className="wb-toolbar-btn"
                 data-stage-presentation-export=""
-                onClick={() => setPresentationExportOpen(true)}
+                onClick={() => setAudienceExportOpen(true)}
               >
                 {isEn ? 'Export Brief' : '导出受众摘要'}
               </button>
@@ -747,6 +763,42 @@ export function WorkspaceReportStage({
           className="wb-report-stage-tabs"
           role="tablist"
           aria-label={isEn ? 'Report stage views and categories' : '报表台视角与分类'}
+          onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+            const orderedTabs: Array<
+              | { kind: 'view'; id: string }
+              | { kind: 'category'; id: StageCategory }
+            > = [
+              ...stageViews.map((view) => ({ kind: 'view' as const, id: view.id })),
+              { kind: 'category', id: 'overview' },
+              { kind: 'category', id: 'presets' },
+              { kind: 'category', id: 'artifacts' },
+              ...packFilterEntries.map((pack) => ({ kind: 'category' as const, id: `pack:${pack.packId}` as StageCategory })),
+            ];
+            const targetEl = event.target as HTMLElement;
+            const currentViewId = targetEl.dataset.reportStageViewTab;
+            const currentCatId = targetEl.dataset.reportStageTab;
+            const currentIndex = orderedTabs.findIndex((item) => (
+              item.kind === 'view' ? item.id === currentViewId : item.id === currentCatId
+            ));
+            const nextIndex = resolveTablistArrowTarget(event.key, currentIndex, orderedTabs.length);
+            if (nextIndex === null) return;
+            event.preventDefault();
+            const nextItem = orderedTabs[nextIndex];
+            if (nextItem.kind === 'view') {
+              setActiveStageView(workspaceId, nextItem.id);
+            } else {
+              setCategory(workspaceId, nextItem.id);
+            }
+            const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+              ? CSS.escape(nextItem.id)
+              : nextItem.id.replace(/["\\]/g, '\\$&');
+            const selector = nextItem.kind === 'view'
+              ? `[data-report-stage-view-tab="${escaped}"]`
+              : `[data-report-stage-tab="${escaped}"]`;
+            const nextBtn = event.currentTarget.querySelector<HTMLButtonElement>(selector);
+            nextBtn?.focus();
+            nextBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+          }}
         >
           <span className="wb-report-stage-kicker">
             {isEn ? 'Workspace Report Stage' : '工作区报表台'}
@@ -760,6 +812,7 @@ export function WorkspaceReportStage({
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
                 className={`wb-report-stage-tab wb-report-stage-tab--view${isActive ? ' is-active' : ''}`}
                 data-report-stage-view-tab={view.id}
                 onClick={() => setActiveStageView(workspaceId, view.id)}
@@ -783,6 +836,7 @@ export function WorkspaceReportStage({
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
                 className={`wb-report-stage-tab${isActive ? ' is-active' : ''}`}
                 data-report-stage-tab={key}
                 onClick={() => setCategory(workspaceId, key)}
@@ -801,6 +855,7 @@ export function WorkspaceReportStage({
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
                 className={`wb-report-stage-tab${isActive ? ' is-active' : ''}`}
                 data-report-stage-tab={key}
                 onClick={() => setCategory(workspaceId, key)}
@@ -830,7 +885,7 @@ export function WorkspaceReportStage({
                 className="wb-report-stale-pill"
                 data-analysis-index-badge=""
                 data-analysis-index-state={indexStatusState}
-                title={indexStaleTooltip || (isEn ? 'Source files changed; click to refresh status' : '原始文件已变更，点击刷新索引状态（不自动重算 ETL）')}
+                title={indexStaleTooltip || (isEn ? 'Source files changed; click to refresh status' : '原始文件已变更，点击刷新索引状态（不自动重建分析索引）')}
                 onClick={() => { void loadWorkspaceStage(workspaceId, { forceRefresh: true }); }}
               >
                 {indexStatusState === 'unavailable'
@@ -873,11 +928,17 @@ export function WorkspaceReportStage({
             className={`wb-toolbar-btn wb-report-stage-present-btn${presentationMode ? ' is-pressed' : ''}`}
             data-stage-presentation-toggle=""
             aria-pressed={presentationMode}
+            disabled={!presentationMode && !hasPresentableContent}
+            title={
+              !presentationMode && !hasPresentableContent
+                ? (isEn ? 'No reports or artifacts available to present' : '暂无可演示报表或产物')
+                : (isEn ? 'Presentation Mode' : '演示态')
+            }
             onClick={() => {
               if (presentationMode) {
                 pendingPresentationFocusRef.current = 'toggle';
                 handleExitPresentation();
-              } else {
+              } else if (hasPresentableContent) {
                 pendingPresentationFocusRef.current = 'exit';
                 handleEnterPresentation();
               }
@@ -885,14 +946,6 @@ export function WorkspaceReportStage({
           >
             <Icon name="fit" size={13} />
             <span>{isEn ? 'Presentation Mode' : '演示态'}</span>
-          </button>
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-session-return-canvas=""
-            onClick={onEnterCanvasMode}
-          >
-            {isEn ? 'Back to Canvas' : '返回画布'}
           </button>
         </div>
       </div>
@@ -1197,23 +1250,49 @@ export function WorkspaceReportStage({
         </div>
       ) : null}
 
-      {/* Non-blocking fail-closed Stage Action notices */}
-      {slice.fallbackNotices.length > 0 ? (
-        <div className="wb-report-fallback-notices" role="status" data-stage-fallback-notices="">
-          {slice.fallbackNotices.map((notice) => (
-            <div key={notice.id} className="wb-report-fallback-notice" data-stage-fallback-notice="">
-              <span>{notice.message}</span>
-              <button
-                type="button"
-                className="wb-report-foot-btn"
-                onClick={() => dismissFallbackNotice(workspaceId, notice.id)}
-              >
-                {isEn ? 'Dismiss' : '知道了'}
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {/* Non-blocking fail-closed Stage Action notices (deduplicated visually by notice key/message) */}
+      {slice.fallbackNotices.length > 0 ? (() => {
+        const uniqueNotices: typeof slice.fallbackNotices = [];
+        const seenNoticeKeys = new Map<string, number>();
+        for (const notice of slice.fallbackNotices) {
+          const key = notice.dedupeKey || `${notice.action ?? ''}::${notice.message}`;
+          const existingIdx = seenNoticeKeys.get(key);
+          if (existingIdx !== undefined) {
+            const existing = uniqueNotices[existingIdx];
+            uniqueNotices[existingIdx] = {
+              ...notice,
+              id: existing.id,
+              count: (existing.count ?? 1) + (notice.count ?? 1),
+            };
+          } else {
+            seenNoticeKeys.set(key, uniqueNotices.length);
+            uniqueNotices.push(notice);
+          }
+        }
+        return (
+          <div className="wb-report-fallback-notices" role="status" data-stage-fallback-notices="">
+            {uniqueNotices.map((notice) => (
+              <div key={notice.id} className="wb-report-fallback-notice" data-stage-fallback-notice="">
+                <span className="wb-report-fallback-message">
+                  <span>{notice.message}</span>
+                  {(notice.count ?? 1) > 1 ? (
+                    <span className="wb-report-fallback-count" data-stage-fallback-count={notice.count}>
+                      ×{notice.count}
+                    </span>
+                  ) : null}
+                </span>
+                <button
+                  type="button"
+                  className="wb-report-foot-btn"
+                  onClick={() => dismissFallbackNotice(workspaceId, notice.id)}
+                >
+                  {isEn ? 'Dismiss' : '知道了'}
+                </button>
+              </div>
+            ))}
+          </div>
+        );
+      })() : null}
 
       {/* Unbound workspace prompt */}
       {!workspaceId ? (
@@ -1314,12 +1393,9 @@ export function WorkspaceReportStage({
             presentationMode={presentationMode}
             locale={locale}
             onBack={() => focusReport(workspaceId, null)}
-            onEnterPresentation={() => {
-              pendingPresentationFocusRef.current = 'exit';
-              handleEnterPresentation(focusedCard.id);
-            }}
             onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
             onCite={() => handleCiteCard(focusedCard)}
+            onOpenAudienceExport={() => setAudienceExportOpen(true)}
             onSendToCanvas={() => onSendReportToCanvas(focusedCard)}
             onOpenCanvasNode={onOpenCanvasNode}
             onRefresh={() => handleRefreshSingleCard(focusedCard)}
@@ -1420,13 +1496,14 @@ export function WorkspaceReportStage({
       )}
 
       <AudienceExportDialog
-        open={presentationExportOpen}
+        open={audienceExportOpen}
         card={focusedCard ?? visibleCards[0] ?? null}
         locale={locale}
         workspaceId={workspaceId}
         focusedEntity={slice.focusedEntity}
         activeFilters={focusedCard ? (slice.filtersByReportId[focusedCard.id] ?? focusedCard.activeFilters) : slice.sharedFilters}
-        onClose={() => setPresentationExportOpen(false)}
+        initialIncludeRedactedMedia={initialIncludeRedactedMedia}
+        onClose={() => setAudienceExportOpen(false)}
       />
     </section>
   );

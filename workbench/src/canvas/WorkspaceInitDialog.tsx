@@ -162,7 +162,12 @@ export function WorkspaceInitDialog() {
       if (targetProjectId) {
         rememberCanvasWorkspace(targetProjectId, workspaceId);
       }
-      setPhytoryWorkspaceId(workspaceId);
+      if (live.route === 'session') {
+        live.setSessionModeWorkspace(workspaceId);
+      }
+      if (live.route !== 'session' || !live.phytoryWorkspaceId) {
+        setPhytoryWorkspaceId(workspaceId);
+      }
 
       if (initPhytory) {
         const snapshot = await initPhytoryWorkspaceApi(workspaceId);
@@ -189,10 +194,15 @@ export function WorkspaceInitDialog() {
     setBusy(true);
     setError(null);
     try {
-      if (projectId) {
-        rememberCanvasWorkspace(projectId, selectedWs);
+      if (live.route === 'session') {
+        live.setSessionModeWorkspace(selectedWs);
       }
-      setPhytoryWorkspaceId(selectedWs);
+      if (live.route !== 'session' || !live.phytoryWorkspaceId) {
+        if (projectId) {
+          rememberCanvasWorkspace(projectId, selectedWs);
+        }
+        setPhytoryWorkspaceId(selectedWs);
+      }
       if (initPhytory) {
         const snapshot = await initPhytoryWorkspaceApi(selectedWs);
         applyPhytorySnapshot(snapshot);

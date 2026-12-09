@@ -42,7 +42,7 @@ const TARGET_KIND_LABELS: Record<RetroTargetKind, string> = {
 
 function proposalStatusLabel(prop: RetroProposalItem): string {
   if (prop.applied) return '已原子回写';
-  if (prop.requiresSecondaryConfirmation) return '需二次确认';
+  if (prop.requiresSecondaryConfirmation) return '需边界确认';
   return '待勾选';
 }
 

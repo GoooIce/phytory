@@ -984,6 +984,7 @@ export function ReportStageCard({
       sharedFilters: resolvedCardSharedFilters,
       focusedEntity,
       excludeSemanticMissing: effectiveCardExcludeMissing,
+      compact: true,
       presentationMode: false,
       workspaceId,
       packId: card.packId,
@@ -1083,7 +1084,7 @@ export function ReportStageCard({
                 type="button"
                 className="wb-toolbar-btn"
                 data-report-card-bind-dataset={card.id}
-                onClick={() => useWorkbench.getState().setRoute('aux')}
+                onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
               >
                 {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
               </button>

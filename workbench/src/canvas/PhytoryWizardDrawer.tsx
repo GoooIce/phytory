@@ -389,7 +389,7 @@ export function PhytoryWizardDrawer() {
               </div>
 
               {bundle.definition.description ? (
-                <p style={{ margin: 0, color: '#57534e', fontSize: 12.5 }}>{bundle.definition.description}</p>
+                <p style={{ margin: 0, color: 'var(--color-ink-muted)', fontSize: 12.5 }}>{bundle.definition.description}</p>
               ) : null}
 
               <div className="wb-collab-row">
@@ -481,7 +481,7 @@ export function PhytoryWizardDrawer() {
                   </div>
 
                   {step.description ? (
-                    <p style={{ margin: 0, fontSize: 12, color: '#57534e', lineHeight: 1.45 }}>{step.description}</p>
+                    <p style={{ margin: 0, fontSize: 12, color: 'var(--color-ink-muted)', lineHeight: 1.45 }}>{step.description}</p>
                   ) : null}
 
                   {step.externalUrl ? (

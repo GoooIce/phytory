@@ -25,7 +25,7 @@ function triggerSourceLabel(routeKind: RouteKind, locale: WorkbenchLocale): stri
     return isEn ? 'Explicit / command' : '显式 / 指令直达';
   }
   if (routeKind === 'quick_task_narrow') {
-    return isEn ? 'Quick-task narrow match' : '快捷任务窄池匹配';
+    return isEn ? 'Auto-matched domain skill' : '按需自动匹配对应专业技能';
   }
   return isEn ? 'Per-turn auto match' : '本轮自动匹配';
 }
@@ -158,7 +158,7 @@ export function DynamicSkillMountStrip({
 
   if (phase === 'deciding') {
     const routeHint = state.routeKind === 'quick_task_narrow'
-      ? (isEn ? 'Narrow match' : '窄池精判')
+      ? (isEn ? 'Auto-matching domain skills' : '按需自动匹配对应专业技能')
       : (isEn ? 'Per-turn match' : '按轮匹配');
     return (
       <div

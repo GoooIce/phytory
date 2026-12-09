@@ -11,6 +11,7 @@ interface SessionModeUiHarness {
     boundWithPackGridHtml: string;
     boundNeutralGridHtml: string;
     unboundWorkspaceHtml: string;
+    emptyStageHtml: string;
     focusedViewHtml: string;
     chatWithReceiptsAndApprovalHtml: string;
     isolatedPanelUnsafeUrlHtml: string;
@@ -35,6 +36,11 @@ interface SessionModeUiHarness {
     otherKeyExited: boolean;
     openDetailsClosedOnly: boolean;
     openDetailsExited: boolean;
+    openDialogTargetExited: boolean;
+    openDialogTargetPrevented: boolean;
+    openDialogPathExited: boolean;
+    openDialogShadowRootExited: boolean;
+    openDialogDocumentExited: boolean;
   };
   testSplitUserPrompt: () => {
     stageContext: { view?: string; missingMode?: string; focusedEntity?: string; summaryLine: string } | null;
@@ -1043,6 +1049,16 @@ const harnessPromise = (async () => {
 
           useSessionStageStore.getState().setPresentationMode(wsT3, false);
 
+          // Empty stage scenario (0 preset reports, 0 artifacts): Presentation toggle must be disabled (#F7)
+          clearDomainExtensions();
+          const wsEmpty = 'ws-empty-stage';
+          useSessionStageStore.getState().seedCards(wsEmpty, []);
+          useSessionStageStore.getState().seedStageState(wsEmpty, { loadedOnce: true });
+          const emptyStageHtml = renderRoute(
+            {},
+            { sessionModeWorkspaceId: wsEmpty, sessionModeSessionId: null },
+          );
+
           clearDomainExtensions();
           useSessionStageStore.getState().reset();
           resetWorkbenchStore();
@@ -1051,6 +1067,7 @@ const harnessPromise = (async () => {
             boundWithPackGridHtml,
             boundNeutralGridHtml,
             unboundWorkspaceHtml,
+            emptyStageHtml,
             focusedViewHtml,
             chatWithReceiptsAndApprovalHtml,
             isolatedPanelUnsafeUrlHtml,
@@ -1152,6 +1169,93 @@ const harnessPromise = (async () => {
           () => { openDetailsExited = true; },
         );
 
+        let openDialogTargetExited = false;
+        let openDialogTargetPrevented = false;
+        handleStagePresentationKeyDown(
+          {
+            key: 'Escape',
+            defaultPrevented: false,
+            isComposing: false,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            target: {
+              closest(selector) {
+                return selector === 'dialog[open]' ? { open: true } : null;
+              },
+            },
+            preventDefault() { openDialogTargetPrevented = true; },
+          },
+          () => { openDialogTargetExited = true; },
+        );
+
+        let openDialogPathExited = false;
+        handleStagePresentationKeyDown(
+          {
+            key: 'Escape',
+            defaultPrevented: false,
+            isComposing: false,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            target: null,
+            composedPath: () => [{ tagName: 'DIALOG', open: true }],
+            preventDefault() {},
+          },
+          () => { openDialogPathExited = true; },
+        );
+
+        let openDialogShadowRootExited = false;
+        handleStagePresentationKeyDown(
+          {
+            key: 'Escape',
+            defaultPrevented: false,
+            isComposing: false,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            target: null,
+            preventDefault() {},
+          },
+          () => { openDialogShadowRootExited = true; },
+          {
+            root: {
+              querySelector(selector) {
+                return selector === 'dialog[open]' ? { open: true } : null;
+              },
+            },
+          },
+        );
+
+        const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          value: {
+            querySelector(selector) {
+              return selector === 'dialog[open]' ? { open: true } : null;
+            },
+          },
+        });
+        let openDialogDocumentExited = false;
+        try {
+          handleStagePresentationKeyDown(
+            {
+              key: 'Escape',
+              defaultPrevented: false,
+              isComposing: false,
+              metaKey: false,
+              ctrlKey: false,
+              altKey: false,
+              target: null,
+              preventDefault() {},
+            },
+            () => { openDialogDocumentExited = true; },
+          );
+        } finally {
+          if (prevDocDesc) Object.defineProperty(globalThis, 'document', prevDocDesc);
+          else Reflect.deleteProperty(globalThis, 'document');
+        }
+
         return {
           plainEscapeExited,
           plainEscapePrevented,
@@ -1160,6 +1264,11 @@ const harnessPromise = (async () => {
           otherKeyExited,
           openDetailsClosedOnly: fakeDetails.open === false,
           openDetailsExited,
+          openDialogTargetExited,
+          openDialogTargetPrevented,
+          openDialogPathExited,
+          openDialogShadowRootExited,
+          openDialogDocumentExited,
         };
       }
       export function testSplitUserPrompt() {
@@ -1193,6 +1302,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     boundWithPackGridHtml,
     boundNeutralGridHtml,
     unboundWorkspaceHtml,
+    emptyStageHtml,
     focusedViewHtml,
     chatWithReceiptsAndApprovalHtml,
     isolatedPanelUnsafeUrlHtml,
@@ -1251,6 +1361,11 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(focusedViewHtml, /data-report-focused-view="throughput-trend"/);
   assert.match(focusedViewHtml, /data-report-focused-back=""/);
   assert.match(focusedViewHtml, /← 返回总览网格/);
+  // #F6 chrome deduplication: no duplicate Present/Refresh buttons in focused header, and single AudienceExportDialog owned by stage
+  assert.doesNotMatch(focusedViewHtml, /data-report-focused-present=""/, 'duplicate 进入演示态 button must be removed from ReportFocusedView');
+  assert.doesNotMatch(focusedViewHtml, /data-report-focused-refresh=""/, 'duplicate 刷新 button must be removed from ReportFocusedView');
+  assert.equal((focusedViewHtml.match(/data-audience-export-dialog=""/g) ?? []).length, 1, 'WorkspaceReportStage must mount only a single AudienceExportDialog');
+  assert.doesNotMatch(boundWithPackGridHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from WorkspaceReportStage');
   assert.match(focusedViewHtml, /data-report-filter-bar=""/);
   assert.match(focusedViewHtml, /data-report-filter="window"/);
   assert.match(focusedViewHtml, /data-report-filter="only_errors"/);
@@ -1374,10 +1489,10 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(extendedStageActionsHtml, /data-focused-entity-agent-badge=""/);
   assert.match(extendedStageActionsHtml, /data-stage-fallback-notices=""/);
 
-  // Both grid card and focused view wire IsolatedDomainPanel 4-event return bridge with sandbox="allow-scripts"
-  assert.match(boundWithPackGridHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas,stage-presentation"/);
+  // Both grid card and focused view wire IsolatedDomainPanel 5-event return bridge with sandbox="allow-scripts"
+  assert.match(boundWithPackGridHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas,stage-presentation,stage-export-image"/);
   assert.match(focusedIsolatedPanelHtml, /data-isolated-domain-panel="mini-net-card"/);
-  assert.match(focusedIsolatedPanelHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas,stage-presentation"/);
+  assert.match(focusedIsolatedPanelHtml, /data-isolated-return-bridge="stage-select,stage-cite,stage-send-canvas,stage-presentation,stage-export-image"/);
   assert.match(focusedIsolatedPanelHtml, /sandbox="allow-scripts"/);
 
   // 10b. Workspace Report Stage Presentation Mode (ADR-0022): toolbar toggle, compact presentation top bar, CSS-only hide preserving iframe & chat draft, Escape helper
@@ -1407,6 +1522,10 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(presentationAppShellHtml, /data-stage-presentation="on"/);
   assert.match(presentationAppShellHtml, /data-workbench-presentation="off"/);
 
+  // Empty stage disables Presentation Mode toggle with helpful localized title (#F7)
+  assert.match(emptyStageHtml, /data-stage-presentation-toggle=""[^>]*disabled=""/);
+  assert.match(emptyStageHtml, /title="暂无可演示报表或产物"/);
+
   const escCheck = harness.testPresentationEscape();
   assert.equal(escCheck.plainEscapeExited, true);
   assert.equal(escCheck.plainEscapePrevented, true);
@@ -1415,6 +1534,11 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.equal(escCheck.otherKeyExited, false);
   assert.equal(escCheck.openDetailsClosedOnly, true);
   assert.equal(escCheck.openDetailsExited, false);
+  assert.equal(escCheck.openDialogTargetExited, false);
+  assert.equal(escCheck.openDialogTargetPrevented, false);
+  assert.equal(escCheck.openDialogPathExited, false);
+  assert.equal(escCheck.openDialogShadowRootExited, false);
+  assert.equal(escCheck.openDialogDocumentExited, false);
 
   // Pending draftPrompt from phytory:stage-cite NEVER silently overwrites existing user draft
   assert.match(nonOverwritingPrefillHtml, /用户正在编写的未发送草稿/);
@@ -1436,6 +1560,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     boundWithPackGridHtml,
     boundNeutralGridHtml,
     unboundWorkspaceHtml,
+    emptyStageHtml,
     focusedViewHtml,
     chatWithReceiptsAndApprovalHtml,
     isolatedPanelUnsafeUrlHtml,

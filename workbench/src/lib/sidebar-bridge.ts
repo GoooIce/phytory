@@ -20,7 +20,7 @@ import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import { resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
 import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
-import type { WorkbenchRoute } from './ui-slice.ts';
+import { isLedgerWorkbenchRoute, type WorkbenchRoute } from './ui-slice.ts';
 
 /** The host sidebar reads only this projection; it never touches the graph. */
 export interface SidebarProject {
@@ -39,6 +39,7 @@ export interface SidebarProjectsSnapshot {
   activeTitleSource: TitleSource | null;
   activeTitleLocked: boolean;
   source: 'project' | 'corpus' | 'share';
+  tutorialActive?: boolean;
   readOnly: boolean;
   switchingProject: boolean;
   route?: WorkbenchRoute;
@@ -91,6 +92,7 @@ export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
       activeTitleSource: state.projectTitleSource,
       activeTitleLocked: state.projectTitleLocked,
       source: state.source ?? 'corpus',
+      tutorialActive: state.tutorialActive === true,
       readOnly: state.readOnly || state.projectRecovery !== null,
       switchingProject: state.switchingProject,
       route: state.route,
@@ -168,9 +170,14 @@ export function setSidebarWorkspaceFilter(workspaceId: string): void {
 }
 
 function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
-  if (state.route !== 'session') return false;
-  const slice = useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(state.sessionModeWorkspaceId)];
-  return slice?.presentationMode === true;
+  if (state.route === 'session') {
+    const slice = useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(state.sessionModeWorkspaceId)];
+    return slice?.presentationMode === true;
+  }
+  if (isLedgerWorkbenchRoute(state.route)) {
+    return state.ledgerPresentationMode === true;
+  }
+  return false;
 }
 
 export function readWorkbenchMode(): WorkbenchModeSnapshot {
@@ -194,6 +201,7 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
       || state.sessionModeWorkspaceId !== previous.sessionModeWorkspaceId
       || state.sidebarWorkspaceFilter !== previous.sidebarWorkspaceFilter
       || state.reading.session?.id !== previous.reading.session?.id
+      || state.ledgerPresentationMode !== previous.ledgerPresentationMode
       || nextStagePresentation !== lastStagePresentation
     ) {
       lastStagePresentation = nextStagePresentation;
@@ -220,9 +228,14 @@ export async function createSidebarCanvas(name?: string): Promise<string | null>
   const isCustomName = trimmed !== '' && trimmed !== DEFAULT_CANVAS_TITLE;
   const createOptions = isCustomName ? { source: 'user' as const, locked: true } : {};
   const state = useWorkbench.getState();
-  if (state.ready) return state.createCanvas(name, createOptions);
+  if (state.ready) {
+    const id = await state.createCanvas(name, createOptions);
+    if (id !== null) openSidebarCanvas();
+    return id;
+  }
   const id = await createWorkbenchProject(name, createOptions);
   await setActiveProject(id);
+  openSidebarCanvas();
   return id;
 }
 
@@ -274,6 +287,7 @@ export function subscribeSidebarProjects(listener: () => void): () => void {
     if (
       state.ready !== previous.ready
       || state.source !== previous.source
+      || state.tutorialActive !== previous.tutorialActive
       || state.projects !== previous.projects
       || state.projectId !== previous.projectId
       || state.projectName !== previous.projectName
@@ -358,6 +372,48 @@ export function subscribeWorkbenchTheme(listener: (theme: WorkbenchTheme) => voi
   });
 }
 
+const sidebarSearchFocusListeners = new Set<() => void>();
+
+export function subscribeSidebarSearchFocus(listener: () => void): () => void {
+  sidebarSearchFocusListeners.add(listener);
+  return () => {
+    sidebarSearchFocusListeners.delete(listener);
+  };
+}
+
+/** Expand the host sidebar if collapsed and focus `#td-sidebar-search` without switching routes. */
+export function focusSidebarSearch(): boolean {
+  if (sidebarSearchFocusListeners.size > 0) {
+    let handled = false;
+    for (const listener of sidebarSearchFocusListeners) {
+      try {
+        listener();
+        handled = true;
+      } catch {
+        /* ignore listener errors */
+      }
+    }
+    return handled;
+  }
+  let dispatched = false;
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('wb-focus-sidebar-search'));
+    dispatched = true;
+  }
+  if (typeof document !== 'undefined') {
+    const input = document.getElementById?.('td-sidebar-search')
+      ?? document.querySelector?.<HTMLElement>('[data-td-workspaces-search]');
+    if (input && typeof input.focus === 'function') {
+      input.focus();
+      if ('select' in input && typeof (input as HTMLInputElement).select === 'function') {
+        (input as HTMLInputElement).select();
+      }
+      return true;
+    }
+  }
+  return dispatched;
+}
+
 export const sidebarBridge = {
   sessionLabel,
   snapshot: readSidebarProjects,
@@ -366,6 +422,8 @@ export const sidebarBridge = {
   openSessionMode: openSidebarSessionMode,
   createSessionInMode,
   setWorkspaceFilter: setSidebarWorkspaceFilter,
+  focusSidebarSearch,
+  subscribeSidebarSearchFocus,
   readWorkbenchMode,
   subscribeWorkbenchMode,
   readTheme: readWorkbenchTheme,

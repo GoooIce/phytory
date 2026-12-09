@@ -64,6 +64,13 @@ interface DualModeHarness {
         workspaceFilter: string;
         stagePresentation: boolean;
       };
+      modeDuringEmptyStageAttempt: {
+        route: string;
+        sessionId: string | null;
+        workspaceId: string | null;
+        workspaceFilter: string;
+        stagePresentation: boolean;
+      };
       modeDuringPresentation: {
         route: string;
         sessionId: string | null;
@@ -78,7 +85,22 @@ interface DualModeHarness {
         workspaceFilter: string;
         stagePresentation: boolean;
       };
+      modeDuringLedgerPresentation: {
+        route: string;
+        sessionId: string | null;
+        workspaceId: string | null;
+        workspaceFilter: string;
+        stagePresentation: boolean;
+      };
+      modeAfterExitLedgerPresentation: {
+        route: string;
+        sessionId: string | null;
+        workspaceId: string | null;
+        workspaceFilter: string;
+        stagePresentation: boolean;
+      };
       presentNotificationsDelta: number;
+      ledgerPresentNotificationsDelta: number;
     };
     shortcutChecks: {
       cmd2Route: string;
@@ -97,6 +119,7 @@ interface DualModeHarness {
     sessionBoundWithPackHtml: string;
     sessionUnboundHtml: string;
     withLedgerExtensionHtml: string;
+    ledgerPresentationHtml: string;
   };
 }
 
@@ -316,9 +339,13 @@ const harnessPromise = (async () => {
           sidebarBridge.createSessionInMode('ws-cache');
           const modeAfterCreateNew = sidebarBridge.readWorkbenchMode();
 
+          // Empty stage refuses to enter Presentation Mode (#F7)
+          useSessionStageStore.getState().setPresentationMode('ws-cache', true);
+          const modeDuringEmptyStageAttempt = sidebarBridge.readWorkbenchMode();
+
           // Stage Presentation Mode updates WorkbenchModeSnapshot.stagePresentation and triggers subscribeWorkbenchMode
           const notificationsBeforePresent = modeNotifications;
-          useSessionStageStore.getState().setPresentationMode('ws-cache', true);
+          useSessionStageStore.getState().setPresentationMode('ws-cache', true, { reportId: 'report-1' });
           const modeDuringPresentation = sidebarBridge.readWorkbenchMode();
           const notificationsAfterEnterPresent = modeNotifications;
 
@@ -326,6 +353,15 @@ const harnessPromise = (async () => {
           sidebarBridge.openCanvas();
           const modeAfterLeaveSession = sidebarBridge.readWorkbenchMode();
           useSessionStageStore.getState().setPresentationMode('ws-cache', false);
+
+          // Extension Panel Presentation Mode (#F7) propagates through sidebarBridge so outer dsh sidebar collapses
+          useWorkbench.getState().setRoute('panel-ledger' as any);
+          const notificationsBeforeLedgerPresent = modeNotifications;
+          useWorkbench.getState().setLedgerPresentationMode(true);
+          const modeDuringLedgerPresentation = sidebarBridge.readWorkbenchMode();
+          const notificationsAfterLedgerPresent = modeNotifications;
+          useWorkbench.getState().enterCanvasMode();
+          const modeAfterExitLedgerPresentation = sidebarBridge.readWorkbenchMode();
           offMode();
 
           // 6. Global keyboard shortcuts Cmd/Ctrl+1 & Cmd/Ctrl+2
@@ -379,9 +415,13 @@ const harnessPromise = (async () => {
               modeAfterFilterInSession,
               modeAfterFilterInCanvas,
               modeAfterCreateNew,
+              modeDuringEmptyStageAttempt,
               modeDuringPresentation,
               modeAfterLeaveSession,
+              modeDuringLedgerPresentation,
+              modeAfterExitLedgerPresentation,
               presentNotificationsDelta: notificationsAfterEnterPresent - notificationsBeforePresent,
+              ledgerPresentNotificationsDelta: notificationsAfterLedgerPresent - notificationsBeforeLedgerPresent,
             },
             shortcutChecks: {
               cmd2Route,
@@ -481,6 +521,16 @@ const harnessPromise = (async () => {
             { ...baseState, route: 'session', sessionModeWorkspaceId: 'ws-perf', sessionModeSessionId: 'sess-1' },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
+          const ledgerPresentationHtml = withWorkbenchSsrState(
+            {
+              ...baseState,
+              route: 'panel-ledger',
+              ledgerPresentationMode: true,
+              sessionModeWorkspaceId: 'ws-perf',
+              sessionModeSessionId: 'sess-1',
+            },
+            () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
 
           clearDomainExtensions();
           return {
@@ -489,6 +539,7 @@ const harnessPromise = (async () => {
             sessionBoundWithPackHtml,
             sessionUnboundHtml,
             withLedgerExtensionHtml,
+            ledgerPresentationHtml,
           };
         });
       }
@@ -562,6 +613,7 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     workspaceFilter: 'ws-cache',
     stagePresentation: false,
   });
+  assert.equal(result.bridgeChecks.modeDuringEmptyStageAttempt.stagePresentation, false);
   assert.equal(result.bridgeChecks.presentNotificationsDelta, 1);
   assert.deepEqual(result.bridgeChecks.modeDuringPresentation, {
     route: 'session',
@@ -572,6 +624,11 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
   });
   assert.equal(result.bridgeChecks.modeAfterLeaveSession.route, 'canvas');
   assert.equal(result.bridgeChecks.modeAfterLeaveSession.stagePresentation, false);
+  assert.equal(result.bridgeChecks.ledgerPresentNotificationsDelta, 1);
+  assert.equal(result.bridgeChecks.modeDuringLedgerPresentation.route, 'panel-ledger');
+  assert.equal(result.bridgeChecks.modeDuringLedgerPresentation.stagePresentation, true);
+  assert.equal(result.bridgeChecks.modeAfterExitLedgerPresentation.route, 'canvas');
+  assert.equal(result.bridgeChecks.modeAfterExitLedgerPresentation.stagePresentation, false);
 
   assert.equal(result.shortcutChecks.cmd2Route, 'session');
   assert.equal(result.shortcutChecks.cmd2Prevented, true);
@@ -598,6 +655,7 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
     sessionBoundWithPackHtml,
     sessionUnboundHtml,
     withLedgerExtensionHtml,
+    ledgerPresentationHtml,
   } = harness.renderHeaderAndSessionViews();
 
   const headerOf = (html: string) => html.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
@@ -612,21 +670,25 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
   assert.match(canvasHeader, /data-header-workspace-chip=""/);
   assert.doesNotMatch(canvasHeader, /avatar|person/i, 'header must not render a far-right user avatar placeholder');
 
-  // 2. Session mode header (bound, MIT base): identity strip replaces canvas title/chip with 工作区：<name> + MIT 通用底座
+  // 2. Session mode header (bound, general workbench): identity strip replaces canvas title/chip with 工作区：<name> + 通用工作台
   const sessionBaseHeader = headerOf(sessionBoundBaseHtml);
   assert.match(sessionBaseHeader, /data-session-header-identity=""/);
   assert.match(sessionBaseHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="bound"/);
   assert.match(sessionBaseHeader, /工作区：实验性能分析/);
-  assert.match(sessionBaseHeader, /data-session-header-pack-pill=""[^>]*data-session-preset-count="0"[^>]*>MIT 通用底座<\/span>/);
+  assert.match(sessionBaseHeader, /data-session-header-pack-pill=""[^>]*data-session-preset-count="0"[^>]*>通用工作台<\/span>/);
   assert.doesNotMatch(sessionBaseHeader, /data-header-workspace-chip=""/, 'Canvas WorkspaceBindingChip must swap out in Session Mode');
   assert.match(sessionBoundBaseHtml, /data-session-mode-route=""/);
   assert.match(sessionBoundBaseHtml, /data-workspace-report-stage=""/);
   assert.match(sessionBoundBaseHtml, /data-session-chat-pane=""/);
   assert.match(sessionBoundBaseHtml, /data-session-chat-active-id="sess-1"/);
 
-  // 3. Session mode header + stage with domain pack reportPresets
+  // 3. Session mode header + stage with domain pack reportPresets (#F6 deduplicated chrome)
   const sessionPackHeader = headerOf(sessionBoundWithPackHtml);
-  assert.match(sessionPackHeader, /指标分析扩展包 · 2 预设报表/);
+  assert.match(sessionPackHeader, /data-session-header-pack-pill=""[^>]*>指标分析扩展包<\/span>/);
+  assert.doesNotMatch(sessionPackHeader, /预设报表|preset reports/i, 'header must not repeat preset report counts');
+  assert.doesNotMatch(sessionPackHeader, /wb-status--on-session/, 'duplicate wb-status--on-session block must be removed');
+  assert.doesNotMatch(sessionBoundWithPackHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from report stage');
+  assert.equal((sessionBoundWithPackHtml.match(/data-report-stage-preset-count="2"/g) ?? []).length, 1, 'exactly one authoritative preset count badge');
   assert.match(sessionBoundWithPackHtml, /data-report-preset-card="throughput-trend"/);
   assert.match(sessionBoundWithPackHtml, /批次吞吐与失败率趋势/);
   assert.match(sessionBoundWithPackHtml, /data-report-preset-card="tail-latency"/);
@@ -641,8 +703,15 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
   const ledgerHeader = headerOf(withLedgerExtensionHtml);
   assert.match(ledgerHeader, /data-workbench-primary-tab="ledger"[^>]*>扩展面板<\/button>/);
 
+  // 5b. Extension Panel Presentation Mode renders non-overlapping top strip (#F7)
+  assert.match(ledgerPresentationHtml, /class="wb-shell is-stage-presenting"/);
+  assert.match(ledgerPresentationHtml, /data-ledger-presentation-bar=""/);
+  assert.match(ledgerPresentationHtml, /演示态 · 仅用于结构展示/);
+  assert.match(ledgerPresentationHtml, /data-ledger-presentation-exit=""[^>]*>退出全幅演示 \(Esc\)</);
+  assert.doesNotMatch(ledgerPresentationHtml, /class="wb-presentation-exit"/, 'floating overlay exit button must be replaced by non-overlapping top bar');
+
   // 6. Strict zero CopilotKit / A2UI brand leakage across all rendered views
-  for (const html of [canvasHtml, sessionBoundBaseHtml, sessionBoundWithPackHtml, sessionUnboundHtml, withLedgerExtensionHtml]) {
+  for (const html of [canvasHtml, sessionBoundBaseHtml, sessionBoundWithPackHtml, sessionUnboundHtml, withLedgerExtensionHtml, ledgerPresentationHtml]) {
     assert.doesNotMatch(html, /CopilotKit|A2UI/i, 'rendered workbench UI must never expose CopilotKit or A2UI brand strings');
   }
 });

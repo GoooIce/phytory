@@ -13,6 +13,7 @@ import type {
   ReportStageCard,
   StageContextChipPayload,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import type { IsolatedPanelImageExportResult } from '../isolated-panel-export.ts';
 import type {
   EvaluatedAnalysisIndex,
   HydratedStageViewDef,
@@ -80,6 +81,9 @@ export interface StageFallbackNotice {
   id: string;
   message: string;
   action?: string;
+  panelId?: string;
+  dedupeKey?: string;
+  count?: number;
   at: number;
 }
 
@@ -213,6 +217,7 @@ export interface IsolatedPanelInitPayload {
   excludeSemanticMissing: boolean | undefined;
   readOnly: true;
   focused?: true;
+  compact?: boolean;
   presentationMode?: boolean;
   workspaceId?: string;
   assetBases?: ConfinedAssetBases;
@@ -232,6 +237,10 @@ export interface HandleIsolatedPanelReturnOptions {
   sharedFilterDefs?: readonly ReportFilterDef[];
   /** Optional handoff callback invoked with the protocol-normalized card for `phytory:stage-send-canvas`. */
   onSendReportToCanvas?: (card: ReportStageCard) => void;
+  /** Optional host-mediated PNG export callback invoked for `phytory:stage-export-image`. */
+  onExportImage?: (
+    event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-export-image' }>,
+  ) => IsolatedPanelImageExportResult;
   /** Whether `phytory:stage-select` refreshes subscribed visible cards (defaults to `true`). */
   refresh?: boolean;
   /** Transport-level rejection reported by the iframe adapter (e.g., unauthorized origin). */
@@ -243,6 +252,7 @@ export type HandleIsolatedPanelReturnResult =
       handled: true;
       event: IsolatedPanelReadOnlyReturnEvent;
       snapshotCard?: ReportStageCard;
+      exportResult?: IsolatedPanelImageExportResult;
     }
   | {
       handled: false;
@@ -300,6 +310,7 @@ export interface WorkspaceStageSlice {
 
 export interface SessionStageStoreState {
   byWorkspace: Record<string, WorkspaceStageSlice>;
+  lockedTitleBySession: Record<string, boolean>;
   lastCanvasHandoff: {
     kind: 'report' | 'turn';
     workspaceId: string | null;
@@ -379,7 +390,7 @@ export interface SessionStageStoreState {
   consumeComposerPrefillDraft: (workspaceId: string | null, id?: string) => void;
   recordFallbackNotice: (
     workspaceId: string | null,
-    notice: { message: string; action?: string },
+    notice: { message: string; action?: string; panelId?: string; dedupeKey?: string },
   ) => StageFallbackNotice;
   handleIsolatedPanelReturn: (
     workspaceId: string | null,
@@ -477,6 +488,8 @@ export interface SessionStageStoreState {
     deduplicated?: boolean;
   }) => void;
   clearCanvasHandoff: () => void;
+  setSessionTitleLocked: (sessionKey: string, locked: boolean) => void;
+  toggleSessionTitleLocked: (sessionKey: string) => void;
   reset: () => void;
 }
 

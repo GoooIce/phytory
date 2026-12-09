@@ -10,6 +10,43 @@ export const UI_SLICE_KEY = 'thoughtdag.workbench.ui';
 export const ROUTES = ['canvas', 'session', 'aux'] as const;
 export type WorkbenchRoute = (typeof ROUTES)[number];
 
+export const SETTINGS_CATEGORIES = [
+  'all',
+  'models-workspace',
+  'packs',
+  'appearance',
+  'advanced',
+] as const;
+export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
+
+export const SETTINGS_SECTION_CATEGORY: Readonly<Record<string, Exclude<SettingsCategory, 'all'>>> = Object.freeze({
+  models: 'models-workspace',
+  keys: 'models-workspace',
+  'workspace-conventions': 'models-workspace',
+  roles: 'models-workspace',
+  'execution-budget': 'models-workspace',
+  'auto-titling': 'models-workspace',
+  'desktop-domain-packs': 'packs',
+  'desktop-release': 'packs',
+  appearance: 'appearance',
+  notifications: 'appearance',
+  presentation: 'appearance',
+  tutorial: 'appearance',
+  data: 'appearance',
+  operations: 'appearance',
+  brand: 'appearance',
+  'card-interactive-view': 'advanced',
+  diagnostics: 'advanced',
+});
+
+export function isSettingsCategory(value: unknown): value is SettingsCategory {
+  return typeof value === 'string' && (SETTINGS_CATEGORIES as readonly string[]).includes(value);
+}
+
+export function resolveSettingsSectionCategory(section: string): SettingsCategory {
+  return SETTINGS_SECTION_CATEGORY[section] ?? 'all';
+}
+
 export interface WorkbenchViewport {
   x: number;
   y: number;
@@ -66,6 +103,18 @@ export function isWorkbenchRoute(value: unknown): value is WorkbenchRoute {
 export function normalizeWorkbenchRoute(value: unknown): WorkbenchRoute | null {
   if (value === 'sessions') return 'session';
   return isWorkbenchRoute(value) ? value : null;
+}
+
+/** True when `route` targets a dynamically registered domain extension panel (ledger route). */
+export function isLedgerWorkbenchRoute(route: unknown): boolean {
+  return (
+    typeof route === 'string'
+    && route.trim() !== ''
+    && route !== 'canvas'
+    && route !== 'session'
+    && route !== 'sessions'
+    && route !== 'aux'
+  );
 }
 
 function finiteNumber(value: unknown): number | null {
