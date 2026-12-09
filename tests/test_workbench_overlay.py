@@ -75,6 +75,32 @@ def test_base_overlay_supports_desktop_persistence_extensions_and_extra_patches(
     }
 
 
+def test_base_overlay_supports_python_bin_and_default_python_args():
+    from pipeline import workbench_overlay
+
+    with_default_args = workbench_overlay.build_base_overlay(python_bin="/usr/bin/python3")
+    host_default = next(
+        entry["insert"][0]
+        for entry in with_default_args
+        if "insert" in entry and entry["insert"][0]["id"] == "thoughtdag"
+    )
+    assert host_default["config"]["python"] == "/usr/bin/python3"
+    assert host_default["config"]["pythonBin"] == "/usr/bin/python3"
+    assert host_default["config"]["pythonArgs"] == ["-s", "-B", "-E"]
+
+    with_custom_args = workbench_overlay.build_base_overlay(
+        python_bin="/opt/py/bin/python",
+        python_args=("-I", "-B"),
+    )
+    host_custom = next(
+        entry["insert"][0]
+        for entry in with_custom_args
+        if "insert" in entry and entry["insert"][0]["id"] == "thoughtdag"
+    )
+    assert host_custom["config"]["pythonBin"] == "/opt/py/bin/python"
+    assert host_custom["config"]["pythonArgs"] == ["-I", "-B"]
+
+
 def test_workbench_launcher_cli_writes_overlay(tmp_path, capsys):
     from pipeline import workbench_launcher
 

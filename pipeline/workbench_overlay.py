@@ -1,4 +1,11 @@
-"""Neutral Phytory base overlay builder and writer (ADR 0040 / ADR 0041)."""
+"""Neutral Phytory bare dev-web overlay builder and writer (ADR 0040 / ADR 0041).
+
+Scoped strictly to pure-Python bare dev-web launches without Domain Packs (so
+`check-python` remains isolated without Node subprocesses). Desktop
+(`apps/desktop/src/runtime-overlay.mjs`) and Domain-Pack Preview Web
+(`scripts/preview_domain_pack.mjs`) share the canonical Node ESM overlay builder
+at `packages/workbench-protocols/src/dsh-runtime-overlay.mjs`.
+"""
 from __future__ import annotations
 
 import copy
@@ -9,6 +16,7 @@ from typing import Any, Sequence
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HOST_ENTRY = PROJECT_ROOT / "workbench" / "dsh" / "index.mjs"
 DEFAULT_HMR_ROOTS = ("workbench/dsh", "packages/workbench-protocols/src")
+DEFAULT_PYTHON_ARGS = ("-s", "-B", "-E")
 
 
 def build_base_overlay(
@@ -20,6 +28,8 @@ def build_base_overlay(
     shared_canvases: bool = False,
     desktop_persistence: bool = False,
     state_dir: str | Path | None = None,
+    python_bin: str | Path | None = None,
+    python_args: Sequence[str] | None = None,
     domain_extensions: Sequence[dict[str, Any]] = (),
     enable_hmr: bool = True,
     hmr_base: str | Path = PROJECT_ROOT,
@@ -45,6 +55,17 @@ def build_base_overlay(
         host_config["desktopPersistence"] = True
     if state_dir is not None:
         host_config["stateDir"] = str(state_dir)
+    if python_bin is not None and str(python_bin).strip():
+        resolved_python = str(python_bin).strip()
+        host_config["python"] = resolved_python
+        host_config["pythonBin"] = resolved_python
+        host_config["pythonArgs"] = (
+            [str(arg) for arg in python_args]
+            if python_args is not None
+            else list(DEFAULT_PYTHON_ARGS)
+        )
+    elif python_args is not None:
+        host_config["pythonArgs"] = [str(arg) for arg in python_args]
     if domain_extensions:
         host_config["domainExtensions"] = copy.deepcopy(list(domain_extensions))
 
@@ -110,6 +131,7 @@ def generate_base_overlay(path: str | Path, **kwargs: Any) -> Path:
 __all__ = [
     "DEFAULT_HOST_ENTRY",
     "DEFAULT_HMR_ROOTS",
+    "DEFAULT_PYTHON_ARGS",
     "build_base_overlay",
     "generate_base_overlay",
 ]
