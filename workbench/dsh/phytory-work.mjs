@@ -14,6 +14,7 @@ import {
   fence,
   openWithSystemDefault,
   readJsonBody,
+  resolveSafeWorkspaceFile,
   resolveWorkspace,
   safeService,
   sendJson as send,
@@ -34,7 +35,6 @@ import {
   getWorkspaceGitInfo,
   initPhytoryWorkspace,
   isPhytoryInitialized,
-  resolveSafeWorkspaceFile,
   updateWorkItem,
 } from './phytory-store.mjs'
 import { createPhytoryRecursiveWatcher } from './phytory-watcher.mjs'
@@ -283,20 +283,22 @@ export function createPhytoryWorkHandler(ctx, config = {}) {
         const body = await readJsonBody(req)
         const workspaceId = validateWorkspaceId(body.workspaceId)
         const workspace = resolveWorkspace(ctx, workspaceId)
-        const resolved = await resolveSafeWorkspaceFile(workspace.path, body.relativePath)
+        const resolved = await resolveSafeWorkspaceFile(workspace.path, body.relativePath, {
+          fieldName: 'relativePath',
+        })
         const openResult = typeof config.openFile === 'function'
           ? await config.openFile({
               workspaceId,
               workspacePath: resolved.workspaceReal,
-              relativePath: resolved.relativePath,
-              absolutePath: resolved.targetPath,
+              relativePath: resolved.normalizedPath,
+              absolutePath: resolved.targetReal,
             })
-          : await openWithSystemDefault(resolved.targetPath)
+          : await openWithSystemDefault(resolved.targetReal)
         return send(res, 200, {
           ok: true,
           workspaceId,
-          relativePath: resolved.relativePath,
-          absolutePath: resolved.targetPath,
+          relativePath: resolved.normalizedPath,
+          absolutePath: resolved.targetReal,
           opened: openResult?.opened !== false,
         })
       }

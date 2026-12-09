@@ -22,8 +22,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { lstat, readFile, realpath, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { lstat, readFile, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   CONFINED_ASSET_ALLOWED_METHODS,
@@ -35,6 +35,11 @@ import {
 } from '../../packages/workbench-protocols/src/confined-asset-contract.mjs'
 import { readConfinedRootAsset } from '../../packages/workbench-protocols/src/confined-asset-fs.mjs'
 import { DESKTOP_SIDECAR_STATUSES } from '../../packages/workbench-protocols/src/desktop-ipc-contract.mjs'
+import {
+  SYMLINK_POLICIES,
+  readConfinedFile,
+  resolveConfinedPath,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import {
   DOMAIN_INDEX_MAX_BYTES,
   DOMAIN_SKILL_MAX_ROUTE_SUMMARY_CHARS,
@@ -421,20 +426,15 @@ function assertSafeRelativePackPath(relPath) {
 async function readSafeContainedJsonFile(realVersionDir, relPath) {
   const cleanRel = assertSafeRelativePackPath(relPath)
   if (!cleanRel) return null
-  const target = resolve(realVersionDir, cleanRel)
-  if (!target.startsWith(realVersionDir + sep)) return null
-  let lst
-  try {
-    lst = await lstat(target)
-  } catch {
-    return null
-  }
-  if (lst.isSymbolicLink() || !lst.isFile()) return null
-  const realTarget = await realpath(target)
-  if (!realTarget.startsWith(realVersionDir + sep)) return null
-  const buf = await readFile(realTarget)
-  if (buf.length > DOMAIN_INDEX_MAX_BYTES) return null
-  return JSON.parse(buf.toString('utf8'))
+  const res = await readConfinedFile({
+    rootDir: realVersionDir,
+    relativePath: cleanRel,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    maxBytes: DOMAIN_INDEX_MAX_BYTES,
+    encoding: 'utf8',
+  })
+  if (!res.ok) return null
+  return JSON.parse(res.body)
 }
 
 function buildRouteSummary(skill) {
@@ -541,10 +541,21 @@ function buildIndexedSkillViews(entries, { workspaceSignals = [], getBindingsFor
   return out
 }
 
+function deriveContainedRelPath(rootRaw, rootReal, targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return null
+  const resolvedTarget = resolve(targetPath)
+  let rel = relative(rootReal, resolvedTarget)
+  if (rel.startsWith('..') || isAbsolute(rel)) {
+    rel = relative(resolve(rootRaw), resolvedTarget)
+  }
+  if (!rel || rel === '.' || rel.startsWith('..') || isAbsolute(rel)) return null
+  return rel.split(sep).join('/')
+}
+
 /**
  * Zero-copy read of a domain pack `SKILL.md` directly from its unpacked immutable
  * version directory (`packages/<packId>/versions/<semver>/skills/<name>/SKILL.md`),
- * enforcing non-symlink and realpath containment.
+ * enforcing `'reject-all'` symlink denial and realpath containment.
  */
 export async function readZeroCopyDomainSkill(entry, { signal } = {}) {
   if (signal?.aborted) {
@@ -553,34 +564,39 @@ export async function readZeroCopyDomainSkill(entry, { signal } = {}) {
   if (!entry || typeof entry.skillPath !== 'string' || typeof entry.packVersionDir !== 'string') {
     return undefined
   }
-  const realRoot = await realpath(entry.packVersionDir).catch(() => null)
-  if (!realRoot) return undefined
+  const rootCheck = await resolveConfinedPath({
+    rootDir: entry.packVersionDir,
+    segments: [],
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    expect: 'directory',
+    allowRootSelf: true,
+  })
+  if (!rootCheck.ok) return undefined
+  const realRoot = rootCheck.rootReal
 
-  let lst
-  try {
-    lst = await lstat(entry.skillPath)
-  } catch {
-    return undefined
-  }
-  if (lst.isSymbolicLink() || !lst.isFile()) return undefined
-  const realFile = await realpath(entry.skillPath).catch(() => null)
-  if (!realFile || !realFile.startsWith(realRoot + sep)) return undefined
+  const skillRel = deriveContainedRelPath(entry.packVersionDir, realRoot, entry.skillPath)
+  if (!skillRel) return undefined
+  const resourceDirRel = deriveContainedRelPath(entry.packVersionDir, realRoot, entry.resourceDir)
+  if (!resourceDirRel) return undefined
 
-  let dirLst
-  try {
-    dirLst = await lstat(entry.resourceDir)
-  } catch {
-    return undefined
-  }
-  if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) return undefined
-  const realDir = await realpath(entry.resourceDir).catch(() => null)
-  if (!realDir || !realDir.startsWith(realRoot + sep)) return undefined
+  const skillRead = await readConfinedFile({
+    rootDir: realRoot,
+    relativePath: skillRel,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    encoding: 'utf8',
+    signal,
+  })
+  if (!skillRead.ok) return undefined
 
-  const rawText = await readFile(realFile, 'utf8')
-  if (signal?.aborted) {
-    throw signal.reason instanceof Error ? signal.reason : new Error('Skill read aborted')
-  }
-  const parsed = parseMarkdownFrontmatter(rawText)
+  const dirCheck = await resolveConfinedPath({
+    rootDir: realRoot,
+    relativePath: resourceDirRel,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    expect: 'directory',
+  })
+  if (!dirCheck.ok) return undefined
+
+  const parsed = parseMarkdownFrontmatter(skillRead.body)
   if (!parsed.ok) return undefined
   const fm = parsed.frontmatter || {}
   if (typeof fm.name !== 'string' || fm.name.trim() !== entry.name) return undefined
@@ -593,8 +609,8 @@ export async function readZeroCopyDomainSkill(entry, { signal } = {}) {
     name: entry.name,
     description,
     body: parsed.body,
-    skillPath: realFile,
-    resourceDir: realDir,
+    skillPath: skillRead.target,
+    resourceDir: dirCheck.targetReal,
   }
 }
 
@@ -1244,13 +1260,15 @@ export function createDomainPackHostRuntime(config = {}) {
 
         let realVersionDir = null
         if (typeof item.packVersionDir === 'string' && item.packVersionDir.trim() && isAbsolute(item.packVersionDir.trim())) {
-          try {
-            const lst = await lstat(item.packVersionDir.trim())
-            if (!lst.isSymbolicLink() && lst.isDirectory()) {
-              realVersionDir = await realpath(item.packVersionDir.trim())
-            }
-          } catch {
-            realVersionDir = null
+          const dirCheck = await resolveConfinedPath({
+            rootDir: item.packVersionDir.trim(),
+            segments: [],
+            symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+            expect: 'directory',
+            allowRootSelf: true,
+          })
+          if (dirCheck.ok) {
+            realVersionDir = dirCheck.rootReal
           }
         }
 

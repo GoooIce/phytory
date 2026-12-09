@@ -8,9 +8,10 @@
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises'
+import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { atomicWriteFile } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import {
   buildHandoffPacket,
   buildWaitWhatExplanation,
@@ -63,25 +64,6 @@ async function allocateNextSeq(dirPath) {
     }
   }
   return String(maxSeq + 1).padStart(2, '0')
-}
-
-async function atomicWriteAbsoluteFile(targetPath, content) {
-  const dir = join(targetPath, '..')
-  await mkdir(dir, { recursive: true, mode: 0o700 })
-  const tempPath = join(dir, `.${randomUUID()}.tmp`)
-  let handle
-  try {
-    handle = await open(tempPath, 'wx', 0o600)
-    await handle.writeFile(content, 'utf8')
-    await handle.sync()
-    await handle.close()
-    handle = undefined
-    await rename(tempPath, targetPath)
-  } finally {
-    if (handle) await handle.close().catch(() => {})
-    await unlink(tempPath).catch(() => {})
-  }
-  return targetPath
 }
 
 /**
@@ -163,7 +145,7 @@ export async function createRuntimeHandoffPacket({ workspacePath = null, workspa
     exportPath,
   })
   const markdown = renderHandoffMarkdown(packet)
-  await atomicWriteAbsoluteFile(exportPath, markdown)
+  await atomicWriteFile({ filePath: exportPath, content: markdown, mode: 0o600, dirMode: 0o700 })
   return {
     packet,
     markdown,
@@ -258,7 +240,7 @@ export async function exportHandoffToTmpdir({ workspacePath = null, relativePath
   const fileName = `${slug}-${packet.id.slice(-6)}.md`
   const exportPath = join(outRoot, fileName)
   const markdown = renderHandoffMarkdown(packet)
-  await atomicWriteAbsoluteFile(exportPath, markdown)
+  await atomicWriteFile({ filePath: exportPath, content: markdown, mode: 0o600, dirMode: 0o700 })
   return {
     packet: { ...packet, exportPath },
     markdown,

@@ -17,12 +17,16 @@
  */
 import { execFile } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
-import { access, copyFile, lstat, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import {
+  SYMLINK_POLICIES,
+  resolveConfinedPath,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 import {
   MAX_REPORT_QUERY_ROWS,
   REPORT_LOCAL_DATA_EXTENSIONS,
@@ -158,53 +162,38 @@ export async function resolveStrictWorkspaceFile(workspacePath, rawRelPath, opti
     { allowedExtensions, maxLength, invalidPathMessage, unsupportedExtensionMessage },
   );
 
-  const wsStat = await stat(workspacePath).catch(() => null);
-  if (!wsStat?.isDirectory()) {
-    fail(404, 'workspace directory unavailable');
-  }
-  const workspaceReal = await realpath(workspacePath);
-
-  let cur = workspaceReal;
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i];
-    const next = resolve(cur, seg);
-    if (next !== cur + sep + seg) {
-      fail(403, 'invalid path segment');
+  const resolved = await resolveConfinedPath({
+    rootDir: workspacePath,
+    segments,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    expect: 'file',
+  });
+  if (!resolved.ok) {
+    if (resolved.reason === 'root_not_found') {
+      fail(404, 'workspace directory unavailable');
     }
-    let st;
-    try {
-      st = await lstat(next);
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        const msg = typeof notFoundMessage === 'function'
-          ? notFoundMessage(normalizedPath)
-          : notFoundMessage;
-        fail(404, msg);
-      }
-      throw error;
+    if (resolved.reason === 'not_found') {
+      const msg = typeof notFoundMessage === 'function'
+        ? notFoundMessage(normalizedPath)
+        : notFoundMessage;
+      fail(404, msg);
     }
-    if (st.isSymbolicLink()) {
+    if (resolved.reason === 'symlink') {
       fail(403, 'symlink targets are not permitted');
     }
-    if (i < segments.length - 1) {
-      if (!st.isDirectory()) {
-        fail(400, 'parent path is not a directory');
-      }
-    } else if (!st.isFile()) {
+    if (resolved.reason === 'not_directory') {
+      fail(400, 'parent path is not a directory');
+    }
+    if (resolved.reason === 'not_file') {
       fail(400, 'target is not a regular file');
     }
-    cur = next;
-  }
-
-  const targetReal = await realpath(cur);
-  if (!targetReal.startsWith(workspaceReal + sep)) {
     fail(403, 'target escapes workspace');
   }
-  const fileStat = await stat(targetReal);
+
   return {
-    targetReal,
-    workspaceReal,
-    fileStat,
+    targetReal: resolved.targetReal,
+    workspaceReal: resolved.rootReal,
+    fileStat: resolved.stat,
     normalizedPath,
     extension,
     engine,

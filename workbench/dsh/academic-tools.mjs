@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { SYMLINK_POLICIES } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import {
   normalizeRelativeWorkspacePath,
   resolveSafeWorkspaceFile,
@@ -503,6 +504,7 @@ export function buildPublicationFigureTool(options = {}) {
             : undefined) ?? options.defaultWorkspaceRoot ?? process.cwd()
           const { targetReal } = await resolveSafeWorkspaceFile(workspaceRoot, args.data_file_path, {
             fieldName: 'data_file_path',
+            symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
           })
           const bytes = await readFile(targetReal)
           assertMatchesAllHashes(sha256Hex(bytes), `data_file_path "${args.data_file_path}"`)

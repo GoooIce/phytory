@@ -38,6 +38,7 @@ import {
   failHostRoute as fail,
   fence,
   readJsonBody as readHostJsonBody,
+  resolveSafeWorkspaceFile,
   resolveWorkspace,
   safeService,
   sendJson as send,
@@ -51,7 +52,6 @@ import {
   deleteWorkItemFile,
   initPhytoryWorkspace,
   isPhytoryInitialized,
-  resolveSafeWorkspaceFile,
   scanPhytoryTruth,
   updateWorkItem,
   withSerialLock,
@@ -90,15 +90,17 @@ async function readResearchFilesLosslessly(workspaceReal, effortSlug, explicitPa
   const reports = []
   for (const relPath of [...pathSet].sort()) {
     try {
-      const resolved = await resolveSafeWorkspaceFile(workspaceReal, relPath)
-      const raw = await readFile(resolved.targetPath, 'utf8')
+      const resolved = await resolveSafeWorkspaceFile(workspaceReal, relPath, {
+        fieldName: 'research path',
+      })
+      const raw = await readFile(resolved.targetReal, 'utf8')
       const parsed = parseMarkdownFrontmatter(raw)
       const title = parsed.ok && typeof parsed.frontmatter.title === 'string' && parsed.frontmatter.title.trim()
         ? parsed.frontmatter.title.trim()
         : basename(relPath, '.md')
       const content = parsed.ok ? parsed.body.trim() : raw.trim()
       reports.push({
-        relativePath: resolved.relativePath,
+        relativePath: resolved.normalizedPath,
         title,
         content,
       })
@@ -131,8 +133,10 @@ async function collectPrototypeExcerpts(workspaceReal, resolvedTickets, extraExc
         : undefined
       if (!content && relPath) {
         try {
-          const resolved = await resolveSafeWorkspaceFile(workspaceReal, relPath)
-          const raw = await readFile(resolved.targetPath, 'utf8')
+          const resolved = await resolveSafeWorkspaceFile(workspaceReal, relPath, {
+            fieldName: 'prototype excerpt path',
+          })
+          const raw = await readFile(resolved.targetReal, 'utf8')
           const parsed = parseMarkdownFrontmatter(raw)
           content = (parsed.ok ? parsed.body : raw).trim().slice(0, 1200)
         } catch {

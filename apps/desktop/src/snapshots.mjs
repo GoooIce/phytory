@@ -16,7 +16,7 @@ import {
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { DESKTOP_DATA_SCHEMA_VERSION } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { atomicWriteJson } from './fs-utils.mjs';
+import { atomicWriteJsonFile } from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 
 const MAX_RETAINED_SNAPSHOTS = 3;
 const SQLITE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db']);
@@ -194,10 +194,15 @@ export async function maybeCreatePreMigrationSnapshot({
   }
 
   if (!hasData) {
-    await atomicWriteJson(dirs.versionMarkerFile, {
-      schemaVersion: DESKTOP_DATA_SCHEMA_VERSION,
-      version: appVersion,
-      updatedAt: now().toISOString(),
+    await atomicWriteJsonFile({
+      filePath: dirs.versionMarkerFile,
+      value: {
+        schemaVersion: DESKTOP_DATA_SCHEMA_VERSION,
+        version: appVersion,
+        updatedAt: now().toISOString(),
+      },
+      mode: 0o600,
+      dirMode: 0o700,
     });
     return { created: false, reason: 'fresh_install', previousVersion, currentVersion: appVersion };
   }
@@ -239,11 +244,16 @@ export async function maybeCreatePreMigrationSnapshot({
     throw error;
   }
 
-  await atomicWriteJson(dirs.versionMarkerFile, {
-    schemaVersion: DESKTOP_DATA_SCHEMA_VERSION,
-    version: appVersion,
-    previousVersion,
-    updatedAt: now().toISOString(),
+  await atomicWriteJsonFile({
+    filePath: dirs.versionMarkerFile,
+    value: {
+      schemaVersion: DESKTOP_DATA_SCHEMA_VERSION,
+      version: appVersion,
+      previousVersion,
+      updatedAt: now().toISOString(),
+    },
+    mode: 0o600,
+    dirMode: 0o700,
   });
 
   // Prune snapshots beyond MAX_RETAINED_SNAPSHOTS

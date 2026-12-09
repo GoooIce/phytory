@@ -17,7 +17,10 @@ import {
   DESKTOP_APP_SCHEME,
   DESKTOP_SHELL_ORIGIN,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { readConfinedAsset } from './fs-utils.mjs';
+import {
+  SYMLINK_POLICIES,
+  readConfinedFile,
+} from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -121,8 +124,13 @@ async function serveDirectoryAsset(
     return new Response(null, { status: 400 });
   }
   const cleanPath = pathname === '/' ? '/index.html' : pathname;
-  const asset = await readConfinedAsset(rootDir, cleanPath);
-  if (asset.status !== 200) {
+  const asset = await readConfinedFile({
+    rootDir,
+    relativePath: cleanPath,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    allowLeadingSlash: true,
+  });
+  if (!asset.ok) {
     return new Response(null, { status: asset.status });
   }
   const headSnippet =

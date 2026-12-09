@@ -11,13 +11,18 @@
  *      `await handle.chmod(0o600)` + `await handle.sync()` + `close()` + atomic `rename()`
  *      + guaranteed temp cleanup in `finally`.
  */
-import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
+import {
+  HardenedLocalFsError,
+  assertNoSymlinkFileTarget,
+  atomicWriteFile,
+  createSerialPathLock,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import { isPlainObject } from './host-utils.mjs'
 
-const auditPathLocks = new Map()
+const auditPathLock = createSerialPathLock({ normalizeAsPath: true })
 
 function toPositiveInt(value, fallback, max = Number.MAX_SAFE_INTEGER) {
   const parsed = Number(value)
@@ -41,42 +46,35 @@ export function resolveDefaultAuditFilePath(config = {}, subDir, fileName) {
   return join(baseDir, subDir, fileName)
 }
 
+function mapAuditFsError(error) {
+  if (error instanceof HardenedLocalFsError) {
+    if (error.reason === 'symlink_parent' || error.reason === 'unsafe_parent') {
+      return new Error('unsafe audit directory')
+    }
+    return new Error('unsafe audit file')
+  }
+  return error
+}
+
 /**
  * Serialize async operations targeting the same resolved audit file path.
  * Removes the lock entry once the last queued waiter settles.
  */
 export async function withAuditPathLock(filePath, action) {
-  const key = resolve(filePath)
-  const prev = auditPathLocks.get(key) ?? Promise.resolve()
-  let release
-  const done = new Promise((resolveDone) => { release = resolveDone })
-  const tail = prev.then(() => done)
-  auditPathLocks.set(key, tail)
-  await prev
-  try {
-    return await action()
-  } finally {
-    release()
-    if (auditPathLocks.get(key) === tail) auditPathLocks.delete(key)
-  }
+  return auditPathLock.withLock(filePath, action)
 }
 
 /**
- * Verify that neither the audit target file nor its immediate parent directory
+ * Verify that neither the audit target file nor its parent directory
  * is a symbolic link or non-regular entry (when present on disk).
  */
 export async function assertNoSymlinkAuditPath(filePath) {
-  const resolved = resolve(filePath)
-  const parent = dirname(resolved)
-  const parentStat = await lstat(parent).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (parentStat && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
-    throw new Error('unsafe audit directory')
+  try {
+    const checked = await assertNoSymlinkFileTarget(filePath)
+    return checked.targetPath
+  } catch (error) {
+    throw mapAuditFsError(error)
   }
-  const fileStat = await lstat(resolved).catch((err) => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-  if (fileStat && (fileStat.isSymbolicLink() || !fileStat.isFile())) {
-    throw new Error('unsafe audit file')
-  }
-  return resolved
 }
 
 /**
@@ -85,30 +83,17 @@ export async function assertNoSymlinkAuditPath(filePath) {
  * `mkdir`, before `open`, and right before `rename`.
  */
 export async function atomicWriteAudit0600(filePath, content, options = {}) {
-  const target = await assertNoSymlinkAuditPath(filePath)
-  const parent = dirname(target)
-  await mkdir(parent, { recursive: true, mode: 0o700 })
-  await assertNoSymlinkAuditPath(target)
-  const temporary = join(parent, `.${randomUUID()}.tmp`)
-  const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8')
-  let handle
   try {
-    handle = await open(temporary, 'wx', 0o600)
-    await handle.chmod(0o600)
-    await handle.writeFile(buffer)
-    await handle.sync()
-    await handle.close()
-    handle = undefined
-    if (typeof options?.beforeRename === 'function') {
-      await options.beforeRename({ target, temporary })
-    }
-    await assertNoSymlinkAuditPath(target)
-    await rename(temporary, target)
-  } finally {
-    if (handle) await handle.close().catch(() => {})
-    await unlink(temporary).catch(() => {})
+    return await atomicWriteFile({
+      filePath,
+      content: Buffer.isBuffer(content) ? content : String(content),
+      mode: 0o600,
+      dirMode: 0o700,
+      beforeRename: typeof options?.beforeRename === 'function' ? options.beforeRename : null,
+    })
+  } catch (error) {
+    throw mapAuditFsError(error)
   }
-  return target
 }
 
 /**

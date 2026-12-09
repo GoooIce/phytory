@@ -9,7 +9,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { atomicWriteJson } from './fs-utils.mjs';
+import { atomicWriteJsonFile } from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 
 export async function generateDesktopRuntimeConfig({
   dshHomeDir,
@@ -29,14 +29,19 @@ export async function generateDesktopRuntimeConfig({
   const overlayFile = join(resolve(dshHomeDir), 'runtime-overlay.json');
 
   await mkdir(profileDir, { recursive: true, mode: 0o700 });
-  await atomicWriteJson(join(profileDir, 'package.json'), {
-    name: 'phytory-desktop-profile',
-    private: true,
-    dsh: {
-      profile: {
-        bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
+  await atomicWriteJsonFile({
+    filePath: join(profileDir, 'package.json'),
+    value: {
+      name: 'phytory-desktop-profile',
+      private: true,
+      dsh: {
+        profile: {
+          bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
+        },
       },
     },
+    mode: 0o600,
+    dirMode: 0o700,
   });
   await writeFile(join(profileDir, 'cordis.patch.yml'), '[]\n', { mode: 0o600 });
 
@@ -91,7 +96,12 @@ export async function generateDesktopRuntimeConfig({
     overlay.push(...extraPatches);
   }
 
-  await atomicWriteJson(overlayFile, overlay);
+  await atomicWriteJsonFile({
+    filePath: overlayFile,
+    value: overlay,
+    mode: 0o600,
+    dirMode: 0o700,
+  });
   return {
     profileDir,
     overlayFile,
