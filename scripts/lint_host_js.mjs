@@ -28,6 +28,7 @@ try {
       'workbench/dsh',
       'apps/desktop/src',
       'packages/workbench-protocols/src',
+      'packages/domain-pack-sdk/src',
       'scripts',
     ],
     { cwd: REPO_ROOT, stdio: 'inherit' },

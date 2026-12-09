@@ -134,7 +134,10 @@ export function buildStageCatalog({
   };
 
   const scriptTests = discoverFn(join(repoRoot, 'scripts'));
-  const protocolTests = discoverFn(join(repoRoot, 'packages', 'workbench-protocols', 'tests'));
+  const protocolTests = [
+    ...discoverFn(join(repoRoot, 'packages', 'workbench-protocols', 'tests')),
+    ...discoverFn(join(repoRoot, 'packages', 'domain-pack-sdk', 'tests')),
+  ];
   const dshTests = discoverFn(join(repoRoot, 'workbench', 'dsh'));
   const desktopTests = discoverFn(join(repoRoot, 'apps', 'desktop', 'tests'));
   const desktopLiveTests = discoverFn(join(repoRoot, 'apps', 'desktop', 'tests', 'live'));

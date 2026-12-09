@@ -35,6 +35,7 @@ test('exports BASE_TARGET_PATHS covering D1/D2 base surfaces and full .dsh/skill
   const serialized = JSON.stringify(BASE_TARGET_PATHS);
   for (const expected of [
     'packages/workbench-protocols/src',
+    'packages/domain-pack-sdk/src',
     'workbench/src',
     'workbench/dsh',
     'pipeline/stat_charts.py',
