@@ -422,4 +422,53 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
       (err) => err instanceof PackagerError && err.code === 'ERR_MCP_RUNTIME_DRIFT',
     );
   });
+
+  it('auto-bundles offline panel/phytory-panel-bridge.js when referenced by panel HTML and rejects tampered manual copies', async (t) => {
+    const root = await createMinimalStandardPackFixture();
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    await writeText(
+      root,
+      'pack/panel/index.html',
+      '<!doctype html><html><body><script defer src="./phytory-panel-bridge.js"></script><script defer src="./panel.js"></script></body></html>\n',
+    );
+
+    const runBuild = (outSub) =>
+      buildStandardDomainPack({
+        packId: 'bridge-demo-pack',
+        version: '1.0.0',
+        packDir: join(root, 'pack'),
+        mcpDir: join(root, 'src', 'mcp'),
+        mcpFiles: ['server.mjs', 'helper.mjs'],
+        mcpEntry: 'server.mjs',
+        declaredDatasetSlots: ['demo-slot'],
+        outDir: join(root, outSub),
+        selfVerifyWithBase: validateAndVerifyPackEntries,
+        buildManifest: ({ version }) => ({
+          packId: 'bridge-demo-pack',
+          name: 'Bridge Demo Pack',
+          version,
+          compatibleHostContract: '^2.0.0',
+          dataRequirements: [
+            { id: 'demo-slot', required: false, description: 'Demo slot' },
+          ],
+          isolatedPanels: [{ id: 'demo-panel', entry: 'panel/index.html' }],
+          skillsIndex: 'indexes/skills.json',
+          quickTasksIndex: 'indexes/quick-tasks.json',
+        }),
+      });
+
+    const built = await runBuild('out-auto');
+    const parsed = parseZipArchive(built.archiveBuffer);
+    const bridgeEntry = parsed.find((e) => e.path === 'panel/phytory-panel-bridge.js');
+    assert.ok(bridgeEntry, 'panel/phytory-panel-bridge.js must be bundled automatically');
+    assert.match(bridgeEntry.content.toString('utf8'), /PhytoryPanelBridge/);
+
+    // Tampered local copy in pack/panel/phytory-panel-bridge.js must fail closed with ERR_PANEL_BRIDGE_DRIFT
+    await writeText(root, 'pack/panel/phytory-panel-bridge.js', '(function () { /* drifted */ })();\n');
+    await assert.rejects(
+      () => runBuild('out-drift'),
+      (err) => err instanceof PackagerError && err.code === 'ERR_PANEL_BRIDGE_DRIFT',
+    );
+  });
 });

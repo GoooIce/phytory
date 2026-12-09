@@ -9,6 +9,7 @@ export * from './frontmatter.mjs';
 export * from './hygiene.mjs';
 export * from './mcp-stdio-runtime.mjs';
 export * from './packager.mjs';
+export * from './panel-client-bridge.mjs';
 export * from './reserved-symbols.mjs';
 export * from './tier2-smoke-harness.mjs';
 export * from './zip-writer.mjs';

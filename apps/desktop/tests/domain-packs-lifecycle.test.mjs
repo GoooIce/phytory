@@ -598,6 +598,12 @@ test('fixtures/smoke-fixture-pack panel emitted panelId and report.id stay align
   const fixtureDir = join(repoRoot, 'fixtures', 'smoke-fixture-pack');
   const manifest = JSON.parse(await readFile(join(fixtureDir, 'manifest.json'), 'utf8'));
   const panelHtml = await readFile(join(fixtureDir, 'panel', 'index.html'), 'utf8');
+  const panelJs = await readFile(join(fixtureDir, 'panel', 'panel.js'), 'utf8');
+  const combinedPanelSource = `${panelHtml}\n${panelJs}`;
+
+  assert.doesNotMatch(panelHtml, /<script\b[^>]*\btype\s*=\s*["']module["']/i, 'smoke panel HTML must use classic deferred scripts');
+  assert.match(panelHtml, /<script\s+defer\s+src="\.\/phytory-panel-bridge\.js"\s*><\/script>/);
+  assert.match(panelHtml, /<script\s+defer\s+src="\.\/panel\.js"\s*><\/script>/);
 
   const declaredIds = new Set([
     ...(Array.isArray(manifest.isolatedPanels) ? manifest.isolatedPanels.map((p) => p?.id).filter(Boolean) : []),
@@ -611,22 +617,23 @@ test('fixtures/smoke-fixture-pack panel emitted panelId and report.id stay align
   ]);
   assert.ok(declaredIds.size > 0, 'smoke-fixture-pack manifest must declare at least one panel or reportPreset id');
 
-  const emittedPanelIds = [...panelHtml.matchAll(/panelId\s*:\s*['"]([a-z0-9][a-z0-9_-]*)['"]/gi)].map((m) => m[1]);
-  assert.ok(emittedPanelIds.length > 0, 'smoke-fixture-pack panel/index.html must emit at least one panelId');
+  const emittedPanelIds = [...combinedPanelSource.matchAll(/panelId\s*:\s*['"]([a-z0-9][a-z0-9_-]*)['"]/gi)].map((m) => m[1]);
+  assert.ok(emittedPanelIds.length > 0, 'smoke-fixture-pack panel must declare at least one panelId');
   for (const id of emittedPanelIds) {
     assert.ok(
       declaredIds.has(id),
-      `smoke-fixture-pack panel/index.html emits panelId "${id}" which is missing from manifest.json (${[...declaredIds].join(', ')})`,
+      `smoke-fixture-pack panel emits panelId "${id}" which is missing from manifest.json (${[...declaredIds].join(', ')})`,
     );
   }
 
   const emittedReportIds = [
-    ...panelHtml.matchAll(/report\s*:\s*\{[\s\S]{0,200}?\bid\s*:\s*['"]([a-z0-9][a-z0-9_-]*)['"]/gi),
+    ...combinedPanelSource.matchAll(/(?:report\s*:\s*\{|sendStageSendCanvas\s*\(\s*\{)[\s\S]{0,200}?\bid\s*:\s*['"]([a-z0-9][a-z0-9_-]*)['"]/gi),
   ].map((m) => m[1]);
+  assert.ok(emittedReportIds.length > 0, 'smoke-fixture-pack panel must emit at least one canvas snapshot report.id');
   for (const id of emittedReportIds) {
     assert.ok(
       declaredIds.has(id),
-      `smoke-fixture-pack panel/index.html emits report.id "${id}" which is missing from manifest.json (${[...declaredIds].join(', ')})`,
+      `smoke-fixture-pack panel emits report.id "${id}" which is missing from manifest.json (${[...declaredIds].join(', ')})`,
     );
   }
 });

@@ -16,6 +16,7 @@
     "./hygiene": "./src/hygiene.mjs",
     "./mcp-stdio-runtime": "./src/mcp-stdio-runtime.mjs",
     "./tier2-smoke-harness": "./src/tier2-smoke-harness.mjs",
+    "./panel-client-bridge": "./src/panel-client-bridge.mjs",
     "./sync": "./src/sync-sdk.mjs"
   },
   "dependencies": {}

@@ -133,7 +133,7 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
   const dry = await ctrl.importArchive({ archivePath: BUILT_SMOKE_PACK, confirmed: false })
   assert.equal(dry.ok, true)
   assert.equal(dry.summary.packId, 'smoke-fixture-pack')
-  assert.equal(dry.summary.fileCount, 13)
+  assert.equal(dry.summary.fileCount, 15)
   assert.equal(dry.summary.capabilities.quickTaskCount, 3)
   assert.ok(
     Array.isArray(dry.summary.redactionGatedQuickTasks)
@@ -256,26 +256,41 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
     }
   }
 
-  // 5. Panel HTML served cleanly under Origin: null & fixes opaque-origin handshake bug
+  // 5. Panel HTML + classic deferred SDK bridge + panel.js served cleanly under Origin: null with Electron/dsh parity
   const panelFetch = await fetchBoth('/domain-packs/smoke-fixture-pack/index.html')
-  for (const [label, res] of Object.entries(panelFetch)) {
-    assert.equal(res.status, 200, `${label}: panel index.html must return 200`)
-    assert.equal(res.headers['access-control-allow-origin'], '*', `${label}: CORS header required for opaque sandbox`)
-    assert.equal(res.headers['cross-origin-resource-policy'], 'cross-origin', `${label}: CORP required`)
-    assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label}: nosniff required`)
-    assert.equal(res.headers['cache-control'], 'no-store', `${label}: no-store required`)
+  const bridgeFetch = await fetchBoth('/domain-packs/smoke-fixture-pack/phytory-panel-bridge.js')
+  const panelJsFetch = await fetchBoth('/domain-packs/smoke-fixture-pack/panel.js')
+  for (const [assetName, assetRes] of [
+    ['index.html', panelFetch],
+    ['phytory-panel-bridge.js', bridgeFetch],
+    ['panel.js', panelJsFetch],
+  ]) {
+    for (const [label, res] of Object.entries(assetRes)) {
+      assert.equal(res.status, 200, `${label}: panel ${assetName} must return 200`)
+      assert.equal(res.headers['access-control-allow-origin'], '*', `${label}: CORS header required for opaque sandbox`)
+      assert.equal(res.headers['cross-origin-resource-policy'], 'cross-origin', `${label}: CORP required`)
+      assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label}: nosniff required`)
+      assert.equal(res.headers['cache-control'], 'no-store', `${label}: no-store required`)
+    }
   }
   const panelHtml = panelFetch.desktop.body.toString('utf8')
+  const bridgeJs = bridgeFetch.desktop.body.toString('utf8')
+  const panelJs = panelJsFetch.desktop.body.toString('utf8')
   assert.equal(panelHtml, panelFetch.dsh.body.toString('utf8'), 'Electron and dsh must serve identical panel HTML')
-  assert.doesNotMatch(panelHtml, /event\.origin\s*!==\s*window\.location\.origin/, 'Opaque-origin rejection bug must be removed')
-  assert.doesNotMatch(panelHtml, /postMessage\([^)]*window\.location\.origin/, 'targetOrigin must be "*" under sandbox="allow-scripts"')
-  assert.match(panelHtml, /event\.source\s*!==\s*window\.parent|event\.source\s*===\s*window\.parent/, 'Panel must validate event.source === window.parent')
-  assert.match(panelHtml, /phytory:panel-ready/)
-  assert.match(panelHtml, /phytory:panel-init/)
-  assert.match(panelHtml, /phytory:stage-presentation/)
-  assert.match(panelHtml, /assetBases/)
-  assert.match(panelHtml, /presentationMode/)
-  assert.match(panelHtml, /Escape/)
+  assert.equal(bridgeJs, bridgeFetch.dsh.body.toString('utf8'), 'Electron and dsh must serve identical panel bridge script')
+  assert.equal(panelJs, panelJsFetch.dsh.body.toString('utf8'), 'Electron and dsh must serve identical panel script')
+  assert.match(panelHtml, /<script defer src="\.\/phytory-panel-bridge\.js"><\/script>/)
+  assert.match(panelHtml, /<script defer src="\.\/panel\.js"><\/script>/)
+  assert.doesNotMatch(`${panelHtml}\n${bridgeJs}\n${panelJs}`, /event\.origin\s*!==\s*window\.location\.origin/, 'Opaque-origin rejection bug must be removed')
+  assert.doesNotMatch(`${panelHtml}\n${bridgeJs}\n${panelJs}`, /postMessage\([^)]*window\.location\.origin/, 'targetOrigin must be "*" under sandbox="allow-scripts"')
+  assert.match(bridgeJs, /event\.source\s*!==\s*parentWindow|event\.source\s*===\s*parentWindow/, 'SDK bridge must validate event.source === parentWindow')
+  assert.match(bridgeJs, /phytory:panel-ready/)
+  assert.match(bridgeJs, /phytory:panel-init/)
+  assert.match(bridgeJs, /phytory:theme-changed/)
+  assert.match(bridgeJs, /phytory:stage-presentation/)
+  assert.match(bridgeJs, /assetBases/)
+  assert.match(bridgeJs, /presentationMode/)
+  assert.match(bridgeJs, /Escape/)
 
   // 6. Confined asset fetches under Origin: null (dataset .glb/.png + workspace .glb/.png/.phytory/scenes/*.json)
   const allowedAssets = [

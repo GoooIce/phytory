@@ -43,6 +43,8 @@ const SNAPSHOT_VERBATIM_SOURCES = Object.freeze([
   { target: 'hygiene.mjs', sourceRel: 'packages/domain-pack-sdk/src/hygiene.mjs' },
   { target: 'mcp-stdio-runtime.mjs', sourceRel: 'packages/domain-pack-sdk/src/mcp-stdio-runtime.mjs' },
   { target: 'tier2-smoke-harness.mjs', sourceRel: 'packages/domain-pack-sdk/src/tier2-smoke-harness.mjs' },
+  { target: 'panel-client-bridge.js', sourceRel: 'packages/domain-pack-sdk/src/panel-client-bridge.js' },
+  { target: 'panel-client-bridge.mjs', sourceRel: 'packages/domain-pack-sdk/src/panel-client-bridge.mjs' },
   { target: 'index.mjs', sourceRel: 'packages/domain-pack-sdk/src/index.mjs' },
 ]);
 
