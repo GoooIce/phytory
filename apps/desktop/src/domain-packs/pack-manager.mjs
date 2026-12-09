@@ -1,7 +1,7 @@
 /**
  * Disk persistence for domain packs: immutable versioned extraction under
- * packages/<packId>/versions/<semver>/, N-1 retention in state.json,
- * independent dataset bindings in bindings.json, and safe isolated panel reads.
+ * packages/<packId>/versions/<semver>/, N-1 retention in state.json, and
+ * independent dataset bindings in bindings.json.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -15,12 +15,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { extname, isAbsolute, join, resolve, sep } from 'node:path';
-import {
-  CONFINED_MEDIA_MAX_BYTES,
-  PANEL_MIME_TYPES,
-} from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
-import { readConfinedRootAsset } from '../../../../packages/workbench-protocols/src/confined-asset-fs.mjs';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { DOMAIN_INDEX_MAX_BYTES } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { parseMarkdownFrontmatter } from '../../../../packages/workbench-protocols/src/frontmatter.mjs';
 import {
@@ -49,8 +44,6 @@ function sha256FileStream(filePath) {
 }
 
 const STATE_SCHEMA_VERSION = 1;
-
-export { PANEL_MIME_TYPES, readConfinedRootAsset };
 
 export class PackManagerError extends Error {
   constructor(code, message) {
@@ -521,31 +514,4 @@ export async function validateDatasetRequirement(requirement, binding) {
     resolvedPath: realDirRoot,
     schemaVersion: extractedSchemaVersion,
   };
-}
-
-export async function resolveSafePackAsset({ versionDir, panelSubdir = 'panel', relPath }) {
-  if (typeof relPath !== 'string' || !relPath.trim()) return null;
-  let cleanRel;
-  try {
-    cleanRel = validateArchiveEntryPath(relPath.trim(), { allowDirectory: false }).path;
-  } catch {
-    return null;
-  }
-  const segments = cleanRel.split('/').filter(Boolean);
-  if (segments.length === 0 || segments.some((seg) => seg.startsWith('.'))) return null;
-  const ext = extname(segments[segments.length - 1]).toLowerCase();
-  if (!Object.hasOwn(PANEL_MIME_TYPES, ext)) return null;
-
-  const panelRoot = resolve(versionDir, panelSubdir);
-  if (!existsSync(panelRoot)) return null;
-
-  const asset = await readConfinedRootAsset({
-    rootDir: panelRoot,
-    segments,
-    mimeType: PANEL_MIME_TYPES[ext],
-    maxBytes: CONFINED_MEDIA_MAX_BYTES,
-    headOnly: false,
-  });
-  if (!asset.ok) return null;
-  return { body: asset.body, mimeType: asset.mimeType };
 }

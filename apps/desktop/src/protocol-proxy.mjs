@@ -5,13 +5,12 @@
  */
 import { extname } from 'node:path';
 import {
-  buildConfinedAssetResponseHeaders,
   extractRawUrlPathname,
-  isAllowedConfinedAssetOrigin,
-  isAllowedConfinedAssetReferer,
   isConfinedAssetRoutePathname,
-  parseConfinedAssetPathname,
 } from '../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import {
+  createConfinedAssetResolver,
+} from '../../../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import {
   DESKTOP_APP_ORIGIN,
   DESKTOP_APP_SCHEME,
@@ -206,28 +205,20 @@ export async function forwardToLoopbackHost(
   return new Response(response.body, { status: response.status, headers: outgoing });
 }
 
-function confinedErrorResponse(status, extraHeaders = {}) {
-  return new Response(null, {
-    status,
-    headers: {
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-      ...extraHeaders,
-    },
-  });
-}
-
 export function createDesktopProtocolHandler({
   shellDir,
   webRootDir = null,
   getHostSession, // () => { baseUrl, cookie } | null
-  resolveDomainPackAsset = null, // async (packId, relPath) => { body, mimeType } | null
-  resolveConfinedAsset = null, // async (rawPathname, { resolveWorkspaceRootById, headOnly, parsedRoute }) => { ok, status, body, byteLength, mimeType, kind }
+  confinedAssetLookup = null, // { isSafeMode?: () => boolean, lookupPack: (packId) => ConfinedAssetPackRecord | null }
   resolveWorkspaceRootById = null, // async (workspaceId) => string | null
   workbenchDevOrigin = null,
   fetchFn = globalThis.fetch,
 }) {
   const validatedDevOrigin = normalizeLoopbackDevOrigin(workbenchDevOrigin);
+  const confinedAssetResolver = createConfinedAssetResolver({
+    ...(confinedAssetLookup && typeof confinedAssetLookup === 'object' ? confinedAssetLookup : {}),
+    lookupWorkspaceRoot: resolveWorkspaceRootById,
+  });
   return async function handleProtocolRequest(request) {
     const parsed = new URL(request.url);
     const requestOrigin = `${parsed.protocol}//${parsed.host}`.toLowerCase();
@@ -242,66 +233,17 @@ export function createDesktopProtocolHandler({
     // Always fail closed here — never fall through to `forwardToLoopbackHost`.
     const rawPathname = extractRawUrlPathname(request.url) ?? parsed.pathname;
     if (isConfinedAssetRoutePathname(rawPathname) || isConfinedAssetRoutePathname(parsed.pathname)) {
-      if (request.method !== 'GET' && request.method !== 'HEAD') {
-        return confinedErrorResponse(405, { allow: 'GET, HEAD' });
-      }
-      const originHeader = request.headers.get('origin');
-      if (!isAllowedConfinedAssetOrigin(originHeader, DESKTOP_APP_ORIGIN)) {
-        return confinedErrorResponse(403);
-      }
-      if (!originHeader && !isAllowedConfinedAssetReferer(request.headers.get('referer'), DESKTOP_APP_ORIGIN)) {
-        return confinedErrorResponse(403);
-      }
-
-      const parsedRoute = parseConfinedAssetPathname(rawPathname);
-      if (!parsedRoute.ok) {
-        return confinedErrorResponse(parsedRoute.status);
-      }
-
-      if (typeof resolveConfinedAsset === 'function') {
-        const resolved = await resolveConfinedAsset(rawPathname, {
-          resolveWorkspaceRootById,
-          headOnly: request.method === 'HEAD',
-          parsedRoute,
-        });
-        if (!resolved || !resolved.ok) {
-          return confinedErrorResponse(resolved?.status || 404);
-        }
-        const byteLength =
-          typeof resolved.byteLength === 'number'
-            ? resolved.byteLength
-            : resolved.body?.byteLength;
-        const headers = buildConfinedAssetResponseHeaders({
-          mimeType: resolved.mimeType || parsedRoute.mimeType,
-          kind: resolved.kind || parsedRoute.kind,
-          byteLength,
-        });
-        return new Response(request.method === 'HEAD' ? null : resolved.body, {
-          status: 200,
-          headers,
-        });
-      }
-
-      if (typeof resolveDomainPackAsset === 'function') {
-        if (parsedRoute.kind !== 'panel') {
-          return confinedErrorResponse(404);
-        }
-        const resolved = await resolveDomainPackAsset(parsedRoute.packId, parsedRoute.relPath);
-        if (!resolved) {
-          return confinedErrorResponse(404);
-        }
-        const headers = buildConfinedAssetResponseHeaders({
-          mimeType: resolved.mimeType || parsedRoute.mimeType,
-          kind: 'panel',
-          byteLength: resolved.body?.byteLength,
-        });
-        return new Response(request.method === 'HEAD' ? null : resolved.body, {
-          status: 200,
-          headers,
-        });
-      }
-
-      return confinedErrorResponse(404);
+      const result = await confinedAssetResolver.resolve({
+        method: request.method,
+        rawPathname,
+        origin: request.headers?.get?.('origin') ?? null,
+        referer: request.headers?.get?.('referer') ?? null,
+        expectedSameOrigin: DESKTOP_APP_ORIGIN,
+      });
+      return new Response(result.body, {
+        status: result.status,
+        headers: result.headers,
+      });
     }
 
     const session = getHostSession?.();

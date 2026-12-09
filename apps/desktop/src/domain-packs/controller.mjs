@@ -8,8 +8,8 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  parseConfinedAssetPathname,
-} from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+  CONFINED_ASSET_DISABLED_PACK_STATUSES,
+} from '../../../../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import {
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
@@ -21,7 +21,6 @@ import {
 import {
   BASE_RESERVED_SYMBOLS,
   detectSymbolCollisions,
-  PACK_ID_RE,
   sha256Hex,
   summarizePackCapabilities,
   validateAndVerifyPackEntries,
@@ -32,9 +31,7 @@ import {
   installVerifiedPack,
   loadPackBindings,
   loadPacksState,
-  readConfinedRootAsset,
   readInstalledPackMetadata,
-  resolveSafePackAsset,
   savePackBindings,
   savePacksState,
   validateDatasetRequirement,
@@ -42,6 +39,8 @@ import {
 import { checkPackCompatibility } from './semver-contract.mjs';
 import { createSidecarSupervisor } from './sidecar-supervisor.mjs';
 import { parseZipArchive } from './zip-archive.mjs';
+
+const DISABLED_RUNTIME_STATUSES = new Set(CONFINED_ASSET_DISABLED_PACK_STATUSES);
 
 function normalizeErrorResponse(err, fallbackCode = 'ERR_DOMAIN_PACK') {
   return {
@@ -334,7 +333,13 @@ export function createDomainPackController({
   let safeModeActive = false;
   let runtimePacks = new Map();
   let bootBanners = [];
-  let overlayContribution = { domainExtensions: [], extraPatches: [], domainPackBindings: {} };
+  let overlayContribution = {
+    domainExtensions: [],
+    extraPatches: [],
+    domainPackBindings: {},
+    disabledDomainPackIds: [],
+    safeMode: false,
+  };
   const statusEmitter = new EventEmitter();
 
   if (sidecarSupervisor && typeof sidecarSupervisor.on === 'function') {
@@ -468,7 +473,13 @@ export function createDomainPackController({
     safeModeActive = Boolean(safeMode);
     runtimePacks = new Map();
     bootBanners = [];
-    overlayContribution = { domainExtensions: [], extraPatches: [], domainPackBindings: {} };
+    overlayContribution = {
+      domainExtensions: [],
+      extraPatches: [],
+      domainPackBindings: {},
+      disabledDomainPackIds: [],
+      safeMode: safeModeActive,
+    };
 
     const [state, bindingsState] = await Promise.all([
       loadPacksState(currentDirs.packagesDir),
@@ -506,6 +517,13 @@ export function createDomainPackController({
           skipSidecar: true,
         });
       }
+      overlayContribution = {
+        domainExtensions: [],
+        extraPatches: [],
+        domainPackBindings: {},
+        disabledDomainPackIds: Object.keys(state.packs),
+        safeMode: true,
+      };
       return {
         safeMode: true,
         packs: buildSummariesFromState(state, bindingsState),
@@ -750,7 +768,20 @@ export function createDomainPackController({
       }
     }
 
-    overlayContribution = { domainExtensions, extraPatches, domainPackBindings };
+    const disabledDomainPackIds = [];
+    for (const [packId, runtime] of runtimePacks.entries()) {
+      if (DISABLED_RUNTIME_STATUSES.has(runtime.status)) {
+        disabledDomainPackIds.push(packId);
+      }
+    }
+
+    overlayContribution = {
+      domainExtensions,
+      extraPatches,
+      domainPackBindings,
+      disabledDomainPackIds,
+      safeMode: false,
+    };
     emitStatusChanged({ source: 'boot' });
     return {
       safeMode: false,
@@ -770,119 +801,32 @@ export function createDomainPackController({
       domainExtensions: [...overlayContribution.domainExtensions],
       extraPatches: [...overlayContribution.extraPatches],
       domainPackBindings: clonedBindings,
+      disabledDomainPackIds: [...(overlayContribution.disabledDomainPackIds || [])],
+      safeMode: Boolean(overlayContribution.safeMode),
     };
   }
 
-  const DISABLED_RUNTIME_STATUSES = new Set([
-    'disabled',
-    'incompatible_disabled',
-    'conflict_disabled',
-    'corrupt_disabled',
-    'safe_mode_disabled',
-  ]);
-
-  async function resolvePanelAsset(packId, relPath) {
-    if (safeModeActive) return null;
-    if (typeof packId !== 'string' || !PACK_ID_RE.test(packId)) return null;
+  function lookupConfinedAssetPack(packId) {
     const runtime = runtimePacks.get(packId);
-    if (!runtime || !runtime.versionDir) return null;
-    if (DISABLED_RUNTIME_STATUSES.has(runtime.status)) {
-      return null;
-    }
-    return resolveSafePackAsset({
-      versionDir: runtime.versionDir,
-      panelSubdir: 'panel',
-      relPath,
-    });
+    if (!runtime) return null;
+    const declaredDatasetSlots = Array.isArray(runtime.manifest?.dataRequirements)
+      ? runtime.manifest.dataRequirements
+          .map((req) => (typeof req?.id === 'string' ? req.id.trim() : ''))
+          .filter(Boolean)
+      : [];
+    return {
+      status: runtime.status,
+      safeMode: runtime.status === 'safe_mode_disabled',
+      versionDir: runtime.versionDir || null,
+      declaredDatasetSlots,
+      datasetBindings: runtime.validatedBindings || {},
+    };
   }
 
-  async function resolveConfinedAsset(
-    rawPathname,
-    { resolveWorkspaceRootById = null, headOnly = false, parsedRoute = null } = {},
-  ) {
-    const parsed = parsedRoute || parseConfinedAssetPathname(rawPathname);
-    if (!parsed || !parsed.ok) {
-      return {
-        ok: false,
-        status: parsed?.status || 400,
-        reason: parsed?.reason || 'invalid_route',
-      };
-    }
-    if (safeModeActive) {
-      return { ok: false, status: 403, reason: 'safe_mode_active' };
-    }
-    const runtime = runtimePacks.get(parsed.packId);
-    if (!runtime) {
-      return { ok: false, status: 404, reason: 'pack_not_found' };
-    }
-    if (DISABLED_RUNTIME_STATUSES.has(runtime.status)) {
-      return { ok: false, status: 403, reason: 'pack_disabled' };
-    }
-    if (!runtime.versionDir) {
-      return { ok: false, status: 404, reason: 'pack_unavailable' };
-    }
-
-    if (parsed.kind === 'panel') {
-      const res = await readConfinedRootAsset({
-        rootDir: join(runtime.versionDir, 'panel'),
-        segments: parsed.segments,
-        mimeType: parsed.mimeType,
-        maxBytes: parsed.maxBytes,
-        headOnly,
-      });
-      return { ...res, kind: 'panel', sandboxCsp: false };
-    }
-
-    if (parsed.kind === 'dataset') {
-      const declaredSlots = new Set(
-        Array.isArray(runtime.manifest?.dataRequirements)
-          ? runtime.manifest.dataRequirements
-              .map((req) => (typeof req?.id === 'string' ? req.id.trim() : ''))
-              .filter(Boolean)
-          : [],
-      );
-      if (!declaredSlots.has(parsed.slotId)) {
-        return { ok: false, status: 403, reason: 'undeclared_dataset_slot' };
-      }
-      const validated = runtime.validatedBindings?.[parsed.slotId];
-      if (!validated || typeof validated.path !== 'string' || !validated.path.trim()) {
-        return { ok: false, status: 403, reason: 'dataset_slot_unverified' };
-      }
-      const res = await readConfinedRootAsset({
-        rootDir: validated.path,
-        segments: parsed.segments,
-        mimeType: parsed.mimeType,
-        maxBytes: parsed.maxBytes,
-        headOnly,
-      });
-      return { ...res, kind: 'dataset', sandboxCsp: true };
-    }
-
-    if (parsed.kind === 'workspace-media' || parsed.kind === 'workspace-scene') {
-      if (typeof resolveWorkspaceRootById !== 'function') {
-        return { ok: false, status: 403, reason: 'workspace_resolver_unavailable' };
-      }
-      let workspaceRoot = null;
-      try {
-        workspaceRoot = await resolveWorkspaceRootById(parsed.workspaceId);
-      } catch {
-        workspaceRoot = null;
-      }
-      if (typeof workspaceRoot !== 'string' || !workspaceRoot.trim()) {
-        return { ok: false, status: 404, reason: 'workspace_not_found' };
-      }
-      const res = await readConfinedRootAsset({
-        rootDir: workspaceRoot,
-        segments: parsed.segments,
-        mimeType: parsed.mimeType,
-        maxBytes: parsed.maxBytes,
-        headOnly,
-      });
-      return { ...res, kind: parsed.kind, sandboxCsp: true };
-    }
-
-    return { ok: false, status: 404, reason: 'unsupported_route_kind' };
-  }
+  const confinedAssetLookup = Object.freeze({
+    isSafeMode: () => safeModeActive,
+    lookupPack: lookupConfinedAssetPack,
+  });
 
   async function list() {
     const { state, bindingsState } = await readStateAndBindings();
@@ -1283,8 +1227,7 @@ export function createDomainPackController({
   return {
     prepareForBoot,
     getOverlayContribution,
-    resolvePanelAsset,
-    resolveConfinedAsset,
+    confinedAssetLookup,
     startSidecars,
     stopAllSidecars,
     list,

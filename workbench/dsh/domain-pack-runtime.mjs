@@ -26,14 +26,11 @@ import { lstat, readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
-  CONFINED_ASSET_ALLOWED_METHODS,
-  buildConfinedAssetResponseHeaders,
-  extractRawUrlPathname,
-  isAllowedConfinedAssetOrigin,
-  isAllowedConfinedAssetReferer,
-  parseConfinedAssetPathname,
-} from '../../packages/workbench-protocols/src/confined-asset-contract.mjs'
-import { readConfinedRootAsset } from '../../packages/workbench-protocols/src/confined-asset-fs.mjs'
+  CONFINED_ASSET_DISABLED_PACK_STATUSES,
+  CONFINED_ASSET_ROUTE_CONTRACT_VERSION,
+  buildConfinedAssetErrorResponse,
+  createConfinedAssetResolver,
+} from '../../packages/workbench-protocols/src/confined-asset-resolver.mjs'
 import { DESKTOP_SIDECAR_STATUSES } from '../../packages/workbench-protocols/src/desktop-ipc-contract.mjs'
 import {
   SYMLINK_POLICIES,
@@ -63,7 +60,6 @@ import {
   fence,
   isPlainObject,
   normalizeMountPrefix,
-  resolveWorkspace,
   safeService,
   sendJson as send,
   trustedHostSet,
@@ -73,7 +69,9 @@ import { createWorkflowHooksRegistry } from './workflow-hooks.mjs'
 export const DOMAIN_PACK_SKILL_PROVIDER_NAME = 'domain-packs'
 /** Matches `@deepseek-ai/dsh-skill` BUNDLED_SKILL_RANK so workspace `.dsh/skills/` (rank 100) overrides pack skills. */
 export const DOMAIN_PACK_SKILL_RANK = 600
-export { DESKTOP_SIDECAR_STATUSES }
+export { CONFINED_ASSET_ROUTE_CONTRACT_VERSION, DESKTOP_SIDECAR_STATUSES }
+
+const DISABLED_PACK_STATUS_SET = new Set(CONFINED_ASSET_DISABLED_PACK_STATUSES)
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SCOPE_PLUGIN_URL = pathToFileURL(join(__dirname, 'domain-mode-scope-plugin.mjs')).href
@@ -880,6 +878,7 @@ function summarizePublicDomainMode(record) {
 export function createDomainPackHostRuntime(config = {}) {
   const runtimeId = randomUUID()
   const byPackId = new Map()
+  const disabledPackStates = new Map()
   const byPresetId = new Map()
   const globalNonDomainPackIds = new Set()
   const publicExtensions = []
@@ -999,11 +998,26 @@ export function createDomainPackHostRuntime(config = {}) {
 
   function resetCatalogState() {
     byPackId.clear()
+    disabledPackStates.clear()
     byPresetId.clear()
     globalNonDomainPackIds.clear()
     publicExtensions.length = 0
     bundlePathByPackId.clear()
     workflowHooks.clear()
+  }
+
+  function classifyDisabledExtensionEntry(item) {
+    if (config.safeMode === true) {
+      return { status: 'safe_mode_disabled', safeMode: true }
+    }
+    const status = typeof item.status === 'string' ? item.status.trim() : ''
+    if (status && DISABLED_PACK_STATUS_SET.has(status)) {
+      return { status, safeMode: status === 'safe_mode_disabled' }
+    }
+    if (item.enabled === false || item.disabled === true) {
+      return { status: 'disabled', safeMode: false }
+    }
+    return null
   }
 
   /**
@@ -1257,6 +1271,13 @@ export function createDomainPackHostRuntime(config = {}) {
       for (const item of rawExtensions) {
         if (!isPlainObject(item) || typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
         if (byPackId.has(item.id)) continue
+        const disabledInfo = classifyDisabledExtensionEntry(item)
+        if (disabledInfo) {
+          if (!disabledPackStates.has(item.id)) {
+            disabledPackStates.set(item.id, disabledInfo)
+          }
+          continue
+        }
 
         let realVersionDir = null
         if (typeof item.packVersionDir === 'string' && item.packVersionDir.trim() && isAbsolute(item.packVersionDir.trim())) {
@@ -1320,6 +1341,13 @@ export function createDomainPackHostRuntime(config = {}) {
       for (const item of rawExtensions) {
         if (!isPlainObject(item) || typeof item.id !== 'string' || !PACK_ID_RE.test(item.id)) continue
         if (byPackId.has(item.id)) continue
+        const disabledInfo = classifyDisabledExtensionEntry(item)
+        if (disabledInfo) {
+          if (!disabledPackStates.has(item.id)) {
+            disabledPackStates.set(item.id, disabledInfo)
+          }
+          continue
+        }
 
         const realVersionDir =
           typeof item.packVersionDir === 'string' && item.packVersionDir.trim() && isAbsolute(item.packVersionDir.trim())
@@ -1903,104 +1931,86 @@ export function createDomainPackHostRuntime(config = {}) {
       }
     }
 
-    const fenceConfinedAssetRequest = (req) => {
-      const host = assertTrustedRequestHost(req, trusted)
+    const disabledIdsFromConfig = new Set(
+      Array.isArray(effectiveConfig.disabledDomainPackIds)
+        ? effectiveConfig.disabledDomainPackIds
+            .filter((id) => typeof id === 'string' && id.trim())
+            .map((id) => id.trim())
+        : [],
+    )
 
-      if (!CONFINED_ASSET_ALLOWED_METHODS.includes(req.method)) {
-        fail(405, 'method not allowed', { allow: CONFINED_ASSET_ALLOWED_METHODS.join(', ') })
-      }
-
-      const protocol = req.socket?.encrypted ? 'https:' : 'http:'
-      const expectedSameOrigin = `${protocol}//${host.host}`
-      const origin = req.headers.origin
-      if (!isAllowedConfinedAssetOrigin(origin, expectedSameOrigin)) {
-        fail(403, 'untrusted Origin')
-      }
-      if (!origin && !isAllowedConfinedAssetReferer(req.headers.referer, expectedSameOrigin)) {
-        fail(403, 'untrusted Referer')
-      }
-    }
+    const confinedAssetResolver = createConfinedAssetResolver({
+      isSafeMode: () => Boolean(effectiveConfig.safeMode),
+      lookupPack: async (packId) => {
+        await ensureCatalogReady()
+        const disabledState = disabledPackStates.get(packId)
+        if (disabledState) {
+          return {
+            disabled: true,
+            safeMode: Boolean(disabledState.safeMode),
+            status: disabledState.status || 'disabled',
+          }
+        }
+        if (disabledIdsFromConfig.has(packId)) {
+          return { disabled: true, status: 'disabled' }
+        }
+        const pack = byPackId.get(packId)
+        if (!pack) return null
+        return {
+          status: 'ready',
+          versionDir: pack.packVersionDir || null,
+          declaredDatasetSlots: pack.declaredDatasetSlots,
+          lookupDatasetSlot: (slotId) => {
+            const bindings = bindingsGetter(packId)
+            return bindings && Object.hasOwn(bindings, slotId) ? bindings[slotId] : null
+          },
+        }
+      },
+      lookupWorkspaceRoot: async (workspaceId) => {
+        if (typeof effectiveConfig.resolveWorkspaceRootById === 'function') {
+          const resolvedWs = await effectiveConfig.resolveWorkspaceRootById(workspaceId)
+          return typeof resolvedWs === 'string' && resolvedWs.trim() ? resolvedWs.trim() : null
+        }
+        const registry = safeService(effectiveConfig.ctx ?? boundRootCtx, 'workspaceRegistry')
+        const ws = typeof registry?.get === 'function' ? registry.get(workspaceId) : null
+        return typeof ws?.path === 'string' && ws.path.trim() ? ws.path.trim() : null
+      },
+    })
 
     const confinedAssetHandler = async (req, res) => {
+      const headOnly = req.method === 'HEAD'
+      let result
       try {
-        fenceConfinedAssetRequest(req)
-        const rawPathname = extractRawUrlPathname(req.url ?? '')
-        if (!rawPathname) {
-          fail(400, 'invalid request URL')
-        }
-        const parsed = parseConfinedAssetPathname(rawPathname)
-        if (!parsed.ok) {
-          fail(parsed.status, parsed.reason)
-        }
-
-        await ensureCatalogReady()
-
-        const pack = byPackId.get(parsed.packId)
-        if (!pack) {
-          fail(404, 'domain pack not found')
-        }
-
-        let targetRoot = null
-        if (parsed.kind === 'panel') {
-          if (!pack.packVersionDir) {
-            fail(404, 'domain pack panel unavailable')
-          }
-          targetRoot = join(pack.packVersionDir, 'panel')
-        } else if (parsed.kind === 'dataset') {
-          if (!pack.declaredDatasetSlots || !pack.declaredDatasetSlots.has(parsed.slotId)) {
-            fail(403, 'undeclared dataset slot')
-          }
-          const bindings = bindingsGetter(parsed.packId)
-          const slotBinding = bindings?.[parsed.slotId]
-          if (!slotBinding || typeof slotBinding.path !== 'string' || !slotBinding.path.trim()) {
-            fail(403, 'dataset slot not bound or unverified')
-          }
-          targetRoot = slotBinding.path.trim()
-        } else if (parsed.kind === 'workspace-media' || parsed.kind === 'workspace-scene') {
-          if (typeof effectiveConfig.resolveWorkspaceRootById === 'function') {
-            const resolvedWs = await effectiveConfig.resolveWorkspaceRootById(parsed.workspaceId)
-            if (typeof resolvedWs !== 'string' || !resolvedWs.trim()) {
-              fail(404, 'workspace not found')
-            }
-            targetRoot = resolvedWs.trim()
-          } else {
-            const ws = resolveWorkspace(effectiveConfig.ctx ?? boundRootCtx, parsed.workspaceId)
-            targetRoot = ws.path
-          }
-        } else {
-          fail(404, 'unsupported confined asset route')
-        }
-
-        const asset = await readConfinedRootAsset({
-          rootDir: targetRoot,
-          segments: parsed.segments,
-          mimeType: parsed.mimeType,
-          maxBytes: parsed.maxBytes,
-          headOnly: req.method === 'HEAD',
+        const host = assertTrustedRequestHost(req, trusted)
+        const protocol = req.socket?.encrypted ? 'https:' : 'http:'
+        const expectedSameOrigin = `${protocol}//${host.host}`
+        result = await confinedAssetResolver.resolve({
+          method: req.method,
+          rawUrl: req.url ?? '',
+          origin: req.headers?.origin,
+          referer: req.headers?.referer,
+          expectedSameOrigin,
         })
-        if (!asset.ok) {
-          fail(asset.status, asset.reason || 'confined asset rejected')
-        }
-        const headers = buildConfinedAssetResponseHeaders({
-          mimeType: parsed.mimeType,
-          kind: parsed.kind,
-          byteLength: asset.byteLength,
-        })
-        res.writeHead(200, headers)
-        res.end(req.method === 'HEAD' ? undefined : asset.body)
       } catch (error) {
         if (error instanceof HostRouteError) {
-          return send(res, error.status, { error: error.message }, {
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-            ...(error.headers || {}),
+          result = buildConfinedAssetErrorResponse({
+            status: error.status,
+            reason: 'untrusted_host',
+            error: error.message,
+            headOnly,
+            extraHeaders: error.headers,
+          })
+        } else {
+          result = buildConfinedAssetErrorResponse({
+            status: 500,
+            reason: 'confined_asset_unavailable',
+            error: 'confined asset unavailable',
+            headOnly,
           })
         }
-        return send(res, 500, { error: 'confined asset unavailable' }, {
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-        })
       }
+      res.writeHead(result.status, result.headers)
+      res.end(result.body ?? undefined)
     }
 
     return { metadataHandler, bundleHandler, confinedAssetHandler }

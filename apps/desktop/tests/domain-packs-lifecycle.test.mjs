@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createConfinedAssetResolver } from '../../../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
+import * as packManager from '../src/domain-packs/pack-manager.mjs';
 import { validateDatasetRequirement } from '../src/domain-packs/pack-manager.mjs';
 import { buildDomainPackArchive, makeTestPackDirs } from './test-helpers.mjs';
 
@@ -92,15 +94,25 @@ test('importArchive dry-run vs confirmed install, overlay contribution, isolated
   assert.equal(Object.hasOwn(overlay.domainExtensions[0], 'descriptor'), false);
   assert.equal(overlay.extraPatches.length, 1);
 
-  // Isolated panel asset serving + path traversal / symlink guards
-  const panelAsset = await ctrl.resolvePanelAsset('alpha-pack', 'index.html');
-  assert.ok(panelAsset);
+  // Legacy panel-only / duplicated controller helpers are removed in favor of confinedAssetLookup seam
+  assert.equal(ctrl.resolvePanelAsset, undefined);
+  assert.equal(ctrl.resolveConfinedAsset, undefined);
+  assert.equal(packManager.resolveSafePackAsset, undefined);
+
+  // Isolated panel asset serving + path traversal / symlink guards through the unified resolver seam
+  const resolver = createConfinedAssetResolver(ctrl.confinedAssetLookup);
+  const panelAsset = await resolver.resolve({
+    method: 'GET',
+    rawPathname: '/domain-packs/alpha-pack/index.html',
+  });
+  assert.equal(panelAsset.ok, true);
+  assert.equal(panelAsset.status, 200);
   assert.match(panelAsset.mimeType, /text\/html/);
   assert.match(panelAsset.body.toString('utf8'), /alpha-pack@1\.0\.0/);
 
-  assert.equal(await ctrl.resolvePanelAsset('alpha-pack', '../manifest.json'), null);
-  assert.equal(await ctrl.resolvePanelAsset('alpha-pack', 'sub\\index.html'), null);
-  assert.equal(await ctrl.resolvePanelAsset('alpha-pack', 'missing.html'), null);
+  assert.equal((await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/alpha-pack/../manifest.json' })).status, 403);
+  assert.equal((await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/alpha-pack/sub\\index.html' })).status, 403);
+  assert.equal((await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/alpha-pack/missing.html' })).status, 404);
 
   // Symlink planted inside panel directory must be rejected
   await writeFile(join(root, 'secret.txt'), 'secret');
@@ -108,7 +120,7 @@ test('importArchive dry-run vs confirmed install, overlay contribution, isolated
     join(root, 'secret.txt'),
     join(dirs.packagesDir, 'alpha-pack', 'versions', '1.0.0', 'panel', 'leak.html'),
   );
-  assert.equal(await ctrl.resolvePanelAsset('alpha-pack', 'leak.html'), null);
+  assert.equal((await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/alpha-pack/leak.html' })).status, 403);
 
   // Disabling marks pendingRestart: true without half-hot-swapping
   const disabled = await ctrl.setEnabled({ packId: 'alpha-pack', enabled: false });
@@ -138,6 +150,7 @@ test('local archive reimport upgrades and downgrades while preserving dataset bi
   assert.equal((await ctrl.bindDataset({ packId: 'beta-pack', requirementId: 'core-db', directoryPath: datasetDir })).ok, true);
   await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0' });
 
+  const resolver = createConfinedAssetResolver(ctrl.confinedAssetLookup);
   let runningVersion = '1.0.0';
   for (const version of ['1.1.0', '1.0.0']) {
     await writeFile(archivePath, buildPackBuffer({ ...manifest, version }));
@@ -145,14 +158,16 @@ test('local archive reimport upgrades and downgrades while preserving dataset bi
     assert.equal(imported.ok, true);
     assert.equal(imported.activeVersion, version);
     assert.equal(imported.pendingRestart, true);
-    const beforeRestart = await ctrl.resolvePanelAsset('beta-pack', 'index.html');
+    const beforeRestart = await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/beta-pack/index.html' });
+    assert.equal(beforeRestart.ok, true);
     assert.ok(beforeRestart.body.toString().includes(`beta-pack@${runningVersion}`));
     const listed = (await ctrl.list()).packs.find(pack => pack.packId === 'beta-pack');
     assert.equal(listed.bindings['core-db'].directoryPath, datasetDir);
 
     const boot = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0' });
     assert.equal(boot.packs.find(pack => pack.packId === 'beta-pack').status, 'ready');
-    const afterRestart = await ctrl.resolvePanelAsset('beta-pack', 'index.html');
+    const afterRestart = await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/beta-pack/index.html' });
+    assert.equal(afterRestart.ok, true);
     assert.ok(afterRestart.body.toString().includes(`beta-pack@${version}`));
     runningVersion = version;
   }
@@ -616,7 +631,7 @@ test('fixtures/smoke-fixture-pack panel emitted panelId and report.id stay align
   }
 });
 
-test('resolveConfinedAsset fails closed in safeMode and when a pack is disabled on boot', async (t) => {
+test('confinedAssetLookup fails closed with 403 in safeMode and when a pack is disabled on boot', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'd6-confined-state-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dirs = makeTestPackDirs(root);
@@ -639,26 +654,36 @@ test('resolveConfinedAsset fails closed in safeMode and when a pack is disabled 
   await writeFile(join(dsDir, 'info.json'), '{"ok":true}\n', 'utf8');
 
   const ctrl = createDomainPackController({ dirs });
+  const resolver = createConfinedAssetResolver(ctrl.confinedAssetLookup);
   await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
   assert.equal((await ctrl.importArchive({ archivePath, confirmed: true })).ok, true);
   assert.equal((await ctrl.bindDataset({ packId: 'gated-viewer', requirementId: 'ref-slot', directoryPath: dsDir })).ok, true);
 
-  // Safe mode rejects panel & dataset confined routes
+  // Safe mode rejects panel & dataset confined routes (GET JSON error + HEAD empty body) and propagates safeMode in overlay
   await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: true });
-  const safePanel = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/mesh.glb');
+  assert.equal(ctrl.getOverlayContribution().safeMode, true);
+  assert.deepEqual(ctrl.getOverlayContribution().disabledDomainPackIds, ['gated-viewer']);
+  const safePanel = await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/gated-viewer/mesh.glb' });
   assert.equal(safePanel.ok, false);
   assert.equal(safePanel.status, 403);
-  const safeDs = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/datasets/ref-slot/info.json');
+  assert.deepEqual(JSON.parse(safePanel.body.toString('utf8')), { error: 'safe_mode_active' });
+  const safePanelHead = await resolver.resolve({ method: 'HEAD', rawPathname: '/domain-packs/gated-viewer/mesh.glb' });
+  assert.equal(safePanelHead.status, 403);
+  assert.equal(safePanelHead.body, null);
+  const safeDs = await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/gated-viewer/datasets/ref-slot/info.json' });
   assert.equal(safeDs.ok, false);
   assert.equal(safeDs.status, 403);
 
-  // Disabled pack rejects panel & dataset confined routes after boot
+  // Disabled pack rejects panel & dataset confined routes after boot and propagates disabledDomainPackIds in overlay
   await ctrl.setEnabled({ packId: 'gated-viewer', enabled: false });
   await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
-  const disabledPanel = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/mesh.glb');
+  assert.equal(ctrl.getOverlayContribution().safeMode, false);
+  assert.deepEqual(ctrl.getOverlayContribution().disabledDomainPackIds, ['gated-viewer']);
+  const disabledPanel = await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/gated-viewer/mesh.glb' });
   assert.equal(disabledPanel.ok, false);
   assert.equal(disabledPanel.status, 403);
-  const disabledDs = await ctrl.resolveConfinedAsset('/domain-packs/gated-viewer/datasets/ref-slot/info.json');
+  assert.deepEqual(JSON.parse(disabledPanel.body.toString('utf8')), { error: 'pack_disabled' });
+  const disabledDs = await resolver.resolve({ method: 'GET', rawPathname: '/domain-packs/gated-viewer/datasets/ref-slot/info.json' });
   assert.equal(disabledDs.ok, false);
   assert.equal(disabledDs.status, 403);
 });

@@ -269,6 +269,7 @@ export function startDesktopApp({
       devHmr: devHmrEnabled,
       domainExtensions: packContribution.domainExtensions,
       domainPackBindings: packContribution.domainPackBindings ?? {},
+      disabledDomainPackIds: packContribution.disabledDomainPackIds ?? [],
       extraPatches: packContribution.extraPatches,
     });
 
@@ -661,8 +662,7 @@ export function startDesktopApp({
       createDesktopProtocolHandler({
         shellDir: join(APP_ROOT, 'shell'),
         getHostSession: () => hostSession,
-        resolveDomainPackAsset: (packId, relPath) => domainPackController.resolvePanelAsset?.(packId, relPath) ?? null,
-        resolveConfinedAsset: (rawPathname, options) => domainPackController.resolveConfinedAsset?.(rawPathname, options) ?? null,
+        confinedAssetLookup: domainPackController.confinedAssetLookup,
         resolveWorkspaceRootById,
         workbenchDevOrigin,
         fetchFn,

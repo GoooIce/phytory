@@ -309,14 +309,16 @@ test('CredentialVault persists deepseek-account-platform grant/device records an
 test('protocol-proxy routes shell, domain-packs, and clamps window bounds cleanly', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-proto-'));
   try {
+    const panelDir = join(root, 'smoke-panel');
+    await mkdir(panelDir, { recursive: true });
+    await writeFile(join(panelDir, 'index.html'), '<h1>panel</h1>');
     await writeFile(join(root, 'loading.html'), '<html><body>loading</body></html>');
     const handler = createDesktopProtocolHandler({
       shellDir: root,
       getHostSession: () => null,
-      resolveDomainPackAsset: async (packId, relPath) =>
-        packId === 'smoke-fixture-pack' && relPath === 'index.html'
-          ? { body: Buffer.from('<h1>panel</h1>'), mimeType: 'text/html; charset=utf-8' }
-          : null,
+      confinedAssetLookup: {
+        lookupPack: (packId) => (packId === 'smoke-fixture-pack' ? { panelRootDir: panelDir } : null),
+      },
     });
     const shellRes = await handler(new Request('phytory-app://shell/loading.html'));
     assert.equal(shellRes.status, 200);
@@ -328,6 +330,19 @@ test('protocol-proxy routes shell, domain-packs, and clamps window bounds cleanl
     const packRes = await handler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html'));
     assert.equal(packRes.status, 200);
     assert.equal(await packRes.text(), '<h1>panel</h1>');
+
+    // Legacy resolveDomainPackAsset panel-only fallback is deleted: omitted lookup fails closed with 404 JSON
+    const noLookupHandler = createDesktopProtocolHandler({
+      shellDir: root,
+      getHostSession: () => null,
+      resolveDomainPackAsset: async () => ({ body: Buffer.from('legacy'), mimeType: 'text/html' }),
+    });
+    const missingRes = await noLookupHandler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html'));
+    assert.equal(missingRes.status, 404);
+    assert.equal(missingRes.headers.get('content-type'), 'application/json; charset=utf-8');
+    assert.equal(missingRes.headers.get('cache-control'), 'no-store');
+    assert.equal(missingRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(await missingRes.json(), { error: 'pack_not_found' });
 
     const bounds = clampWindowBounds({ width: 5000, height: 4000, x: 2000, y: 2000 }, { x: 0, y: 0, width: 1440, height: 900 });
     assert.equal(bounds.width, 1440);
@@ -524,8 +539,7 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
   const handler = createDesktopProtocolHandler({
     shellDir: root,
     getHostSession: () => ({ baseUrl: 'http://127.0.0.1:41999', cookie: 'dsh_session=tok' }),
-    resolveDomainPackAsset: (packId, relPath) => ctrl.resolvePanelAsset(packId, relPath),
-    resolveConfinedAsset: (rawPathname, options) => ctrl.resolveConfinedAsset(rawPathname, options),
+    confinedAssetLookup: ctrl.confinedAssetLookup,
     resolveWorkspaceRootById: async (wsId) => (wsId === 'ws-case-01' ? wsDir : null),
     fetchFn: async () => {
       upstreamForwarded += 1;
@@ -593,18 +607,35 @@ test('Confined Asset Route serves extended MIME, validated dataset slots, and wo
   assert.equal(wsSceneRes.headers.get('content-security-policy'), "default-src 'none'; sandbox");
   assert.deepEqual(await wsSceneRes.json(), { camera: [0, 1, 2] });
 
-  // 4. Non-GET/HEAD -> 405
+  // 4. Non-GET/HEAD -> 405 with uniform JSON error envelope
   for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
     const res = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/index.html', { method }));
     assert.equal(res.status, 405, `Expected 405 for ${method}`);
     assert.equal(res.headers.get('allow'), 'GET, HEAD');
+    assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(await res.json(), { error: 'method_not_allowed' });
   }
 
-  // 5. Third-party remote Origin -> 403
+  // 5. Third-party remote Origin -> 403 (JSON body on GET, empty body on HEAD)
   const evilOriginRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/models/sample.glb', {
     headers: { origin: 'https://evil.example' },
   }));
   assert.equal(evilOriginRes.status, 403);
+  assert.equal(evilOriginRes.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(evilOriginRes.headers.get('cache-control'), 'no-store');
+  assert.equal(evilOriginRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(await evilOriginRes.json(), { error: 'untrusted_origin' });
+
+  const evilOriginHeadRes = await handler(new Request('phytory-app://app/domain-packs/viewer-pack/models/sample.glb', {
+    method: 'HEAD',
+    headers: { origin: 'https://evil.example' },
+  }));
+  assert.equal(evilOriginHeadRes.status, 403);
+  assert.equal(evilOriginHeadRes.headers.get('cache-control'), 'no-store');
+  assert.equal(evilOriginHeadRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await evilOriginHeadRes.arrayBuffer()).byteLength, 0);
 
   // 6. Undeclared slot, failed optional slot, disallowed types, ledgers, symlinks, traversal -> fail closed
   const forbiddenOrMissingPaths = [
