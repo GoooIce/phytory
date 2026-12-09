@@ -742,6 +742,8 @@ export async function createIsolatedMitBaseHost({
     const dshRuntime = modules.domainPackRuntime.createDomainPackHostRuntime({
       domainExtensions: overlay.domainExtensions,
       domainPackBindings: overlay.domainPackBindings,
+      safeMode: overlay.safeMode === true,
+      disabledDomainPackIds: overlay.disabledDomainPackIds ?? [],
     });
     disposableRuntimes.push(dshRuntime);
 
@@ -752,7 +754,7 @@ export async function createIsolatedMitBaseHost({
     const protocolHandler = modules.protocolProxy.createDesktopProtocolHandler({
       shellDir,
       getHostSession: () => null,
-      resolveConfinedAsset: ctrl.resolveConfinedAsset,
+      confinedAssetLookup: ctrl.confinedAssetLookup,
       resolveWorkspaceRootById,
     });
 
