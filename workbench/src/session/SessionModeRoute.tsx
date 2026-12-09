@@ -25,8 +25,6 @@ export interface SessionModeRouteProps {
   initialSessionLog?: string;
   /** Optional initial inline Runtime Host Approval cards for SSR/UI testing. */
   initialApprovals?: readonly AgentApproval[];
-  /** Optional initial composer draft text for deterministic SSR/UI testing. */
-  initialDraft?: string;
   /** Optional initial expanded state for the Stage Context preview popover (SSR/UI testing). */
   initialStageContextPreviewOpen?: boolean;
 }
@@ -36,7 +34,6 @@ export function SessionModeRoute({
   onSendTurnToCanvas,
   initialSessionLog,
   initialApprovals,
-  initialDraft,
   initialStageContextPreviewOpen,
 }: SessionModeRouteProps = {}) {
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
@@ -211,7 +208,6 @@ export function SessionModeRoute({
         onOpenCanvasNode={openCanvasNode}
         initialLogText={initialSessionLog}
         initialApprovals={initialApprovals}
-        initialDraft={initialDraft}
         initialStageContextPreviewOpen={initialStageContextPreviewOpen}
       />
     </div>

@@ -104,6 +104,10 @@ const harnessPromise = (async () => {
       } from './local-redaction-policy.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
+      import {
+        resetSessionComposerDrafts,
+        setSessionComposerDraft,
+      } from './session-draft-store.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
       import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 
@@ -153,7 +157,8 @@ const harnessPromise = (async () => {
           init[k] = current[k];
         }
         try {
-          // Real production props only (no deleted test-only redaction props)
+          // Real production store seam (no deleted test-only initialDraft or redaction props)
+          setSessionComposerDraft('ws-redact', null, '姓名：张明 手机号：13812345678 @scans/raw.png');
           const sessionPaneHtml = renderToStaticMarkup(
             React.createElement(SessionChatPane, {
               workspaceId: 'ws-redact',
@@ -161,7 +166,6 @@ const harnessPromise = (async () => {
               locale: 'zh',
               onSelectSession: () => {},
               onSendTurnToCanvas: () => {},
-              initialDraft: '姓名：张明 手机号：13812345678 @scans/raw.png',
             }),
           );
 
@@ -267,6 +271,7 @@ const harnessPromise = (async () => {
             recoveredNonRedactedFailure,
           };
         } finally {
+          resetSessionComposerDrafts();
           Object.assign(init, prev);
           clearDomainExtensions();
         }

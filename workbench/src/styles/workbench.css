@@ -2584,6 +2584,10 @@
     @apply z-30 mt-1 flex max-h-[260px] flex-col gap-1 overflow-y-auto rounded-[var(--radius-card)] border border-line bg-surface p-1.5 shadow-[0_12px_30px_rgba(24,24,27,0.12)];
   }
 
+  .wb-skill-menu--session {
+    @apply mt-0 mb-1 max-h-[240px];
+  }
+
   .wb-skill-group {
     @apply flex flex-col gap-0.5;
   }
@@ -2593,12 +2597,20 @@
     @apply flex w-full items-center justify-between border-0 bg-transparent px-2 py-1 text-left font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint;
   }
 
+  .wb-skill-group-toggle {
+    @apply cursor-pointer rounded-[var(--radius-control)] hover:bg-wash hover:text-ink-muted;
+  }
+
   .wb-skill-option {
     @apply flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border-0 bg-transparent px-2 py-1.5 text-left text-[12px] text-ink hover:bg-wash;
   }
 
   .wb-skill-option.is-active {
     @apply bg-botanical-tint text-botanical;
+  }
+
+  .wb-skill-option.is-disabled {
+    @apply cursor-not-allowed opacity-65 hover:bg-transparent;
   }
 
   .wb-skill-option code {
@@ -2613,9 +2625,29 @@
     @apply shrink-0 rounded-[4px] bg-wash px-1.5 py-0.5 font-mono text-[10px] text-ink-faint;
   }
 
+  .wb-skill-policy-tag.is-unready {
+    @apply bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-skill-empty {
+    @apply flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 text-[11.5px] text-ink-faint;
+  }
+
+  .wb-skill-empty--footer {
+    @apply border-t border-line/70 pt-1.5;
+  }
+
+  .wb-skill-empty-retry {
+    @apply shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-line bg-paper px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-wash hover:text-ink;
+  }
+
   /* ── Dual-source @ Mention Autocomplete & Pre-Submit Gates ──────────────── */
   .wb-mention-menu {
     @apply z-30 mt-1 flex max-h-[280px] flex-col gap-1 overflow-y-auto rounded-[var(--radius-card)] border border-line bg-surface p-1.5 shadow-[0_12px_30px_rgba(24,24,27,0.12)];
+  }
+
+  .wb-mention-menu--session {
+    @apply mt-0 mb-1 max-h-[240px];
   }
 
   .wb-mention-row {

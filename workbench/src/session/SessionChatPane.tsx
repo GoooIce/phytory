@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
 import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
@@ -17,23 +16,14 @@ import {
   LocalRedactionGatePreview,
   LocalRedactionGateToggle,
 } from '../components/LocalRedactionGatePreview.tsx';
-import { useLocalRedactionGate } from '../components/useLocalRedactionGate.ts';
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
-import {
-  recoverComposerRedactionAfterError,
-  resolveComposerRedactionRequirement,
-  resolveComposerRedactionToggleState,
-  type LocalRedactionGateToken,
-} from '../lib/local-redaction-policy.ts';
+import type { LocalRedactionGateToken } from '../lib/local-redaction-policy.ts';
 import {
   isBuiltinPresetId,
-  reconcilePendingQuickTask,
   type DomainModeTurnMountState,
 } from '../lib/domain-mode-mounting.ts';
 import {
   answerRuntimeApproval,
   forkRuntimeSession,
-  loadHostSkillsCatalog,
   loadSessionLogWithMeta,
   openRuntimeNativeSession,
   parseSessionEventsFromLogText,
@@ -44,26 +34,20 @@ import {
 } from '../lib/host-turn-runtime.ts';
 import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
 import {
-  applyMentionSelection,
-  buildWorkspaceMentionItems,
-  detectMentionQuery,
-  type WorkspaceMentionCandidate,
-} from '../lib/canvas-mention-autocomplete.ts';
+  ComposerMentionPopup,
+  ComposerSlashSkillPopup,
+} from '../lib/ComposerAutocompletePopups.tsx';
+import { useDualModeComposer } from '../lib/useDualModeComposer.ts';
 import {
-  applySlashSkillSelection,
-  detectSlashQuery,
-  groupAndFilterSlashSkills,
-  slashSkillInvocationError,
-} from '../lib/canvas-slash-skills.ts';
+  getSessionComposerDraft,
+  setSessionComposerDraft,
+  useSessionComposerDraft,
+} from '../lib/session-draft-store.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
 import {
-  defaultMaterialsHost,
   hostRejected,
-  searchWorkspaceFiles,
-  type DshSkillOption,
   type HostSession,
-  type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
 import { sessionLabel } from '../lib/session-label.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
@@ -97,18 +81,12 @@ export interface SessionChatPaneProps {
   initialApprovals?: readonly AgentApproval[];
   /** Optional initial streaming dynamic skill mount state for deterministic SSR / UI tests. */
   initialStreamingMount?: DomainModeTurnMountState | null;
-  /** Optional initial composer draft text (SSR / UI tests). */
-  initialDraft?: string;
-  /** Optional initial slash skill list (SSR / UI tests). */
-  initialSkills?: readonly DshSkillOption[];
   /** Optional initial expanded state for the Stage Context preview panel (SSR / UI tests). */
   initialStageContextPreviewOpen?: boolean;
   /** Optional initial streaming state (SSR / UI tests). */
   initialSending?: boolean;
   /** Optional initial streaming new-session confirmation state (SSR / UI tests). */
   initialConfirmNewWhileStreaming?: boolean;
-  /** Optional initial overflow menu open state (SSR / UI tests). */
-  initialMoreOpen?: boolean;
 }
 
 interface PendingSessionRedactionMeta {
@@ -139,17 +117,6 @@ function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean
     || raw.writesLedger === true
     || raw.mutatesWorkspace === true
   );
-}
-
-function resolveWorkspaceCwd(workspaceId: string | null): string | null {
-  if (!workspaceId) return null;
-  try {
-    const list = defaultMaterialsHost.listWorkspaces();
-    const matched = list.find((item) => item.workspaceId === workspaceId);
-    return typeof matched?.path === 'string' && matched.path.trim() ? matched.path.trim() : null;
-  } catch {
-    return null;
-  }
 }
 
 function summarizeReceiptCounts(receipt: TurnToolReadReceipt, locale: WorkbenchLocale): string {
@@ -395,12 +362,9 @@ export function SessionChatPane({
   initialLogText = '',
   initialApprovals = [],
   initialStreamingMount = null,
-  initialDraft = '',
-  initialSkills,
   initialStageContextPreviewOpen = false,
   initialSending = false,
   initialConfirmNewWhileStreaming = false,
-  initialMoreOpen = false,
 }: SessionChatPaneProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
@@ -444,14 +408,16 @@ export function SessionChatPane({
   const [customTitleBySession, setCustomTitleBySession] = useState<Record<string, string>>({});
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
-  const [moreOpen, setMoreOpen] = useState(initialMoreOpen);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [confirmNewWhileStreaming, setConfirmNewWhileStreaming] = useState(initialConfirmNewWhileStreaming);
 
-  // Live streaming & Runtime Host Approval state
-  const [draft, setDraft] = useState(initialDraft);
+  // Store-backed draft & live streaming / Runtime Host Approval state
+  const draft = useSessionComposerDraft(workspaceId, sessionId);
+  const updateDraft = useCallback(
+    (nextText: string) => setSessionComposerDraft(workspaceId, sessionId, nextText),
+    [workspaceId, sessionId],
+  );
   const [stageCtxPreviewOpen, setStageCtxPreviewOpen] = useState(initialStageContextPreviewOpen);
-  const [pendingQuickTaskId, setPendingQuickTaskId] = useState<string | null>(null);
-  const [manualRedactionGate, setManualRedactionGate] = useState(false);
   const [sending, setSending] = useState(initialSending);
   const [streamText, setStreamText] = useState('');
   const [activeToolHint, setActiveToolHint] = useState<string | null>(null);
@@ -464,21 +430,16 @@ export function SessionChatPane({
   const presets = useHostPresets(locale);
   const catalog = useHostModelCatalog().catalog;
 
-  // Slash `/` & `@` file mention autocomplete state
-  const [cursorPos, setCursorPos] = useState(() => initialDraft.length);
-  const [hostSkills, setHostSkills] = useState<DshSkillOption[]>(() => (initialSkills ? [...initialSkills] : []));
-  const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
-  const [mentionEntries, setMentionEntries] = useState<WorkspaceTreeEntry[]>([]);
-  const [popupIndex, setPopupIndex] = useState(0);
-  const [popupDismissed, setPopupDismissed] = useState(false);
-
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const moreWrapRef = useRef<HTMLDivElement>(null);
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
-  const composingRef = useRef(false);
   const titleComposingRef = useRef(false);
   const activeTurnRef = useRef<SessionTurnController | null>(null);
+  const draftScopeRef = useRef({ workspaceId, sessionId });
+  useEffect(() => {
+    draftScopeRef.current = { workspaceId, sessionId };
+  }, [workspaceId, sessionId]);
 
   const parsedSession = sessionData.parsed;
   const extractedStageEvents = sessionData.stageEvents;
@@ -488,56 +449,24 @@ export function SessionChatPane({
   const effectiveAgentPreset = isPresetLocked && parsedSession.agentPreset
     ? parsedSession.agentPreset
     : agentPreset;
-  const activeDomainMode = useMemo(
-    () => domainModes.find((mode) => mode.presetId === effectiveAgentPreset) ?? null,
-    [domainModes, effectiveAgentPreset],
-  );
-  const activeQuickTasks = useMemo(
-    () => activeDomainMode?.quickTasks ?? [],
-    [activeDomainMode],
-  );
-  const redactionToggle = useMemo(
-    () => resolveComposerRedactionToggleState({
-      manualRedactionGate,
-      pendingQuickTaskId,
-      activeQuickTasks,
-    }),
-    [manualRedactionGate, pendingQuickTaskId, activeQuickTasks],
-  );
-  const quickTaskRequiresRedaction = redactionToggle.autoArmed;
-  const effectiveRedactionGate = redactionToggle.enabled;
 
-  const focusSessionTextarea = useCallback(() => {
-    textareaRef.current?.focus();
-  }, []);
-  const redactionGateUi = useLocalRedactionGate<PendingSessionRedactionMeta>({
-    onAfterCancel: focusSessionTextarea,
+  const composer = useDualModeComposer<PendingSessionRedactionMeta>({
+    draftText: draft,
+    onDraftTextChange: updateDraft,
+    textareaRef,
+    locked: writeBlocked,
+    workspaceId,
+    sessionId,
+    activePreset: effectiveAgentPreset,
+    domainModes,
+    domainExtensionsVersion: domainExtensions,
+    focusPreventScroll: false,
   });
-  const pendingRedactionGate = redactionGateUi.pending;
 
-  // Clear pendingQuickTaskId immediately when switching back to builtin mode or leaving the pack.
-  useEffect(() => {
-    if (!pendingQuickTaskId) return;
-    if (isBuiltinPresetId(effectiveAgentPreset) || !activeQuickTasks.some((t) => t.id === pendingQuickTaskId)) {
-      setPendingQuickTaskId(null);
-    }
-  }, [effectiveAgentPreset, activeQuickTasks, pendingQuickTaskId]);
-
-  // Load slash skills and workspace signals via shared 30s TTL cached loader
-  useEffect(() => {
-    let active = true;
-    void loadHostSkillsCatalog({
-      sessionId,
-      workspaceId,
-      agentPreset: effectiveAgentPreset,
-    }).then((result) => {
-      if (active) {
-        setHostSkills(result.skills);
-        setWorkspaceSignals(result.workspaceSignals);
-      }
-    });
-    return () => { active = false; };
-  }, [sessionId, workspaceId, effectiveAgentPreset, domainExtensions]);
+  const { syncCursor: syncComposerCursor, restoreFocusAndCaret: restoreComposerFocusAndCaret } = composer;
+  const activeDomainMode = composer.view.activeDomainMode;
+  const activeQuickTasks = composer.view.activeQuickTasks;
+  const pendingRedactionGate = composer.redaction.pending;
 
   const stageContextSnapshot = useMemo(
     () => buildStageContextSnapshot(workspaceId, slice, locale),
@@ -560,15 +489,19 @@ export function SessionChatPane({
     const pending = slice.composerPrefillDraft;
     if (!pending) return;
     if (draft.trim() !== '') return;
-    setDraft(pending.text);
-    setCursorPos(pending.text.length);
-    setPopupDismissed(false);
+    updateDraft(pending.text);
+    syncComposerCursor(pending.text.length);
     consumeComposerPrefillDraft(workspaceId, pending.id);
-    requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(pending.text.length, pending.text.length);
-    });
-  }, [slice.composerPrefillDraft, draft, workspaceId, consumeComposerPrefillDraft]);
+    restoreComposerFocusAndCaret(pending.text.length);
+  }, [
+    slice.composerPrefillDraft,
+    draft,
+    workspaceId,
+    consumeComposerPrefillDraft,
+    updateDraft,
+    syncComposerCursor,
+    restoreComposerFocusAndCaret,
+  ]);
 
   const stageEventsByTurn = useMemo(() => {
     const map = new Map<number, ExtractedSessionStageEvent[]>();
@@ -580,7 +513,7 @@ export function SessionChatPane({
     return map;
   }, [extractedStageEvents]);
 
-  const workspaceRoot = parsedSession.cwd ?? resolveWorkspaceCwd(workspaceId);
+  const workspaceRoot = parsedSession.cwd ?? composer.resolveWorkspaceCwd(workspaceId);
 
   const receiptsByTurn = useMemo(() => {
     const map = new Map<number, TurnToolReadReceipt>();
@@ -644,81 +577,6 @@ export function SessionChatPane({
     void activeTurnRef.current?.cancel();
     activeTurnRef.current = null;
   }, []);
-
-  // Slash & mention popup calculations
-  const slashMatch = useMemo(
-    () => (popupDismissed ? null : detectSlashQuery(draft, cursorPos)),
-    [draft, cursorPos, popupDismissed],
-  );
-  const mentionMatch = useMemo(
-    () => (popupDismissed || slashMatch || !workspaceId ? null : detectMentionQuery(draft, cursorPos)),
-    [draft, cursorPos, popupDismissed, slashMatch, workspaceId],
-  );
-
-  const slashSkillsGrouped = useMemo(() => {
-    if (!slashMatch) return null;
-    return groupAndFilterSlashSkills(hostSkills, slashMatch.query, {
-      workspaceSignals,
-      includeCatalogDefaults: true,
-      agentPreset: effectiveAgentPreset,
-    });
-  }, [hostSkills, slashMatch, workspaceSignals, effectiveAgentPreset]);
-
-  const slashFlatItems = useMemo<DshSkillOption[]>(() => {
-    if (!slashSkillsGrouped) return [];
-    return [
-      ...slashSkillsGrouped.methodologyGroup.items,
-      ...slashSkillsGrouped.researchActionGroup.items,
-      ...slashSkillsGrouped.globalGroup.items,
-    ].slice(0, 12);
-  }, [slashSkillsGrouped]);
-
-  // Search workspace files when `@` popup is active
-  useEffect(() => {
-    if (!mentionMatch || !workspaceId) {
-      setMentionEntries([]);
-      return;
-    }
-    let active = true;
-    const query = mentionMatch.query;
-    void (async () => {
-      try {
-        const listed = await defaultMaterialsHost.listFileReferences(workspaceId, query);
-        if (active && listed.available && listed.items.length > 0) {
-          setMentionEntries(listed.items.slice(0, 12).map((item) => ({
-            name: item.path.split('/').pop() || item.path,
-            path: item.path,
-            kind: item.kind,
-            size: 0,
-            mtimeMs: 0,
-          })));
-          return;
-        }
-      } catch {
-        /* fall back to HTTP search */
-      }
-      const searched = await searchWorkspaceFiles(workspaceId, query, { limit: 12 });
-      if (active) {
-        setMentionEntries(searched.ok ? searched.items : []);
-      }
-    })();
-    return () => { active = false; };
-  }, [mentionMatch, workspaceId]);
-
-  const mentionCandidates = useMemo<WorkspaceMentionCandidate[]>(
-    () => buildWorkspaceMentionItems(mentionEntries, [], 12),
-    [mentionEntries],
-  );
-
-  const popupKind: 'slash' | 'mention' | null = slashMatch && slashFlatItems.length > 0
-    ? 'slash'
-    : mentionMatch && mentionCandidates.length > 0
-      ? 'mention'
-      : null;
-
-  useEffect(() => {
-    setPopupIndex(0);
-  }, [popupKind, slashMatch?.query, mentionMatch?.query]);
 
   // Title computation
   const activeSessionKey = sessionId ?? '__new__';
@@ -799,7 +657,8 @@ export function SessionChatPane({
     setActiveToolHint(null);
     setApprovals([]);
     setSendError(null);
-    setPendingQuickTaskId(null);
+    composer.setPendingQuickTaskId(null);
+    composer.resetTransientAfterSubmit();
     setStreamingMount(null);
     setTurnMountsByIndex({});
     setSessionData(buildSessionViewData('', null));
@@ -819,20 +678,8 @@ export function SessionChatPane({
     if (writeBlocked || isPresetLocked) return;
     setAgentPreset(nextPresetId);
     if (isBuiltinPresetId(nextPresetId)) {
-      setPendingQuickTaskId(null);
+      composer.setPendingQuickTaskId(null);
     }
-  };
-
-  const handlePickSessionQuickTask = (task: DomainQuickTaskDef) => {
-    if (writeBlocked) return;
-    setDraft(task.displayPrompt);
-    setPendingQuickTaskId(task.id);
-    setCursorPos(task.displayPrompt.length);
-    setPopupDismissed(false);
-    requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(task.displayPrompt.length, task.displayPrompt.length);
-    });
   };
 
   const handleForkSession = async () => {
@@ -902,9 +749,9 @@ export function SessionChatPane({
     setSending(true);
     setStreamText('');
     setActiveToolHint(null);
-    setDraft('');
-    setPendingQuickTaskId(null);
-    setPopupDismissed(false);
+    updateDraft('');
+    composer.setPendingQuickTaskId(null);
+    composer.resetTransientAfterSubmit();
 
     try {
       const turnResult = await runSessionModeTurn({
@@ -919,8 +766,8 @@ export function SessionChatPane({
         workspaceId,
         cwd,
         quickTaskId: activeQuickTaskId,
-        workspaceSignals,
-        knownSkills: hostSkills,
+        workspaceSignals: [...composer.view.workspaceSignals],
+        knownSkills: [...composer.view.skills],
         activePackId: activeDomainMode?.packId,
         ...(redactionGate ? { redactionGate } : {}),
         redactionGateRequired,
@@ -974,20 +821,18 @@ export function SessionChatPane({
       }
     } catch (error) {
       setSendError(error instanceof Error ? error.message : '发送消息失败');
-      const recovered = recoverComposerRedactionAfterError({
-        currentDraft: textareaRef.current?.value ?? '',
+      const liveScope = draftScopeRef.current;
+      const currentDraft = textareaRef.current?.value
+        ?? getSessionComposerDraft(liveScope.workspaceId, liveScope.sessionId);
+      const recovered = composer.redaction.recoverAfterError({
+        currentDraft,
         restoreDraftOnError,
         currentPendingQuickTaskId: null,
         submittedQuickTaskId: activeQuickTaskId,
-        currentManualRedactionGate: manualRedactionGate,
         redactionGateRequired,
       });
-      setDraft((prev) => prev || recovered.draft);
-      if (recovered.manualRedactionGate) {
-        setManualRedactionGate(true);
-      }
-      if (recovered.pendingQuickTaskId) {
-        setPendingQuickTaskId((prev) => prev ?? recovered.pendingQuickTaskId);
+      if (!getSessionComposerDraft(liveScope.workspaceId, liveScope.sessionId) && recovered.draft) {
+        setSessionComposerDraft(liveScope.workspaceId, liveScope.sessionId, recovered.draft);
       }
     } finally {
       activeTurnRef.current = null;
@@ -1003,7 +848,7 @@ export function SessionChatPane({
     const trimmed = draft.trim();
     if (!trimmed || sending || writeBlocked || pendingRedactionGate) return;
 
-    const skillErr = slashSkillInvocationError(trimmed);
+    const skillErr = composer.validateSlashInvocation(trimmed);
     if (skillErr) {
       setSendError(skillErr);
       return;
@@ -1014,24 +859,18 @@ export function SessionChatPane({
       workspaceId,
       slice,
     });
-    const cwd = resolveWorkspaceCwd(workspaceId);
+    const cwd = composer.resolveWorkspaceCwd(workspaceId);
     const {
       activeQuickTaskId,
       matchedQuickTask,
       triggeredByQuickTask,
       redactionRequired,
-    } = resolveComposerRedactionRequirement({
-      manualRedactionGate,
-      pendingQuickTaskId,
-      draftText: trimmed,
-      activePreset: effectiveAgentPreset,
-      activeQuickTasks,
-    });
+    } = composer.redaction.evaluateRequirement(trimmed);
 
     // ADR-0022 Local Redaction Gate: execute strictly BEFORE Dynamic Skill Mounting & host dispatch.
     if (redactionRequired) {
       setSendError(null);
-      redactionGateUi.open({
+      composer.redaction.open({
         sourceText: outgoingPrompt,
         workspacePath: cwd,
         triggeredByQuickTask,
@@ -1056,7 +895,7 @@ export function SessionChatPane({
 
   const handleConfirmSessionRedaction = async () => {
     if (!pendingRedactionGate || sending || writeBlocked) return;
-    const confirmed = redactionGateUi.confirm({
+    const confirmed = composer.redaction.confirm({
       displaySourceText: pendingRedactionGate.meta.rawDraft,
     });
     if (!confirmed) return;
@@ -1068,85 +907,6 @@ export function SessionChatPane({
       redactionGateRequired: true,
       redactionGate: confirmed.gate,
       restoreDraftOnError: confirmed.meta.rawDraft,
-    });
-  };
-
-  const applySelectedPopupItem = (idx: number) => {
-    if (popupKind === 'slash' && slashMatch) {
-      const item = slashFlatItems[idx];
-      if (!item || item.datasetReady === false || item.disabled === true) return;
-      const { nextText, nextCursor } = applySlashSkillSelection(draft, slashMatch, item.name);
-      setDraft(nextText);
-      setPendingQuickTaskId(null);
-      setCursorPos(nextCursor);
-      setPopupDismissed(false);
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
-      });
-      return;
-    }
-    if (popupKind === 'mention' && mentionMatch) {
-      const item = mentionCandidates[idx];
-      if (!item) return;
-      const { nextText, nextCursor } = applyMentionSelection(draft, mentionMatch, item.insertText);
-      setDraft(nextText);
-      setCursorPos(nextCursor);
-      setPopupDismissed(false);
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
-      });
-    }
-  };
-
-  const handleTextareaKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (isImeComposing(event, composingRef.current)) return;
-    const itemCount = popupKind === 'slash' ? slashFlatItems.length : popupKind === 'mention' ? mentionCandidates.length : 0;
-
-    if (popupKind && itemCount > 0) {
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        setPopupIndex((prev) => (prev + 1) % itemCount);
-        return;
-      }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        setPopupIndex((prev) => (prev - 1 + itemCount) % itemCount);
-        return;
-      }
-      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
-        event.preventDefault();
-        applySelectedPopupItem(popupIndex);
-        return;
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setPopupDismissed(true);
-        return;
-      }
-    }
-
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      void handleSend();
-    }
-  };
-
-  const insertComposerTrigger = (char: '/' | '@') => {
-    const el = textareaRef.current;
-    const start = el ? el.selectionStart : draft.length;
-    const before = draft.slice(0, start);
-    const needsSpace = before.length > 0 && !/\s$/.test(before);
-    const inserted = `${needsSpace ? ' ' : ''}${char}`;
-    const next = `${before}${inserted}${draft.slice(start)}`;
-    const nextCursor = start + inserted.length;
-    setDraft(next);
-    setCursorPos(nextCursor);
-    setPopupDismissed(false);
-    requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
     });
   };
 
@@ -1740,13 +1500,10 @@ export function SessionChatPane({
                   const pending = slice.composerPrefillDraft;
                   if (!pending) return;
                   const nextText = draft.trim() ? `${draft.trim()}\n${pending.text}` : pending.text;
-                  setDraft(nextText);
-                  setCursorPos(nextText.length);
+                  updateDraft(nextText);
+                  composer.syncCursor(nextText.length);
                   consumeComposerPrefillDraft(workspaceId, pending.id);
-                  requestAnimationFrame(() => {
-                    textareaRef.current?.focus();
-                    textareaRef.current?.setSelectionRange(nextText.length, nextText.length);
-                  });
+                  composer.restoreFocusAndCaret(nextText.length);
                 }}
               >
                 {isEn ? 'Insert draft' : '追加到草稿'}
@@ -1796,100 +1553,40 @@ export function SessionChatPane({
           </p>
         ) : null}
 
-        {/* Slash `/` or `@` mention autocomplete popup */}
-        {popupKind === 'slash' ? (
-          <div className="wb-session-composer-popup" role="listbox" data-session-slash-popup="">
-            <div className="wb-session-popup-head">
-              {isEn ? 'Phytory Skills (/)' : '禾络技能 (/)'}
-            </div>
-            {slashFlatItems.map((skill, idx) => {
-              const isDatasetUnready = skill.datasetReady === false || skill.disabled === true;
-              const missingSlots = skill.missingDatasetSlots?.join('、') ?? '';
-              if (isDatasetUnready) {
-                return (
-                  <div
-                    key={skill.name}
-                    className="wb-skill-option-row is-unready"
-                    data-session-slash-unready-row={skill.name}
-                  >
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={idx === popupIndex}
-                      aria-disabled="true"
-                      disabled
-                      data-session-slash-option={skill.name}
-                      data-slash-dataset-ready="false"
-                      data-skill-unready="true"
-                      title={isEn
-                        ? `Bind dataset in Settings first (missing: ${missingSlots || 'unbound'})`
-                        : `需先在设置页完成数据集绑定（缺失槽位：${missingSlots || '未绑定'}）`}
-                      className={`wb-session-popup-item${idx === popupIndex ? ' is-active' : ''} is-disabled`}
-                    >
-                      <code className="wb-session-popup-code">/{skill.name}</code>
-                      <span className="wb-session-popup-desc">
-                        {isEn
-                          ? `Dataset required · bind in Settings${missingSlots ? ` (${missingSlots})` : ''}`
-                          : `未就绪 · 请前往设置页绑定数据集${missingSlots ? `（${missingSlots}）` : ''}`}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="wb-slash-bind-btn"
-                      data-slash-open-settings={skill.name}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
-                    >
-                      {isEn ? 'Bind dataset' : '数据集绑定'}
-                    </button>
-                  </div>
-                );
-              }
-              return (
-                <button
-                  key={skill.name}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === popupIndex}
-                  data-session-slash-option={skill.name}
-                  data-slash-dataset-ready="true"
-                  title={skill.description}
-                  className={`wb-session-popup-item${idx === popupIndex ? ' is-active' : ''}`}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    applySelectedPopupItem(idx);
-                  }}
-                >
-                  <code className="wb-session-popup-code">/{skill.name}</code>
-                  <span className="wb-session-popup-desc">
-                    {skill.titleZh || skill.description || ''}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : popupKind === 'mention' ? (
-          <div className="wb-session-composer-popup" role="listbox" data-session-mention-popup="">
-            <div className="wb-session-popup-head">
-              {isEn ? 'Workspace files (@)' : '工作区文件引用 (@)'}
-            </div>
-            {mentionCandidates.map((item, idx) => (
-              <button
-                key={`${item.kind}:${item.path}`}
-                type="button"
-                role="option"
-                aria-selected={idx === popupIndex}
-                className={`wb-session-popup-item${idx === popupIndex ? ' is-active' : ''}`}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  applySelectedPopupItem(idx);
-                }}
-              >
-                <code className="wb-session-popup-code">@{item.path}</code>
-                {item.sizeLabel ? <span className="wb-session-popup-desc">{item.sizeLabel}</span> : null}
-              </button>
-            ))}
-          </div>
+        {/* Shared `/` skill & `@` workspace file autocomplete popups */}
+        {composer.view.slashMenuOpen ? (
+          <ComposerSlashSkillPopup
+            scope="session"
+            ownerId="session"
+            menuId={composer.slashMenuId}
+            locale={locale}
+            groupedSkills={composer.view.groupedSkills}
+            skillsCount={composer.view.skills.length}
+            skillsStatus={composer.view.skillsStatus}
+            slashQuery={composer.view.slashMatch?.query ?? ''}
+            globalExpanded={composer.view.globalExpanded}
+            safeActiveSkillIndex={composer.view.safeActiveSkillIndex}
+            onHoverIndex={composer.hoverSlashSkill}
+            onSelectSkill={composer.selectSlashSkill}
+            onToggleGlobal={composer.toggleGlobalSkills}
+            onRetryLoad={composer.retryLoadSkills}
+            onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
+          />
+        ) : composer.view.mentionMenuOpen ? (
+          <ComposerMentionPopup
+            scope="session"
+            ownerId="session"
+            menuId={composer.mentionMenuId}
+            locale={locale}
+            workspaceId={workspaceId}
+            mentionQuery={composer.view.mentionMatch?.query ?? ''}
+            extraMentionOptions={composer.view.extraMentionOptions}
+            workspaceMentionOptions={composer.view.workspaceMentionOptions}
+            workspaceLoading={composer.view.workspaceMentionLoading}
+            safeActiveMentionIndex={composer.view.safeActiveMentionIndex}
+            onHoverIndex={composer.hoverMentionOption}
+            onSelectOption={composer.selectMentionOption}
+          />
         ) : null}
 
         <div className="wb-session-composer-box">
@@ -1897,6 +1594,8 @@ export function SessionChatPane({
             ref={textareaRef}
             className="wb-session-composer-input"
             data-session-chat-input=""
+            aria-label={isEn ? 'Session message input' : '会话提问内容'}
+            {...composer.comboboxAria}
             rows={3}
             disabled={writeBlocked}
             value={draft}
@@ -1905,27 +1604,8 @@ export function SessionChatPane({
                 ? 'Ask a question, use / skills or @ files… (Enter to send, Shift+Enter for newline)'
                 : '输入追问，支持 / 禾络技能与 @ 工作区文件…（Enter 发送，Shift+Enter 换行）'
             }
-            onCompositionStart={() => { composingRef.current = true; }}
-            onCompositionEnd={() => { composingRef.current = false; }}
-            onChange={(event) => {
-              const nextText = event.currentTarget.value;
-              setDraft(nextText);
-              setCursorPos(event.currentTarget.selectionStart ?? nextText.length);
-              setPopupDismissed(false);
-              setPendingQuickTaskId((prev) => reconcilePendingQuickTask(
-                prev,
-                nextText,
-                effectiveAgentPreset,
-                activeQuickTasks,
-              ));
-            }}
-            onClick={(event) => {
-              setCursorPos(event.currentTarget.selectionStart ?? draft.length);
-            }}
-            onKeyUp={(event) => {
-              setCursorPos(event.currentTarget.selectionStart ?? draft.length);
-            }}
-            onKeyDown={handleTextareaKeyDown}
+            {...composer.textareaHandlers}
+            onKeyDown={(event) => composer.handleTextareaKeyDown(event, handleSend)}
           />
 
           <div className="wb-session-composer-toolbar" data-session-composer-toolbar="">
@@ -1936,7 +1616,7 @@ export function SessionChatPane({
                 data-session-trigger-slash=""
                 title={isEn ? 'Insert / Phytory Skill' : '插入 / 禾络技能'}
                 disabled={writeBlocked}
-                onClick={() => insertComposerTrigger('/')}
+                onClick={() => composer.insertTriggerChar('/')}
               >
                 /
               </button>
@@ -1948,7 +1628,7 @@ export function SessionChatPane({
                   ? (isEn ? 'Reference @ workspace file' : '引用 @ 工作区文件')
                   : (isEn ? 'Bind a workspace to reference files' : '绑定工作区后可引用 @ 文件')}
                 disabled={writeBlocked || !workspaceId}
-                onClick={() => insertComposerTrigger('@')}
+                onClick={() => composer.insertTriggerChar('@')}
               >
                 @
               </button>
@@ -1977,7 +1657,7 @@ export function SessionChatPane({
                   disabled={writeBlocked}
                   compact
                   openUp
-                  onSelectQuickTask={handlePickSessionQuickTask}
+                  onSelectQuickTask={composer.pickQuickTask}
                 />
               ) : null}
             </div>
@@ -2003,10 +1683,10 @@ export function SessionChatPane({
               <LocalRedactionGateToggle
                 scope="session"
                 locale={locale}
-                enabled={effectiveRedactionGate}
-                autoArmed={quickTaskRequiresRedaction}
+                enabled={composer.redaction.enabled}
+                autoArmed={composer.redaction.autoArmed}
                 disabled={writeBlocked}
-                onToggle={() => setManualRedactionGate((prev) => !prev)}
+                onToggle={composer.redaction.toggle}
               />
 
               {sending ? (
@@ -2043,9 +1723,9 @@ export function SessionChatPane({
         triggeredByQuickTask={pendingRedactionGate?.triggeredByQuickTask ?? false}
         quickTaskTitle={pendingRedactionGate?.quickTaskTitle ?? null}
         busy={sending}
-        onAddExtraTerm={redactionGateUi.addExtraTerm}
-        onRemoveExtraTerm={redactionGateUi.removeExtraTerm}
-        onCancel={redactionGateUi.cancel}
+        onAddExtraTerm={composer.redaction.addExtraTerm}
+        onRemoveExtraTerm={composer.redaction.removeExtraTerm}
+        onCancel={composer.redaction.cancel}
         onConfirm={() => { void handleConfirmSessionRedaction(); }}
       />
     </aside>

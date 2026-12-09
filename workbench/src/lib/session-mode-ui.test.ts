@@ -77,6 +77,10 @@ const harnessPromise = (async () => {
       import { buildComposedViewFromReportCard } from './session-canvas-handoff.ts';
       import { WorkbenchCopilotProvider } from './copilotkit-bridge.tsx';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
+      import {
+        resetSessionComposerDrafts,
+        setSessionComposerDraft,
+      } from './session-draft-store.ts';
       import { splitUserCitedPrefix, useSessionStageStore } from './session-stage-store.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
@@ -1015,19 +1019,21 @@ const harnessPromise = (async () => {
             text: '来自微面板的建议追问草稿',
             panelId: 'mini-net-card',
           });
+          setSessionComposerDraft(wsT3, 'sess-t3', '用户正在编写的未发送草稿');
           const nonOverwritingPrefillHtml = renderRoute(
-            { initialDraft: '用户正在编写的未发送草稿' },
+            {},
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
 
           // Presentation Mode (ADR-0022): custom notice + mounted iframe + mounted SessionChatPane draft
           useSessionStageStore.getState().setComposerPrefillDraft(wsT3, null);
+          setSessionComposerDraft(wsT3, 'sess-t3', '保留中的未发送草稿');
           workbenchPanelCoordinator.enterStagePresentation(wsT3, {
             reportId: 'mini-net-card',
             notice: '演示态 · 仅用于结构展示',
           });
           const presentationModeHtml = renderRoute(
-            { initialDraft: '保留中的未发送草稿' },
+            {},
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
 
@@ -1050,6 +1056,7 @@ const harnessPromise = (async () => {
           });
 
           workbenchPanelCoordinator.exitPresentation();
+          resetSessionComposerDrafts();
 
           // Empty stage scenario (0 preset reports, 0 artifacts): Presentation toggle must be disabled (#F7)
           clearDomainExtensions();

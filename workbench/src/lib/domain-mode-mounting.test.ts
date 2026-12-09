@@ -290,7 +290,7 @@ test('sanitizeDynamicSkillMountRecord enforces 3-skill cap and strips invalid pa
 const RESOLVE_DIR = dirname(fileURLToPath(import.meta.url));
 
 interface DomainModeUiHarness {
-  renderUiScenarios: () => {
+  renderUiScenarios: () => Promise<{
     toolbarPopoverHtml: string;
     draftOverridePopoverHtml: string;
     sessionBlankHtml: string;
@@ -307,7 +307,7 @@ interface DomainModeUiHarness {
     thoughtCardHtml: string;
     canvasDraftUnreadySlashHtml: string;
     sessionUnreadySlashHtml: string;
-  };
+  }>;
 }
 
 let disposeUiHarness: (() => Promise<void>) | undefined;
@@ -331,6 +331,15 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import { SessionChatPane } from '../session/SessionChatPane.tsx';
     import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
     import { getFallbackDshPresets } from './canvas-turn/index.ts';
+    import {
+      createTestHostTurnPort,
+      loadHostSkillsCatalog,
+      withHostTurnPortAsync,
+    } from './host-turn-runtime.ts';
+    import {
+      resetSessionComposerDrafts,
+      setSessionComposerDraft,
+    } from './session-draft-store.ts';
     import { emptyHistory } from './history.ts';
     import { resetWorkbenchStore, useWorkbench } from '../store.ts';
     import { useSessionStageStore } from './session-stage-store.ts';
@@ -428,7 +437,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
       },
     ];
 
-    function withSsrEnv(fn) {
+    async function withSsrEnv(fn) {
       const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
       const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
       Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '', body: {} } });
@@ -442,7 +451,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         },
       });
       try {
-        return fn();
+        return await fn();
       } finally {
         if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
         else Reflect.deleteProperty(globalThis, 'window');
@@ -483,9 +492,10 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
       }
     }
 
-    export function renderUiScenarios() {
-      return withSsrEnv(() => {
+    export async function renderUiScenarios() {
+      return withSsrEnv(async () => {
         clearDomainExtensions();
+        resetSessionComposerDrafts();
         useSessionStageStore.getState().reset();
         registerDomainExtension({
           id: 'neutral-lab-pack',
@@ -751,38 +761,56 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
           },
         };
 
-        const canvasDraftUnreadySlashHtml = withWorkbenchPatch({
-          agentPreset: 'standard',
-          nodes: [{ id: 'draft-unready', position: { x: 0, y: 0 }, data: draftNodeData }],
-        }, () => renderToStaticMarkup(
-          React.createElement(ResearchCanvasDraftInput, {
-            nodeId: 'draft-unready',
-            initialSkills: UNREADY_SKILLS,
+        const { canvasDraftUnreadySlashHtml, sessionUnreadySlashHtml } = await withHostTurnPortAsync(
+          createTestHostTurnPort({
+            listSkills: async () => ({
+              skills: UNREADY_SKILLS,
+              workspaceSignals: [],
+              status: 'ok',
+            }),
           }),
-        ));
+          async () => {
+            await loadHostSkillsCatalog({ agentPreset: 'neutral-lab-mode' });
+            await loadHostSkillsCatalog({ workspaceId: 'ws-neutral', agentPreset: 'neutral-lab-mode' });
+            setSessionComposerDraft('ws-neutral', null, '/dataset');
+            try {
+              const canvasHtml = withWorkbenchPatch({
+                agentPreset: 'standard',
+                nodes: [{ id: 'draft-unready', position: { x: 0, y: 0 }, data: draftNodeData }],
+              }, () => renderToStaticMarkup(
+                React.createElement(ResearchCanvasDraftInput, {
+                  nodeId: 'draft-unready',
+                }),
+              ));
 
-        const sessionUnreadySlashHtml = withWorkbenchPatch({
-          agentPreset: 'neutral-lab-mode',
-        }, () => renderToStaticMarkup(
-          React.createElement(SessionChatPane, {
-            workspaceId: 'ws-neutral',
-            sessionId: null,
-            locale: 'zh',
-            onSelectSession: () => {},
-            onSendTurnToCanvas: () => {},
-            initialDraft: '/dataset',
-            initialSkills: UNREADY_SKILLS,
-            initialStreamingMount: {
-              phase: 'deciding',
-              routeKind: 'two_stage',
-              mountedSkills: [],
-              decisionDurationMs: null,
-              reasonCode: null,
-            },
-          }),
-        ));
+              const sessionHtml = withWorkbenchPatch({
+                agentPreset: 'neutral-lab-mode',
+              }, () => renderToStaticMarkup(
+                React.createElement(SessionChatPane, {
+                  workspaceId: 'ws-neutral',
+                  sessionId: null,
+                  locale: 'zh',
+                  onSelectSession: () => {},
+                  onSendTurnToCanvas: () => {},
+                  initialStreamingMount: {
+                    phase: 'deciding',
+                    routeKind: 'two_stage',
+                    mountedSkills: [],
+                    decisionDurationMs: null,
+                    reasonCode: null,
+                  },
+                }),
+              ));
+
+              return { canvasDraftUnreadySlashHtml: canvasHtml, sessionUnreadySlashHtml: sessionHtml };
+            } finally {
+              resetSessionComposerDrafts();
+            }
+          },
+        );
 
         clearDomainExtensions();
+        resetSessionComposerDrafts();
         useSessionStageStore.getState().reset();
         resetWorkbenchStore();
 
@@ -814,7 +842,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
 
 test('Variant A UI SSR verifies grouped mode selector, quick-task popover, three-state 408px skill strip, slash unready state, collapsed MCP receipt, reduced-motion CSS, and zero brand leaks', async () => {
   const harness = await uiHarnessPromise;
-  const htmls = harness.renderUiScenarios();
+  const htmls = await harness.renderUiScenarios();
 
   // 1. Variant A grouped mode popover: Builtin (4 modes) + <hr> + Installed Domain Pack Mode with dynamic capabilities
   assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-group="builtin"/);

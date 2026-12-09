@@ -632,12 +632,81 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
 }
 
 let defaultHostTurnPortSingleton: HostTurnRuntimePort | null = null;
+let activeSkillCatalogCache: SkillCatalogCache | null = null;
+
+function ensureActiveSkillCatalogCache(): SkillCatalogCache {
+  if (!activeSkillCatalogCache) {
+    activeSkillCatalogCache = createSkillCatalogCache();
+  }
+  return activeSkillCatalogCache;
+}
 
 export function getDefaultHostTurnPort(): HostTurnRuntimePort {
   if (!defaultHostTurnPortSingleton) {
     defaultHostTurnPortSingleton = createProductionHostTurnPort();
   }
   return defaultHostTurnPortSingleton;
+}
+
+export function setDefaultHostTurnPort(port: HostTurnRuntimePort): void {
+  defaultHostTurnPortSingleton = port;
+  activeSkillCatalogCache?.clear();
+}
+
+export function resetDefaultHostTurnPort(): void {
+  defaultHostTurnPortSingleton = null;
+  activeSkillCatalogCache?.clear();
+}
+
+export function withHostTurnPort<T>(port: HostTurnRuntimePort, fn: () => T): T {
+  const previousPort = defaultHostTurnPortSingleton;
+  const previousCache = activeSkillCatalogCache;
+  defaultHostTurnPortSingleton = port;
+  activeSkillCatalogCache = createSkillCatalogCache();
+  try {
+    return fn();
+  } finally {
+    defaultHostTurnPortSingleton = previousPort;
+    activeSkillCatalogCache = previousCache;
+  }
+}
+
+export async function withHostTurnPortAsync<T>(
+  port: HostTurnRuntimePort,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previousPort = defaultHostTurnPortSingleton;
+  const previousCache = activeSkillCatalogCache;
+  defaultHostTurnPortSingleton = port;
+  activeSkillCatalogCache = createSkillCatalogCache();
+  try {
+    return await fn();
+  } finally {
+    defaultHostTurnPortSingleton = previousPort;
+    activeSkillCatalogCache = previousCache;
+  }
+}
+
+export function createTestHostTurnPort(
+  overrides: Partial<HostTurnRuntimePort> = {},
+): HostTurnRuntimePort {
+  return {
+    isAvailable: () => true,
+    async createSession() {
+      return 'test-session-1';
+    },
+    async observeSession() {
+      return {
+        release: () => {},
+        submit: async () => ({ accepted: true }),
+        answerApproval: async () => {},
+      };
+    },
+    async readSessionLog() {
+      return '';
+    },
+    ...overrides,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -751,17 +820,42 @@ interface CachedSkillEntry {
   fetchedAt: number;
 }
 
+export interface SkillCatalogLookupInput {
+  sessionId?: string | null;
+  workspaceId?: string | null;
+  agentPreset?: string | null;
+}
+
 export interface SkillCatalogCache {
   load(
-    input: {
-      sessionId?: string | null;
-      workspaceId?: string | null;
-      agentPreset?: string | null;
-      forceRefresh?: boolean;
-    },
+    input: SkillCatalogLookupInput & { forceRefresh?: boolean },
     host?: Pick<HostTurnRuntimePort, 'listSkills'>,
   ): Promise<HostSkillsFetchResult>;
+  peek(input: SkillCatalogLookupInput): HostSkillsFetchResult | null;
   clear(): void;
+}
+
+function normalizeSkillCatalogLookup(input: SkillCatalogLookupInput): {
+  sessionId?: string;
+  workspaceId?: string;
+  agentPreset?: string;
+  cacheKey: string;
+} {
+  const sessionId = typeof input.sessionId === 'string' && input.sessionId.trim()
+    ? input.sessionId.trim()
+    : undefined;
+  const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId.trim()
+    ? input.workspaceId.trim()
+    : undefined;
+  const agentPreset = typeof input.agentPreset === 'string' && input.agentPreset.trim()
+    ? input.agentPreset.trim()
+    : undefined;
+  return {
+    ...(sessionId ? { sessionId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(agentPreset ? { agentPreset } : {}),
+    cacheKey: `${sessionId ?? ''}|${workspaceId ?? ''}|${agentPreset ?? ''}`,
+  };
 }
 
 export function createSkillCatalogCache(options?: {
@@ -774,16 +868,7 @@ export function createSkillCatalogCache(options?: {
 
   return {
     async load(input, host = getDefaultHostTurnPort()): Promise<HostSkillsFetchResult> {
-      const sessionId = typeof input.sessionId === 'string' && input.sessionId.trim()
-        ? input.sessionId.trim()
-        : undefined;
-      const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId.trim()
-        ? input.workspaceId.trim()
-        : undefined;
-      const agentPreset = typeof input.agentPreset === 'string' && input.agentPreset.trim()
-        ? input.agentPreset.trim()
-        : undefined;
-      const cacheKey = `${sessionId ?? ''}|${workspaceId ?? ''}|${agentPreset ?? ''}`;
+      const { sessionId, workspaceId, agentPreset, cacheKey } = normalizeSkillCatalogLookup(input);
       const cached = cache.get(cacheKey);
       if (!input.forceRefresh && cached && now() - cached.fetchedAt < ttlMs) {
         return { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' };
@@ -820,32 +905,46 @@ export function createSkillCatalogCache(options?: {
         : { skills: [], workspaceSignals: [], status: 'unavailable' };
     },
 
+    peek(input): HostSkillsFetchResult | null {
+      const { cacheKey } = normalizeSkillCatalogLookup(input);
+      const cached = cache.get(cacheKey);
+      if (!cached || now() - cached.fetchedAt >= ttlMs) return null;
+      return {
+        skills: cached.skills,
+        workspaceSignals: cached.workspaceSignals,
+        status: 'ok',
+      };
+    },
+
     clear() {
       cache.clear();
     },
   };
 }
 
-const sharedSkillCatalogCache = createSkillCatalogCache();
-
 export function loadHostSkillsCatalog(
-  input: {
-    sessionId?: string | null;
-    workspaceId?: string | null;
-    agentPreset?: string | null;
-    forceRefresh?: boolean;
-  },
+  input: SkillCatalogLookupInput & { forceRefresh?: boolean },
   deps?: {
     host?: Pick<HostTurnRuntimePort, 'listSkills'>;
     cache?: SkillCatalogCache;
   },
 ): Promise<HostSkillsFetchResult> {
-  const targetCache = deps?.cache ?? sharedSkillCatalogCache;
+  const targetCache = deps?.cache ?? ensureActiveSkillCatalogCache();
   return targetCache.load(input, deps?.host ?? getDefaultHostTurnPort());
 }
 
+export function peekCachedHostSkillsCatalog(
+  input: SkillCatalogLookupInput,
+  deps?: {
+    cache?: SkillCatalogCache;
+  },
+): HostSkillsFetchResult | null {
+  const targetCache = deps?.cache ?? ensureActiveSkillCatalogCache();
+  return targetCache.peek(input);
+}
+
 export function clearSharedSkillCatalogCache(): void {
-  sharedSkillCatalogCache.clear();
+  activeSkillCatalogCache?.clear();
 }
 
 // ---------------------------------------------------------------------------
