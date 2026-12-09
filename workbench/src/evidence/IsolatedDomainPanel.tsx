@@ -1,71 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BASE_STAGE_ACTIONS,
-  PACK_STAGE_ACTION_NAME_RE,
-  containsUnsafeHtmlOrScript,
-  type IsolatedPanelReadOnlyReturnEvent,
-} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import type {
-  HandleIsolatedPanelReturnResult,
-  IsolatedPanelReturnRejectedInfo,
-} from '../lib/session-stage/types.ts';
-import { useWorkbench } from '../store.ts';
-import {
-  buildIsolatedPanelExportImageResultMessage,
-  exportIsolatedPanelPngDataUrl,
-  type IsolatedPanelExportImageResultMessage,
-  type IsolatedPanelImageExportResult,
-} from '../lib/isolated-panel-export.ts';
+  attachIsolatedPanelBridge,
+  buildIsolatedPanelInitMessage,
+  buildIsolatedPanelStageActionMessage,
+  buildIsolatedPanelThemeMessage,
+  isValidReadOnlyStageAction,
+  resolveSafeIsolatedPanelUrl,
+  type IsolatedPanelStageAction,
+  type IsolatedPanelStageReturnHandler,
+  type RuntimeOrigin,
+} from '../lib/isolated-panel-coordinator.ts';
 import { normalizeWorkbenchTheme, type WorkbenchTheme } from '../lib/settings.ts';
-import { isWorkbenchRoute, type WorkbenchRoute } from '../lib/ui-slice.ts';
-
-export type IsolatedPanelStageSelectEvent = Extract<
-  IsolatedPanelReadOnlyReturnEvent,
-  { type: 'phytory:stage-select' }
->;
-export type IsolatedPanelStageCiteEvent = Extract<
-  IsolatedPanelReadOnlyReturnEvent,
-  { type: 'phytory:stage-cite' }
->;
-export type IsolatedPanelStageSendCanvasEvent = Extract<
-  IsolatedPanelReadOnlyReturnEvent,
-  { type: 'phytory:stage-send-canvas' }
->;
-export type IsolatedPanelStagePresentationEvent = Extract<
-  IsolatedPanelReadOnlyReturnEvent,
-  { type: 'phytory:stage-presentation' }
->;
-export type IsolatedPanelStageExportImageEvent = Extract<
-  IsolatedPanelReadOnlyReturnEvent,
-  { type: 'phytory:stage-export-image' }
->;
-export {
-  buildIsolatedPanelExportImageResultMessage,
-  exportIsolatedPanelPngDataUrl,
-  type IsolatedPanelExportImageResultMessage,
-  type IsolatedPanelImageExportResult,
-};
-export type { IsolatedPanelReturnRejectedInfo };
-
-export interface IsolatedPanelStageAction {
-  id: string;
-  action: string;
-  params?: Record<string, unknown>;
-}
-
-/**
- * Single stage-return sink wired by the Workspace Report Stage.
- * Receives raw iframe postMessage payloads (for protocol validation + store orchestration)
- * or a host-generated `transportRejection` when origin/envelope checks fail closed.
- */
-export type IsolatedPanelStageReturnHandler = (
-  rawMessage: unknown,
-  transportRejection?: IsolatedPanelReturnRejectedInfo,
-) => Pick<HandleIsolatedPanelReturnResult, 'handled'> & {
-  event?: IsolatedPanelReadOnlyReturnEvent;
-  exportResult?: IsolatedPanelImageExportResult;
-  error?: string;
-} | void;
+import { useWorkbench } from '../store.ts';
 
 export const ISOLATED_PANEL_BOOT_TIMEOUT_MS = 12_000;
 
@@ -86,321 +32,14 @@ export interface IsolatedDomainPanelProps {
   bootTimeoutMs?: number;
 }
 
-interface RuntimeOrigin {
-  readonly opaque: boolean;
-  isSameOrigin(other: RuntimeOrigin): boolean;
-}
-
-interface RuntimeOriginCtor {
-  new (): RuntimeOrigin;
-  from(value: unknown): RuntimeOrigin;
-}
-
-function getRuntimeOriginCtor(): RuntimeOriginCtor | null {
-  const ctor = (globalThis as Record<string, unknown>).Origin;
-  if (typeof ctor === 'function' && typeof (ctor as unknown as RuntimeOriginCtor).from === 'function') {
-    return ctor as RuntimeOriginCtor;
-  }
-  return null;
-}
-
-export interface IsolatedPanelMessageEventLike {
-  source: MessageEventSource | null;
-  origin: string;
-  data: unknown;
-}
-
-export interface IsolatedPanelMessageContext {
-  panelId: string;
-  iframeWindow: Window | null;
-  expectedOrigin: string;
-  pinnedOpaqueOriginRef?: { current: RuntimeOrigin | null };
-  onReady: () => void;
-  onNavigateRoute: (route: WorkbenchRoute) => void;
-  onFocusNode: (nodeId: string) => void;
-  onStageReturn?: IsolatedPanelStageReturnHandler;
-}
-
-export type IsolatedPanelDispatchResult =
-  | { handled: true; event: IsolatedPanelReadOnlyReturnEvent | { type: 'phytory:panel-ready' | 'phytory:navigate-route' | 'phytory:focus-node' } }
-  | { handled: false; ignored: true; rejected?: false; reason: string }
-  | { handled: false; ignored?: false; rejected: true; error: string };
-
-const ALLOWED_BASE_STAGE_ACTION_SET = new Set<string>(BASE_STAGE_ACTIONS);
-const HOST_SHELL_ALLOWED_KEYS: Record<string, ReadonlySet<string>> = {
-  'phytory:panel-ready': new Set(['type', 'panelId', 'readOnly']),
-  'phytory:navigate-route': new Set(['type', 'route', 'panelId', 'readOnly']),
-  'phytory:focus-node': new Set(['type', 'nodeId', 'panelId', 'readOnly']),
-};
-const SUSPICIOUS_WRITE_FLAG_KEYS = new Set<string>([
-  'writesTruth',
-  'writesLedger',
-  'mutatesWorkspace',
-  'autoSend',
-  'autoSubmit',
-  'submit',
-]);
-const FORBIDDEN_PROTO_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
-
-function hasSuspiciousProtocolFlagsOrProto(value: unknown, depth = 0): boolean {
-  if (depth > 6 || value === null || typeof value !== 'object') return false;
-  if (Array.isArray(value)) {
-    return value.some((item) => hasSuspiciousProtocolFlagsOrProto(item, depth + 1));
-  }
-  const rec = value as Record<string, unknown>;
-  for (const key of Object.keys(rec)) {
-    if (FORBIDDEN_PROTO_KEYS.has(key)) return true;
-    if (SUSPICIOUS_WRITE_FLAG_KEYS.has(key) && rec[key] !== undefined) return true;
-    if (hasSuspiciousProtocolFlagsOrProto(rec[key], depth + 1)) return true;
-  }
-  return false;
-}
-
-function isIgnorableNonProtocolBroadcast(rawData: unknown): boolean {
-  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return false;
-  const proto = Object.getPrototypeOf(rawData);
-  if (proto !== Object.prototype && proto !== null) return false;
-  const msg = rawData as Record<string, unknown>;
-  const type = typeof msg.type === 'string' ? msg.type.trim() : '';
-  if (!type) return false;
-  if (type.toLowerCase().startsWith('phytory:')) return false;
-  if (hasSuspiciousProtocolFlagsOrProto(msg)) return false;
-  return true;
-}
-
-function isSafeHostShellMessage(msg: Record<string, unknown>, type: string): boolean {
-  const allowedKeys = HOST_SHELL_ALLOWED_KEYS[type];
-  if (!allowedKeys) return false;
-  if (msg.readOnly !== undefined && msg.readOnly !== true) return false;
-  for (const key of Object.keys(msg)) {
-    if (!allowedKeys.has(key)) return false;
-  }
-  return !containsUnsafeHtmlOrScript(msg);
-}
-
-function isValidReadOnlyStageAction(
-  candidate: IsolatedPanelStageAction | null | undefined,
-): candidate is IsolatedPanelStageAction {
-  if (!candidate || typeof candidate !== 'object') return false;
-  const action = typeof candidate.action === 'string' ? candidate.action.trim() : '';
-  if (!action) return false;
-  if (!ALLOWED_BASE_STAGE_ACTION_SET.has(action) && !PACK_STAGE_ACTION_NAME_RE.test(action)) {
-    return false;
-  }
-  const params = candidate.params ?? {};
-  if (params === null || typeof params !== 'object' || Array.isArray(params)) return false;
-  if (containsUnsafeHtmlOrScript(params)) return false;
-  return true;
-}
-
-function isAllowedSandboxedPanelOrigin(
-  event: IsolatedPanelMessageEventLike,
-  expectedOrigin: string,
-  pinnedOpaqueOriginRef?: { current: RuntimeOrigin | null },
-): boolean {
-  const OriginCtor = getRuntimeOriginCtor();
-  // With `sandbox="allow-scripts"` (no `allow-same-origin`), child origin serializes to opaque `"null"`.
-  // This branch is only reached AFTER verifying `event.source === iframeWindow`.
-  if (event.origin === 'null') {
-    if (OriginCtor && pinnedOpaqueOriginRef) {
-      try {
-        const senderOrigin = OriginCtor.from(event);
-        if (senderOrigin.opaque) {
-          if (!pinnedOpaqueOriginRef.current) {
-            pinnedOpaqueOriginRef.current = senderOrigin;
-          }
-          return senderOrigin.isSameOrigin(pinnedOpaqueOriginRef.current);
-        }
-      } catch {
-        // Synthetic MessageEvent in unit tests lacks an internal browser origin;
-        // strict `event.source === iframeWindow` verification already anchors this iframe.
-      }
-    }
-    return true;
-  }
-
-  if (!expectedOrigin || expectedOrigin === 'null') return false;
-
-  if (OriginCtor) {
-    try {
-      const trusted = OriginCtor.from(expectedOrigin);
-      let sender: RuntimeOrigin;
-      try {
-        sender = OriginCtor.from(event);
-      } catch {
-        sender = OriginCtor.from(event.origin);
-      }
-      return !sender.opaque && sender.isSameOrigin(trusted);
-    } catch {
-      return false;
-    }
-  }
-
-  try {
-    const candidateUrl = new URL(event.origin);
-    const expectedUrl = new URL(expectedOrigin);
-    if (expectedUrl.protocol === 'phytory-app:') {
-      return candidateUrl.protocol === expectedUrl.protocol && candidateUrl.host === expectedUrl.host;
-    }
-    return candidateUrl.origin !== 'null' && candidateUrl.origin === expectedUrl.origin;
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Fail-closed sandboxed iframe postMessage adapter for `IsolatedDomainPanel` (ADR-0016 / ADR-0020).
- * Enforces `event.source === iframeWindow` and opaque-or-same-origin pinning, handles host-shell
- * lifecycle messages (`panel-ready`, `navigate-route`, `focus-node`), and delegates all stage-return
- * protocol validation + store orchestration to `onStageReturn`.
- */
-export function dispatchIsolatedPanelMessage(
-  event: IsolatedPanelMessageEventLike,
-  context: IsolatedPanelMessageContext,
-): IsolatedPanelDispatchResult {
-  if (!context.iframeWindow || event.source !== context.iframeWindow) {
-    return { handled: false, ignored: true, reason: 'source-mismatch' };
-  }
-
-  const rawData = event.data;
-  const rawType = rawData && typeof rawData === 'object' && typeof (rawData as Record<string, unknown>).type === 'string'
-    ? String((rawData as Record<string, unknown>).type).trim()
-    : 'unknown';
-
-  if (!isAllowedSandboxedPanelOrigin(event, context.expectedOrigin, context.pinnedOpaqueOriginRef)) {
-    const error = `Blocked isolated panel message from unauthorized origin "${String(event.origin)}"`;
-    context.onStageReturn?.(rawData, { panelId: context.panelId, type: rawType, error });
-    return { handled: false, rejected: true, error };
-  }
-
-  // Silently ignore third-party browser/extension broadcasts (non-phytory:* messages without
-  // hostile write/autoSend flags or prototype pollution keys) after source & origin validation.
-  if (isIgnorableNonProtocolBroadcast(rawData)) {
-    return { handled: false, ignored: true, reason: 'non-protocol-message' };
-  }
-
-  if (rawData && typeof rawData === 'object' && !Array.isArray(rawData)) {
-    const msg = rawData as Record<string, unknown>;
-    const type = typeof msg.type === 'string' ? msg.type.trim() : '';
-
-    if (isSafeHostShellMessage(msg, type)) {
-      if (type === 'phytory:panel-ready') {
-        context.onReady();
-        return { handled: true, event: { type: 'phytory:panel-ready' } };
-      }
-      if (type === 'phytory:navigate-route' && isWorkbenchRoute(msg.route)) {
-        context.onNavigateRoute(msg.route);
-        return { handled: true, event: { type: 'phytory:navigate-route' } };
-      }
-      if (type === 'phytory:focus-node' && typeof msg.nodeId === 'string' && msg.nodeId.trim()) {
-        context.onFocusNode(msg.nodeId.trim());
-        return { handled: true, event: { type: 'phytory:focus-node' } };
-      }
-    }
-  }
-
-  if (!context.onStageReturn) {
-    const error = `Stage return channel is unavailable for isolated panel "${context.panelId}" (${rawType})`;
-    return { handled: false, rejected: true, error };
-  }
-
-  const outcome = context.onStageReturn(rawData);
-  if (outcome && outcome.handled && outcome.event) {
-    if (outcome.event.type === 'phytory:stage-export-image' && typeof context.iframeWindow.postMessage === 'function') {
-      const exportResult = outcome.exportResult ?? { ok: true, filename: outcome.event.filename };
-      context.iframeWindow.postMessage(
-        buildIsolatedPanelExportImageResultMessage(outcome.event.panelId, exportResult),
-        '*',
-      );
-    }
-    return { handled: true, event: outcome.event };
-  }
-  const rejectionError = outcome && !outcome.handled && outcome.error
-    ? outcome.error
-    : `Isolated panel return message "${rawType}" was rejected`;
-  if (rawType === 'phytory:stage-export-image' && typeof context.iframeWindow.postMessage === 'function') {
-    const rawRec = rawData && typeof rawData === 'object' ? (rawData as Record<string, unknown>) : null;
-    const rawFilename = typeof rawRec?.filename === 'string' ? rawRec.filename.slice(0, 128) : '';
-    context.iframeWindow.postMessage(
-      buildIsolatedPanelExportImageResultMessage(context.panelId, {
-        ok: false,
-        filename: rawFilename,
-        error: rejectionError,
-      }),
-      '*',
-    );
-  }
-  return {
-    handled: false,
-    rejected: true,
-    error: rejectionError,
-  };
-}
-
-export interface IsolatedPanelBridgeWindow {
-  addEventListener(type: 'message', listener: (event: MessageEvent<unknown>) => void): void;
-  removeEventListener(type: 'message', listener: (event: MessageEvent<unknown>) => void): void;
-}
-
-export interface IsolatedPanelBridgeOptions {
-  expectedOrigin: string;
-  getIframeWindow: () => Window | null;
-  panelIdRef: { current: string };
-  pinnedOpaqueOriginRef: { current: RuntimeOrigin | null };
-  onReady: () => void;
-  onNavigateRoute: (route: WorkbenchRoute) => void;
-  onFocusNode: (nodeId: string) => void;
-  onStageReturnRef: { current?: IsolatedPanelStageReturnHandler };
-}
-
-/**
- * Attach a single window `message` bridge anchored to an iframe origin.
- * Reads changing `panelId` and `onStageReturn` from refs so parent re-renders
- * never tear down the listener, reset `ready`, or drop `pinnedOpaqueOriginRef`.
- */
-export function attachIsolatedPanelBridge(
-  hostWindow: IsolatedPanelBridgeWindow,
-  options: IsolatedPanelBridgeOptions,
-): () => void {
-  const onMessage = (event: MessageEvent<unknown>) => {
-    dispatchIsolatedPanelMessage(event, {
-      panelId: options.panelIdRef.current,
-      iframeWindow: options.getIframeWindow(),
-      expectedOrigin: options.expectedOrigin,
-      pinnedOpaqueOriginRef: options.pinnedOpaqueOriginRef,
-      onReady: options.onReady,
-      onNavigateRoute: options.onNavigateRoute,
-      onFocusNode: options.onFocusNode,
-      onStageReturn: options.onStageReturnRef.current,
-    });
-  };
-  hostWindow.addEventListener('message', onMessage);
-  return () => hostWindow.removeEventListener('message', onMessage);
-}
-
-export interface IsolatedPanelThemeChangedMessage {
-  type: 'phytory:theme-changed';
-  panelId: string;
-  theme: WorkbenchTheme;
-  readOnly: true;
-}
-
-export function buildIsolatedPanelThemeMessage(
-  panelId: string,
-  theme: WorkbenchTheme,
-): IsolatedPanelThemeChangedMessage {
-  return {
-    type: 'phytory:theme-changed',
-    panelId,
-    theme: normalizeWorkbenchTheme(theme),
-    readOnly: true,
-  };
-}
-
-/**
- * ADR 0041 / ADR-0016 / ADR-0020 isolated domain panel container: mounts a domain-pack static page
- * inside a sandboxed iframe (`sandbox="allow-scripts"`, no `allow-same-origin`) and communicates
- * strictly over a narrow typed postMessage whitelist without sharing React/Zustand internals or credentials.
+ * Thin sandboxed iframe view container (`sandbox="allow-scripts"`, no `allow-same-origin`).
+ * All protocol dispatch, origin pinning, theme synchronization, stage action validation,
+ * and PNG export acks live in `isolated-panel-coordinator.ts`.
+ *
+ * Strictly scopes `window` `message` listener attachment and `ready` / pinned-origin resets
+ * to `[safePanel.src, safePanel.origin, reloadNonce]` with ref-stored callbacks and init payloads
+ * so parent re-renders preserve host -> iframe forwarding (CODING_STANDARDS.md).
  */
 export function IsolatedDomainPanel({
   panelId,
@@ -434,20 +73,10 @@ export function IsolatedDomainPanel({
     themeRef.current = theme;
   }, [panelId, onStageReturn, theme]);
 
-  const safePanel = useMemo(() => {
-    const trimmed = typeof url === 'string' ? url.trim() : '';
-    if (!trimmed) return { src: null as string | null, origin: '' };
-    if (typeof window === 'undefined') {
-      return /^\/(?!\/)/.test(trimmed) ? { src: trimmed, origin: '' } : { src: null, origin: '' };
-    }
-    try {
-      const parsed = new URL(trimmed, window.location.origin);
-      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'phytory-app:') && parsed.origin === window.location.origin) {
-        return { src: parsed.href, origin: parsed.origin };
-      }
-    } catch { /* reject malformed or dangerous schemes */ }
-    return { src: null, origin: '' };
-  }, [url]);
+  const safePanel = useMemo(
+    () => resolveSafeIsolatedPanelUrl(url),
+    [url],
+  );
 
   const sendInit = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
@@ -457,14 +86,13 @@ export function IsolatedDomainPanel({
     // With sandbox="allow-scripts" (no allow-same-origin), child origin is opaque ('null');
     // targetOrigin '*' is restricted strictly to the validated child WindowProxy ref.
     win.postMessage(
-      {
-        type: 'phytory:panel-init',
+      buildIsolatedPanelInitMessage({
         panelId,
         locale,
         theme: currentTheme,
         projectId,
-        payload: payload ?? null,
-      },
+        payload,
+      }),
       '*',
     );
   }, [panelId, safePanel.origin, locale, projectId, payload]);
@@ -481,21 +109,13 @@ export function IsolatedDomainPanel({
   }, [ready, sendInit]);
 
   const forwardStageAction = useCallback((action: IsolatedPanelStageAction | null | undefined) => {
-    if (!isValidReadOnlyStageAction(action)) return;
+    const message = buildIsolatedPanelStageActionMessage(panelId, action);
+    if (!message || !action) return;
     if (lastForwardedActionIdRef.current === action.id) return;
     const win = iframeRef.current?.contentWindow;
     if (!win || !safePanel.origin) return;
     lastForwardedActionIdRef.current = action.id;
-    win.postMessage(
-      {
-        type: 'phytory:stage-action',
-        panelId,
-        action: action.action.trim(),
-        params: action.params ?? {},
-        readOnly: true,
-      },
-      '*',
-    );
+    win.postMessage(message, '*');
   }, [panelId, safePanel.origin]);
 
   useEffect(() => {

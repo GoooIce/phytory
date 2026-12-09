@@ -15,9 +15,11 @@ import {
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  createPresentationModeStore,
   dispatchIsolatedPanelMessage,
   type IsolatedPanelMessageContext,
-} from '../evidence/IsolatedDomainPanel.tsx';
+} from './isolated-panel-coordinator.ts';
+import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { savedCanvasView } from './canvas-composed-view.ts';
 import { emptyHistory } from './history.ts';
@@ -1059,6 +1061,10 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
   const autoSubmitCount = 0;
   let canvasNodeIdFromPanel: string | undefined;
 
+  const coordinator = createWorkbenchPanelCoordinator({
+    stageStore,
+    presentationStore: createPresentationModeStore(),
+  });
   const panelCtx: IsolatedPanelMessageContext = {
     panelId: 'hybrid-topology',
     iframeWindow,
@@ -1067,20 +1073,26 @@ test('Archetype B full-stack E2E (hybrid base presets + isolated micro-panel & r
     onNavigateRoute: () => {},
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) =>
-      stageStore.getState().handleIsolatedPanelReturn(wsId, panelCard, rawMessage, {
-        panelId: 'hybrid-topology',
-        onSendReportToCanvas: (snapCard) => {
-          const res = sendReportCardToCanvas(snapCard, {
-            workspaceId: wsId,
-            sessionId: null,
-            activeFilters: snapCard.activeFilters,
-            stageStore,
-          });
-          assert.equal(res.ok, true);
-          canvasNodeIdFromPanel = res.nodeId;
+      coordinator.handlePanelReturn(
+        {
+          kind: 'stage',
+          workspaceId: wsId,
+          card: panelCard,
+          panelId: 'hybrid-topology',
+          onSendReportToCanvas: (snapCard) => {
+            const res = sendReportCardToCanvas(snapCard, {
+              workspaceId: wsId,
+              sessionId: null,
+              activeFilters: snapCard.activeFilters,
+              stageStore,
+            });
+            assert.equal(res.ok, true);
+            canvasNodeIdFromPanel = res.nodeId;
+          },
         },
+        rawMessage,
         transportRejection,
-      }),
+      ),
   };
 
   // Event 1: phytory:stage-select -> updates sharedFilters & focusedEntity, re-queries real host subscribed cards, updates Stage Context

@@ -121,6 +121,7 @@ import {
   type ExecutionBudget,
 } from './lib/settings.ts';
 import { rememberImportedSessionTitleForProject } from './lib/session-copies.ts';
+import { defaultPresentationModeStore } from './lib/isolated-panel-coordinator.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { readSessionLog, type HostSession } from './lib/host-bridge.ts';
 import { parseSessionJsonl } from './lib/session-turns.ts';
@@ -321,8 +322,6 @@ export interface WorkbenchState {
   presentation: boolean;
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
-  /** Transient presentation mode flag for Extension Panels (ledger routes). */
-  ledgerPresentationMode: boolean;
   tutorialDone: boolean;
   tutorialActive: boolean;
   tutorialStep: number;
@@ -548,7 +547,6 @@ export interface WorkbenchState {
   setPresentation: (on: boolean) => void;
   startPresentation: (nodeId: string) => void;
   stopPresentation: () => void;
-  setLedgerPresentationMode: (active: boolean) => void;
   setTutorialDone: (done: boolean) => void;
   setPaper: (paper: 'plain' | 'grid') => void;
   setTheme: (theme: WorkbenchTheme) => void;
@@ -826,7 +824,6 @@ export function createWorkbenchStore() {
       agentRole: settings.agentRole,
       presentation: settings.presentation,
       presentationRecordId: null,
-      ledgerPresentationMode: false,
       tutorialDone: settings.tutorialDone,
       tutorialActive: false,
       tutorialStep: 0,
@@ -1393,10 +1390,11 @@ export function createWorkbenchStore() {
       get().enterSessionMode();
       return;
     }
-    set((state) => ({
+    set((state) => (state.route === normalized ? state : { route: normalized }));
+    defaultPresentationModeStore.reconcileContext({
       route: normalized,
-      ...(state.route !== normalized && state.ledgerPresentationMode ? { ledgerPresentationMode: false } : {}),
-    }));
+      workspaceId: get().sessionModeWorkspaceId,
+    });
   },
   setSettingsCategory: (settingsCategory) => set({
     settingsCategory,
@@ -1405,12 +1403,15 @@ export function createWorkbenchStore() {
   openSettingsSection: (section, category) => {
     const trimmed = section.trim();
     const targetCategory = category ?? resolveSettingsSectionCategory(trimmed);
-    set((state) => ({
+    set({
       route: 'aux',
       settingsCategory: targetCategory,
       settingsFocusSection: trimmed || null,
-      ...(state.ledgerPresentationMode ? { ledgerPresentationMode: false } : {}),
-    }));
+    });
+    defaultPresentationModeStore.reconcileContext({
+      route: 'aux',
+      workspaceId: get().sessionModeWorkspaceId,
+    });
   },
   clearSettingsFocusSection: () => set((state) => (
     state.settingsFocusSection === null ? state : { settingsFocusSection: null }
@@ -1451,21 +1452,30 @@ export function createWorkbenchStore() {
       : state.reading;
     set({
       route: 'session',
-      ledgerPresentationMode: false,
       sessionModeWorkspaceId: nextWorkspaceId,
       sessionModeSessionId: nextSessionId,
       ...(JSON.stringify(nextReading) === JSON.stringify(state.reading) ? {} : { reading: nextReading }),
     });
+    defaultPresentationModeStore.reconcileContext({
+      route: 'session',
+      workspaceId: nextWorkspaceId,
+    });
   },
-  enterCanvasMode: () => set((state) => (
-    state.route === 'canvas' && !state.ledgerPresentationMode
-      ? state
-      : { route: 'canvas', ledgerPresentationMode: false }
-  )),
+  enterCanvasMode: () => {
+    set((state) => (state.route === 'canvas' ? state : { route: 'canvas' }));
+    defaultPresentationModeStore.reconcileContext({
+      route: 'canvas',
+      workspaceId: get().sessionModeWorkspaceId,
+    });
+  },
   setSessionModeWorkspace: (workspaceId) => {
     const normalized = normalizeOptionalId(workspaceId);
     persistSessionModeWorkspace(normalized);
     set((state) => (state.sessionModeWorkspaceId === normalized ? state : { sessionModeWorkspaceId: normalized }));
+    defaultPresentationModeStore.reconcileContext({
+      route: get().route,
+      workspaceId: normalized,
+    });
   },
   setSessionModeSession: (sessionId) => {
     const normalized = normalizeOptionalId(sessionId);
@@ -2449,9 +2459,6 @@ export function createWorkbenchStore() {
     savePresentation(false);
     set({ presentation: false, presentationRecordId: null });
   },
-  setLedgerPresentationMode: (active) => set((state) => (
-    state.ledgerPresentationMode === active ? state : { ledgerPresentationMode: active }
-  )),
   setTutorialDone: (tutorialDone) => {
     saveTutorialDone(tutorialDone);
     set({ tutorialDone });
@@ -3858,6 +3865,13 @@ export function resetWorkbenchStore(overrides?: Partial<WorkbenchState>): void {
   graphWrite = Promise.resolve();
   if (overrides) {
     useWorkbench.setState(overrides);
+    const current = useWorkbench.getState();
+    defaultPresentationModeStore.reconcileContext({
+      route: current.route,
+      workspaceId: current.sessionModeWorkspaceId,
+    });
+  } else {
+    defaultPresentationModeStore.reset();
   }
 }
 

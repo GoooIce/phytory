@@ -65,11 +65,10 @@ const harnessPromise = (async () => {
     contents: `
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
-      import {
-        WorkbenchApp,
-        handleIsolatedLedgerPanelStageReturn,
-      } from '../App.tsx';
-      import { IsolatedDomainPanel, dispatchIsolatedPanelMessage } from '../evidence/IsolatedDomainPanel.tsx';
+      import { WorkbenchApp } from '../App.tsx';
+      import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+      import { dispatchIsolatedPanelMessage } from './isolated-panel-coordinator.ts';
+      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
@@ -155,41 +154,30 @@ const harnessPromise = (async () => {
           readOnly: true,
         };
 
-        const r1 = handleIsolatedLedgerPanelStageReturn(sendCanvasPayload, undefined, {
+        const ledgerTarget = {
+          kind: 'ledger',
+          route: 'ext-viewer',
           panelId: 'ext-viewer',
           title: '扩展面板',
           workspaceId: 'ws-ext-1',
           locale: 'zh',
-          onSetPresentationMode: () => {},
-        });
+        };
+        const r1 = workbenchPanelCoordinator.handlePanelReturn(ledgerTarget, sendCanvasPayload);
         const after1 = useWorkbench.getState();
         const latestToast1 = after1.toasts[after1.toasts.length - 1] ?? null;
         const handoff1 = useSessionStageStore.getState().lastCanvasHandoff;
 
         // Repeat send deduplicates cleanly and jumps to Canvas focusing the existing node
-        const r2 = handleIsolatedLedgerPanelStageReturn(sendCanvasPayload, undefined, {
-          panelId: 'ext-viewer',
-          title: '扩展面板',
-          workspaceId: 'ws-ext-1',
-          locale: 'zh',
-          onSetPresentationMode: () => {},
-        });
+        const r2 = workbenchPanelCoordinator.handlePanelReturn(ledgerTarget, sendCanvasPayload);
         const after2 = useWorkbench.getState();
 
         // Failure case in read-only mode emits error toast
         useWorkbench.setState({ readOnly: true, toasts: [] });
-        const rReadOnly = handleIsolatedLedgerPanelStageReturn(
+        const rReadOnly = workbenchPanelCoordinator.handlePanelReturn(
+          ledgerTarget,
           {
             ...sendCanvasPayload,
             report: { ...sendCanvasPayload.report, id: 'ext-snap-readonly' },
-          },
-          undefined,
-          {
-            panelId: 'ext-viewer',
-            title: '扩展面板',
-            workspaceId: 'ws-ext-1',
-            locale: 'zh',
-            onSetPresentationMode: () => {},
           },
         );
         const roToast = useWorkbench.getState().toasts[0] ?? null;
@@ -225,17 +213,17 @@ const harnessPromise = (async () => {
             onNavigateRoute: () => {},
             onFocusNode: () => {},
             onStageReturn: (raw, rejection) =>
-              handleIsolatedLedgerPanelStageReturn(raw, rejection, {
-                panelId: 'ext-viewer',
-                title: '扩展面板',
-                workspaceId: 'ws-ext-1',
-                locale: 'zh',
-                onSetPresentationMode: () => {},
-                exportImage: (filename) => {
-                  exportedFilenames.push(filename);
-                  return { ok: true, filename };
+              workbenchPanelCoordinator.handlePanelReturn(
+                {
+                  ...ledgerTarget,
+                  onExportImage: (evt) => {
+                    exportedFilenames.push(evt.filename);
+                    return { ok: true, filename: evt.filename };
+                  },
                 },
-              }),
+                raw,
+                rejection,
+              ),
           },
         );
         const exportToast = useWorkbench.getState().toasts[0] ?? null;

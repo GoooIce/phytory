@@ -16,9 +16,7 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand';
 import {
   BASE_STAGE_VIEWS,
   canonicalizeReportFilters,
-  containsUnsafeHtmlOrScript,
   normalizeReportStageCard,
-  validateIsolatedPanelReturnMessage,
   type FocusedEntityRef,
   type ReportFilterValue,
   type ReportStageCard,
@@ -32,19 +30,17 @@ import {
   type WorkspaceReportsListResult,
   type WorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
-import { exportIsolatedPanelPngDataUrl } from './isolated-panel-export.ts';
+import { defaultPresentationModeStore } from './isolated-panel-coordinator.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   MAX_CITED_REPORTS,
   MAX_FALLBACK_NOTICES,
-  asRecord,
   createEmptyWorkspaceStageSlice,
   nextStageId,
   stageWorkspaceKey,
   type ApplyCanvasViewReplayResult,
   type ApplyStageActionResult,
   type CitedReportChip,
-  type HandleIsolatedPanelReturnResult,
   type SessionStageStoreState,
   type StageCategory,
   type StageFallbackNotice,
@@ -57,7 +53,6 @@ import {
   createPendingRefreshBatch,
   defaultSharedFilterValues,
   hasRenderedPayload,
-  isIsolatedPanelCard,
   isQueryablePresetCard,
   mergeCardsPreservingState,
   mergeStageRefreshChange,
@@ -72,10 +67,6 @@ import {
   type StageActionFollowUp,
 } from './session-stage/stage-actions.ts';
 import {
-  buildCardFromIsolatedPanelSendCanvas,
-  buildIsolatedPanelCitationChip,
-} from './session-stage/stage-context.ts';
-import {
   evaluateCanvasViewReplay,
   hasWorkspaceReplayMetadata,
   normalizeCanvasReplayContext,
@@ -89,10 +80,7 @@ export type {
   CitedReportChip,
   ComposerPrefillDraft,
   ExtractedSessionStageEvent,
-  HandleIsolatedPanelReturnOptions,
-  HandleIsolatedPanelReturnResult,
   IsolatedPanelInitPayload,
-  IsolatedPanelReturnRejectedInfo,
   PackStageActionEnvelope,
   ParsedStageContextHeader,
   ParsedUserPromptParts,
@@ -150,6 +138,7 @@ export {
 export interface CreateSessionStageStoreOptions {
   cacheTtlMs?: number;
   now?: () => number;
+  onReset?: () => void;
 }
 
 export type SessionStageStoreApi = UseBoundStore<StoreApi<SessionStageStoreState>>;
@@ -166,28 +155,6 @@ interface CachedReportSnapshot {
   fetchedAt: number;
   stale: boolean;
   latestFingerprint?: string | null;
-}
-
-export function selectPrimaryPresentationCardId(cards: readonly ReportStageCard[]): string | null {
-  if (cards.length === 0) return null;
-  const readyIsolated = cards.find((card) => isIsolatedPanelCard(card) && card.status === 'ready');
-  if (readyIsolated) return readyIsolated.id;
-  const anyIsolated = cards.find((card) => isIsolatedPanelCard(card));
-  if (anyIsolated) return anyIsolated.id;
-  const firstReady = cards.find((card) => card.status === 'ready');
-  return (firstReady ?? cards[0])?.id ?? null;
-}
-
-// eslint-disable-next-line no-control-regex
-const PRESENTATION_NOTICE_CTRL_RE = /[\u0000-\u001F\u007F]/;
-
-function sanitizePresentationNotice(raw: string | null | undefined): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 200) return null;
-  if (PRESENTATION_NOTICE_CTRL_RE.test(trimmed)) return null;
-  if (containsUnsafeHtmlOrScript(trimmed)) return null;
-  return trimmed;
 }
 
 function updateSlice(
@@ -1149,153 +1116,6 @@ export function createSessionStageStore(
       return resolvedEntry;
     },
 
-    handleIsolatedPanelReturn(workspaceId, card, rawMessage, options = {}): HandleIsolatedPanelReturnResult {
-      const isEn = options.locale === 'en';
-      const noticePanelId = options.transportRejection?.panelId?.trim() || options.panelId?.trim() || card.id;
-      const rejectWithNotice = (type: string, error: string, customMessage?: string): HandleIsolatedPanelReturnResult => {
-        const notice = get().recordFallbackNotice(workspaceId, {
-          action: type,
-          panelId: noticePanelId,
-          dedupeKey: `${noticePanelId}::${type}::${error}`,
-          message: customMessage ?? (
-            isEn
-              ? `Blocked unsafe isolated panel message (${type}): ${error}`
-              : `已按 fail-closed 拦截隔离微面板非法回传（${type}）：${error}`
-          ),
-        });
-        return {
-          handled: false,
-          rejected: true,
-          type,
-          error,
-          notice,
-        };
-      };
-
-      if (options.transportRejection) {
-        return rejectWithNotice(options.transportRejection.type, options.transportRejection.error);
-      }
-
-      const slice = get().getWorkspaceSlice(workspaceId);
-      const effectiveSharedFilterDefs = options.sharedFilterDefs ?? resolveEffectiveSharedFilterDefs(slice);
-      const expectedPanelId = options.panelId?.trim() || card.id;
-
-      // Always pass explicit `sharedFilterDefs` (including `[]`) so undeclared keys fail closed.
-      const checked = validateIsolatedPanelReturnMessage(rawMessage, {
-        expectedPanelId,
-        sharedFilterDefs: effectiveSharedFilterDefs,
-      });
-
-      if (!checked.ok) {
-        const rec = asRecord(rawMessage);
-        const rawType = typeof rec?.type === 'string' && rec.type.trim() ? rec.type.trim() : 'unknown';
-        return rejectWithNotice(rawType, checked.error);
-      }
-
-      const verified = checked.event;
-
-      if (verified.type === 'phytory:stage-select') {
-        const beforeSlice = get().getWorkspaceSlice(workspaceId);
-        if (verified.sharedFilters !== undefined) {
-          void get().setSharedFilters(workspaceId, verified.sharedFilters, {
-            debounceMs: 0,
-            refresh: false,
-          });
-        }
-        if (verified.focusEntity !== undefined) {
-          void get().setFocusedEntity(workspaceId, verified.focusEntity, {
-            debounceMs: 0,
-            refresh: false,
-          });
-        }
-
-        if (options.refresh !== false) {
-          const afterSlice = get().getWorkspaceSlice(workspaceId);
-          const allFilterKeys = new Set([
-            ...Object.keys(beforeSlice.sharedFilters),
-            ...Object.keys(afterSlice.sharedFilters),
-          ]);
-          const changedKeys = [...allFilterKeys].filter(
-            (key) => !areFilterValuesEqual(beforeSlice.sharedFilters[key], afterSlice.sharedFilters[key]),
-          );
-          const focusChanged = beforeSlice.focusedEntity?.key !== afterSlice.focusedEntity?.key
-            || beforeSlice.focusedEntity?.value !== afterSlice.focusedEntity?.value;
-          const focusKey = afterSlice.focusedEntity?.key ?? beforeSlice.focusedEntity?.key ?? null;
-
-          if (changedKeys.length > 0 && focusChanged) {
-            void get().refreshSubscribedVisibleCards(
-              workspaceId,
-              {
-                kind: 'reset',
-                keys: changedKeys,
-                includeSemanticMissing: false,
-                includeFocusEntity: true,
-                focusEntityKey: focusKey,
-              },
-              { debounceMs: 0 },
-            );
-          } else if (changedKeys.length > 0) {
-            void get().refreshSubscribedVisibleCards(
-              workspaceId,
-              { kind: 'shared_filter', keys: changedKeys },
-              { debounceMs: 0 },
-            );
-          } else if (focusChanged) {
-            void get().refreshSubscribedVisibleCards(
-              workspaceId,
-              { kind: 'focus_entity', key: focusKey },
-              { debounceMs: 0 },
-            );
-          }
-        }
-
-        return { handled: true, event: verified };
-      }
-
-      if (verified.type === 'phytory:stage-cite') {
-        get().citeReport(workspaceId, buildIsolatedPanelCitationChip(card, verified));
-        if (verified.draftPrompt) {
-          // Strictly draft-only prefill (NEVER auto-submits or triggers agent turns)
-          get().setComposerPrefillDraft(workspaceId, {
-            text: verified.draftPrompt,
-            panelId: verified.panelId,
-          });
-        }
-        return { handled: true, event: verified };
-      }
-
-      if (verified.type === 'phytory:stage-presentation') {
-        if (verified.active) {
-          get().setPresentationMode(workspaceId, true, {
-            reportId: card.id,
-            notice: verified.notice ?? null,
-          });
-        } else {
-          get().setPresentationMode(workspaceId, false);
-        }
-        return { handled: true, event: verified };
-      }
-
-      if (verified.type === 'phytory:stage-export-image') {
-        const exportResult = options.onExportImage
-          ? options.onExportImage(verified)
-          : exportIsolatedPanelPngDataUrl(verified.filename, verified.dataUrl);
-        return { handled: true, event: verified, exportResult };
-      }
-
-      // phytory:stage-send-canvas
-      const snapshotCard = buildCardFromIsolatedPanelSendCanvas(card, verified, get().getWorkspaceSlice(workspaceId));
-      if (!snapshotCard) {
-        const msg = isEn
-          ? `Blocked invalid canvas snapshot from isolated panel "${verified.panelId}".`
-          : `隔离微面板「${verified.panelId}」提交的画布快照未通过只读契约校验，已拦截。`;
-        return rejectWithNotice(verified.type, 'Canvas snapshot failed read-only normalization', msg);
-      }
-
-      options.onSendReportToCanvas?.(snapshotCard);
-      return { handled: true, event: verified, snapshotCard };
-    },
-
     focusReport(workspaceId, reportId) {
       set((state) => updateSlice(state, workspaceId, (prev) => {
         if (reportId === null) {
@@ -1309,51 +1129,6 @@ export function createSessionStageStore(
           ...(shouldResetCategory ? { category: 'overview' as const } : {}),
         };
       }));
-    },
-
-    setPresentationMode(workspaceId, active, options) {
-      set((state) => updateSlice(state, workspaceId, (prev) => {
-        if (!active) {
-          if (!prev.presentationMode && prev.presentationNotice === null) return prev;
-          return {
-            ...prev,
-            presentationMode: false,
-            presentationNotice: null,
-          };
-        }
-        const explicitId = typeof options?.reportId === 'string' && options.reportId.trim()
-          ? options.reportId.trim()
-          : null;
-        const validFocusedId = prev.focusedReportId && prev.cards.some((c) => c.id === prev.focusedReportId)
-          ? prev.focusedReportId
-          : null;
-        let nextFocusedId = explicitId ?? validFocusedId;
-        if (!nextFocusedId) {
-          const visible = resolveVisibleStageCards(prev);
-          nextFocusedId = selectPrimaryPresentationCardId(visible);
-        }
-        if (!nextFocusedId) {
-          return prev;
-        }
-        const target = nextFocusedId ? prev.cards.find((c) => c.id === nextFocusedId) : null;
-        const shouldResetCategory = target ? !cardMatchesStageCategory(target, prev.category) : false;
-        const hasNoticeOption = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'notice'));
-        const nextNotice = hasNoticeOption
-          ? sanitizePresentationNotice(options?.notice)
-          : (prev.presentationMode ? prev.presentationNotice : null);
-        return {
-          ...prev,
-          presentationMode: true,
-          presentationNotice: nextNotice,
-          focusedReportId: nextFocusedId,
-          ...(shouldResetCategory ? { category: 'overview' as const } : {}),
-        };
-      }));
-    },
-
-    togglePresentationMode(workspaceId, options) {
-      const current = get().getWorkspaceSlice(workspaceId);
-      get().setPresentationMode(workspaceId, !current.presentationMode, options);
     },
 
     togglePinReport(workspaceId, reportId, pinned) {
@@ -1682,8 +1457,16 @@ export function createSessionStageStore(
       replayGenerationByWorkspace.clear();
       dictQueryGenerationByWorkspace.clear();
       set({ byWorkspace: {}, lockedTitleBySession: {}, lastCanvasHandoff: null });
+      storeOptions.onReset?.();
     },
   }));
 }
 
-export const useSessionStageStore: SessionStageStoreApi = createSessionStageStore(httpWorkspaceReportsTransport);
+export const useSessionStageStore: SessionStageStoreApi = createSessionStageStore(
+  httpWorkspaceReportsTransport,
+  {
+    onReset: () => {
+      defaultPresentationModeStore.reset();
+    },
+  },
+);

@@ -526,12 +526,57 @@ test('#F12: IME composition guard, reduced-motion scroll helper, deep activeElem
   assert.equal(isEditableElement({ tagName: 'DIV', isContentEditable: true }), true);
   assert.equal(isEditableElement({ tagName: 'BUTTON' }), false);
 
-  // Modal dialog detection
+  // Modal dialog detection (root, composedPath, ShadowRoot in path, target, and deep activeElement)
   assert.equal(
     hasOpenModalDialog({ querySelector: (sel) => (sel === 'dialog[open]' ? ({} as Element) : null) }),
     true,
   );
   assert.equal(hasOpenModalDialog({ querySelector: () => null }), false);
+  assert.equal(
+    hasOpenModalDialog(null, {
+      target: null,
+      composedPath: () => [{ tagName: 'DIALOG', open: true }],
+    }),
+    true,
+  );
+  assert.equal(
+    hasOpenModalDialog(null, {
+      target: null,
+      composedPath: () => [{ tagName: 'DIALOG', open: false }],
+    }),
+    false,
+  );
+  assert.equal(
+    hasOpenModalDialog(null, {
+      target: null,
+      composedPath: () => [{
+        host: {},
+        querySelector: (sel: string) => (sel === 'dialog[open]' ? { open: true } : null),
+      }],
+    }),
+    true,
+  );
+  assert.equal(
+    hasOpenModalDialog(null, {
+      target: {
+        closest: (sel: string) => (sel === 'dialog[open]' ? { open: true } : null),
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    hasOpenModalDialog({
+      querySelector: () => null,
+      activeElement: {
+        shadowRoot: {
+          activeElement: {
+            closest: (sel: string) => (sel === 'dialog[open]' ? { open: true } : null),
+          },
+        },
+      } as unknown as Element,
+    }),
+    true,
+  );
 
   // Tablist roving arrow math with clean wrapping
   assert.equal(resolveTablistArrowTarget('ArrowRight', 2, 3), 0);

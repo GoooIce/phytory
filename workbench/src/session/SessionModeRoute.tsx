@@ -1,139 +1,24 @@
-import { useCallback, useEffect, useRef } from 'react';
-import type {
-  IsolatedPanelReadOnlyReturnEvent,
-  ReportStageCard,
-} from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import {
-  exportIsolatedPanelPngDataUrl,
-  type IsolatedPanelImageExportResult,
-} from '../lib/isolated-panel-export.ts';
+import { useCallback, useEffect } from 'react';
+import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';
 import {
-  sendReportCardToCanvas,
-  sendSessionTurnToCanvas,
-} from '../lib/session-canvas-handoff.ts';
+  usePresentationMode,
+  type IsolatedPanelCanvasHandoffResult,
+} from '../lib/isolated-panel-coordinator.ts';
+import { sendSessionTurnToCanvas } from '../lib/session-canvas-handoff.ts';
 import {
   stageWorkspaceKey,
   useSessionStageStore,
 } from '../lib/session-stage-store.ts';
 import type { SessionTurn } from '../lib/session-turns.ts';
+import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { useWorkbench } from '../store.ts';
 import { SessionChatPane } from './SessionChatPane.tsx';
 import { WorkspaceReportStage } from './WorkspaceReportStage.tsx';
 
-export interface StagePresentationKeyEventLike {
-  key: string;
-  defaultPrevented: boolean;
-  isComposing?: boolean;
-  metaKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  target: EventTarget | { closest?: (selector: string) => unknown } | null;
-  composedPath?: () => unknown[];
-  preventDefault: () => void;
-}
-
-export interface StagePresentationKeyOptions {
-  root?: { querySelector?: (selector: string) => unknown } | null;
-}
-
-/**
- * Returns true if any native modal `<dialog open>` is currently open in the event path,
- * the active workbench Shadow Root, or the document — so Escape closes the modal dialog
- * without prematurely exiting Presentation Mode.
- */
-export function hasOpenModalDialog(
-  event: Pick<StagePresentationKeyEventLike, 'target' | 'composedPath'>,
-  root?: { querySelector?: (selector: string) => unknown } | null,
-): boolean {
-  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-  for (const node of path) {
-    if (
-      node
-      && typeof node === 'object'
-      && 'open' in node
-      && (node as { tagName?: string }).tagName?.toUpperCase() === 'DIALOG'
-      && (node as { open?: boolean }).open === true
-    ) {
-      return true;
-    }
-    if (
-      node
-      && typeof node === 'object'
-      && typeof (node as { querySelector?: unknown }).querySelector === 'function'
-      && (node as { host?: unknown }).host !== undefined
-      && Boolean((node as { querySelector: (selector: string) => unknown }).querySelector('dialog[open]'))
-    ) {
-      return true;
-    }
-  }
-
-  const target = event.target as {
-    closest?: (selector: string) => unknown;
-    getRootNode?: () => { querySelector?: (selector: string) => unknown } | null;
-  } | null;
-  if (typeof target?.closest === 'function' && target.closest('dialog[open]')) {
-    return true;
-  }
-  const targetRoot = typeof target?.getRootNode === 'function' ? target.getRootNode() : null;
-  if (typeof targetRoot?.querySelector === 'function' && targetRoot.querySelector('dialog[open]')) {
-    return true;
-  }
-  if (typeof root?.querySelector === 'function' && root.querySelector('dialog[open]')) {
-    return true;
-  }
-  if (typeof document !== 'undefined' && typeof document.querySelector === 'function' && document.querySelector('dialog[open]')) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Pure Escape-key handler for Workspace Report Stage Presentation Mode (ADR-0022).
- * Ignores IME composition, modified shortcuts, open modal `<dialog open>` overlays,
- * and already-handled events; if focus sits inside an open `<details>` filter popover,
- * closes that disclosure first before exiting.
- */
-export function handleStagePresentationKeyDown(
-  event: StagePresentationKeyEventLike,
-  onExit: () => void,
-  options?: StagePresentationKeyOptions,
-): boolean {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
-  if (event.metaKey || event.ctrlKey || event.altKey) return false;
-  if (hasOpenModalDialog(event, options?.root)) return false;
-
-  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-  for (const node of path) {
-    if (
-      node
-      && typeof node === 'object'
-      && 'open' in node
-      && (node as { tagName?: string }).tagName?.toUpperCase() === 'DETAILS'
-      && (node as { open?: boolean }).open === true
-    ) {
-      (node as { open: boolean }).open = false;
-      event.preventDefault();
-      return false;
-    }
-  }
-
-  const target = event.target as { closest?: (selector: string) => { open?: boolean } | null } | null;
-  const openDetails = typeof target?.closest === 'function' ? target.closest('details[open]') : null;
-  if (openDetails && openDetails.open === true) {
-    openDetails.open = false;
-    event.preventDefault();
-    return false;
-  }
-
-  event.preventDefault();
-  onExit();
-  return true;
-}
-
 export interface SessionModeRouteProps {
-  /** Optional override for report-to-canvas handoff (defaults to `sendReportCardToCanvas`). */
-  onSendReportToCanvas?: (card: ReportStageCard) => void;
+  /** Optional override for report-to-canvas handoff (defaults to `workbenchPanelCoordinator.handoffReportCardToCanvas`). */
+  onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
   /** Optional override for turn-to-canvas handoff (defaults to `sendSessionTurnToCanvas`). */
   onSendTurnToCanvas?: (turn: SessionTurn, sessionId: string | null) => void;
   /** Optional initial session log JSONL for deterministic SSR/UI testing. */
@@ -154,7 +39,6 @@ export function SessionModeRoute({
   initialDraft,
   initialStageContextPreviewOpen,
 }: SessionModeRouteProps = {}) {
-  const routeRef = useRef<HTMLDivElement>(null);
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const sessionModeSessionId = useWorkbench((state) => state.sessionModeSessionId);
   const enterCanvasMode = useWorkbench((state) => state.enterCanvasMode);
@@ -171,41 +55,22 @@ export function SessionModeRoute({
   const lastCanvasHandoff = useSessionStageStore((state) => state.lastCanvasHandoff);
   const recordCanvasHandoff = useSessionStageStore((state) => state.recordCanvasHandoff);
   const clearCanvasHandoff = useSessionStageStore((state) => state.clearCanvasHandoff);
-  const setPresentationMode = useSessionStageStore((state) => state.setPresentationMode);
   const stageWsKey = stageWorkspaceKey(sessionModeWorkspaceId);
-  const stagePresentationMode = useSessionStageStore(
-    (state) => state.byWorkspace[stageWsKey]?.presentationMode === true,
-  );
+  const presentationState = usePresentationMode();
+  const stagePresentationMode = presentationState.active
+    && presentationState.kind === 'stage'
+    && presentationState.workspaceKey === stageWsKey;
 
-  // Auto-exit Presentation Mode cleanly when leaving Session Mode or switching workspace.
+  // Defensive cleanup if SessionModeRoute unmounts or workspace switches while presenting.
   useEffect(() => {
-    const activeWorkspaceId = sessionModeWorkspaceId;
+    const activeKey = stageWsKey;
     return () => {
-      const store = useSessionStageStore.getState();
-      if (store.getWorkspaceSlice(activeWorkspaceId).presentationMode) {
-        store.setPresentationMode(activeWorkspaceId, false);
+      const current = workbenchPanelCoordinator.getPresentationState();
+      if (current.active && current.kind === 'stage' && current.workspaceKey === activeKey) {
+        workbenchPanelCoordinator.exitPresentation();
       }
     };
-  }, [sessionModeWorkspaceId]);
-
-  // Parent-window Escape listener exits Presentation Mode (iframe Escape is bridged via phytory:stage-presentation).
-  useEffect(() => {
-    if (!stagePresentationMode || typeof window === 'undefined') return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const rootNode = routeRef.current && typeof routeRef.current.getRootNode === 'function'
-        ? routeRef.current.getRootNode()
-        : null;
-      handleStagePresentationKeyDown(
-        event,
-        () => {
-          setPresentationMode(sessionModeWorkspaceId, false);
-        },
-        { root: rootNode as { querySelector?: (selector: string) => unknown } | null },
-      );
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stagePresentationMode, sessionModeWorkspaceId, setPresentationMode]);
+  }, [stageWsKey]);
 
   const isEn = locale === 'en';
   const canSendToCanvas = !readOnly && !presentation && !switchingProject;
@@ -224,62 +89,23 @@ export function SessionModeRoute({
     }
   }, [enterCanvasMode, select, focusNode]);
 
-  const handleSendReportToCanvas = useCallback((card: ReportStageCard) => {
+  const handleSendReportToCanvas = useCallback((card: ReportStageCard): IsolatedPanelCanvasHandoffResult | void => {
     if (onSendReportToCanvas) {
-      onSendReportToCanvas(card);
-      return;
+      return onSendReportToCanvas(card);
     }
     const slice = useSessionStageStore.getState().getWorkspaceSlice(sessionModeWorkspaceId);
     const activeFilters = slice.filtersByReportId[card.id] ?? card.activeFilters;
-    const result = sendReportCardToCanvas(card, {
+    return workbenchPanelCoordinator.handoffReportCardToCanvas(card, {
       sessionId: sessionModeSessionId,
       workspaceId: sessionModeWorkspaceId,
       activeFilters,
+      locale,
     });
-    if (!result.ok || !result.nodeId) {
-      notify(
-        'error',
-        result.message ?? (isEn
-          ? `Could not send report "${card.title}" to canvas.`
-          : `无法将报表「${card.title}」发送到画布。`),
-      );
-      return;
-    }
-
-    const nodeId = result.nodeId;
-    recordCanvasHandoff({
-      kind: 'report',
-      workspaceId: sessionModeWorkspaceId,
-      id: card.id,
-      title: card.title,
-      nodeId,
-      deduplicated: result.deduplicated === true,
-    });
-
-    if (result.deduplicated) {
-      openCanvasNode(nodeId);
-      return;
-    }
-
-    notify(
-      'success',
-      isEn
-        ? `Sent report "${card.title}" to canvas.`
-        : `已将报表「${card.title}」发送到画布。`,
-      {
-        undoable: true,
-        actionLabel: isEn ? 'View on Canvas' : '去画布查看',
-        onUndo: () => openCanvasNode(nodeId),
-      },
-    );
   }, [
     onSendReportToCanvas,
     sessionModeWorkspaceId,
     sessionModeSessionId,
-    recordCanvasHandoff,
-    openCanvasNode,
-    notify,
-    isEn,
+    locale,
   ]);
 
   const handleSendTurnToCanvas = useCallback((turn: SessionTurn, sid: string | null) => {
@@ -336,24 +162,6 @@ export function SessionModeRoute({
     isEn,
   ]);
 
-  const handleExportIsolatedPanelImage = useCallback((
-    event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-export-image' }>,
-  ): IsolatedPanelImageExportResult => {
-    const result = exportIsolatedPanelPngDataUrl(event.filename, event.dataUrl);
-    if (result.ok) {
-      notify(
-        'success',
-        isEn ? `Exported ${result.filename}` : `已导出 ${result.filename}`,
-      );
-    } else {
-      notify(
-        'error',
-        result.error ?? (isEn ? `Could not export ${event.filename}.` : `无法导出 ${event.filename}。`),
-      );
-    }
-    return result;
-  }, [notify, isEn]);
-
   const handleBindWorkspace = useCallback(() => {
     openWorkspaceInitPrompt({
       mode: 'onboarding',
@@ -375,7 +183,6 @@ export function SessionModeRoute({
 
   return (
     <div
-      ref={routeRef}
       className={`wb-session-stage-shell${stagePresentationMode ? ' is-stage-presenting' : ''}`}
       data-session-mode-route=""
       data-stage-presentation={stagePresentationMode ? 'on' : 'off'}
@@ -388,7 +195,6 @@ export function SessionModeRoute({
         canSendToCanvas={canSendToCanvas}
         handoffBanner={activeHandoffBanner}
         onSendReportToCanvas={handleSendReportToCanvas}
-        onExportIsolatedPanelImage={handleExportIsolatedPanelImage}
         onOpenCanvasNode={openCanvasNode}
         onReturnToSnapshotNode={returnToSnapshotNode}
         onDismissHandoffBanner={clearCanvasHandoff}

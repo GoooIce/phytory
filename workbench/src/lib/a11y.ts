@@ -99,13 +99,23 @@ export function isEditableElement(target: unknown): boolean {
   return false;
 }
 
-type QueryRootLike = {
-  querySelector?: (selector: string) => Element | null;
+export type ModalDialogQueryRoot = {
+  querySelector?: (selector: string) => unknown;
   querySelectorAll?: (selector: string) => Iterable<Element>;
   activeElement?: Element | null;
 };
 
-function rootHasOpenDialog(root: QueryRootLike | null | undefined): boolean {
+export type ModalDialogTargetLike = {
+  closest?: (selector: string) => unknown;
+  getRootNode?: () => unknown;
+};
+
+export interface ModalDialogEventLike {
+  readonly target?: EventTarget | ModalDialogTargetLike | null;
+  readonly composedPath?: () => unknown[];
+}
+
+function rootHasOpenDialog(root: ModalDialogQueryRoot | null | undefined): boolean {
   if (!root || typeof root.querySelector !== 'function') return false;
   try {
     return Boolean(root.querySelector('dialog[open]'));
@@ -114,38 +124,64 @@ function rootHasOpenDialog(root: QueryRootLike | null | undefined): boolean {
   }
 }
 
+function targetHasOpenDialog(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const targetEl = target as ModalDialogTargetLike;
+  if (typeof targetEl.closest === 'function' && targetEl.closest('dialog[open]')) {
+    return true;
+  }
+  if (typeof targetEl.getRootNode === 'function') {
+    const targetRoot = targetEl.getRootNode() as ModalDialogQueryRoot | null;
+    if (rootHasOpenDialog(targetRoot)) return true;
+  }
+  return false;
+}
+
 /**
- * Detect whether any modal `<dialog open>` is currently open in light DOM or Shadow DOM.
+ * Detect whether any modal `<dialog open>` is currently open in light DOM,
+ * the active ShadowRoot, deep active element ancestry, or an event's `composedPath()`.
  */
 export function hasOpenModalDialog(
-  root?: QueryRootLike | null,
-  eventTarget?: EventTarget | null,
+  root?: ModalDialogQueryRoot | null,
+  eventOrTarget?: EventTarget | ModalDialogTargetLike | ModalDialogEventLike | null,
 ): boolean {
   if (rootHasOpenDialog(root)) return true;
 
-  if (eventTarget && typeof eventTarget === 'object') {
-    const targetEl = eventTarget as {
-      closest?: (selector: string) => Element | null;
-      getRootNode?: () => unknown;
-    };
-    if (typeof targetEl.closest === 'function' && targetEl.closest('dialog[open]')) {
-      return true;
+  if (eventOrTarget && typeof eventOrTarget === 'object') {
+    const asEvent = eventOrTarget as ModalDialogEventLike;
+    if (typeof asEvent.composedPath === 'function') {
+      const path = asEvent.composedPath();
+      for (const node of path) {
+        if (
+          node
+          && typeof node === 'object'
+          && 'open' in node
+          && (node as { tagName?: string }).tagName?.toUpperCase() === 'DIALOG'
+          && (node as { open?: boolean }).open === true
+        ) {
+          return true;
+        }
+        if (
+          node
+          && typeof node === 'object'
+          && 'host' in node
+          && (node as { host?: unknown }).host !== undefined
+          && rootHasOpenDialog(node as ModalDialogQueryRoot)
+        ) {
+          return true;
+        }
+      }
     }
-    if (typeof targetEl.getRootNode === 'function') {
-      const targetRoot = targetEl.getRootNode() as QueryRootLike | null;
-      if (rootHasOpenDialog(targetRoot)) return true;
+    if ('target' in asEvent) {
+      if (targetHasOpenDialog(asEvent.target)) return true;
+    } else if (targetHasOpenDialog(eventOrTarget)) {
+      return true;
     }
   }
 
   const active = getDeepActiveElement(root);
-  if (active) {
-    if (typeof active.closest === 'function' && active.closest('dialog[open]')) {
-      return true;
-    }
-    if (typeof active.getRootNode === 'function') {
-      const activeRoot = active.getRootNode() as QueryRootLike | null;
-      if (rootHasOpenDialog(activeRoot)) return true;
-    }
+  if (targetHasOpenDialog(active)) {
+    return true;
   }
 
   if (typeof document !== 'undefined') {

@@ -7,11 +7,13 @@ import {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   attachIsolatedPanelBridge,
+  createPresentationModeStore,
   dispatchIsolatedPanelMessage,
   exportIsolatedPanelPngDataUrl,
   type IsolatedPanelMessageContext,
   type IsolatedPanelStageReturnHandler,
-} from '../evidence/IsolatedDomainPanel.tsx';
+} from './isolated-panel-coordinator.ts';
+import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 import { emptyHistory } from './history.ts';
 import { sendReportCardToCanvas } from './session-canvas-handoff.ts';
 import {
@@ -123,11 +125,15 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
     sharedFilterDefs: SHARED_FILTER_DEFS,
   });
 
+  const coordinator = createWorkbenchPanelCoordinator({
+    stageStore,
+    presentationStore: createPresentationModeStore(),
+  });
   const iframeWindow = makeFakeWindow();
   const sentCanvasResults: Array<{ ok: boolean; nodeId?: string; deduplicated?: boolean }> = [];
   const autoSubmitInvocations = 0;
 
-  // Wire directly to the production `handleIsolatedPanelReturn` orchestrator (zero duplicated glue)
+  // Wire directly to the unified `IsolatedPanelCoordinator.handlePanelReturn` orchestrator
   const ctx: IsolatedPanelMessageContext = {
     panelId: 'mini-topology',
     iframeWindow,
@@ -136,18 +142,24 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
     onNavigateRoute: () => {},
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) =>
-      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
-        onSendReportToCanvas: (snapshotCard) => {
-          const res = sendReportCardToCanvas(snapshotCard, {
-            workspaceId: wsId,
-            sessionId: 'sess-panel-1',
-            activeFilters: snapshotCard.activeFilters,
-            stageStore,
-          });
-          sentCanvasResults.push(res);
+      coordinator.handlePanelReturn(
+        {
+          kind: 'stage',
+          workspaceId: wsId,
+          card: PANEL_CARD,
+          onSendReportToCanvas: (snapshotCard) => {
+            const res = sendReportCardToCanvas(snapshotCard, {
+              workspaceId: wsId,
+              sessionId: 'sess-panel-1',
+              activeFilters: snapshotCard.activeFilters,
+              stageStore,
+            });
+            sentCanvasResults.push(res);
+          },
         },
+        rawMessage,
         transportRejection,
-      }),
+      ),
   };
 
   // 1. phytory:stage-select updates sharedFilters + focusedEntity atomically, refreshes subscribed card once, and updates Stage Context chip
@@ -251,6 +263,10 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
     sharedFilterDefs: SHARED_FILTER_DEFS,
   });
 
+  const coordinator = createWorkbenchPanelCoordinator({
+    stageStore,
+    presentationStore: createPresentationModeStore(),
+  });
   const iframeWindow = makeFakeWindow();
   const otherWindow = { name: 'other-window' } as unknown as Window;
   let canvasCalls = 0;
@@ -263,12 +279,18 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
     onNavigateRoute: () => {},
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) =>
-      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
-        onSendReportToCanvas: () => {
-          canvasCalls += 1;
+      coordinator.handlePanelReturn(
+        {
+          kind: 'stage',
+          workspaceId: wsId,
+          card: PANEL_CARD,
+          onSendReportToCanvas: () => {
+            canvasCalls += 1;
+          },
         },
+        rawMessage,
         transportRejection,
-      }),
+      ),
   };
 
   // 1. Source mismatch is silently ignored even if origin === 'null'
@@ -414,6 +436,10 @@ test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspac
     stageViews: [],
   });
 
+  const coordinator = createWorkbenchPanelCoordinator({
+    stageStore,
+    presentationStore: createPresentationModeStore(),
+  });
   const iframeWindow = makeFakeWindow();
   const baseCtx: IsolatedPanelMessageContext = {
     panelId: 'mini-topology',
@@ -423,10 +449,11 @@ test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspac
     onNavigateRoute: () => {},
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) =>
-      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
-        refresh: false,
+      coordinator.handlePanelReturn(
+        { kind: 'stage', workspaceId: wsId, card: PANEL_CARD, refresh: false },
+        rawMessage,
         transportRejection,
-      }),
+      ),
   };
 
   // Explicit empty sharedFilterDefs: [] MUST reject undeclared sharedFilters fail-closed
@@ -448,17 +475,15 @@ test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspac
   assert.deepEqual(stageStore.getState().getWorkspaceSlice(wsId).sharedFilters, {});
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 1);
 
-  // Direct store call without options.sharedFilterDefs MUST also fail-closed when slice declares none
-  const directRes = stageStore.getState().handleIsolatedPanelReturn(
-    wsId,
-    PANEL_CARD,
+  // Direct coordinator call without explicit sharedFilterDefs MUST also fail-closed when slice declares none
+  const directRes = coordinator.handlePanelReturn(
+    { kind: 'stage', workspaceId: wsId, card: PANEL_CARD, refresh: false },
     {
       type: 'phytory:stage-select',
       panelId: 'mini-topology',
       sharedFilters: { leaked_key_2: 'evil' },
       readOnly: true,
     },
-    { refresh: false },
   );
   assert.equal(directRes.handled, false);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 2);
@@ -545,14 +570,19 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
         iframeWindow.postMessage({ type: 'phytory:panel-init', rev: initCalls }, '*');
       },
     };
+    const coordinator = createWorkbenchPanelCoordinator({
+      stageStore,
+      presentationStore: createPresentationModeStore(),
+    });
     const panelIdRef = { current: 'mini-topology' };
     const rejected: Array<{ type: string; error: string }> = [];
     const onStageReturnRef: { current?: IsolatedPanelStageReturnHandler } = {
       current: (rawMessage, transportRejection) =>
-        stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
-          refresh: false,
+        coordinator.handlePanelReturn(
+          { kind: 'stage', workspaceId: wsId, card: PANEL_CARD, refresh: false },
+          rawMessage,
           transportRejection,
-        }),
+        ),
     };
 
     const dispose = attachIsolatedPanelBridge(fakeHostWindow, {
@@ -591,10 +621,11 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
       if (transportRejection) {
         rejected.push({ type: transportRejection.type, error: transportRejection.error });
       }
-      const res = stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
-        refresh: false,
+      const res = coordinator.handlePanelReturn(
+        { kind: 'stage', workspaceId: wsId, card: PANEL_CARD, refresh: false },
+        rawMessage,
         transportRejection,
-      });
+      );
       if (res.handled) updatedCallbackHits += 1;
       return res;
     };
@@ -670,19 +701,23 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
 
   const wsId = 'ws-present';
   const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const coordinator = createWorkbenchPanelCoordinator({
+    stageStore,
+    presentationStore: createPresentationModeStore(),
+  });
   stageStore.getState().seedCards(wsId, [SUBSCRIBED_CARD, PANEL_CARD]);
   stageStore.getState().seedStageState(wsId, { loadedOnce: true });
 
   const initial = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(initial.presentationMode, false);
-  assert.equal(initial.presentationNotice, null);
+  assert.equal(coordinator.getPresentationState().active, false);
+  assert.equal(coordinator.getPresentationState().notice, null);
   assert.equal(initial.focusedReportId, null);
 
   // Entering presentation mode from grid auto-focuses the isolated-panel card over non-isolated cards
-  stageStore.getState().setPresentationMode(wsId, true, { notice: '演示态 · 仅用于结构展示' });
+  coordinator.enterStagePresentation(wsId, { notice: '演示态 · 仅用于结构展示' });
   const presenting = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(presenting.presentationMode, true);
-  assert.equal(presenting.presentationNotice, '演示态 · 仅用于结构展示');
+  assert.equal(coordinator.getPresentationState().active, true);
+  assert.equal(coordinator.getPresentationState().notice, '演示态 · 仅用于结构展示');
   assert.equal(presenting.focusedReportId, 'mini-topology');
   assert.equal(useWorkbench.getState().presentation, false, 'Canvas read-only presentation must remain untouched');
 
@@ -690,23 +725,24 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
   const initPayload = buildIsolatedPanelInitPayload({
     reportId: PANEL_CARD.id,
     focused: true,
-    presentationMode: presenting.presentationMode,
+    presentationMode: coordinator.getPresentationState().active,
   });
   assert.equal(initPayload.presentationMode, true);
   assert.equal(initPayload.readOnly, true);
 
   // Exiting restores presentationMode=false and clears notice while preserving focusedReportId
-  stageStore.getState().togglePresentationMode(wsId);
+  coordinator.toggleStagePresentation(wsId);
   const afterToggleOff = stageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(afterToggleOff.presentationMode, false);
-  assert.equal(afterToggleOff.presentationNotice, null);
+  assert.equal(coordinator.getPresentationState().active, false);
+  assert.equal(coordinator.getPresentationState().notice, null);
   assert.equal(afterToggleOff.focusedReportId, 'mini-topology');
 
   // Entering from grid when no isolated panel exists auto-focuses first visible card
   const wsNeutral = 'ws-present-neutral';
   stageStore.getState().seedCards(wsNeutral, [SUBSCRIBED_CARD]);
-  stageStore.getState().setPresentationMode(wsNeutral, true);
+  coordinator.enterStagePresentation(wsNeutral);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsNeutral).focusedReportId, SUBSCRIBED_CARD.id);
+  coordinator.exitPresentation();
 
   // IsolatedDomainPanel return event phytory:stage-presentation enter & exit (Esc from iframe)
   const iframeWindow = makeFakeWindow();
@@ -718,10 +754,11 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
     onNavigateRoute: () => {},
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) =>
-      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
-        refresh: false,
+      coordinator.handlePanelReturn(
+        { kind: 'stage', workspaceId: wsId, card: PANEL_CARD, refresh: false },
+        rawMessage,
         transportRejection,
-      }),
+      ),
   };
 
   stageStore.getState().focusReport(wsId, null);
@@ -740,8 +777,8 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
     ctx,
   );
   assert.equal(enterRes.handled, true);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, true);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, '演示态 · 仅供展示参考');
+  assert.equal(coordinator.getPresentationState().active, true);
+  assert.equal(coordinator.getPresentationState().notice, '演示态 · 仅供展示参考');
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'mini-topology');
 
   // Malformed presentation events fail closed without mutating presentationMode
@@ -757,7 +794,7 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
     assert.equal(res.handled, false);
     assert.equal(res.rejected, true);
   }
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, true);
+  assert.equal(coordinator.getPresentationState().active, true);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, badCases.length);
 
   // Valid exit from iframe (e.g. Esc forwarded via postMessage)
@@ -775,8 +812,8 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
     ctx,
   );
   assert.equal(exitRes.handled, true);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, null);
+  assert.equal(coordinator.getPresentationState().active, false);
+  assert.equal(coordinator.getPresentationState().notice, null);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'mini-topology');
 });
 
@@ -794,6 +831,10 @@ test('IsolatedDomainPanel handles phytory:stage-export-image with host download 
     },
   } as unknown as Window;
 
+  const coordinator = createWorkbenchPanelCoordinator({
+    stageStore,
+    presentationStore: createPresentationModeStore(),
+  });
   const exportedFiles: string[] = [];
   const ctx: IsolatedPanelMessageContext = {
     panelId: 'mini-topology',
@@ -803,14 +844,20 @@ test('IsolatedDomainPanel handles phytory:stage-export-image with host download 
     onNavigateRoute: () => {},
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) =>
-      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
-        refresh: false,
-        transportRejection,
-        onExportImage: (evt) => {
-          exportedFiles.push(evt.filename);
-          return { ok: true, filename: evt.filename };
+      coordinator.handlePanelReturn(
+        {
+          kind: 'stage',
+          workspaceId: wsId,
+          card: PANEL_CARD,
+          refresh: false,
+          onExportImage: (evt) => {
+            exportedFiles.push(evt.filename);
+            return { ok: true, filename: evt.filename };
+          },
         },
-      }),
+        rawMessage,
+        transportRejection,
+      ),
   };
 
   const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -930,6 +977,10 @@ test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcas
     sharedFilterDefs: SHARED_FILTER_DEFS,
   });
 
+  const coordinator = createWorkbenchPanelCoordinator({
+    stageStore,
+    presentationStore: createPresentationModeStore(),
+  });
   const iframeWindow = makeFakeWindow();
   let stageReturnCalls = 0;
   const makeCtx = (card: ReportStageCard): IsolatedPanelMessageContext => ({
@@ -941,10 +992,11 @@ test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcas
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) => {
       stageReturnCalls += 1;
-      return stageStore.getState().handleIsolatedPanelReturn(wsId, card, rawMessage, {
-        refresh: false,
+      return coordinator.handlePanelReturn(
+        { kind: 'stage', workspaceId: wsId, card, refresh: false },
+        rawMessage,
         transportRejection,
-      });
+      );
     },
   });
 
@@ -1008,18 +1060,20 @@ test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcas
   const dedupCtx1: IsolatedPanelMessageContext = {
     ...ctx1,
     onStageReturn: (rawMessage, transportRejection) =>
-      stageStore.getState().handleIsolatedPanelReturn(wsDedup, PANEL_CARD, rawMessage, {
-        refresh: false,
+      coordinator.handlePanelReturn(
+        { kind: 'stage', workspaceId: wsDedup, card: PANEL_CARD, refresh: false },
+        rawMessage,
         transportRejection,
-      }),
+      ),
   };
   const dedupCtx2: IsolatedPanelMessageContext = {
     ...ctx2,
     onStageReturn: (rawMessage, transportRejection) =>
-      stageStore.getState().handleIsolatedPanelReturn(wsDedup, secondCard, rawMessage, {
-        refresh: false,
+      coordinator.handlePanelReturn(
+        { kind: 'stage', workspaceId: wsDedup, card: secondCard, refresh: false },
+        rawMessage,
         transportRejection,
-      }),
+      ),
   };
 
   for (let i = 0; i < 3; i += 1) {

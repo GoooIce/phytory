@@ -2,15 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { resolveTablistArrowTarget } from '../lib/a11y.ts';
 import type {
   FocusedEntityRef,
-  IsolatedPanelReadOnlyReturnEvent,
   ReportFilterDef,
   ReportFilterRangeValue,
   ReportFilterValue,
   ReportStageCard as ReportStageCardModel,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import type { IsolatedPanelImageExportResult } from '../lib/isolated-panel-export.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { AudienceExportDialog } from '../components/AudienceExportDialog.tsx';
+import { StagePresentationBar } from '../components/StagePresentationBar.tsx';
+import {
+  selectPrimaryPresentationCardId,
+  usePresentationMode,
+  type IsolatedPanelCanvasHandoffResult,
+  type IsolatedPanelReturnRejectedInfo,
+} from '../lib/isolated-panel-coordinator.ts';
+import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import {
   useDomainExtensions,
   useDomainReportPresets,
@@ -26,11 +32,9 @@ import {
   resolveActiveStageView,
   resolveEffectiveSharedFilterDefs,
   resolveVisibleStageCards,
-  selectPrimaryPresentationCardId,
   stageWorkspaceKey,
   synthesizeCardFromDomainPreset,
   useSessionStageStore,
-  type IsolatedPanelReturnRejectedInfo,
   type SelectedVariableRef,
   type StageCategory,
   type VariableDictionaryQueryOptions,
@@ -57,10 +61,7 @@ export interface WorkspaceReportStageProps {
   locale: WorkbenchLocale;
   canSendToCanvas?: boolean;
   handoffBanner?: WorkspaceReportStageHandoffBanner | null;
-  onSendReportToCanvas: (card: ReportStageCardModel) => void;
-  onExportIsolatedPanelImage?: (
-    event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-export-image' }>,
-  ) => IsolatedPanelImageExportResult;
+  onSendReportToCanvas: (card: ReportStageCardModel) => IsolatedPanelCanvasHandoffResult | void;
   onOpenCanvasNode?: (nodeId: string) => void;
   onReturnToSnapshotNode?: (nodeId: string) => void;
   onDismissHandoffBanner?: () => void;
@@ -354,7 +355,6 @@ export function WorkspaceReportStage({
   canSendToCanvas = true,
   handoffBanner = null,
   onSendReportToCanvas,
-  onExportIsolatedPanelImage,
   onOpenCanvasNode,
   onReturnToSnapshotNode,
   onDismissHandoffBanner,
@@ -373,13 +373,11 @@ export function WorkspaceReportStage({
   const setCategory = useSessionStageStore((state) => state.setCategory);
   const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
   const setSharedFilters = useSessionStageStore((state) => state.setSharedFilters);
-  const handleStageIsolatedPanelReturn = useSessionStageStore((state) => state.handleIsolatedPanelReturn);
   const setExcludeSemanticMissing = useSessionStageStore((state) => state.setExcludeSemanticMissing);
   const setFocusedEntity = useSessionStageStore((state) => state.setFocusedEntity);
   const setSelectedVariable = useSessionStageStore((state) => state.setSelectedVariable);
   const resetSharedFilters = useSessionStageStore((state) => state.resetSharedFilters);
   const focusReport = useSessionStageStore((state) => state.focusReport);
-  const setPresentationMode = useSessionStageStore((state) => state.setPresentationMode);
   const togglePinReport = useSessionStageStore((state) => state.togglePinReport);
   const setReportFilters = useSessionStageStore((state) => state.setReportFilters);
   const toggleSelectedRow = useSessionStageStore((state) => state.toggleSelectedRow);
@@ -396,8 +394,11 @@ export function WorkspaceReportStage({
   const presentToggleBtnRef = useRef<HTMLButtonElement>(null);
   const presentExitBtnRef = useRef<HTMLButtonElement>(null);
   const pendingPresentationFocusRef = useRef<'exit' | 'toggle' | null>(null);
-  const presentationMode = slice.presentationMode === true;
-  const presentationNotice = slice.presentationNotice;
+  const presentationState = usePresentationMode();
+  const presentationMode = presentationState.active
+    && presentationState.kind === 'stage'
+    && presentationState.workspaceKey === wsKey;
+  const presentationNotice = presentationMode ? presentationState.notice : null;
 
   useEffect(() => {
     const pending = pendingPresentationFocusRef.current;
@@ -650,14 +651,19 @@ export function WorkspaceReportStage({
       card: ReportStageCardModel,
       rawMessage: unknown,
       transportRejection?: IsolatedPanelReturnRejectedInfo,
-    ) => handleStageIsolatedPanelReturn(workspaceId, card, rawMessage, {
-      locale,
-      sharedFilterDefs: effectiveSharedFilterDefs,
-      onSendReportToCanvas,
-      onExportImage: onExportIsolatedPanelImage,
+    ) => workbenchPanelCoordinator.handlePanelReturn(
+      {
+        kind: 'stage',
+        workspaceId,
+        card,
+        locale,
+        sharedFilterDefs: effectiveSharedFilterDefs,
+        onSendReportToCanvas,
+      },
+      rawMessage,
       transportRejection,
-    }),
-    [handleStageIsolatedPanelReturn, workspaceId, locale, effectiveSharedFilterDefs, onSendReportToCanvas, onExportIsolatedPanelImage],
+    ),
+    [workspaceId, locale, effectiveSharedFilterDefs, onSendReportToCanvas],
   );
 
   const handleFocusCard = (card: ReportStageCardModel) => {
@@ -670,14 +676,14 @@ export function WorkspaceReportStage({
       ?? focusedCard?.id
       ?? selectPrimaryPresentationCardId(visibleCards);
     if (!resolvedReportId) return;
-    setPresentationMode(workspaceId, true, {
+    workbenchPanelCoordinator.enterStagePresentation(workspaceId, {
       reportId: resolvedReportId,
     });
-  }, [hasPresentableContent, focusedCard, visibleCards, setPresentationMode, workspaceId]);
+  }, [hasPresentableContent, focusedCard, visibleCards, workspaceId]);
 
   const handleExitPresentation = useCallback(() => {
-    setPresentationMode(workspaceId, false);
-  }, [setPresentationMode, workspaceId]);
+    workbenchPanelCoordinator.exitPresentation();
+  }, []);
 
   const handleRefreshSingleCard = (card: ReportStageCardModel) => {
     if (isQueryablePresetCard(card)) {
@@ -702,8 +708,6 @@ export function WorkspaceReportStage({
   const presentationTitle = focusedCard?.title
     ?? activeStageView?.title
     ?? (isEn ? 'Workspace Report Stage' : '工作区报表台');
-  const presentationNoticeText = presentationNotice
-    || (isEn ? 'Presentation Mode · For demonstration reference only' : '演示态 · 仅供展示参考');
 
   return (
     <section
@@ -716,45 +720,27 @@ export function WorkspaceReportStage({
     >
       {/* Compact Presentation Mode Top Strip (ADR-0022; sibling slot preserves ReportFocusedView / iframe mount) */}
       {presentationMode ? (
-        <div
-          className="wb-stage-presentation-bar"
-          role="toolbar"
-          aria-label={isEn ? 'Presentation mode controls' : '演示态控制条'}
-          data-stage-presentation-bar=""
-        >
-          <div className="wb-stage-presentation-identity">
-            <h2 className="wb-stage-presentation-title" data-stage-presentation-title="">
-              {presentationTitle}
-            </h2>
-            <span className="wb-stage-presentation-notice" data-stage-presentation-notice="">
-              {presentationNoticeText}
-            </span>
-          </div>
-          <div className="wb-stage-presentation-actions">
-            {focusedCard ?? visibleCards[0] ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                data-stage-presentation-export=""
-                onClick={() => setAudienceExportOpen(true)}
-              >
-                {isEn ? 'Export Brief' : '导出受众摘要'}
-              </button>
-            ) : null}
+        <StagePresentationBar
+          variant="stage"
+          title={presentationTitle}
+          notice={presentationNotice}
+          locale={locale}
+          exitButtonRef={presentExitBtnRef}
+          onExit={() => {
+            pendingPresentationFocusRef.current = 'toggle';
+            handleExitPresentation();
+          }}
+          extraActions={focusedCard ?? visibleCards[0] ? (
             <button
-              ref={presentExitBtnRef}
               type="button"
-              className="wb-toolbar-btn wb-stage-presentation-exit-btn"
-              data-stage-presentation-exit=""
-              onClick={() => {
-                pendingPresentationFocusRef.current = 'toggle';
-                handleExitPresentation();
-              }}
+              className="wb-toolbar-btn"
+              data-stage-presentation-export=""
+              onClick={() => setAudienceExportOpen(true)}
             >
-              {isEn ? 'Exit Presentation Mode (Esc)' : '退出演示态 (Esc)'}
+              {isEn ? 'Export Brief' : '导出受众摘要'}
             </button>
-          </div>
-        </div>
+          ) : null}
+        />
       ) : null}
 
       {/* Top stage toolbar: Stage View Switcher + Analysis Index badge + actions */}
