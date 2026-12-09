@@ -253,7 +253,6 @@ test('getDomainReportPresets and getDomainStageActions expose validated descript
             readOnly: true,
           },
         ],
-        descriptor: { id: 'lab-pack', name: 'Lab Pack' },
       },
     ],
   })) as typeof fetch;
@@ -383,4 +382,45 @@ test('hydrateDomainExtensionsFromHost hydrates flat canonical ledgerRoutes and s
   assert.equal(hydrated.length, 1);
   assert.deepEqual(getDomainLedgerRoutes().map((r) => r.id), ['flat-panel']);
   assert.deepEqual(getDomainSlashSkills().map((s) => s.name), ['flat-check']);
+});
+
+test('hydrateDomainExtensionsFromHost ignores legacy descriptor-only payloads and strips leaked environmentNote', async () => {
+  globalThis.fetch = (async () => Response.json({
+    extensions: [
+      {
+        id: 'legacy-descriptor-only',
+        descriptor: {
+          id: 'legacy-descriptor-only',
+          name: 'Legacy Only',
+          ledgerRoutes: [
+            {
+              id: 'legacy-panel',
+              labelZh: '旧面板',
+              labelEn: 'Legacy Panel',
+              isolatedPanelUrl: '/domain-packs/legacy-descriptor-only/index.html',
+            },
+          ],
+        },
+      },
+      {
+        id: 'clean-mode-pack',
+        name: 'Clean Mode Pack',
+        domainMode: {
+          presetId: 'clean-mode',
+          name: 'Clean Mode',
+          description: 'Strips internal prompt note',
+          basePreset: 'standard',
+          skillMounting: 'dynamic',
+          environmentNote: 'INTERNAL_SECRET_NOTE',
+        },
+      },
+    ],
+    domainModes: [],
+    quickTasksByPreset: {},
+  })) as typeof fetch;
+
+  const hydrated = await hydrateDomainExtensionsFromHost();
+  assert.deepEqual(hydrated.map((ext) => ext.id), ['clean-mode-pack']);
+  assert.deepEqual(getDomainLedgerRoutes(), []);
+  assert.equal(Object.hasOwn(hydrated[0].domainMode ?? {}, 'environmentNote'), false);
 });
