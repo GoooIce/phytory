@@ -19,6 +19,7 @@ import type {
   ResearchTaskStatus,
 } from '../host-bridge.ts';
 import type { HostTurnRuntimePort } from '../host-turn-runtime.ts';
+import type { LocalRedactionGateToken } from '../local-redaction-policy.ts';
 import type { MaterialsHost } from '../materials/host.ts';
 import type { ReferenceSourceGateReport } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchEdge, WorkbenchGraph, WorkbenchNode } from '../model.ts';
@@ -271,14 +272,7 @@ export interface PreparedThoughtTurn {
   reconciledReferences: ReconciledReferencesSnapshot;
 }
 
-export interface CanvasRedactionGateOptions {
-  required: boolean;
-  confirmed?: boolean;
-  confirmedTextHash?: string;
-  blockedSourceNodeIds?: readonly string[];
-  extraTerms?: readonly string[];
-  workspacePath?: string | null;
-}
+export type CanvasRedactionGateOptions = LocalRedactionGateToken;
 
 export interface InternalPrepareThoughtTurnInput {
   track: 'dsh' | 'structured';

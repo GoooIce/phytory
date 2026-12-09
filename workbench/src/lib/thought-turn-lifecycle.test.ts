@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  CONFIRMED_QUEUED_REDACTION_EDIT_LOCK_ERROR,
   LocalRedactionGateError,
-  evaluateLocalRedactionGate,
-} from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
+  collectCanvasWiredRedactionSources,
+  computeConfirmedRedactionTextHash,
+  confirmPendingLocalRedactionPreview,
+  openPendingLocalRedactionPreview,
+} from './local-redaction-policy.ts';
 import { useWorkbench } from '../store.ts';
 import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 import { decodeGraph } from './model.ts';
@@ -18,7 +22,6 @@ import {
   cancelCanvasQuestion,
   cancelDshTurn,
   cancelLiveSessionQuestion,
-  collectCanvasWiredRedactionSources,
   dispatchCanvasRequest,
   drainQueuedCanvasTurn,
   executeDraftSubmitWithGates,
@@ -2713,30 +2716,58 @@ test('ADR-0022 Canvas Mode: executeDraftSubmitWithGates & sendDshTurn fail close
     assert.equal(env.host.mountSkillCalls.length, 0);
     assert.equal(env.host.submittedPrompts.length, 0);
 
-    // 4) Collect wired sources & evaluate locally before confirmation
+    // 4) Collect wired sources & open/confirm preview via unified policy
     const wiredSources = collectCanvasWiredRedactionSources(graph.nodes, graph.edges, draft.sourceNodeIds, 'draft-redact-1');
-    const evaluation = evaluateLocalRedactionGate({
-      text: rawText,
+    const preview = openPendingLocalRedactionPreview({
+      sourceText: rawText,
       wiredSources,
+      triggeredByQuickTask: true,
+      quickTaskTitle: '画布脱敏分析',
+      meta: null,
     });
+    const evaluation = preview.evaluation;
+    const confirmed = confirmPendingLocalRedactionPreview(preview);
     assert.deepEqual([...evaluation.blockedSourceNodeIds].sort(), ['node-ex-img', 'node-img-raw']);
     assert.equal(evaluation.blockedAttachments.some((item) => item.path === 'scans/inline-02.jpg'), true);
     assert.equal(evaluation.blockedAttachments.some((item) => item.nodeId === 'node-csv-safe'), false);
+
+    // 4b) TOCTOU hash mismatch fails closed on both executeDraftSubmitWithGates and direct sendDshTurn
+    const mismatchedGate = {
+      ...confirmed.gate,
+      confirmedTextHash: computeConfirmedRedactionTextHash('其他文本'),
+    };
+    const tamperedGateRes = await executeDraftSubmitWithGates({
+      nodeId: 'draft-redact-1',
+      text: confirmed.redactedText,
+      preset: 'neutral-canvas-redact-mode',
+      quickTaskId: 'qt-redacted-canvas',
+      effectiveWorkspaceId: 'ws-redact',
+      redactionGate: mismatchedGate,
+      ports: env.ports,
+    });
+    assert.equal(tamperedGateRes.status, 'blocked-redaction');
+    await assert.rejects(
+      () => sendDshTurn('draft-redact-1', confirmed.redactedText, {
+        preset: 'neutral-canvas-redact-mode',
+        quickTaskId: 'qt-redacted-canvas',
+        redactionGate: mismatchedGate,
+        ports: env.ports,
+      }),
+      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
+    );
+    assert.equal(env.host.createCalls.length, 0);
+    assert.equal(env.host.mountSkillCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
 
     // 5) Confirmed dispatch sends strictly redacted text to BOTH skill mounting AND observer.submit,
     //    excludes raw media sources from prompt materialization, keeps safe CSV, and enforces attachments=[]
     const dispatched = await executeDraftSubmitWithGates({
       nodeId: 'draft-redact-1',
-      text: evaluation.redactedText,
+      text: confirmed.redactedText,
       preset: 'neutral-canvas-redact-mode',
       quickTaskId: 'qt-redacted-canvas',
       effectiveWorkspaceId: 'ws-redact',
-      redactionGate: {
-        required: true,
-        confirmed: true,
-        blockedSourceNodeIds: evaluation.blockedSourceNodeIds,
-        extraTerms: [],
-      },
+      redactionGate: confirmed.gate,
       ports: env.ports,
     });
     assert.equal(dispatched.status, 'dispatched');
@@ -2923,18 +2954,35 @@ test('ADR-0022 Finding 2a: structured Canvas dispatch enforces redactionGate con
     assert.equal(env.host.createCalls.length, 0);
     assert.equal(env.host.submittedPrompts.length, 0);
 
+    // 2b) TOCTOU hash mismatch on direct dispatchCanvasRequest fails closed
+    await assert.rejects(
+      () => dispatchCanvasRequest('struct-draft-1', freshBefore.contextText, freshBefore, projectId, {
+        ports: env.ports,
+        redactionGate: {
+          required: true,
+          confirmed: true,
+          confirmedTextHash: computeConfirmedRedactionTextHash('不匹配的旧草稿'),
+        },
+      }),
+      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
+    );
+    assert.equal(env.host.createCalls.length, 0);
+    assert.equal(env.host.submittedPrompts.length, 0);
+
     // 3) Confirmed submitInlineCanvasDraft through structured track excludes raw image, scrubs prompt, and sends attachments=[]
     const wiredSources = collectCanvasWiredRedactionSources(graph.nodes, graph.edges, draft.sourceNodeIds, 'struct-draft-1');
-    const evaluation = evaluateLocalRedactionGate({ text: rawQuestion, wiredSources });
+    const preview = openPendingLocalRedactionPreview({
+      sourceText: rawQuestion,
+      wiredSources,
+      triggeredByQuickTask: true,
+      quickTaskTitle: '结构化脱敏分析',
+      meta: null,
+    });
+    const confirmed = confirmPendingLocalRedactionPreview(preview);
     const res = await submitInlineCanvasDraft('struct-draft-1', {
-      text: evaluation.redactedText,
+      text: confirmed.redactedText,
       quickTaskId: 'qt-struct-redacted',
-      redactionGate: {
-        required: true,
-        confirmed: true,
-        blockedSourceNodeIds: evaluation.blockedSourceNodeIds,
-        extraTerms: [],
-      },
+      redactionGate: confirmed.gate,
       ports: env.ports,
     });
     assert.equal(res.status, 'sent');
@@ -3022,7 +3070,14 @@ test('ADR-0022 Finding 2b & 2c: queued follow-up excludes blocked raw media befo
     [],
     ['parent-waiting', 'blocked-missing-img', 'safe-csv'],
   );
-  const evalGood = evaluateLocalRedactionGate({ text: rawQuestion, wiredSources });
+  const previewGood = openPendingLocalRedactionPreview({
+    sourceText: rawQuestion,
+    wiredSources,
+    triggeredByQuickTask: true,
+    quickTaskTitle: '排队脱敏追问',
+    meta: null,
+  });
+  const evalGood = previewGood.evaluation;
 
   const makeDraft = (requestId: string) => prepareCanvasDraft({
     projectId,
@@ -3163,16 +3218,42 @@ test('ADR-0022 Finding 2b & 2c: queued follow-up excludes blocked raw media befo
     useWorkbench.setState({ projectName: '排队脱敏画布-tick' });
     await restoreBranchSendQueue(env.ports);
 
-    // 3) Edit queued-edited-node AFTER confirmation -> must invalidate confirmation
-    const editedRes = applyCanvasDraftCommand(
-      { projectId, nodes: env.graph.getProjectGraph(projectId)!.nodes, edges: env.graph.getProjectGraph(projectId)!.edges },
-      { type: 'update-text', nodeId: 'queued-edited-node', text: '补加新隐私：姓名：李四 手机号：13688887777' },
-      { now: '2026-12-07T02:01:00Z' },
+    // 3) Confirmed queued gated draft MUST stay non-editable until cancelled or dispatched (CODING_STANDARDS.md)
+    assert.throws(
+      () => applyCanvasDraftCommand(
+        { projectId, nodes: env.graph.getProjectGraph(projectId)!.nodes, edges: env.graph.getProjectGraph(projectId)!.edges },
+        { type: 'update-text', nodeId: 'queued-edited-node', text: '补加新隐私：姓名：李四 手机号：13688887777' },
+        { now: '2026-12-07T02:01:00Z' },
+      ),
+      (err: unknown) => err instanceof Error && err.message === CONFIRMED_QUEUED_REDACTION_EDIT_LOCK_ERROR,
     );
-    await env.ports.graph.updateProjectGraph(projectId, () => ({
-      ...env.graph.getProjectGraph(projectId)!,
-      nodes: [...editedRes.graph.nodes],
-      edges: [...editedRes.graph.edges],
+
+    // 3b) Defense-in-depth TOCTOU: simulate out-of-band persisted storage tampering bypassing update-text
+    await env.ports.graph.updateProjectGraph(projectId, (cur) => ({
+      ...cur,
+      nodes: cur.nodes.map((n) => {
+        if (n.id !== 'queued-edited-node' || !n.data.questionDraft) return n;
+        const tamperedText = '补加新隐私：姓名：李四 手机号：13688887777';
+        const { branchSendIntent, ...draftWithoutIntent } = n.data.questionDraft;
+        const tamperedWithoutIntent = {
+          ...draftWithoutIntent,
+          question: tamperedText,
+          branchDraftText: tamperedText,
+        };
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            question: tamperedText,
+            questionDraft: {
+              ...tamperedWithoutIntent,
+              branchSendIntent: branchSendIntent
+                ? { ...branchSendIntent, basis: JSON.stringify(tamperedWithoutIntent) }
+                : undefined,
+            },
+          },
+        };
+      }),
     }));
 
     // Complete parent turn so both queued drafts become ready
@@ -3185,12 +3266,23 @@ test('ADR-0022 Finding 2b & 2c: queued follow-up excludes blocked raw media befo
       )),
     }));
 
-    // 4) Draining queued-edited-node MUST fail closed: zero dispatch, reverted to editable with queueRevertReason
+    // 4) Draining out-of-band tampered queued-edited-node MUST fail closed: zero dispatch, reverted with queueRevertReason
     await drainQueuedCanvasTurn(projectId, 'queued-edited-node', env.ports);
-    assert.equal(env.host.submittedPrompts.length, 0, 'post-confirm edited queued draft must NOT dispatch');
+    assert.equal(env.host.submittedPrompts.length, 0, 'tampered queued draft must NOT dispatch');
     const editedNodeAfter = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'queued-edited-node')!;
     assert.equal(editedNodeAfter.data.questionDraft?.branchSendIntent, undefined, 'invalidated queued draft must be reverted');
     assert.ok(editedNodeAfter.data.questionDraft?.queueRevertReason, 'reverted draft must explain re-confirmation is required');
+
+    // Once reverted/cancelled (branchSendIntent cleared), editing succeeds again
+    const editableAfterRevert = applyCanvasDraftCommand(
+      { projectId, nodes: env.graph.getProjectGraph(projectId)!.nodes, edges: env.graph.getProjectGraph(projectId)!.edges },
+      { type: 'update-text', nodeId: 'queued-edited-node', text: '取消排队后重新编辑的问题' },
+      { now: '2026-12-07T02:02:00Z' },
+    );
+    assert.equal(
+      editableAfterRevert.graph.nodes.find((n) => n.id === 'queued-edited-node')?.data.questionDraft?.branchDraftText,
+      '取消排队后重新编辑的问题',
+    );
 
     // 5) Draining queued-restore-node (unedited after confirmation & restore) MUST succeed with redacted payload & excluded raw image
     await drainQueuedCanvasTurn(projectId, 'queued-restore-node', env.ports);

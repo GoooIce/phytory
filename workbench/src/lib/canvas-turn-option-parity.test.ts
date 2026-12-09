@@ -37,6 +37,10 @@ import {
   reconcilePendingQuickTask,
   restoreSessionDraftOnError,
 } from './domain-mode-mounting.ts';
+import {
+  recoverComposerRedactionAfterError,
+  resolveComposerRedactionRequirement,
+} from './local-redaction-policy.ts';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 
 const database = new Map<IDBValidKey, unknown>();
@@ -467,4 +471,27 @@ test('cross-track send-option parity: structured draft detection routes cleanly 
   });
   assert.equal(preservedNewTyping.draft, '用户已重新输入的新问题');
   assert.equal(preservedNewTyping.pendingQuickTaskId, null);
+
+  // Track 5: Redaction-gated send-failure recovery keeps armed gate + draft + quickTaskId via unified policy
+  const gatedRecovery = recoverComposerRedactionAfterError({
+    currentDraft: '',
+    restoreDraftOnError: '对当前数据执行基线核查：姓名：张明',
+    currentPendingQuickTaskId: null,
+    submittedQuickTaskId: 'qt-parity-1',
+    currentManualRedactionGate: false,
+    redactionGateRequired: true,
+  });
+  assert.equal(gatedRecovery.draft, '对当前数据执行基线核查：姓名：张明');
+  assert.equal(gatedRecovery.pendingQuickTaskId, 'qt-parity-1');
+  assert.equal(gatedRecovery.manualRedactionGate, true);
+  assert.equal(
+    resolveComposerRedactionRequirement({
+      manualRedactionGate: gatedRecovery.manualRedactionGate,
+      pendingQuickTaskId: gatedRecovery.pendingQuickTaskId,
+      draftText: gatedRecovery.draft,
+      activePreset: 'neutral-parity-mode',
+      activeQuickTasks: SAMPLE_QUICK_TASKS,
+    }).redactionRequired,
+    true,
+  );
 });

@@ -78,7 +78,6 @@ export {
 } from './interactions.ts';
 
 export {
-  collectCanvasWiredRedactionSources,
   resolveTurnSessionStrategy,
 } from './prepare.ts';
 

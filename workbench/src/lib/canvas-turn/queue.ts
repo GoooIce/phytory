@@ -1,33 +1,32 @@
-import {
-  LocalRedactionGateError,
-  assertRedactionGateConfirmed,
-  evaluateLocalRedactionGate,
-} from '../../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import { subscribeCanvasProjectWrites, useWorkbench } from '../../store.ts';
 import { QUEUE_REVERT_REASONS } from '../canvas-delete-protection.ts';
 import {
   applyCanvasDraftCommand,
   canvasDraftVersionIssue,
   classifySourceStatus as classifySourceStatusPure,
-  computeConfirmedRedactionTextHash,
   inspectCanvasDraft,
   prepareCanvasDraft,
   supportsBranchFollowUp,
   type BranchDispatchMode,
   type BranchSendIntent,
   type CanvasQuestionDraft,
-  type PersistedBranchRedactionGate,
   type SourceRunStatus,
 } from '../canvas-drafts.ts';
 import { assertExampleReadyForDispatch } from '../canvas-example-guard.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
-import { quickTaskRequiresRedactionGate } from '../host-turn-runtime.ts';
+import {
+  LocalRedactionGateError,
+  assertQueuedRedactionTextUnchanged,
+  excludeBlockedCanvasSources,
+  prepareQueuedRedactionGate,
+  restoreQueuedRedactionGate,
+  verifyQueuedRedactionGateForDispatch,
+} from '../local-redaction-policy.ts';
 import { ReferenceSourceGateError } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchNode } from '../model.ts';
 import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
 import { executeDshTurnInternal } from './dsh-track.ts';
 import {
-  collectCanvasWiredRedactionSources,
   prepareThoughtTurnInternal,
   reconcileAndGateReferenceSources,
 } from './prepare.ts';
@@ -170,65 +169,31 @@ export async function requestBranchSend(
     ?? state.agentPreset
     ?? DEFAULT_DSH_PRESET
   ).trim() || DEFAULT_DSH_PRESET;
-  const effectiveRedactionRequired = Boolean(
-    options.redactionGate?.required
-    || quickTaskRequiresRedactionGate(effectivePreset, options.quickTaskId),
-  );
-  // Fail closed BEFORE gating reference sources or persisting a waiting intent (ADR-0022).
-  assertRedactionGateConfirmed({
-    required: effectiveRedactionRequired,
-    confirmed: options.redactionGate?.confirmed === true,
-    attachments: [],
-  });
-
   const confirmedDraftText = (draft.branchDraftText ?? draft.question).trim();
-  let blockedSourceNodeIds: string[] = [];
-  if (effectiveRedactionRequired) {
-    const wiredSources = collectCanvasWiredRedactionSources(state.nodes, state.edges, draft.sourceNodeIds, nodeId);
-    const detected = evaluateLocalRedactionGate({
-      text: confirmedDraftText,
-      workspacePath: options.redactionGate?.workspacePath,
-      wiredSources,
-      extraTerms: options.redactionGate?.extraTerms,
-    });
-    blockedSourceNodeIds = [
-      ...new Set([
-        ...(options.redactionGate?.blockedSourceNodeIds ?? []),
-        ...detected.blockedSourceNodeIds,
-      ]),
-    ];
-  }
-  const blockedSourceSet = new Set(blockedSourceNodeIds);
-  const confirmedTextHash = effectiveRedactionRequired
-    ? computeConfirmedRedactionTextHash(confirmedDraftText)
-    : undefined;
-  const persistedRedactionGate: PersistedBranchRedactionGate | undefined = effectiveRedactionRequired && confirmedTextHash
-    ? {
-      required: true,
-      confirmed: true,
-      confirmedTextHash,
-      ...(blockedSourceNodeIds.length > 0 ? { blockedSourceNodeIds } : {}),
-    }
-    : undefined;
-  const normalizedInMemoryRedactionGate: CanvasRedactionGateOptions | undefined = effectiveRedactionRequired
-    ? {
-      required: true,
-      confirmed: true,
-      ...(confirmedTextHash ? { confirmedTextHash } : {}),
-      ...(blockedSourceNodeIds.length > 0 ? { blockedSourceNodeIds } : {}),
-      ...(options.redactionGate?.extraTerms?.length ? { extraTerms: [...options.redactionGate.extraTerms] } : {}),
-      ...(options.redactionGate?.workspacePath ? { workspacePath: options.redactionGate.workspacePath } : {}),
-    }
-    : undefined;
+  // Fail closed via unified policy BEFORE gating reference sources or persisting a waiting intent (ADR-0022).
+  const preparedRedaction = prepareQueuedRedactionGate({
+    agentPreset: effectivePreset,
+    quickTaskId: options.quickTaskId,
+    redactionGate: options.redactionGate,
+    draftText: confirmedDraftText,
+    canvasContext: {
+      nodes: state.nodes,
+      edges: state.edges,
+      sourceNodeIds: draft.sourceNodeIds,
+      nodeId,
+    },
+  });
+  const persistedRedactionGate = preparedRedaction.persistedGate;
+  const normalizedInMemoryRedactionGate = preparedRedaction.inMemoryGate;
 
   const waiting = evaluation.status === 'waiting';
   if (waiting) {
-    const gatedSourceNodeIds = blockedSourceSet.size > 0
-      ? draft.sourceNodeIds.filter(sid => !blockedSourceSet.has(sid))
-      : draft.sourceNodeIds;
-    const gatedEdges = blockedSourceSet.size > 0
-      ? state.edges.filter(edge => !(edge.target === nodeId && blockedSourceSet.has(edge.source)))
-      : state.edges;
+    const excluded = excludeBlockedCanvasSources({
+      sourceNodeIds: draft.sourceNodeIds,
+      edges: state.edges,
+      nodeId,
+      blockedSourceNodeIds: preparedRedaction.blockedSourceNodeIds,
+    });
     const effectiveWorkspaceId = draft.workspaceId
       ?? inheritedCanvasWorkspace(projectId, draft.sourceNodeIds, state.nodes)
       ?? (state.phytoryWorkspaceId || undefined);
@@ -236,9 +201,9 @@ export async function requestBranchSend(
       {
         projectId,
         nodeId,
-        sourceNodeIds: gatedSourceNodeIds,
+        sourceNodeIds: excluded.sourceNodeIds,
         nodes: state.nodes,
-        edges: gatedEdges,
+        edges: excluded.edges,
         workspaceId: effectiveWorkspaceId,
       },
       ports,
@@ -412,72 +377,6 @@ const pending = new Map<string, {
   ports?: TurnLifecyclePorts;
   redactionGate?: CanvasRedactionGateOptions;
 }>();
-
-function restoreRedactionGateFromIntent(
-  intent: BranchSendIntent | undefined,
-  existingInMemory?: CanvasRedactionGateOptions,
-): CanvasRedactionGateOptions | undefined {
-  const persisted = intent?.redactionGate;
-  if (!persisted) return existingInMemory;
-  const blockedSourceNodeIds = Array.from(
-    new Set([
-      ...(persisted.blockedSourceNodeIds ?? []),
-      ...(existingInMemory?.blockedSourceNodeIds ?? []),
-    ]),
-  );
-  return {
-    required: persisted.required,
-    confirmed: persisted.confirmed && existingInMemory?.confirmed !== false,
-    confirmedTextHash: persisted.confirmedTextHash,
-    ...(blockedSourceNodeIds.length > 0 ? { blockedSourceNodeIds } : {}),
-    ...(existingInMemory?.extraTerms?.length ? { extraTerms: [...existingInMemory.extraTerms] } : {}),
-    ...(existingInMemory?.workspacePath ? { workspacePath: existingInMemory.workspacePath } : {}),
-  };
-}
-
-function resolveQueuedRedactionGate({
-  intent,
-  pendingRedactionGate,
-  draftText,
-  effectivePreset,
-}: {
-  intent: BranchSendIntent;
-  pendingRedactionGate?: CanvasRedactionGateOptions;
-  draftText: string;
-  effectivePreset: string;
-}): { required: false } | { required: true; valid: false } | { required: true; valid: true; gate: CanvasRedactionGateOptions; expectedHash?: string } {
-  const merged = restoreRedactionGateFromIntent(intent, pendingRedactionGate);
-  const required = Boolean(
-    merged?.required
-    || quickTaskRequiresRedactionGate(effectivePreset, intent.dshOptions?.quickTaskId),
-  );
-  if (!required) {
-    return { required: false };
-  }
-  if (!merged || merged.confirmed !== true) {
-    return { required: true, valid: false };
-  }
-  const expectedHash = intent.redactionGate?.confirmedTextHash ?? merged.confirmedTextHash;
-  if (expectedHash && computeConfirmedRedactionTextHash(draftText) !== expectedHash) {
-    return { required: true, valid: false };
-  }
-  if (intent.redactionGate && intent.redactionGate.confirmed !== true) {
-    return { required: true, valid: false };
-  }
-  return {
-    required: true,
-    valid: true,
-    gate: {
-      required: true,
-      confirmed: true,
-      ...(expectedHash ? { confirmedTextHash: expectedHash } : {}),
-      ...(merged.blockedSourceNodeIds?.length ? { blockedSourceNodeIds: [...merged.blockedSourceNodeIds] } : {}),
-      ...(merged.extraTerms?.length ? { extraTerms: [...merged.extraTerms] } : {}),
-      ...(merged.workspacePath ? { workspacePath: merged.workspacePath } : {}),
-    },
-    ...(expectedHash ? { expectedHash } : {}),
-  };
-}
 const running = new Map<string, Promise<RunOutcome>>();
 const rerun = new Set<string>();
 let started = false;
@@ -617,11 +516,12 @@ async function executeWaiting(
       ?? active.agentPreset
       ?? DEFAULT_DSH_PRESET
     ).trim() || DEFAULT_DSH_PRESET;
-    const redactionCheck = resolveQueuedRedactionGate({
-      intent,
-      pendingRedactionGate: pendingEntry?.redactionGate,
+    const redactionCheck = verifyQueuedRedactionGateForDispatch({
+      persistedGate: intent.redactionGate,
+      inMemoryGate: pendingEntry?.redactionGate,
       draftText,
-      effectivePreset,
+      agentPreset: effectivePreset,
+      quickTaskId: intent.dshOptions?.quickTaskId,
     });
     if (redactionCheck.required && !redactionCheck.valid) {
       await revertQueuedDraft(projectId, nodeId, intent.id, QUEUE_REVERT_REASONS.redactionReconfirmRequired, [], ports);
@@ -632,8 +532,8 @@ async function executeWaiting(
         ),
       };
     }
-    const queuedRedactionGate = redactionCheck.required ? redactionCheck.gate : undefined;
-    const queuedExpectedTextHash = redactionCheck.required ? redactionCheck.expectedHash : undefined;
+    const queuedRedactionGate = redactionCheck.required && redactionCheck.valid ? redactionCheck.gate : undefined;
+    const queuedExpectedTextHash = redactionCheck.required && redactionCheck.valid ? redactionCheck.expectedHash : undefined;
 
     if (dispatchMode === 'dsh') {
       // Native dsh turns execute on the active workbench project.
@@ -686,12 +586,11 @@ async function executeWaiting(
             if (recheck.status !== 'ready') return null;
             const currentText = (currentDraft.branchDraftText ?? currentDraft.question).trim();
             if (!currentText) return null;
-            if (queuedExpectedTextHash && computeConfirmedRedactionTextHash(currentText) !== queuedExpectedTextHash) {
-              throw new LocalRedactionGateError(
-                'LOCAL_REDACTION_GATE_UNCONFIRMED',
-                QUEUE_REVERT_REASONS.redactionReconfirmRequired,
-              );
-            }
+            assertQueuedRedactionTextUnchanged(
+              currentText,
+              queuedExpectedTextHash,
+              QUEUE_REVERT_REASONS.redactionReconfirmRequired,
+            );
             const clean = stripTransientQueueFields(currentDraft);
             const next = prepareCanvasDraft({
               ...clean,
@@ -819,12 +718,11 @@ async function executeWaiting(
           const recheck = evaluateQueueSources(currentDraft, current.nodes, 'branch');
           if (recheck.status !== 'ready') return null;
           const currentText = (currentDraft.branchDraftText ?? currentDraft.question).trim();
-          if (queuedExpectedTextHash && computeConfirmedRedactionTextHash(currentText) !== queuedExpectedTextHash) {
-            throw new LocalRedactionGateError(
-              'LOCAL_REDACTION_GATE_UNCONFIRMED',
-              QUEUE_REVERT_REASONS.redactionReconfirmRequired,
-            );
-          }
+          assertQueuedRedactionTextUnchanged(
+            currentText,
+            queuedExpectedTextHash,
+            QUEUE_REVERT_REASONS.redactionReconfirmRequired,
+          );
           const clean = stripTransientQueueFields(currentDraft);
           const next = prepareCanvasDraft({
             ...clean,
@@ -919,7 +817,7 @@ export async function restoreBranchSendQueue(
       const key = executionKey(project.id, node.id);
       if (intent?.state === 'waiting' && !node.data.canvasExecution) {
         const existingPending = pending.get(key);
-        const restoredRedactionGate = restoreRedactionGateFromIntent(intent, existingPending?.redactionGate);
+        const restoredRedactionGate = restoreQueuedRedactionGate(intent.redactionGate, existingPending?.redactionGate);
         pending.set(key, {
           projectId: project.id,
           nodeId: node.id,
@@ -955,7 +853,7 @@ export function startBranchSendQueue(): void {
       if (intent?.state === 'waiting' && !node.data.canvasExecution) {
         activeWaitingKeys.add(key);
         const existingPending = pending.get(key);
-        const restoredRedactionGate = restoreRedactionGateFromIntent(intent, existingPending?.redactionGate);
+        const restoredRedactionGate = restoreQueuedRedactionGate(intent.redactionGate, existingPending?.redactionGate);
         pending.set(key, {
           projectId: ctx.projectId,
           nodeId: node.id,
