@@ -1,7 +1,3 @@
-import {
-  assertRedactionGateConfirmed,
-  evaluateLocalRedactionGate,
-} from '../../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import { placeCanvasNodes, updateCanvasProject, useWorkbench } from '../../store.ts';
 import { showBranchCompletion } from '../branch-notification.ts';
 import { readCanvasViewReceipts } from '../canvas-composed-view.ts';
@@ -13,7 +9,10 @@ import type {
   ResearchQuestionAnswer,
 } from '../canvas-execution-state.ts';
 import { readCanvasPredictions } from '../canvas-view-prediction.ts';
-import { quickTaskRequiresRedactionGate } from '../host-turn-runtime.ts';
+import {
+  evaluateRedactionDispatchPreflight,
+  sealLocalRedactionDispatchEnvelope,
+} from '../local-redaction-policy.ts';
 import { observeExecution } from '../execution-observation.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
 import { projectResearchInvestigation } from '../research-investigation.ts';
@@ -39,7 +38,6 @@ import {
   applyPreparedMaterialPatches,
   applyPreparedUsedEdgePlan,
   assertMaterialSelectionUnchanged,
-  collectCanvasWiredRedactionSources,
   prepareThoughtTurnInternal,
 } from './prepare.ts';
 import {
@@ -309,15 +307,20 @@ export async function executeStructuredTurnInternal(
   }
   const effectivePreset = (node?.data.dshPreset ?? state.agentPreset ?? DEFAULT_DSH_PRESET).trim()
     || DEFAULT_DSH_PRESET;
-  const effectiveRedactionRequired = Boolean(
-    options?.redactionGate?.required
-    || quickTaskRequiresRedactionGate(effectivePreset, options?.quickTaskId),
-  );
-  // Defense-in-depth fail-closed guard symmetrically matching dsh-track.ts (ADR-0022).
-  assertRedactionGateConfirmed({
-    required: effectiveRedactionRequired,
-    confirmed: options?.redactionGate?.confirmed === true,
+  const confirmedDraftText = (draft.branchDraftText ?? draft.question).trim() || confirmedText;
+  // Defense-in-depth fail-closed guard symmetrically matching dsh-track.ts via unified policy (ADR-0022).
+  const redactionPreflight = evaluateRedactionDispatchPreflight({
+    agentPreset: effectivePreset,
+    quickTaskId: options?.quickTaskId,
+    redactionGate: options?.redactionGate,
+    rawText: confirmedDraftText,
     attachments: [],
+    canvasContext: {
+      nodes: state.nodes,
+      edges: state.edges,
+      sourceNodeIds: draft.sourceNodeIds,
+      nodeId,
+    },
   });
 
   const key = executionKey(state.projectId, nodeId);
@@ -346,22 +349,7 @@ export async function executeStructuredTurnInternal(
     if (issue) throw new Error(issue);
   }
 
-  let excludeSourceNodeIds: string[] = [];
-  if (effectiveRedactionRequired) {
-    const wiredSources = collectCanvasWiredRedactionSources(state.nodes, state.edges, draft.sourceNodeIds, nodeId);
-    const detected = evaluateLocalRedactionGate({
-      text: confirmedText,
-      workspacePath: options?.redactionGate?.workspacePath,
-      wiredSources,
-      extraTerms: options?.redactionGate?.extraTerms,
-    });
-    excludeSourceNodeIds = [
-      ...new Set([
-        ...(options?.redactionGate?.blockedSourceNodeIds ?? []),
-        ...detected.blockedSourceNodeIds,
-      ]),
-    ];
-  }
+  const excludeSourceNodeIds = [...redactionPreflight.blockedSourceNodeIds];
   const excludeSourceSet = new Set(excludeSourceNodeIds);
 
   const materialIds = checked.compilation.sources
@@ -484,22 +472,19 @@ export async function executeStructuredTurnInternal(
       throw new Error(hasMaterialsOrConvention ? '原请求不可用；引用资料未发送' : '原请求不可用；问题未发送');
     }
 
-    // Final deterministic idempotent scrub on composed promptText and strict attachments=[] enforcement (ADR-0022).
-    const submitPromptText = effectiveRedactionRequired
-      ? evaluateLocalRedactionGate({
-        text: preparedTurn.promptText,
-        workspacePath: options?.redactionGate?.workspacePath,
-        extraTerms: options?.redactionGate?.extraTerms,
-      }).redactedText
-      : preparedTurn.promptText;
-    const submitAttachments = effectiveRedactionRequired ? [] : preparedTurn.attachments;
-    assertRedactionGateConfirmed({
-      required: effectiveRedactionRequired,
-      confirmed: options?.redactionGate?.confirmed === true,
-      attachments: submitAttachments,
+    // Final fail-closed sealed dispatch envelope: idempotent scrub & strict attachments=[] (ADR-0022).
+    const sealedEnvelope = sealLocalRedactionDispatchEnvelope({
+      agentPreset: effectivePreset,
+      quickTaskId: options?.quickTaskId,
+      redactionGate: redactionPreflight.gate,
+      promptText: preparedTurn.promptText,
+      displayQuestion: preparedTurn.displayQuestion,
+      confirmedTextToVerify: confirmedDraftText,
+      attachments: preparedTurn.attachments,
+      attachmentPolicy: 'strip',
     });
 
-    const result = await job.observer.submit(submitPromptText, async requestId => {
+    const result = await job.observer.submit(sealedEnvelope.promptText, async requestId => {
       job.execution = {
         ...job.execution,
         requestId,
@@ -509,7 +494,7 @@ export async function executeStructuredTurnInternal(
       const ownedReq = await saveJob(job);
       job.execution = ports.graph.recordCanvasSession(job.execution);
       if (!ownedReq || !(await saveJob(job))) throw new Error('原请求已删除；问题未发送');
-    }, job.execution.task, submitAttachments);
+    }, job.execution.task, sealedEnvelope.attachments);
     // An observed user/message outranks an ambiguous admission reply.
     job.execution = {
       ...job.execution,

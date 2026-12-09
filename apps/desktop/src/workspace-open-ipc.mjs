@@ -4,14 +4,20 @@
  * Security guarantees:
  * - Requires an explicit or registered workspace root (never opens arbitrary filesystem paths)
  * - Rejects filesystem roots (`/` or drive roots), null bytes, control chars, and `..` traversal
- * - Walks every path segment from the resolved workspace root with `lstat` to reject any parent
- *   or target symbolic link that escapes the workspace root
+ * - Enforces strict `'reject-all'` symlink policy via the unified Hardened Local-FS kernel:
+ *   rejects symlinked workspace roots and walks every path segment with `lstat` to reject
+ *   any intermediate or target symbolic link inside the workspace root
  * - Verifies final `realpath` containment strictly inside the resolved workspace root before
  *   invoking `shell.openPath`
  */
-import { lstat, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  SYMLINK_POLICIES,
+  normalizeConfinedSegments,
+  resolveConfinedPath,
+} from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -20,39 +26,20 @@ function isInsideOrEqual(targetReal, rootReal) {
   return targetReal === rootReal || targetReal.startsWith(rootReal + sep);
 }
 
-function isFilesystemRoot(resolvedPath) {
-  return dirname(resolvedPath) === resolvedPath;
-}
-
 async function resolveDirectoryRoot(rawRoot) {
-  if (typeof rawRoot !== 'string' || !rawRoot.trim() || CONTROL_CHAR_RE.test(rawRoot)) {
-    return null;
-  }
-  const trimmed = rawRoot.trim();
-  if (!isAbsolute(trimmed)) return null;
-  const resolved = resolve(trimmed);
-  if (isFilesystemRoot(resolved)) return null;
-  const realRoot = await realpath(resolved).catch(() => null);
-  if (!realRoot || isFilesystemRoot(realRoot)) return null;
-  const st = await stat(realRoot).catch(() => null);
-  if (!st?.isDirectory()) return null;
-  return realRoot;
+  const checked = await resolveConfinedPath({
+    rootDir: rawRoot,
+    segments: [],
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    expect: 'directory',
+    allowRootSelf: true,
+  });
+  return checked.ok ? checked.rootReal : null;
 }
 
 function splitRelativeSegments(rawRelative) {
-  if (typeof rawRelative !== 'string' || CONTROL_CHAR_RE.test(rawRelative)) {
-    return null;
-  }
-  const trimmed = rawRelative.trim();
-  if (!trimmed || trimmed === '.') return [];
-  if (isAbsolute(trimmed) || /^[A-Za-z]:/.test(trimmed) || trimmed.includes('\\')) {
-    return null;
-  }
-  const segments = trimmed.split('/');
-  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
-    return null;
-  }
-  return segments;
+  const parsed = normalizeConfinedSegments(rawRelative, { allowEmpty: true });
+  return parsed.ok ? parsed.segments : null;
 }
 
 function normalizePayload(rawInput) {
@@ -150,36 +137,24 @@ export async function resolveScopedWorkspaceOpenTarget(rawInput, {
     return { ok: false, error: '缺少待打开的目标路径' };
   }
 
-  let cur = workspaceReal;
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i];
-    const next = resolve(cur, seg);
-    if (next !== cur + sep + seg) {
-      return { ok: false, error: '目标路径段非法' };
-    }
-    const st = await lstat(next).catch(() => null);
-    if (!st) {
+  const resolved = await resolveConfinedPath({
+    rootDir: workspaceReal,
+    segments,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    expect: 'any',
+    allowRootSelf: true,
+  });
+  if (!resolved.ok) {
+    if (resolved.reason === 'not_found') {
       return { ok: false, error: '目标文件或目录不存在' };
     }
-    if (st.isSymbolicLink()) {
-      const isFinal = i === segments.length - 1;
-      if (isFinal) {
-        return { ok: false, error: '不支持直接打开符号链接目标' };
-      }
-      const linkReal = await realpath(next).catch(() => null);
-      if (!linkReal || !isInsideOrEqual(linkReal, workspaceReal)) {
-        return { ok: false, error: '父目录符号链接越出工作区根目录' };
-      }
+    if (resolved.reason === 'symlink') {
+      return { ok: false, error: '符号链接目标不可打开或越出工作区根目录' };
     }
-    cur = next;
-  }
-
-  const targetReal = await realpath(cur).catch(() => null);
-  if (!targetReal || !isInsideOrEqual(targetReal, workspaceReal)) {
     return { ok: false, error: '目标路径解析后越出工作区根目录' };
   }
 
-  return { ok: true, targetPath: targetReal, workspaceRoot: workspaceReal };
+  return { ok: true, targetPath: resolved.targetReal, workspaceRoot: workspaceReal };
 }
 
 /**

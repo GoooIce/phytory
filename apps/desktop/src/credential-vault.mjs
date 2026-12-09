@@ -3,10 +3,13 @@
  * Fail-closed when OS encryption is unavailable; never falls back to plaintext files.
  * Precedence: Credential Vault > startup envFallback (read-only).
  */
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { toSafeCredentialInfo } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  assertNoSymlinkFileTarget,
+  atomicWriteFile,
+  createSerialPathLock,
+} from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 
 const REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KEY_SEGMENT_PATTERN = /^[a-z][a-z0-9-]*$/;
@@ -35,24 +38,6 @@ export function assertValidCredentialKey(key) {
   return key;
 }
 
-async function atomicWriteFile0600(filePath, bytes) {
-  const parent = dirname(filePath);
-  await mkdir(parent, { recursive: true, mode: 0o700 });
-  const temp = join(parent, `.${randomUUID()}.tmp`);
-  let handle;
-  try {
-    handle = await open(temp, 'wx', 0o600);
-    await handle.writeFile(bytes);
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
-    await rename(temp, filePath);
-  } finally {
-    if (handle) await handle.close().catch(() => {});
-    await unlink(temp).catch(() => {});
-  }
-}
-
 export class CredentialVault {
   #filePath;
   #crypto;
@@ -60,7 +45,7 @@ export class CredentialVault {
   #loaded = false;
   #refs = new Map();
   #records = new Map();
-  #writeQueue = Promise.resolve();
+  #writeLock = createSerialPathLock({ normalizeAsPath: true });
 
   /**
    * @param {{ filePath: string, cryptoAdapter: { isEncryptionAvailable(): boolean, encryptString(s: string): Buffer, decryptString(b: Buffer): string }, envFallback?: Record<string, string | undefined> }} options
@@ -99,11 +84,8 @@ export class CredentialVault {
     this.#assertAvailable();
     let cipher;
     try {
-      const st = await lstat(this.#filePath);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        throw new Error(`secrets store must be a regular non-symlink file: ${this.#filePath}`);
-      }
-      cipher = await readFile(this.#filePath);
+      const checked = await assertNoSymlinkFileTarget(this.#filePath);
+      cipher = await readFile(checked.targetPath);
     } catch (error) {
       if (error?.code === 'ENOENT') {
         this.#refs.clear();
@@ -152,13 +134,17 @@ export class CredentialVault {
       records: Object.fromEntries(this.#records),
     });
     const encrypted = this.#crypto.encryptString(payload);
-    await atomicWriteFile0600(this.#filePath, encrypted);
+    await atomicWriteFile({
+      filePath: this.#filePath,
+      content: encrypted,
+      mode: 0o600,
+      dirMode: 0o700,
+      syncDir: true,
+    });
   }
 
   #serialize(fn) {
-    const run = this.#writeQueue.then(() => fn());
-    this.#writeQueue = run.catch(() => {});
-    return run;
+    return this.#writeLock.withLock(this.#filePath, fn);
   }
 
   async resolve(rawRef) {

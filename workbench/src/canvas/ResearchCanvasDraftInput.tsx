@@ -1,25 +1,20 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useWorkbench } from '../store.ts';
-import { isImeComposing } from '../lib/a11y.ts';
 import {
   inspectCanvasDraft,
   isInlineThoughtDraft,
   laterBranchAnswers,
   resolveDraftPassModeState,
-  submitsBranchKey,
   supportsBranchFollowUp,
 } from '../lib/canvas-drafts.ts';
 import {
   cancelBranchSend,
   classifySourceStatus,
-  collectCanvasWiredRedactionSources,
   DEFAULT_DSH_PRESET,
   editResearchCanvasDraft,
   executeDraftSubmitWithGates,
   executionKey,
-  getFallbackDshPresets,
   getSessionCarryBlock,
-  listAvailableDshPresets,
   resolveTurnSessionStrategy,
   SessionCarryBlockedError,
   subscribeSessionCarryBlock,
@@ -35,10 +30,8 @@ import {
   setDraftContextPassMode,
 } from '../lib/canvas-draft-store.ts';
 import {
-  applyMentionSelection,
   buildWorkspaceMentionItems,
   collectCanvasMentionItems,
-  detectMentionQuery,
   extractMentionedWorkspacePaths,
   findMountedWorkspacePathNode,
   pinWorkspaceMentionToCanvas,
@@ -54,20 +47,13 @@ import {
   probeWorkspaceReferencePaths,
 } from '../lib/materials/workspace-reference.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
-import {
-  applySlashSkillSelection,
-  detectSlashQuery,
-  groupAndFilterSlashSkills,
-  shouldSubmitExactSlashOnEnter,
-  slashSkillInvocationError,
-} from '../lib/canvas-slash-skills.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
 import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
+import { useHostPresets } from '../lib/host-environment-port.ts';
 import {
   clearPendingQuickTaskForDraft,
   getPendingQuickTaskForDraft,
   isBuiltinPresetId,
-  reconcilePendingQuickTask,
   setPendingQuickTaskForDraft,
   subscribePendingQuickTaskForDraft,
 } from '../lib/domain-mode-mounting.ts';
@@ -78,10 +64,9 @@ import {
   LocalRedactionGateToggle,
 } from '../components/LocalRedactionGatePreview.tsx';
 import {
-  createPendingLocalRedactionState,
-  useLocalRedactionGate,
-} from '../components/useLocalRedactionGate.ts';
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+  collectCanvasWiredRedactionSources,
+  isConfirmedQueuedRedactionDraftLocked,
+} from '../lib/local-redaction-policy.ts';
 import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
@@ -89,31 +74,16 @@ import {
   getModelHealth,
   subscribeModelHealth,
 } from '../lib/dsh-model-health.ts';
+import type { WorkspaceTreeEntry } from '../lib/host-bridge.ts';
 import {
-  loadHostSkillsCatalog,
-  type HostSkillsFetchStatus,
-} from '../lib/host-turn-runtime.ts';
-import {
-  defaultMaterialsHost,
-  searchWorkspaceFiles,
-  type DshPresetOption,
-  type DshSkillOption,
-  type WorkspaceTreeEntry,
-} from '../lib/host-bridge.ts';
+  ComposerMentionPopup,
+  ComposerSlashSkillPopup,
+} from '../lib/ComposerAutocompletePopups.tsx';
+import { useDualModeComposer } from '../lib/useDualModeComposer.ts';
 
 interface PendingCanvasRedactionMeta {
   forceOutputCitation: boolean;
   effectiveQuickTaskId: string | null;
-}
-
-function resolveCanvasWorkspaceCwd(workspaceId: string | undefined): string | null {
-  if (!workspaceId) return null;
-  try {
-    const matched = defaultMaterialsHost.listWorkspaces().find((item) => item.workspaceId === workspaceId);
-    return typeof matched?.path === 'string' && matched.path.trim() ? matched.path.trim() : null;
-  } catch {
-    return null;
-  }
 }
 
 /** Focus a draft textarea and place the caret at the end of its current value. */
@@ -134,14 +104,8 @@ export function focusDraftTextareaAtEnd(el: HTMLTextAreaElement): number {
  *  - Removes hardcoded 4 fake prompt-prefix skills; "/" forwards native dsh skills. */
 export function ResearchCanvasDraftInput({
   nodeId,
-  initialSkills,
-  initialRedactionGateEnabled = false,
-  initialPendingRedactionOpen = false,
 }: {
   nodeId: string;
-  initialSkills?: readonly DshSkillOption[];
-  initialRedactionGateEnabled?: boolean;
-  initialPendingRedactionOpen?: boolean;
 }) {
   const node = useWorkbench(state => state.nodes.find(item => item.id === nodeId));
   const nodes = useWorkbench(state => state.nodes);
@@ -152,7 +116,7 @@ export function ResearchCanvasDraftInput({
   const locale = useWorkbench(state => state.locale);
   const domainExtensions = useDomainExtensions();
   const domainModes = useDomainModes();
-  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
+  const presets = useHostPresets(locale);
   const pendingQuickTaskId = useSyncExternalStore(
     subscribePendingQuickTaskForDraft,
     () => getPendingQuickTaskForDraft(nodeId),
@@ -164,34 +128,19 @@ export function ResearchCanvasDraftInput({
   const readOnly = storeReadOnly || Boolean(node?.data.archived);
   const view = useBranchSendState(state => projectId ? state.views[executionKey(projectId, nodeId)] : undefined);
   const input = useRef<HTMLTextAreaElement>(null);
-  const composing = useRef(false);
   const flight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [convertingLive, setConvertingLive] = useState(false);
   const [liveVersionError, setLiveVersionError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [skills, setSkills] = useState<DshSkillOption[]>(() => (initialSkills ? [...initialSkills] : []));
-  const [workspaceSignals, setWorkspaceSignals] = useState<string[]>([]);
-  const [skillsStatus, setSkillsStatus] = useState<HostSkillsFetchStatus>(() => (initialSkills ? 'ok' : 'idle'));
   const draft = node?.data.questionDraft;
   const rawDraftText = draft
     ? (draft.branchDraftText ?? (node?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText ?? draft.question)
     : '';
-  const [cursorPos, setCursorPos] = useState<number>(() => rawDraftText.length);
-  const [activeSkillIndex, setActiveSkillIndex] = useState<number>(0);
-  const [globalExpandedOverride, setGlobalExpandedOverride] = useState<boolean>(false);
-  const [dismissedSlashStart, setDismissedSlashStart] = useState<number | null>(null);
-  const [activeMentionIndex, setActiveMentionIndex] = useState<number>(0);
-  const [dismissedMentionStart, setDismissedMentionStart] = useState<number | null>(null);
-  const [wsMentionEntries, setWsMentionEntries] = useState<WorkspaceTreeEntry[]>([]);
-  const [wsMentionLoading, setWsMentionLoading] = useState(false);
-  const [knownWorkspacePaths, setKnownWorkspacePaths] = useState<Set<string>>(() => new Set());
   const [pinningPath, setPinningPath] = useState<string | null>(null);
   const [recheckingNodeId, setRecheckingNodeId] = useState<string | null>(null);
   const [syncingLocalPreview, setSyncingLocalPreview] = useState(false);
   const autoSyncAttemptedRef = useRef<Set<string>>(new Set());
-  const slashMenuId = useId();
-  const mentionMenuId = useId();
   const gateBannerId = useId();
   const carryBlockBannerId = useId();
   const runtimeCarryBlock = useSyncExternalStore(
@@ -213,38 +162,6 @@ export function ResearchCanvasDraftInput({
   const parentId = passModeState?.primaryParentId;
   const parent = passModeState?.primaryParent;
   const activePreset = node?.data.dshPreset ?? agentPreset ?? DEFAULT_DSH_PRESET;
-  const activeDomainMode = useMemo(
-    () => domainModes.find((mode) => mode.presetId === activePreset) ?? null,
-    [domainModes, activePreset],
-  );
-  const activeQuickTasks = useMemo(
-    () => activeDomainMode?.quickTasks ?? [],
-    [activeDomainMode],
-  );
-  const [manualRedactionGate, setManualRedactionGate] = useState(initialRedactionGateEnabled);
-  const activeQuickTask = useMemo(
-    () => (pendingQuickTaskId ? activeQuickTasks.find((item) => item.id === pendingQuickTaskId) ?? null : null),
-    [activeQuickTasks, pendingQuickTaskId],
-  );
-  const quickTaskRequiresRedaction = activeQuickTask?.redactionGate === true;
-  const effectiveRedactionGate = manualRedactionGate || quickTaskRequiresRedaction;
-
-  useEffect(() => {
-    let active = true;
-    setPresets(getFallbackDshPresets(locale));
-    void listAvailableDshPresets(locale).then((list) => {
-      if (active && list.length > 0) setPresets(list);
-    });
-    return () => { active = false; };
-  }, [domainExtensions, locale]);
-
-  // Immediately clear any pending quick task when switching back to builtin mode or leaving the domain pack.
-  useEffect(() => {
-    if (!pendingQuickTaskId) return;
-    if (isBuiltinPresetId(activePreset) || !activeQuickTasks.some((item) => item.id === pendingQuickTaskId)) {
-      clearPendingQuickTaskForDraft(nodeId);
-    }
-  }, [activePreset, activeQuickTasks, pendingQuickTaskId, nodeId]);
   const activeModel = toCanvasModelId(node?.data.dshModel ?? agentModel ?? 'harness/agent');
   const activeModelHealth = useSyncExternalStore(
     subscribeModelHealth,
@@ -265,55 +182,6 @@ export function ResearchCanvasDraftInput({
     ?? (projectId ? inheritedCanvasWorkspace(projectId, sourceNodeIds, nodes) : undefined)
     ?? (phytoryWorkspaceId || undefined);
 
-  const focusCanvasDraftInput = useCallback(() => {
-    input.current?.focus({ preventScroll: true });
-  }, []);
-  const redactionGateUi = useLocalRedactionGate<PendingCanvasRedactionMeta>({
-    initialPending: () => {
-      if (!initialPendingRedactionOpen || !rawDraftText.trim()) return null;
-      const wiredSources = collectCanvasWiredRedactionSources(nodes, edges, sourceNodeIds, nodeId);
-      const cwd = resolveCanvasWorkspaceCwd(skillWorkspaceId);
-      const matched = pendingQuickTaskId
-        ? activeQuickTasks.find((item) => item.id === pendingQuickTaskId) ?? null
-        : null;
-      return createPendingLocalRedactionState({
-        sourceText: rawDraftText,
-        workspacePath: cwd,
-        wiredSources,
-        triggeredByQuickTask: matched?.redactionGate === true,
-        quickTaskTitle: matched?.title ?? null,
-        meta: {
-          forceOutputCitation: false,
-          effectiveQuickTaskId: matched?.id ?? null,
-        },
-      });
-    },
-    onAfterCancel: focusCanvasDraftInput,
-  });
-  const pendingRedactionGate = redactionGateUi.pending;
-
-  const loadSkills = useCallback((forceRefresh = false) => {
-    setSkillsStatus(prev => (prev === 'ok' && !forceRefresh ? prev : 'loading'));
-    return loadHostSkillsCatalog({
-      sessionId: parentSessionId,
-      workspaceId: skillWorkspaceId,
-      agentPreset: activePreset,
-      forceRefresh,
-    });
-  }, [parentSessionId, skillWorkspaceId, activePreset]);
-
-  useEffect(() => {
-    if (!eligible) return;
-    let active = true;
-    void loadSkills(false).then(result => {
-      if (!active) return;
-      setSkills(result.skills);
-      setWorkspaceSignals(result.workspaceSignals);
-      setSkillsStatus(result.status);
-    });
-    return () => { active = false; };
-  }, [eligible, loadSkills]);
-
   const intent = draft?.branchSendIntent;
   const cancelable = intent?.state === 'waiting' && view?.state !== 'sending';
   const dispatching = view?.state === 'sending' || intent?.state === 'dispatching';
@@ -322,14 +190,69 @@ export function ResearchCanvasDraftInput({
   const extraWaiting = sourceNodeIds.some(id => id !== parentId && classifySourceStatus(id, nodes) === 'waiting');
   const parentWaiting = parentStatus === 'waiting';
   const anySourceWaiting = parentWaiting || extraWaiting;
-  // While queued ('waiting'), keep text input editable in-place (#21); lock only while dispatching/busy/readOnly.
-  const locked = readOnly || busy || dispatching;
+  const queuedRedactionLocked = isConfirmedQueuedRedactionDraftLocked(draft);
+  // While queued ('waiting'), regular drafts stay editable in-place (#21), EXCEPT confirmed
+  // Local Redaction Gate drafts which stay non-editable until cancelled or dispatched.
+  const locked = readOnly || busy || dispatching || queuedRedactionLocked;
   const wireLocked = locked || waiting || !!intent;
+
+  const action = useCallback((run: () => void) => {
+    try { run(); setError(null); }
+    catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
+  }, []);
+
+  const handleDraftTextChange = useCallback((nextVal: string) => {
+    action(() => editResearchCanvasDraft(nodeId, nextVal));
+  }, [action, nodeId]);
+
+  const handlePendingQuickTaskChange = useCallback((nextId: string | null) => {
+    setPendingQuickTaskForDraft(nodeId, nextId);
+  }, [nodeId]);
+
+  const getCanvasExtraMentions = useCallback(
+    (query: string) => collectCanvasMentionItems(nodes, query, { excludeNodeId: nodeId, limit: 12 }),
+    [nodes, nodeId],
+  );
+
+  const buildCanvasWorkspaceMentions = useCallback(
+    (entries: readonly WorkspaceTreeEntry[]) => buildWorkspaceMentionItems(entries, nodes, 20),
+    [nodes],
+  );
+
+  const handleSelectCanvasMention = useCallback((option: MentionAutocompleteOption) => {
+    if (option.source === 'canvas' && !wireLocked) {
+      try { addBranchReference(nodeId, option.nodeId); } catch { /* text mention still inserted cleanly */ }
+    }
+  }, [nodeId, wireLocked]);
+
+  const composer = useDualModeComposer<PendingCanvasRedactionMeta>({
+    draftText: rawDraftText,
+    onDraftTextChange: handleDraftTextChange,
+    textareaRef: input,
+    enabled: eligible,
+    locked,
+    workspaceId: skillWorkspaceId,
+    sessionId: parentSessionId,
+    activePreset,
+    domainModes,
+    domainExtensionsVersion: domainExtensions,
+    getExtraMentionItems: getCanvasExtraMentions,
+    buildWorkspaceMentions: buildCanvasWorkspaceMentions,
+    controlledPendingQuickTaskId: pendingQuickTaskId,
+    onPendingQuickTaskIdChange: handlePendingQuickTaskChange,
+    onSelectMentionOption: handleSelectCanvasMention,
+    focusPreventScroll: true,
+  });
+
+  const { syncCursor: syncComposerCursor } = composer;
+  const activeDomainMode = composer.view.activeDomainMode;
+  const activeQuickTasks = composer.view.activeQuickTasks;
+  const pendingRedactionGate = composer.redaction.pending;
 
   useEffect(() => {
     if (!eligible || !selected || locked || !input.current) return;
-    setCursorPos(focusDraftTextareaAtEnd(input.current));
-  }, [eligible, selected, focusNonce, locked, projectId, nodeId]);
+    syncComposerCursor(focusDraftTextareaAtEnd(input.current));
+  }, [eligible, selected, focusNonce, locked, projectId, nodeId, syncComposerCursor]);
 
   const forceFork = Boolean(
     node?.data.forceFork
@@ -345,123 +268,6 @@ export function ResearchCanvasDraftInput({
     branchParentNodeId: draft?.branchParentNodeId,
     contextPassMode: draft?.contextPassMode,
   }), [nodeId, activePreset, sourceNodeIds, nodes, edges, forceFork, draft?.branchParentNodeId, draft?.contextPassMode]);
-
-  const slashMatch = useMemo(
-    () => (!locked && eligible ? detectSlashQuery(rawDraftText, cursorPos) : null),
-    [locked, eligible, rawDraftText, cursorPos],
-  );
-  const slashMenuOpen = slashMatch !== null && dismissedSlashStart !== slashMatch.start;
-  const groupedSkills = useMemo(
-    () => groupAndFilterSlashSkills(skills, slashMatch?.query ?? '', {
-      workspaceSignals,
-      includeCatalogDefaults: true,
-      agentPreset: activePreset,
-    }),
-    [skills, slashMatch?.query, workspaceSignals, activePreset],
-  );
-  const globalExpanded = groupedSkills.globalGroup.defaultExpanded || globalExpandedOverride;
-  const visibleSkillOptions = useMemo(
-    () => [
-      ...groupedSkills.methodologyGroup.items,
-      ...groupedSkills.researchActionGroup.items,
-      ...(globalExpanded ? groupedSkills.globalGroup.items : []),
-    ],
-    [groupedSkills, globalExpanded],
-  );
-  const safeActiveSkillIndex = visibleSkillOptions.length > 0
-    ? Math.max(0, Math.min(activeSkillIndex, visibleSkillOptions.length - 1))
-    : -1;
-
-  const mentionMatch = useMemo(
-    () => (!locked && eligible ? detectMentionQuery(rawDraftText, cursorPos) : null),
-    [locked, eligible, rawDraftText, cursorPos],
-  );
-  const mentionMenuOpen = !slashMenuOpen && mentionMatch !== null && dismissedMentionStart !== mentionMatch.start;
-  const canvasMentionOptions = useMemo(
-    () => (mentionMenuOpen
-      ? collectCanvasMentionItems(nodes, mentionMatch?.query ?? '', { excludeNodeId: nodeId, limit: 12 })
-      : []),
-    [mentionMenuOpen, nodes, mentionMatch?.query, nodeId],
-  );
-  const workspaceMentionOptions = useMemo(
-    () => (mentionMenuOpen && skillWorkspaceId
-      ? buildWorkspaceMentionItems(wsMentionEntries, nodes, 20)
-      : []),
-    [mentionMenuOpen, skillWorkspaceId, wsMentionEntries, nodes],
-  );
-  const visibleMentionOptions = useMemo<MentionAutocompleteOption[]>(
-    () => [...canvasMentionOptions, ...workspaceMentionOptions],
-    [canvasMentionOptions, workspaceMentionOptions],
-  );
-  const safeActiveMentionIndex = visibleMentionOptions.length > 0
-    ? Math.max(0, Math.min(activeMentionIndex, visibleMentionOptions.length - 1))
-    : -1;
-
-  // Session-independent bound workspace search for `@` autocomplete.
-  useEffect(() => {
-    if (!mentionMenuOpen || !skillWorkspaceId) {
-      setWsMentionLoading(false);
-      if (!skillWorkspaceId) setWsMentionEntries([]);
-      return undefined;
-    }
-    let cancelled = false;
-    const query = mentionMatch?.query ?? '';
-    const timer = setTimeout(() => {
-      setWsMentionLoading(true);
-      void searchWorkspaceFiles(skillWorkspaceId, query, { limit: 25 }).then(res => {
-        if (cancelled) return;
-        setWsMentionLoading(false);
-        if (res.ok) {
-          setWsMentionEntries(res.items);
-          if (res.items.length > 0) {
-            setKnownWorkspacePaths(prev => {
-              let changed = false;
-              for (const item of res.items) {
-                if (!prev.has(item.path)) {
-                  changed = true;
-                  break;
-                }
-              }
-              if (!changed) return prev;
-              const next = new Set(prev);
-              for (const item of res.items) next.add(item.path);
-              return next;
-            });
-          }
-        } else {
-          setWsMentionEntries([]);
-        }
-      }).catch(() => {
-        if (!cancelled) {
-          setWsMentionLoading(false);
-          setWsMentionEntries([]);
-        }
-      });
-    }, query ? 90 : 0);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [mentionMenuOpen, skillWorkspaceId, mentionMatch?.query]);
-
-  useEffect(() => {
-    if (!slashMenuOpen) return;
-    let active = true;
-    void loadSkills(skillsStatus === 'unavailable').then(result => {
-      if (!active) return;
-      setSkills(result.skills);
-      setWorkspaceSignals(result.workspaceSignals);
-      setSkillsStatus(result.status);
-    });
-    return () => { active = false; };
-  }, [slashMenuOpen, loadSkills, skillsStatus]);
-
-  const syncCursorFromTextarea = useCallback(() => {
-    const el = input.current;
-    if (!el) return;
-    setCursorPos(el.selectionStart ?? el.value.length);
-  }, []);
 
   const referenceGate = useMemo(
     () => (draft
@@ -513,7 +319,7 @@ export function ResearchCanvasDraftInput({
     : null;
   const upstreamStale = Boolean(draftInspection?.upstreamUpdated && draftInspection.blockingIssues.length === 0);
   const unmountedWorkspaceMentions = skillWorkspaceId && projectId && !readOnly
-    ? extractMentionedWorkspacePaths(text, knownWorkspacePaths).filter(
+    ? extractMentionedWorkspacePaths(text, composer.view.knownWorkspacePaths).filter(
       item => !findMountedWorkspacePathNode(nodes, item.path),
     )
     : [];
@@ -589,6 +395,17 @@ export function ResearchCanvasDraftInput({
     }
   };
 
+  const readLiveDraftText = () => {
+    const liveNode = useWorkbench.getState().nodes.find((item) => item.id === nodeId);
+    const liveDraft = liveNode?.data.questionDraft;
+    if (liveDraft) {
+      return liveDraft.branchDraftText
+        ?? (liveNode?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText
+        ?? liveDraft.question;
+    }
+    return input.current?.value ?? '';
+  };
+
   const dispatchDraftSubmit = async ({
     submitText,
     forceOutputCitation,
@@ -611,7 +428,7 @@ export function ResearchCanvasDraftInput({
         preset: activePreset,
         model: activeModel,
         quickTaskId: effectiveQuickTaskId,
-        workspaceSignals,
+        workspaceSignals: [...composer.view.workspaceSignals],
         ...(redactionGate ? { redactionGate } : {}),
         effectiveWorkspaceId: skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined,
         referenceGate,
@@ -621,14 +438,28 @@ export function ResearchCanvasDraftInput({
         result.status === 'blocked-slash'
         || result.status === 'blocked-reference'
         || result.status === 'blocked-redaction'
+        || result.status === 'blocked-workspace'
       ) {
-        setError(result.error ?? null);
+        if (result.error) setError(result.error);
+        if (redactionGate?.required) {
+          composer.redaction.recoverAfterError({
+            currentDraft: readLiveDraftText(),
+            restoreDraftOnError: text,
+            currentPendingQuickTaskId: getPendingQuickTaskForDraft(nodeId),
+            submittedQuickTaskId: effectiveQuickTaskId,
+            redactionGateRequired: true,
+          });
+        }
         return;
       }
       if (result.status === 'dispatched' && result.submitResult?.status === 'version-error') {
         setLiveVersionError(result.submitResult.error);
+        if (redactionGate?.required) {
+          composer.redaction.setManualRedactionGate(true);
+        }
       } else if (result.status === 'dispatched') {
         clearPendingQuickTaskForDraft(nodeId);
+        composer.resetTransientAfterSubmit();
         setLiveVersionError(null);
       }
     } catch (caught) {
@@ -637,9 +468,13 @@ export function ResearchCanvasDraftInput({
       } else {
         setError(caught instanceof Error ? caught.message : String(caught));
       }
-      if (redactionGate?.required) {
-        setManualRedactionGate(true);
-      }
+      composer.redaction.recoverAfterError({
+        currentDraft: readLiveDraftText(),
+        restoreDraftOnError: text,
+        currentPendingQuickTaskId: getPendingQuickTaskForDraft(nodeId),
+        submittedQuickTaskId: effectiveQuickTaskId,
+        redactionGateRequired: Boolean(redactionGate?.required),
+      });
     } finally {
       flight.current = false;
       setBusy(false);
@@ -648,30 +483,25 @@ export function ResearchCanvasDraftInput({
 
   const runSubmit = async (forceOutputCitation: boolean) => {
     if (!canSubmit || flight.current || pendingRedactionGate) return;
-    const invocationError = slashSkillInvocationError(text);
+    const invocationError = composer.validateSlashInvocation(text);
     if (invocationError) {
       setError(invocationError);
       return;
     }
-    const effectiveQuickTaskId = reconcilePendingQuickTask(
-      pendingQuickTaskId,
-      text,
-      activePreset,
-      activeQuickTasks,
-    );
-    const matchedQuickTask = effectiveQuickTaskId
-      ? activeQuickTasks.find((item) => item.id === effectiveQuickTaskId) ?? null
-      : null;
-    const triggeredByQuickTask = matchedQuickTask?.redactionGate === true;
-    const redactionRequired = manualRedactionGate || triggeredByQuickTask;
+    const {
+      activeQuickTaskId: effectiveQuickTaskId,
+      matchedQuickTask,
+      triggeredByQuickTask,
+      redactionRequired,
+    } = composer.redaction.evaluateRequirement(text);
 
     // ADR-0022 Local Redaction Gate: run locally and require single-step confirmation
     // BEFORE executeDraftSubmitWithGates, Dynamic Skill Mounting, or dsh dispatch.
     if (redactionRequired) {
       const wiredSources = collectCanvasWiredRedactionSources(nodes, edges, sourceNodeIds, nodeId);
-      const cwd = resolveCanvasWorkspaceCwd(skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined);
+      const cwd = composer.resolveWorkspaceCwd(skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined);
       setError(null);
-      redactionGateUi.open({
+      composer.redaction.open({
         sourceText: text,
         workspacePath: cwd,
         wiredSources,
@@ -693,20 +523,14 @@ export function ResearchCanvasDraftInput({
   };
 
   const handleConfirmCanvasRedaction = async () => {
-    const pending = pendingRedactionGate;
-    if (!pending || flight.current) return;
-    redactionGateUi.clear();
+    if (!pendingRedactionGate || flight.current) return;
+    const confirmed = composer.redaction.confirm();
+    if (!confirmed) return;
     await dispatchDraftSubmit({
-      submitText: pending.evaluation.redactedText,
-      forceOutputCitation: pending.meta.forceOutputCitation,
-      effectiveQuickTaskId: pending.meta.effectiveQuickTaskId,
-      redactionGate: {
-        required: true,
-        confirmed: true,
-        blockedSourceNodeIds: [...pending.evaluation.blockedSourceNodeIds],
-        extraTerms: pending.extraTerms,
-        workspacePath: pending.workspacePath,
-      },
+      submitText: confirmed.redactedText,
+      forceOutputCitation: confirmed.meta.forceOutputCitation,
+      effectiveQuickTaskId: confirmed.meta.effectiveQuickTaskId,
+      redactionGate: confirmed.gate,
     });
   };
 
@@ -716,32 +540,21 @@ export function ResearchCanvasDraftInput({
 
   const modify = async () => {
     if (flight.current) return;
+    const queuedIntent = draft?.branchSendIntent;
     flight.current = true; setBusy(true); setError(null);
-    try { await cancelBranchSend(nodeId); }
-    catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
-    finally { flight.current = false; setBusy(false); }
-  };
-
-  const action = (run: () => void) => {
-    try { run(); setError(null); }
-    catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
-  };
-
-  const selectSlashSkill = (skillName: string) => {
-    if (!slashMatch) return;
-    const { nextText, nextCursor } = applySlashSkillSelection(text, slashMatch, skillName);
-    clearPendingQuickTaskForDraft(nodeId);
-    action(() => editResearchCanvasDraft(nodeId, nextText));
-    setCursorPos(nextCursor);
-    setActiveSkillIndex(0);
-    setGlobalExpandedOverride(false);
-    setDismissedSlashStart(null);
-    requestAnimationFrame(() => {
-      const el = input.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.setSelectionRange(nextCursor, nextCursor);
-    });
+    try {
+      await cancelBranchSend(nodeId);
+      if (queuedIntent?.redactionGate?.required) {
+        composer.redaction.setManualRedactionGate(true);
+        if (queuedIntent.dshOptions?.quickTaskId) {
+          setPendingQuickTaskForDraft(nodeId, queuedIntent.dshOptions.quickTaskId);
+        }
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      flight.current = false; setBusy(false);
+    }
   };
 
   const handleSelectDraftPreset = (nextPresetId: string) => {
@@ -751,38 +564,6 @@ export function ResearchCanvasDraftInput({
     if (isBuiltinPresetId(nextPresetId)) {
       clearPendingQuickTaskForDraft(nodeId);
     }
-  };
-
-  const handlePickDraftQuickTask = (task: DomainQuickTaskDef) => {
-    if (locked) return;
-    action(() => editResearchCanvasDraft(nodeId, task.displayPrompt));
-    setPendingQuickTaskForDraft(nodeId, task.id);
-    setCursorPos(task.displayPrompt.length);
-    setDismissedSlashStart(null);
-    setDismissedMentionStart(null);
-    requestAnimationFrame(() => {
-      if (input.current) focusDraftTextareaAtEnd(input.current);
-    });
-  };
-
-  const selectMentionOption = (option: MentionAutocompleteOption) => {
-    if (!mentionMatch) return;
-    const { nextText, nextCursor } = applyMentionSelection(text, mentionMatch, option.insertText);
-    action(() => editResearchCanvasDraft(nodeId, nextText));
-    if (option.source === 'canvas' && !wireLocked) {
-      try { addBranchReference(nodeId, option.nodeId); } catch { /* text mention still inserted cleanly */ }
-    } else if (option.source === 'workspace') {
-      setKnownWorkspacePaths(prev => (prev.has(option.path) ? prev : new Set([...prev, option.path])));
-    }
-    setCursorPos(nextCursor);
-    setActiveMentionIndex(0);
-    setDismissedMentionStart(null);
-    requestAnimationFrame(() => {
-      const el = input.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.setSelectionRange(nextCursor, nextCursor);
-    });
   };
 
   const handlePinWorkspacePath = async (target: { path: string; kind: 'file' | 'directory'; size?: number; name?: string }) => {
@@ -848,13 +629,6 @@ export function ResearchCanvasDraftInput({
     }
   };
 
-  const activeListboxId = slashMenuOpen ? slashMenuId : mentionMenuOpen ? mentionMenuId : undefined;
-  const activeOptionId = slashMenuOpen && safeActiveSkillIndex >= 0
-    ? `${slashMenuId}-opt-${safeActiveSkillIndex}`
-    : mentionMenuOpen && safeActiveMentionIndex >= 0
-      ? `${mentionMenuId}-opt-${safeActiveMentionIndex}`
-      : undefined;
-
   return (
     <section
       className="research-canvas-draft-input nodrag nopan nowheel"
@@ -903,417 +677,74 @@ export function ResearchCanvasDraftInput({
           ref={input}
           data-research-canvas-draft-input={nodeId}
           aria-label="提问内容"
-          aria-expanded={slashMenuOpen || mentionMenuOpen}
-          aria-controls={activeListboxId}
-          aria-activedescendant={activeOptionId}
+          {...composer.comboboxAria}
           aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
           rows={3}
           value={text}
           disabled={locked}
           maxLength={24000}
           placeholder="输入问题，输入 / 调用禾络与本地技能（/ask-phytory）或 @ 引用资料（Enter 发送，Shift+Enter 换行）"
-          onChange={event => {
-            const nextVal = event.target.value;
-            const nextPos = event.target.selectionStart ?? nextVal.length;
-            setCursorPos(nextPos);
-            setDismissedSlashStart(null);
-            setDismissedMentionStart(null);
-            setActiveSkillIndex(0);
-            setActiveMentionIndex(0);
-            const nextPending = reconcilePendingQuickTask(
-              pendingQuickTaskId,
-              nextVal,
-              activePreset,
-              activeQuickTasks,
-            );
-            if (nextPending !== pendingQuickTaskId) {
-              setPendingQuickTaskForDraft(nodeId, nextPending);
-            }
-            action(() => editResearchCanvasDraft(nodeId, nextVal));
-          }}
-          onFocus={syncCursorFromTextarea}
-          onClick={syncCursorFromTextarea}
-          onSelect={syncCursorFromTextarea}
-          onKeyUp={syncCursorFromTextarea}
-          onCompositionStart={() => { composing.current = true; }}
-          onCompositionEnd={event => {
-            composing.current = false;
-            setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-          }}
-          onKeyDown={event => {
-            const isIme = isImeComposing(event, composing.current);
-            if (slashMenuOpen && !isIme) {
-              if (event.key === 'ArrowDown') {
-                if (visibleSkillOptions.length > 0) {
-                  event.preventDefault();
-                  setActiveSkillIndex(current => (current + 1) % visibleSkillOptions.length);
-                }
-                return;
-              }
-              if (event.key === 'ArrowUp') {
-                if (visibleSkillOptions.length > 0) {
-                  event.preventDefault();
-                  setActiveSkillIndex(current => (current - 1 + visibleSkillOptions.length) % visibleSkillOptions.length);
-                }
-                return;
-              }
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                if (slashMatch) setDismissedSlashStart(slashMatch.start);
-                return;
-              }
-              if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
-                const activeSkill = safeActiveSkillIndex >= 0 ? visibleSkillOptions[safeActiveSkillIndex] : undefined;
-                if (
-                  event.key === 'Enter'
-                  && !event.shiftKey
-                  && shouldSubmitExactSlashOnEnter({
-                    draftText: text,
-                    slashMatch,
-                    activeSkillName: activeSkill?.name,
-                  })
-                ) {
-                  if (slashMatch) setDismissedSlashStart(slashMatch.start);
-                } else if (activeSkill) {
-                  event.preventDefault();
-                  if (activeSkill.datasetReady !== false && activeSkill.disabled !== true) {
-                    selectSlashSkill(activeSkill.name);
-                  }
-                  return;
-                } else if (event.key === 'Tab') {
-                  event.preventDefault();
-                  return;
-                }
-              }
-            }
-            if (mentionMenuOpen && !isIme) {
-              if (event.key === 'ArrowDown') {
-                if (visibleMentionOptions.length > 0) {
-                  event.preventDefault();
-                  setActiveMentionIndex(current => (current + 1) % visibleMentionOptions.length);
-                }
-                return;
-              }
-              if (event.key === 'ArrowUp') {
-                if (visibleMentionOptions.length > 0) {
-                  event.preventDefault();
-                  setActiveMentionIndex(current => (current - 1 + visibleMentionOptions.length) % visibleMentionOptions.length);
-                }
-                return;
-              }
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                if (mentionMatch) setDismissedMentionStart(mentionMatch.start);
-                return;
-              }
-              if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
-                const activeOption = safeActiveMentionIndex >= 0 ? visibleMentionOptions[safeActiveMentionIndex] : undefined;
-                if (activeOption) {
-                  event.preventDefault();
-                  selectMentionOption(activeOption);
-                  return;
-                }
-                if (event.key === 'Tab') {
-                  event.preventDefault();
-                  return;
-                }
-              }
-            }
-            if (submitsBranchKey({
-              key: event.key,
-              shiftKey: event.shiftKey,
-              isComposing: isIme,
-              keyCode: event.nativeEvent.keyCode,
-            })) {
-              event.preventDefault();
-              void submit();
-            }
-          }}
+          {...composer.textareaHandlers}
+          onKeyDown={(event) => composer.handleTextareaKeyDown(event, submit)}
         />
       </label>
 
-      {slashMenuOpen ? (
-        <div
-          id={slashMenuId}
-          className="wb-skill-menu nodrag nopan"
-          role="listbox"
-          aria-label="选择斜杠技能"
-          data-slash-skill-menu={nodeId}
-        >
-          {groupedSkills.methodologyGroup.items.length > 0 ? (
-            <div className="wb-skill-group" data-slash-group="methodology">
-              <div className="wb-skill-group-head">{groupedSkills.methodologyGroup.label}（{groupedSkills.methodologyGroup.items.length}）</div>
-              {groupedSkills.methodologyGroup.items.map((skill, idx) => (
-                <button
-                  key={skill.name}
-                  id={`${slashMenuId}-opt-${idx}`}
-                  type="button"
-                  role="option"
-                  aria-selected={safeActiveSkillIndex === idx}
-                  className={`wb-skill-option${safeActiveSkillIndex === idx ? ' is-active' : ''}`}
-                  data-slash-option={skill.name}
-                  data-slash-role="methodology"
-                  data-slash-policy={skill.invocationPolicy ?? 'user-only'}
-                  onMouseDown={event => event.preventDefault()}
-                  onMouseEnter={() => setActiveSkillIndex(idx)}
-                  onClick={() => selectSlashSkill(skill.name)}
-                >
-                  <code>/{skill.name}</code>
-                  <span title={skill.description}>{skill.description || skill.titleZh || '方法论编排技能'}</span>
-                  <small className={`wb-skill-policy-tag is-${skill.invocationPolicy ?? 'user-only'}`}>
-                    {skill.invocationPolicy === 'composable' ? '可组合' : '仅人工'}
-                  </small>
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          {groupedSkills.researchActionGroup.items.length > 0 ? (
-            <div className="wb-skill-group" data-slash-group="research-action">
-              <div className="wb-skill-group-head">{groupedSkills.researchActionGroup.label}（{groupedSkills.researchActionGroup.items.length}）</div>
-              {groupedSkills.researchActionGroup.items.map((skill, rIdx) => {
-                const optionIndex = groupedSkills.methodologyGroup.items.length + rIdx;
-                const isDatasetUnready = skill.datasetReady === false || skill.disabled === true;
-                const missingSlots = skill.missingDatasetSlots?.join('、') ?? '';
-                if (isDatasetUnready) {
-                  return (
-                    <div
-                      key={skill.name}
-                      className="wb-skill-option-row is-unready"
-                      data-slash-unready-row={skill.name}
-                    >
-                      <button
-                        id={`${slashMenuId}-opt-${optionIndex}`}
-                        type="button"
-                        role="option"
-                        aria-selected={safeActiveSkillIndex === optionIndex}
-                        aria-disabled="true"
-                        disabled
-                        className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''} is-disabled`}
-                        data-slash-option={skill.name}
-                        data-slash-role="research-action"
-                        data-slash-policy={skill.invocationPolicy ?? 'user-only'}
-                        data-slash-dataset-ready="false"
-                        data-skill-unready="true"
-                        title={`需先在设置页完成数据集绑定（缺失槽位：${missingSlots || '未绑定'}）`}
-                      >
-                        <code>/{skill.name}</code>
-                        <span title={skill.description}>
-                          未就绪 · 请前往设置页绑定数据集{missingSlots ? `（${missingSlots}）` : ''}
-                        </span>
-                        <small className="wb-skill-policy-tag is-unready">需绑定数据</small>
-                      </button>
-                      <button
-                        type="button"
-                        className="wb-slash-bind-btn"
-                        data-slash-open-settings={skill.name}
-                        onMouseDown={event => event.preventDefault()}
-                        onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
-                      >
-                        数据集绑定
-                      </button>
-                    </div>
-                  );
-                }
-                return (
-                  <button
-                    key={skill.name}
-                    id={`${slashMenuId}-opt-${optionIndex}`}
-                    type="button"
-                    role="option"
-                    aria-selected={safeActiveSkillIndex === optionIndex}
-                    className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''}`}
-                    data-slash-option={skill.name}
-                    data-slash-role="research-action"
-                    data-slash-policy={skill.invocationPolicy ?? 'user-only'}
-                    data-slash-dataset-ready="true"
-                    title={skill.description}
-                    onMouseDown={event => event.preventDefault()}
-                    onMouseEnter={() => setActiveSkillIndex(optionIndex)}
-                    onClick={() => selectSlashSkill(skill.name)}
-                  >
-                    <code>/{skill.name}</code>
-                    <span title={skill.description}>
-                      {skill.description || skill.titleZh || '科研专项技能'}
-                    </span>
-                    <small className={`wb-skill-policy-tag is-${skill.invocationPolicy ?? 'user-only'}`}>
-                      {skill.invocationPolicy === 'composable' ? '可组合' : '仅人工'}
-                    </small>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {groupedSkills.globalGroup.items.length > 0 ? (
-            <div className="wb-skill-group" data-slash-group="global">
-              <button
-                type="button"
-                className="wb-skill-group-toggle"
-                data-slash-toggle-global=""
-                aria-expanded={globalExpanded}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => setGlobalExpandedOverride(current => !current)}
-              >
-                <span>{groupedSkills.globalGroup.label}（{groupedSkills.globalGroup.items.length}）</span>
-                <span>{globalExpanded ? '收起' : '展开'}</span>
-              </button>
-              {globalExpanded ? groupedSkills.globalGroup.items.map((skill, gIdx) => {
-                const optionIndex = groupedSkills.methodologyGroup.items.length + groupedSkills.researchActionGroup.items.length + gIdx;
-                return (
-                  <button
-                    key={skill.name}
-                    id={`${slashMenuId}-opt-${optionIndex}`}
-                    type="button"
-                    role="option"
-                    aria-selected={safeActiveSkillIndex === optionIndex}
-                    className={`wb-skill-option${safeActiveSkillIndex === optionIndex ? ' is-active' : ''}`}
-                    data-slash-option={skill.name}
-                    onMouseDown={event => event.preventDefault()}
-                    onMouseEnter={() => setActiveSkillIndex(optionIndex)}
-                    onClick={() => selectSlashSkill(skill.name)}
-                  >
-                    <code>/{skill.name}</code>
-                    <span title={skill.description}>{skill.description || '工作区/全局技能'}</span>
-                  </button>
-                );
-              }) : null}
-            </div>
-          ) : null}
-
-          {groupedSkills.totalCount === 0 ? (
-            <div className="wb-skill-empty" data-slash-empty-status={skillsStatus}>
-              {skillsStatus === 'loading' || skillsStatus === 'idle' ? (
-                <span>正在加载可用技能…</span>
-              ) : skills.length > 0 && slashMatch?.query ? (
-                <span>未匹配到技能「{slashMatch.query}」</span>
-              ) : skillsStatus === 'unavailable' ? (
-                <>
-                  <span>本地技能目录暂不可用（请重启应用或绑定工作区；仍可直接输入 /lit-review 等禾络技能命令发送）</span>
-                  <button
-                    type="button"
-                    className="wb-skill-empty-retry"
-                    data-slash-retry-btn=""
-                    onMouseDown={event => event.preventDefault()}
-                    onClick={() => {
-                      void loadSkills(true).then(result => {
-                        setSkills(result.skills);
-                        setSkillsStatus(result.status);
-                      });
-                    }}
-                  >
-                    重试加载
-                  </button>
-                </>
-              ) : (
-                <span>未匹配到可用技能</span>
-              )}
-            </div>
-          ) : null}
-        </div>
+      {composer.view.slashMenuOpen ? (
+        <ComposerSlashSkillPopup
+          scope="canvas"
+          ownerId={nodeId}
+          menuId={composer.slashMenuId}
+          locale={locale}
+          groupedSkills={composer.view.groupedSkills}
+          skillsCount={composer.view.skills.length}
+          skillsStatus={composer.view.skillsStatus}
+          slashQuery={composer.view.slashMatch?.query ?? ''}
+          globalExpanded={composer.view.globalExpanded}
+          safeActiveSkillIndex={composer.view.safeActiveSkillIndex}
+          onHoverIndex={composer.hoverSlashSkill}
+          onSelectSkill={composer.selectSlashSkill}
+          onToggleGlobal={composer.toggleGlobalSkills}
+          onRetryLoad={composer.retryLoadSkills}
+          onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
+        />
       ) : null}
 
-      {mentionMenuOpen ? (
-        <div
-          id={mentionMenuId}
-          className="wb-mention-menu nodrag nopan"
-          role="listbox"
-          aria-label="选择画布引用资料或工作区文件"
-          data-mention-menu={nodeId}
-        >
-          {canvasMentionOptions.length > 0 ? (
-            <div className="wb-skill-group" data-mention-group="canvas">
-              <div className="wb-skill-group-head">画布已有节点（{canvasMentionOptions.length}）</div>
-              {canvasMentionOptions.map((item, idx) => (
-                <div className="wb-mention-row" key={`canvas:${item.nodeId}`}>
-                  <button
-                    id={`${mentionMenuId}-opt-${idx}`}
-                    type="button"
-                    role="option"
-                    aria-selected={safeActiveMentionIndex === idx}
-                    className={`wb-mention-option${safeActiveMentionIndex === idx ? ' is-active' : ''}`}
-                    data-mention-option-canvas={item.nodeId}
-                    onMouseDown={event => event.preventDefault()}
-                    onMouseEnter={() => setActiveMentionIndex(idx)}
-                    onClick={() => selectMentionOption(item)}
-                  >
-                    <span
-                      className={`wb-mention-kind-tag${item.status === 'missing' ? ' is-missing' : item.status === 'local-preview' ? ' is-local-preview' : ''}`}
-                    >
-                      {item.categoryLabel}
-                    </span>
-                    <span className="wb-mention-title" title={item.title}>{item.title}</span>
-                    {item.subtitle ? (
-                      <span className="wb-mention-sub" title={item.subtitle}>{item.subtitle}</span>
-                    ) : null}
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="wb-skill-group" data-mention-group="workspace">
-            <div className="wb-skill-group-head">
-              工作区文件（插入纯 @path，不自动建卡）
-              {skillWorkspaceId && workspaceMentionOptions.length > 0 ? `（${workspaceMentionOptions.length}）` : ''}
-            </div>
-            {!skillWorkspaceId ? (
-              <div className="wb-skill-empty" data-mention-workspace-unbound="">
-                <span>绑定本地工作区后，可在此直接检索并引用工作区文件</span>
-              </div>
-            ) : wsMentionLoading && workspaceMentionOptions.length === 0 ? (
-              <div className="wb-skill-empty">正在检索工作区文件…</div>
-            ) : workspaceMentionOptions.length > 0 ? (
-              workspaceMentionOptions.map((item, wIdx) => {
-                const optionIndex = canvasMentionOptions.length + wIdx;
-                return (
-                  <div className="wb-mention-row" key={`ws:${item.kind}:${item.path}`}>
-                    <button
-                      id={`${mentionMenuId}-opt-${optionIndex}`}
-                      type="button"
-                      role="option"
-                      aria-selected={safeActiveMentionIndex === optionIndex}
-                      className={`wb-mention-option${safeActiveMentionIndex === optionIndex ? ' is-active' : ''}`}
-                      data-mention-option-workspace={item.path}
-                      onMouseDown={event => event.preventDefault()}
-                      onMouseEnter={() => setActiveMentionIndex(optionIndex)}
-                      onClick={() => selectMentionOption(item)}
-                    >
-                      <span className="wb-mention-kind-tag">{item.kind === 'directory' ? '目录' : '文件'}</span>
-                      <code className="wb-mention-title" title={item.path}>{item.path}</code>
-                      {item.sizeLabel ? <span className="wb-mention-sub wb-tabular">{item.sizeLabel}</span> : null}
-                    </button>
-                    {item.mountedNodeId ? (
-                      <span className="wb-mention-mounted-tag">已在画布</span>
-                    ) : !readOnly && projectId ? (
-                      <button
-                        type="button"
-                        className="wb-mention-pin-btn"
-                        disabled={pinningPath === item.path}
-                        data-mention-pin-card={item.path}
-                        onMouseDown={event => event.preventDefault()}
-                        onClick={() => void handlePinWorkspacePath({
-                          path: item.path,
-                          kind: item.kind,
-                          size: item.size,
-                          name: item.name,
-                        })}
-                      >
-                        {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
-                      </button>
-                    ) : null}
-                  </div>
-                );
-              })
-            ) : (
-              <div className="wb-skill-empty">
-                {mentionMatch?.query ? `未匹配到工作区文件「${mentionMatch.query}」` : '当前工作区暂无可引用文件'}
-              </div>
-            )}
-          </div>
-        </div>
+      {composer.view.mentionMenuOpen ? (
+        <ComposerMentionPopup
+          scope="canvas"
+          ownerId={nodeId}
+          menuId={composer.mentionMenuId}
+          locale={locale}
+          workspaceId={skillWorkspaceId}
+          mentionQuery={composer.view.mentionMatch?.query ?? ''}
+          extraMentionOptions={composer.view.extraMentionOptions}
+          workspaceMentionOptions={composer.view.workspaceMentionOptions}
+          workspaceLoading={composer.view.workspaceMentionLoading}
+          safeActiveMentionIndex={composer.view.safeActiveMentionIndex}
+          onHoverIndex={composer.hoverMentionOption}
+          onSelectOption={composer.selectMentionOption}
+          renderWorkspaceItemAccessory={(item) => (
+            item.mountedNodeId ? (
+              <span className="wb-mention-mounted-tag">已在画布</span>
+            ) : !readOnly && projectId ? (
+              <button
+                type="button"
+                className="wb-mention-pin-btn"
+                disabled={pinningPath === item.path}
+                data-mention-pin-card={item.path}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => void handlePinWorkspacePath({
+                  path: item.path,
+                  kind: item.kind,
+                  size: item.size,
+                  name: item.name,
+                })}
+              >
+                {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
+              </button>
+            ) : null
+          )}
+        />
       ) : null}
 
       {unmountedWorkspaceMentions.length > 0 ? (
@@ -1495,8 +926,16 @@ export function ResearchCanvasDraftInput({
         </p>
       ) : null}
       {waiting ? (
-        <p className="wb-queue-waiting-banner" role="status" data-branch-send-waiting="" data-queue-waiting-banner={nodeId}>
-          排队等待中：待父轮正常完成后自动纳入最新结果并发出（期间可随时原地修改正文或取消排队）。
+        <p
+          className="wb-queue-waiting-banner"
+          role="status"
+          data-branch-send-waiting=""
+          data-queue-waiting-banner={nodeId}
+          data-queue-redaction-locked={queuedRedactionLocked ? 'true' : undefined}
+        >
+          {queuedRedactionLocked
+            ? '排队等待中（已确认脱敏）：待父轮正常完成后自动发出；正文已锁定，如需修改请先点击「取消排队」并重新预览脱敏。'
+            : '排队等待中：待父轮正常完成后自动纳入最新结果并发出（期间可随时原地修改正文或取消排队）。'}
         </p>
       ) : null}
       {!waiting && anySourceWaiting ? (
@@ -1596,17 +1035,17 @@ export function ResearchCanvasDraftInput({
             disabled={locked}
             compact
             openUp
-            onSelectQuickTask={handlePickDraftQuickTask}
+            onSelectQuickTask={composer.pickQuickTask}
           />
         ) : null}
         <LocalRedactionGateToggle
           scope="draft"
           nodeId={nodeId}
           locale={locale}
-          enabled={effectiveRedactionGate}
-          autoArmed={quickTaskRequiresRedaction}
+          enabled={composer.redaction.enabled}
+          autoArmed={composer.redaction.autoArmed}
           disabled={locked}
-          onToggle={() => setManualRedactionGate((prev) => !prev)}
+          onToggle={composer.redaction.toggle}
         />
         {canToggleContextPassMode ? (
           <div
@@ -1704,9 +1143,9 @@ export function ResearchCanvasDraftInput({
         triggeredByQuickTask={pendingRedactionGate?.triggeredByQuickTask ?? false}
         quickTaskTitle={pendingRedactionGate?.quickTaskTitle ?? null}
         busy={busy}
-        onAddExtraTerm={redactionGateUi.addExtraTerm}
-        onRemoveExtraTerm={redactionGateUi.removeExtraTerm}
-        onCancel={redactionGateUi.cancel}
+        onAddExtraTerm={composer.redaction.addExtraTerm}
+        onRemoveExtraTerm={composer.redaction.removeExtraTerm}
+        onCancel={composer.redaction.cancel}
         onConfirm={() => { void handleConfirmCanvasRedaction(); }}
       />
     </section>

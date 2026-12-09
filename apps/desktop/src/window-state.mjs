@@ -5,7 +5,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { DESKTOP_DATA_SCHEMA_VERSION } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { atomicWriteJson } from './fs-utils.mjs';
+import { atomicWriteJsonFile } from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 
 export const DEFAULT_WINDOW_BOUNDS = Object.freeze({ width: 1440, height: 900 });
 export const MIN_WINDOW_BOUNDS = Object.freeze({ width: 1024, height: 680 });
@@ -64,5 +64,5 @@ export async function saveWindowState(filePath, state) {
     isMaximized: Boolean(state.isMaximized),
     updatedAt: new Date().toISOString(),
   };
-  await atomicWriteJson(filePath, payload);
+  await atomicWriteJsonFile({ filePath, value: payload, mode: 0o600, dirMode: 0o700 });
 }

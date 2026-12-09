@@ -5,6 +5,7 @@ import {
   type WorkItemState,
 } from '../../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { openPhytoryWorkspaceFile } from '../../lib/phytory-work-client.ts';
+import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
 import {
   evaluateManualTriageStateOverride,
 } from '../../lib/phytory-triage-flow.ts';
@@ -447,7 +448,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
             onDoubleClick={(event) => {
               event.stopPropagation();
               useWorkbench.getState().select(id);
-              window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
+              emitOpenDrawer({ nodeId: id, tab: 'content' });
             }}
             title="双击在右侧抽屉查看与编辑"
           >
@@ -500,9 +501,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     onClick={(event) => {
                       event.stopPropagation();
                       useWorkbench.getState().select(id);
-                      window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-                        detail: { nodeId: id, tab: 'content' },
-                      }));
+                      emitOpenDrawer({ nodeId: id, tab: 'content' });
                     }}
                   >
                     详情

@@ -14,14 +14,20 @@
  *     [--port 3095] [--default-preset standard] [--overlay-only]
  */
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDomainPackController } from '../apps/desktop/src/domain-packs/controller.mjs';
 import { resolveDesktopPaths } from '../apps/desktop/src/paths.mjs';
+import { hasConfinedAssetRouteCapability } from '../packages/workbench-protocols/src/confined-asset-resolver.mjs';
+import {
+  DSH_RUNTIME_MODES,
+  buildDshRuntimeOverlay,
+  writePreviewRuntimeOverlay,
+} from '../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
 import { resolveDshNodeModules, resolvePythonBin } from './verify.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -164,61 +170,31 @@ export function buildPreviewOverlay({
   stateDir,
   dshNodeModulesDir = null,
   pythonBin = null,
+  pythonArgs,
+  safeMode = false,
+  devHmr = false,
   domainExtensions = [],
   domainPackBindings = {},
+  disabledDomainPackIds = [],
   extraPatches = [],
   defaultPreset = 'standard',
-}) {
-  const hostEntry = resolve(repoRoot, 'workbench', 'dsh', 'index.mjs');
-  if (!existsSync(hostEntry)) {
-    throw new Error(`Phytory workbench host entry not found: ${hostEntry}`);
-  }
-
-  const hostConfig = {
-    mountPrefix: '/thoughtdag',
-    trustedHosts: ['127.0.0.1', 'localhost'],
-    taskControl: true,
-    sharedCanvases: false,
-    desktopPersistence: false,
-    ...(stateDir ? { stateDir } : {}),
-    ...(dshNodeModulesDir ? { dshNodeModulesDir } : {}),
-    ...(pythonBin ? { python: pythonBin, pythonBin } : {}),
+} = {}) {
+  return buildDshRuntimeOverlay({
+    mode: DSH_RUNTIME_MODES.PREVIEW_WEB,
+    repoRoot,
+    requireHostEntry: true,
+    stateDir,
+    dshNodeModulesDir,
+    pythonBin,
+    pythonArgs,
+    safeMode,
+    devHmr,
     domainExtensions,
     domainPackBindings,
-  };
-
-  const overlay = [
-    { id: 'ui-sidebar', disabled: true },
-    { id: 'hmr', disabled: true },
-    { id: 'client-hmr', disabled: true },
-    {
-      insert: [
-        {
-          id: 'thoughtdag',
-          name: pathToFileURL(hostEntry).href,
-          config: hostConfig,
-        },
-      ],
-    },
-  ];
-
-  if (Array.isArray(extraPatches) && extraPatches.length > 0) {
-    overlay.push(...extraPatches);
-  }
-
-  if (defaultPreset) {
-    overlay.push({
-      insert: [
-        {
-          id: 'agent-preset-registry',
-          name: '@deepseek-ai/dsh-agent-preset-registry',
-          config: { default: defaultPreset },
-        },
-      ],
-    });
-  }
-
-  return overlay;
+    disabledDomainPackIds,
+    extraPatches,
+    defaultPreset,
+  });
 }
 
 export function resolvePreviewDshCommand({
@@ -249,7 +225,7 @@ export function resolvePreviewDshCommand({
   };
 }
 
-export function inspectPreviewEnvironment({
+export async function inspectPreviewEnvironment({
   repoRoot = DEFAULT_REPO_ROOT,
   domainExtensions = [],
 } = {}) {
@@ -266,8 +242,8 @@ export function inspectPreviewEnvironment({
   let hasConfinedPanelRoutes = false;
   if (existsSync(runtimePath)) {
     try {
-      const source = readFileSync(runtimePath, 'utf8');
-      hasConfinedPanelRoutes = source.includes('confinedAssetHandler');
+      const runtimeModule = await import(pathToFileURL(runtimePath).href);
+      hasConfinedPanelRoutes = hasConfinedAssetRouteCapability(runtimeModule);
     } catch {
       hasConfinedPanelRoutes = false;
     }
@@ -379,17 +355,19 @@ export async function prepareDomainPackPreview({
     stateDir: dirs.dataDir,
     dshNodeModulesDir,
     pythonBin,
+    safeMode: overlayContribution.safeMode,
     domainExtensions: overlayContribution.domainExtensions,
     domainPackBindings: overlayContribution.domainPackBindings,
+    disabledDomainPackIds: overlayContribution.disabledDomainPackIds,
     extraPatches: overlayContribution.extraPatches,
     defaultPreset,
   });
 
-  const patchesDir = join(dirs.dshHomeDir, 'patches');
-  await mkdir(patchesDir, { recursive: true });
-  const overlayFile = join(patchesDir, 'domain-pack-preview.overlay.json');
-  await writeFile(overlayFile, `${JSON.stringify(overlay, null, 2)}\n`, 'utf8');
-  const envCheck = inspectPreviewEnvironment({
+  const { overlayFile } = await writePreviewRuntimeOverlay({
+    dshHomeDir: dirs.dshHomeDir,
+    overlay,
+  });
+  const envCheck = await inspectPreviewEnvironment({
     repoRoot,
     domainExtensions: overlayContribution.domainExtensions,
   });

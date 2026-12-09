@@ -1,7 +1,3 @@
-import {
-  assertRedactionGateConfirmed,
-  evaluateLocalRedactionGate,
-} from '../../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import { useWorkbench } from '../../store.ts';
 import { openComparativeReplayDraft } from '../canvas-draft-store.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from '../canvas-execution-state.ts';
@@ -13,21 +9,19 @@ import { localizePresetLabel, localizeReasoningEffortLabel } from '../execution-
 import { observeExecution } from '../execution-observation.ts';
 import type {
   CanvasHostObserver,
-  DshPresetOption,
-  HostModel,
-  HostModelCatalog,
 } from '../host-bridge.ts';
 import {
   createIncrementalSessionPoller,
   FALLBACK_DSH_PRESETS,
-  getAvailableHostModelCatalog,
   getDefaultHostTurnPort,
   getFallbackDshPresets,
-  listAvailableHostPresets,
   nextTurnPollDelayMs,
-  quickTaskRequiresRedactionGate,
   runDynamicSkillMountForTurn,
 } from '../host-turn-runtime.ts';
+import {
+  evaluateRedactionDispatchPreflight,
+  sealLocalRedactionDispatchEnvelope,
+} from '../local-redaction-policy.ts';
 import { isCompletedThoughtNode, isContextEdge, type WorkbenchNode } from '../model.ts';
 import {
   parseSessionJsonl,
@@ -43,7 +37,6 @@ import { answerTurnLiveQuestion, cancelTurnLiveQuestion } from './interactions.t
 import {
   applyPreparedMaterialPatches,
   applyPreparedUsedEdgePlan,
-  collectCanvasWiredRedactionSources,
   prepareThoughtTurnInternal,
 } from './prepare.ts';
 import {
@@ -68,19 +61,6 @@ import {
 } from './types.ts';
 
 export { FALLBACK_DSH_PRESETS, getFallbackDshPresets, isScientificPreset };
-
-export async function listAvailableDshPresets(locale: WorkbenchLocale = 'zh'): Promise<DshPresetOption[]> {
-  return listAvailableHostPresets(locale);
-}
-
-export async function getAvailableDshModelCatalog(): Promise<HostModelCatalog> {
-  return getAvailableHostModelCatalog();
-}
-
-export async function listAvailableDshModels(): Promise<HostModel[]> {
-  const catalog = await getAvailableHostModelCatalog();
-  return catalog.models;
-}
 
 const inFlightTurns = new Set<string>();
 const activeTurnControls = new Map<string, { cancel: () => Promise<{ ok: boolean; error?: string }>; stopPolling: () => void }>();
@@ -350,41 +330,28 @@ export async function executeDshTurnInternal(
 
   const effectivePreset = (options?.preset ?? node.data.dshPreset ?? ctx.agentPreset ?? DEFAULT_DSH_PRESET).trim()
     || DEFAULT_DSH_PRESET;
-  const effectiveRedactionRequired = Boolean(
-    options?.redactionGate?.required
-    || quickTaskRequiresRedactionGate(effectivePreset, options?.quickTaskId),
-  );
-  // Defense-in-depth fail-closed guard BEFORE prepareThoughtTurnInternal, createSession,
-  // Dynamic Skill Mounting, or observer.submit (ADR-0022).
-  assertRedactionGateConfirmed({
-    required: effectiveRedactionRequired,
-    confirmed: options?.redactionGate?.confirmed === true,
+  const sourceNodeIds = options?.sourceNodeIds ?? (node.data.questionDraft?.sourceNodeIds ?? ctx.edges
+    .filter(edge => edge.target === nodeId && isContextEdge(edge))
+    .map(edge => edge.source));
+  // Defense-in-depth fail-closed guard via unified Local Redaction Gate policy BEFORE
+  // prepareThoughtTurnInternal, createSession, Dynamic Skill Mounting, or observer.submit (ADR-0022).
+  const redactionPreflight = evaluateRedactionDispatchPreflight({
+    agentPreset: effectivePreset,
+    quickTaskId: options?.quickTaskId,
+    redactionGate: options?.redactionGate,
+    rawText: rawQuestion,
     attachments: [],
+    canvasContext: {
+      nodes: ctx.nodes,
+      edges: ctx.edges,
+      sourceNodeIds,
+      nodeId,
+    },
   });
+  const excludeSourceNodeIds = [...redactionPreflight.blockedSourceNodeIds];
 
   inFlightTurns.add(turnKey);
   try {
-    const sourceNodeIds = options?.sourceNodeIds ?? (node.data.questionDraft?.sourceNodeIds ?? ctx.edges
-      .filter(edge => edge.target === nodeId && isContextEdge(edge))
-      .map(edge => edge.source));
-
-    let excludeSourceNodeIds: string[] = [];
-    if (effectiveRedactionRequired) {
-      const wiredSources = collectCanvasWiredRedactionSources(ctx.nodes, ctx.edges, sourceNodeIds, nodeId);
-      const detected = evaluateLocalRedactionGate({
-        text: rawQuestion,
-        workspacePath: options?.redactionGate?.workspacePath,
-        wiredSources,
-        extraTerms: options?.redactionGate?.extraTerms,
-      });
-      excludeSourceNodeIds = [
-        ...new Set([
-          ...(options?.redactionGate?.blockedSourceNodeIds ?? []),
-          ...detected.blockedSourceNodeIds,
-        ]),
-      ];
-    }
-
     let prepared: PreparedThoughtTurn;
     try {
       prepared = internalCache?.prepared ?? await prepareThoughtTurnInternal(
@@ -430,22 +397,20 @@ export async function executeDshTurnInternal(
       researchSendSnapshot,
     } = prepared;
 
-    // Final deterministic idempotent scrub on composed promptText & displayQuestion so
-    // neither Dynamic Skill Mounting nor observer.submit can ever see unredacted text or blocked media.
-    const promptText = effectiveRedactionRequired
-      ? evaluateLocalRedactionGate({
-        text: preparedPromptText,
-        workspacePath: options?.redactionGate?.workspacePath,
-        extraTerms: options?.redactionGate?.extraTerms,
-      }).redactedText
-      : preparedPromptText;
-    const displayQuestion = effectiveRedactionRequired
-      ? evaluateLocalRedactionGate({
-        text: preparedDisplayQuestion,
-        workspacePath: options?.redactionGate?.workspacePath,
-        extraTerms: options?.redactionGate?.extraTerms,
-      }).redactedText
-      : preparedDisplayQuestion;
+    // Final fail-closed sealed dispatch envelope: idempotent scrub on promptText &
+    // displayQuestion and strict empty attachments before Dynamic Skill Mounting & observer.submit.
+    const sealedEnvelope = sealLocalRedactionDispatchEnvelope({
+      agentPreset: preset,
+      quickTaskId: options?.quickTaskId,
+      redactionGate: redactionPreflight.gate,
+      promptText: preparedPromptText,
+      displayQuestion: preparedDisplayQuestion,
+      confirmedTextToVerify: rawQuestion,
+      attachments: [],
+      attachmentPolicy: 'strip',
+    });
+    const promptText = sealedEnvelope.promptText;
+    const displayQuestion = sealedEnvelope.displayQuestion;
 
     // Fast in-memory patch for 60fps streaming deltas (#118 TOCTOU guarded in port).
     const patchNodeLive = (patch: Partial<WorkbenchNode['data']>) => {

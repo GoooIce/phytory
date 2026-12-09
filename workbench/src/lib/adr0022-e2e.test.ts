@@ -5,18 +5,28 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import {
+  parseZipArchive,
+} from '../../../apps/desktop/src/domain-packs/zip-archive.mjs';
+import {
   LocalRedactionGateError,
-  evaluateLocalRedactionGate,
-} from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
+  computeConfirmedRedactionTextHash,
+  confirmPendingLocalRedactionPreview,
+  openPendingLocalRedactionPreview,
+} from './local-redaction-policy.ts';
 import {
   validateCanvasReplayContext,
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  createPresentationModeStore,
   dispatchIsolatedPanelMessage,
+  handleStagePresentationKeyDown,
   type IsolatedPanelMessageContext,
-} from '../evidence/IsolatedDomainPanel.tsx';
-import { handleStagePresentationKeyDown } from '../session/SessionModeRoute.tsx';
+} from './isolated-panel-coordinator.ts';
+import {
+  createWorkbenchPanelCoordinator,
+  workbenchPanelCoordinator,
+} from './workbench-panel-coordinator.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 import { emptyHistory } from './history.ts';
@@ -45,7 +55,11 @@ function loadSmokePackFixtures() {
   const manifest = JSON.parse(readFileSync(join(SMOKE_PACK_DIR, 'manifest.json'), 'utf8'));
   const quickTasksIndex = JSON.parse(readFileSync(join(SMOKE_PACK_DIR, 'indexes', 'quick-tasks.json'), 'utf8'));
   const panelHtml = readFileSync(join(SMOKE_PACK_DIR, 'panel', 'index.html'), 'utf8');
-  return { manifest, quickTasksIndex, panelHtml };
+  const archiveEntries = new Map(
+    parseZipArchive(readFileSync(join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack.phytorypack')))
+      .map((entry) => [entry.path, entry.content.toString('utf8')]),
+  );
+  return { manifest, quickTasksIndex, panelHtml, archiveEntries };
 }
 
 function makeSmokePanelCard(overrides: Partial<ReportStageCard> = {}): ReportStageCard {
@@ -85,6 +99,7 @@ interface Adr0022UiHarness {
     sessionGridHtml: string;
     sessionPresentationHtml: string;
     sessionAfterExitHtml: string;
+    sessionChatShellHtml: string;
     redactionPreviewHtml: string;
   }>;
 }
@@ -107,16 +122,26 @@ const harnessPromise = (async () => {
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
       import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
+      import { LocalRedactionGatePreview } from '../components/LocalRedactionGatePreview.tsx';
       import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
       import {
+        openPendingLocalRedactionPreview,
+        resolveComposerRedactionRequirement,
+      } from './local-redaction-policy.ts';
+      import {
         replayNodeViewInSessionMode,
         sendReportCardToCanvas,
       } from './session-canvas-handoff.ts';
+      import {
+        resetSessionComposerDrafts,
+        setSessionComposerDraft,
+      } from './session-draft-store.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
+      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 
       const SMOKE_MANIFEST = ${JSON.stringify(manifest)};
       const SMOKE_QUICK_TASKS = ${JSON.stringify(quickTasksIndex.quickTasks)};
@@ -293,8 +318,9 @@ const harnessPromise = (async () => {
 
           // Session grid render (checks ReportStageCard wires workspaceId & assetBases)
           useWorkbench.setState({ readOnly: false, menu: null, route: 'session' });
+          setSessionComposerDraft(wsId, 'sess-smoke-ui-1', '保留中的草稿文本');
           const sessionGridHtml = withStoreSsrSync(() => renderToStaticMarkup(
-            React.createElement(SessionModeRoute, { initialDraft: '保留中的草稿文本' }),
+            React.createElement(SessionModeRoute),
           ));
 
           // One-click View Replay directly into Presentation Mode from frozen Canvas node
@@ -304,30 +330,65 @@ const harnessPromise = (async () => {
             presentationMode: true,
           });
           const sessionPresentationHtml = withStoreSsrSync(() => renderToStaticMarkup(
-            React.createElement(SessionModeRoute, { initialDraft: '保留中的草稿文本' }),
+            React.createElement(SessionModeRoute),
           ));
 
           // Exit Presentation Mode -> restores 3-pane layout keeping focused card & draft
-          useSessionStageStore.getState().setPresentationMode(wsId, false);
+          workbenchPanelCoordinator.exitPresentation();
           const sessionAfterExitHtml = withStoreSsrSync(() => renderToStaticMarkup(
-            React.createElement(SessionModeRoute, { initialDraft: '保留中的草稿文本' }),
+            React.createElement(SessionModeRoute),
           ));
 
-          // Local Redaction Gate preview triggered by smoke-redacted-brief
-          const redactionPreviewHtml = withStoreSsrSync(() => renderToStaticMarkup(
+          // Real SessionChatPane shell driven by store-backed session draft (zero test-only composer props)
+          setSessionComposerDraft(
+            wsId,
+            'sess-smoke-ui-1',
+            '机构：北辰中心\\n姓名：张明 手机号：13812345678 请核对 @scans/raw-01.png 与 @models/specimen.glb',
+          );
+          const sessionChatShellHtml = withStoreSsrSync(() => renderToStaticMarkup(
             React.createElement(SessionChatPane, {
               workspaceId: wsId,
               sessionId: 'sess-smoke-ui-1',
               locale: 'zh',
               onSelectSession: () => {},
               onSendTurnToCanvas: () => {},
-              initialDraft: '机构：北辰中心\\n姓名：张明 手机号：13812345678 请核对 @scans/raw-01.png 与 @models/specimen.glb',
-              initialQuickTaskId: 'smoke-redacted-brief',
-              initialPendingRedactionOpen: true,
             }),
           ));
 
+          // Policy-driven LocalRedactionGatePreview for smoke-redacted-brief
+          const smokeRedactionDraft = '机构：北辰中心\\n姓名：张明 手机号：13812345678 请核对 @scans/raw-01.png 与 @models/specimen.glb';
+          const smokeReq = resolveComposerRedactionRequirement({
+            manualRedactionGate: false,
+            pendingQuickTaskId: 'smoke-redacted-brief',
+            draftText: smokeRedactionDraft,
+            activePreset: 'smoke-neutral',
+            activeQuickTasks: SMOKE_QUICK_TASKS,
+          });
+          const smokePending = openPendingLocalRedactionPreview({
+            sourceText: smokeRedactionDraft,
+            workspacePath: null,
+            triggeredByQuickTask: smokeReq.triggeredByQuickTask,
+            quickTaskTitle: smokeReq.matchedQuickTask?.title ?? null,
+            meta: null,
+          });
+          const redactionPreviewHtml = renderToStaticMarkup(
+            React.createElement(LocalRedactionGatePreview, {
+              open: true,
+              scope: 'session',
+              locale: 'zh',
+              evaluation: smokePending.evaluation,
+              extraTerms: smokePending.extraTerms,
+              triggeredByQuickTask: smokePending.triggeredByQuickTask,
+              quickTaskTitle: smokePending.quickTaskTitle,
+              onAddExtraTerm: () => {},
+              onRemoveExtraTerm: () => {},
+              onCancel: () => {},
+              onConfirm: () => {},
+            }),
+          );
+
           clearDomainExtensions();
+          resetSessionComposerDrafts();
           useSessionStageStore.getState().reset();
           resetWorkbenchStore();
 
@@ -340,6 +401,7 @@ const harnessPromise = (async () => {
             sessionGridHtml,
             sessionPresentationHtml,
             sessionAfterExitHtml,
+            sessionChatShellHtml,
             redactionPreviewHtml,
           };
         });
@@ -351,12 +413,23 @@ const harnessPromise = (async () => {
 })();
 
 test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaque origin "null", completes handshake, fetches confined assets, and toggles Presentation Mode + Escape cleanly', async () => {
-  const { panelHtml } = loadSmokePackFixtures();
-  const scriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(panelHtml);
-  assert.ok(scriptMatch?.[1], 'smoke-fixture-pack/panel/index.html must contain inline script');
+  const { panelHtml, archiveEntries } = loadSmokePackFixtures();
+  assert.doesNotMatch(panelHtml, /<script\b[^>]*\btype\s*=\s*["']module["']/i, 'smoke panel HTML must not use type="module"');
+  const scriptSrcs = [...panelHtml.matchAll(/<script\s+defer\s+src="\.\/([^"]+)"\s*><\/script>/gi)].map((m) => m[1]);
+  assert.deepEqual(
+    scriptSrcs,
+    ['phytory-panel-bridge.js', 'panel.js'],
+    'smoke-fixture-pack/panel/index.html must load classic deferred SDK bridge followed by panel.js',
+  );
+  const bundledBridgeCode = archiveEntries.get('panel/phytory-panel-bridge.js');
+  const bundledPanelCode = archiveEntries.get('panel/panel.js');
+  assert.ok(bundledBridgeCode, 'smoke-fixture-pack.phytorypack must bundle panel/phytory-panel-bridge.js');
+  assert.ok(bundledPanelCode, 'smoke-fixture-pack.phytorypack must bundle panel/panel.js');
 
   const wsId = 'ws-smoke-e2e';
   const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const presentationStore = createPresentationModeStore();
+  const coordinator = createWorkbenchPanelCoordinator({ stageStore, presentationStore });
   const smokeCard = makeSmokePanelCard();
   stageStore.getState().seedCards(wsId, [smokeCard]);
   stageStore.getState().seedStageState(wsId, {
@@ -399,6 +472,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     'presentation-badge',
     'meta-panel-id',
     'meta-workspace-id',
+    'meta-theme',
     'meta-presentation-mode',
     'meta-base-panel',
     'meta-base-datasets',
@@ -447,7 +521,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
       sharedFilters: slice.sharedFilters,
       focusedEntity: slice.focusedEntity,
       focused: slice.focusedReportId === smokeCard.id,
-      presentationMode: slice.presentationMode,
+      presentationMode: presentationStore.getSnapshot().active,
       workspaceId: wsId,
       packId: smokeCard.packId,
       isolatedPanelUrl: smokeCard.isolatedPanelUrl,
@@ -476,13 +550,19 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     onNavigateRoute: () => {},
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) => {
-      const result = stageStore.getState().handleIsolatedPanelReturn(wsId, smokeCard, rawMessage, {
-        refresh: false,
-        transportRejection,
-        onSendReportToCanvas: (snapshotCard) => {
-          handedOffSnapshots.push(snapshotCard);
+      const result = coordinator.handlePanelReturn(
+        {
+          kind: 'stage',
+          workspaceId: wsId,
+          card: smokeCard,
+          refresh: false,
+          onSendReportToCanvas: (snapshotCard) => {
+            handedOffSnapshots.push(snapshotCard);
+          },
         },
-      });
+        rawMessage,
+        transportRejection,
+      );
       if (result.handled && result.event?.type === 'phytory:stage-presentation') {
         sendInitToPanel();
       }
@@ -508,9 +588,14 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   };
   iframeWindowProxy.parent = parentWindowProxy;
 
+  const rootAttributes = new Map<string, string>();
   const sandboxContext = vm.createContext({
     window: iframeWindowProxy,
     document: {
+      documentElement: {
+        setAttribute: (k: string, v: string) => rootAttributes.set(k, v),
+        getAttribute: (k: string) => rootAttributes.get(k) ?? null,
+      },
       getElementById: (id: string) => elements.get(id) ?? null,
     },
     URL,
@@ -533,8 +618,9 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     },
   });
 
-  // Execute the real smoke-fixture-pack/panel/index.html inline script
-  vm.runInContext(scriptMatch[1], sandboxContext);
+  // Execute the real classic deferred scripts bundled inside smoke-fixture-pack.phytorypack in document order
+  vm.runInContext(bundledBridgeCode, sandboxContext);
+  vm.runInContext(bundledPanelCode, sandboxContext);
 
   assert.equal(readyCount, 1, 'Panel must complete phytory:panel-ready handshake under opaque origin "null"');
   assert.equal(elements.get('meta-panel-id')?.textContent, 'smoke-stage-panel');
@@ -556,6 +642,15 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   assert.equal(elements.get('meta-panel-id')?.textContent, 'smoke-stage-panel');
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'false');
 
+  // Host theme broadcast synchronizes Workbench Theme cleanly without reload
+  iframeWindowProxy.dispatchWindowEvent('message', {
+    source: parentWindowProxy,
+    origin: 'http://127.0.0.1:4173',
+    data: { type: 'phytory:theme-changed', panelId: 'smoke-stage-panel', theme: 'precision-dark', readOnly: true },
+  });
+  assert.equal(elements.get('meta-theme')?.textContent, 'precision-dark');
+  assert.equal(rootAttributes.get('data-theme'), 'precision-dark');
+
   // Confined dataset & workspace fetches resolve against relative assetBases
   elements.get('btn-fetch-dataset')?.click();
   await new Promise((r) => setTimeout(r, 10));
@@ -573,10 +668,10 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   );
   assert.match(elements.get('asset-result')?.textContent ?? '', /HTTP 200.*application\/json/);
 
-  // Toggle presentation mode from inside panel -> updates stageStore & reflects back via panel-init
+  // Toggle presentation mode from inside panel -> updates unified presentation state & reflects back via panel-init
   elements.get('btn-toggle-presentation')?.click();
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, true);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, '演示态 · 烟测微面板仅供展示参考');
+  assert.equal(presentationStore.getSnapshot().active, true);
+  assert.equal(presentationStore.getSnapshot().notice, '演示态 · 烟测微面板仅供展示参考');
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'true');
   assert.match(elements.get('presentation-badge')?.textContent ?? '', /演示态/);
 
@@ -592,8 +687,8 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     preventDefault: () => { escPrevented = true; },
   });
   assert.equal(escPrevented, true);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, null);
+  assert.equal(presentationStore.getSnapshot().active, false);
+  assert.equal(presentationStore.getSnapshot().notice, null);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'smoke-stage-panel');
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'false');
 
@@ -639,6 +734,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   const replayedFromPanelSnapshot = await replayNodeViewInPresentationMode(sentSnapshot.nodeId, {
     refresh: false,
     stageStore,
+    presentationStore,
   });
   assert.equal(replayedFromPanelSnapshot.ok, true);
   assert.equal(
@@ -646,7 +742,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     'smoke-stage-panel',
     'View Replay of snapshot emitted by smoke panel must focus exact reportPreset id "smoke-stage-panel"',
   );
-  stageStore.getState().setPresentationMode(wsId, false);
+  presentationStore.exit();
 });
 
 test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay enters Presentation Mode, coordinates outer sidebar bridge, exits via Escape, and keeps Canvas snapshot immutable', async () => {
@@ -740,8 +836,9 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
     assert.equal(useWorkbench.getState().route, 'session');
     assert.equal(useWorkbench.getState().presentation, false, 'Canvas read-only presentation must stay false');
     const sliceAfter = stageStore.getState().getWorkspaceSlice(wsId);
-    assert.equal(sliceAfter.presentationMode, true);
-    assert.equal(sliceAfter.presentationNotice, '演示态 · 快照回放展示');
+    const presentationAfter = workbenchPanelCoordinator.getPresentationState();
+    assert.equal(presentationAfter.active, true);
+    assert.equal(presentationAfter.notice, '演示态 · 快照回放展示');
     assert.equal(sliceAfter.focusedReportId, 'smoke-stage-panel');
     assert.deepEqual(sliceAfter.sharedFilters, { region: 'R1' });
     assert.equal(sliceAfter.focusedEntity?.value, 'SMOKE-01');
@@ -759,10 +856,10 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
         target: null,
         preventDefault: () => {},
       },
-      () => stageStore.getState().setPresentationMode(wsId, false),
+      () => workbenchPanelCoordinator.exitPresentation(),
     );
     assert.equal(exited, true);
-    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
+    assert.equal(workbenchPanelCoordinator.getPresentationState().active, false);
     assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'smoke-stage-panel');
     assert.equal(readWorkbenchMode().stagePresentation, false);
 
@@ -774,7 +871,7 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
     });
     assert.equal(standardReplay.ok, true);
     assert.equal(standardReplay.presentationMode, false);
-    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
+    assert.equal(workbenchPanelCoordinator.getPresentationState().active, false);
 
     // Original Canvas snapshot node, selection, and viewport remain strictly immutable
     const nodeAfter = useWorkbench.getState().nodes.find((n) => n.id === canvasNode.id)!;
@@ -836,8 +933,15 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
     assert.equal(blockedHost.mountSkillCalls.length, 0);
     assert.equal(blockedHost.submittedPrompts.length, 0);
 
-    // 2. Evaluate LocalRedactionGate & confirm redacted payload
-    const evaluated = evaluateLocalRedactionGate({ text: rawPrompt });
+    // 2. Open & confirm LocalRedactionGate preview via unified policy
+    const pendingPreview = openPendingLocalRedactionPreview({
+      sourceText: rawPrompt,
+      triggeredByQuickTask: true,
+      quickTaskTitle: '脱敏摘要',
+      meta: null,
+    });
+    const evaluated = pendingPreview.evaluation;
+    const confirmed = confirmPendingLocalRedactionPreview(pendingPreview);
     assert.ok(evaluated.redactedCount >= 5);
     assert.deepEqual(
       evaluated.blockedAttachments.map((item) => item.path).sort(),
@@ -847,6 +951,28 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
     assert.match(evaluated.redactedText, /\[LOCAL_MEDIA_OMITTED:png\]/);
     assert.match(evaluated.redactedText, /\[LOCAL_MEDIA_OMITTED:glb\]/);
     assert.match(evaluated.redactedText, /@data\/summary\.csv/);
+
+    // 2b. TOCTOU hash mismatch after confirmation fails closed before any host/mount call
+    await assert.rejects(
+      () => runSessionModeTurn({
+        sessionId: null,
+        turnsCount: 0,
+        displayPrompt: '篡改后未脱敏：姓名：李四',
+        outgoingPrompt: '篡改后未脱敏：姓名：李四',
+        agentPreset: 'smoke-neutral',
+        quickTaskId: 'smoke-redacted-brief',
+        model: 'harness/agent',
+        redactionGate: {
+          ...confirmed.gate,
+          confirmedTextHash: computeConfirmedRedactionTextHash(confirmed.redactedText),
+        },
+        host: blockedHost,
+      }),
+      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
+    );
+    assert.equal(blockedHost.createCalls.length, 0);
+    assert.equal(blockedHost.mountSkillCalls.length, 0);
+    assert.equal(blockedHost.submittedPrompts.length, 0);
 
     const confirmedHost = createInMemoryTurnExecutionPort({
       available: true,
@@ -884,13 +1010,12 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
     const result = await runSessionModeTurn({
       sessionId: null,
       turnsCount: 0,
-      displayPrompt: evaluated.redactedText,
-      outgoingPrompt: evaluated.redactedText,
+      displayPrompt: confirmed.redactedDisplayText,
+      outgoingPrompt: confirmed.redactedText,
       agentPreset: 'smoke-neutral',
       quickTaskId: 'smoke-redacted-brief',
       model: 'harness/agent',
-      redactionGateRequired: true,
-      redactionConfirmed: true,
+      redactionGate: confirmed.gate,
       attachments: [],
       pollDelayMs: () => 10,
       host: confirmedHost,
@@ -952,7 +1077,9 @@ test('ADR-0022 E2E (4): Cross-pillar UI renders View-Replay-to-Presentation butt
   assert.match(out.sessionAfterExitHtml, /data-isolated-domain-panel="smoke-stage-panel"/);
   assert.match(out.sessionAfterExitHtml, /保留中的草稿文本/);
 
-  // 6. LocalRedactionGatePreview renders for smoke-redacted-brief with blocked raw media & redacted payload
+  // 6. SessionChatPane mounts toggle & dialog shell, and smoke-redacted-brief preview masks PII & blocks raw media
+  assert.match(out.sessionChatShellHtml, /data-session-redaction-toggle=""/);
+  assert.match(out.sessionChatShellHtml, /data-redaction-gate-dialog="session"/);
   assert.match(out.redactionPreviewHtml, /data-redaction-gate-dialog="session"/);
   assert.match(out.redactionPreviewHtml, /data-redaction-gate-open="true"/);
   assert.match(out.redactionPreviewHtml, /data-redaction-trigger="quick-task"/);

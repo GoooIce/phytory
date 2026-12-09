@@ -7,13 +7,11 @@ import type {
   CanvasReplayContext,
   DomainStageActionDef,
   FocusedEntityRef,
-  IsolatedPanelReadOnlyReturnEvent,
   ReportFilterDef,
   ReportFilterValue,
   ReportStageCard,
   StageContextChipPayload,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import type { IsolatedPanelImageExportResult } from '../isolated-panel-export.ts';
 import type {
   EvaluatedAnalysisIndex,
   HydratedStageViewDef,
@@ -223,45 +221,6 @@ export interface IsolatedPanelInitPayload {
   assetBases?: ConfinedAssetBases;
 }
 
-export interface IsolatedPanelReturnRejectedInfo {
-  panelId: string;
-  type: string;
-  error: string;
-}
-
-export interface HandleIsolatedPanelReturnOptions {
-  /** Expected panelId for protocol verification (defaults to `card.id`). */
-  panelId?: string;
-  locale?: 'zh' | 'en';
-  /** Optional override for active shared filter definitions (defaults to live slice definitions). */
-  sharedFilterDefs?: readonly ReportFilterDef[];
-  /** Optional handoff callback invoked with the protocol-normalized card for `phytory:stage-send-canvas`. */
-  onSendReportToCanvas?: (card: ReportStageCard) => void;
-  /** Optional host-mediated PNG export callback invoked for `phytory:stage-export-image`. */
-  onExportImage?: (
-    event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-export-image' }>,
-  ) => IsolatedPanelImageExportResult;
-  /** Whether `phytory:stage-select` refreshes subscribed visible cards (defaults to `true`). */
-  refresh?: boolean;
-  /** Transport-level rejection reported by the iframe adapter (e.g., unauthorized origin). */
-  transportRejection?: IsolatedPanelReturnRejectedInfo;
-}
-
-export type HandleIsolatedPanelReturnResult =
-  | {
-      handled: true;
-      event: IsolatedPanelReadOnlyReturnEvent;
-      snapshotCard?: ReportStageCard;
-      exportResult?: IsolatedPanelImageExportResult;
-    }
-  | {
-      handled: false;
-      rejected: true;
-      type: string;
-      error: string;
-      notice: StageFallbackNotice;
-    };
-
 export interface WorkspaceStageSlice {
   cards: ReportStageCard[];
   loading: boolean;
@@ -287,8 +246,6 @@ export interface WorkspaceStageSlice {
   stageContextDismissedForTurn: boolean;
   composerPrefillDraft: ComposerPrefillDraft | null;
   focusedReportId: string | null;
-  presentationMode: boolean;
-  presentationNotice: string | null;
   pinnedReportIds: string[];
   filtersByReportId: Record<string, Record<string, ReportFilterValue>>;
   agentUpdatedFilterReportIds: Record<string, boolean>;
@@ -392,27 +349,12 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     notice: { message: string; action?: string; panelId?: string; dedupeKey?: string },
   ) => StageFallbackNotice;
-  handleIsolatedPanelReturn: (
-    workspaceId: string | null,
-    card: ReportStageCard,
-    rawMessage: unknown,
-    options?: HandleIsolatedPanelReturnOptions,
-  ) => HandleIsolatedPanelReturnResult;
   refreshSubscribedVisibleCards: (
     workspaceId: string | null,
     change: StageRefreshChange,
     options?: { debounceMs?: number },
   ) => Promise<string[]>;
   focusReport: (workspaceId: string | null, reportId: string | null) => void;
-  setPresentationMode: (
-    workspaceId: string | null,
-    active: boolean,
-    options?: { reportId?: string | null; notice?: string | null },
-  ) => void;
-  togglePresentationMode: (
-    workspaceId: string | null,
-    options?: { reportId?: string | null; notice?: string | null },
-  ) => void;
   togglePinReport: (workspaceId: string | null, reportId: string, pinned?: boolean) => void;
   setReportFilters: (
     workspaceId: string | null,
@@ -460,8 +402,6 @@ export interface SessionStageStoreState {
         | 'agentUpdatedStageView'
         | 'category'
         | 'loadedOnce'
-        | 'presentationMode'
-        | 'presentationNotice'
       >
     >,
   ) => void;
@@ -556,8 +496,6 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     stageContextDismissedForTurn: false,
     composerPrefillDraft: null,
     focusedReportId: null,
-    presentationMode: false,
-    presentationNotice: null,
     pinnedReportIds: [],
     filtersByReportId: {},
     agentUpdatedFilterReportIds: {},

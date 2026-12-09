@@ -133,7 +133,7 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
   const dry = await ctrl.importArchive({ archivePath: BUILT_SMOKE_PACK, confirmed: false })
   assert.equal(dry.ok, true)
   assert.equal(dry.summary.packId, 'smoke-fixture-pack')
-  assert.equal(dry.summary.fileCount, 12)
+  assert.equal(dry.summary.fileCount, 15)
   assert.equal(dry.summary.capabilities.quickTaskCount, 3)
   assert.ok(
     Array.isArray(dry.summary.redactionGatedQuickTasks)
@@ -189,7 +189,7 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
   const protocolHandler = createDesktopProtocolHandler({
     shellDir,
     getHostSession: () => null,
-    resolveConfinedAsset: ctrl.resolveConfinedAsset,
+    confinedAssetLookup: ctrl.confinedAssetLookup,
     resolveWorkspaceRootById,
   })
 
@@ -256,26 +256,41 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
     }
   }
 
-  // 5. Panel HTML served cleanly under Origin: null & fixes opaque-origin handshake bug
+  // 5. Panel HTML + classic deferred SDK bridge + panel.js served cleanly under Origin: null with Electron/dsh parity
   const panelFetch = await fetchBoth('/domain-packs/smoke-fixture-pack/index.html')
-  for (const [label, res] of Object.entries(panelFetch)) {
-    assert.equal(res.status, 200, `${label}: panel index.html must return 200`)
-    assert.equal(res.headers['access-control-allow-origin'], '*', `${label}: CORS header required for opaque sandbox`)
-    assert.equal(res.headers['cross-origin-resource-policy'], 'cross-origin', `${label}: CORP required`)
-    assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label}: nosniff required`)
-    assert.equal(res.headers['cache-control'], 'no-store', `${label}: no-store required`)
+  const bridgeFetch = await fetchBoth('/domain-packs/smoke-fixture-pack/phytory-panel-bridge.js')
+  const panelJsFetch = await fetchBoth('/domain-packs/smoke-fixture-pack/panel.js')
+  for (const [assetName, assetRes] of [
+    ['index.html', panelFetch],
+    ['phytory-panel-bridge.js', bridgeFetch],
+    ['panel.js', panelJsFetch],
+  ]) {
+    for (const [label, res] of Object.entries(assetRes)) {
+      assert.equal(res.status, 200, `${label}: panel ${assetName} must return 200`)
+      assert.equal(res.headers['access-control-allow-origin'], '*', `${label}: CORS header required for opaque sandbox`)
+      assert.equal(res.headers['cross-origin-resource-policy'], 'cross-origin', `${label}: CORP required`)
+      assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label}: nosniff required`)
+      assert.equal(res.headers['cache-control'], 'no-store', `${label}: no-store required`)
+    }
   }
   const panelHtml = panelFetch.desktop.body.toString('utf8')
+  const bridgeJs = bridgeFetch.desktop.body.toString('utf8')
+  const panelJs = panelJsFetch.desktop.body.toString('utf8')
   assert.equal(panelHtml, panelFetch.dsh.body.toString('utf8'), 'Electron and dsh must serve identical panel HTML')
-  assert.doesNotMatch(panelHtml, /event\.origin\s*!==\s*window\.location\.origin/, 'Opaque-origin rejection bug must be removed')
-  assert.doesNotMatch(panelHtml, /postMessage\([^)]*window\.location\.origin/, 'targetOrigin must be "*" under sandbox="allow-scripts"')
-  assert.match(panelHtml, /event\.source\s*!==\s*window\.parent|event\.source\s*===\s*window\.parent/, 'Panel must validate event.source === window.parent')
-  assert.match(panelHtml, /phytory:panel-ready/)
-  assert.match(panelHtml, /phytory:panel-init/)
-  assert.match(panelHtml, /phytory:stage-presentation/)
-  assert.match(panelHtml, /assetBases/)
-  assert.match(panelHtml, /presentationMode/)
-  assert.match(panelHtml, /Escape/)
+  assert.equal(bridgeJs, bridgeFetch.dsh.body.toString('utf8'), 'Electron and dsh must serve identical panel bridge script')
+  assert.equal(panelJs, panelJsFetch.dsh.body.toString('utf8'), 'Electron and dsh must serve identical panel script')
+  assert.match(panelHtml, /<script defer src="\.\/phytory-panel-bridge\.js"><\/script>/)
+  assert.match(panelHtml, /<script defer src="\.\/panel\.js"><\/script>/)
+  assert.doesNotMatch(`${panelHtml}\n${bridgeJs}\n${panelJs}`, /event\.origin\s*!==\s*window\.location\.origin/, 'Opaque-origin rejection bug must be removed')
+  assert.doesNotMatch(`${panelHtml}\n${bridgeJs}\n${panelJs}`, /postMessage\([^)]*window\.location\.origin/, 'targetOrigin must be "*" under sandbox="allow-scripts"')
+  assert.match(bridgeJs, /event\.source\s*!==\s*parentWindow|event\.source\s*===\s*parentWindow/, 'SDK bridge must validate event.source === parentWindow')
+  assert.match(bridgeJs, /phytory:panel-ready/)
+  assert.match(bridgeJs, /phytory:panel-init/)
+  assert.match(bridgeJs, /phytory:theme-changed/)
+  assert.match(bridgeJs, /phytory:stage-presentation/)
+  assert.match(bridgeJs, /assetBases/)
+  assert.match(bridgeJs, /presentationMode/)
+  assert.match(bridgeJs, /Escape/)
 
   // 6. Confined asset fetches under Origin: null (dataset .glb/.png + workspace .glb/.png/.phytory/scenes/*.json)
   const allowedAssets = [
@@ -399,6 +414,111 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
         tc.expectedStatus,
         `${label}: ${tc.name} expected ${tc.expectedStatus}, got ${res.status}`,
       )
+      assert.equal(res.headers['content-type'], 'application/json; charset=utf-8', `${label}: ${tc.name} JSON content-type required`)
+      assert.equal(res.headers['cache-control'], 'no-store', `${label}: ${tc.name} no-store required`)
+      assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label}: ${tc.name} nosniff required`)
+      if (tc.expectedStatus === 405) {
+        assert.equal(res.headers.allow, 'GET, HEAD', `${label}: ${tc.name} Allow header required`)
+      }
+      const parsedError = JSON.parse(res.body.toString('utf8'))
+      assert.equal(typeof parsedError.error, 'string', `${label}: ${tc.name} minimal { error } payload required`)
+      assert.ok(parsedError.error.length > 0)
+    }
+    // Strict Desktop/Web Q9 error envelope parity
+    assert.deepEqual(
+      JSON.parse(both.desktop.body.toString('utf8')),
+      JSON.parse(both.dsh.body.toString('utf8')),
+      `Desktop and dsh must emit identical error JSON for ${tc.name}`,
+    )
+
+    // HEAD errors must carry identical status/headers and empty body across Desktop and Web
+    if (!tc.method || tc.method === 'GET') {
+      const bothHead = await fetchBoth(tc.path, {
+        method: 'HEAD',
+        origin: tc.origin ?? 'null',
+        rawUrl: tc.rawUrl === true,
+      })
+      for (const [label, res] of Object.entries(bothHead)) {
+        assert.equal(res.status, tc.expectedStatus, `${label} HEAD: ${tc.name} expected ${tc.expectedStatus}`)
+        assert.equal(res.headers['cache-control'], 'no-store', `${label} HEAD: ${tc.name} no-store required`)
+        assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label} HEAD: ${tc.name} nosniff required`)
+        assert.equal(res.body.length, 0, `${label} HEAD: ${tc.name} must emit empty body`)
+      }
+    }
+  }
+
+  // 8. Disabled pack & safe-mode Desktop/Web Q9 parity (both return 403 + identical JSON on GET + empty body on HEAD)
+  await ctrl.setEnabled({ packId: 'smoke-fixture-pack', enabled: false })
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false })
+  const disabledOverlay = ctrl.getOverlayContribution()
+  const disabledDshRuntime = createDomainPackHostRuntime({
+    domainExtensions: disabledOverlay.domainExtensions,
+    domainPackBindings: disabledOverlay.domainPackBindings,
+    disabledDomainPackIds: disabledOverlay.disabledDomainPackIds,
+    safeMode: disabledOverlay.safeMode,
+  })
+  t.after(() => disabledDshRuntime.dispose())
+  const { confinedAssetHandler: disabledDshHandler } = disabledDshRuntime.createExtensionsHandlers({
+    ctx: mockCtx,
+    resolveWorkspaceRootById,
+  })
+  for (const method of ['GET', 'HEAD']) {
+    const dRes = await protocolHandler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html', {
+      method,
+      headers: { origin: 'null' },
+    }))
+    const dBody = Buffer.from(await dRes.arrayBuffer())
+    const wRes = await callDshHandler(
+      disabledDshHandler,
+      mockReq(method, '/domain-packs/smoke-fixture-pack/index.html', { origin: 'null' }),
+    )
+    assert.equal(dRes.status, 403, `Desktop disabled pack ${method} must return 403`)
+    assert.equal(wRes.status, 403, `dsh disabled pack ${method} must return 403`)
+    assert.equal(dRes.headers.get('cache-control'), 'no-store')
+    assert.equal(wRes.headers['cache-control'], 'no-store')
+    assert.equal(dRes.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(wRes.headers['x-content-type-options'], 'nosniff')
+    if (method === 'HEAD') {
+      assert.equal(dBody.length, 0)
+      assert.equal(wRes.body.length, 0)
+    } else {
+      assert.deepEqual(JSON.parse(dBody.toString('utf8')), { error: 'pack_disabled' })
+      assert.deepEqual(JSON.parse(wRes.body.toString('utf8')), { error: 'pack_disabled' })
+    }
+  }
+
+  await ctrl.setEnabled({ packId: 'smoke-fixture-pack', enabled: true })
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: true })
+  const safeOverlay = ctrl.getOverlayContribution()
+  const safeDshRuntime = createDomainPackHostRuntime({
+    domainExtensions: safeOverlay.domainExtensions,
+    domainPackBindings: safeOverlay.domainPackBindings,
+    disabledDomainPackIds: safeOverlay.disabledDomainPackIds,
+    safeMode: safeOverlay.safeMode,
+  })
+  t.after(() => safeDshRuntime.dispose())
+  const { confinedAssetHandler: safeDshHandler } = safeDshRuntime.createExtensionsHandlers({
+    ctx: mockCtx,
+    resolveWorkspaceRootById,
+  })
+  for (const method of ['GET', 'HEAD']) {
+    const dRes = await protocolHandler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html', {
+      method,
+      headers: { origin: 'null' },
+    }))
+    const dBody = Buffer.from(await dRes.arrayBuffer())
+    const wRes = await callDshHandler(
+      safeDshHandler,
+      mockReq(method, '/domain-packs/smoke-fixture-pack/index.html', { origin: 'null' }),
+    )
+    assert.equal(dRes.status, 403, `Desktop safeMode ${method} must return 403`)
+    assert.equal(wRes.status, 403, `dsh safeMode ${method} must return 403`)
+    if (method === 'HEAD') {
+      assert.equal(dBody.length, 0)
+      assert.equal(wRes.body.length, 0)
+    } else {
+      assert.deepEqual(JSON.parse(dBody.toString('utf8')), { error: 'safe_mode_active' })
+      assert.deepEqual(JSON.parse(wRes.body.toString('utf8')), { error: 'safe_mode_active' })
     }
   }
 })

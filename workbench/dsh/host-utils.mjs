@@ -3,8 +3,11 @@
  * for `workbench/dsh/` route and tool modules.
  */
 import { spawn } from 'node:child_process'
-import { lstat, realpath, stat } from 'node:fs/promises'
-import { extname, resolve, sep } from 'node:path'
+import { extname } from 'node:path'
+import {
+  DEFAULT_SYMLINK_POLICY,
+  resolveConfinedPath,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 
 const DEFAULT_MAX_PATH_LENGTH = 1024
 export const DEFAULT_MAX_JSON_BODY = 2 * 1024 * 1024
@@ -568,57 +571,49 @@ export async function resolveSafeWorkspaceFile(workspaceRoot, relativePath, opti
     fieldName = 'workspace path',
     allowedExtensions = null,
     maxLength = DEFAULT_MAX_PATH_LENGTH,
+    symlinkPolicy = DEFAULT_SYMLINK_POLICY,
   } = options
 
   const { normalizedPath, segments } = Array.isArray(relativePath)
     ? { normalizedPath: relativePath.join('/'), segments: relativePath }
     : normalizeRelativeWorkspacePath(relativePath, { fieldName, allowedExtensions, maxLength })
 
-  const wsStat = await stat(workspaceRoot).catch(() => null)
-  if (!wsStat?.isDirectory()) {
-    failHostRoute(404, `workspace directory unavailable for ${fieldName}`)
-  }
-  const workspaceReal = await realpath(workspaceRoot)
-
-  let cur = workspaceReal
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]
-    const next = resolve(cur, seg)
-    if (next !== cur + sep + seg) {
-      failHostRoute(403, `${fieldName} contains invalid path segment`)
+  const resolved = await resolveConfinedPath({
+    rootDir: workspaceRoot,
+    segments,
+    symlinkPolicy,
+    expect: 'file',
+    allowRootSelf: false,
+    allowMissing: false,
+  })
+  if (!resolved.ok) {
+    if (resolved.reason === 'invalid_policy') {
+      failHostRoute(400, `invalid symlink policy for ${fieldName}`)
     }
-    let st
-    try {
-      st = await lstat(next)
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        failHostRoute(404, `${fieldName} not found inside workspace: ${normalizedPath}`)
-      }
-      throw error
+    if (resolved.reason === 'root_not_found') {
+      failHostRoute(404, `workspace directory unavailable for ${fieldName}`)
     }
-    if (st.isSymbolicLink()) {
-      const linkReal = await realpath(next).catch(() => null)
-      if (!linkReal || !linkReal.startsWith(workspaceReal + sep)) {
-        failHostRoute(403, `${fieldName} symlink escapes workspace root: ${normalizedPath}`)
-      }
+    if (resolved.reason === 'unsafe_root') {
+      failHostRoute(403, `unsafe workspace directory for ${fieldName}`)
     }
-    cur = next
-  }
-
-  const targetReal = await realpath(cur).catch(error => {
-    if (error?.code === 'ENOENT') {
+    if (resolved.reason === 'not_found') {
       failHostRoute(404, `${fieldName} not found inside workspace: ${normalizedPath}`)
     }
-    throw error
-  })
-  if (!targetReal.startsWith(workspaceReal + sep)) {
+    if (resolved.reason === 'symlink') {
+      failHostRoute(403, `${fieldName} symlink rejected or escapes workspace root: ${normalizedPath}`)
+    }
+    if (resolved.reason === 'not_file') {
+      failHostRoute(400, `${fieldName} is not a regular file: ${normalizedPath}`)
+    }
     failHostRoute(403, `${fieldName} escapes workspace root: ${normalizedPath}`)
   }
-  const fileStat = await stat(targetReal)
-  if (!fileStat.isFile()) {
-    failHostRoute(400, `${fieldName} is not a regular file: ${normalizedPath}`)
+
+  return {
+    targetReal: resolved.targetReal,
+    workspaceReal: resolved.rootReal,
+    fileStat: resolved.stat,
+    normalizedPath,
   }
-  return { targetReal, workspaceReal, fileStat, normalizedPath }
 }
 
 export function inferSkillSource(skillPath) {

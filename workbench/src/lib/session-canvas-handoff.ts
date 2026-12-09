@@ -39,6 +39,11 @@ import { decodeGraph, type AnalysisChartCandidate, type WorkbenchNode } from './
 import { resolveNodeSessionId } from './node-action-policy.ts';
 import { referenceCanvasSession } from './session-associations.ts';
 import { rememberImportedSessionTitleForProject } from './session-copies.ts';
+import {
+  defaultPresentationModeStore,
+  enterStagePresentationForSlice,
+  type PresentationModeStore,
+} from './isolated-panel-coordinator.ts';
 import { sanitizeSharedFilterPatchValue } from './session-stage/stage-filtering.ts';
 import {
   useSessionStageStore,
@@ -140,6 +145,8 @@ export interface ReplayNodeViewOptions extends SessionCanvasHandoffPorts {
   presentationMode?: boolean;
   /** Optional sanitized notice shown in the Presentation Mode top strip. */
   presentationNotice?: string | null;
+  /** Optional isolated Presentation Mode store for testing (defaults to `defaultPresentationModeStore`). */
+  presentationStore?: PresentationModeStore;
 }
 
 export interface ReplayNodeViewResult {
@@ -1589,21 +1596,24 @@ export async function replayNodeViewInSessionMode(
     },
   );
 
+  const presentationStore = options.presentationStore ?? defaultPresentationModeStore;
   const after = workbenchStore.getState();
   const stillInReplayedSession = after.route === 'session'
     && after.sessionModeWorkspaceId === targetWorkspaceId;
   if (options.presentationMode === true && stillInReplayedSession) {
-    stageStore.getState().setPresentationMode(
+    const hasNotice = Object.prototype.hasOwnProperty.call(options, 'presentationNotice');
+    enterStagePresentationForSlice(
+      presentationStore,
       targetWorkspaceId,
-      true,
-      options.presentationNotice !== undefined
-        ? { notice: options.presentationNotice }
-        : undefined,
+      stageStore.getState().getWorkspaceSlice(targetWorkspaceId),
+      {
+        focusReport: (reportId) => stageStore.getState().focusReport(targetWorkspaceId, reportId),
+        ...(hasNotice ? { notice: options.presentationNotice } : {}),
+      },
     );
   } else if (options.presentationMode !== true) {
-    const slice = stageStore.getState().getWorkspaceSlice(targetWorkspaceId);
-    if (slice.presentationMode) {
-      stageStore.getState().setPresentationMode(targetWorkspaceId, false);
+    if (presentationStore.isActiveFor({ route: 'session', workspaceId: targetWorkspaceId })) {
+      presentationStore.exit();
     }
   }
 
@@ -1615,7 +1625,10 @@ export async function replayNodeViewInSessionMode(
     replayContext,
     status: replayResult.status,
     banner: replayResult.banner,
-    presentationMode: stageStore.getState().getWorkspaceSlice(targetWorkspaceId).presentationMode === true,
+    presentationMode: presentationStore.isActiveFor({
+      route: after.route,
+      workspaceId: targetWorkspaceId,
+    }),
   };
 }
 

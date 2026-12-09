@@ -8,6 +8,7 @@ import {
   type SessionQaRound,
 } from '../lib/session-qa-rounds.ts';
 import { useWorkbench } from '../store.ts';
+import { emitOpenDrawer } from '../lib/host-environment-port.ts';
 
 function buildEmptyAnswers(round: SessionQaRound): ResearchQuestionAnswer[] {
   return round.questions.map((q) => ({ id: q.id, selected: [], custom: '' }));
@@ -235,9 +236,7 @@ export function InlineSessionQaCard({
 
   const openQaDrawer = () => {
     useWorkbench.getState().select(nodeId);
-    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-      detail: { nodeId, tab: 'qa' },
-    }));
+    emitOpenDrawer({ nodeId, tab: 'qa' });
   };
 
   return (

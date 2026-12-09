@@ -12,8 +12,10 @@
     "dev": "vite",
     "lint": "eslint --max-warnings=0 src dsh && node ../scripts/lint_host_js.mjs",
     "typecheck": "tsc --noEmit",
+    "build:client": "node ./scripts/build_dsh_client.mjs",
+    "check:client": "node ./scripts/build_dsh_client.mjs --check",
     "build:bundle": "vite build",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && npm run build:client && vite build",
     "build:shell-css": "tailwindcss -i src/styles/shell-tailwind.css -o ../apps/desktop/shell/shell.css --minify",
     "test": "node --import ./src/lib/register-tsx-loader.mjs --test --test-timeout=30000 \"src/**/*.test.ts\""
   },

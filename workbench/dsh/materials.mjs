@@ -1,8 +1,14 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import {
+  HardenedLocalFsError,
+  SYMLINK_POLICIES,
+  atomicWriteFile,
+  resolveConfinedPath,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 import { PHYTORY_GITIGNORE_CONTENT } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import {
   HostRouteError,
@@ -180,37 +186,20 @@ async function resolveSafeWorkspaceDirectory(workspacePath, rawPath) {
     return { workspaceReal, dirReal: workspaceReal, normalizedPath: '' };
   }
   const { normalizedPath, segments } = normalizeRelativeWorkspacePath(trimmed, { fieldName: 'path' });
-  let cur = workspaceReal;
-  for (const seg of segments) {
-    const next = resolve(cur, seg);
-    if (next !== cur + sep + seg) fail(403, 'invalid directory segment');
-    let st;
-    try {
-      st = await lstat(next);
-    } catch (error) {
-      if (error?.code === 'ENOENT') fail(404, `directory not found: ${normalizedPath}`);
-      throw error;
-    }
-    if (st.isSymbolicLink()) {
-      const linkReal = await realpath(next).catch(() => null);
-      if (!linkReal || !linkReal.startsWith(workspaceReal + sep)) {
-        fail(403, `directory symlink escapes workspace root: ${normalizedPath}`);
-      }
-    }
-    cur = next;
-  }
-  const dirReal = await realpath(cur).catch(error => {
-    if (error?.code === 'ENOENT') fail(404, `directory not found: ${normalizedPath}`);
-    throw error;
+  const resolved = await resolveConfinedPath({
+    rootDir: workspaceReal,
+    segments,
+    symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
+    expect: 'directory',
+    allowRootSelf: true,
   });
-  if (dirReal !== workspaceReal && !dirReal.startsWith(workspaceReal + sep)) {
+  if (!resolved.ok) {
+    if (resolved.reason === 'not_found') fail(404, `directory not found: ${normalizedPath}`);
+    if (resolved.reason === 'not_directory') fail(400, `path is not a directory: ${normalizedPath}`);
+    if (resolved.reason === 'symlink') fail(403, `directory symlink escapes workspace root: ${normalizedPath}`);
     fail(403, `directory escapes workspace root: ${normalizedPath}`);
   }
-  const dirStat = await stat(dirReal);
-  if (!dirStat.isDirectory()) {
-    fail(400, `path is not a directory: ${normalizedPath}`);
-  }
-  return { workspaceReal, dirReal, normalizedPath };
+  return { workspaceReal, dirReal: resolved.targetReal, normalizedPath };
 }
 
 async function listWorkspaceTreeEntries(workspacePath, rawPath, { depth = 1, limit = 500 } = {}) {
@@ -386,10 +375,26 @@ async function ensurePhytoryRuntimeGitignore(workspaceReal) {
       .some(line => line.trim() === 'runtime/' || line.trim() === 'runtime');
     if (!ignoresRuntime) {
       const nextText = `${existingText.replace(/\s*$/u, '\n')}\nruntime/\n`;
-      await atomicWriteBytes(phytoryReal, '.gitignore', Buffer.from(nextText, 'utf8'));
+      await atomicWriteFile({
+        rootDir: phytoryReal,
+        segments: ['.gitignore'],
+        content: Buffer.from(nextText, 'utf8'),
+        mode: 0o644,
+        dirMode: 0o755,
+        syncDir: true,
+        allowMissingRoot: false,
+      });
     }
   } else {
-    await atomicWriteBytes(phytoryReal, '.gitignore', Buffer.from(PHYTORY_GITIGNORE_CONTENT, 'utf8'));
+    await atomicWriteFile({
+      rootDir: phytoryReal,
+      segments: ['.gitignore'],
+      content: Buffer.from(PHYTORY_GITIGNORE_CONTENT, 'utf8'),
+      mode: 0o644,
+      dirMode: 0o755,
+      syncDir: true,
+      allowMissingRoot: false,
+    });
   }
   return phytoryReal;
 }
@@ -402,37 +407,24 @@ async function ensurePhytoryRuntimeSubdir(workspaceReal, childName) {
 
 async function statSingleWorkspacePath(workspaceReal, rawPath, includeHash) {
   const { normalizedPath, segments } = normalizeRelativeWorkspacePath(rawPath, { fieldName: 'path' });
-  let cur = workspaceReal;
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i];
-    const next = resolve(cur, seg);
-    if (next !== cur + sep + seg) fail(403, 'invalid path segment');
-    let st;
-    try {
-      st = await lstat(next);
-    } catch (error) {
-      if (error?.code === 'ENOENT') {
-        return { path: normalizedPath, exists: false };
-      }
-      throw error;
-    }
-    if (st.isSymbolicLink()) {
-      const linkReal = await realpath(next).catch(() => null);
-      if (!linkReal || !linkReal.startsWith(workspaceReal + sep)) {
-        fail(403, `path symlink escapes workspace root: ${normalizedPath}`);
-      }
-    }
-    cur = next;
-  }
-  const targetReal = await realpath(cur).catch(error => {
-    if (error?.code === 'ENOENT') return null;
-    throw error;
+  const resolved = await resolveConfinedPath({
+    rootDir: workspaceReal,
+    segments,
+    symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
+    expect: 'any',
+    allowRootSelf: false,
   });
-  if (!targetReal) return { path: normalizedPath, exists: false };
-  if (!targetReal.startsWith(workspaceReal + sep)) {
+  if (!resolved.ok) {
+    if (resolved.reason === 'not_found') {
+      return { path: normalizedPath, exists: false };
+    }
+    if (resolved.reason === 'symlink') {
+      fail(403, `path symlink escapes workspace root: ${normalizedPath}`);
+    }
     fail(403, `path escapes workspace root: ${normalizedPath}`);
   }
-  const st = await stat(targetReal);
+  const targetReal = resolved.targetReal;
+  const st = resolved.stat;
   if (st.isDirectory()) {
     return {
       path: normalizedPath,
@@ -461,6 +453,7 @@ async function statSingleWorkspacePath(workspaceReal, rawPath, includeHash) {
 async function readBoundedWorkspaceSlice(workspacePath, rawPath, offset, length) {
   const { targetReal, fileStat, normalizedPath } = await resolveSafeWorkspaceFile(workspacePath, rawPath, {
     fieldName: 'path',
+    symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
   });
   const clampedOffset = Math.min(offset, fileStat.size);
   const available = Math.max(0, fileStat.size - clampedOffset);
@@ -591,45 +584,6 @@ async function ensureSafeSubdir(parentReal, childName) {
   return dirReal;
 }
 
-async function atomicWriteBytes(materialsReal, filename, bytes) {
-  const target = resolve(materialsReal, filename);
-  if (!target.startsWith(materialsReal + sep)) {
-    fail(403, 'target escapes .phytory/materials');
-  }
-  let existing = null;
-  try {
-    existing = await lstat(target);
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-    fail(403, 'unsafe target file');
-  }
-  const temp = resolve(materialsReal, `.${randomUUID()}.tmp`);
-  let handle;
-  try {
-    handle = await open(temp, 'wx', 0o644);
-    await handle.writeFile(bytes);
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
-    await rename(temp, target);
-    const dirHandle = await open(materialsReal, 'r');
-    try {
-      await dirHandle.sync();
-    } finally {
-      await dirHandle.close();
-    }
-  } finally {
-    if (handle) await handle.close().catch(() => {});
-    await unlink(temp).catch(() => {});
-  }
-  const writtenReal = await realpath(target);
-  if (!writtenReal.startsWith(materialsReal + sep)) {
-    fail(403, 'written file escapes .phytory/materials');
-  }
-}
-
 function validateWorkspaceReadPath(rawPath) {
   return normalizeRelativeWorkspacePath(rawPath, {
     fieldName: 'path',
@@ -640,6 +594,7 @@ function validateWorkspaceReadPath(rawPath) {
 async function readBoundedWorkspaceFile(workspacePath, segments) {
   const { targetReal, fileStat } = await resolveSafeWorkspaceFile(workspacePath, segments, {
     fieldName: 'path',
+    symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
   });
 
   const limit = Math.min(fileStat.size, MAX_WORKSPACE_READ_BYTES);
@@ -676,7 +631,15 @@ async function writeDeduplicatedImportBytes(targetDirReal, leafName, bytes, sha2
     }
   }
   if (!deduplicated) {
-    await atomicWriteBytes(targetDirReal, leafName, bytes);
+    await atomicWriteFile({
+      rootDir: targetDirReal,
+      segments: [leafName],
+      content: bytes,
+      mode: 0o644,
+      dirMode: 0o755,
+      syncDir: true,
+      allowMissingRoot: false,
+    });
   }
   return deduplicated;
 }
@@ -869,6 +832,7 @@ export function createMaterialsHandler(ctx, config = {}) {
         if (rawSourcePath && rawSourcePath.trim()) {
           const { targetReal, fileStat } = await resolveSafeWorkspaceFile(workspace.path, rawSourcePath, {
             fieldName: 'sourcePath',
+            symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
           });
           currentSha256 = await hashFileSha256(targetReal, fileStat.size);
           if (currentSha256 === null) {
@@ -953,7 +917,10 @@ export function createMaterialsHandler(ctx, config = {}) {
         let normalizedSourcePath = null;
         const workspace = resolveWorkspace(ctx, workspaceId);
         if (typeof body.sourcePath === 'string' && body.sourcePath.trim()) {
-          const checked = await resolveSafeWorkspaceFile(workspace.path, body.sourcePath, { fieldName: 'sourcePath' });
+          const checked = await resolveSafeWorkspaceFile(workspace.path, body.sourcePath, {
+            fieldName: 'sourcePath',
+            symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
+          });
           normalizedSourcePath = checked.normalizedPath;
         }
         const format = typeof body.format === 'string' && body.format.trim().length <= 32 && !CONTROL_CHAR_RE.test(body.format)
@@ -962,14 +929,30 @@ export function createMaterialsHandler(ctx, config = {}) {
         const workspaceReal = await resolveWorkspaceReal(workspace.path);
         const cacheReal = await ensurePhytoryRuntimeSubdir(workspaceReal, 'source-cache');
         const mdFilename = `${sourceSha256}.md`;
-        await atomicWriteBytes(cacheReal, mdFilename, contentBytes);
+        await atomicWriteFile({
+          rootDir: cacheReal,
+          segments: [mdFilename],
+          content: contentBytes,
+          mode: 0o644,
+          dirMode: 0o755,
+          syncDir: true,
+          allowMissingRoot: false,
+        });
         const metaObj = {
           sourceSha256,
           ...(normalizedSourcePath ? { sourcePath: normalizedSourcePath } : {}),
           ...(format ? { format } : {}),
           updatedAt: new Date().toISOString(),
         };
-        await atomicWriteBytes(cacheReal, `${sourceSha256}.meta.json`, Buffer.from(JSON.stringify(metaObj, null, 2), 'utf8'));
+        await atomicWriteFile({
+          rootDir: cacheReal,
+          segments: [`${sourceSha256}.meta.json`],
+          content: Buffer.from(JSON.stringify(metaObj, null, 2), 'utf8'),
+          mode: 0o644,
+          dirMode: 0o755,
+          syncDir: true,
+          allowMissingRoot: false,
+        });
         return send(res, 200, {
           workspaceId,
           sha256: sourceSha256,
@@ -997,28 +980,27 @@ export function createMaterialsHandler(ctx, config = {}) {
         const body = await readJsonBody(req, ALLOWED_OPEN_PATH_FIELDS);
         const workspaceId = validateWorkspaceId(body.workspaceId);
         const workspace = resolveWorkspace(ctx, workspaceId);
-        const workspaceStat = await stat(workspace.path).catch(() => null);
-        if (!workspaceStat?.isDirectory()) {
-          fail(404, 'workspace directory unavailable');
-        }
-        const workspaceReal = await realpath(workspace.path);
-        let targetReal = workspaceReal;
+        let segments = [];
         let normalizedPath = '.';
         if (typeof body.path === 'string' && body.path.trim() && body.path.trim() !== '.') {
           const parsed = normalizeRelativeWorkspacePath(body.path, { fieldName: 'path' });
           normalizedPath = parsed.normalizedPath;
-          const candidate = resolve(workspaceReal, ...parsed.segments);
-          if (candidate !== workspaceReal && !candidate.startsWith(workspaceReal + sep)) {
-            fail(403, 'target escapes workspace');
-          }
-          const st = await lstat(candidate).catch(() => null);
-          if (!st) fail(404, 'target path not found');
-          if (st.isSymbolicLink()) fail(403, 'symbolic links cannot be opened directly');
-          targetReal = await realpath(candidate);
-          if (targetReal !== workspaceReal && !targetReal.startsWith(workspaceReal + sep)) {
-            fail(403, 'target escapes workspace');
-          }
+          segments = parsed.segments;
         }
+        const resolved = await resolveConfinedPath({
+          rootDir: workspace.path,
+          segments,
+          symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+          expect: 'any',
+          allowRootSelf: true,
+        });
+        if (!resolved.ok) {
+          if (resolved.reason === 'root_not_found') fail(404, 'workspace directory unavailable');
+          if (resolved.reason === 'not_found') fail(404, 'target path not found');
+          if (resolved.reason === 'symlink') fail(403, 'symbolic links cannot be opened directly');
+          fail(403, 'target escapes workspace');
+        }
+        const targetReal = resolved.targetReal;
         if (typeof config.openPath === 'function') {
           await config.openPath(targetReal);
         } else {
@@ -1063,7 +1045,15 @@ export function createMaterialsHandler(ctx, config = {}) {
       const workspaceReal = await realpath(workspace.path);
       const phytoryReal = await ensureSafeSubdir(workspaceReal, '.phytory');
       const materialsReal = await ensureSafeSubdir(phytoryReal, 'materials');
-      await atomicWriteBytes(materialsReal, filename, bytes);
+      await atomicWriteFile({
+        rootDir: materialsReal,
+        segments: [filename],
+        content: bytes,
+        mode: 0o644,
+        dirMode: 0o755,
+        syncDir: true,
+        allowMissingRoot: false,
+      });
 
       return send(res, 200, {
         relativePath: `.phytory/materials/${filename}`,
@@ -1071,6 +1061,10 @@ export function createMaterialsHandler(ctx, config = {}) {
         workspaceId,
       });
     } catch (error) {
+      if (error instanceof HardenedLocalFsError) {
+        send(res, error.status, { error: error.message });
+        return;
+      }
       send(res, error instanceof HostRouteError ? error.status : 500, {
         error: error instanceof HostRouteError ? error.message : 'material excerpt persistence failed',
       }, error instanceof HostRouteError ? error.headers : {});

@@ -54,6 +54,11 @@ const harnessPromise = loadPortalAwareTsxHarness(`
   import { useWorkbench } from '../store.ts';
   import { rememberCanvasWorkspace } from './canvas-workspace-selection.ts';
   import { emptyHistory } from './history.ts';
+  import {
+    createInMemoryHostEnvironmentPort,
+    withHostEnvironmentPort,
+  } from './host-environment-port.ts';
+  import { createInMemoryMaterialsHost } from './materials/host.ts';
   import { computeNextZoomTier, tierLabel } from './zoom.ts';
 
   function withBrowserMock(workspaces, fn) {
@@ -160,7 +165,10 @@ const harnessPromise = loadPortalAwareTsxHarness(`
   }
 
   export function renderSettingsStates() {
-    const emptyWorkspacesHtml = withBrowserMock([], () => withWorkbenchSsrState({
+    const emptyEnv = createInMemoryHostEnvironmentPort({
+      materialsHost: createInMemoryMaterialsHost({ workspaces: [] }),
+    });
+    const emptyWorkspacesHtml = withHostEnvironmentPort(emptyEnv, () => withWorkbenchSsrState({
       ready: true,
       source: 'project',
       projectId: 'proj-settings',
@@ -171,26 +179,28 @@ const harnessPromise = loadPortalAwareTsxHarness(`
       nodes: [],
       edges: [],
       history: emptyHistory(),
-    }, () => renderToStaticMarkup(React.createElement(SettingsRoute))));
+    }, () => renderToStaticMarkup(React.createElement(SettingsRoute, { env: emptyEnv }))));
 
-    const populatedWorkspacesHtml = withBrowserMock(
-      [{ workspaceId: 'ws-rice', title: '水稻耐盐工作区', rootPath: '/tmp/ws-rice' }],
-      () => {
-        rememberCanvasWorkspace('proj-settings', 'ws-rice');
-        return withWorkbenchSsrState({
-          ready: true,
-          source: 'project',
-          projectId: 'proj-settings',
-          projectName: '设置页测试',
-          locale: 'zh',
-          agentModel: 'harness/agent',
-          agentReasoningEffort: '',
-          nodes: [],
-          edges: [],
-          history: emptyHistory(),
-        }, () => renderToStaticMarkup(React.createElement(SettingsRoute)));
-      },
-    );
+    const populatedEnv = createInMemoryHostEnvironmentPort({
+      materialsHost: createInMemoryMaterialsHost({
+        workspaces: [{ workspaceId: 'ws-rice', title: '水稻耐盐工作区', path: '/tmp/ws-rice' }],
+      }),
+    });
+    const populatedWorkspacesHtml = withHostEnvironmentPort(populatedEnv, () => {
+      rememberCanvasWorkspace('proj-settings', 'ws-rice');
+      return withWorkbenchSsrState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-settings',
+        projectName: '设置页测试',
+        locale: 'zh',
+        agentModel: 'harness/agent',
+        agentReasoningEffort: '',
+        nodes: [],
+        edges: [],
+        history: emptyHistory(),
+      }, () => renderToStaticMarkup(React.createElement(SettingsRoute, { env: populatedEnv })));
+    });
 
     return { emptyWorkspacesHtml, populatedWorkspacesHtml };
   }

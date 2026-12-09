@@ -1,7 +1,7 @@
 /**
  * Disk persistence for domain packs: immutable versioned extraction under
- * packages/<packId>/versions/<semver>/, N-1 retention in state.json,
- * independent dataset bindings in bindings.json, and safe isolated panel reads.
+ * packages/<packId>/versions/<semver>/, N-1 retention in state.json, and
+ * independent dataset bindings in bindings.json.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -15,25 +15,22 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { extname, isAbsolute, join, resolve, sep } from 'node:path';
-import {
-  CONFINED_MEDIA_MAX_BYTES,
-  PANEL_MIME_TYPES,
-} from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
-import { readConfinedRootAsset } from '../../../../packages/workbench-protocols/src/confined-asset-fs.mjs';
+import { isAbsolute, join, resolve, sep } from 'node:path';
 import { DOMAIN_INDEX_MAX_BYTES } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { parseMarkdownFrontmatter } from '../../../../packages/workbench-protocols/src/frontmatter.mjs';
+import {
+  SYMLINK_POLICIES,
+  assertNoSymlinkFileTarget,
+  atomicWriteJsonFile,
+  readConfinedFile,
+  resolveConfinedPath,
+} from '../../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 import {
   PACK_ID_RE,
   parseIntegrityManifest,
   sha256Hex,
   validateManifestAndIndexes,
 } from './manifest-validator.mjs';
-import {
-  atomicWriteJson,
-  readConfinedAsset,
-  resolveConfinedFile,
-} from '../fs-utils.mjs';
 import { validateArchiveEntryPath } from './zip-archive.mjs';
 
 function sha256FileStream(filePath) {
@@ -48,8 +45,6 @@ function sha256FileStream(filePath) {
 
 const STATE_SCHEMA_VERSION = 1;
 
-export { PANEL_MIME_TYPES, readConfinedRootAsset };
-
 export class PackManagerError extends Error {
   constructor(code, message) {
     super(message);
@@ -58,22 +53,20 @@ export class PackManagerError extends Error {
   }
 }
 
-export { atomicWriteJson };
-
 async function readJsonSafe(filePath, fallback) {
   if (!existsSync(filePath)) return fallback;
   try {
-    const lst = await lstat(filePath);
-    if (lst.isSymbolicLink() || !lst.isFile()) {
-      throw new PackManagerError('ERR_UNSAFE_STATE_FILE', `Refusing symlink state file: ${filePath}`);
-    }
-    const parsed = JSON.parse(await readFile(filePath, 'utf8'));
+    const checked = await assertNoSymlinkFileTarget(filePath);
+    const parsed = JSON.parse(await readFile(checked.targetPath, 'utf8'));
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed;
     }
     return fallback;
   } catch (err) {
     if (err instanceof PackManagerError) throw err;
+    if (err?.name === 'HardenedLocalFsError') {
+      throw new PackManagerError('ERR_UNSAFE_STATE_FILE', `Refusing symlink state file: ${filePath}`);
+    }
     return fallback;
   }
 }
@@ -96,9 +89,14 @@ export async function loadPacksState(packagesDir) {
 
 export async function savePacksState(packagesDir, state) {
   const stateFile = join(resolve(packagesDir), 'state.json');
-  await atomicWriteJson(stateFile, {
-    schemaVersion: STATE_SCHEMA_VERSION,
-    packs: state.packs || {},
+  await atomicWriteJsonFile({
+    filePath: stateFile,
+    value: {
+      schemaVersion: STATE_SCHEMA_VERSION,
+      packs: state.packs || {},
+    },
+    mode: 0o600,
+    dirMode: 0o700,
   });
 }
 
@@ -116,9 +114,14 @@ export async function loadPackBindings(packagesDir) {
 
 export async function savePackBindings(packagesDir, bindingsState) {
   const bindingsFile = join(resolve(packagesDir), 'bindings.json');
-  await atomicWriteJson(bindingsFile, {
-    schemaVersion: STATE_SCHEMA_VERSION,
-    bindings: bindingsState.bindings || {},
+  await atomicWriteJsonFile({
+    filePath: bindingsFile,
+    value: {
+      schemaVersion: STATE_SCHEMA_VERSION,
+      bindings: bindingsState.bindings || {},
+    },
+    mode: 0o600,
+    dirMode: 0o700,
   });
 }
 
@@ -128,11 +131,16 @@ async function readVerifiedPackFileBuffer(versionDir, realVersionDir, relPath, i
   if (!fullPath.startsWith(versionDir + sep)) {
     throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file escapes version root: ${cleanRel}`);
   }
-  const confined = await readConfinedAsset(realVersionDir, cleanRel, { resolvedRoot: realVersionDir });
+  const confined = await readConfinedFile({
+    rootDir: realVersionDir,
+    relativePath: cleanRel,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    allowLeadingSlash: true,
+  });
   if (confined.status === 404) {
     throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file missing on disk: ${cleanRel}`);
   }
-  if (confined.status !== 200) {
+  if (!confined.ok) {
     throw new PackManagerError('ERR_MANIFEST_INVALID', `Pack file is unsafe or not a regular file: ${cleanRel}`);
   }
   const buf = confined.body;
@@ -169,10 +177,12 @@ export async function readInstalledPackMetadata(packagesDir, packId, version) {
   let integrityMap = null;
   const integrityPath = join(versionDir, 'integrity.sha256');
   if (existsSync(integrityPath)) {
-    const confinedIntegrity = await readConfinedAsset(realVersionDir, 'integrity.sha256', {
-      resolvedRoot: realVersionDir,
+    const confinedIntegrity = await readConfinedFile({
+      rootDir: realVersionDir,
+      relativePath: 'integrity.sha256',
+      symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
     });
-    if (confinedIntegrity.status !== 200) {
+    if (!confinedIntegrity.ok) {
       throw new PackManagerError('ERR_INTEGRITY_INVALID', `integrity.sha256 is unsafe or not a regular file: ${integrityPath}`);
     }
     integrityMap = parseIntegrityManifest(confinedIntegrity.body.toString('utf8'));
@@ -378,20 +388,26 @@ async function resolveConfinedDatasetFile(dirRoot, realDirRoot, rawRelPath, labe
   }
   let confined;
   try {
-    confined = await resolveConfinedFile(realDirRoot, clean, { resolvedRoot: realDirRoot });
+    confined = await resolveConfinedPath({
+      rootDir: realDirRoot,
+      relativePath: clean,
+      symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+      expect: 'file',
+      allowLeadingSlash: true,
+    });
   } catch {
     return { ok: false, status: 'data_missing', reason: `Missing ${label.toLowerCase()}: ${clean}` };
   }
   if (confined.status === 404) {
     return { ok: false, status: 'data_missing', reason: `Missing ${label.toLowerCase()}: ${clean}` };
   }
-  if (confined.status !== 200) {
+  if (!confined.ok) {
     if (confined.reason === 'escape') {
       return { ok: false, status: 'data_mismatch', reason: `${label} escapes dataset root: ${clean}` };
     }
     return { ok: false, status: 'data_missing', reason: `${label} invalid: ${clean}` };
   }
-  return { ok: true, clean, target: confined.target };
+  return { ok: true, clean, target: confined.targetReal };
 }
 
 export async function validateDatasetRequirement(requirement, binding) {
@@ -498,31 +514,4 @@ export async function validateDatasetRequirement(requirement, binding) {
     resolvedPath: realDirRoot,
     schemaVersion: extractedSchemaVersion,
   };
-}
-
-export async function resolveSafePackAsset({ versionDir, panelSubdir = 'panel', relPath }) {
-  if (typeof relPath !== 'string' || !relPath.trim()) return null;
-  let cleanRel;
-  try {
-    cleanRel = validateArchiveEntryPath(relPath.trim(), { allowDirectory: false }).path;
-  } catch {
-    return null;
-  }
-  const segments = cleanRel.split('/').filter(Boolean);
-  if (segments.length === 0 || segments.some((seg) => seg.startsWith('.'))) return null;
-  const ext = extname(segments[segments.length - 1]).toLowerCase();
-  if (!Object.hasOwn(PANEL_MIME_TYPES, ext)) return null;
-
-  const panelRoot = resolve(versionDir, panelSubdir);
-  if (!existsSync(panelRoot)) return null;
-
-  const asset = await readConfinedRootAsset({
-    rootDir: panelRoot,
-    segments,
-    mimeType: PANEL_MIME_TYPES[ext],
-    maxBytes: CONFINED_MEDIA_MAX_BYTES,
-    headOnly: false,
-  });
-  if (!asset.ok) return null;
-  return { body: asset.body, mimeType: asset.mimeType };
 }

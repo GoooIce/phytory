@@ -4,6 +4,12 @@ import type {
   DomainModeStaticCapabilities,
   DomainQuickTaskDef,
 } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import {
+  BUILTIN_DOMAIN_PRESET_IDS,
+  normalizeDatasetSlotList,
+  projectPublicDomainMode,
+  projectPublicExtensionMetadata,
+} from '../../../packages/workbench-protocols/src/domain-pack-projection.mjs';
 import type {
   DomainReportPresetDef,
   DomainStageActionDef,
@@ -251,23 +257,21 @@ function rebuildDerivedSnapshots(): void {
   for (const ext of registeredExtensions) {
     if (Array.isArray(ext.composedViewBlocks)) blocks.push(...ext.composedViewBlocks);
     if (Array.isArray(ext.draftForms)) forms.push(...ext.draftForms);
-    if (ext.domainMode && typeof ext.domainMode.presetId === 'string' && ext.domainMode.presetId.trim()) {
-      const presetId = ext.domainMode.presetId.trim();
-      if (!BUILTIN_PRESET_IDS.has(presetId) && !seenDomainModePresets.has(presetId)) {
-        seenDomainModePresets.add(presetId);
-        const quickTasks = Array.isArray(ext.quickTasks) ? ext.quickTasks : [];
-        domainModes.push({
-          packId: ext.id,
-          presetId,
-          name: ext.domainMode.name,
-          description: ext.domainMode.description,
-          ...(typeof ext.domainMode.order === 'number' ? { order: ext.domainMode.order } : {}),
-          basePreset: ext.domainMode.basePreset === 'ptc' ? 'ptc' : 'standard',
-          skillMounting: ext.domainMode.skillMounting === 'static' ? 'static' : 'dynamic',
-          capabilities: normalizeStaticCapabilities(ext.capabilities, quickTasks),
-          quickTasks,
-        });
-      }
+    const publicDomainMode = projectPublicDomainMode(ext.domainMode);
+    if (publicDomainMode && !seenDomainModePresets.has(publicDomainMode.presetId)) {
+      seenDomainModePresets.add(publicDomainMode.presetId);
+      const quickTasks = Array.isArray(ext.quickTasks) ? ext.quickTasks : [];
+      domainModes.push({
+        packId: ext.id,
+        presetId: publicDomainMode.presetId,
+        name: publicDomainMode.name,
+        description: publicDomainMode.description,
+        ...(publicDomainMode.order !== undefined ? { order: publicDomainMode.order } : {}),
+        basePreset: publicDomainMode.basePreset,
+        skillMounting: publicDomainMode.skillMounting,
+        capabilities: normalizeStaticCapabilities(ext.capabilities, quickTasks),
+        quickTasks,
+      });
     }
     if (Array.isArray(ext.reportPresets)) {
       for (const rawPreset of ext.reportPresets) {
@@ -360,6 +364,10 @@ export function getDomainExtensions(): readonly DomainExtensionDescriptor[] {
   return registeredExtensions;
 }
 
+export function subscribeDomainExtensions(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 export function useDomainExtensions(): readonly DomainExtensionDescriptor[] {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
@@ -390,20 +398,6 @@ export function resolveLedgerTabRoute(
   if (visibleLedgerRoutes.some((item) => item.id === route)) return route;
   if (visibleLedgerRoutes.some((item) => item.id === rememberedRoute)) return rememberedRoute;
   return visibleLedgerRoutes.length > 0 ? String(visibleLedgerRoutes[0].id) : '';
-}
-
-function normalizeDatasetSlotList(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    if (typeof item !== 'string') continue;
-    const clean = item.trim();
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    out.push(clean);
-  }
-  return out;
 }
 
 /**
@@ -579,7 +573,7 @@ export function getDomainSlashSkills(): readonly DomainSlashSkillDescriptor[] {
   return skills;
 }
 
-const BUILTIN_PRESET_IDS = new Set(['standard', 'ptc', 'minimal', 'cordis']);
+const BUILTIN_PRESET_IDS = new Set(BUILTIN_DOMAIN_PRESET_IDS);
 
 export function getDomainModeForPreset(presetId: string | undefined | null): (DomainModeConfig & {
   packId: string;
@@ -741,7 +735,6 @@ interface HostExtensionEntry {
   id?: unknown;
   name?: unknown;
   extensionModuleUrl?: unknown;
-  descriptor?: unknown;
   ledgerRoutes?: unknown;
   slashSkills?: unknown;
   domainMode?: unknown;
@@ -816,75 +809,43 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
     if (!isObject(rawEntry)) continue;
     const entry = rawEntry as HostExtensionEntry;
     let hostMetadataPatch: Partial<DomainExtensionDescriptor> | null = null;
-    if (isObject(entry.descriptor) && typeof entry.descriptor.id === 'string') {
-      const mergedDescriptor: Record<string, unknown> = { ...entry.descriptor };
-      if (!isObject(mergedDescriptor.domainMode) && isObject(entry.domainMode)) {
-        mergedDescriptor.domainMode = entry.domainMode;
-      }
-      if (!isObject(mergedDescriptor.capabilities) && isObject(entry.capabilities)) {
-        mergedDescriptor.capabilities = entry.capabilities;
-      }
-      if (!Array.isArray(mergedDescriptor.quickTasks) && Array.isArray(entry.quickTasks)) {
-        mergedDescriptor.quickTasks = entry.quickTasks;
-      }
-      if (!Array.isArray(mergedDescriptor.reportPresets) && Array.isArray(entry.reportPresets)) {
-        mergedDescriptor.reportPresets = entry.reportPresets;
-      }
-      if (!Array.isArray(mergedDescriptor.stageActions) && Array.isArray(entry.stageActions)) {
-        mergedDescriptor.stageActions = entry.stageActions;
-      }
-      if (!Array.isArray(mergedDescriptor.stageViews) && Array.isArray(entry.stageViews)) {
-        mergedDescriptor.stageViews = entry.stageViews;
-      }
-      const reqSlots = normalizeDatasetSlotList(entry.requiredDatasetSlots ?? mergedDescriptor.requiredDatasetSlots);
-      const boundSlots = normalizeDatasetSlotList(entry.boundDatasetSlots ?? mergedDescriptor.boundDatasetSlots);
-      const missingSlots = normalizeDatasetSlotList(entry.missingDatasetSlots ?? mergedDescriptor.missingDatasetSlots);
-      mergedDescriptor.requiredDatasetSlots = reqSlots.length > 0 ? reqSlots : undefined;
-      mergedDescriptor.boundDatasetSlots = boundSlots.length > 0 ? boundSlots : undefined;
-      mergedDescriptor.missingDatasetSlots = missingSlots.length > 0 ? missingSlots : undefined;
-      const typed = mergedDescriptor as unknown as DomainExtensionDescriptor;
-      hostMetadataPatch = typed;
-      mergeHostExtensionDescriptor(typed);
-      if (typed.domainMode?.presetId) hydratedDomainModePackIds.add(typed.id.trim());
-    } else if (typeof entry.id === 'string' && entry.id.trim() !== '') {
-      const flatLedgerRoutes = Array.isArray(entry.ledgerRoutes)
-        ? entry.ledgerRoutes.filter((r): r is DomainLedgerRouteDescriptor => isObject(r) && typeof r.id === 'string')
-        : [];
-      const flatSlashSkills = Array.isArray(entry.slashSkills)
-        ? entry.slashSkills.filter(
-            (s): s is string | DomainSlashSkillDescriptor =>
-              (typeof s === 'string' && s.trim() !== '') || (isObject(s) && typeof s.name === 'string' && s.name.trim() !== ''),
-          )
-        : [];
-      const reqSlots = normalizeDatasetSlotList(entry.requiredDatasetSlots);
-      const boundSlots = normalizeDatasetSlotList(entry.boundDatasetSlots);
-      const missingSlots = normalizeDatasetSlotList(entry.missingDatasetSlots);
+    const projected = projectPublicExtensionMetadata(entry, {
+      requirePackIdPattern: false,
+      ledgerRoutesObjectsOnly: true,
+      includeEmptyBaseFields: false,
+      includeDatasetSlots: true,
+    });
+    if (projected) {
       const hasFlatMetadata =
-        flatLedgerRoutes.length > 0
-        || flatSlashSkills.length > 0
-        || Array.isArray(entry.reportPresets)
-        || Array.isArray(entry.stageActions)
-        || Array.isArray(entry.stageViews)
-        || isObject(entry.domainMode)
-        || Array.isArray(entry.quickTasks)
-        || reqSlots.length > 0
-        || boundSlots.length > 0
-        || missingSlots.length > 0;
+        (projected.ledgerRoutes?.length ?? 0) > 0
+        || (projected.slashSkills?.length ?? 0) > 0
+        || (projected.reportPresets?.length ?? 0) > 0
+        || (projected.stageActions?.length ?? 0) > 0
+        || (projected.stageViews?.length ?? 0) > 0
+        || Boolean(projected.domainMode)
+        || (projected.quickTasks?.length ?? 0) > 0
+        || (projected.requiredDatasetSlots?.length ?? 0) > 0
+        || (projected.boundDatasetSlots?.length ?? 0) > 0
+        || (projected.missingDatasetSlots?.length ?? 0) > 0;
       if (hasFlatMetadata) {
         const typed: DomainExtensionDescriptor = {
-          id: entry.id.trim(),
-          ...(typeof entry.name === 'string' && entry.name.trim() ? { name: entry.name.trim() } : {}),
-          ...(flatLedgerRoutes.length > 0 ? { ledgerRoutes: flatLedgerRoutes } : {}),
-          ...(flatSlashSkills.length > 0 ? { slashSkills: flatSlashSkills } : {}),
-          ...(isObject(entry.domainMode) ? { domainMode: entry.domainMode as unknown as DomainModeConfig } : {}),
-          ...(isObject(entry.capabilities) ? { capabilities: entry.capabilities as unknown as DomainModeStaticCapabilities } : {}),
-          ...(Array.isArray(entry.quickTasks) ? { quickTasks: entry.quickTasks as DomainQuickTaskDef[] } : {}),
-          ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
-          ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
-          ...(Array.isArray(entry.stageViews) ? { stageViews: entry.stageViews as StageViewDef[] } : {}),
-          requiredDatasetSlots: reqSlots.length > 0 ? reqSlots : undefined,
-          boundDatasetSlots: boundSlots.length > 0 ? boundSlots : undefined,
-          missingDatasetSlots: missingSlots.length > 0 ? missingSlots : undefined,
+          id: projected.id,
+          ...(projected.name ? { name: projected.name } : {}),
+          ...(projected.ledgerRoutes?.length
+            ? { ledgerRoutes: projected.ledgerRoutes as unknown as DomainLedgerRouteDescriptor[] }
+            : {}),
+          ...(projected.slashSkills?.length
+            ? { slashSkills: projected.slashSkills as unknown as (string | DomainSlashSkillDescriptor)[] }
+            : {}),
+          ...(projected.domainMode ? { domainMode: projected.domainMode } : {}),
+          ...(projected.capabilities ? { capabilities: projected.capabilities } : {}),
+          ...(projected.quickTasks?.length ? { quickTasks: projected.quickTasks } : {}),
+          ...(projected.reportPresets?.length ? { reportPresets: projected.reportPresets } : {}),
+          ...(projected.stageActions?.length ? { stageActions: projected.stageActions } : {}),
+          ...(projected.stageViews?.length ? { stageViews: projected.stageViews } : {}),
+          requiredDatasetSlots: projected.requiredDatasetSlots?.length ? projected.requiredDatasetSlots : undefined,
+          boundDatasetSlots: projected.boundDatasetSlots?.length ? projected.boundDatasetSlots : undefined,
+          missingDatasetSlots: projected.missingDatasetSlots?.length ? projected.missingDatasetSlots : undefined,
         };
         hostMetadataPatch = typed;
         mergeHostExtensionDescriptor(typed);
@@ -931,26 +892,14 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
   for (const rawMode of rawModes) {
     if (!isObject(rawMode)) continue;
     const packId = typeof rawMode.packId === 'string' ? rawMode.packId.trim() : '';
-    const presetId = typeof rawMode.presetId === 'string' ? rawMode.presetId.trim() : '';
-    const name = typeof rawMode.name === 'string' ? rawMode.name.trim() : '';
-    if (!packId || !presetId || !name || hydratedDomainModePackIds.has(packId)) continue;
-    const description = typeof rawMode.description === 'string' ? rawMode.description.trim() : '';
-    const order = typeof rawMode.order === 'number' && Number.isFinite(rawMode.order) ? rawMode.order : undefined;
-    const basePreset = rawMode.basePreset === 'ptc' ? 'ptc' : 'standard';
-    const skillMounting = rawMode.skillMounting === 'static' ? 'static' : 'dynamic';
+    const publicMode = projectPublicDomainMode(rawMode);
+    if (!packId || !publicMode || hydratedDomainModePackIds.has(packId)) continue;
     const quickTasks = Array.isArray(rawMode.quickTasks) ? rawMode.quickTasks as DomainQuickTaskDef[] : [];
     const existing = registeredExtensions.find((ext) => ext.id === packId);
     mergeHostExtensionDescriptor({
       id: packId,
-      name: existing?.name ?? (typeof rawMode.packName === 'string' && rawMode.packName.trim() ? rawMode.packName.trim() : name),
-      domainMode: {
-        presetId,
-        name,
-        description,
-        ...(order !== undefined ? { order } : {}),
-        basePreset,
-        skillMounting,
-      },
+      name: existing?.name ?? (typeof rawMode.packName === 'string' && rawMode.packName.trim() ? rawMode.packName.trim() : publicMode.name),
+      domainMode: publicMode,
       ...(isObject(rawMode.capabilities)
         ? { capabilities: rawMode.capabilities as unknown as DomainModeStaticCapabilities }
         : {}),

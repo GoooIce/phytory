@@ -2,11 +2,6 @@ import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import {
-  addPendingRedactionExtraTerm,
-  createPendingLocalRedactionState,
-  removePendingRedactionExtraTerm,
-} from '../components/useLocalRedactionGate.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
@@ -18,9 +13,10 @@ interface LocalRedactionUiHarness {
     audienceExportDefaultHtml: string;
   };
   renderSessionChatPaneRedaction: () => {
-    composerToggleHtml: string;
-    composerAutoArmedPreviewHtml: string;
-    retryRecoveredHtml: string;
+    sessionPaneHtml: string;
+    autoArmedToggleHtml: string;
+    autoArmedPreviewHtml: string;
+    retryRecoveredToggleHtml: string;
     recoveredFromQuickTaskFailure: {
       draft: string;
       manualRedactionGate: boolean;
@@ -43,7 +39,8 @@ interface LocalRedactionUiHarness {
     };
   };
   renderCanvasDraftRedaction: () => {
-    canvasToggleHtml: string;
+    canvasAutoArmedHtml: string;
+    canvasQueuedLockedHtml: string;
     canvasPreviewHtml: string;
   };
   renderAudienceExportSurface: () => {
@@ -81,12 +78,12 @@ const harnessPromise = (async () => {
     contents: `
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
-      import { evaluateLocalRedactionGate } from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
       import {
         AudienceExportMediaOptIn,
         LocalRedactionGatePreview,
+        LocalRedactionGateToggle,
       } from '../components/LocalRedactionGatePreview.tsx';
-      import { SessionChatPane, recoverSessionComposerAfterTurnError, resolveSessionSendRedactionRequirement } from '../session/SessionChatPane.tsx';
+      import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { ReportFocusedView } from '../session/ReportFocusedView.tsx';
       import { WorkspaceReportStage } from '../session/WorkspaceReportStage.tsx';
       import { buildAudienceExportBrief } from '../session/audience-export.ts';
@@ -95,13 +92,39 @@ const harnessPromise = (async () => {
       import { prepareCanvasDraft } from './canvas-drafts.ts';
       import { setPendingQuickTaskForDraft, clearPendingQuickTaskForDraft } from './domain-mode-mounting.ts';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
+      import {
+        collectCanvasWiredRedactionSources,
+        confirmPendingLocalRedactionPreview,
+        openPendingLocalRedactionPreview,
+        prepareQueuedRedactionGate,
+        recoverComposerRedactionAfterError,
+        resolveComposerRedactionRequirement,
+        resolveComposerRedactionToggleState,
+        updatePendingLocalRedactionExtraTerms,
+      } from './local-redaction-policy.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
+      import {
+        resetSessionComposerDrafts,
+        setSessionComposerDraft,
+      } from './session-draft-store.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
+      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 
       export function renderSessionChatPaneRedaction() {
         clearDomainExtensions();
         useSessionStageStore.getState().reset();
+        const quickTasks = [
+          {
+            id: 'qt-redacted-brief',
+            group: 'diagnostics',
+            groupLabel: '诊断核查',
+            title: '脱敏摘要核查',
+            displayPrompt: '请整理脱敏记录',
+            inputMode: 'data' as const,
+            redactionGate: true,
+          },
+        ];
         registerDomainExtension({
           id: 'neutral-redact-pack',
           name: '中性脱敏测试包',
@@ -112,17 +135,7 @@ const harnessPromise = (async () => {
             basePreset: 'standard',
             skillMounting: 'dynamic',
           },
-          quickTasks: [
-            {
-              id: 'qt-redacted-brief',
-              group: 'diagnostics',
-              groupLabel: '诊断核查',
-              title: '脱敏摘要核查',
-              displayPrompt: '请整理脱敏记录',
-              inputMode: 'data',
-              redactionGate: true,
-            },
-          ],
+          quickTasks,
         });
         const wbPatch = {
           ready: true,
@@ -144,96 +157,121 @@ const harnessPromise = (async () => {
           init[k] = current[k];
         }
         try {
-          const composerToggleHtml = renderToStaticMarkup(
+          // Real production store seam (no deleted test-only initialDraft or redaction props)
+          setSessionComposerDraft('ws-redact', null, '姓名：张明 手机号：13812345678 @scans/raw.png');
+          const sessionPaneHtml = renderToStaticMarkup(
             React.createElement(SessionChatPane, {
               workspaceId: 'ws-redact',
               sessionId: null,
               locale: 'zh',
               onSelectSession: () => {},
               onSendTurnToCanvas: () => {},
-              initialDraft: '姓名：张明 手机号：13812345678 @scans/raw.png',
-              initialRedactionGateEnabled: true,
             }),
           );
 
-          const composerAutoArmedPreviewHtml = renderToStaticMarkup(
-            React.createElement(SessionChatPane, {
-              workspaceId: 'ws-redact',
-              sessionId: null,
-              locale: 'zh',
-              onSelectSession: () => {},
-              onSendTurnToCanvas: () => {},
-              initialDraft: '请整理脱敏记录：姓名：张明 手机号：13812345678 @scans/raw.png',
-              initialQuickTaskId: 'qt-redacted-brief',
-              initialPendingRedactionOpen: true,
-            }),
-          );
-
-          const quickTasks = [
-            {
-              id: 'qt-redacted-brief',
-              group: 'diagnostics',
-              groupLabel: '诊断核查',
-              title: '脱敏摘要核查',
-              displayPrompt: '请整理脱敏记录',
-              inputMode: 'data' as const,
-              redactionGate: true,
-            },
-          ];
           const rawRetryDraft = '请整理脱敏记录：姓名：张明 手机号：13812345678 @scans/raw.png';
-          const recoveredFromQuickTaskFailure = recoverSessionComposerAfterTurnError({
+          const autoToggle = resolveComposerRedactionToggleState({
+            manualRedactionGate: false,
+            pendingQuickTaskId: 'qt-redacted-brief',
+            activeQuickTasks: quickTasks,
+          });
+          const autoArmedToggleHtml = renderToStaticMarkup(
+            React.createElement(LocalRedactionGateToggle, {
+              scope: 'session',
+              locale: 'zh',
+              enabled: autoToggle.enabled,
+              autoArmed: autoToggle.autoArmed,
+              onToggle: () => {},
+            }),
+          );
+
+          const sendReq = resolveComposerRedactionRequirement({
+            manualRedactionGate: false,
+            pendingQuickTaskId: 'qt-redacted-brief',
+            draftText: rawRetryDraft,
+            activePreset: 'neutral-redact-mode',
+            activeQuickTasks: quickTasks,
+          });
+          const pendingPreview = openPendingLocalRedactionPreview({
+            sourceText: rawRetryDraft,
+            workspacePath: null,
+            triggeredByQuickTask: sendReq.triggeredByQuickTask,
+            quickTaskTitle: sendReq.matchedQuickTask?.title ?? null,
+            meta: { rawDraft: rawRetryDraft, activeQuickTaskId: sendReq.activeQuickTaskId },
+          });
+          const autoArmedPreviewHtml = renderToStaticMarkup(
+            React.createElement(LocalRedactionGatePreview, {
+              open: true,
+              scope: 'session',
+              locale: 'zh',
+              evaluation: pendingPreview.evaluation,
+              extraTerms: pendingPreview.extraTerms,
+              triggeredByQuickTask: pendingPreview.triggeredByQuickTask,
+              quickTaskTitle: pendingPreview.quickTaskTitle,
+              onAddExtraTerm: () => {},
+              onRemoveExtraTerm: () => {},
+              onCancel: () => {},
+              onConfirm: () => {},
+            }),
+          );
+
+          const recoveredFromQuickTaskFailure = recoverComposerRedactionAfterError({
             currentDraft: '',
             restoreDraftOnError: rawRetryDraft,
             currentPendingQuickTaskId: null,
-            activeQuickTaskId: 'qt-redacted-brief',
+            submittedQuickTaskId: 'qt-redacted-brief',
             currentManualRedactionGate: false,
             redactionGateRequired: true,
           });
-          const retryDecisionUnchanged = resolveSessionSendRedactionRequirement({
+          const retryDecisionUnchanged = resolveComposerRedactionRequirement({
             manualRedactionGate: recoveredFromQuickTaskFailure.manualRedactionGate,
             pendingQuickTaskId: recoveredFromQuickTaskFailure.pendingQuickTaskId,
-            trimmedDraft: recoveredFromQuickTaskFailure.draft.trim(),
-            effectiveAgentPreset: 'neutral-redact-mode',
+            draftText: recoveredFromQuickTaskFailure.draft,
+            activePreset: 'neutral-redact-mode',
             activeQuickTasks: quickTasks,
           });
-          const retryDecisionEdited = resolveSessionSendRedactionRequirement({
+          const retryDecisionEdited = resolveComposerRedactionRequirement({
             manualRedactionGate: recoveredFromQuickTaskFailure.manualRedactionGate,
             pendingQuickTaskId: recoveredFromQuickTaskFailure.pendingQuickTaskId,
-            trimmedDraft: '改为自由追问：姓名：张明 手机号：13812345678 @scans/raw.png',
-            effectiveAgentPreset: 'neutral-redact-mode',
+            draftText: '改为自由追问：姓名：张明 手机号：13812345678 @scans/raw.png',
+            activePreset: 'neutral-redact-mode',
             activeQuickTasks: quickTasks,
           });
-          const recoveredNonRedactedFailure = recoverSessionComposerAfterTurnError({
+          const recoveredNonRedactedFailure = recoverComposerRedactionAfterError({
             currentDraft: '',
             restoreDraftOnError: '普通追问内容',
             currentPendingQuickTaskId: null,
-            activeQuickTaskId: null,
+            submittedQuickTaskId: null,
             currentManualRedactionGate: false,
             redactionGateRequired: false,
           });
-          const retryRecoveredHtml = renderToStaticMarkup(
-            React.createElement(SessionChatPane, {
-              workspaceId: 'ws-redact',
-              sessionId: null,
+          const recoveredToggle = resolveComposerRedactionToggleState({
+            manualRedactionGate: recoveredFromQuickTaskFailure.manualRedactionGate,
+            pendingQuickTaskId: recoveredFromQuickTaskFailure.pendingQuickTaskId,
+            activeQuickTasks: quickTasks,
+          });
+          const retryRecoveredToggleHtml = renderToStaticMarkup(
+            React.createElement(LocalRedactionGateToggle, {
+              scope: 'session',
               locale: 'zh',
-              onSelectSession: () => {},
-              onSendTurnToCanvas: () => {},
-              initialDraft: recoveredFromQuickTaskFailure.draft,
-              initialRedactionGateEnabled: recoveredFromQuickTaskFailure.manualRedactionGate,
-              initialQuickTaskId: recoveredFromQuickTaskFailure.pendingQuickTaskId,
+              enabled: recoveredToggle.enabled,
+              autoArmed: recoveredToggle.autoArmed,
+              onToggle: () => {},
             }),
           );
 
           return {
-            composerToggleHtml,
-            composerAutoArmedPreviewHtml,
-            retryRecoveredHtml,
+            sessionPaneHtml,
+            autoArmedToggleHtml,
+            autoArmedPreviewHtml,
+            retryRecoveredToggleHtml,
             recoveredFromQuickTaskFailure,
             retryDecisionUnchanged,
             retryDecisionEdited,
             recoveredNonRedactedFailure,
           };
         } finally {
+          resetSessionComposerDrafts();
           Object.assign(init, prev);
           clearDomainExtensions();
         }
@@ -241,6 +279,17 @@ const harnessPromise = (async () => {
 
       export function renderCanvasDraftRedaction() {
         clearDomainExtensions();
+        const quickTasks = [
+          {
+            id: 'qt-canvas-redacted',
+            group: 'diagnostics',
+            groupLabel: '诊断核查',
+            title: '画布脱敏整理',
+            displayPrompt: '请整理脱敏记录',
+            inputMode: 'data' as const,
+            redactionGate: true,
+          },
+        ];
         registerDomainExtension({
           id: 'neutral-canvas-ui-pack',
           name: '画布脱敏测试包',
@@ -251,21 +300,20 @@ const harnessPromise = (async () => {
             basePreset: 'standard',
             skillMounting: 'dynamic',
           },
-          quickTasks: [
-            {
-              id: 'qt-canvas-redacted',
-              group: 'diagnostics',
-              groupLabel: '诊断核查',
-              title: '画布脱敏整理',
-              displayPrompt: '请整理脱敏记录',
-              inputMode: 'data',
-              redactionGate: true,
-            },
-          ],
+          quickTasks,
         });
 
         const baseGraph = decodeGraph({
           nodes: [
+            {
+              id: 'parent-running',
+              data: {
+                kind: 'thought',
+                question: '运行中的父节点',
+                dshTurnState: 'running',
+                dshPreset: 'neutral-canvas-ui-mode',
+              },
+            },
             {
               id: 'wired-img-1',
               data: {
@@ -294,6 +342,55 @@ const harnessPromise = (async () => {
           branchQuestionText: draftText,
           workspaceId: 'ws-canvas-ui',
         });
+
+        const wiredSources = collectCanvasWiredRedactionSources(
+          baseGraph.nodes,
+          [],
+          ['wired-img-1'],
+          'draft-node-1',
+        );
+        const pendingPreview = openPendingLocalRedactionPreview({
+          sourceText: draftText,
+          workspacePath: null,
+          wiredSources,
+          triggeredByQuickTask: true,
+          quickTaskTitle: '画布脱敏整理',
+          meta: { forceOutputCitation: false, effectiveQuickTaskId: 'qt-canvas-redacted' },
+        });
+        const confirmed = confirmPendingLocalRedactionPreview(pendingPreview);
+        const queuedPrepared = prepareQueuedRedactionGate({
+          agentPreset: 'neutral-canvas-ui-mode',
+          quickTaskId: 'qt-canvas-redacted',
+          redactionGate: confirmed.gate,
+          draftText: confirmed.redactedText,
+          canvasContext: { nodes: baseGraph.nodes, edges: [], sourceNodeIds: ['parent-running', 'wired-img-1'], nodeId: 'draft-node-queued' },
+        });
+        const queuedDraftBase = prepareCanvasDraft({
+          projectId: 'proj-canvas-ui',
+          requestId: 'draft-node-queued',
+          intent: 'branch',
+          sourceNodeIds: ['parent-running', 'wired-img-1'],
+          contextPassMode: 'output-citation',
+          nodes: baseGraph.nodes,
+          edges: baseGraph.edges,
+          now: '2026-12-07T02:00:00Z',
+          composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
+          branchQuestionText: confirmed.redactedText,
+          workspaceId: 'ws-canvas-ui',
+        });
+        const queuedDraft = {
+          ...queuedDraftBase,
+          branchSendIntent: {
+            version: 1 as const,
+            id: 'intent-redacted-1',
+            state: 'waiting' as const,
+            basis: JSON.stringify(queuedDraftBase),
+            dispatchMode: 'dsh' as const,
+            dshOptions: { preset: 'neutral-canvas-ui-mode', quickTaskId: 'qt-canvas-redacted' },
+            redactionGate: queuedPrepared.persistedGate,
+          },
+        };
+
         const fullGraph = decodeGraph({
           nodes: [
             ...baseGraph.nodes,
@@ -306,9 +403,20 @@ const harnessPromise = (async () => {
                 questionDraft: draft,
               },
             },
+            {
+              id: 'draft-node-queued',
+              data: {
+                kind: 'thought',
+                question: confirmed.redactedText,
+                dshPreset: 'neutral-canvas-ui-mode',
+                questionDraft: queuedDraft,
+              },
+            },
           ],
           edges: [
             { id: 'e-wired-img', source: 'wired-img-1', target: 'draft-node-1', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+            { id: 'e-q-parent', source: 'parent-running', target: 'draft-node-queued', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
+            { id: 'e-q-img', source: 'wired-img-1', target: 'draft-node-queued', data: { edgeRole: 'thought', contextPassMode: 'output-citation' } },
           ],
         });
         const wbPatch = {
@@ -334,33 +442,46 @@ const harnessPromise = (async () => {
           init[k] = current[k];
         }
         try {
-          clearPendingQuickTaskForDraft('draft-node-1');
-          const canvasToggleHtml = renderToStaticMarkup(
-            React.createElement(ResearchCanvasDraftInput, {
-              nodeId: 'draft-node-1',
-              initialRedactionGateEnabled: true,
-            }),
-          );
-
+          // Real production store seam: selecting a redactionGate:true quick task auto-arms the toggle
           setPendingQuickTaskForDraft('draft-node-1', 'qt-canvas-redacted');
+          const canvasAutoArmedHtml = renderToStaticMarkup(
+            React.createElement(ResearchCanvasDraftInput, { nodeId: 'draft-node-1' }),
+          );
+
+          // Confirmed queued redaction-gated draft locks textarea while keeping cancel-queue enabled
+          clearPendingQuickTaskForDraft('draft-node-queued');
+          const canvasQueuedLockedHtml = renderToStaticMarkup(
+            React.createElement(ResearchCanvasDraftInput, { nodeId: 'draft-node-queued' }),
+          );
+
           const canvasPreviewHtml = renderToStaticMarkup(
-            React.createElement(ResearchCanvasDraftInput, {
-              nodeId: 'draft-node-1',
-              initialPendingRedactionOpen: true,
+            React.createElement(LocalRedactionGatePreview, {
+              open: true,
+              scope: 'canvas',
+              locale: 'zh',
+              evaluation: pendingPreview.evaluation,
+              extraTerms: pendingPreview.extraTerms,
+              triggeredByQuickTask: pendingPreview.triggeredByQuickTask,
+              quickTaskTitle: pendingPreview.quickTaskTitle,
+              onAddExtraTerm: () => {},
+              onRemoveExtraTerm: () => {},
+              onCancel: () => {},
+              onConfirm: () => {},
             }),
           );
 
-          return { canvasToggleHtml, canvasPreviewHtml };
+          return { canvasAutoArmedHtml, canvasQueuedLockedHtml, canvasPreviewHtml };
         } finally {
           clearPendingQuickTaskForDraft('draft-node-1');
+          clearPendingQuickTaskForDraft('draft-node-queued');
           Object.assign(init, prev);
           clearDomainExtensions();
         }
       }
 
       export function renderPreviewModal() {
-        const evaluation = evaluateLocalRedactionGate({
-          text: '机构：北辰实验中心\\n姓名：张明，手机号：13812345678，证件号：ID99221100\\n请查看 @scans/raw-01.png 与内部代号Omega。',
+        const basePreview = openPendingLocalRedactionPreview({
+          sourceText: '机构：北辰实验中心\\n姓名：张明，手机号：13812345678，证件号：ID99221100\\n请查看 @scans/raw-01.png 与内部代号Omega。',
           wiredSources: [
             {
               nodeId: 'img-1',
@@ -369,18 +490,24 @@ const harnessPromise = (async () => {
               materialKind: 'image',
             },
           ],
-          extraTerms: ['内部代号Omega'],
+          triggeredByQuickTask: true,
+          quickTaskTitle: '脱敏摘要核查',
+          meta: null,
         });
+        const previewWithCustomTerm = updatePendingLocalRedactionExtraTerms(basePreview, {
+          type: 'add',
+          term: '内部代号Omega',
+        })!;
 
         const sessionOpenHtml = renderToStaticMarkup(
           React.createElement(LocalRedactionGatePreview, {
             open: true,
             scope: 'session',
             locale: 'zh',
-            evaluation,
-            extraTerms: ['内部代号Omega'],
-            triggeredByQuickTask: true,
-            quickTaskTitle: '脱敏摘要核查',
+            evaluation: previewWithCustomTerm.evaluation,
+            extraTerms: previewWithCustomTerm.extraTerms,
+            triggeredByQuickTask: previewWithCustomTerm.triggeredByQuickTask,
+            quickTaskTitle: previewWithCustomTerm.quickTaskTitle,
             onAddExtraTerm: () => {},
             onRemoveExtraTerm: () => {},
             onCancel: () => {},
@@ -514,7 +641,7 @@ const harnessPromise = (async () => {
               onBindWorkspace: () => {},
             }),
           );
-          useSessionStageStore.getState().setPresentationMode('ws-audience-1', true);
+          workbenchPanelCoordinator.enterStagePresentation('ws-audience-1');
           stInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
           presentationBarHtml = renderToStaticMarkup(
             React.createElement(WorkspaceReportStage, {
@@ -526,6 +653,7 @@ const harnessPromise = (async () => {
             }),
           );
         } finally {
+          workbenchPanelCoordinator.exitPresentation();
           stInit.byWorkspace = prevByWs;
           useSessionStageStore.getState().reset();
         }
@@ -603,57 +731,75 @@ test('LocalRedactionGatePreview renders accessible native <dialog> with masked c
   assert.match(audienceExportDefaultHtml, /原始未脱敏/);
 });
 
-test('SessionChatPane exposes explicit pre-redaction toggle and opens LocalRedactionGatePreview for redactionGate:true quick tasks', async () => {
+test('SessionChatPane mounts pre-redaction toggle and dialog shell without test-only props, while policy drives quick-task preview & error-recovery re-arming', async () => {
   const { renderSessionChatPaneRedaction } = await harnessPromise;
   const {
-    composerToggleHtml,
-    composerAutoArmedPreviewHtml,
-    retryRecoveredHtml,
+    sessionPaneHtml,
+    autoArmedToggleHtml,
+    autoArmedPreviewHtml,
+    retryRecoveredToggleHtml,
     recoveredFromQuickTaskFailure,
     retryDecisionUnchanged,
     retryDecisionEdited,
     recoveredNonRedactedFailure,
   } = renderSessionChatPaneRedaction();
 
-  assert.match(composerToggleHtml, /data-session-redaction-toggle=""/);
-  assert.match(composerToggleHtml, /前置脱敏/);
-  assert.match(composerToggleHtml, /aria-pressed="true"/);
+  // Real SessionChatPane mounts toggle & closed preview shell cleanly with zero test-only redaction props
+  assert.match(sessionPaneHtml, /data-session-redaction-toggle=""/);
+  assert.match(sessionPaneHtml, /前置脱敏/);
+  assert.match(sessionPaneHtml, /data-redaction-gate-dialog="session"/);
+  assert.match(sessionPaneHtml, /data-redaction-gate-open="false"/);
 
-  assert.match(composerAutoArmedPreviewHtml, /data-redaction-auto-armed="true"/);
-  assert.match(composerAutoArmedPreviewHtml, /data-redaction-gate-dialog="session"/);
-  assert.match(composerAutoArmedPreviewHtml, /data-redaction-gate-open="true"/);
-  assert.match(composerAutoArmedPreviewHtml, /\[LOCAL_MEDIA_OMITTED:png\]/);
-  const payloadMatch = /<pre[^>]*data-redaction-payload-preview=""[^>]*>([\s\S]*?)<\/pre>/.exec(composerAutoArmedPreviewHtml);
-  assert.ok(payloadMatch, 'expected open redaction payload preview in SessionChatPane');
+  // Policy-driven auto-armed toggle & preview dialog
+  assert.match(autoArmedToggleHtml, /data-redaction-auto-armed="true"/);
+  assert.match(autoArmedToggleHtml, /aria-pressed="true"/);
+  assert.match(autoArmedPreviewHtml, /data-redaction-gate-dialog="session"/);
+  assert.match(autoArmedPreviewHtml, /data-redaction-gate-open="true"/);
+  assert.match(autoArmedPreviewHtml, /\[LOCAL_MEDIA_OMITTED:png\]/);
+  const payloadMatch = /<pre[^>]*data-redaction-payload-preview=""[^>]*>([\s\S]*?)<\/pre>/.exec(autoArmedPreviewHtml);
+  assert.ok(payloadMatch, 'expected open redaction payload preview in Session Mode');
   assert.doesNotMatch(payloadMatch[1], /张明|13812345678|@scans\/raw\.png/);
 
-  // Finding 3 regression: failed redaction-gated turn restores raw draft with gate re-armed & quickTaskId preserved
+  // Failed redaction-gated turn restores raw draft with gate re-armed & quickTaskId preserved
   assert.equal(recoveredFromQuickTaskFailure.manualRedactionGate, true);
   assert.equal(recoveredFromQuickTaskFailure.pendingQuickTaskId, 'qt-redacted-brief');
   assert.match(recoveredFromQuickTaskFailure.draft, /张明/);
   assert.equal(retryDecisionUnchanged.redactionRequired, true);
   assert.equal(retryDecisionUnchanged.activeQuickTaskId, 'qt-redacted-brief');
-  assert.equal(retryDecisionEdited.redactionRequired, true, 'Even if restored raw draft is edited so quick task no longer matches, armed gate must still require redaction preview');
+  assert.equal(
+    retryDecisionEdited.redactionRequired,
+    true,
+    'Even if restored raw draft is edited so quick task no longer matches, armed gate must still require redaction preview',
+  );
   assert.equal(recoveredNonRedactedFailure.manualRedactionGate, false);
-  assert.match(retryRecoveredHtml, /data-session-redaction-toggle=""/);
-  assert.match(retryRecoveredHtml, /aria-pressed="true"/);
+  assert.match(retryRecoveredToggleHtml, /data-session-redaction-toggle=""/);
+  assert.match(retryRecoveredToggleHtml, /aria-pressed="true"/);
 });
 
-test('ResearchCanvasDraftInput exposes pre-redaction toggle and opens LocalRedactionGatePreview listing both inline and wired raw media', async () => {
+test('ResearchCanvasDraftInput auto-arms pre-redaction from quick-task store, locks confirmed queued redaction drafts, and previews wired + inline raw media', async () => {
   const { renderCanvasDraftRedaction } = await harnessPromise;
-  const { canvasToggleHtml, canvasPreviewHtml } = renderCanvasDraftRedaction();
+  const { canvasAutoArmedHtml, canvasQueuedLockedHtml, canvasPreviewHtml } = renderCanvasDraftRedaction();
 
-  assert.match(canvasToggleHtml, /data-draft-redaction-toggle="draft-node-1"/);
-  assert.match(canvasToggleHtml, /前置脱敏/);
-  assert.match(canvasToggleHtml, /aria-pressed="true"/);
+  // Real ResearchCanvasDraftInput driven by production quick-task store (zero test-only props)
+  assert.match(canvasAutoArmedHtml, /data-draft-redaction-toggle="draft-node-1"/);
+  assert.match(canvasAutoArmedHtml, /前置脱敏/);
+  assert.match(canvasAutoArmedHtml, /aria-pressed="true"/);
+  assert.match(canvasAutoArmedHtml, /data-redaction-auto-armed="true"/);
+  assert.match(canvasAutoArmedHtml, /data-redaction-gate-dialog="canvas"/);
 
-  assert.match(canvasPreviewHtml, /data-redaction-auto-armed="true"/);
+  // Confirmed queued redaction-gated draft locks textarea while keeping cancel-queue available (CODING_STANDARDS.md)
+  assert.match(canvasQueuedLockedHtml, /data-queue-redaction-locked="true"/);
+  assert.match(canvasQueuedLockedHtml, /<textarea[^>]*data-research-canvas-draft-input="draft-node-queued"[^>]*disabled=""/);
+  assert.match(canvasQueuedLockedHtml, /data-queue-cancel="draft-node-queued"/);
+  assert.doesNotMatch(canvasQueuedLockedHtml, /<button[^>]*data-queue-cancel="draft-node-queued"[^>]*disabled=""/);
+
+  // Preview dialog renders both inline & wired blocked raw media with zero raw PII leaked
   assert.match(canvasPreviewHtml, /data-redaction-gate-dialog="canvas"/);
   assert.match(canvasPreviewHtml, /data-redaction-gate-open="true"/);
   assert.match(canvasPreviewHtml, /scans\/inline\.jpg/);
   assert.match(canvasPreviewHtml, /scans\/wired-01\.png/);
   const payloadMatch = /<pre[^>]*data-redaction-payload-preview=""[^>]*>([\s\S]*?)<\/pre>/.exec(canvasPreviewHtml);
-  assert.ok(payloadMatch, 'expected open redaction payload preview in ResearchCanvasDraftInput');
+  assert.ok(payloadMatch, 'expected open redaction payload preview in Canvas Mode');
   assert.doesNotMatch(payloadMatch[1], /张明|13812345678|@scans\/inline\.jpg/);
   assert.match(payloadMatch[1], /\[LOCAL_MEDIA_OMITTED:jpg\]/);
 });
@@ -710,33 +856,4 @@ test('Finding 5: ReportFocusedView and WorkspaceReportStage Presentation Mode wi
 
   // Real WorkspaceReportStage Presentation Mode bar exposes audience export action
   assert.match(presentationBarHtml, /data-stage-presentation-export=""/);
-});
-
-test('Finding 8: shared useLocalRedactionGate pure helpers add, dedupe, re-evaluate, and remove custom terms deterministically', () => {
-  const initial = createPendingLocalRedactionState({
-    sourceText: '实验组内部代号Beta 与内部代号beta 在 302 室记录完成。',
-    workspacePath: '/tmp/ws-case',
-    triggeredByQuickTask: false,
-    quickTaskTitle: null,
-    meta: { scope: 'shared' },
-  });
-  assert.equal(initial.extraTerms.length, 0);
-  assert.match(initial.evaluation.redactedText, /内部代号Beta/);
-
-  const added = addPendingRedactionExtraTerm(initial, '  内部代号Beta  ');
-  assert.ok(added);
-  assert.deepEqual(added.extraTerms, ['内部代号Beta']);
-  assert.doesNotMatch(added.evaluation.redactedText, /内部代号Beta|内部代号beta/);
-  assert.match(added.evaluation.redactedText, /\[REDACTED_TERM\]/);
-
-  // Case-insensitive duplicate is ignored cleanly
-  const deduped = addPendingRedactionExtraTerm(added, '内部代号beta');
-  assert.ok(deduped);
-  assert.deepEqual(deduped.extraTerms, ['内部代号Beta']);
-
-  // Removing restores original text for that term
-  const removed = removePendingRedactionExtraTerm(deduped, '内部代号Beta');
-  assert.ok(removed);
-  assert.deepEqual(removed.extraTerms, []);
-  assert.match(removed.evaluation.redactedText, /内部代号Beta/);
 });

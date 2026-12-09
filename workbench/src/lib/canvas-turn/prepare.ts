@@ -1,4 +1,3 @@
-import type { LocalRedactionWiredSource } from '../../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import {
   isCarryableThoughtNode,
   inspectCanvasDraft,
@@ -13,7 +12,6 @@ import { appendShortCodeLegendToPrompt } from '../inline-citations.ts';
 import { markUsedReferenceEdges } from '../materials/context-summary.ts';
 import {
   diffReferenceSourceNodePatch,
-  readReferenceSourceMetadata,
   reconcileWorkspaceReferences,
 } from '../materials/reference-lifecycle.ts';
 import {
@@ -242,61 +240,6 @@ function isMaterialSourceNode(node: WorkbenchNode | undefined): boolean {
     || node.data.kind === 'note'
     || node.data.kind === 'link'
     || Boolean(node.data.researchExcerpt);
-}
-
-/**
- * Collect wired Reference Source and Source Excerpt metadata participating in
- * a Canvas draft turn so the Local Redaction Gate can detect and block raw
- * media / binary nodes before prompt materialization (ADR-0022).
- */
-export function collectCanvasWiredRedactionSources(
-  nodes: readonly WorkbenchNode[],
-  edges: readonly WorkbenchEdge[],
-  sourceNodeIds: readonly string[],
-  requestId?: string,
-): LocalRedactionWiredSource[] {
-  const wiredIds = collectWiredReferenceNodeIds(nodes, sourceNodeIds, edges, requestId);
-  const allIds = [...new Set([...sourceNodeIds, ...wiredIds])];
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const sources: LocalRedactionWiredSource[] = [];
-
-  for (const id of allIds) {
-    const node = byId.get(id);
-    if (!node || node.data.archived) continue;
-    const excerptRaw = node.data.researchExcerpt;
-    if (excerptRaw && typeof excerptRaw === 'object') {
-      const excerpt = excerptRaw as Record<string, unknown>;
-      const excerptKind = typeof excerpt.kind === 'string' ? excerpt.kind : undefined;
-      const persistedPath = typeof excerpt.persistedPath === 'string' && excerpt.persistedPath.trim()
-        ? excerpt.persistedPath.trim()
-        : undefined;
-      const filename = typeof excerpt.filename === 'string' && excerpt.filename.trim()
-        ? excerpt.filename.trim()
-        : undefined;
-      sources.push({
-        nodeId: node.id,
-        title: node.data.question || filename || node.id,
-        ...(filename ? { name: filename } : {}),
-        ...(persistedPath ? { persistedPath } : {}),
-        ...(excerptKind ? { excerptKind } : {}),
-        kind: 'excerpt',
-      });
-      continue;
-    }
-    if (node.data.kind === 'file') {
-      const meta = readReferenceSourceMetadata(node);
-      sources.push({
-        nodeId: node.id,
-        title: meta.title,
-        name: meta.title,
-        ...(meta.workspacePath ? { workspacePath: meta.workspacePath } : {}),
-        ...(meta.mimeType ? { mimeType: meta.mimeType } : {}),
-        materialKind: meta.kind,
-        kind: 'file',
-      });
-    }
-  }
-  return sources;
 }
 
 export interface ReconcileAndGateReferenceSourcesInput {

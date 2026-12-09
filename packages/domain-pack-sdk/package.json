@@ -1,0 +1,23 @@
+{
+  "name": "@phytory/domain-pack-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Zero-dependency, domain-neutral Domain Pack SDK for Phytory (ADR-0024): packaging, deterministic archives, hygiene guardrails, reserved symbols, and vendored snapshot sync.",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./frontmatter": "./src/frontmatter.mjs",
+    "./zip-archive": "./src/zip-archive.mjs",
+    "./zip-writer": "./src/zip-writer.mjs",
+    "./reserved-symbols": "./src/reserved-symbols.mjs",
+    "./confined-asset-contract": "./src/confined-asset-contract.mjs",
+    "./packager": "./src/packager.mjs",
+    "./hygiene": "./src/hygiene.mjs",
+    "./mcp-stdio-runtime": "./src/mcp-stdio-runtime.mjs",
+    "./tier2-smoke-harness": "./src/tier2-smoke-harness.mjs",
+    "./panel-client-bridge": "./src/panel-client-bridge.mjs",
+    "./sync": "./src/sync-sdk.mjs"
+  },
+  "dependencies": {}
+}

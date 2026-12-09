@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
+  CONFINED_ASSET_ROUTE_CONTRACT_VERSION,
   DESKTOP_SIDECAR_STATUSES,
   createDomainPackHostRuntime,
   detectGitWorkspaceSignals,
@@ -844,4 +845,91 @@ test('GET /thoughtdag/api/workbench/extensions exposes missingDatasetSlots for u
   assert.deepEqual(boundAtlas.requiredDatasetSlots, ['core-atlas'])
   assert.deepEqual(boundAtlas.boundDatasetSlots, ['core-atlas'])
   assert.equal(boundAtlas.missingDatasetSlots, undefined)
+})
+
+test('confinedAssetHandler enforces Q9 parity: 403 on safeMode and disabled packs, empty HEAD error bodies, and exported contract version', async (t) => {
+  assert.equal(typeof CONFINED_ASSET_ROUTE_CONTRACT_VERSION, 'string')
+  assert.ok(CONFINED_ASSET_ROUTE_CONTRACT_VERSION.length > 0)
+
+  const root = await mkdtemp(join(tmpdir(), 'dsh-confined-q9-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const packVersionDir = join(root, 'pack')
+  await mkdir(join(packVersionDir, 'panel'), { recursive: true })
+  await writeFile(join(packVersionDir, 'panel', 'index.html'), '<h1>ok</h1>', 'utf8')
+
+  const runtime = createDomainPackHostRuntime({
+    disabledDomainPackIds: ['config-disabled-pack'],
+    domainExtensions: [
+      { id: 'active-pack', name: 'Active', packVersionDir },
+      { id: 'enabled-false-pack', name: 'Disabled Flag', enabled: false, packVersionDir },
+      { id: 'disabled-true-pack', name: 'Disabled Prop', disabled: true, packVersionDir },
+      { id: 'incompat-pack', name: 'Incompat', status: 'incompatible_disabled', packVersionDir },
+    ],
+  })
+  t.after(() => runtime.dispose())
+
+  const { metadataHandler, confinedAssetHandler } = runtime.createExtensionsHandlers()
+  const opaqueHeaders = { origin: 'null', 'sec-fetch-site': 'cross-site' }
+
+  // Disabled entries are never exposed in public extensions metadata
+  const metaRes = await callHandler(metadataHandler, mockReq('GET', '/thoughtdag/api/workbench/extensions'))
+  assert.equal(metaRes.status, 200)
+  const metaJson = JSON.parse(metaRes.body.toString('utf8'))
+  assert.deepEqual(metaJson.extensions.map((e) => e.id), ['active-pack'])
+
+  // Active pack serves 200
+  const okRes = await callHandler(confinedAssetHandler, mockReq('GET', '/domain-packs/active-pack/index.html', opaqueHeaders))
+  assert.equal(okRes.status, 200)
+
+  // Every disabled pack variant returns 403 with JSON { error } on GET and empty body on HEAD
+  for (const packId of ['config-disabled-pack', 'enabled-false-pack', 'disabled-true-pack', 'incompat-pack']) {
+    const getRes = await callHandler(
+      confinedAssetHandler,
+      mockReq('GET', `/domain-packs/${packId}/index.html`, opaqueHeaders),
+    )
+    assert.equal(getRes.status, 403, `Expected 403 on GET for ${packId}`)
+    assert.equal(getRes.headers['content-type'], 'application/json; charset=utf-8')
+    assert.equal(getRes.headers['cache-control'], 'no-store')
+    assert.equal(getRes.headers['x-content-type-options'], 'nosniff')
+    assert.deepEqual(JSON.parse(getRes.body.toString('utf8')), { error: 'pack_disabled' })
+
+    const headRes = await callHandler(
+      confinedAssetHandler,
+      mockReq('HEAD', `/domain-packs/${packId}/index.html`, opaqueHeaders),
+    )
+    assert.equal(headRes.status, 403, `Expected 403 on HEAD for ${packId}`)
+    assert.equal(headRes.headers['cache-control'], 'no-store')
+    assert.equal(headRes.headers['x-content-type-options'], 'nosniff')
+    assert.equal(headRes.body.length, 0)
+  }
+
+  // HEAD on untrusted Host also returns empty body with no-store + nosniff
+  const badHostHead = await callHandler(
+    confinedAssetHandler,
+    mockReq('HEAD', '/domain-packs/active-pack/index.html', { host: 'evil.example:3080' }),
+  )
+  assert.equal(badHostHead.status, 403)
+  assert.equal(badHostHead.headers['cache-control'], 'no-store')
+  assert.equal(badHostHead.headers['x-content-type-options'], 'nosniff')
+  assert.equal(badHostHead.body.length, 0)
+
+  // Safe mode rejects active packs with 403 (GET JSON error, HEAD empty body)
+  const safeRuntime = createDomainPackHostRuntime({
+    safeMode: true,
+    domainExtensions: [{ id: 'active-pack', name: 'Active', packVersionDir }],
+  })
+  t.after(() => safeRuntime.dispose())
+  const { confinedAssetHandler: safeHandler } = safeRuntime.createExtensionsHandlers()
+
+  const safeGet = await callHandler(safeHandler, mockReq('GET', '/domain-packs/active-pack/index.html', opaqueHeaders))
+  assert.equal(safeGet.status, 403)
+  assert.equal(safeGet.headers['content-type'], 'application/json; charset=utf-8')
+  assert.equal(safeGet.headers['cache-control'], 'no-store')
+  assert.equal(safeGet.headers['x-content-type-options'], 'nosniff')
+  assert.deepEqual(JSON.parse(safeGet.body.toString('utf8')), { error: 'safe_mode_active' })
+
+  const safeHead = await callHandler(safeHandler, mockReq('HEAD', '/domain-packs/active-pack/index.html', opaqueHeaders))
+  assert.equal(safeHead.status, 403)
+  assert.equal(safeHead.body.length, 0)
 })

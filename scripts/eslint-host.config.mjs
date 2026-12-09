@@ -45,8 +45,10 @@ export default [
   {
     files: [
       'workbench/dsh/**/*.mjs',
+      'workbench/scripts/*.mjs',
       'apps/desktop/src/**/*.mjs',
       'packages/workbench-protocols/src/**/*.mjs',
+      'packages/domain-pack-sdk/src/**/*.mjs',
       'scripts/*.mjs',
     ],
     linterOptions: {

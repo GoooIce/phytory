@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { createConfinedAssetResolver } from '../../../../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import { createDomainPackController } from '../../src/domain-packs/controller.mjs';
 import { createSidecarSupervisor } from '../../src/domain-packs/sidecar-supervisor.mjs';
 import { resolveManagedPythonRuntime } from '../../src/python-runtime.mjs';
@@ -235,8 +236,11 @@ test('built fixtures/smoke-fixture-pack.phytorypack imports, serves panel, boots
   assert.equal(overlay.domainExtensions.length, 1);
   assert.equal(overlay.extraPatches.length, 1);
 
-  const panel = await ctrl.resolvePanelAsset('smoke-fixture-pack', 'index.html');
-  assert.ok(panel);
+  const panel = await createConfinedAssetResolver(ctrl.confinedAssetLookup).resolve({
+    method: 'GET',
+    rawPathname: '/domain-packs/smoke-fixture-pack/index.html',
+  });
+  assert.equal(panel.ok, true);
   assert.match(panel.body.toString('utf8'), /Smoke Fixture Pack/);
 
   const started = await ctrl.startSidecars({ pythonRuntime, hostSupervisor: fakeHostSupervisor });

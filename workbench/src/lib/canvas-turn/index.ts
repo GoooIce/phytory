@@ -78,7 +78,6 @@ export {
 } from './interactions.ts';
 
 export {
-  collectCanvasWiredRedactionSources,
   resolveTurnSessionStrategy,
 } from './prepare.ts';
 
@@ -90,12 +89,9 @@ export {
   extractRunningTurnTrail,
   extractRunningTurnTrailFromTurn,
   FALLBACK_DSH_PRESETS,
-  getAvailableDshModelCatalog,
   getFallbackDshPresets,
   getNodeChannelOverride,
   isScientificPreset,
-  listAvailableDshModels,
-  listAvailableDshPresets,
   reopenFailedDshDraft,
   sendDshTurn,
   summarizeRunningTurnActivity,

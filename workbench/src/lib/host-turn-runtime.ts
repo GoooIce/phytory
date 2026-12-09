@@ -16,8 +16,11 @@
  */
 
 import type { DynamicSkillRouteKind } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
-import { assertRedactionGateConfirmed } from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
-import { getDomainModes, getDomainPresets, isScientificPreset } from './domain-extensions.ts';
+import { getDomainPresets, isScientificPreset } from './domain-extensions.ts';
+import {
+  sealLocalRedactionDispatchEnvelope,
+  type LocalRedactionGateToken,
+} from './local-redaction-policy.ts';
 import {
   classifyLocalPreMount,
   ensureBlankSessionTargetPreset,
@@ -629,12 +632,81 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
 }
 
 let defaultHostTurnPortSingleton: HostTurnRuntimePort | null = null;
+let activeSkillCatalogCache: SkillCatalogCache | null = null;
+
+function ensureActiveSkillCatalogCache(): SkillCatalogCache {
+  if (!activeSkillCatalogCache) {
+    activeSkillCatalogCache = createSkillCatalogCache();
+  }
+  return activeSkillCatalogCache;
+}
 
 export function getDefaultHostTurnPort(): HostTurnRuntimePort {
   if (!defaultHostTurnPortSingleton) {
     defaultHostTurnPortSingleton = createProductionHostTurnPort();
   }
   return defaultHostTurnPortSingleton;
+}
+
+export function setDefaultHostTurnPort(port: HostTurnRuntimePort): void {
+  defaultHostTurnPortSingleton = port;
+  activeSkillCatalogCache?.clear();
+}
+
+export function resetDefaultHostTurnPort(): void {
+  defaultHostTurnPortSingleton = null;
+  activeSkillCatalogCache?.clear();
+}
+
+export function withHostTurnPort<T>(port: HostTurnRuntimePort, fn: () => T): T {
+  const previousPort = defaultHostTurnPortSingleton;
+  const previousCache = activeSkillCatalogCache;
+  defaultHostTurnPortSingleton = port;
+  activeSkillCatalogCache = createSkillCatalogCache();
+  try {
+    return fn();
+  } finally {
+    defaultHostTurnPortSingleton = previousPort;
+    activeSkillCatalogCache = previousCache;
+  }
+}
+
+export async function withHostTurnPortAsync<T>(
+  port: HostTurnRuntimePort,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previousPort = defaultHostTurnPortSingleton;
+  const previousCache = activeSkillCatalogCache;
+  defaultHostTurnPortSingleton = port;
+  activeSkillCatalogCache = createSkillCatalogCache();
+  try {
+    return await fn();
+  } finally {
+    defaultHostTurnPortSingleton = previousPort;
+    activeSkillCatalogCache = previousCache;
+  }
+}
+
+export function createTestHostTurnPort(
+  overrides: Partial<HostTurnRuntimePort> = {},
+): HostTurnRuntimePort {
+  return {
+    isAvailable: () => true,
+    async createSession() {
+      return 'test-session-1';
+    },
+    async observeSession() {
+      return {
+        release: () => {},
+        submit: async () => ({ accepted: true }),
+        answerApproval: async () => {},
+      };
+    },
+    async readSessionLog() {
+      return '';
+    },
+    ...overrides,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -748,17 +820,42 @@ interface CachedSkillEntry {
   fetchedAt: number;
 }
 
+export interface SkillCatalogLookupInput {
+  sessionId?: string | null;
+  workspaceId?: string | null;
+  agentPreset?: string | null;
+}
+
 export interface SkillCatalogCache {
   load(
-    input: {
-      sessionId?: string | null;
-      workspaceId?: string | null;
-      agentPreset?: string | null;
-      forceRefresh?: boolean;
-    },
+    input: SkillCatalogLookupInput & { forceRefresh?: boolean },
     host?: Pick<HostTurnRuntimePort, 'listSkills'>,
   ): Promise<HostSkillsFetchResult>;
+  peek(input: SkillCatalogLookupInput): HostSkillsFetchResult | null;
   clear(): void;
+}
+
+function normalizeSkillCatalogLookup(input: SkillCatalogLookupInput): {
+  sessionId?: string;
+  workspaceId?: string;
+  agentPreset?: string;
+  cacheKey: string;
+} {
+  const sessionId = typeof input.sessionId === 'string' && input.sessionId.trim()
+    ? input.sessionId.trim()
+    : undefined;
+  const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId.trim()
+    ? input.workspaceId.trim()
+    : undefined;
+  const agentPreset = typeof input.agentPreset === 'string' && input.agentPreset.trim()
+    ? input.agentPreset.trim()
+    : undefined;
+  return {
+    ...(sessionId ? { sessionId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(agentPreset ? { agentPreset } : {}),
+    cacheKey: `${sessionId ?? ''}|${workspaceId ?? ''}|${agentPreset ?? ''}`,
+  };
 }
 
 export function createSkillCatalogCache(options?: {
@@ -771,16 +868,7 @@ export function createSkillCatalogCache(options?: {
 
   return {
     async load(input, host = getDefaultHostTurnPort()): Promise<HostSkillsFetchResult> {
-      const sessionId = typeof input.sessionId === 'string' && input.sessionId.trim()
-        ? input.sessionId.trim()
-        : undefined;
-      const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId.trim()
-        ? input.workspaceId.trim()
-        : undefined;
-      const agentPreset = typeof input.agentPreset === 'string' && input.agentPreset.trim()
-        ? input.agentPreset.trim()
-        : undefined;
-      const cacheKey = `${sessionId ?? ''}|${workspaceId ?? ''}|${agentPreset ?? ''}`;
+      const { sessionId, workspaceId, agentPreset, cacheKey } = normalizeSkillCatalogLookup(input);
       const cached = cache.get(cacheKey);
       if (!input.forceRefresh && cached && now() - cached.fetchedAt < ttlMs) {
         return { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' };
@@ -817,32 +905,46 @@ export function createSkillCatalogCache(options?: {
         : { skills: [], workspaceSignals: [], status: 'unavailable' };
     },
 
+    peek(input): HostSkillsFetchResult | null {
+      const { cacheKey } = normalizeSkillCatalogLookup(input);
+      const cached = cache.get(cacheKey);
+      if (!cached || now() - cached.fetchedAt >= ttlMs) return null;
+      return {
+        skills: cached.skills,
+        workspaceSignals: cached.workspaceSignals,
+        status: 'ok',
+      };
+    },
+
     clear() {
       cache.clear();
     },
   };
 }
 
-const sharedSkillCatalogCache = createSkillCatalogCache();
-
 export function loadHostSkillsCatalog(
-  input: {
-    sessionId?: string | null;
-    workspaceId?: string | null;
-    agentPreset?: string | null;
-    forceRefresh?: boolean;
-  },
+  input: SkillCatalogLookupInput & { forceRefresh?: boolean },
   deps?: {
     host?: Pick<HostTurnRuntimePort, 'listSkills'>;
     cache?: SkillCatalogCache;
   },
 ): Promise<HostSkillsFetchResult> {
-  const targetCache = deps?.cache ?? sharedSkillCatalogCache;
+  const targetCache = deps?.cache ?? ensureActiveSkillCatalogCache();
   return targetCache.load(input, deps?.host ?? getDefaultHostTurnPort());
 }
 
+export function peekCachedHostSkillsCatalog(
+  input: SkillCatalogLookupInput,
+  deps?: {
+    cache?: SkillCatalogCache;
+  },
+): HostSkillsFetchResult | null {
+  const targetCache = deps?.cache ?? ensureActiveSkillCatalogCache();
+  return targetCache.peek(input);
+}
+
 export function clearSharedSkillCatalogCache(): void {
-  sharedSkillCatalogCache.clear();
+  activeSkillCatalogCache?.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -1389,6 +1491,7 @@ export interface RunSessionModeTurnInput {
   workspaceSignals?: readonly string[];
   knownSkills?: readonly DshSkillOption[];
   activePackId?: string | null;
+  redactionGate?: LocalRedactionGateToken;
   redactionGateRequired?: boolean;
   redactionConfirmed?: boolean;
   attachments?: readonly unknown[];
@@ -1421,35 +1524,41 @@ export interface RunSessionModeTurnResult {
   cancelled: boolean;
 }
 
-/**
- * Return true when the active domain preset's quick task declares `redactionGate: true` (ADR-0022).
- */
-export function quickTaskRequiresRedactionGate(
-  agentPreset: string | null | undefined,
-  quickTaskId: string | null | undefined,
-): boolean {
-  if (!agentPreset || !quickTaskId) return false;
-  const cleanPreset = agentPreset.trim();
-  const cleanTaskId = quickTaskId.trim();
-  if (!cleanPreset || !cleanTaskId) return false;
-  const mode = getDomainModes().find((item) => item.presetId === cleanPreset);
-  if (!mode) return false;
-  return mode.quickTasks.some((task) => task.id === cleanTaskId && task.redactionGate === true);
-}
-
 export async function runSessionModeTurn(
   input: RunSessionModeTurnInput,
 ): Promise<RunSessionModeTurnResult> {
-  const effectiveRedactionRequired = Boolean(
-    input.redactionGateRequired
-    || quickTaskRequiresRedactionGate(input.agentPreset, input.quickTaskId),
-  );
-  // Defense-in-depth fail-closed guard BEFORE createSession, dynamic skill mounting, observer.submit, or /stream.
-  assertRedactionGateConfirmed({
-    required: effectiveRedactionRequired,
-    confirmed: input.redactionConfirmed === true,
-    attachments: input.attachments ?? [],
+  const effectiveGateToken: LocalRedactionGateToken | undefined = input.redactionGate
+    ? {
+      ...input.redactionGate,
+      required: Boolean(input.redactionGate.required || input.redactionGateRequired),
+      confirmed: input.redactionGate.confirmed ?? input.redactionConfirmed,
+      ...(input.redactionGate.workspacePath !== undefined
+        ? {}
+        : input.cwd
+          ? { workspacePath: input.cwd }
+          : {}),
+    }
+    : (input.redactionGateRequired !== undefined || input.redactionConfirmed !== undefined)
+      ? {
+        required: Boolean(input.redactionGateRequired),
+        confirmed: input.redactionConfirmed === true,
+        ...(input.cwd ? { workspacePath: input.cwd } : {}),
+      }
+      : undefined;
+
+  // Defense-in-depth fail-closed sealed dispatch envelope BEFORE createSession,
+  // Dynamic Skill Mounting, observer.submit, or /stream fallback (ADR-0022).
+  const sealedEnvelope = sealLocalRedactionDispatchEnvelope({
+    agentPreset: input.agentPreset,
+    quickTaskId: input.quickTaskId,
+    redactionGate: effectiveGateToken,
+    promptText: input.outgoingPrompt,
+    displayQuestion: input.displayPrompt,
+    attachments: input.attachments,
+    attachmentPolicy: 'reject',
   });
+  const effectiveDisplayPrompt = sealedEnvelope.displayQuestion;
+  const effectiveOutgoingPrompt = sealedEnvelope.promptText;
 
   const host = input.host ?? getDefaultHostTurnPort();
   const normalizedReasoningEffort = typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()
@@ -1536,8 +1645,8 @@ export async function runSessionModeTurn(
   const runMountForSession = async (targetSid: string | null) => {
     const outcome = await runDynamicSkillMountForTurn({
       agentPreset: input.agentPreset,
-      displayPrompt: input.displayPrompt,
-      mountPrompt: input.outgoingPrompt,
+      displayPrompt: effectiveDisplayPrompt,
+      mountPrompt: effectiveOutgoingPrompt,
       sessionId: targetSid,
       quickTaskId: input.quickTaskId,
       workspaceId: input.workspaceId,
@@ -1626,10 +1735,10 @@ export async function runSessionModeTurn(
       checkNotCancelled();
 
       const submitResult = await observer.submit(
-        input.outgoingPrompt,
+        effectiveOutgoingPrompt,
         async () => { /* session id already tracked */ },
         undefined,
-        effectiveRedactionRequired ? [] : undefined,
+        sealedEnvelope.redactionRequired ? [] : undefined,
         {
           agentPreset: input.agentPreset,
           model: toCanvasModelId(input.model),
@@ -1745,7 +1854,7 @@ export async function runSessionModeTurn(
 
     let streamedSessionId = streamTargetSessionId;
     const result = await host.streamTurnFallback({
-      question: input.outgoingPrompt,
+      question: effectiveOutgoingPrompt,
       sessionId: streamTargetSessionId,
       cwd: input.cwd,
       model: toSettingsModelId(input.model),

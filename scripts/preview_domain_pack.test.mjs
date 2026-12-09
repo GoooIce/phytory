@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { CONFINED_ASSET_ROUTE_CONTRACT_VERSION } from '../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import {
+  buildPreviewOverlay,
   inspectPreviewEnvironment,
   parseBindSpec,
   parsePreviewArgs,
@@ -47,7 +49,7 @@ test('parsePreviewArgs & parseBindSpec parse packs, bindings, and reject malform
   assert.equal(parsePreviewArgs(['--pack', 'a.phytorypack', '--host', '::1']).host, '::1');
 });
 
-test('inspectPreviewEnvironment warns when workbench bundle or ADR-0022 panel route is missing', async (t) => {
+test('inspectPreviewEnvironment checks exported ADR-0022 runtime capability contract rather than source strings', async (t) => {
   const tempRoot = await mkdtemp(join(tmpdir(), 'preview-env-check-'));
   t.after(() => rm(tempRoot, { recursive: true, force: true }));
 
@@ -58,28 +60,39 @@ test('inspectPreviewEnvironment warns when workbench bundle or ADR-0022 panel ro
     },
   ];
 
-  // Missing workbench/dist and missing confinedAssetHandler -> 2 warnings
-  await mkdir(join(tempRoot, 'workbench', 'dsh'), { recursive: true });
-  await writeFile(join(tempRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'), 'export function registerExtensionsRoutes() {}\n', 'utf8');
-  const missingBoth = inspectPreviewEnvironment({ repoRoot: tempRoot, domainExtensions: extWithPanel });
+  // Missing workbench/dist and runtime without exported contract (even if source mentions confinedAssetHandler) -> 2 warnings
+  const missingRoot = join(tempRoot, 'missing-contract');
+  await mkdir(join(missingRoot, 'workbench', 'dsh'), { recursive: true });
+  await writeFile(
+    join(missingRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'),
+    '// confinedAssetHandler comment must not satisfy capability check\nexport function registerExtensionsRoutes() {}\n',
+    'utf8',
+  );
+  const missingBoth = await inspectPreviewEnvironment({ repoRoot: missingRoot, domainExtensions: extWithPanel });
   assert.equal(missingBoth.hasWorkbenchBundle, false);
   assert.equal(missingBoth.hasConfinedPanelRoutes, false);
   assert.equal(missingBoth.warnings.length, 2);
   assert.ok(missingBoth.warnings.some((w) => /make worktree-deps/.test(w)));
   assert.ok(missingBoth.warnings.some((w) => /ADR-0022/.test(w)));
 
-  // Present workbench/dist and present confinedAssetHandler -> 0 warnings
-  await mkdir(join(tempRoot, 'workbench', 'dist'), { recursive: true });
-  await writeFile(join(tempRoot, 'workbench', 'dist', 'workbench.mjs'), '// bundle\n', 'utf8');
+  // Present workbench/dist and runtime exporting CONFINED_ASSET_ROUTE_CONTRACT_VERSION -> 0 warnings
+  const readyRoot = join(tempRoot, 'ready-contract');
+  await mkdir(join(readyRoot, 'workbench', 'dist'), { recursive: true });
+  await mkdir(join(readyRoot, 'workbench', 'dsh'), { recursive: true });
+  await writeFile(join(readyRoot, 'workbench', 'dist', 'workbench.mjs'), '// bundle\n', 'utf8');
   await writeFile(
-    join(tempRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'),
-    'const confinedAssetHandler = () => {}; export { confinedAssetHandler };\n',
+    join(readyRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'),
+    `export const CONFINED_ASSET_ROUTE_CONTRACT_VERSION = ${JSON.stringify(CONFINED_ASSET_ROUTE_CONTRACT_VERSION)};\n`,
     'utf8',
   );
-  const readyBoth = inspectPreviewEnvironment({ repoRoot: tempRoot, domainExtensions: extWithPanel });
+  const readyBoth = await inspectPreviewEnvironment({ repoRoot: readyRoot, domainExtensions: extWithPanel });
   assert.equal(readyBoth.hasWorkbenchBundle, true);
   assert.equal(readyBoth.hasConfinedPanelRoutes, true);
   assert.equal(readyBoth.warnings.length, 0);
+
+  // Real repository runtime exports the ADR-0022 capability contract cleanly
+  const realEnv = await inspectPreviewEnvironment({ repoRoot: REPO_ROOT, domainExtensions: extWithPanel });
+  assert.equal(realEnv.hasConfinedPanelRoutes, true);
 });
 
 test('prepareDomainPackPreview imports smoke-fixture-pack, validates Markdown dataset binding, and emits neutral overlay JSON', async (t) => {
@@ -109,13 +122,24 @@ test('prepareDomainPackPreview imports smoke-fixture-pack, validates Markdown da
   assert.equal(prepared.boundSlots.length, 1);
   assert.equal(prepared.boundSlots[0].requirementId, 'smoke-knowledge');
   assert.equal(existsSync(prepared.overlayFile), true);
+  if (process.platform !== 'win32') {
+    const overlayStat = await stat(prepared.overlayFile);
+    assert.equal(overlayStat.mode & 0o777, 0o600);
+  }
 
   const writtenOverlay = JSON.parse(await readFile(prepared.overlayFile, 'utf8'));
+  const disabledIds = writtenOverlay.filter((item) => item.disabled === true).map((item) => item.id);
+  for (const id of ['ui-sidebar', 'desktop-product-telemetry', 'product-analytics', 'hmr', 'client-hmr']) {
+    assert.ok(disabledIds.includes(id), `preview overlay must disable ${id}`);
+  }
   const thoughtdagPatch = writtenOverlay.find(
     (item) => Array.isArray(item.insert) && item.insert.some((entry) => entry.id === 'thoughtdag'),
   );
   assert.ok(thoughtdagPatch, 'overlay must insert thoughtdag host plugin');
   const thoughtdagConfig = thoughtdagPatch.insert.find((entry) => entry.id === 'thoughtdag').config;
+  assert.equal(thoughtdagConfig.safeMode, false);
+  assert.deepEqual(thoughtdagConfig.pythonArgs, ['-s', '-B', '-E']);
+  assert.deepEqual(thoughtdagConfig.disabledDomainPackIds, []);
   assert.equal(thoughtdagConfig.domainExtensions.length, 1);
   assert.equal(thoughtdagConfig.domainExtensions[0].id, 'smoke-fixture-pack');
   assert.equal(thoughtdagConfig.domainExtensions[0].domainMode.presetId, 'smoke-neutral');
@@ -166,4 +190,43 @@ test('prepareDomainPackPreview fails closed on undeclared dataset slot or missin
       }),
     /ERR_DATASET_REQUIREMENT_UNDECLARED/,
   );
+});
+
+test('buildPreviewOverlay propagates safeMode and disabledDomainPackIds for 403 parity', () => {
+  const normalOverlay = buildPreviewOverlay({
+    repoRoot: REPO_ROOT,
+    stateDir: '/tmp/preview-state',
+    safeMode: false,
+    domainExtensions: [{ id: 'active-pack' }],
+    domainPackBindings: { 'active-pack': { slotA: { directoryPath: '/tmp/ds' } } },
+    disabledDomainPackIds: ['disabled-pack'],
+    extraPatches: [{ id: 'extra-patch-1', disabled: true }],
+  });
+  const normalThoughtdag = normalOverlay
+    .flatMap((entry) => (Array.isArray(entry.insert) ? entry.insert : []))
+    .find((entry) => entry.id === 'thoughtdag');
+  assert.ok(normalThoughtdag);
+  assert.equal(normalThoughtdag.config.safeMode, false);
+  assert.deepEqual(normalThoughtdag.config.disabledDomainPackIds, ['disabled-pack']);
+  assert.deepEqual(normalThoughtdag.config.domainExtensions, [{ id: 'active-pack' }]);
+  assert.ok(normalOverlay.some((entry) => entry.id === 'extra-patch-1'));
+
+  const safeOverlay = buildPreviewOverlay({
+    repoRoot: REPO_ROOT,
+    stateDir: '/tmp/preview-state',
+    safeMode: true,
+    domainExtensions: [{ id: 'active-pack' }],
+    domainPackBindings: { 'active-pack': { slotA: { directoryPath: '/tmp/ds' } } },
+    disabledDomainPackIds: ['active-pack', 'disabled-pack'],
+    extraPatches: [{ id: 'extra-patch-1', disabled: true }],
+  });
+  const safeThoughtdag = safeOverlay
+    .flatMap((entry) => (Array.isArray(entry.insert) ? entry.insert : []))
+    .find((entry) => entry.id === 'thoughtdag');
+  assert.ok(safeThoughtdag);
+  assert.equal(safeThoughtdag.config.safeMode, true);
+  assert.deepEqual(safeThoughtdag.config.disabledDomainPackIds, ['active-pack', 'disabled-pack']);
+  assert.deepEqual(safeThoughtdag.config.domainExtensions, []);
+  assert.deepEqual(safeThoughtdag.config.domainPackBindings, {});
+  assert.equal(safeOverlay.some((entry) => entry.id === 'extra-patch-1'), false);
 });

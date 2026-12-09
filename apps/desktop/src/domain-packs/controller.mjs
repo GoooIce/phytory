@@ -8,20 +8,24 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  parseConfinedAssetPathname,
-} from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+  CONFINED_ASSET_DISABLED_PACK_STATUSES,
+} from '../../../../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import {
   DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PYTHON_MINOR,
 } from '../../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import {
   buildDomainPackCredentialRef,
-  computeDomainModeStaticCapabilities,
 } from '../../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import {
+  extractDeclaredAndRequiredDatasetSlots,
+  projectOverlayExtensionEntry,
+  projectPublicDomainMode,
+  resolveMcpServerActivationState,
+} from '../../../../packages/workbench-protocols/src/domain-pack-projection.mjs';
 import {
   BASE_RESERVED_SYMBOLS,
   detectSymbolCollisions,
-  PACK_ID_RE,
   sha256Hex,
   summarizePackCapabilities,
   validateAndVerifyPackEntries,
@@ -32,9 +36,7 @@ import {
   installVerifiedPack,
   loadPackBindings,
   loadPacksState,
-  readConfinedRootAsset,
   readInstalledPackMetadata,
-  resolveSafePackAsset,
   savePackBindings,
   savePacksState,
   validateDatasetRequirement,
@@ -42,6 +44,8 @@ import {
 import { checkPackCompatibility } from './semver-contract.mjs';
 import { createSidecarSupervisor } from './sidecar-supervisor.mjs';
 import { parseZipArchive } from './zip-archive.mjs';
+
+const DISABLED_RUNTIME_STATUSES = new Set(CONFINED_ASSET_DISABLED_PACK_STATUSES);
 
 function normalizeErrorResponse(err, fallbackCode = 'ERR_DOMAIN_PACK') {
   return {
@@ -66,38 +70,11 @@ function normalizePackOptionalCredentials(packId, resolvedOptionalCredentials = 
   return [...byEnv.values()];
 }
 
-function resolvePersistedMcpServerState(srv, savedStateMap = {}) {
-  const saved = savedStateMap && typeof savedStateMap === 'object' ? savedStateMap[srv.serverName] : null;
-  if (srv.requiresRemoteAuthorization) {
-    const sameUrl = Boolean(
-      saved &&
-      saved.remoteAuthorized === true &&
-      typeof saved.authorizedUrl === 'string' &&
-      saved.authorizedUrl === srv.url,
-    );
-    const remoteAuthorized = sameUrl;
-    const enabled = remoteAuthorized && saved?.enabled === true;
-    return {
-      enabled,
-      remoteAuthorized,
-      authorizedUrl: remoteAuthorized ? srv.url : null,
-      active: remoteAuthorized && enabled,
-    };
-  }
-  const enabled = saved?.enabled !== false;
-  return {
-    enabled,
-    remoteAuthorized: false,
-    authorizedUrl: null,
-    active: enabled,
-  };
-}
-
 function buildNextMcpServerStateMap(validatedMcpServers, existingStateMap = {}) {
   const now = new Date().toISOString();
   const next = {};
   for (const srv of validatedMcpServers) {
-    const resolved = resolvePersistedMcpServerState(srv, existingStateMap);
+    const resolved = resolveMcpServerActivationState(srv, { savedStateMap: existingStateMap });
     const prev = existingStateMap && typeof existingStateMap === 'object' ? existingStateMap[srv.serverName] : null;
     next[srv.serverName] = {
       enabled: resolved.enabled,
@@ -114,7 +91,7 @@ function buildNextMcpServerStateMap(validatedMcpServers, existingStateMap = {}) 
 function summarizeMcpServersForUi(packId, resolvedMcpServers = [], savedStateMap = {}) {
   const servers = Array.isArray(resolvedMcpServers) ? resolvedMcpServers : [];
   return servers.map((srv) => {
-    const state = resolvePersistedMcpServerState(srv, savedStateMap);
+    const state = resolveMcpServerActivationState(srv, { savedStateMap });
     const declaredTools = Array.isArray(srv.declaredTools) ? srv.declaredTools : [];
     const readOnlyToolCount = declaredTools.filter((t) => t.readOnly === true).length;
     return {
@@ -142,52 +119,6 @@ function summarizeMcpServersForUi(packId, resolvedMcpServers = [], savedStateMap
   });
 }
 
-function buildRuntimeMcpServersForOverlay(
-  packId,
-  resolvedMcpServers = [],
-  resolvedOptionalCredentials = [],
-  savedStateMap = {},
-) {
-  const servers = Array.isArray(resolvedMcpServers) ? resolvedMcpServers : [];
-  const packLevelCreds = Array.isArray(resolvedOptionalCredentials) ? resolvedOptionalCredentials : [];
-
-  return servers.map((srv) => {
-    const state = resolvePersistedMcpServerState(srv, savedStateMap);
-    const credMap = new Map();
-    for (const c of [...packLevelCreds, ...(srv.optionalCredentials || [])]) {
-      credMap.set(c.envVar, {
-        envVar: c.envVar,
-        label: c.label,
-        ...(c.description ? { description: c.description } : {}),
-        required: false,
-        credentialRef: buildDomainPackCredentialRef(packId, c.envVar),
-      });
-    }
-    return {
-      serverName: srv.serverName,
-      transport: srv.transport,
-      endpointScope: srv.endpointScope,
-      requiresRemoteAuthorization: srv.requiresRemoteAuthorization,
-      readOnly: srv.readOnly,
-      ...(srv.description ? { description: srv.description } : {}),
-      ...(srv.runtime ? { runtime: srv.runtime } : {}),
-      ...(srv.entry ? { entry: srv.entry } : {}),
-      ...(Array.isArray(srv.args) && srv.args.length > 0 ? { args: [...srv.args] } : {}),
-      ...(srv.url ? { url: srv.url } : {}),
-      ...(srv.headers ? { headers: { ...srv.headers } } : {}),
-      ...(Array.isArray(srv.declaredTools) && srv.declaredTools.length > 0
-        ? { declaredTools: srv.declaredTools.map((t) => ({ ...t })) }
-        : {}),
-      ...(credMap.size > 0 ? { optionalCredentials: [...credMap.values()] } : {}),
-      ...(srv.toolCallTimeoutMs !== undefined ? { toolCallTimeoutMs: srv.toolCallTimeoutMs } : {}),
-      ...(srv.maxInstructionBytes !== undefined ? { maxInstructionBytes: srv.maxInstructionBytes } : {}),
-      enabled: state.enabled,
-      remoteAuthorized: state.remoteAuthorized,
-      active: state.active,
-    };
-  });
-}
-
 function buildOverlayExtensionEntry(
   packId,
   {
@@ -205,122 +136,24 @@ function buildOverlayExtensionEntry(
   { mcpServerState = {} } = {},
 ) {
   const ext = manifest.workbenchExtensions || {};
-  const extensionModulePath = ext.extensionModule
+  const extensionBundlePath = ext.extensionModule
     ? join(versionDir, ext.extensionModule)
     : undefined;
-
-  const ledgerRoutes = [];
-  if (Array.isArray(ext.ledgerRoutes)) {
-    for (const r of ext.ledgerRoutes) {
-      if (typeof r === 'string' && r.trim()) {
-        ledgerRoutes.push(r.trim());
-      } else if (r && typeof r === 'object' && typeof r.id === 'string') {
-        ledgerRoutes.push({
-          ...r,
-          isolatedPanelUrl: r.isolatedPanelUrl || `/domain-packs/${packId}/index.html`,
-        });
-      }
-    }
-  } else if (Array.isArray(manifest.isolatedPanels)) {
-    for (const p of manifest.isolatedPanels) {
-      ledgerRoutes.push({
-        id: p.routeId || p.id,
-        labelZh: p.labelZh || p.title || p.id,
-        labelEn: p.labelEn || p.title || p.id,
-        isolatedPanelUrl: `/domain-packs/${packId}/${(p.entry || 'panel/index.html').replace(/^panel\//, '')}`,
-      });
-    }
-  }
-
-  const domainMode = manifest.domainMode && typeof manifest.domainMode === 'object'
-    ? {
-        presetId: manifest.domainMode.presetId.trim(),
-        name: manifest.domainMode.name.trim(),
-        description: manifest.domainMode.description.trim(),
-        ...(typeof manifest.domainMode.order === 'number' ? { order: manifest.domainMode.order } : {}),
-        basePreset: manifest.domainMode.basePreset || 'standard',
-        skillMounting: manifest.domainMode.skillMounting || 'dynamic',
-        ...(typeof manifest.domainMode.environmentNote === 'string' && manifest.domainMode.environmentNote.trim()
-          ? { environmentNote: manifest.domainMode.environmentNote }
-          : {}),
-      }
-    : null;
-  const presets = domainMode ? [domainMode.presetId] : [];
-
-  const mcpServersRuntime = buildRuntimeMcpServersForOverlay(
+  return projectOverlayExtensionEntry({
     packId,
+    manifest,
+    versionDir,
+    extensionBundlePath,
+    resolvedSkills,
+    resolvedQuickTasks,
     resolvedMcpServers,
     resolvedOptionalCredentials,
+    resolvedReportPresets,
+    resolvedStageActions,
+    resolvedStageViews,
+    resolvedWorkflowHooks,
     mcpServerState,
-  );
-  const capabilities = computeDomainModeStaticCapabilities({
-    skillMounting: domainMode?.skillMounting || 'static',
-    skills: resolvedSkills,
-    quickTasks: resolvedQuickTasks,
-    mcpServers: mcpServersRuntime,
   });
-
-  const skillsIndexPath = typeof manifest.skillsIndex === 'string' && manifest.skillsIndex.trim()
-    ? manifest.skillsIndex.trim()
-    : undefined;
-  const quickTasksIndexPath = typeof manifest.quickTasksIndex === 'string' && manifest.quickTasksIndex.trim()
-    ? manifest.quickTasksIndex.trim()
-    : undefined;
-  const legacySlashSkills =
-    resolvedSkills.length === 0 && Array.isArray(ext.slashSkills) && ext.slashSkills.length > 0
-      ? ext.slashSkills
-      : [];
-  const declaredDatasetSlots = Array.isArray(manifest.dataRequirements)
-    ? Array.from(
-        new Set(
-          manifest.dataRequirements
-            .filter((r) => r && typeof r === 'object' && typeof r.id === 'string' && r.id.trim())
-            .map((r) => r.id.trim()),
-        ),
-      )
-    : [];
-  const requiredDatasetSlots = Array.isArray(manifest.dataRequirements)
-    ? Array.from(
-        new Set(
-          manifest.dataRequirements
-            .filter((r) => r && typeof r === 'object' && r.required !== false && typeof r.id === 'string' && r.id.trim())
-            .map((r) => r.id.trim()),
-        ),
-      )
-    : [];
-
-  return {
-    id: packId,
-    name: manifest.name || packId,
-    packVersionDir: versionDir,
-    declaredDatasetSlots,
-    ...(requiredDatasetSlots.length > 0 ? { requiredDatasetSlots } : {}),
-    ...(extensionModulePath
-      ? {
-          extensionModuleUrl: `/thoughtdag/domain-packs/${packId}/extension.mjs`,
-          extensionBundlePath: extensionModulePath,
-        }
-      : {}),
-    ledgerRoutes,
-    presets,
-    ...(domainMode ? { domainMode } : {}),
-    ...(skillsIndexPath ? { skillsIndexPath } : {}),
-    ...(!skillsIndexPath && resolvedSkills.length > 0 ? { inlineSkills: resolvedSkills } : {}),
-    ...(legacySlashSkills.length > 0 ? { slashSkills: legacySlashSkills } : {}),
-    ...(quickTasksIndexPath ? { quickTasksIndexPath } : {}),
-    ...(!quickTasksIndexPath && resolvedQuickTasks.length > 0 ? { inlineQuickTasks: resolvedQuickTasks } : {}),
-    ...(mcpServersRuntime.length > 0 ? { mcpServers: mcpServersRuntime } : {}),
-    ...(domainMode || resolvedSkills.length > 0 || resolvedQuickTasks.length > 0 || mcpServersRuntime.length > 0
-      ? { capabilities }
-      : {}),
-    ...(resolvedReportPresets.length > 0 ? { reportPresets: resolvedReportPresets } : {}),
-    ...(resolvedStageActions.length > 0 ? { stageActions: resolvedStageActions } : {}),
-    ...(resolvedStageViews.length > 0 ? { stageViews: resolvedStageViews } : {}),
-    ...(resolvedWorkflowHooks ? { workflowHooks: resolvedWorkflowHooks } : {}),
-    protocolPresets: ext.protocolPresets && typeof ext.protocolPresets === 'object'
-      ? { ...ext.protocolPresets }
-      : {},
-  };
 }
 
 export function createDomainPackController({
@@ -334,7 +167,13 @@ export function createDomainPackController({
   let safeModeActive = false;
   let runtimePacks = new Map();
   let bootBanners = [];
-  let overlayContribution = { domainExtensions: [], extraPatches: [], domainPackBindings: {} };
+  let overlayContribution = {
+    domainExtensions: [],
+    extraPatches: [],
+    domainPackBindings: {},
+    disabledDomainPackIds: [],
+    safeMode: false,
+  };
   const statusEmitter = new EventEmitter();
 
   if (sidecarSupervisor && typeof sidecarSupervisor.on === 'function') {
@@ -364,14 +203,10 @@ export function createDomainPackController({
 
   function summarizeDomainMode(rawDm) {
     if (!rawDm || typeof rawDm !== 'object' || typeof rawDm.presetId !== 'string') return null;
-    return {
-      presetId: rawDm.presetId,
+    return projectPublicDomainMode({
+      ...rawDm,
       name: rawDm.name || rawDm.presetId,
-      description: rawDm.description || '',
-      ...(typeof rawDm.order === 'number' ? { order: rawDm.order } : {}),
-      basePreset: rawDm.basePreset || 'standard',
-      skillMounting: rawDm.skillMounting || 'dynamic',
-    };
+    });
   }
 
   function requireDirs() {
@@ -408,7 +243,7 @@ export function createDomainPackController({
         ? summarizeMcpServersForUi(packId, runtime.resolvedMcpServers, mcpServerState)
         : Array.isArray(record.mcpServers)
           ? record.mcpServers.map((srv) => {
-              const resolved = resolvePersistedMcpServerState(srv, mcpServerState);
+              const resolved = resolveMcpServerActivationState(srv, { savedStateMap: mcpServerState });
               return {
                 ...srv,
                 enabled: resolved.enabled,
@@ -468,7 +303,13 @@ export function createDomainPackController({
     safeModeActive = Boolean(safeMode);
     runtimePacks = new Map();
     bootBanners = [];
-    overlayContribution = { domainExtensions: [], extraPatches: [], domainPackBindings: {} };
+    overlayContribution = {
+      domainExtensions: [],
+      extraPatches: [],
+      domainPackBindings: {},
+      disabledDomainPackIds: [],
+      safeMode: safeModeActive,
+    };
 
     const [state, bindingsState] = await Promise.all([
       loadPacksState(currentDirs.packagesDir),
@@ -506,6 +347,13 @@ export function createDomainPackController({
           skipSidecar: true,
         });
       }
+      overlayContribution = {
+        domainExtensions: [],
+        extraPatches: [],
+        domainPackBindings: {},
+        disabledDomainPackIds: Object.keys(state.packs),
+        safeMode: true,
+      };
       return {
         safeMode: true,
         packs: buildSummariesFromState(state, bindingsState),
@@ -750,7 +598,20 @@ export function createDomainPackController({
       }
     }
 
-    overlayContribution = { domainExtensions, extraPatches, domainPackBindings };
+    const disabledDomainPackIds = [];
+    for (const [packId, runtime] of runtimePacks.entries()) {
+      if (DISABLED_RUNTIME_STATUSES.has(runtime.status)) {
+        disabledDomainPackIds.push(packId);
+      }
+    }
+
+    overlayContribution = {
+      domainExtensions,
+      extraPatches,
+      domainPackBindings,
+      disabledDomainPackIds,
+      safeMode: false,
+    };
     emitStatusChanged({ source: 'boot' });
     return {
       safeMode: false,
@@ -770,119 +631,28 @@ export function createDomainPackController({
       domainExtensions: [...overlayContribution.domainExtensions],
       extraPatches: [...overlayContribution.extraPatches],
       domainPackBindings: clonedBindings,
+      disabledDomainPackIds: [...(overlayContribution.disabledDomainPackIds || [])],
+      safeMode: Boolean(overlayContribution.safeMode),
     };
   }
 
-  const DISABLED_RUNTIME_STATUSES = new Set([
-    'disabled',
-    'incompatible_disabled',
-    'conflict_disabled',
-    'corrupt_disabled',
-    'safe_mode_disabled',
-  ]);
-
-  async function resolvePanelAsset(packId, relPath) {
-    if (safeModeActive) return null;
-    if (typeof packId !== 'string' || !PACK_ID_RE.test(packId)) return null;
+  function lookupConfinedAssetPack(packId) {
     const runtime = runtimePacks.get(packId);
-    if (!runtime || !runtime.versionDir) return null;
-    if (DISABLED_RUNTIME_STATUSES.has(runtime.status)) {
-      return null;
-    }
-    return resolveSafePackAsset({
-      versionDir: runtime.versionDir,
-      panelSubdir: 'panel',
-      relPath,
-    });
+    if (!runtime) return null;
+    const { declaredDatasetSlots } = extractDeclaredAndRequiredDatasetSlots(runtime.manifest);
+    return {
+      status: runtime.status,
+      safeMode: runtime.status === 'safe_mode_disabled',
+      versionDir: runtime.versionDir || null,
+      declaredDatasetSlots,
+      datasetBindings: runtime.validatedBindings || {},
+    };
   }
 
-  async function resolveConfinedAsset(
-    rawPathname,
-    { resolveWorkspaceRootById = null, headOnly = false, parsedRoute = null } = {},
-  ) {
-    const parsed = parsedRoute || parseConfinedAssetPathname(rawPathname);
-    if (!parsed || !parsed.ok) {
-      return {
-        ok: false,
-        status: parsed?.status || 400,
-        reason: parsed?.reason || 'invalid_route',
-      };
-    }
-    if (safeModeActive) {
-      return { ok: false, status: 403, reason: 'safe_mode_active' };
-    }
-    const runtime = runtimePacks.get(parsed.packId);
-    if (!runtime) {
-      return { ok: false, status: 404, reason: 'pack_not_found' };
-    }
-    if (DISABLED_RUNTIME_STATUSES.has(runtime.status)) {
-      return { ok: false, status: 403, reason: 'pack_disabled' };
-    }
-    if (!runtime.versionDir) {
-      return { ok: false, status: 404, reason: 'pack_unavailable' };
-    }
-
-    if (parsed.kind === 'panel') {
-      const res = await readConfinedRootAsset({
-        rootDir: join(runtime.versionDir, 'panel'),
-        segments: parsed.segments,
-        mimeType: parsed.mimeType,
-        maxBytes: parsed.maxBytes,
-        headOnly,
-      });
-      return { ...res, kind: 'panel', sandboxCsp: false };
-    }
-
-    if (parsed.kind === 'dataset') {
-      const declaredSlots = new Set(
-        Array.isArray(runtime.manifest?.dataRequirements)
-          ? runtime.manifest.dataRequirements
-              .map((req) => (typeof req?.id === 'string' ? req.id.trim() : ''))
-              .filter(Boolean)
-          : [],
-      );
-      if (!declaredSlots.has(parsed.slotId)) {
-        return { ok: false, status: 403, reason: 'undeclared_dataset_slot' };
-      }
-      const validated = runtime.validatedBindings?.[parsed.slotId];
-      if (!validated || typeof validated.path !== 'string' || !validated.path.trim()) {
-        return { ok: false, status: 403, reason: 'dataset_slot_unverified' };
-      }
-      const res = await readConfinedRootAsset({
-        rootDir: validated.path,
-        segments: parsed.segments,
-        mimeType: parsed.mimeType,
-        maxBytes: parsed.maxBytes,
-        headOnly,
-      });
-      return { ...res, kind: 'dataset', sandboxCsp: true };
-    }
-
-    if (parsed.kind === 'workspace-media' || parsed.kind === 'workspace-scene') {
-      if (typeof resolveWorkspaceRootById !== 'function') {
-        return { ok: false, status: 403, reason: 'workspace_resolver_unavailable' };
-      }
-      let workspaceRoot = null;
-      try {
-        workspaceRoot = await resolveWorkspaceRootById(parsed.workspaceId);
-      } catch {
-        workspaceRoot = null;
-      }
-      if (typeof workspaceRoot !== 'string' || !workspaceRoot.trim()) {
-        return { ok: false, status: 404, reason: 'workspace_not_found' };
-      }
-      const res = await readConfinedRootAsset({
-        rootDir: workspaceRoot,
-        segments: parsed.segments,
-        mimeType: parsed.mimeType,
-        maxBytes: parsed.maxBytes,
-        headOnly,
-      });
-      return { ...res, kind: parsed.kind, sandboxCsp: true };
-    }
-
-    return { ok: false, status: 404, reason: 'unsupported_route_kind' };
-  }
+  const confinedAssetLookup = Object.freeze({
+    isSafeMode: () => safeModeActive,
+    lookupPack: lookupConfinedAssetPack,
+  });
 
   async function list() {
     const { state, bindingsState } = await readStateAndBindings();
@@ -1174,7 +944,7 @@ export function createDomainPackController({
       const stateMap = record.mcpServerState && typeof record.mcpServerState === 'object'
         ? { ...record.mcpServerState }
         : {};
-      const current = resolvePersistedMcpServerState(target, stateMap);
+      const current = resolveMcpServerActivationState(target, { savedStateMap: stateMap });
 
       let nextRemoteAuthorized = current.remoteAuthorized;
       let nextAuthorizedUrl = current.authorizedUrl;
@@ -1283,8 +1053,7 @@ export function createDomainPackController({
   return {
     prepareForBoot,
     getOverlayContribution,
-    resolvePanelAsset,
-    resolveConfinedAsset,
+    confinedAssetLookup,
     startSidecars,
     stopAllSidecars,
     list,

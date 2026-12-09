@@ -1,8 +1,15 @@
 /** Host-local persistence routes for ADR 0039 quasi-core workbench state. */
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readFile, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import {
+  HardenedLocalFsError,
+  SYMLINK_POLICIES,
+  atomicWriteFile,
+  createSerialPathLock,
+  resolveConfinedPath,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import {
   HostRouteError,
   failHostRoute as fail,
@@ -27,7 +34,7 @@ const SAFE_BASENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 const DEFAULT_WORKSPACE_NAME = 'default'
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-const locks = new Map()
+const stateLock = createSerialPathLock()
 
 function expandHomeDir(rawPath, homePath) {
   const trimmed = rawPath.trim()
@@ -118,66 +125,46 @@ function assertSafeTree(root) {
 }
 
 async function withLock(key, action) {
-  const prev = locks.get(key) ?? Promise.resolve()
-  let release
-  const done = new Promise(resolveDone => { release = resolveDone })
-  const tail = prev.then(() => done)
-  locks.set(key, tail)
-  await prev
-  try {
-    return await action()
-  } finally {
-    release()
-    if (locks.get(key) === tail) locks.delete(key)
-  }
+  return stateLock.withLock(key, action)
 }
 
-async function assertNoSymlinkPath(baseDir, relParts = []) {
-  const baseStat = await lstat(baseDir).catch(error => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
-  if (baseStat) {
-    if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) fail(403, 'unsafe state directory')
+async function resolveStateFilePath(baseDir, relParts = []) {
+  const resolved = await resolveConfinedPath({
+    rootDir: baseDir,
+    segments: relParts,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    expect: 'file',
+    allowMissing: true,
+    allowMissingRoot: true,
+  })
+  if (!resolved.ok) {
+    fail(403, 'unsafe state path')
   }
-  let cur = baseDir
-  for (let i = 0; i < relParts.length; i += 1) {
-    const seg = relParts[i]
-    const next = resolve(cur, seg)
-    if (next !== cur + sep + seg) fail(403, 'invalid state path')
-    const st = await lstat(next).catch(error => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
-    if (st) {
-      if (st.isSymbolicLink()) fail(403, 'symlink rejected in state directory')
-      if (i < relParts.length - 1 && !st.isDirectory()) fail(403, 'unsafe state directory entry')
-      if (i === relParts.length - 1 && !st.isFile()) fail(403, 'state target is not a regular file')
+  return resolved.targetPath
+}
+
+async function atomicWriteStateBytes(baseDir, relParts, bytes) {
+  try {
+    await atomicWriteFile({
+      rootDir: baseDir,
+      segments: relParts,
+      content: bytes,
+      mode: 0o600,
+      dirMode: 0o700,
+      syncDir: true,
+      allowMissingRoot: true,
+    })
+  } catch (error) {
+    if (error instanceof HardenedLocalFsError) {
+      fail(error.status, error.message)
     }
-    cur = next
-  }
-  return cur
-}
-
-async function atomicWriteBytes(baseDir, relParts, bytes) {
-  await assertNoSymlinkPath(baseDir, relParts)
-  const target = resolve(baseDir, ...relParts)
-  const parent = dirname(target)
-  await mkdir(parent, { recursive: true, mode: 0o700 })
-  const temporary = join(parent, `.${randomUUID()}.tmp`)
-  let handle
-  try {
-    handle = await open(temporary, 'wx', 0o600)
-    await handle.writeFile(bytes)
-    await handle.sync()
-    await handle.close()
-    handle = undefined
-    await rename(temporary, target)
-    const dirHandle = await open(parent, 'r')
-    try { await dirHandle.sync() } finally { await dirHandle.close() }
-  } finally {
-    if (handle) await handle.close().catch(() => {})
-    await unlink(temporary).catch(() => {})
+    throw error
   }
 }
 
 async function readVersionedJson(baseDir, relParts, defaultPayload) {
   const parts = Array.isArray(relParts) ? relParts : [relParts]
-  const filePath = await assertNoSymlinkPath(baseDir, parts)
+  const filePath = await resolveStateFilePath(baseDir, parts)
   let raw
   try {
     raw = await readFile(filePath, 'utf8')
@@ -330,7 +317,7 @@ export function createWorkbenchStateHandler(config = {}) {
           const next = spec.validate(body)
           await withLock(join(baseDir, spec.file), async () => {
             await readVersionedJson(baseDir, [spec.file], spec.defaultPayload)
-            await atomicWriteBytes(baseDir, [spec.file], Buffer.from(JSON.stringify(next, null, 2) + '\n', 'utf8'))
+            await atomicWriteStateBytes(baseDir, [spec.file], Buffer.from(JSON.stringify(next, null, 2) + '\n', 'utf8'))
           })
           return send(res, 200, next)
         }
@@ -396,17 +383,17 @@ export function createWorkbenchStateHandler(config = {}) {
             const current = await readVersionedJson(baseDir, indexRel, { items: [] })
             const existingItems = Array.isArray(current.items) ? current.items : []
             const previous = existingItems.find(entry => entry && entry.id === id)
-            await atomicWriteBytes(baseDir, ['staging-materials', fileName], bytes)
+            await atomicWriteStateBytes(baseDir, ['staging-materials', fileName], bytes)
             if (previous && typeof previous.file === 'string' && previous.file !== fileName
               && SAFE_BASENAME_RE.test(previous.file) && !previous.file.includes('..')) {
-              const oldTarget = await assertNoSymlinkPath(baseDir, ['staging-materials', previous.file])
+              const oldTarget = await resolveStateFilePath(baseDir, ['staging-materials', previous.file])
               await unlink(oldTarget).catch(error => {
                 if (error?.code !== 'ENOENT') throw error
               })
             }
             const filtered = existingItems.filter(entry => entry && entry.id !== id)
             filtered.push(item)
-            await atomicWriteBytes(
+            await atomicWriteStateBytes(
               baseDir,
               indexRel,
               Buffer.from(JSON.stringify({ schemaVersion: SCHEMA_VERSION, items: filtered }, null, 2) + '\n', 'utf8'),
@@ -435,7 +422,7 @@ export function createWorkbenchStateHandler(config = {}) {
             if (!item || typeof item.file !== 'string' || !SAFE_BASENAME_RE.test(item.file) || item.file.includes('..')) {
               fail(404, 'staging material not found')
             }
-            const filePath = await assertNoSymlinkPath(baseDir, ['staging-materials', item.file])
+            const filePath = await resolveStateFilePath(baseDir, ['staging-materials', item.file])
             const buf = await readFile(filePath).catch(error => {
               if (error?.code === 'ENOENT') fail(404, 'staging material file missing')
               throw error
@@ -454,13 +441,13 @@ export function createWorkbenchStateHandler(config = {}) {
             const item = items.find(entry => entry?.id === id)
             if (!item) fail(404, 'staging material not found')
             if (typeof item.file === 'string' && SAFE_BASENAME_RE.test(item.file) && !item.file.includes('..')) {
-              const target = await assertNoSymlinkPath(baseDir, ['staging-materials', item.file])
+              const target = await resolveStateFilePath(baseDir, ['staging-materials', item.file])
               await unlink(target).catch(error => {
                 if (error?.code !== 'ENOENT') throw error
               })
             }
             const nextItems = items.filter(entry => entry?.id !== id)
-            await atomicWriteBytes(
+            await atomicWriteStateBytes(
               baseDir,
               indexRel,
               Buffer.from(JSON.stringify({ schemaVersion: SCHEMA_VERSION, items: nextItems }, null, 2) + '\n', 'utf8'),

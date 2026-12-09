@@ -12,15 +12,19 @@ import {
 import { DEFAULT_CANVAS_TITLE, type ProjectMeta, type TitleSource } from './model.ts';
 import { buildDeterministicCanvasTitleFallback, getTitleActionHandlers } from './title-actions.ts';
 import { useWorkbench } from '../store.ts';
-import { stageWorkspaceKey, useSessionStageStore } from './session-stage-store.ts';
+import {
+  defaultPresentationModeStore,
+  isPresentationActiveForContext,
+} from './isolated-panel-coordinator.ts';
 import { sessionLabel } from './session-label.ts';
 import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import { resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
 import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
-import { isLedgerWorkbenchRoute, type WorkbenchRoute } from './ui-slice.ts';
+import type { WorkbenchRoute } from './ui-slice.ts';
 
 /** The host sidebar reads only this projection; it never touches the graph. */
 export interface SidebarProject {
@@ -170,14 +174,10 @@ export function setSidebarWorkspaceFilter(workspaceId: string): void {
 }
 
 function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
-  if (state.route === 'session') {
-    const slice = useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(state.sessionModeWorkspaceId)];
-    return slice?.presentationMode === true;
-  }
-  if (isLedgerWorkbenchRoute(state.route)) {
-    return state.ledgerPresentationMode === true;
-  }
-  return false;
+  return isPresentationActiveForContext(defaultPresentationModeStore.getSnapshot(), {
+    route: state.route,
+    workspaceId: state.sessionModeWorkspaceId,
+  });
 }
 
 export function readWorkbenchMode(): WorkbenchModeSnapshot {
@@ -201,14 +201,13 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
       || state.sessionModeWorkspaceId !== previous.sessionModeWorkspaceId
       || state.sidebarWorkspaceFilter !== previous.sidebarWorkspaceFilter
       || state.reading.session?.id !== previous.reading.session?.id
-      || state.ledgerPresentationMode !== previous.ledgerPresentationMode
       || nextStagePresentation !== lastStagePresentation
     ) {
       lastStagePresentation = nextStagePresentation;
       listener();
     }
   });
-  const offStage = useSessionStageStore.subscribe(() => {
+  const offPresentation = defaultPresentationModeStore.subscribe(() => {
     const nextStagePresentation = readStagePresentationActive(useWorkbench.getState());
     if (nextStagePresentation !== lastStagePresentation) {
       lastStagePresentation = nextStagePresentation;
@@ -217,7 +216,7 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
   });
   return () => {
     offWorkbench();
-    offStage();
+    offPresentation();
   };
 }
 
@@ -301,16 +300,13 @@ export function subscribeSidebarProjects(listener: () => void): () => void {
     ) listener();
   });
   const onWorkspaceChanged = () => listener();
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('wb-workspace-bound', onWorkspaceChanged);
-    window.addEventListener('wb-default-workspace-changed', onWorkspaceChanged);
-  }
+  const env = getDefaultHostEnvironmentPort();
+  const offBound = env.events.onWorkspaceBound(onWorkspaceChanged);
+  const offDefault = env.events.onDefaultWorkspaceChanged(onWorkspaceChanged);
   return () => {
     unsubStore();
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('wb-workspace-bound', onWorkspaceChanged);
-      window.removeEventListener('wb-default-workspace-changed', onWorkspaceChanged);
-    }
+    offBound();
+    offDefault();
   };
 }
 
