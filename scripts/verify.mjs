@@ -176,6 +176,7 @@ export function buildStageCatalog({
     'check-dsh': {
       name: 'check-dsh',
       steps: [
+        { command: nodeBin, args: ['workbench/scripts/build_dsh_client.mjs', '--check'], cwd: repoRoot, env: sharedEnv },
         {
           command: nodeBin,
           args: ['--test', `--test-concurrency=${concurrency}`, '--test-timeout=30000', ...dshTests],

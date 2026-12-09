@@ -115,7 +115,9 @@ test('buildStagePlan wires fast, full, and live tiers with PHYTORY_PYTHON_BIN pr
   const desktopStage = fullPlan.find((s) => s.name === 'check-desktop');
   const wbTestStage = fullPlan.find((s) => s.name === 'workbench-test');
   assert.ok(protocolsStage.steps[0].args.includes('/repo/packages/domain-pack-sdk/tests/sample.test.mjs'));
+  assert.deepEqual(dshStage.steps[0].args, ['workbench/scripts/build_dsh_client.mjs', '--check']);
   assert.equal(dshStage.steps[0].env.PHYTORY_PYTHON_BIN, '/repo/.venv/bin/python');
+  assert.equal(dshStage.steps[1].env.PHYTORY_PYTHON_BIN, '/repo/.venv/bin/python');
   assert.equal(desktopStage.steps[0].env.PHYTORY_PYTHON_BIN, '/repo/.venv/bin/python');
   assert.ok(wbTestStage.steps[0].args.includes('--import'));
   assert.ok(wbTestStage.steps[0].args.includes('./src/lib/register-tsx-loader.mjs'));
