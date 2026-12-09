@@ -16,6 +16,7 @@ import {
   type ReactFlowInstance,
 } from '@xyflow/react';
 import { computeArrowMarkerSize } from '../lib/edge-path.ts';
+import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
 import { FRAME_DEFAULT_HEIGHT, FRAME_DEFAULT_WIDTH, NODE_WIDTH, canConnect, canReconnectEdge, connectionProblem, nodeRect } from '../lib/graph.ts';
 import { cardRenderWidth } from '../lib/canvas-card-layout.ts';
 import {
@@ -590,15 +591,10 @@ function CanvasSurface() {
     if (!selectedId) setLineageActive(false);
   }, [selectedId]);
   useEffect(() => {
+    const env = getDefaultHostEnvironmentPort();
     const onOpenSearch = () => setQuickSearchOpen(true);
     const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'charts', 'literature', 'review', 'evidence', 'execution']);
-    const onOpenDrawer = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        nodeId?: string;
-        tab?: RightDrawerTab;
-        section?: 'premise-drift';
-        anchorId?: string;
-      }>).detail;
+    const offOpenDrawer = env.events.onOpenDrawer((detail) => {
       const state = useWorkbench.getState();
       const targetId = detail?.nodeId ?? state.selectedId;
       const nextTab = detail?.tab && allowedDrawerTabs.has(detail.tab) ? detail.tab : 'content';
@@ -620,12 +616,11 @@ function CanvasSurface() {
         ...(nextSection ? { section: nextSection } : {}),
         ...(nextAnchorId ? { anchorId: nextAnchorId, anchorNonce: (prev?.anchorNonce ?? 0) + 1 } : {}),
       }));
-    };
+    });
     window.addEventListener('wb-open-quick-search', onOpenSearch);
-    window.addEventListener('wb-open-drawer', onOpenDrawer);
     return () => {
       window.removeEventListener('wb-open-quick-search', onOpenSearch);
-      window.removeEventListener('wb-open-drawer', onOpenDrawer);
+      offOpenDrawer();
     };
   }, []);
   useEffect(() => {
@@ -786,12 +781,12 @@ function CanvasSurface() {
     };
 
     syncWorkspaces();
+    const env = getDefaultHostEnvironmentPort();
     const unsubWorkspaces = defaultMaterialsHost.subscribeWorkspaces(syncWorkspaces);
-    const onDefaultChanged = () => syncWorkspaces();
-    window.addEventListener('wb-default-workspace-changed', onDefaultChanged);
+    const offDefaultChanged = env.events.onDefaultWorkspaceChanged(() => syncWorkspaces());
     return () => {
       unsubWorkspaces?.();
-      window.removeEventListener('wb-default-workspace-changed', onDefaultChanged);
+      offDefaultChanged();
     };
   }, [ready, readOnly, presentation, switchingProject, setPhytoryWorkspaceId]);
 
@@ -806,8 +801,8 @@ function CanvasSurface() {
       setPhytoryWorkspaceId(bound);
     };
     resolveBound();
-    const onWorkspaceBound = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string; workspaceId?: string }>).detail;
+    const env = getDefaultHostEnvironmentPort();
+    const offWorkspaceBound = env.events.onWorkspaceBound((detail) => {
       if (!detail || detail.projectId === projectId) {
         const nextWsId = detail?.workspaceId || null;
         setPhytoryWorkspaceId(nextWsId);
@@ -821,10 +816,8 @@ function CanvasSurface() {
           });
         }
       }
-    };
-    const onDefaultChanged = () => resolveBound();
-    window.addEventListener('wb-workspace-bound', onWorkspaceBound);
-    window.addEventListener('wb-default-workspace-changed', onDefaultChanged);
+    });
+    const offDefaultChanged = env.events.onDefaultWorkspaceChanged(() => resolveBound());
     const onOpenDeliveryDrawer = (event: Event) => {
       const detail = (event as CustomEvent<{ slug?: string }>).detail;
       const slug = detail?.slug;
@@ -839,8 +832,8 @@ function CanvasSurface() {
     };
     window.addEventListener('phytory:open-delivery-drawer', onOpenDeliveryDrawer);
     return () => {
-      window.removeEventListener('wb-workspace-bound', onWorkspaceBound);
-      window.removeEventListener('wb-default-workspace-changed', onDefaultChanged);
+      offWorkspaceBound();
+      offDefaultChanged();
       window.removeEventListener('phytory:open-delivery-drawer', onOpenDeliveryDrawer);
     };
   }, [projectId, source, setPhytoryWorkspaceId]);

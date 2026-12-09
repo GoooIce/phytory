@@ -9,17 +9,12 @@ import { localizePresetLabel, localizeReasoningEffortLabel } from '../execution-
 import { observeExecution } from '../execution-observation.ts';
 import type {
   CanvasHostObserver,
-  DshPresetOption,
-  HostModel,
-  HostModelCatalog,
 } from '../host-bridge.ts';
 import {
   createIncrementalSessionPoller,
   FALLBACK_DSH_PRESETS,
-  getAvailableHostModelCatalog,
   getDefaultHostTurnPort,
   getFallbackDshPresets,
-  listAvailableHostPresets,
   nextTurnPollDelayMs,
   runDynamicSkillMountForTurn,
 } from '../host-turn-runtime.ts';
@@ -66,19 +61,6 @@ import {
 } from './types.ts';
 
 export { FALLBACK_DSH_PRESETS, getFallbackDshPresets, isScientificPreset };
-
-export async function listAvailableDshPresets(locale: WorkbenchLocale = 'zh'): Promise<DshPresetOption[]> {
-  return listAvailableHostPresets(locale);
-}
-
-export async function getAvailableDshModelCatalog(): Promise<HostModelCatalog> {
-  return getAvailableHostModelCatalog();
-}
-
-export async function listAvailableDshModels(): Promise<HostModel[]> {
-  const catalog = await getAvailableHostModelCatalog();
-  return catalog.models;
-}
 
 const inFlightTurns = new Set<string>();
 const activeTurnControls = new Map<string, { cancel: () => Promise<{ ok: boolean; error?: string }>; stopPolling: () => void }>();

@@ -22,6 +22,7 @@ import { readSessionAssociationViews, referenceCanvasSession,
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import { resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
 import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
 
@@ -299,16 +300,13 @@ export function subscribeSidebarProjects(listener: () => void): () => void {
     ) listener();
   });
   const onWorkspaceChanged = () => listener();
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('wb-workspace-bound', onWorkspaceChanged);
-    window.addEventListener('wb-default-workspace-changed', onWorkspaceChanged);
-  }
+  const env = getDefaultHostEnvironmentPort();
+  const offBound = env.events.onWorkspaceBound(onWorkspaceChanged);
+  const offDefault = env.events.onDefaultWorkspaceChanged(onWorkspaceChanged);
   return () => {
     unsubStore();
-    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('wb-workspace-bound', onWorkspaceChanged);
-      window.removeEventListener('wb-default-workspace-changed', onWorkspaceChanged);
-    }
+    offBound();
+    offDefault();
   };
 }
 

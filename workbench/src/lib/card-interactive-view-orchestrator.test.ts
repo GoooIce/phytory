@@ -758,6 +758,7 @@ test('SettingsRoute CardInteractiveViewSettingsCard SSR renders routing chain, m
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { CardInteractiveViewSettingsCard } from '../evidence/SettingsRoute.tsx';
+      import { createInMemoryHostEnvironmentPort } from './host-environment-port.ts';
       import { useWorkbench } from '../store.ts';
 
       function withStore(patch: Record<string, unknown>, fn: () => string): string {
@@ -797,70 +798,72 @@ test('SettingsRoute CardInteractiveViewSettingsCard SSR renders routing chain, m
           resolvedHostDefault: resolvedDefault,
           modelsLoading: false,
           locale: 'zh',
-          initialModelsResult: {
-            ok: true,
-            data: {
+          env: createInMemoryHostEnvironmentPort({
+            initialCardViewModels: {
               ok: true,
-              magpieConnected: true,
-              magpieOrigin: 'http://127.0.0.1:3425',
-              decisionModels: [
-                { id: 'clef-flash', name: 'clef-flash', provider: 'magpie', isGroup: false, endpoints: ['/v1/decisions'] },
-                { id: 'bailian/decision-model-preview', name: 'decision-model-preview', provider: 'bailian', isGroup: false, endpoints: ['/v1/decisions'] },
-                { id: 'default-decider', name: 'default-decider', provider: 'magpie', isGroup: true, endpoints: ['/v1/decisions'] },
-              ],
-              llmFallbackAvailable: true,
+              data: {
+                ok: true,
+                magpieConnected: true,
+                magpieOrigin: 'http://127.0.0.1:3425',
+                decisionModels: [
+                  { id: 'clef-flash', name: 'clef-flash', provider: 'magpie', isGroup: false, endpoints: ['/v1/decisions'] },
+                  { id: 'bailian/decision-model-preview', name: 'decision-model-preview', provider: 'bailian', isGroup: false, endpoints: ['/v1/decisions'] },
+                  { id: 'default-decider', name: 'default-decider', provider: 'magpie', isGroup: true, endpoints: ['/v1/decisions'] },
+                ],
+                llmFallbackAvailable: true,
+              },
             },
-          },
-          initialAuditResult: {
-            ok: true,
-            data: {
+            initialCardViewAudit: {
               ok: true,
-              totalCalls: 42,
-              upgradedCount: 28,
-              keptCompactCount: 14,
-              fallbackCount: 3,
-              errorCount: 0,
-              driverCounts: { decisions: 35, systemone: 0, llm: 4, fallback: 3 },
-              avgDurationMs: 185,
-              totalInputTokens: 612,
-              totalOutputTokens: 0,
-              recentEvents: [
-                {
-                  timestamp: '2026-12-03T08:31:00.000Z',
-                  status: 'upgraded',
-                  driver: 'decisions',
-                  model: 'clef-flash',
-                  durationMs: 164,
-                  inputTokens: 480,
-                  outputTokens: 0,
-                  selectedWidgets: ['option_matrix', 'followup_choices'],
-                  reason: 'ok',
-                },
-                {
-                  timestamp: '2026-12-03T08:18:00.000Z',
-                  status: 'kept_compact',
-                  driver: 'decisions',
-                  model: 'clef-flash',
-                  durationMs: 142,
-                  inputTokens: 320,
-                  outputTokens: 0,
-                  selectedWidgets: [],
-                  reason: 'model_kept_compact',
-                },
-                {
-                  timestamp: '2026-12-03T07:52:00.000Z',
-                  status: 'upgraded',
-                  driver: 'llm',
-                  model: 'deepseek-account/deepseek-chat',
-                  durationMs: 890,
-                  inputTokens: 540,
-                  outputTokens: 42,
-                  selectedWidgets: ['action_checklist'],
-                  reason: 'ok',
-                },
-              ],
+              data: {
+                ok: true,
+                totalCalls: 42,
+                upgradedCount: 28,
+                keptCompactCount: 14,
+                fallbackCount: 3,
+                errorCount: 0,
+                driverCounts: { decisions: 35, systemone: 0, llm: 4, fallback: 3 },
+                avgDurationMs: 185,
+                totalInputTokens: 612,
+                totalOutputTokens: 0,
+                recentEvents: [
+                  {
+                    timestamp: '2026-12-03T08:31:00.000Z',
+                    status: 'upgraded',
+                    driver: 'decisions',
+                    model: 'clef-flash',
+                    durationMs: 164,
+                    inputTokens: 480,
+                    outputTokens: 0,
+                    selectedWidgets: ['option_matrix', 'followup_choices'],
+                    reason: 'ok',
+                  },
+                  {
+                    timestamp: '2026-12-03T08:18:00.000Z',
+                    status: 'kept_compact',
+                    driver: 'decisions',
+                    model: 'clef-flash',
+                    durationMs: 142,
+                    inputTokens: 320,
+                    outputTokens: 0,
+                    selectedWidgets: [],
+                    reason: 'model_kept_compact',
+                  },
+                  {
+                    timestamp: '2026-12-03T07:52:00.000Z',
+                    status: 'upgraded',
+                    driver: 'llm',
+                    model: 'deepseek-account/deepseek-chat',
+                    durationMs: 890,
+                    inputTokens: 540,
+                    outputTokens: 42,
+                    selectedWidgets: ['action_checklist'],
+                    reason: 'ok',
+                  },
+                ],
+              },
             },
-          },
+          }),
         })));
 
         const fallbackAndManual = withStore({
@@ -874,32 +877,34 @@ test('SettingsRoute CardInteractiveViewSettingsCard SSR renders routing chain, m
           resolvedHostDefault: resolvedDefault,
           modelsLoading: false,
           locale: 'zh',
-          initialModelsResult: {
-            ok: true,
-            data: {
+          env: createInMemoryHostEnvironmentPort({
+            initialCardViewModels: {
               ok: true,
-              magpieConnected: false,
-              magpieOrigin: null,
-              decisionModels: [],
-              llmFallbackAvailable: true,
+              data: {
+                ok: true,
+                magpieConnected: false,
+                magpieOrigin: null,
+                decisionModels: [],
+                llmFallbackAvailable: true,
+              },
             },
-          },
-          initialAuditResult: {
-            ok: true,
-            data: {
+            initialCardViewAudit: {
               ok: true,
-              totalCalls: 0,
-              upgradedCount: 0,
-              keptCompactCount: 0,
-              fallbackCount: 0,
-              errorCount: 0,
-              driverCounts: { decisions: 0, systemone: 0, llm: 0, fallback: 0 },
-              avgDurationMs: 0,
-              totalInputTokens: 0,
-              totalOutputTokens: 0,
-              recentEvents: [],
+              data: {
+                ok: true,
+                totalCalls: 0,
+                upgradedCount: 0,
+                keptCompactCount: 0,
+                fallbackCount: 0,
+                errorCount: 0,
+                driverCounts: { decisions: 0, systemone: 0, llm: 0, fallback: 0 },
+                avgDurationMs: 0,
+                totalInputTokens: 0,
+                totalOutputTokens: 0,
+                recentEvents: [],
+              },
             },
-          },
+          }),
         })));
 
         const customSystemOne = withStore({
@@ -913,21 +918,23 @@ test('SettingsRoute CardInteractiveViewSettingsCard SSR renders routing chain, m
           resolvedHostDefault: resolvedDefault,
           modelsLoading: false,
           locale: 'zh',
-          initialModelsResult: {
-            ok: true,
-            data: {
+          env: createInMemoryHostEnvironmentPort({
+            initialCardViewModels: {
               ok: true,
-              magpieConnected: true,
-              magpieOrigin: 'http://127.0.0.1:3425',
-              decisionModels: [],
-              llmFallbackAvailable: true,
+              data: {
+                ok: true,
+                magpieConnected: true,
+                magpieOrigin: 'http://127.0.0.1:3425',
+                decisionModels: [],
+                llmFallbackAvailable: true,
+              },
             },
-          },
-          initialAuditResult: {
-            ok: false,
-            offline: true,
-            error: 'Failed to fetch',
-          },
+            initialCardViewAudit: {
+              ok: false,
+              offline: true,
+              error: 'Failed to fetch',
+            },
+          }),
         })));
 
         const disabledLocalOnly = withStore({
@@ -941,16 +948,18 @@ test('SettingsRoute CardInteractiveViewSettingsCard SSR renders routing chain, m
           resolvedHostDefault: resolvedDefault,
           modelsLoading: false,
           locale: 'zh',
-          initialModelsResult: {
-            ok: false,
-            offline: true,
-            error: 'offline',
-          },
-          initialAuditResult: {
-            ok: false,
-            offline: true,
-            error: 'offline',
-          },
+          env: createInMemoryHostEnvironmentPort({
+            initialCardViewModels: {
+              ok: false,
+              offline: true,
+              error: 'offline',
+            },
+            initialCardViewAudit: {
+              ok: false,
+              offline: true,
+              error: 'offline',
+            },
+          }),
         })));
 
         return { connectedNative, fallbackAndManual, customSystemOne, disabledLocalOnly };

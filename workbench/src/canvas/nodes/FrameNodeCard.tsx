@@ -5,6 +5,7 @@ import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { isImeComposing } from '../../lib/a11y.ts';
+import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
 import { Icon } from '../icons.tsx';
 import { FRAME_COLORS, frameColorClass } from '../node-meta.ts';
 import type { WorkbenchCardProps } from '../types.ts';
@@ -162,7 +163,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 const state = useWorkbench.getState();
                 state.select(id);
                 state.notify('info', '工作项区域标题由本地真源驱动，请在右侧抽屉中编辑回写真源。');
-                window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
+                emitOpenDrawer({ nodeId: id, tab: 'content' });
               } else {
                 useWorkbench.getState().focusNode(id);
               }

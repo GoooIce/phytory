@@ -16,9 +16,7 @@ import {
   editResearchCanvasDraft,
   executeDraftSubmitWithGates,
   executionKey,
-  getFallbackDshPresets,
   getSessionCarryBlock,
-  listAvailableDshPresets,
   resolveTurnSessionStrategy,
   SessionCarryBlockedError,
   subscribeSessionCarryBlock,
@@ -61,7 +59,8 @@ import {
   slashSkillInvocationError,
 } from '../lib/canvas-slash-skills.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
-import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
+import { useDomainModes } from '../lib/domain-extensions.ts';
+import { useHostPresets } from '../lib/host-environment-port.ts';
 import {
   clearPendingQuickTaskForDraft,
   getPendingQuickTaskForDraft,
@@ -99,7 +98,6 @@ import {
 import {
   defaultMaterialsHost,
   searchWorkspaceFiles,
-  type DshPresetOption,
   type DshSkillOption,
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
@@ -149,9 +147,8 @@ export function ResearchCanvasDraftInput({
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const locale = useWorkbench(state => state.locale);
-  const domainExtensions = useDomainExtensions();
   const domainModes = useDomainModes();
-  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
+  const presets = useHostPresets(locale);
   const pendingQuickTaskId = useSyncExternalStore(
     subscribePendingQuickTaskForDraft,
     () => getPendingQuickTaskForDraft(nodeId),
@@ -231,15 +228,6 @@ export function ResearchCanvasDraftInput({
   );
   const quickTaskRequiresRedaction = redactionToggle.autoArmed;
   const effectiveRedactionGate = redactionToggle.enabled;
-
-  useEffect(() => {
-    let active = true;
-    setPresets(getFallbackDshPresets(locale));
-    void listAvailableDshPresets(locale).then((list) => {
-      if (active && list.length > 0) setPresets(list);
-    });
-    return () => { active = false; };
-  }, [domainExtensions, locale]);
 
   // Immediately clear any pending quick task when switching back to builtin mode or leaving the domain pack.
   useEffect(() => {

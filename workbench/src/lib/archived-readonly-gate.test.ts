@@ -5448,6 +5448,11 @@ test('unified Reference Source import/replace mutators fail closed before Indexe
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { emptyHistory } from '../lib/history.ts';
+      import {
+        createInMemoryHostEnvironmentPort,
+        resetDefaultHostEnvironmentPort,
+        setDefaultHostEnvironmentPort,
+      } from '../lib/host-environment-port.ts';
       import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
       import { importBatchToCanvas } from '../lib/materials/import-batch.ts';
       import { replaceImportedCopySource } from '../lib/materials/source-loader.ts';
@@ -6114,6 +6119,11 @@ test('mountWorkspaceReferences and pinWorkspaceMentionToCanvas fail closed acros
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { emptyHistory } from '../lib/history.ts';
+      import {
+        createInMemoryHostEnvironmentPort,
+        resetDefaultHostEnvironmentPort,
+        setDefaultHostEnvironmentPort,
+      } from '../lib/host-environment-port.ts';
       import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
       import { mountWorkspaceReferences } from '../lib/materials/workspace-reference.ts';
       import { pinWorkspaceMentionToCanvas } from '../lib/canvas-mention-autocomplete.ts';
@@ -6251,6 +6261,11 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
     contents: `
       import { useWorkbench } from '../store.ts';
       import { emptyHistory } from '../lib/history.ts';
+      import {
+        createInMemoryHostEnvironmentPort,
+        resetDefaultHostEnvironmentPort,
+        setDefaultHostEnvironmentPort,
+      } from '../lib/host-environment-port.ts';
       import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
       import { importBatchToCanvas } from '../lib/materials/import-batch.ts';
 
@@ -6258,7 +6273,6 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
         let idbPuts = 0;
         const idbMap = new Map<string, unknown>();
         const prevIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-        const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
         const prevFetch = globalThis.fetch;
 
         Object.defineProperty(globalThis, 'indexedDB', {
@@ -6355,19 +6369,16 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
             let confirmBoundaryCalls = 0;
             let importFileCalls = 0;
 
-            Object.defineProperty(globalThis, 'window', {
-              configurable: true,
-              value: {
-                phytoryDesktop: {
-                  workspace: {
-                    resolveDroppedPath: async () => {
-                      resolveDroppedCalls += 1;
-                      return { ok: true, insideWorkspace: true, relativePath: 'data/drop.csv', kind: 'file', size: 10 };
-                    },
+            setDefaultHostEnvironmentPort(createInMemoryHostEnvironmentPort({
+              desktop: {
+                workspace: {
+                  resolveDroppedPath: async () => {
+                    resolveDroppedCalls += 1;
+                    return { ok: true, insideWorkspace: true, relativePath: 'data/drop.csv', kind: 'file', size: 10 };
                   },
                 },
               },
-            });
+            }));
 
             const importHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-1' }] });
             let desktopRejected = false;
@@ -6387,7 +6398,7 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
               desktopRejected = true;
             }
 
-            Reflect.deleteProperty(globalThis, 'window');
+            resetDefaultHostEnvironmentPort();
             let externalRejected = false;
             try {
               await importBatchToCanvas(
@@ -6424,8 +6435,7 @@ test('importBatchToCanvas fails closed before desktop drop, boundary confirm, ID
           }
         } finally {
           globalThis.fetch = prevFetch;
-          if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow);
-          else Reflect.deleteProperty(globalThis, 'window');
+          resetDefaultHostEnvironmentPort();
           if (prevIdb) Object.defineProperty(globalThis, 'indexedDB', prevIdb);
           else Reflect.deleteProperty(globalThis, 'indexedDB');
         }

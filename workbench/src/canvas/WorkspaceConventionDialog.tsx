@@ -7,6 +7,7 @@ import {
   writeConventionDraft,
 } from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
+import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
 
 export interface WorkspaceConventionDialogProps {
   open: boolean;
@@ -139,11 +140,11 @@ export function WorkspaceConventionDialog({
       safeClearDraft(draftScope, workspaceId);
       setVersion(result.version);
       setError('');
-      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-        window.dispatchEvent(new CustomEvent('wb-workspace-convention-saved', {
-          detail: { workspaceId, version: result.version },
-        }));
-      }
+      getDefaultHostEnvironmentPort().events.emitWorkspaceConventionSaved({
+        workspaceId,
+        version: result.version,
+        source: 'dialog',
+      });
       onSaved?.(result.version);
     } catch (caught: unknown) {
       if (currentGeneration === generationRef.current) {

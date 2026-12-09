@@ -13,16 +13,12 @@ import {
   openComparativeReplayDraft,
   setNodeRejectedExploration,
 } from '../lib/canvas-draft-store.ts';
-import { openDshSession, type DshPresetOption, type HostModelCatalog } from '../lib/host-bridge.ts';
+import { openDshSession } from '../lib/host-bridge.ts';
+import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node-action-policy.ts';
 import { continueNodeInSessionMode, replayNodeViewInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
-import {
-  getAvailableDshModelCatalog,
-  getFallbackDshPresets,
-  listAvailableDshPresets,
-} from '../lib/canvas-turn/index.ts';
 import {
   localizePresetLabel,
   localizeReasoningEffortLabel,
@@ -32,7 +28,6 @@ import {
   shortModelDisplayName,
 } from '../lib/execution-channel.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import {
   isCardInteractiveViewAllowedForNode,
   normalizeCardInteractiveViewRecord,
@@ -99,9 +94,8 @@ export function NodeContextMenu({
   const regenerateNodeTitle = useWorkbench((state) => state.regenerateNodeTitle);
   const suggestFrameTitle = useWorkbench((state) => state.suggestFrameTitle);
   const notify = useWorkbench((state) => state.notify);
-  const domainExtensions = useDomainExtensions();
-  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
-  const [catalog, setCatalog] = useState<HostModelCatalog>({ models: [], defaultSelection: null });
+  const presets = useHostPresets(locale, undefined, { enabled: overridePickerOpen });
+  const catalog = useHostModelCatalog(undefined, { enabled: overridePickerOpen }).catalog;
   const [overridePresetDraft, setOverridePresetDraft] = useState('');
   const [overrideModelDraft, setOverrideModelDraft] = useState('');
   const [overrideEffortDraft, setOverrideEffortDraft] = useState('');
@@ -123,19 +117,6 @@ export function NodeContextMenu({
     setOverrideModelDraft(toCanvasModelId(node.data.dshModel ?? agentModel));
     setOverrideEffortDraft(node.data.dshReasoningEffort ?? agentReasoningEffort);
   }, [nodeId, node, agentPreset, agentModel, agentReasoningEffort]);
-
-  useEffect(() => {
-    if (!overridePickerOpen) return;
-    let active = true;
-    setPresets(getFallbackDshPresets(locale));
-    void listAvailableDshPresets(locale).then((list) => {
-      if (active && list.length > 0) setPresets(list);
-    });
-    void getAvailableDshModelCatalog().then((nextCatalog) => {
-      if (active) setCatalog(nextCatalog);
-    });
-    return () => { active = false; };
-  }, [overridePickerOpen, domainExtensions, locale]);
 
   useLayoutEffect(() => {
     if (menu === null || nodeId === null) return;

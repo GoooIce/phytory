@@ -1,5 +1,6 @@
 import type { WorkbenchNode } from './model.ts';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
+import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
 import type { HostWorkspacesState, HostWorkspaceSummary } from './materials/host.ts';
 import {
   WORKBENCH_STATE_PATHS,
@@ -40,9 +41,10 @@ function readCachedOnboarding(): WorkspaceOnboardingState {
   let defaultWorkspaceId: string | null = null;
   let onboardingDismissed = false;
   try {
-    const rawDefault = globalThis.localStorage?.getItem(DEFAULT_WORKSPACE_KEY);
+    const storage = getDefaultHostEnvironmentPort().runtime.storage;
+    const rawDefault = storage?.getItem(DEFAULT_WORKSPACE_KEY);
     if (typeof rawDefault === 'string' && rawDefault.trim()) defaultWorkspaceId = rawDefault.trim();
-    onboardingDismissed = globalThis.localStorage?.getItem(ONBOARDING_DISMISSED_KEY) === '1';
+    onboardingDismissed = storage?.getItem(ONBOARDING_DISMISSED_KEY) === '1';
   } catch { /* ignore storage errors */ }
   return { defaultWorkspaceId, onboardingDismissed };
 }
@@ -50,17 +52,19 @@ function readCachedOnboarding(): WorkspaceOnboardingState {
 function writeLocalOnboarding(next: WorkspaceOnboardingState): void {
   cachedOnboardingState = next;
   try {
-    if (next.defaultWorkspaceId) globalThis.localStorage?.setItem(DEFAULT_WORKSPACE_KEY, next.defaultWorkspaceId);
-    else globalThis.localStorage?.removeItem(DEFAULT_WORKSPACE_KEY);
-    if (next.onboardingDismissed) globalThis.localStorage?.setItem(ONBOARDING_DISMISSED_KEY, '1');
-    else globalThis.localStorage?.removeItem(ONBOARDING_DISMISSED_KEY);
+    const storage = getDefaultHostEnvironmentPort().runtime.storage;
+    if (next.defaultWorkspaceId) storage?.setItem(DEFAULT_WORKSPACE_KEY, next.defaultWorkspaceId);
+    else storage?.removeItem(DEFAULT_WORKSPACE_KEY);
+    if (next.onboardingDismissed) storage?.setItem(ONBOARDING_DISMISSED_KEY, '1');
+    else storage?.removeItem(ONBOARDING_DISMISSED_KEY);
   } catch { /* ignore */ }
 }
 
 async function syncOnboardingToHost(next: WorkspaceOnboardingState): Promise<void> {
-  if (!canSyncHostState()) return;
+  const env = getDefaultHostEnvironmentPort();
+  if (!canSyncHostState() || !env.runtime.fetch) return;
   try {
-    await fetch(ONBOARDING_API_PATH, {
+    await env.runtime.fetch(ONBOARDING_API_PATH, {
       method: 'PUT',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
@@ -75,12 +79,13 @@ async function syncOnboardingToHost(next: WorkspaceOnboardingState): Promise<voi
 
 export async function hydrateWorkspaceOnboardingFromHost(): Promise<WorkspaceOnboardingState> {
   const local = readCachedOnboarding();
-  if (typeof fetch !== 'function') {
+  const fetchFn = getDefaultHostEnvironmentPort().runtime.fetch;
+  if (typeof fetchFn !== 'function') {
     cachedOnboardingState = local;
     return local;
   }
   try {
-    const response = await fetch(ONBOARDING_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
+    const response = await fetchFn(ONBOARDING_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
     if (!response.ok) {
       cachedOnboardingState = local;
       return local;
@@ -124,11 +129,9 @@ export async function setDefaultWorkspaceId(workspaceId: string | null): Promise
   };
   writeLocalOnboarding(next);
   await syncOnboardingToHost(next);
-  if (typeof globalThis.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-    globalThis.dispatchEvent(new CustomEvent('wb-default-workspace-changed', {
-      detail: { defaultWorkspaceId: normalized },
-    }));
-  }
+  getDefaultHostEnvironmentPort().events.emitDefaultWorkspaceChanged({
+    defaultWorkspaceId: normalized,
+  });
 }
 
 export async function setWorkspaceOnboardingDismissed(dismissed: boolean): Promise<void> {
@@ -224,9 +227,10 @@ export function syncDefaultWorkspaceFromItems(
 }
 
 export async function fetchDefaultWorkspaceDirectory(): Promise<WorkspaceDirectorySuggestion | null> {
-  if (typeof fetch !== 'function') return null;
+  const fetchFn = getDefaultHostEnvironmentPort().runtime.fetch;
+  if (typeof fetchFn !== 'function') return null;
   try {
-    const response = await fetch(DIRECTORY_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
+    const response = await fetchFn(DIRECTORY_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
     if (!response.ok) return null;
     const payload = await response.json() as Record<string, unknown>;
     if (typeof payload?.defaultParentDir !== 'string' || typeof payload?.suggestedPath !== 'string') return null;
@@ -246,7 +250,11 @@ export async function ensureWorkspaceDirectory(input: {
   name?: string;
   path?: string;
 }): Promise<EnsureWorkspaceDirectoryResult> {
-  const response = await fetch(DIRECTORY_API_PATH, {
+  const fetchFn = getDefaultHostEnvironmentPort().runtime.fetch;
+  if (typeof fetchFn !== 'function') {
+    throw new Error('准备本地工作区目录失败（fetch 不可用）');
+  }
+  const response = await fetchFn(DIRECTORY_API_PATH, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
@@ -271,12 +279,12 @@ export async function ensureWorkspaceDirectory(input: {
 const key = (projectId: string) => `${WORKSPACE_PREFIX}${encodeURIComponent(projectId)}`;
 
 function canSyncHostState(): boolean {
-  return typeof window !== 'undefined' && typeof document !== 'undefined' && typeof fetch === 'function';
+  return getDefaultHostEnvironmentPort().runtime.canSyncHostState();
 }
 
 function collectLocalWorkspaceBindings(): Record<string, string> {
   const bindings: Record<string, string> = {};
-  const storage = globalThis.localStorage;
+  const storage = getDefaultHostEnvironmentPort().runtime.storage;
   if (!storage || typeof storage.length !== 'number' || typeof storage.key !== 'function') return bindings;
   for (let i = 0; i < storage.length; i += 1) {
     const k = storage.key(i);
@@ -291,11 +299,12 @@ function collectLocalWorkspaceBindings(): Record<string, string> {
 }
 
 function syncWorkspaceBindingsToHost(projectId: string, workspaceId: string): void {
-  if (!canSyncHostState()) return;
+  const env = getDefaultHostEnvironmentPort();
+  if (!canSyncHostState() || !env.runtime.fetch) return;
   const bindings = collectLocalWorkspaceBindings();
   if (workspaceId) bindings[projectId] = workspaceId;
   else delete bindings[projectId];
-  void fetch(STATE_API_PATH, {
+  void env.runtime.fetch(STATE_API_PATH, {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
@@ -306,9 +315,11 @@ function syncWorkspaceBindingsToHost(projectId: string, workspaceId: string): vo
 /** Hydrate workspace bindings from the ADR 0039 host state store when available. */
 export async function hydrateCanvasWorkspaceBindingsFromHost(): Promise<Record<string, string>> {
   const local = collectLocalWorkspaceBindings();
-  if (typeof fetch !== 'function') return local;
+  const env = getDefaultHostEnvironmentPort();
+  const fetchFn = env.runtime.fetch;
+  if (typeof fetchFn !== 'function') return local;
   try {
-    const response = await fetch(STATE_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
+    const response = await fetchFn(STATE_API_PATH, { credentials: 'same-origin', cache: 'no-store' });
     if (!response.ok) return local;
     const payload = await response.json() as unknown;
     const raw = payload && typeof payload === 'object' && !Array.isArray(payload)
@@ -319,7 +330,7 @@ export async function hydrateCanvasWorkspaceBindingsFromHost(): Promise<Record<s
     for (const [projectId, workspaceId] of Object.entries(raw as Record<string, unknown>)) {
       if (typeof projectId === 'string' && projectId && typeof workspaceId === 'string' && workspaceId) {
         next[projectId] = workspaceId;
-        try { globalThis.localStorage?.setItem(key(projectId), workspaceId); } catch { /* ignore */ }
+        try { env.runtime.storage?.setItem(key(projectId), workspaceId); } catch { /* ignore */ }
       }
     }
     return next;
@@ -339,7 +350,7 @@ export interface ResolvedCanvasWorkspaceBinding {
 function readRememberedCanvasWorkspaceRaw(projectId: string): string | null {
   if (!projectId) return null;
   try {
-    const raw = globalThis.localStorage?.getItem(key(projectId));
+    const raw = getDefaultHostEnvironmentPort().runtime.storage?.getItem(key(projectId));
     return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null;
   } catch {
     return null;
@@ -356,13 +367,10 @@ export function rememberCanvasWorkspace(projectId: string, workspaceId: string):
   const trimmed = typeof workspaceId === 'string' ? workspaceId.trim() : '';
   const stored = trimmed && trimmed !== UNBOUND_WORKSPACE_SENTINEL ? trimmed : UNBOUND_WORKSPACE_SENTINEL;
   const publicWorkspaceId = stored === UNBOUND_WORKSPACE_SENTINEL ? '' : stored;
-  globalThis.localStorage.setItem(key(projectId), stored);
+  const env = getDefaultHostEnvironmentPort();
+  env.runtime.storage?.setItem(key(projectId), stored);
   syncWorkspaceBindingsToHost(projectId, stored);
-  if (typeof globalThis.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-    globalThis.dispatchEvent(new CustomEvent('wb-workspace-bound', {
-      detail: { projectId, workspaceId: publicWorkspaceId },
-    }));
-  }
+  env.events.emitWorkspaceBound({ projectId, workspaceId: publicWorkspaceId });
 }
 
 export function resolveCanvasWorkspaceBinding(

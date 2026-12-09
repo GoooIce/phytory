@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { savedResearchGoal, hypothesisScopeKey } from '../lib/hypothesis-goal-scope.ts';
@@ -15,12 +15,14 @@ import { HandoffPanel } from './HandoffPanel.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from './ResearchSubmissionSnapshot.tsx';
 import { inspectCanvasDraft, isInlineThoughtDraft, resolveDraftPassModeState } from '../lib/canvas-drafts.ts';
 import {
-  getAvailableDshModelCatalog,
-  getFallbackDshPresets,
   getNodeChannelOverride,
   isScientificPreset,
-  listAvailableDshPresets,
 } from '../lib/canvas-turn/index.ts';
+import {
+  emitOpenDrawer,
+  useHostModelCatalog,
+  useHostPresets,
+} from '../lib/host-environment-port.ts';
 import {
   localizePresetLabel,
   localizeReasoningEffortLabel,
@@ -29,9 +31,8 @@ import {
   resolveModelCatalogEntry,
   shortModelDisplayName,
 } from '../lib/execution-channel.ts';
-import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
-import { useDomainDraftForms, useDomainExtensions } from '../lib/domain-extensions.ts';
+import { useDomainDraftForms } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
@@ -60,23 +61,8 @@ function DraftRetryChannelStrip({
   const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
   const locale = useWorkbench(state => state.locale);
   const updateNodeData = useWorkbench(state => state.updateNodeData);
-  const domainExtensions = useDomainExtensions();
-  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
-  const [catalog, setCatalog] = useState<HostModelCatalog>({ models: [], defaultSelection: null });
-
-  useEffect(() => {
-    let active = true;
-    setPresets(getFallbackDshPresets(locale));
-    void Promise.all([
-      listAvailableDshPresets(locale).catch(() => getFallbackDshPresets(locale)),
-      getAvailableDshModelCatalog().catch(() => ({ models: [], defaultSelection: null })),
-    ]).then(([p, c]) => {
-      if (!active) return;
-      if (p.length > 0) setPresets(p);
-      setCatalog(c);
-    });
-    return () => { active = false; };
-  }, [domainExtensions, locale]);
+  const presets = useHostPresets(locale, undefined, { enabled: !readOnly });
+  const catalog = useHostModelCatalog(undefined, { enabled: !readOnly }).catalog;
 
   if (readOnly) return null;
 
@@ -331,7 +317,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
             onClick={event => {
               event.stopPropagation();
               useWorkbench.getState().select(id);
-              window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'execution' } }));
+              emitOpenDrawer({ nodeId: id, tab: 'execution' });
             }}
           >
             详情

@@ -303,7 +303,7 @@ export interface DbProbeFailure {
   error: string;
 }
 export type DbProbeResponse = DbProbeSuccess | DbProbeFailure;
-interface ThoughtDagHost {
+export interface ThoughtDagHost {
   openWorkbench?: () => void;
   researchMaterials?: {
     listWorkspaces(): HostWorkspaceSummary[];
