@@ -16,8 +16,11 @@
  */
 
 import type { DynamicSkillRouteKind } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
-import { assertRedactionGateConfirmed } from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
-import { getDomainModes, getDomainPresets, isScientificPreset } from './domain-extensions.ts';
+import { getDomainPresets, isScientificPreset } from './domain-extensions.ts';
+import {
+  sealLocalRedactionDispatchEnvelope,
+  type LocalRedactionGateToken,
+} from './local-redaction-policy.ts';
 import {
   classifyLocalPreMount,
   ensureBlankSessionTargetPreset,
@@ -1389,6 +1392,7 @@ export interface RunSessionModeTurnInput {
   workspaceSignals?: readonly string[];
   knownSkills?: readonly DshSkillOption[];
   activePackId?: string | null;
+  redactionGate?: LocalRedactionGateToken;
   redactionGateRequired?: boolean;
   redactionConfirmed?: boolean;
   attachments?: readonly unknown[];
@@ -1421,35 +1425,41 @@ export interface RunSessionModeTurnResult {
   cancelled: boolean;
 }
 
-/**
- * Return true when the active domain preset's quick task declares `redactionGate: true` (ADR-0022).
- */
-export function quickTaskRequiresRedactionGate(
-  agentPreset: string | null | undefined,
-  quickTaskId: string | null | undefined,
-): boolean {
-  if (!agentPreset || !quickTaskId) return false;
-  const cleanPreset = agentPreset.trim();
-  const cleanTaskId = quickTaskId.trim();
-  if (!cleanPreset || !cleanTaskId) return false;
-  const mode = getDomainModes().find((item) => item.presetId === cleanPreset);
-  if (!mode) return false;
-  return mode.quickTasks.some((task) => task.id === cleanTaskId && task.redactionGate === true);
-}
-
 export async function runSessionModeTurn(
   input: RunSessionModeTurnInput,
 ): Promise<RunSessionModeTurnResult> {
-  const effectiveRedactionRequired = Boolean(
-    input.redactionGateRequired
-    || quickTaskRequiresRedactionGate(input.agentPreset, input.quickTaskId),
-  );
-  // Defense-in-depth fail-closed guard BEFORE createSession, dynamic skill mounting, observer.submit, or /stream.
-  assertRedactionGateConfirmed({
-    required: effectiveRedactionRequired,
-    confirmed: input.redactionConfirmed === true,
-    attachments: input.attachments ?? [],
+  const effectiveGateToken: LocalRedactionGateToken | undefined = input.redactionGate
+    ? {
+      ...input.redactionGate,
+      required: Boolean(input.redactionGate.required || input.redactionGateRequired),
+      confirmed: input.redactionGate.confirmed ?? input.redactionConfirmed,
+      ...(input.redactionGate.workspacePath !== undefined
+        ? {}
+        : input.cwd
+          ? { workspacePath: input.cwd }
+          : {}),
+    }
+    : (input.redactionGateRequired !== undefined || input.redactionConfirmed !== undefined)
+      ? {
+        required: Boolean(input.redactionGateRequired),
+        confirmed: input.redactionConfirmed === true,
+        ...(input.cwd ? { workspacePath: input.cwd } : {}),
+      }
+      : undefined;
+
+  // Defense-in-depth fail-closed sealed dispatch envelope BEFORE createSession,
+  // Dynamic Skill Mounting, observer.submit, or /stream fallback (ADR-0022).
+  const sealedEnvelope = sealLocalRedactionDispatchEnvelope({
+    agentPreset: input.agentPreset,
+    quickTaskId: input.quickTaskId,
+    redactionGate: effectiveGateToken,
+    promptText: input.outgoingPrompt,
+    displayQuestion: input.displayPrompt,
+    attachments: input.attachments,
+    attachmentPolicy: 'reject',
   });
+  const effectiveDisplayPrompt = sealedEnvelope.displayQuestion;
+  const effectiveOutgoingPrompt = sealedEnvelope.promptText;
 
   const host = input.host ?? getDefaultHostTurnPort();
   const normalizedReasoningEffort = typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()
@@ -1536,8 +1546,8 @@ export async function runSessionModeTurn(
   const runMountForSession = async (targetSid: string | null) => {
     const outcome = await runDynamicSkillMountForTurn({
       agentPreset: input.agentPreset,
-      displayPrompt: input.displayPrompt,
-      mountPrompt: input.outgoingPrompt,
+      displayPrompt: effectiveDisplayPrompt,
+      mountPrompt: effectiveOutgoingPrompt,
       sessionId: targetSid,
       quickTaskId: input.quickTaskId,
       workspaceId: input.workspaceId,
@@ -1626,10 +1636,10 @@ export async function runSessionModeTurn(
       checkNotCancelled();
 
       const submitResult = await observer.submit(
-        input.outgoingPrompt,
+        effectiveOutgoingPrompt,
         async () => { /* session id already tracked */ },
         undefined,
-        effectiveRedactionRequired ? [] : undefined,
+        sealedEnvelope.redactionRequired ? [] : undefined,
         {
           agentPreset: input.agentPreset,
           model: toCanvasModelId(input.model),
@@ -1745,7 +1755,7 @@ export async function runSessionModeTurn(
 
     let streamedSessionId = streamTargetSessionId;
     const result = await host.streamTurnFallback({
-      question: input.outgoingPrompt,
+      question: effectiveOutgoingPrompt,
       sessionId: streamTargetSessionId,
       cwd: input.cwd,
       model: toSettingsModelId(input.model),

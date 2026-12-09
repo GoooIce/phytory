@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import {
   LocalRedactionGateError,
-  evaluateLocalRedactionGate,
-} from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
+  computeConfirmedRedactionTextHash,
+  confirmPendingLocalRedactionPreview,
+  openPendingLocalRedactionPreview,
+} from './local-redaction-policy.ts';
 import {
   validateCanvasReplayContext,
   type ReportStageCard,
@@ -85,6 +87,7 @@ interface Adr0022UiHarness {
     sessionGridHtml: string;
     sessionPresentationHtml: string;
     sessionAfterExitHtml: string;
+    sessionChatShellHtml: string;
     redactionPreviewHtml: string;
   }>;
 }
@@ -107,11 +110,16 @@ const harnessPromise = (async () => {
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
       import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
+      import { LocalRedactionGatePreview } from '../components/LocalRedactionGatePreview.tsx';
       import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
+      import {
+        openPendingLocalRedactionPreview,
+        resolveComposerRedactionRequirement,
+      } from './local-redaction-policy.ts';
       import {
         replayNodeViewInSessionMode,
         sendReportCardToCanvas,
@@ -313,8 +321,8 @@ const harnessPromise = (async () => {
             React.createElement(SessionModeRoute, { initialDraft: '保留中的草稿文本' }),
           ));
 
-          // Local Redaction Gate preview triggered by smoke-redacted-brief
-          const redactionPreviewHtml = withStoreSsrSync(() => renderToStaticMarkup(
+          // Real SessionChatPane shell without deleted test-only redaction props
+          const sessionChatShellHtml = withStoreSsrSync(() => renderToStaticMarkup(
             React.createElement(SessionChatPane, {
               workspaceId: wsId,
               sessionId: 'sess-smoke-ui-1',
@@ -322,10 +330,40 @@ const harnessPromise = (async () => {
               onSelectSession: () => {},
               onSendTurnToCanvas: () => {},
               initialDraft: '机构：北辰中心\\n姓名：张明 手机号：13812345678 请核对 @scans/raw-01.png 与 @models/specimen.glb',
-              initialQuickTaskId: 'smoke-redacted-brief',
-              initialPendingRedactionOpen: true,
             }),
           ));
+
+          // Policy-driven LocalRedactionGatePreview for smoke-redacted-brief
+          const smokeRedactionDraft = '机构：北辰中心\\n姓名：张明 手机号：13812345678 请核对 @scans/raw-01.png 与 @models/specimen.glb';
+          const smokeReq = resolveComposerRedactionRequirement({
+            manualRedactionGate: false,
+            pendingQuickTaskId: 'smoke-redacted-brief',
+            draftText: smokeRedactionDraft,
+            activePreset: 'smoke-neutral',
+            activeQuickTasks: SMOKE_QUICK_TASKS,
+          });
+          const smokePending = openPendingLocalRedactionPreview({
+            sourceText: smokeRedactionDraft,
+            workspacePath: null,
+            triggeredByQuickTask: smokeReq.triggeredByQuickTask,
+            quickTaskTitle: smokeReq.matchedQuickTask?.title ?? null,
+            meta: null,
+          });
+          const redactionPreviewHtml = renderToStaticMarkup(
+            React.createElement(LocalRedactionGatePreview, {
+              open: true,
+              scope: 'session',
+              locale: 'zh',
+              evaluation: smokePending.evaluation,
+              extraTerms: smokePending.extraTerms,
+              triggeredByQuickTask: smokePending.triggeredByQuickTask,
+              quickTaskTitle: smokePending.quickTaskTitle,
+              onAddExtraTerm: () => {},
+              onRemoveExtraTerm: () => {},
+              onCancel: () => {},
+              onConfirm: () => {},
+            }),
+          );
 
           clearDomainExtensions();
           useSessionStageStore.getState().reset();
@@ -340,6 +378,7 @@ const harnessPromise = (async () => {
             sessionGridHtml,
             sessionPresentationHtml,
             sessionAfterExitHtml,
+            sessionChatShellHtml,
             redactionPreviewHtml,
           };
         });
@@ -836,8 +875,15 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
     assert.equal(blockedHost.mountSkillCalls.length, 0);
     assert.equal(blockedHost.submittedPrompts.length, 0);
 
-    // 2. Evaluate LocalRedactionGate & confirm redacted payload
-    const evaluated = evaluateLocalRedactionGate({ text: rawPrompt });
+    // 2. Open & confirm LocalRedactionGate preview via unified policy
+    const pendingPreview = openPendingLocalRedactionPreview({
+      sourceText: rawPrompt,
+      triggeredByQuickTask: true,
+      quickTaskTitle: '脱敏摘要',
+      meta: null,
+    });
+    const evaluated = pendingPreview.evaluation;
+    const confirmed = confirmPendingLocalRedactionPreview(pendingPreview);
     assert.ok(evaluated.redactedCount >= 5);
     assert.deepEqual(
       evaluated.blockedAttachments.map((item) => item.path).sort(),
@@ -847,6 +893,28 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
     assert.match(evaluated.redactedText, /\[LOCAL_MEDIA_OMITTED:png\]/);
     assert.match(evaluated.redactedText, /\[LOCAL_MEDIA_OMITTED:glb\]/);
     assert.match(evaluated.redactedText, /@data\/summary\.csv/);
+
+    // 2b. TOCTOU hash mismatch after confirmation fails closed before any host/mount call
+    await assert.rejects(
+      () => runSessionModeTurn({
+        sessionId: null,
+        turnsCount: 0,
+        displayPrompt: '篡改后未脱敏：姓名：李四',
+        outgoingPrompt: '篡改后未脱敏：姓名：李四',
+        agentPreset: 'smoke-neutral',
+        quickTaskId: 'smoke-redacted-brief',
+        model: 'harness/agent',
+        redactionGate: {
+          ...confirmed.gate,
+          confirmedTextHash: computeConfirmedRedactionTextHash(confirmed.redactedText),
+        },
+        host: blockedHost,
+      }),
+      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
+    );
+    assert.equal(blockedHost.createCalls.length, 0);
+    assert.equal(blockedHost.mountSkillCalls.length, 0);
+    assert.equal(blockedHost.submittedPrompts.length, 0);
 
     const confirmedHost = createInMemoryTurnExecutionPort({
       available: true,
@@ -884,13 +952,12 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
     const result = await runSessionModeTurn({
       sessionId: null,
       turnsCount: 0,
-      displayPrompt: evaluated.redactedText,
-      outgoingPrompt: evaluated.redactedText,
+      displayPrompt: confirmed.redactedDisplayText,
+      outgoingPrompt: confirmed.redactedText,
       agentPreset: 'smoke-neutral',
       quickTaskId: 'smoke-redacted-brief',
       model: 'harness/agent',
-      redactionGateRequired: true,
-      redactionConfirmed: true,
+      redactionGate: confirmed.gate,
       attachments: [],
       pollDelayMs: () => 10,
       host: confirmedHost,
@@ -952,7 +1019,9 @@ test('ADR-0022 E2E (4): Cross-pillar UI renders View-Replay-to-Presentation butt
   assert.match(out.sessionAfterExitHtml, /data-isolated-domain-panel="smoke-stage-panel"/);
   assert.match(out.sessionAfterExitHtml, /保留中的草稿文本/);
 
-  // 6. LocalRedactionGatePreview renders for smoke-redacted-brief with blocked raw media & redacted payload
+  // 6. SessionChatPane mounts toggle & dialog shell, and smoke-redacted-brief preview masks PII & blocks raw media
+  assert.match(out.sessionChatShellHtml, /data-session-redaction-toggle=""/);
+  assert.match(out.sessionChatShellHtml, /data-redaction-gate-dialog="session"/);
   assert.match(out.redactionPreviewHtml, /data-redaction-gate-dialog="session"/);
   assert.match(out.redactionPreviewHtml, /data-redaction-gate-open="true"/);
   assert.match(out.redactionPreviewHtml, /data-redaction-trigger="quick-task"/);

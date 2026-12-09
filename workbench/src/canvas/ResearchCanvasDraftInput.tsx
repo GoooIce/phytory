@@ -12,7 +12,6 @@ import {
 import {
   cancelBranchSend,
   classifySourceStatus,
-  collectCanvasWiredRedactionSources,
   DEFAULT_DSH_PRESET,
   editResearchCanvasDraft,
   executeDraftSubmitWithGates,
@@ -77,11 +76,15 @@ import {
   LocalRedactionGatePreview,
   LocalRedactionGateToggle,
 } from '../components/LocalRedactionGatePreview.tsx';
-import {
-  createPendingLocalRedactionState,
-  useLocalRedactionGate,
-} from '../components/useLocalRedactionGate.ts';
+import { useLocalRedactionGate } from '../components/useLocalRedactionGate.ts';
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
+import {
+  collectCanvasWiredRedactionSources,
+  isConfirmedQueuedRedactionDraftLocked,
+  recoverComposerRedactionAfterError,
+  resolveComposerRedactionRequirement,
+  resolveComposerRedactionToggleState,
+} from '../lib/local-redaction-policy.ts';
 import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
@@ -135,13 +138,9 @@ export function focusDraftTextareaAtEnd(el: HTMLTextAreaElement): number {
 export function ResearchCanvasDraftInput({
   nodeId,
   initialSkills,
-  initialRedactionGateEnabled = false,
-  initialPendingRedactionOpen = false,
 }: {
   nodeId: string;
   initialSkills?: readonly DshSkillOption[];
-  initialRedactionGateEnabled?: boolean;
-  initialPendingRedactionOpen?: boolean;
 }) {
   const node = useWorkbench(state => state.nodes.find(item => item.id === nodeId));
   const nodes = useWorkbench(state => state.nodes);
@@ -221,13 +220,17 @@ export function ResearchCanvasDraftInput({
     () => activeDomainMode?.quickTasks ?? [],
     [activeDomainMode],
   );
-  const [manualRedactionGate, setManualRedactionGate] = useState(initialRedactionGateEnabled);
-  const activeQuickTask = useMemo(
-    () => (pendingQuickTaskId ? activeQuickTasks.find((item) => item.id === pendingQuickTaskId) ?? null : null),
-    [activeQuickTasks, pendingQuickTaskId],
+  const [manualRedactionGate, setManualRedactionGate] = useState(false);
+  const redactionToggle = useMemo(
+    () => resolveComposerRedactionToggleState({
+      manualRedactionGate,
+      pendingQuickTaskId,
+      activeQuickTasks,
+    }),
+    [manualRedactionGate, pendingQuickTaskId, activeQuickTasks],
   );
-  const quickTaskRequiresRedaction = activeQuickTask?.redactionGate === true;
-  const effectiveRedactionGate = manualRedactionGate || quickTaskRequiresRedaction;
+  const quickTaskRequiresRedaction = redactionToggle.autoArmed;
+  const effectiveRedactionGate = redactionToggle.enabled;
 
   useEffect(() => {
     let active = true;
@@ -269,25 +272,6 @@ export function ResearchCanvasDraftInput({
     input.current?.focus({ preventScroll: true });
   }, []);
   const redactionGateUi = useLocalRedactionGate<PendingCanvasRedactionMeta>({
-    initialPending: () => {
-      if (!initialPendingRedactionOpen || !rawDraftText.trim()) return null;
-      const wiredSources = collectCanvasWiredRedactionSources(nodes, edges, sourceNodeIds, nodeId);
-      const cwd = resolveCanvasWorkspaceCwd(skillWorkspaceId);
-      const matched = pendingQuickTaskId
-        ? activeQuickTasks.find((item) => item.id === pendingQuickTaskId) ?? null
-        : null;
-      return createPendingLocalRedactionState({
-        sourceText: rawDraftText,
-        workspacePath: cwd,
-        wiredSources,
-        triggeredByQuickTask: matched?.redactionGate === true,
-        quickTaskTitle: matched?.title ?? null,
-        meta: {
-          forceOutputCitation: false,
-          effectiveQuickTaskId: matched?.id ?? null,
-        },
-      });
-    },
     onAfterCancel: focusCanvasDraftInput,
   });
   const pendingRedactionGate = redactionGateUi.pending;
@@ -322,8 +306,10 @@ export function ResearchCanvasDraftInput({
   const extraWaiting = sourceNodeIds.some(id => id !== parentId && classifySourceStatus(id, nodes) === 'waiting');
   const parentWaiting = parentStatus === 'waiting';
   const anySourceWaiting = parentWaiting || extraWaiting;
-  // While queued ('waiting'), keep text input editable in-place (#21); lock only while dispatching/busy/readOnly.
-  const locked = readOnly || busy || dispatching;
+  const queuedRedactionLocked = isConfirmedQueuedRedactionDraftLocked(draft);
+  // While queued ('waiting'), regular drafts stay editable in-place (#21), EXCEPT confirmed
+  // Local Redaction Gate drafts which stay non-editable until cancelled or dispatched.
+  const locked = readOnly || busy || dispatching || queuedRedactionLocked;
   const wireLocked = locked || waiting || !!intent;
 
   useEffect(() => {
@@ -621,12 +607,28 @@ export function ResearchCanvasDraftInput({
         result.status === 'blocked-slash'
         || result.status === 'blocked-reference'
         || result.status === 'blocked-redaction'
+        || result.status === 'blocked-workspace'
       ) {
-        setError(result.error ?? null);
+        if (result.error) setError(result.error);
+        if (redactionGate?.required) {
+          const recovered = recoverComposerRedactionAfterError({
+            currentDraft: text,
+            restoreDraftOnError: text,
+            currentPendingQuickTaskId: pendingQuickTaskId,
+            submittedQuickTaskId: effectiveQuickTaskId,
+            currentManualRedactionGate: manualRedactionGate,
+            redactionGateRequired: true,
+          });
+          if (recovered.manualRedactionGate) setManualRedactionGate(true);
+          if (recovered.pendingQuickTaskId) setPendingQuickTaskForDraft(nodeId, recovered.pendingQuickTaskId);
+        }
         return;
       }
       if (result.status === 'dispatched' && result.submitResult?.status === 'version-error') {
         setLiveVersionError(result.submitResult.error);
+        if (redactionGate?.required) {
+          setManualRedactionGate(true);
+        }
       } else if (result.status === 'dispatched') {
         clearPendingQuickTaskForDraft(nodeId);
         setLiveVersionError(null);
@@ -637,8 +639,19 @@ export function ResearchCanvasDraftInput({
       } else {
         setError(caught instanceof Error ? caught.message : String(caught));
       }
-      if (redactionGate?.required) {
+      const recovered = recoverComposerRedactionAfterError({
+        currentDraft: text,
+        restoreDraftOnError: text,
+        currentPendingQuickTaskId: pendingQuickTaskId,
+        submittedQuickTaskId: effectiveQuickTaskId,
+        currentManualRedactionGate: manualRedactionGate,
+        redactionGateRequired: Boolean(redactionGate?.required),
+      });
+      if (recovered.manualRedactionGate) {
         setManualRedactionGate(true);
+      }
+      if (recovered.pendingQuickTaskId && recovered.pendingQuickTaskId !== pendingQuickTaskId) {
+        setPendingQuickTaskForDraft(nodeId, recovered.pendingQuickTaskId);
       }
     } finally {
       flight.current = false;
@@ -653,17 +666,18 @@ export function ResearchCanvasDraftInput({
       setError(invocationError);
       return;
     }
-    const effectiveQuickTaskId = reconcilePendingQuickTask(
+    const {
+      activeQuickTaskId: effectiveQuickTaskId,
+      matchedQuickTask,
+      triggeredByQuickTask,
+      redactionRequired,
+    } = resolveComposerRedactionRequirement({
+      manualRedactionGate,
       pendingQuickTaskId,
-      text,
+      draftText: text,
       activePreset,
       activeQuickTasks,
-    );
-    const matchedQuickTask = effectiveQuickTaskId
-      ? activeQuickTasks.find((item) => item.id === effectiveQuickTaskId) ?? null
-      : null;
-    const triggeredByQuickTask = matchedQuickTask?.redactionGate === true;
-    const redactionRequired = manualRedactionGate || triggeredByQuickTask;
+    });
 
     // ADR-0022 Local Redaction Gate: run locally and require single-step confirmation
     // BEFORE executeDraftSubmitWithGates, Dynamic Skill Mounting, or dsh dispatch.
@@ -693,20 +707,14 @@ export function ResearchCanvasDraftInput({
   };
 
   const handleConfirmCanvasRedaction = async () => {
-    const pending = pendingRedactionGate;
-    if (!pending || flight.current) return;
-    redactionGateUi.clear();
+    if (!pendingRedactionGate || flight.current) return;
+    const confirmed = redactionGateUi.confirm();
+    if (!confirmed) return;
     await dispatchDraftSubmit({
-      submitText: pending.evaluation.redactedText,
-      forceOutputCitation: pending.meta.forceOutputCitation,
-      effectiveQuickTaskId: pending.meta.effectiveQuickTaskId,
-      redactionGate: {
-        required: true,
-        confirmed: true,
-        blockedSourceNodeIds: [...pending.evaluation.blockedSourceNodeIds],
-        extraTerms: pending.extraTerms,
-        workspacePath: pending.workspacePath,
-      },
+      submitText: confirmed.redactedText,
+      forceOutputCitation: confirmed.meta.forceOutputCitation,
+      effectiveQuickTaskId: confirmed.meta.effectiveQuickTaskId,
+      redactionGate: confirmed.gate,
     });
   };
 
@@ -716,10 +724,21 @@ export function ResearchCanvasDraftInput({
 
   const modify = async () => {
     if (flight.current) return;
+    const queuedIntent = draft?.branchSendIntent;
     flight.current = true; setBusy(true); setError(null);
-    try { await cancelBranchSend(nodeId); }
-    catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
-    finally { flight.current = false; setBusy(false); }
+    try {
+      await cancelBranchSend(nodeId);
+      if (queuedIntent?.redactionGate?.required) {
+        setManualRedactionGate(true);
+        if (queuedIntent.dshOptions?.quickTaskId) {
+          setPendingQuickTaskForDraft(nodeId, queuedIntent.dshOptions.quickTaskId);
+        }
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      flight.current = false; setBusy(false);
+    }
   };
 
   const action = (run: () => void) => {
@@ -1495,8 +1514,16 @@ export function ResearchCanvasDraftInput({
         </p>
       ) : null}
       {waiting ? (
-        <p className="wb-queue-waiting-banner" role="status" data-branch-send-waiting="" data-queue-waiting-banner={nodeId}>
-          排队等待中：待父轮正常完成后自动纳入最新结果并发出（期间可随时原地修改正文或取消排队）。
+        <p
+          className="wb-queue-waiting-banner"
+          role="status"
+          data-branch-send-waiting=""
+          data-queue-waiting-banner={nodeId}
+          data-queue-redaction-locked={queuedRedactionLocked ? 'true' : undefined}
+        >
+          {queuedRedactionLocked
+            ? '排队等待中（已确认脱敏）：待父轮正常完成后自动发出；正文已锁定，如需修改请先点击「取消排队」并重新预览脱敏。'
+            : '排队等待中：待父轮正常完成后自动纳入最新结果并发出（期间可随时原地修改正文或取消排队）。'}
         </p>
       ) : null}
       {!waiting && anySourceWaiting ? (

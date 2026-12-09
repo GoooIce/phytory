@@ -1,5 +1,9 @@
-import { sha256 } from '@noble/hashes/sha2.js';
 import { composeQuestion, type ResearchMode, type ResearchEntity, type ResearchCondition, type ResearchDirection } from './research.ts';
+import {
+  CONFIRMED_QUEUED_REDACTION_EDIT_LOCK_ERROR,
+  isConfirmedQueuedRedactionDraftLocked,
+  type PersistedQueuedRedactionGate,
+} from './local-redaction-policy.ts';
 import { compileExecutionContext, canvasDraftSource, type CanvasDraftSource, type ExecutionIntent, type ExecutionContextSource } from './execution-context.ts';
 export type { CanvasDraftSource } from './execution-context.ts';
 import { decodeGraph, isCompletedThoughtNode, isContentKind, isContextEdge, resolveEdgeContextPassMode, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
@@ -168,22 +172,7 @@ export interface ResearchComposition {
 }
 export type BranchDispatchMode = 'branch' | 'dsh';
 
-export interface PersistedBranchRedactionGate {
-  required: boolean;
-  confirmed: boolean;
-  /** Deterministic SHA-256 hex digest of the confirmed normalized draft text. */
-  confirmedTextHash: string;
-  blockedSourceNodeIds?: string[];
-}
-
-export function computeConfirmedRedactionTextHash(text: string): string {
-  const bytes = sha256(new TextEncoder().encode(text.trim()));
-  let hex = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    hex += bytes[i]!.toString(16).padStart(2, '0');
-  }
-  return hex;
-}
+export type PersistedBranchRedactionGate = PersistedQueuedRedactionGate;
 
 export interface BranchSendIntent {
   version: 1;
@@ -1437,6 +1426,9 @@ export function applyCanvasDraftCommand(
       if (existingIntent && existingIntent.state !== 'waiting') {
         throw new Error('请先修改并取消等待发送');
       }
+      if (isConfirmedQueuedRedactionDraftLocked(draft)) {
+        throw new Error(CONFIRMED_QUEUED_REDACTION_EDIT_LOCK_ERROR);
+      }
       if (command.text.length > 24000) {
         throw new Error('追问不能超过 24000 字');
       }
@@ -1455,22 +1447,11 @@ export function applyCanvasDraftCommand(
         : draftWithoutIntent;
       const nextDraftWithoutIntent: CanvasQuestionDraft = { ...updated, branchDraftText: command.text };
       delete nextDraftWithoutIntent.branchSendIntent;
-      let nextWaitingRedactionGate = existingIntent?.redactionGate;
-      if (existingIntent?.state === 'waiting' && nextWaitingRedactionGate?.required) {
-        const nextHash = computeConfirmedRedactionTextHash(command.text);
-        if (nextHash !== nextWaitingRedactionGate.confirmedTextHash) {
-          nextWaitingRedactionGate = {
-            ...nextWaitingRedactionGate,
-            confirmed: false,
-          };
-        }
-      }
       const nextDraft: CanvasQuestionDraft = existingIntent?.state === 'waiting'
         ? {
             ...nextDraftWithoutIntent,
             branchSendIntent: {
               ...existingIntent,
-              ...(nextWaitingRedactionGate ? { redactionGate: nextWaitingRedactionGate } : {}),
               basis: JSON.stringify(nextDraftWithoutIntent),
             },
           }

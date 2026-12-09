@@ -1,127 +1,51 @@
 import { useCallback, useState } from 'react';
 import {
-  evaluateLocalRedactionGate,
-  type LocalRedactionGateResult,
-  type LocalRedactionWiredSource,
-} from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
+  confirmPendingLocalRedactionPreview,
+  openPendingLocalRedactionPreview,
+  updatePendingLocalRedactionExtraTerms,
+  type ConfirmedLocalRedactionSubmission,
+  type OpenPendingLocalRedactionInput,
+  type PendingLocalRedactionPreview,
+} from '../lib/local-redaction-policy.ts';
 
-export interface PendingLocalRedactionState<TMeta> {
-  sourceText: string;
-  workspacePath: string | null;
-  wiredSources?: readonly LocalRedactionWiredSource[];
-  triggeredByQuickTask: boolean;
-  quickTaskTitle: string | null;
-  extraTerms: string[];
-  evaluation: LocalRedactionGateResult;
-  meta: TMeta;
-}
-
-export interface OpenLocalRedactionInput<TMeta> {
-  sourceText: string;
-  workspacePath?: string | null;
-  wiredSources?: readonly LocalRedactionWiredSource[];
-  triggeredByQuickTask: boolean;
-  quickTaskTitle: string | null;
-  extraTerms?: readonly string[];
-  meta: TMeta;
-}
+export type {
+  ConfirmedLocalRedactionSubmission,
+  OpenPendingLocalRedactionInput,
+  PendingLocalRedactionPreview,
+};
 
 /**
- * Pure state transition adding a custom redaction term and synchronously
- * re-evaluating the local deterministic redaction engine.
- */
-export function addPendingRedactionExtraTerm<TMeta>(
-  prev: PendingLocalRedactionState<TMeta> | null,
-  term: string,
-): PendingLocalRedactionState<TMeta> | null {
-  if (!prev) return prev;
-  const cleaned = term.trim();
-  if (!cleaned) return prev;
-  const nextTerms = prev.extraTerms.some((item) => item.toLowerCase() === cleaned.toLowerCase())
-    ? prev.extraTerms
-    : [...prev.extraTerms, cleaned];
-  return {
-    ...prev,
-    extraTerms: nextTerms,
-    evaluation: evaluateLocalRedactionGate({
-      text: prev.sourceText,
-      workspacePath: prev.workspacePath,
-      ...(prev.wiredSources ? { wiredSources: prev.wiredSources } : {}),
-      extraTerms: nextTerms,
-    }),
-  };
-}
-
-/**
- * Pure state transition removing a custom redaction term and synchronously
- * re-evaluating the local deterministic redaction engine.
- */
-export function removePendingRedactionExtraTerm<TMeta>(
-  prev: PendingLocalRedactionState<TMeta> | null,
-  term: string,
-): PendingLocalRedactionState<TMeta> | null {
-  if (!prev) return prev;
-  const nextTerms = prev.extraTerms.filter((item) => item !== term);
-  return {
-    ...prev,
-    extraTerms: nextTerms,
-    evaluation: evaluateLocalRedactionGate({
-      text: prev.sourceText,
-      workspacePath: prev.workspacePath,
-      ...(prev.wiredSources ? { wiredSources: prev.wiredSources } : {}),
-      extraTerms: nextTerms,
-    }),
-  };
-}
-
-export function createPendingLocalRedactionState<TMeta>(
-  input: OpenLocalRedactionInput<TMeta>,
-): PendingLocalRedactionState<TMeta> {
-  const extraTerms = input.extraTerms ? [...input.extraTerms] : [];
-  const workspacePath = input.workspacePath ?? null;
-  return {
-    sourceText: input.sourceText,
-    workspacePath,
-    ...(input.wiredSources ? { wiredSources: input.wiredSources } : {}),
-    triggeredByQuickTask: input.triggeredByQuickTask,
-    quickTaskTitle: input.quickTaskTitle,
-    extraTerms,
-    evaluation: evaluateLocalRedactionGate({
-      text: input.sourceText,
-      workspacePath,
-      ...(input.wiredSources ? { wiredSources: input.wiredSources } : {}),
-      extraTerms,
-    }),
-    meta: input.meta,
-  };
-}
-
-/**
- * Shared Local Redaction Gate UI state hook used by both Session Mode
+ * Thin React binding over `local-redaction-policy.ts` shared by both Session Mode
  * (`SessionChatPane.tsx`) and Canvas Mode (`ResearchCanvasDraftInput.tsx`).
  */
 export function useLocalRedactionGate<TMeta>({
-  initialPending,
   onAfterCancel,
 }: {
-  initialPending?: () => PendingLocalRedactionState<TMeta> | null;
   onAfterCancel?: () => void;
 } = {}) {
-  const [pending, setPending] = useState<PendingLocalRedactionState<TMeta> | null>(
-    () => (initialPending ? initialPending() : null),
-  );
+  const [pending, setPending] = useState<PendingLocalRedactionPreview<TMeta> | null>(null);
 
-  const open = useCallback((input: OpenLocalRedactionInput<TMeta>) => {
-    setPending(createPendingLocalRedactionState(input));
+  const open = useCallback((input: OpenPendingLocalRedactionInput<TMeta>) => {
+    setPending(openPendingLocalRedactionPreview(input));
   }, []);
 
   const addExtraTerm = useCallback((term: string) => {
-    setPending((prev) => addPendingRedactionExtraTerm(prev, term));
+    setPending((prev) => updatePendingLocalRedactionExtraTerms(prev, { type: 'add', term }));
   }, []);
 
   const removeExtraTerm = useCallback((term: string) => {
-    setPending((prev) => removePendingRedactionExtraTerm(prev, term));
+    setPending((prev) => updatePendingLocalRedactionExtraTerms(prev, { type: 'remove', term }));
   }, []);
+
+  const confirm = useCallback(
+    (options?: { displaySourceText?: string }): ConfirmedLocalRedactionSubmission<TMeta> | null => {
+      if (!pending) return null;
+      const submission = confirmPendingLocalRedactionPreview(pending, options);
+      setPending(null);
+      return submission;
+    },
+    [pending],
+  );
 
   const cancel = useCallback(() => {
     setPending(null);
@@ -139,6 +63,7 @@ export function useLocalRedactionGate<TMeta>({
     open,
     addExtraTerm,
     removeExtraTerm,
+    confirm,
     cancel,
     clear,
   };

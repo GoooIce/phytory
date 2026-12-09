@@ -16,7 +16,11 @@ import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import { getDomainPresets } from '../domain-extensions.ts';
 import { inspectorSelection } from '../evidence/inspector.ts';
 import { datasetVersion } from '../host-bridge.ts';
-import { quickTaskRequiresRedactionGate } from '../host-turn-runtime.ts';
+import {
+  LocalRedactionGateError,
+  evaluateRedactionDispatchPreflight,
+  excludeBlockedCanvasSources,
+} from '../local-redaction-policy.ts';
 import {
   collectWiredReferenceNodeIds,
   inspectReferenceSourcesForSubmission,
@@ -37,7 +41,7 @@ import {
 import { researchQuestionIdentityIssues } from '../research-identity.ts';
 import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
 import { executeDshTurnInternal, stopDshTurnForDeletion } from './dsh-track.ts';
-import { collectCanvasWiredRedactionSources, reconcileAndGateReferenceSources } from './prepare.ts';
+import { reconcileAndGateReferenceSources } from './prepare.ts';
 import { classifySourceStatus, requestBranchSend } from './queue.ts';
 import { dispatchCanvasRequest, stopCanvasTaskForDeletion } from './structured-track.ts';
 import {
@@ -90,8 +94,6 @@ export function gateDraftSubmissionForWorkspace(input: {
   return false;
 }
 
-export { collectCanvasWiredRedactionSources };
-
 /**
  * Unified pre-submit gate and dispatch handler shared by both standard Send and blocked-carry
  * Output Citation fallback (`forceOutputCitation: true`), enforcing identical slash-skill,
@@ -130,29 +132,33 @@ export async function executeDraftSubmitWithGates(
   const draft = node.data.questionDraft;
   const effectivePreset = (preset ?? node.data.dshPreset ?? wbState.agentPreset ?? DEFAULT_DSH_PRESET).trim()
     || DEFAULT_DSH_PRESET;
-  const effectiveRedactionRequired = Boolean(
-    redactionGate?.required
-    || quickTaskRequiresRedactionGate(effectivePreset, quickTaskId),
-  );
-  // Defense-in-depth fail-closed check: unconfirmed redaction-gated turns cannot dispatch programmatically.
-  if (effectiveRedactionRequired && redactionGate?.confirmed !== true) {
-    return {
-      status: 'blocked-redaction',
-      error: '本地前置脱敏门禁尚未完成人工预览确认，已阻断发送。',
-    };
-  }
-  const confirmedRedactionGate = effectiveRedactionRequired
-    ? {
-      required: true,
-      confirmed: true,
-      ...(redactionGate?.blockedSourceNodeIds?.length
-        ? { blockedSourceNodeIds: redactionGate.blockedSourceNodeIds }
-        : {}),
-      ...(redactionGate?.extraTerms?.length ? { extraTerms: redactionGate.extraTerms } : {}),
-      ...(redactionGate?.workspacePath ? { workspacePath: redactionGate.workspacePath } : {}),
+  // Defense-in-depth fail-closed check via unified Local Redaction Gate policy (ADR-0022).
+  let redactionPreflight;
+  try {
+    redactionPreflight = evaluateRedactionDispatchPreflight({
+      agentPreset: effectivePreset,
+      quickTaskId,
+      redactionGate,
+      rawText: text,
+      canvasContext: draft
+        ? {
+          nodes: wbState.nodes,
+          edges: wbState.edges,
+          sourceNodeIds: draft.sourceNodeIds,
+          nodeId,
+        }
+        : undefined,
+    });
+  } catch (caught) {
+    if (caught instanceof LocalRedactionGateError) {
+      return {
+        status: 'blocked-redaction',
+        error: caught.message,
+      };
     }
-    : undefined;
-  const blockedSourceSet = new Set(confirmedRedactionGate?.blockedSourceNodeIds ?? []);
+    throw caught;
+  }
+  const confirmedRedactionGate = redactionPreflight.gate;
 
   const effectiveWsId = input.effectiveWorkspaceId
     ?? draft?.workspaceId
@@ -167,19 +173,19 @@ export async function executeDraftSubmitWithGates(
     return { status: 'blocked-workspace' };
   }
 
-  const filteredDraftSourceIds = draft
-    ? (blockedSourceSet.size > 0
-      ? draft.sourceNodeIds.filter(id => !blockedSourceSet.has(id))
-      : draft.sourceNodeIds)
-    : [];
-  const filteredEdges = blockedSourceSet.size > 0
-    ? wbState.edges.filter(edge => !(edge.target === nodeId && blockedSourceSet.has(edge.source)))
-    : wbState.edges;
-  const referenceGate = (blockedSourceSet.size === 0 && input.referenceGate)
+  const excludedSources = draft
+    ? excludeBlockedCanvasSources({
+      sourceNodeIds: draft.sourceNodeIds,
+      edges: wbState.edges,
+      nodeId,
+      blockedSourceNodeIds: redactionPreflight.blockedSourceNodeIds,
+    })
+    : { sourceNodeIds: [], edges: wbState.edges, blockedSourceSet: new Set<string>() };
+  const referenceGate = (excludedSources.blockedSourceSet.size === 0 && input.referenceGate)
     ? input.referenceGate
     : (draft
-      ? inspectReferenceSourcesForSubmission(wbState.nodes, filteredDraftSourceIds, {
-        edges: filteredEdges,
+      ? inspectReferenceSourcesForSubmission(wbState.nodes, excludedSources.sourceNodeIds, {
+        edges: excludedSources.edges,
         requestId: nodeId,
         workspaceId: effectiveWsId,
       })
