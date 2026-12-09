@@ -49,6 +49,10 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
     assert.equal(typeof vendoredIndex.buildStandardDomainPack, 'function');
     assert.equal(typeof vendoredIndex.runPackHygieneCheck, 'function');
     assert.equal(typeof vendoredIndex.parseConfinedAssetPathname, 'function');
+    assert.equal(typeof vendoredIndex.createPanelClientBridge, 'function');
+    assert.equal(typeof vendoredIndex.resolveConfinedAssetUrl, 'function');
+    assert.equal(typeof vendoredIndex.readPanelClientBridgeBuffer, 'function');
+    assert.ok(vendoredIndex.readPanelClientBridgeBuffer().length > 100);
     assert.deepEqual(vendoredIndex.BASE_RESERVED_SYMBOLS, MIT_BASE_RESERVED_SYMBOLS);
     assert.equal(vendoredIndex.isReservedBaseSkillName('forma'), true);
     assert.equal(vendoredIndex.isReservedBaseSkillName('lit-review'), true);

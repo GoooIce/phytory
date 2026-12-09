@@ -14,6 +14,7 @@
     "./confined-asset-contract": "./src/confined-asset-contract.mjs",
     "./packager": "./src/packager.mjs",
     "./hygiene": "./src/hygiene.mjs",
+    "./panel-client-bridge": "./src/panel-client-bridge.mjs",
     "./sync": "./src/sync-sdk.mjs"
   },
   "dependencies": {}

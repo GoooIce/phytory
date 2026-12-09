@@ -8,5 +8,6 @@ export * from './confined-asset-contract.mjs';
 export * from './frontmatter.mjs';
 export * from './hygiene.mjs';
 export * from './packager.mjs';
+export * from './panel-client-bridge.mjs';
 export * from './reserved-symbols.mjs';
 export * from './zip-writer.mjs';

@@ -28,6 +28,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { parseMarkdownFrontmatter } from './frontmatter.mjs';
 import {
+  PANEL_CLIENT_BRIDGE_ASSET_FILENAME,
+  PANEL_CLIENT_BRIDGE_SOURCE_PATH,
+  readPanelClientBridgeBuffer,
+} from './panel-client-bridge.mjs';
+import {
   detectBaseSymbolCollisions,
   isReservedBaseSkillName,
 } from './reserved-symbols.mjs';
@@ -64,6 +69,7 @@ export const PANEL_CDN_RE =
 export const PANEL_OPAQUE_ORIGIN_BUG_RE = /event\.origin\s*!==\s*window\.location\.origin/;
 export const PANEL_MODULE_SCRIPT_RE = /<script\b[^>]*\btype\s*=\s*["']module["']/i;
 export const PANEL_LOCALSTORAGE_RE = /\blocalStorage\b/;
+export const PANEL_BRIDGE_SCRIPT_REF_RE = /<script\b[^>]*\bsrc\s*=\s*["'](?:\.\/)?phytory-panel-bridge\.js["']/i;
 export const PANEL_TEXT_EXT_RE = /\.(?:html|htm|css|js|mjs|json|svg)$/i;
 
 export const DEFAULT_STRIPPED_FILE_NAMES = Object.freeze(new Set(['.DS_Store', 'Thumbs.db']));
@@ -799,6 +805,7 @@ export async function collectPanelAssets({
   strippedJunk = [],
   requiredFiles = [{ path: 'panel/index.html', code: 'ERR_PANEL_ENTRY_MISSING', message: 'Missing required isolated panel entry: panel/index.html' }],
   allowLegacyModulePanelScript = false,
+  bundlePanelClientBridge = 'auto',
   checkSyntax = true,
   nodeBin = process.execPath,
 } = {}) {
@@ -831,10 +838,14 @@ export async function collectPanelAssets({
   });
   errors.push(...collected.errors);
 
+  let htmlReferencesBridge = false;
   for (const f of collected.files) {
     const ext = extname(f.relativePath).toLowerCase();
     if (PANEL_TEXT_EXT_RE.test(f.relativePath)) {
       const text = f.content.toString('utf8');
+      if ((ext === '.html' || ext === '.htm') && PANEL_BRIDGE_SCRIPT_REF_RE.test(text)) {
+        htmlReferencesBridge = true;
+      }
       if (PANEL_CDN_RE.test(text)) {
         errors.push({
           code: 'ERR_PANEL_CDN_FORBIDDEN',
@@ -887,6 +898,46 @@ export async function collectPanelAssets({
       content: f.content,
       mode: f.mode,
     });
+  }
+
+  const cleanPrefix = archivePrefix.replace(/^\/+|\/+$/g, '');
+  const bridgeArchivePath = cleanPrefix
+    ? `${cleanPrefix}/${PANEL_CLIENT_BRIDGE_ASSET_FILENAME}`
+    : PANEL_CLIENT_BRIDGE_ASSET_FILENAME;
+  const shouldBundleBridge =
+    bundlePanelClientBridge === true ||
+    (bundlePanelClientBridge === 'auto' && htmlReferencesBridge);
+  const existingBridgeEntry = files.find((f) => f.path === bridgeArchivePath);
+  if (existingBridgeEntry || shouldBundleBridge) {
+    const canonicalBridgeBuf = readPanelClientBridgeBuffer();
+    if (existingBridgeEntry) {
+      if (Buffer.compare(existingBridgeEntry.content, canonicalBridgeBuf) !== 0) {
+        errors.push({
+          code: 'ERR_PANEL_BRIDGE_DRIFT',
+          relativePath: bridgeArchivePath,
+          message: `Packaged ${bridgeArchivePath} differs from canonical Domain Pack SDK panel-client-bridge.js`,
+        });
+      }
+    } else if (errors.length === 0) {
+      if (checkSyntax) {
+        const syn = checkScriptSyntax(PANEL_CLIENT_BRIDGE_SOURCE_PATH, { nodeBin });
+        if (!syn.ok) {
+          errors.push({
+            code: 'ERR_PANEL_SYNTAX_ERROR',
+            relativePath: bridgeArchivePath,
+            message: `Syntax error in SDK panel client bridge ${bridgeArchivePath}: ${syn.message}`,
+          });
+        }
+      }
+      if (errors.length === 0) {
+        files.push({
+          path: bridgeArchivePath,
+          relativePath: PANEL_CLIENT_BRIDGE_ASSET_FILENAME,
+          content: canonicalBridgeBuf,
+          mode: 0o644,
+        });
+      }
+    }
   }
 
   const pathSet = new Set(files.map((f) => f.path));
@@ -1308,6 +1359,7 @@ export async function buildStandardDomainPack({
   declaredDatasetSlots = [],
   requiredPanelFiles = [{ path: 'panel/index.html', code: 'ERR_PANEL_ENTRY_MISSING', message: 'Missing required isolated panel entry: panel/index.html' }],
   allowLegacyModulePanelScript = false,
+  bundlePanelClientBridge = 'auto',
   preserveFalseRedactionGate = false,
   buildManifest,
   buildReport = null,
@@ -1430,6 +1482,7 @@ export async function buildStandardDomainPack({
     strippedJunk,
     requiredFiles: requiredPanelFiles,
     allowLegacyModulePanelScript,
+    bundlePanelClientBridge,
     checkSyntax,
     nodeBin,
   });
@@ -1583,6 +1636,7 @@ export async function packageExistingPackDirectory({
   sourceDir,
   outputPath,
   allowLegacyModulePanelScript = false,
+  bundlePanelClientBridge = 'auto',
   checkSyntax = true,
   selfVerifyWithBase = true,
   nodeBin = process.execPath,
@@ -1602,16 +1656,28 @@ export async function packageExistingPackDirectory({
   });
   const errors = [...collected.errors];
 
-  // Validate panel files if `panel/` exists
+  // Validate panel files (and auto-bundle SDK offline panel bridge when referenced) if `panel/` exists
   const panelDir = join(absSource, 'panel');
+  const injectedPanelEntries = [];
   if (existsSync(panelDir)) {
     const panelCheck = await collectPanelAssets({
       panelDirPath: panelDir,
       allowLegacyModulePanelScript,
+      bundlePanelClientBridge,
       checkSyntax,
       nodeBin,
     });
     errors.push(...panelCheck.errors);
+    const collectedPaths = new Set(collected.files.map((f) => f.path));
+    for (const pf of panelCheck.files) {
+      if (!collectedPaths.has(pf.path)) {
+        injectedPanelEntries.push({
+          path: pf.path,
+          content: pf.content,
+          mode: pf.mode,
+        });
+      }
+    }
   }
 
   // Validate packaged skills frontmatter & reserved names if `skills/` exists
@@ -1662,11 +1728,14 @@ export async function packageExistingPackDirectory({
     );
   }
 
-  const entries = collected.files.map((f) => ({
-    path: f.path,
-    content: f.content,
-    mode: f.mode,
-  }));
+  const entries = [
+    ...collected.files.map((f) => ({
+      path: f.path,
+      content: f.content,
+      mode: f.mode,
+    })),
+    ...injectedPanelEntries,
+  ];
 
   return assembleDeterministicPack({
     entries,

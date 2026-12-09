@@ -5,6 +5,9 @@ import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import {
+  parseZipArchive,
+} from '../../../apps/desktop/src/domain-packs/zip-archive.mjs';
+import {
   LocalRedactionGateError,
   computeConfirmedRedactionTextHash,
   confirmPendingLocalRedactionPreview,
@@ -47,7 +50,11 @@ function loadSmokePackFixtures() {
   const manifest = JSON.parse(readFileSync(join(SMOKE_PACK_DIR, 'manifest.json'), 'utf8'));
   const quickTasksIndex = JSON.parse(readFileSync(join(SMOKE_PACK_DIR, 'indexes', 'quick-tasks.json'), 'utf8'));
   const panelHtml = readFileSync(join(SMOKE_PACK_DIR, 'panel', 'index.html'), 'utf8');
-  return { manifest, quickTasksIndex, panelHtml };
+  const archiveEntries = new Map(
+    parseZipArchive(readFileSync(join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack.phytorypack')))
+      .map((entry) => [entry.path, entry.content.toString('utf8')]),
+  );
+  return { manifest, quickTasksIndex, panelHtml, archiveEntries };
 }
 
 function makeSmokePanelCard(overrides: Partial<ReportStageCard> = {}): ReportStageCard {
@@ -390,9 +397,18 @@ const harnessPromise = (async () => {
 })();
 
 test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaque origin "null", completes handshake, fetches confined assets, and toggles Presentation Mode + Escape cleanly', async () => {
-  const { panelHtml } = loadSmokePackFixtures();
-  const scriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(panelHtml);
-  assert.ok(scriptMatch?.[1], 'smoke-fixture-pack/panel/index.html must contain inline script');
+  const { panelHtml, archiveEntries } = loadSmokePackFixtures();
+  assert.doesNotMatch(panelHtml, /<script\b[^>]*\btype\s*=\s*["']module["']/i, 'smoke panel HTML must not use type="module"');
+  const scriptSrcs = [...panelHtml.matchAll(/<script\s+defer\s+src="\.\/([^"]+)"\s*><\/script>/gi)].map((m) => m[1]);
+  assert.deepEqual(
+    scriptSrcs,
+    ['phytory-panel-bridge.js', 'panel.js'],
+    'smoke-fixture-pack/panel/index.html must load classic deferred SDK bridge followed by panel.js',
+  );
+  const bundledBridgeCode = archiveEntries.get('panel/phytory-panel-bridge.js');
+  const bundledPanelCode = archiveEntries.get('panel/panel.js');
+  assert.ok(bundledBridgeCode, 'smoke-fixture-pack.phytorypack must bundle panel/phytory-panel-bridge.js');
+  assert.ok(bundledPanelCode, 'smoke-fixture-pack.phytorypack must bundle panel/panel.js');
 
   const wsId = 'ws-smoke-e2e';
   const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
@@ -438,6 +454,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     'presentation-badge',
     'meta-panel-id',
     'meta-workspace-id',
+    'meta-theme',
     'meta-presentation-mode',
     'meta-base-panel',
     'meta-base-datasets',
@@ -547,9 +564,14 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   };
   iframeWindowProxy.parent = parentWindowProxy;
 
+  const rootAttributes = new Map<string, string>();
   const sandboxContext = vm.createContext({
     window: iframeWindowProxy,
     document: {
+      documentElement: {
+        setAttribute: (k: string, v: string) => rootAttributes.set(k, v),
+        getAttribute: (k: string) => rootAttributes.get(k) ?? null,
+      },
       getElementById: (id: string) => elements.get(id) ?? null,
     },
     URL,
@@ -572,8 +594,9 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     },
   });
 
-  // Execute the real smoke-fixture-pack/panel/index.html inline script
-  vm.runInContext(scriptMatch[1], sandboxContext);
+  // Execute the real classic deferred scripts bundled inside smoke-fixture-pack.phytorypack in document order
+  vm.runInContext(bundledBridgeCode, sandboxContext);
+  vm.runInContext(bundledPanelCode, sandboxContext);
 
   assert.equal(readyCount, 1, 'Panel must complete phytory:panel-ready handshake under opaque origin "null"');
   assert.equal(elements.get('meta-panel-id')?.textContent, 'smoke-stage-panel');
@@ -594,6 +617,15 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   });
   assert.equal(elements.get('meta-panel-id')?.textContent, 'smoke-stage-panel');
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'false');
+
+  // Host theme broadcast synchronizes Workbench Theme cleanly without reload
+  iframeWindowProxy.dispatchWindowEvent('message', {
+    source: parentWindowProxy,
+    origin: 'http://127.0.0.1:4173',
+    data: { type: 'phytory:theme-changed', panelId: 'smoke-stage-panel', theme: 'precision-dark', readOnly: true },
+  });
+  assert.equal(elements.get('meta-theme')?.textContent, 'precision-dark');
+  assert.equal(rootAttributes.get('data-theme'), 'precision-dark');
 
   // Confined dataset & workspace fetches resolve against relative assetBases
   elements.get('btn-fetch-dataset')?.click();
