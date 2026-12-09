@@ -4,7 +4,6 @@ import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Script } from 'node:vm'
 
 import {
   WORKBENCH_PANEL_ID,
@@ -2121,21 +2120,64 @@ test('CanvasSidebar collapses on Presentation Mode (Session + Extension Panel #F
 // ---------------------------------------------------------------------------
 
 test('extracted client-src/client.css enforces 3-theme Botanical token parity, zero stray sidebar hexes, and motion allowlist', () => {
-  const section2Start = clientCssText.indexOf('/* === Section 2:')
-  const section3Start = clientCssText.indexOf('/* === Section 3:')
-  assert.ok(section2Start >= 0 && section3Start > section2Start)
-  const sidebarCss = clientCssText.slice(section2Start, section3Start)
+  const parseCssRules = (cssText) => {
+    const cleaned = cssText.replace(/\/\*[\s\S]*?\*\//g, '')
+    const rules = []
 
-  assert.equal(
-    /#6b5ce7|#eeebf2|#efedf5|#66616d|#6f6878|#8b8494|#f1eee8|#e5e1da|#b42318/i.test(sidebarCss),
-    false,
-    'sidebar CSS must contain zero residual purple-tinted or legacy upstream hex values',
-  )
+    const parseBlock = (src) => {
+      let i = 0
+      const len = src.length
+      while (i < len) {
+        while (i < len && /\s/.test(src[i])) i += 1
+        if (i >= len) break
+        const headerStart = i
+        while (i < len && src[i] !== '{' && src[i] !== '}') i += 1
+        if (i >= len || src[i] === '}') {
+          i += 1
+          continue
+        }
+        const header = src.slice(headerStart, i).trim()
+        i += 1
+        const bodyStart = i
+        let depth = 1
+        let quote = null
+        while (i < len && depth > 0) {
+          const ch = src[i]
+          if (quote) {
+            if (ch === '\\') i += 1
+            else if (ch === quote) quote = null
+          } else if (ch === '"' || ch === "'") {
+            quote = ch
+          } else if (ch === '{') {
+            depth += 1
+          } else if (ch === '}') {
+            depth -= 1
+          }
+          i += 1
+        }
+        const body = src.slice(bodyStart, i - 1)
+        if (!header) continue
+        if (header.startsWith('@')) {
+          if (/^@(?:media|supports|layer)\b/i.test(header)) {
+            parseBlock(body)
+          }
+          continue
+        }
+        const selectors = header
+          .split(',')
+          .map((sel) => sel.trim().replace(/\s+/g, ' '))
+          .filter(Boolean)
+        rules.push({ selector: header, selectors, body })
+      }
+    }
 
-  const lightTokenBlocks = [...sidebarCss.matchAll(/(?:^|\n)\.dsh-td-sidebar\s*,\s*\n?\.dsh-td-ws\s*\{([^}]*)\}/g)]
-  assert.equal(lightTokenBlocks.length, 1)
-  const darkTokenBlocks = [...sidebarCss.matchAll(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\s*,\s*\n?\[data-ds-dark-theme\]\s*\.dsh-td-ws\s*\{([^}]*)\}/g)]
-  assert.equal(darkTokenBlocks.length, 1)
+    parseBlock(cleaned)
+    return rules
+  }
+
+  const sameSelectorList = (rule, expected) =>
+    rule.selectors.length === expected.length
+    && expected.every((sel, idx) => rule.selectors[idx] === sel)
 
   const parseVars = (block) => {
     const map = new Map()
@@ -2144,37 +2186,82 @@ test('extracted client-src/client.css enforces 3-theme Botanical token parity, z
     }
     return map
   }
-  const lightVars = parseVars(lightTokenBlocks[0][1])
-  const darkVars = parseVars(darkTokenBlocks[0][1])
+
+  const allRules = parseCssRules(clientCssText)
+  assert.ok(allRules.length > 40, 'stylesheet should parse into selector rule blocks')
+
+  const isSidebarSelector = (sel) =>
+    /\.dsh-td-(?:sidebar|ws|canvas-rename|association-source|chevron)\b/.test(sel)
+  const isThemeRootRule = (rule) =>
+    rule.selectors.every((sel) => /^(?:html|body)\[data-phytory-theme="[^"]+"\]$/.test(sel))
+
+  const sidebarAndThemeRules = allRules.filter(
+    (rule) => isThemeRootRule(rule) || rule.selectors.some(isSidebarSelector),
+  )
+  assert.ok(sidebarAndThemeRules.length > 20)
+
+  for (const rule of sidebarAndThemeRules) {
+    assert.equal(
+      /#6b5ce7|#eeebf2|#efedf5|#66616d|#6f6878|#8b8494|#f1eee8|#e5e1da|#b42318/i.test(rule.body),
+      false,
+      `sidebar rule "${rule.selector}" must contain zero residual purple-tinted or legacy upstream hex values`,
+    )
+  }
+
+  const lightTokenBlocks = allRules.filter((rule) =>
+    sameSelectorList(rule, ['.dsh-td-sidebar', '.dsh-td-ws']),
+  )
+  assert.equal(lightTokenBlocks.length, 1)
+  const darkTokenBlocks = allRules.filter((rule) =>
+    sameSelectorList(rule, ['[data-ds-dark-theme] .dsh-td-sidebar', '[data-ds-dark-theme] .dsh-td-ws']),
+  )
+  assert.equal(darkTokenBlocks.length, 1)
+
+  const lightVars = parseVars(lightTokenBlocks[0].body)
+  const darkVars = parseVars(darkTokenBlocks[0].body)
   assert.equal(lightVars.get('--td-surface'), '#faf9f6')
   assert.equal(lightVars.get('--td-accent'), '#1f5e4b')
-  assert.deepEqual([...lightVars.keys()].filter(name => !darkVars.has(name)), [])
+  assert.deepEqual([...lightVars.keys()].filter((name) => !darkVars.has(name)), [])
 
+  const tokenRules = new Set([lightTokenBlocks[0], darkTokenBlocks[0]])
   for (const themeId of ['precision-dark', 'command-dark']) {
-    const re = new RegExp(`\\[data-phytory-theme="${themeId}"\\]\\s*\\.dsh-td-sidebar\\s*,\\s*\\n?\\[data-phytory-theme="${themeId}"\\]\\s*\\.dsh-td-ws\\s*\\{([^}]*)\\}`)
-    const match = sidebarCss.match(re)
-    assert.ok(match, `sidebar stylesheet must declare Phytory theme tokens for ${themeId}`)
-    const themeVars = parseVars(match[1])
-    assert.deepEqual([...lightVars.keys()].filter(name => !themeVars.has(name)), [])
+    const matches = allRules.filter((rule) =>
+      sameSelectorList(rule, [
+        `[data-phytory-theme="${themeId}"] .dsh-td-sidebar`,
+        `[data-phytory-theme="${themeId}"] .dsh-td-ws`,
+      ]),
+    )
+    assert.equal(matches.length, 1, `sidebar stylesheet must declare Phytory theme tokens for ${themeId}`)
+    tokenRules.add(matches[0])
+    const themeVars = parseVars(matches[0].body)
+    assert.deepEqual([...lightVars.keys()].filter((name) => !themeVars.has(name)), [])
   }
 
-  const componentCss = sidebarCss
-    .replace(/(?:^|\n)\.dsh-td-sidebar\s*,\s*\n?\.dsh-td-ws\s*\{[^}]*\}/g, '')
-    .replace(/\[data-ds-dark-theme\]\s*\.dsh-td-sidebar\s*,\s*\n?\[data-ds-dark-theme\]\s*\.dsh-td-ws\s*\{[^}]*\}/g, '')
-    .replace(/(?:html|body)\[data-phytory-theme="[^"]+"\]\s*\{[^}]*\}/g, '')
-    .replace(/\[data-phytory-theme="[^"]+"\]\s*\.dsh-td-sidebar\s*,\s*\n?\[data-phytory-theme="[^"]+"\]\s*\.dsh-td-ws\s*\{[^}]*\}/g, '')
-  assert.deepEqual(componentCss.match(/#[0-9a-f]{3,8}\b/gi) ?? [], [])
+  const sidebarComponentRules = sidebarAndThemeRules.filter(
+    (rule) => !tokenRules.has(rule) && !isThemeRootRule(rule),
+  )
+  assert.ok(sidebarComponentRules.length > 15)
+  for (const rule of sidebarComponentRules) {
+    assert.deepEqual(
+      rule.body.match(/#[0-9a-f]{3,8}\b/gi) ?? [],
+      [],
+      `sidebar component rule "${rule.selector}" must use --td-* tokens instead of raw hex literals`,
+    )
+  }
 
   const allowedTransitionProps = new Set(['transform', 'opacity', 'background-color', 'border-color', 'none'])
-  const transitionMatches = [...clientCssText.matchAll(/transition\s*:\s*([^;}]+)/gi)]
-  assert.ok(transitionMatches.length > 0)
-  for (const [, rawValue] of transitionMatches) {
-    const cleaned = rawValue.replace(/\([^)]*\)/g, '')
-    for (const clause of cleaned.split(',')) {
-      const prop = clause.trim().split(/\s+/)[0]?.replace(/!important$/i, '').toLowerCase()
-      if (prop) assert.ok(allowedTransitionProps.has(prop), `disallowed transition property: ${prop}`)
+  let transitionDeclCount = 0
+  for (const rule of allRules) {
+    for (const [, rawValue] of rule.body.matchAll(/transition\s*:\s*([^;}]+)/gi)) {
+      transitionDeclCount += 1
+      const cleaned = rawValue.replace(/\([^)]*\)/g, '')
+      for (const clause of cleaned.split(',')) {
+        const prop = clause.trim().split(/\s+/)[0]?.replace(/!important$/i, '').toLowerCase()
+        if (prop) assert.ok(allowedTransitionProps.has(prop), `disallowed transition property: ${prop}`)
+      }
     }
   }
+  assert.ok(transitionDeclCount > 0)
 })
 
 // ---------------------------------------------------------------------------
@@ -2247,13 +2334,14 @@ test('compiled workbench/dsh/client.js matches client-src deterministically and 
     performance: { now: () => 0 },
     console: { warn() {}, info() {}, error() {} },
     fetch: async () => ({ ok: true, status: 200, async json() { return { extensions: [] } } }),
+    setTimeout: sandboxWindow.setTimeout,
+    clearTimeout: sandboxWindow.clearTimeout,
   }
   sandbox.globalThis = sandbox
 
-  new Script(compiledBundleSource, {
-    filename: 'workbench/dsh/client.js',
-    importModuleDynamically: () => new Promise(() => {}),
-  }).runInNewContext(sandbox)
+  const sandboxKeys = Object.keys(sandbox)
+  const runCompiledBundle = new Function(...sandboxKeys, compiledBundleSource)
+  runCompiledBundle(...sandboxKeys.map((key) => sandbox[key]))
 
   assert.equal(registrations.length, 1)
   assert.equal(registrations[0].id, 'dsh-thoughtdag')

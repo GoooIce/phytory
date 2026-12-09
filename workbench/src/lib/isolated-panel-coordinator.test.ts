@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  attachIsolatedPanelBridge,
   buildIsolatedPanelExportImageResultMessage,
   buildIsolatedPanelInitMessage,
   buildIsolatedPanelStageActionMessage,
@@ -11,6 +12,7 @@ import {
   exportIsolatedPanelPngDataUrl,
   isPresentationActiveForContext,
   resolveSafeIsolatedPanelUrl,
+  type IsolatedPanelBridgeWindow,
   type IsolatedPanelHostAdapter,
   type IsolatedPanelMessageEventLike,
   type StagePresentationKeyEventLike,
@@ -110,7 +112,6 @@ interface FakeHostState {
   phytoryWorkspaceId: string | null;
   readOnlyCanvas: boolean;
   openModalDialog: boolean;
-  windowOrigin: string | null;
   byWorkspace: Record<string, WorkspaceStageSlice>;
   canvasNodes: Array<{ nodeId: string; card: ReportStageCard; key: string }>;
   notifications: Array<{ kind: string; text: string; actionLabel?: string; undoable?: boolean; onUndo?: () => void }>;
@@ -119,10 +120,7 @@ interface FakeHostState {
   refreshCalls: Array<{ workspaceId: string | null; change: StageRefreshChange }>;
   downloads: Array<{ filename: string; bytes: Uint8Array }>;
   downloadFailMessage: string | null;
-  messageListeners: Set<(event: IsolatedPanelMessageEventLike) => void>;
   keyDownListeners: Set<(event: StagePresentationKeyEventLike) => void>;
-  addMessageListenerCount: number;
-  removeMessageListenerCount: number;
 }
 
 function createFakeHost(overrides: Partial<FakeHostState> = {}) {
@@ -136,7 +134,6 @@ function createFakeHost(overrides: Partial<FakeHostState> = {}) {
     phytoryWorkspaceId: 'ws-coord-1',
     readOnlyCanvas: false,
     openModalDialog: false,
-    windowOrigin: 'http://localhost:3080',
     byWorkspace: {},
     canvasNodes: [],
     notifications: [],
@@ -145,10 +142,7 @@ function createFakeHost(overrides: Partial<FakeHostState> = {}) {
     refreshCalls: [],
     downloads: [],
     downloadFailMessage: null,
-    messageListeners: new Set(),
     keyDownListeners: new Set(),
-    addMessageListenerCount: 0,
-    removeMessageListenerCount: 0,
     ...overrides,
   };
 
@@ -164,15 +158,6 @@ function createFakeHost(overrides: Partial<FakeHostState> = {}) {
 
   const adapter: IsolatedPanelHostAdapter = {
     getRuntimeOriginCtor: () => FakeRuntimeOrigin,
-    getWindowOrigin: () => state.windowOrigin,
-    addWindowMessageListener: (listener) => {
-      state.addMessageListenerCount += 1;
-      state.messageListeners.add(listener);
-      return () => {
-        state.removeMessageListenerCount += 1;
-        state.messageListeners.delete(listener);
-      };
-    },
     addWindowKeyDownListener: (listener) => {
       state.keyDownListeners.add(listener);
       return () => {
@@ -448,22 +433,42 @@ test('isolated-panel-coordinator: opaque origin pinning, bridge lifecycle stabil
       ),
   };
 
-  const dispose = coordinator.attachPanelBridge({
+  const messageListeners = new Set<(event: MessageEvent<unknown>) => void>();
+  let addMessageListenerCount = 0;
+  let removeMessageListenerCount = 0;
+  const fakeHostWindow: IsolatedPanelBridgeWindow = {
+    addEventListener(_type, listener) {
+      addMessageListenerCount += 1;
+      messageListeners.add(listener);
+    },
+    removeEventListener(_type, listener) {
+      removeMessageListenerCount += 1;
+      messageListeners.delete(listener);
+    },
+  };
+
+  const dispose = attachIsolatedPanelBridge(fakeHostWindow, {
     expectedOrigin: 'http://localhost:3080',
     getIframeWindow: () => iframeWindow,
     panelIdRef,
     pinnedOpaqueOriginRef,
+    runtimeOriginCtor: FakeRuntimeOrigin,
     onReady: () => {
       readyCount += 1;
+    },
+    onNavigateRoute: (route) => adapter.setRoute(route),
+    onFocusNode: (nodeId) => {
+      adapter.enterCanvasMode();
+      adapter.focusNode(nodeId);
     },
     onStageReturnRef,
   });
 
-  assert.equal(state.addMessageListenerCount, 1);
-  assert.equal(state.removeMessageListenerCount, 0);
+  assert.equal(addMessageListenerCount, 1);
+  assert.equal(removeMessageListenerCount, 0);
 
   const emitMessage = (event: IsolatedPanelMessageEventLike & { __opaqueOriginId?: string }) => {
-    for (const listener of state.messageListeners) listener(event);
+    for (const listener of messageListeners) listener(event as unknown as MessageEvent<unknown>);
   };
 
   // 1. panel-ready pins opaque origin-A
@@ -546,7 +551,7 @@ test('isolated-panel-coordinator: opaque origin pinning, bridge lifecycle stabil
   });
 
   dispose();
-  assert.equal(state.removeMessageListenerCount, 1);
+  assert.equal(removeMessageListenerCount, 1);
 });
 
 test('isolated-panel-coordinator: unified Presentation Mode state machine and modal-aware Escape gating', () => {

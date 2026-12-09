@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { CONFINED_ASSET_ROUTE_CONTRACT_VERSION } from '../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import {
+  buildPreviewOverlay,
   inspectPreviewEnvironment,
   parseBindSpec,
   parsePreviewArgs,
@@ -128,6 +129,8 @@ test('prepareDomainPackPreview imports smoke-fixture-pack, validates Markdown da
   );
   assert.ok(thoughtdagPatch, 'overlay must insert thoughtdag host plugin');
   const thoughtdagConfig = thoughtdagPatch.insert.find((entry) => entry.id === 'thoughtdag').config;
+  assert.equal(thoughtdagConfig.safeMode, false);
+  assert.deepEqual(thoughtdagConfig.disabledDomainPackIds, []);
   assert.equal(thoughtdagConfig.domainExtensions.length, 1);
   assert.equal(thoughtdagConfig.domainExtensions[0].id, 'smoke-fixture-pack');
   assert.equal(thoughtdagConfig.domainExtensions[0].domainMode.presetId, 'smoke-neutral');
@@ -178,4 +181,43 @@ test('prepareDomainPackPreview fails closed on undeclared dataset slot or missin
       }),
     /ERR_DATASET_REQUIREMENT_UNDECLARED/,
   );
+});
+
+test('buildPreviewOverlay propagates safeMode and disabledDomainPackIds for 403 parity', () => {
+  const normalOverlay = buildPreviewOverlay({
+    repoRoot: REPO_ROOT,
+    stateDir: '/tmp/preview-state',
+    safeMode: false,
+    domainExtensions: [{ id: 'active-pack' }],
+    domainPackBindings: { 'active-pack': { slotA: { directoryPath: '/tmp/ds' } } },
+    disabledDomainPackIds: ['disabled-pack'],
+    extraPatches: [{ id: 'extra-patch-1', disabled: true }],
+  });
+  const normalThoughtdag = normalOverlay
+    .flatMap((entry) => (Array.isArray(entry.insert) ? entry.insert : []))
+    .find((entry) => entry.id === 'thoughtdag');
+  assert.ok(normalThoughtdag);
+  assert.equal(normalThoughtdag.config.safeMode, false);
+  assert.deepEqual(normalThoughtdag.config.disabledDomainPackIds, ['disabled-pack']);
+  assert.deepEqual(normalThoughtdag.config.domainExtensions, [{ id: 'active-pack' }]);
+  assert.ok(normalOverlay.some((entry) => entry.id === 'extra-patch-1'));
+
+  const safeOverlay = buildPreviewOverlay({
+    repoRoot: REPO_ROOT,
+    stateDir: '/tmp/preview-state',
+    safeMode: true,
+    domainExtensions: [{ id: 'active-pack' }],
+    domainPackBindings: { 'active-pack': { slotA: { directoryPath: '/tmp/ds' } } },
+    disabledDomainPackIds: ['active-pack', 'disabled-pack'],
+    extraPatches: [{ id: 'extra-patch-1', disabled: true }],
+  });
+  const safeThoughtdag = safeOverlay
+    .flatMap((entry) => (Array.isArray(entry.insert) ? entry.insert : []))
+    .find((entry) => entry.id === 'thoughtdag');
+  assert.ok(safeThoughtdag);
+  assert.equal(safeThoughtdag.config.safeMode, true);
+  assert.deepEqual(safeThoughtdag.config.disabledDomainPackIds, ['active-pack', 'disabled-pack']);
+  assert.deepEqual(safeThoughtdag.config.domainExtensions, []);
+  assert.deepEqual(safeThoughtdag.config.domainPackBindings, {});
+  assert.equal(safeOverlay.some((entry) => entry.id === 'extra-patch-1'), false);
 });

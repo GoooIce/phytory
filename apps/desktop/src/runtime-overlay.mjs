@@ -6,10 +6,13 @@
  * Per ADR-0014, deepseek-account / llm-deepseek-account / account-controller
  * remain enabled so optional DeepSeek browser OAuth works with OS CredentialVault.
  */
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { atomicWriteJsonFile } from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
+import {
+  atomicWriteFile,
+  atomicWriteJsonFile,
+} from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 
 export async function generateDesktopRuntimeConfig({
   dshHomeDir,
@@ -44,7 +47,12 @@ export async function generateDesktopRuntimeConfig({
     mode: 0o600,
     dirMode: 0o700,
   });
-  await writeFile(join(profileDir, 'cordis.patch.yml'), '[]\n', { mode: 0o600 });
+  await atomicWriteFile({
+    filePath: join(profileDir, 'cordis.patch.yml'),
+    content: '[]\n',
+    mode: 0o600,
+    dirMode: 0o700,
+  });
 
   const resolvedPlugin = dshPluginPath || join(resolve(repoRoot), 'workbench', 'dsh', 'index.mjs');
   const resolvedCredPlugin =

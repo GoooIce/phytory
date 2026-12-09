@@ -216,7 +216,7 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
     assert.ok(report.counts.strippedJunkArtifacts >= 2);
   });
 
-  it('rejects panel CDN (including fonts.googleapis.com), localStorage, opaque-origin, syntax error, <script type="module">, reserved skill "forma", and symlink', async (t) => {
+  it('rejects panel CDN (including fonts.googleapis.com), localStorage, opaque-origin, syntax error, <script type="module">, inline <script>, non-deferred <script src>, reserved skill "forma", and symlink', async (t) => {
     const root = await createMinimalStandardPackFixture();
     t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -256,11 +256,16 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
     await assert.rejects(() => runBuild(), (err) => err instanceof PackagerError && err.code === 'ERR_PANEL_SYNTAX_ERROR');
     await writeText(root, 'pack/panel/panel.js', '(function () {})();\n');
 
-    // 4. <script type="module"> rejected by default, allowed ONLY with explicit opt-out
+    // 4. Strictly enforce classic offline deferred scripts: reject type="module", inline body, and missing defer
     await writeText(root, 'pack/panel/index.html', '<!doctype html><script type="module" src="./panel.js"></script>\n');
     await assert.rejects(() => runBuild(), (err) => err instanceof PackagerError && err.code === 'ERR_PANEL_MODULE_SCRIPT_FORBIDDEN');
-    const optOutRes = await runBuild({ allowLegacyModulePanelScript: true });
-    assert.ok(optOutRes.archiveSha256);
+
+    await writeText(root, 'pack/panel/index.html', '<!doctype html><script>window.__inline = true;</script><script defer src="./panel.js"></script>\n');
+    await assert.rejects(() => runBuild(), (err) => err instanceof PackagerError && err.code === 'ERR_PANEL_INLINE_SCRIPT_FORBIDDEN');
+
+    await writeText(root, 'pack/panel/index.html', '<!doctype html><script src="./panel.js"></script>\n');
+    await assert.rejects(() => runBuild(), (err) => err instanceof PackagerError && err.code === 'ERR_PANEL_SCRIPT_DEFER_REQUIRED');
+
     await writeText(root, 'pack/panel/index.html', '<!doctype html><script defer src="./panel.js"></script>\n');
 
     // 5. Reserved skill name "forma"

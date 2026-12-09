@@ -23,7 +23,7 @@ export function isNativeBinaryPath(entryPath: string): boolean;
 export function validateArchiveEntryPath(
   rawPath: string,
   options?: { allowDirectory?: boolean },
-): string;
+): { path: string; isDir: boolean };
 
 export function parseZipArchive(
   buffer: Buffer,
@@ -34,7 +34,7 @@ export function parseZipArchive(
 ): ParsedZipEntry[];
 
 export function createZipArchive(
-  entries: Iterable<ZipArchiveInputEntry>,
+  entries: readonly ZipArchiveInputEntry[],
   options?: {
     compress?: boolean;
     unsafeAllowRawNames?: boolean;
