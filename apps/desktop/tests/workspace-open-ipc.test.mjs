@@ -28,6 +28,16 @@ test('desktop workspace openPath IPC enforces workspace root scoping, realpath c
     const parentSymlinkDir = join(workspaceRoot, 'linked-outside');
     await symlink(outsideDir, parentSymlinkDir);
 
+    // Contained symlinks inside workspace pointing to another in-workspace file/dir (still rejected under reject-all)
+    const containedFileSymlink = join(workspaceRoot, 'notes', 'contained-link.md');
+    await symlink(insideFile, containedFileSymlink);
+    const containedDirSymlink = join(workspaceRoot, 'notes-alias');
+    await symlink(join(workspaceRoot, 'notes'), containedDirSymlink);
+
+    // Symlinked workspace root pointing to the valid workspace directory (must also be rejected)
+    const symlinkedWorkspaceRoot = join(base, 'workspace-a-link');
+    await symlink(workspaceRoot, symlinkedWorkspaceRoot);
+
     const handlers = new Map();
     const openedPaths = [];
     const fakeIpcMain = {
@@ -111,6 +121,29 @@ test('desktop workspace openPath IPC enforces workspace root scoping, realpath c
       { workspaceRoot, targetPath: join(parentSymlinkDir, 'secret.txt') },
     );
     assert.equal(parentEscapeAbs.ok, false);
+    assert.equal(openedPaths.length, 0);
+
+    // 8b. Reject in-workspace contained symlinks (both direct and parent dir) under strict reject-all policy
+    const containedDirect = await openHandler(
+      { allowed: true },
+      { workspaceRoot, relativePath: 'notes/contained-link.md' },
+    );
+    assert.equal(containedDirect.ok, false);
+    assert.equal(openedPaths.length, 0);
+
+    const containedParent = await openHandler(
+      { allowed: true },
+      { workspaceRoot, relativePath: 'notes-alias/plan.md' },
+    );
+    assert.equal(containedParent.ok, false);
+    assert.equal(openedPaths.length, 0);
+
+    // 8c. Reject symlinked workspaceRoot under strict reject-all policy
+    const linkedRootAttempt = await openHandler(
+      { allowed: true },
+      { workspaceRoot: symlinkedWorkspaceRoot, relativePath: 'notes/plan.md' },
+    );
+    assert.equal(linkedRootAttempt.ok, false);
     assert.equal(openedPaths.length, 0);
 
     // 9. Allow valid relativePath via workspaceRoot

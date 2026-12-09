@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { hasOpenModalDialog } from './lib/a11y.ts';
 import { GUIDED_TUTORIAL_STEPS, buildGuidedTutorialGraph } from './lib/guided-tutorial.ts';
 import type { SourceHighlightTarget, SourceReaderCardMemory } from './lib/materials/types.ts';
 import type { ResearchLocatorNavigation } from './lib/research-evidence-locator.ts';
@@ -3696,7 +3697,8 @@ async function adoptSharedGraph(before: WorkbenchState, remote: boolean): Promis
 function sharedReadCanApply(): boolean {
   const state = useWorkbench.getState();
   if (!state.ready || state.readOnly || state.dirty || state.switchingProject) return false;
-  if (document.querySelector('[data-native-workbench]')?.shadowRoot?.querySelector('dialog[open]')) return false;
+  const shadowRoot = document.querySelector('[data-native-workbench]')?.shadowRoot ?? null;
+  if (hasOpenModalDialog(shadowRoot)) return false;
   let active: Element | null = document.activeElement;
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
   return !active?.matches('input,textarea,[contenteditable="true"]');

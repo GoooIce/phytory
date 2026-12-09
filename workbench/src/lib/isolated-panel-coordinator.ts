@@ -957,8 +957,6 @@ export function attachIsolatedPanelBridge(
 
 export interface IsolatedPanelHostAdapter {
   readonly getRuntimeOriginCtor?: () => RuntimeOriginCtor | null;
-  readonly getWindowOrigin?: () => string | null;
-  readonly addWindowMessageListener?: (listener: (event: IsolatedPanelMessageEventLike) => void) => () => void;
   readonly addWindowKeyDownListener?: (listener: (event: StagePresentationKeyEventLike) => void) => () => void;
   readonly downloadPngBytes?: PngDownloadAdapter;
   readonly hasOpenModalDialog?: (
@@ -1058,15 +1056,6 @@ export type IsolatedPanelReturnTarget =
       ) => IsolatedPanelImageExportResult;
     };
 
-export interface AttachCoordinatorBridgeOptions {
-  expectedOrigin: string;
-  getIframeWindow: () => Window | null;
-  panelIdRef: { current: string };
-  pinnedOpaqueOriginRef: { current: RuntimeOrigin | null };
-  onReady: () => void;
-  onStageReturnRef: { current?: IsolatedPanelStageReturnHandler };
-}
-
 export interface IsolatedPanelCoordinator {
   readonly presentationStore: PresentationModeStore;
 
@@ -1124,7 +1113,7 @@ export interface IsolatedPanelCoordinator {
     },
   ) => IsolatedPanelImageExportResult;
 
-  // Sandboxed iframe bridge wiring
+  // Sandboxed iframe message dispatch
   dispatchPanelMessage: (
     event: IsolatedPanelMessageEventLike,
     context: Omit<IsolatedPanelMessageContext, 'onNavigateRoute' | 'onFocusNode' | 'runtimeOriginCtor'> & {
@@ -1132,7 +1121,6 @@ export interface IsolatedPanelCoordinator {
       onFocusNode?: (nodeId: string) => void;
     },
   ) => IsolatedPanelDispatchResult;
-  attachPanelBridge: (options: AttachCoordinatorBridgeOptions) => () => void;
 }
 
 /**
@@ -1550,28 +1538,6 @@ export function createIsolatedPanelCoordinator(
     })
   );
 
-  const attachPanelBridge: IsolatedPanelCoordinator['attachPanelBridge'] = (options) => {
-    const onMessage = (event: IsolatedPanelMessageEventLike) => {
-      dispatchPanelMessage(event, {
-        panelId: options.panelIdRef.current,
-        iframeWindow: options.getIframeWindow(),
-        expectedOrigin: options.expectedOrigin,
-        pinnedOpaqueOriginRef: options.pinnedOpaqueOriginRef,
-        onReady: options.onReady,
-        onStageReturn: options.onStageReturnRef.current,
-      });
-    };
-    if (adapter.addWindowMessageListener) {
-      return adapter.addWindowMessageListener(onMessage);
-    }
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
-      return () => {};
-    }
-    const domListener = (event: MessageEvent<unknown>) => onMessage(event);
-    window.addEventListener('message', domListener);
-    return () => window.removeEventListener('message', domListener);
-  };
-
   return {
     presentationStore,
     getPresentationState: presentationStore.getSnapshot,
@@ -1597,6 +1563,5 @@ export function createIsolatedPanelCoordinator(
     handoffReportCardToCanvas,
     exportPanelImage,
     dispatchPanelMessage,
-    attachPanelBridge,
   };
 }

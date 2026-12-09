@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { runPackHygieneCheck, verifyVendoredSdkIntegrity } from '../src/hygiene.mjs';
+import { collectPanelAssets, packageExistingPackDirectory } from '../src/packager.mjs';
 import { sha256Hex } from '../src/zip-writer.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 function cleanGitEnv() {
   const env = { ...process.env };
@@ -72,7 +76,7 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
     }
   });
 
-  it('catches .js/.mjs syntax errors, tracked artifacts & symlinks, native binaries, private hosts, CDN (incl. fonts & vendor), localStorage, opaque-origin, type="module", reserved skill names, bad MCP imports, non-zero deps, and tampered SDK snapshot', () => {
+  it('catches .js/.mjs syntax errors, tracked artifacts & symlinks, native binaries, private hosts, CDN (incl. fonts & vendor), localStorage, opaque-origin, type="module", inline <script>, missing defer, reserved skill names, bad MCP imports, non-zero deps, and tampered SDK snapshot', () => {
     const { dir, env } = initTempGitRepo('sdk-hygiene-fail-');
     try {
       writeText(
@@ -87,7 +91,16 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
       );
       writeText(dir, 'src/bad.mjs', 'export const x = (;\n');
       writeText(dir, 'pack/panel/bad.js', 'function broken( {\n');
-      writeText(dir, 'pack/panel/index.html', '<script type="module" src="./panel.mjs"></script>\n<link href="https://fonts.googleapis.com/css2?family=Inter" rel="stylesheet" />\n');
+      writeText(
+        dir,
+        'pack/panel/index.html',
+        [
+          '<script type="module" src="./panel.mjs"></script>',
+          '<script>window.__inline = 1;</script>',
+          '<script src="./panel.js"></script>',
+          '<link href="https://fonts.googleapis.com/css2?family=Inter" rel="stylesheet" />',
+        ].join('\n') + '\n',
+      );
       writeText(dir, 'pack/panel/panel.js', 'if (event.origin !== window.location.origin) { localStorage.setItem("a", "b"); }\n');
       writeText(dir, 'pack/panel/vendor/cdn.js', 'const u = "https://unpkg.com/three";\n');
       writeText(dir, 'src/leak.mjs', 'export const p = "/Users/realperson/secret";\nexport const h = "http://192.168.1.10/api";\n');
@@ -121,6 +134,8 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
         'panel-opaque-origin-bug',
         'panel-localstorage-forbidden',
         'panel-module-script-forbidden',
+        'panel-inline-script-forbidden',
+        'panel-script-defer-required',
         'reserved-skill-name',
         'mcp-import-violation',
         'sdk-snapshot-tampered',
@@ -135,13 +150,10 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
       assert.ok(res.violations.some((v) => v.rule === 'panel-offline-cdn' && v.file === 'pack/panel/vendor/cdn.js'));
       // Verify fonts.googleapis.com CDN was caught
       assert.ok(res.violations.some((v) => v.rule === 'panel-offline-cdn' && v.file === 'pack/panel/index.html'));
-      // Verify explicit legacy opt-out suppresses ONLY panel-module-script-forbidden
-      const resOptOut = runPackHygieneCheck({
-        repoRoot: dir,
-        allowLegacyModulePanelScript: true,
-      });
-      assert.equal(resOptOut.violations.some((v) => v.rule === 'panel-module-script-forbidden'), false);
-      assert.equal(resOptOut.violations.some((v) => v.rule === 'panel-localstorage-forbidden'), true);
+      // Verify classic deferred script enforcement reports accurate lines
+      assert.ok(res.violations.some((v) => v.rule === 'panel-module-script-forbidden' && v.line === 1));
+      assert.ok(res.violations.some((v) => v.rule === 'panel-inline-script-forbidden' && v.line === 2));
+      assert.ok(res.violations.some((v) => v.rule === 'panel-script-defer-required' && v.line === 3));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -179,5 +191,39 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('validates MIT Base fixtures/smoke-fixture-pack through SDK panel/pack hygiene and packager checks', async () => {
+    const smokePackRoot = join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack');
+    const hygieneRes = runPackHygieneCheck({
+      repoRoot: smokePackRoot,
+      syntaxScanDirs: ['panel', 'mcp'],
+      textHygieneDirs: ['panel', 'skills', 'mcp', 'dsh', 'examples', 'indexes'],
+      binaryScanDirs: ['panel', 'skills', 'mcp', 'dsh', 'sidecar'],
+      mcpScanDirs: [],
+      skillsDir: 'skills',
+      panelDir: 'panel',
+      vendorSdkDir: '',
+      requireVendoredSdk: false,
+      checkPackageJson: false,
+    });
+    assert.equal(hygieneRes.ok, true, JSON.stringify(hygieneRes.violations));
+    assert.ok(hygieneRes.checkedJs >= 1);
+    assert.ok(hygieneRes.checkedMjs >= 1);
+
+    const panelRes = await collectPanelAssets({
+      panelDirPath: join(smokePackRoot, 'panel'),
+    });
+    assert.deepEqual(panelRes.errors, []);
+    assert.ok(panelRes.files.some((f) => f.path === 'panel/index.html'));
+    assert.ok(panelRes.files.some((f) => f.path === 'panel/phytory-panel-bridge.js'));
+
+    const packaged = await packageExistingPackDirectory({
+      sourceDir: smokePackRoot,
+      includeSdkMcpRuntime: true,
+      selfVerifyWithBase: true,
+    });
+    assert.equal(packaged.manifest?.packId, 'smoke-fixture-pack');
+    assert.ok(packaged.archiveSha256);
   });
 });

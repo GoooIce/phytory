@@ -165,8 +165,10 @@ export function buildPreviewOverlay({
   stateDir,
   dshNodeModulesDir = null,
   pythonBin = null,
+  safeMode = false,
   domainExtensions = [],
   domainPackBindings = {},
+  disabledDomainPackIds = [],
   extraPatches = [],
   defaultPreset = 'standard',
 }) {
@@ -175,6 +177,7 @@ export function buildPreviewOverlay({
     throw new Error(`Phytory workbench host entry not found: ${hostEntry}`);
   }
 
+  const normalizedSafeMode = Boolean(safeMode);
   const hostConfig = {
     mountPrefix: '/thoughtdag',
     trustedHosts: ['127.0.0.1', 'localhost'],
@@ -184,8 +187,10 @@ export function buildPreviewOverlay({
     ...(stateDir ? { stateDir } : {}),
     ...(dshNodeModulesDir ? { dshNodeModulesDir } : {}),
     ...(pythonBin ? { python: pythonBin, pythonBin } : {}),
-    domainExtensions,
-    domainPackBindings,
+    safeMode: normalizedSafeMode,
+    domainExtensions: normalizedSafeMode ? [] : domainExtensions,
+    domainPackBindings: normalizedSafeMode ? {} : domainPackBindings,
+    disabledDomainPackIds: Array.isArray(disabledDomainPackIds) ? disabledDomainPackIds : [],
   };
 
   const overlay = [
@@ -203,7 +208,7 @@ export function buildPreviewOverlay({
     },
   ];
 
-  if (Array.isArray(extraPatches) && extraPatches.length > 0) {
+  if (!normalizedSafeMode && Array.isArray(extraPatches) && extraPatches.length > 0) {
     overlay.push(...extraPatches);
   }
 
@@ -380,8 +385,10 @@ export async function prepareDomainPackPreview({
     stateDir: dirs.dataDir,
     dshNodeModulesDir,
     pythonBin,
+    safeMode: overlayContribution.safeMode,
     domainExtensions: overlayContribution.domainExtensions,
     domainPackBindings: overlayContribution.domainPackBindings,
+    disabledDomainPackIds: overlayContribution.disabledDomainPackIds,
     extraPatches: overlayContribution.extraPatches,
     defaultPreset,
   });

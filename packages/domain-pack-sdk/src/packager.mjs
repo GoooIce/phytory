@@ -7,7 +7,8 @@
  *   - Skill frontmatter & live MIT Base reserved-symbol validation
  *   - Quick-task validation preserving `redactionGate` and checking dataset slots
  *   - Offline isolated panel validation (CDN incl. fonts.googleapis.com, `localStorage`,
- *     opaque-origin bugs, `<script type="module">` ban with explicit opt-out, and
+ *     opaque-origin bugs, strict classic deferred `<script defer src="...">` enforcement
+ *     rejecting `type="module"`, inline `<script>` bodies, and non-deferred scripts, and
  *     `node --check` syntax checks on `.js` and `.mjs`)
  *   - Node `stdio` MCP server collection allowing archive-scoped sibling `mcp/*.mjs`
  *     modules while rejecting out-of-archive escapes, missing siblings, and external deps
@@ -71,6 +72,65 @@ export const PANEL_MODULE_SCRIPT_RE = /<script\b[^>]*\btype\s*=\s*["']module["']
 export const PANEL_LOCALSTORAGE_RE = /\blocalStorage\b/;
 export const PANEL_BRIDGE_SCRIPT_REF_RE = /<script\b[^>]*\bsrc\s*=\s*["'](?:\.\/)?phytory-panel-bridge\.js["']/i;
 export const PANEL_TEXT_EXT_RE = /\.(?:html|htm|css|js|mjs|json|svg)$/i;
+
+const PANEL_HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
+const PANEL_SCRIPT_TAG_RE = /<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>(?:([\s\S]*?)<\/script>)?/gi;
+const PANEL_SCRIPT_TYPE_MODULE_RE = /\btype\s*=\s*(?:["']\s*module\s*["']|module(?=\s|$|\/))/i;
+const PANEL_SCRIPT_SRC_ATTR_RE = /\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/i;
+const PANEL_SCRIPT_DEFER_ATTR_RE = /(?:^|\s)defer(?:\s*=\s*(?:""|''|"defer"|'defer'|defer))?(?=\s|$|\/)/i;
+
+function lineNumberAtOffset(text, offset) {
+  let line = 1;
+  for (let i = 0; i < offset; i += 1) {
+    if (text.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+/**
+ * Validate `<script>` elements inside offline isolated panel HTML documents:
+ *   - Rejects `<script type="module">` (`ERR_PANEL_MODULE_SCRIPT_FORBIDDEN`)
+ *   - Rejects inline `<script>...</script>` blocks with non-empty body (`ERR_PANEL_INLINE_SCRIPT_FORBIDDEN`)
+ *   - Requires `defer` on every external `<script src="...">` tag (`ERR_PANEL_SCRIPT_DEFER_REQUIRED`)
+ */
+export function validatePanelHtmlScripts(htmlText) {
+  const text = String(htmlText ?? '');
+  const masked = text.replace(PANEL_HTML_COMMENT_RE, (match) => match.replace(/[^\n]/g, ' '));
+  const violations = [];
+  PANEL_SCRIPT_TAG_RE.lastIndex = 0;
+  let match;
+  while ((match = PANEL_SCRIPT_TAG_RE.exec(masked)) !== null) {
+    const attrs = match[1] || '';
+    const body = match[2] || '';
+    const line = lineNumberAtOffset(masked, match.index);
+    if (PANEL_SCRIPT_TYPE_MODULE_RE.test(attrs)) {
+      violations.push({
+        code: 'ERR_PANEL_MODULE_SCRIPT_FORBIDDEN',
+        rule: 'panel-module-script-forbidden',
+        line,
+        message: 'Isolated panel HTML must use offline classic deferred scripts instead of type="module"',
+      });
+      continue;
+    }
+    if (body.trim().length > 0) {
+      violations.push({
+        code: 'ERR_PANEL_INLINE_SCRIPT_FORBIDDEN',
+        rule: 'panel-inline-script-forbidden',
+        line,
+        message: 'Isolated panel HTML must not contain inline <script> blocks (move script logic to classic deferred .js files)',
+      });
+    }
+    if (PANEL_SCRIPT_SRC_ATTR_RE.test(attrs) && !PANEL_SCRIPT_DEFER_ATTR_RE.test(attrs)) {
+      violations.push({
+        code: 'ERR_PANEL_SCRIPT_DEFER_REQUIRED',
+        rule: 'panel-script-defer-required',
+        line,
+        message: 'Isolated panel HTML <script src="..."> tags must include the defer attribute',
+      });
+    }
+  }
+  return violations;
+}
 
 export const DEFAULT_STRIPPED_FILE_NAMES = Object.freeze(new Set(['.DS_Store', 'Thumbs.db']));
 export const DEFAULT_STRIPPED_DIR_NAMES = Object.freeze(new Set(['.git', '.omc', '__pycache__']));
@@ -871,15 +931,15 @@ export async function collectSkillDirectoryFiles({
  * Collect and validate offline isolated panel assets under `panelDirPath`:
  *   - Rejects symlinks, non-regular files, native binaries, external CDN URLs
  *     (including `fonts.googleapis.com` and `vendor/**`), opaque-origin bugs,
- *     `localStorage`, `<script type="module">` (unless explicitly opted out),
- *     and broken `.js` / `.mjs` syntax via `node --check`.
+ *     `localStorage`, `<script type="module">`, inline `<script>` bodies,
+ *     non-deferred `<script src="...">` tags, and broken `.js` / `.mjs` syntax
+ *     via `node --check`.
  */
 export async function collectPanelAssets({
   panelDirPath,
   archivePrefix = 'panel',
   strippedJunk = [],
   requiredFiles = [{ path: 'panel/index.html', code: 'ERR_PANEL_ENTRY_MISSING', message: 'Missing required isolated panel entry: panel/index.html' }],
-  allowLegacyModulePanelScript = false,
   bundlePanelClientBridge = 'auto',
   checkSyntax = true,
   nodeBin = process.execPath,
@@ -945,13 +1005,18 @@ export async function collectPanelAssets({
         });
         continue;
       }
-      if ((ext === '.html' || ext === '.htm') && !allowLegacyModulePanelScript && PANEL_MODULE_SCRIPT_RE.test(text)) {
-        errors.push({
-          code: 'ERR_PANEL_MODULE_SCRIPT_FORBIDDEN',
-          relativePath: f.path,
-          message: `Classic deferred scripts required (no type="module") in ${f.path}`,
-        });
-        continue;
+      if (ext === '.html' || ext === '.htm') {
+        const scriptViolations = validatePanelHtmlScripts(text);
+        if (scriptViolations.length > 0) {
+          for (const sv of scriptViolations) {
+            errors.push({
+              code: sv.code,
+              relativePath: f.path,
+              message: `${sv.message} in ${f.path}:${sv.line}`,
+            });
+          }
+          continue;
+        }
       }
     }
 
@@ -1445,7 +1510,6 @@ export async function buildStandardDomainPack({
   skillRequiredDatasetSlots = null,
   declaredDatasetSlots = [],
   requiredPanelFiles = [{ path: 'panel/index.html', code: 'ERR_PANEL_ENTRY_MISSING', message: 'Missing required isolated panel entry: panel/index.html' }],
-  allowLegacyModulePanelScript = false,
   bundlePanelClientBridge = 'auto',
   preserveFalseRedactionGate = false,
   buildManifest,
@@ -1568,7 +1632,6 @@ export async function buildStandardDomainPack({
     panelDirPath: panelRoot,
     strippedJunk,
     requiredFiles: requiredPanelFiles,
-    allowLegacyModulePanelScript,
     bundlePanelClientBridge,
     checkSyntax,
     nodeBin,
@@ -1723,7 +1786,6 @@ export async function buildStandardDomainPack({
 export async function packageExistingPackDirectory({
   sourceDir,
   outputPath,
-  allowLegacyModulePanelScript = false,
   includeSdkMcpRuntime = 'auto',
   bundlePanelClientBridge = 'auto',
   checkSyntax = true,
@@ -1751,7 +1813,6 @@ export async function packageExistingPackDirectory({
   if (existsSync(panelDir)) {
     const panelCheck = await collectPanelAssets({
       panelDirPath: panelDir,
-      allowLegacyModulePanelScript,
       bundlePanelClientBridge,
       checkSyntax,
       nodeBin,

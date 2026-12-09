@@ -11,10 +11,10 @@ import { parseMarkdownFrontmatter } from './frontmatter.mjs';
 import {
   PANEL_CDN_RE,
   PANEL_LOCALSTORAGE_RE,
-  PANEL_MODULE_SCRIPT_RE,
   PANEL_OPAQUE_ORIGIN_BUG_RE,
   checkScriptSyntax,
   validateMcpModuleImports,
+  validatePanelHtmlScripts,
 } from './packager.mjs';
 import { getReservedSkillNameReason } from './reserved-symbols.mjs';
 import {
@@ -278,7 +278,6 @@ export function runPackHygieneCheck({
   vendorSdkDir = DEFAULT_HYGIENE_CONFIG.vendorSdkDir,
   requireVendoredSdk = false,
   checkPackageJson = true,
-  allowLegacyModulePanelScript = false,
   extraForbiddenBinaryPattern = null,
   extraLinePatterns = [],
 } = {}) {
@@ -432,7 +431,8 @@ export function runPackHygieneCheck({
 
   for (const { rel, full } of textFiles) {
     if (!existsSync(full) || !statSync(full).isFile()) continue;
-    const lines = readFileSync(full, 'utf8').split(/\r?\n/);
+    const rawText = readFileSync(full, 'utf8');
+    const lines = rawText.split(/\r?\n/);
     const isPanelFile = rel.startsWith(normPanelPrefix);
     const ext = extname(rel).toLowerCase();
 
@@ -477,14 +477,17 @@ export function runPackHygieneCheck({
             message: 'Isolated panel must not use localStorage under opaque iframe origin',
           });
         }
-        if ((ext === '.html' || ext === '.htm') && !allowLegacyModulePanelScript && PANEL_MODULE_SCRIPT_RE.test(line)) {
-          violations.push({
-            rule: 'panel-module-script-forbidden',
-            file: rel,
-            line: i + 1,
-            message: 'Isolated panel HTML must use offline classic deferred scripts instead of type="module"',
-          });
-        }
+      }
+    }
+
+    if (isPanelFile && (ext === '.html' || ext === '.htm')) {
+      for (const sv of validatePanelHtmlScripts(rawText)) {
+        violations.push({
+          rule: sv.rule,
+          file: rel,
+          line: sv.line,
+          message: sv.message,
+        });
       }
     }
   }

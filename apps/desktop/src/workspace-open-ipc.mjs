@@ -4,8 +4,9 @@
  * Security guarantees:
  * - Requires an explicit or registered workspace root (never opens arbitrary filesystem paths)
  * - Rejects filesystem roots (`/` or drive roots), null bytes, control chars, and `..` traversal
- * - Walks every path segment from the resolved workspace root with `lstat` to reject any parent
- *   or target symbolic link that escapes the workspace root
+ * - Enforces strict `'reject-all'` symlink policy via the unified Hardened Local-FS kernel:
+ *   rejects symlinked workspace roots and walks every path segment with `lstat` to reject
+ *   any intermediate or target symbolic link inside the workspace root
  * - Verifies final `realpath` containment strictly inside the resolved workspace root before
  *   invoking `shell.openPath`
  */
@@ -29,7 +30,7 @@ async function resolveDirectoryRoot(rawRoot) {
   const checked = await resolveConfinedPath({
     rootDir: rawRoot,
     segments: [],
-    symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
     expect: 'directory',
     allowRootSelf: true,
   });
@@ -139,8 +140,7 @@ export async function resolveScopedWorkspaceOpenTarget(rawInput, {
   const resolved = await resolveConfinedPath({
     rootDir: workspaceReal,
     segments,
-    symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
-    rejectFinalSymlink: true,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
     expect: 'any',
     allowRootSelf: true,
   });
