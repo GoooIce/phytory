@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { CONFINED_ASSET_ROUTE_CONTRACT_VERSION } from '../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import {
   inspectPreviewEnvironment,
   parseBindSpec,
@@ -47,7 +48,7 @@ test('parsePreviewArgs & parseBindSpec parse packs, bindings, and reject malform
   assert.equal(parsePreviewArgs(['--pack', 'a.phytorypack', '--host', '::1']).host, '::1');
 });
 
-test('inspectPreviewEnvironment warns when workbench bundle or ADR-0022 panel route is missing', async (t) => {
+test('inspectPreviewEnvironment checks exported ADR-0022 runtime capability contract rather than source strings', async (t) => {
   const tempRoot = await mkdtemp(join(tmpdir(), 'preview-env-check-'));
   t.after(() => rm(tempRoot, { recursive: true, force: true }));
 
@@ -58,28 +59,39 @@ test('inspectPreviewEnvironment warns when workbench bundle or ADR-0022 panel ro
     },
   ];
 
-  // Missing workbench/dist and missing confinedAssetHandler -> 2 warnings
-  await mkdir(join(tempRoot, 'workbench', 'dsh'), { recursive: true });
-  await writeFile(join(tempRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'), 'export function registerExtensionsRoutes() {}\n', 'utf8');
-  const missingBoth = inspectPreviewEnvironment({ repoRoot: tempRoot, domainExtensions: extWithPanel });
+  // Missing workbench/dist and runtime without exported contract (even if source mentions confinedAssetHandler) -> 2 warnings
+  const missingRoot = join(tempRoot, 'missing-contract');
+  await mkdir(join(missingRoot, 'workbench', 'dsh'), { recursive: true });
+  await writeFile(
+    join(missingRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'),
+    '// confinedAssetHandler comment must not satisfy capability check\nexport function registerExtensionsRoutes() {}\n',
+    'utf8',
+  );
+  const missingBoth = await inspectPreviewEnvironment({ repoRoot: missingRoot, domainExtensions: extWithPanel });
   assert.equal(missingBoth.hasWorkbenchBundle, false);
   assert.equal(missingBoth.hasConfinedPanelRoutes, false);
   assert.equal(missingBoth.warnings.length, 2);
   assert.ok(missingBoth.warnings.some((w) => /make worktree-deps/.test(w)));
   assert.ok(missingBoth.warnings.some((w) => /ADR-0022/.test(w)));
 
-  // Present workbench/dist and present confinedAssetHandler -> 0 warnings
-  await mkdir(join(tempRoot, 'workbench', 'dist'), { recursive: true });
-  await writeFile(join(tempRoot, 'workbench', 'dist', 'workbench.mjs'), '// bundle\n', 'utf8');
+  // Present workbench/dist and runtime exporting CONFINED_ASSET_ROUTE_CONTRACT_VERSION -> 0 warnings
+  const readyRoot = join(tempRoot, 'ready-contract');
+  await mkdir(join(readyRoot, 'workbench', 'dist'), { recursive: true });
+  await mkdir(join(readyRoot, 'workbench', 'dsh'), { recursive: true });
+  await writeFile(join(readyRoot, 'workbench', 'dist', 'workbench.mjs'), '// bundle\n', 'utf8');
   await writeFile(
-    join(tempRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'),
-    'const confinedAssetHandler = () => {}; export { confinedAssetHandler };\n',
+    join(readyRoot, 'workbench', 'dsh', 'domain-pack-runtime.mjs'),
+    `export const CONFINED_ASSET_ROUTE_CONTRACT_VERSION = ${JSON.stringify(CONFINED_ASSET_ROUTE_CONTRACT_VERSION)};\n`,
     'utf8',
   );
-  const readyBoth = inspectPreviewEnvironment({ repoRoot: tempRoot, domainExtensions: extWithPanel });
+  const readyBoth = await inspectPreviewEnvironment({ repoRoot: readyRoot, domainExtensions: extWithPanel });
   assert.equal(readyBoth.hasWorkbenchBundle, true);
   assert.equal(readyBoth.hasConfinedPanelRoutes, true);
   assert.equal(readyBoth.warnings.length, 0);
+
+  // Real repository runtime exports the ADR-0022 capability contract cleanly
+  const realEnv = await inspectPreviewEnvironment({ repoRoot: REPO_ROOT, domainExtensions: extWithPanel });
+  assert.equal(realEnv.hasConfinedPanelRoutes, true);
 });
 
 test('prepareDomainPackPreview imports smoke-fixture-pack, validates Markdown dataset binding, and emits neutral overlay JSON', async (t) => {

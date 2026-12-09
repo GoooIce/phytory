@@ -14,7 +14,7 @@
  *     [--port 3095] [--default-preset standard] [--overlay-only]
  */
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -22,6 +22,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDomainPackController } from '../apps/desktop/src/domain-packs/controller.mjs';
 import { resolveDesktopPaths } from '../apps/desktop/src/paths.mjs';
+import { hasConfinedAssetRouteCapability } from '../packages/workbench-protocols/src/confined-asset-resolver.mjs';
 import { resolveDshNodeModules, resolvePythonBin } from './verify.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -249,7 +250,7 @@ export function resolvePreviewDshCommand({
   };
 }
 
-export function inspectPreviewEnvironment({
+export async function inspectPreviewEnvironment({
   repoRoot = DEFAULT_REPO_ROOT,
   domainExtensions = [],
 } = {}) {
@@ -266,8 +267,8 @@ export function inspectPreviewEnvironment({
   let hasConfinedPanelRoutes = false;
   if (existsSync(runtimePath)) {
     try {
-      const source = readFileSync(runtimePath, 'utf8');
-      hasConfinedPanelRoutes = source.includes('confinedAssetHandler');
+      const runtimeModule = await import(pathToFileURL(runtimePath).href);
+      hasConfinedPanelRoutes = hasConfinedAssetRouteCapability(runtimeModule);
     } catch {
       hasConfinedPanelRoutes = false;
     }
@@ -389,7 +390,7 @@ export async function prepareDomainPackPreview({
   await mkdir(patchesDir, { recursive: true });
   const overlayFile = join(patchesDir, 'domain-pack-preview.overlay.json');
   await writeFile(overlayFile, `${JSON.stringify(overlay, null, 2)}\n`, 'utf8');
-  const envCheck = inspectPreviewEnvironment({
+  const envCheck = await inspectPreviewEnvironment({
     repoRoot,
     domainExtensions: overlayContribution.domainExtensions,
   });

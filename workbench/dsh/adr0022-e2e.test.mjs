@@ -189,7 +189,7 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
   const protocolHandler = createDesktopProtocolHandler({
     shellDir,
     getHostSession: () => null,
-    resolveConfinedAsset: ctrl.resolveConfinedAsset,
+    confinedAssetLookup: ctrl.confinedAssetLookup,
     resolveWorkspaceRootById,
   })
 
@@ -399,6 +399,111 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
         tc.expectedStatus,
         `${label}: ${tc.name} expected ${tc.expectedStatus}, got ${res.status}`,
       )
+      assert.equal(res.headers['content-type'], 'application/json; charset=utf-8', `${label}: ${tc.name} JSON content-type required`)
+      assert.equal(res.headers['cache-control'], 'no-store', `${label}: ${tc.name} no-store required`)
+      assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label}: ${tc.name} nosniff required`)
+      if (tc.expectedStatus === 405) {
+        assert.equal(res.headers.allow, 'GET, HEAD', `${label}: ${tc.name} Allow header required`)
+      }
+      const parsedError = JSON.parse(res.body.toString('utf8'))
+      assert.equal(typeof parsedError.error, 'string', `${label}: ${tc.name} minimal { error } payload required`)
+      assert.ok(parsedError.error.length > 0)
+    }
+    // Strict Desktop/Web Q9 error envelope parity
+    assert.deepEqual(
+      JSON.parse(both.desktop.body.toString('utf8')),
+      JSON.parse(both.dsh.body.toString('utf8')),
+      `Desktop and dsh must emit identical error JSON for ${tc.name}`,
+    )
+
+    // HEAD errors must carry identical status/headers and empty body across Desktop and Web
+    if (!tc.method || tc.method === 'GET') {
+      const bothHead = await fetchBoth(tc.path, {
+        method: 'HEAD',
+        origin: tc.origin ?? 'null',
+        rawUrl: tc.rawUrl === true,
+      })
+      for (const [label, res] of Object.entries(bothHead)) {
+        assert.equal(res.status, tc.expectedStatus, `${label} HEAD: ${tc.name} expected ${tc.expectedStatus}`)
+        assert.equal(res.headers['cache-control'], 'no-store', `${label} HEAD: ${tc.name} no-store required`)
+        assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label} HEAD: ${tc.name} nosniff required`)
+        assert.equal(res.body.length, 0, `${label} HEAD: ${tc.name} must emit empty body`)
+      }
+    }
+  }
+
+  // 8. Disabled pack & safe-mode Desktop/Web Q9 parity (both return 403 + identical JSON on GET + empty body on HEAD)
+  await ctrl.setEnabled({ packId: 'smoke-fixture-pack', enabled: false })
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false })
+  const disabledOverlay = ctrl.getOverlayContribution()
+  const disabledDshRuntime = createDomainPackHostRuntime({
+    domainExtensions: disabledOverlay.domainExtensions,
+    domainPackBindings: disabledOverlay.domainPackBindings,
+    disabledDomainPackIds: disabledOverlay.disabledDomainPackIds,
+    safeMode: disabledOverlay.safeMode,
+  })
+  t.after(() => disabledDshRuntime.dispose())
+  const { confinedAssetHandler: disabledDshHandler } = disabledDshRuntime.createExtensionsHandlers({
+    ctx: mockCtx,
+    resolveWorkspaceRootById,
+  })
+  for (const method of ['GET', 'HEAD']) {
+    const dRes = await protocolHandler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html', {
+      method,
+      headers: { origin: 'null' },
+    }))
+    const dBody = Buffer.from(await dRes.arrayBuffer())
+    const wRes = await callDshHandler(
+      disabledDshHandler,
+      mockReq(method, '/domain-packs/smoke-fixture-pack/index.html', { origin: 'null' }),
+    )
+    assert.equal(dRes.status, 403, `Desktop disabled pack ${method} must return 403`)
+    assert.equal(wRes.status, 403, `dsh disabled pack ${method} must return 403`)
+    assert.equal(dRes.headers.get('cache-control'), 'no-store')
+    assert.equal(wRes.headers['cache-control'], 'no-store')
+    assert.equal(dRes.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(wRes.headers['x-content-type-options'], 'nosniff')
+    if (method === 'HEAD') {
+      assert.equal(dBody.length, 0)
+      assert.equal(wRes.body.length, 0)
+    } else {
+      assert.deepEqual(JSON.parse(dBody.toString('utf8')), { error: 'pack_disabled' })
+      assert.deepEqual(JSON.parse(wRes.body.toString('utf8')), { error: 'pack_disabled' })
+    }
+  }
+
+  await ctrl.setEnabled({ packId: 'smoke-fixture-pack', enabled: true })
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: true })
+  const safeOverlay = ctrl.getOverlayContribution()
+  const safeDshRuntime = createDomainPackHostRuntime({
+    domainExtensions: safeOverlay.domainExtensions,
+    domainPackBindings: safeOverlay.domainPackBindings,
+    disabledDomainPackIds: safeOverlay.disabledDomainPackIds,
+    safeMode: safeOverlay.safeMode,
+  })
+  t.after(() => safeDshRuntime.dispose())
+  const { confinedAssetHandler: safeDshHandler } = safeDshRuntime.createExtensionsHandlers({
+    ctx: mockCtx,
+    resolveWorkspaceRootById,
+  })
+  for (const method of ['GET', 'HEAD']) {
+    const dRes = await protocolHandler(new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html', {
+      method,
+      headers: { origin: 'null' },
+    }))
+    const dBody = Buffer.from(await dRes.arrayBuffer())
+    const wRes = await callDshHandler(
+      safeDshHandler,
+      mockReq(method, '/domain-packs/smoke-fixture-pack/index.html', { origin: 'null' }),
+    )
+    assert.equal(dRes.status, 403, `Desktop safeMode ${method} must return 403`)
+    assert.equal(wRes.status, 403, `dsh safeMode ${method} must return 403`)
+    if (method === 'HEAD') {
+      assert.equal(dBody.length, 0)
+      assert.equal(wRes.body.length, 0)
+    } else {
+      assert.deepEqual(JSON.parse(dBody.toString('utf8')), { error: 'safe_mode_active' })
+      assert.deepEqual(JSON.parse(wRes.body.toString('utf8')), { error: 'safe_mode_active' })
     }
   }
 })
