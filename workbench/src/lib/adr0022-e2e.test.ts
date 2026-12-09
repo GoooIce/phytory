@@ -136,6 +136,10 @@ const harnessPromise = (async () => {
         replayNodeViewInSessionMode,
         sendReportCardToCanvas,
       } from './session-canvas-handoff.ts';
+      import {
+        resetSessionComposerDrafts,
+        setSessionComposerDraft,
+      } from './session-draft-store.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
       import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 
@@ -314,8 +318,9 @@ const harnessPromise = (async () => {
 
           // Session grid render (checks ReportStageCard wires workspaceId & assetBases)
           useWorkbench.setState({ readOnly: false, menu: null, route: 'session' });
+          setSessionComposerDraft(wsId, 'sess-smoke-ui-1', '保留中的草稿文本');
           const sessionGridHtml = withStoreSsrSync(() => renderToStaticMarkup(
-            React.createElement(SessionModeRoute, { initialDraft: '保留中的草稿文本' }),
+            React.createElement(SessionModeRoute),
           ));
 
           // One-click View Replay directly into Presentation Mode from frozen Canvas node
@@ -325,16 +330,21 @@ const harnessPromise = (async () => {
             presentationMode: true,
           });
           const sessionPresentationHtml = withStoreSsrSync(() => renderToStaticMarkup(
-            React.createElement(SessionModeRoute, { initialDraft: '保留中的草稿文本' }),
+            React.createElement(SessionModeRoute),
           ));
 
           // Exit Presentation Mode -> restores 3-pane layout keeping focused card & draft
           workbenchPanelCoordinator.exitPresentation();
           const sessionAfterExitHtml = withStoreSsrSync(() => renderToStaticMarkup(
-            React.createElement(SessionModeRoute, { initialDraft: '保留中的草稿文本' }),
+            React.createElement(SessionModeRoute),
           ));
 
-          // Real SessionChatPane shell without deleted test-only redaction props
+          // Real SessionChatPane shell driven by store-backed session draft (zero test-only composer props)
+          setSessionComposerDraft(
+            wsId,
+            'sess-smoke-ui-1',
+            '机构：北辰中心\\n姓名：张明 手机号：13812345678 请核对 @scans/raw-01.png 与 @models/specimen.glb',
+          );
           const sessionChatShellHtml = withStoreSsrSync(() => renderToStaticMarkup(
             React.createElement(SessionChatPane, {
               workspaceId: wsId,
@@ -342,7 +352,6 @@ const harnessPromise = (async () => {
               locale: 'zh',
               onSelectSession: () => {},
               onSendTurnToCanvas: () => {},
-              initialDraft: '机构：北辰中心\\n姓名：张明 手机号：13812345678 请核对 @scans/raw-01.png 与 @models/specimen.glb',
             }),
           ));
 
@@ -379,6 +388,7 @@ const harnessPromise = (async () => {
           );
 
           clearDomainExtensions();
+          resetSessionComposerDrafts();
           useSessionStageStore.getState().reset();
           resetWorkbenchStore();
 

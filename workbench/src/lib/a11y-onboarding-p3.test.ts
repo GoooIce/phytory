@@ -11,6 +11,7 @@ import {
   preferredScrollBehavior,
   resolveTablistArrowTarget,
 } from './a11y.ts';
+import { createComposerInteractionEngine } from './composer-interaction-engine.ts';
 import { buildGuidedTutorialGraph, GUIDED_TUTORIAL_STEPS } from './guided-tutorial.ts';
 import { validateNodeTitle } from '../../../packages/workbench-protocols/src/canvas-title-contract.mjs';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
@@ -696,12 +697,12 @@ test('#F12: target sizes >= 24x24px, zero hardcoded smooth scrollIntoView, and I
   }
   assert.deepEqual(hardcodedSmooth, [], `Hardcoded smooth scrollIntoView found in: ${hardcodedSmooth.join(', ')}`);
 
-  // Key Enter-submit input files import & call isImeComposing
+  // Key Enter-submit input files & unified dual-mode composer engine import/call isImeComposing
   for (const rel of [
     'components/LocalRedactionGatePreview.tsx',
     'session/SessionChatPane.tsx',
     'canvas/NodeContextMenu.tsx',
-    'canvas/ResearchCanvasDraftInput.tsx',
+    'lib/composer-interaction-engine.ts',
     'canvas/CanvasQuickSearch.tsx',
     'canvas/nodes/FrameNodeCard.tsx',
     'canvas/nodes/ParadigmNodeCard.tsx',
@@ -710,6 +711,43 @@ test('#F12: target sizes >= 24x24px, zero hardcoded smooth scrollIntoView, and I
     const src = readFileSync(join(workbenchSrcDir, rel), 'utf8');
     assert.match(src, /isImeComposing\(/, `${rel} must guard Enter submit with isImeComposing()`);
   }
+
+  // Behavioral verification: unified composer engine blocks Enter submit under IME composition and Safari keyCode 229
+  const imeEngine = createComposerInteractionEngine({
+    initialContext: {
+      draftText: '正在输入中文',
+      locked: false,
+      activePreset: 'standard',
+      domainModes: [],
+    },
+    lookup: {
+      resolveWorkspaceCwd: () => null,
+      loadSkills: async () => ({ skills: [], workspaceSignals: [], status: 'ok' }),
+      searchWorkspaceFiles: async () => ({ ok: true, workspaceId: 'ws', query: '', items: [], truncated: false }),
+    },
+  });
+  let imePrevented = false;
+  assert.deepEqual(
+    imeEngine.handleKeyDown({
+      key: 'Enter',
+      isComposing: true,
+      preventDefault: () => { imePrevented = true; },
+      stopPropagation: () => {},
+    }),
+    { action: 'none' },
+  );
+  assert.equal(imePrevented, false);
+  assert.deepEqual(
+    imeEngine.handleKeyDown({
+      key: 'Enter',
+      keyCode: 229,
+      preventDefault: () => { imePrevented = true; },
+      stopPropagation: () => {},
+    }),
+    { action: 'none' },
+  );
+  assert.equal(imePrevented, false);
+  imeEngine.dispose();
 });
 
 test('#F13: guided tutorial removes raw harness model path, avoids mid-word title slicing, hides redundant header trigger, and promotes final-step primary CTA', async () => {
