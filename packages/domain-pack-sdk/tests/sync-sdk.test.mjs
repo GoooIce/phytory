@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -49,6 +49,9 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
     assert.equal(typeof vendoredIndex.buildStandardDomainPack, 'function');
     assert.equal(typeof vendoredIndex.runPackHygieneCheck, 'function');
     assert.equal(typeof vendoredIndex.parseConfinedAssetPathname, 'function');
+    assert.equal(typeof vendoredIndex.createStdioMcpServer, 'function');
+    assert.equal(typeof vendoredIndex.spawnStdioMcpClient, 'function');
+    assert.equal(typeof vendoredIndex.createIsolatedMitBaseHost, 'function');
     assert.deepEqual(vendoredIndex.BASE_RESERVED_SYMBOLS, MIT_BASE_RESERVED_SYMBOLS);
     assert.equal(vendoredIndex.isReservedBaseSkillName('forma'), true);
     assert.equal(vendoredIndex.isReservedBaseSkillName('lit-review'), true);
@@ -100,5 +103,29 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
     assert.deepEqual(resynced.removed, ['rogue.mjs']);
     const afterResync = await checkVendoredSdk({ targetPackDir: packDir, baseRoot: BASE_ROOT });
     assert.equal(afterResync.ok, true, JSON.stringify(afterResync.drift));
+  });
+
+  it('auto-syncs and drift-checks sibling src/mcp/mcp-stdio-runtime.mjs when a pack MCP server imports it', async (t) => {
+    const packDir = await mkdtemp(join(tmpdir(), 'sdk-sync-mcprt-'));
+    t.after(() => rm(packDir, { recursive: true, force: true }));
+
+    await mkdir(join(packDir, 'src', 'mcp'), { recursive: true });
+    await writeFile(
+      join(packDir, 'src', 'mcp', 'demo_mcp.mjs'),
+      "import { createStdioMcpServer } from './mcp-stdio-runtime.mjs';\nexport const fn = createStdioMcpServer;\n",
+      'utf8',
+    );
+
+    const synced = await syncVendoredSdk({ targetPackDir: packDir, baseRoot: BASE_ROOT });
+    assert.equal(synced.syncedMcpRuntimePath, 'src/mcp/mcp-stdio-runtime.mjs');
+    const okCheck = await checkVendoredSdk({ targetPackDir: packDir, baseRoot: BASE_ROOT });
+    assert.equal(okCheck.ok, true, JSON.stringify(okCheck.drift));
+
+    // Tamper with src/mcp/mcp-stdio-runtime.mjs -> checkVendoredSdk must catch drift
+    const runtimePath = join(packDir, 'src', 'mcp', 'mcp-stdio-runtime.mjs');
+    await writeFile(runtimePath, '// tampered\n', 'utf8');
+    const drifted = await checkVendoredSdk({ targetPackDir: packDir, baseRoot: BASE_ROOT });
+    assert.equal(drifted.ok, false);
+    assert.ok(drifted.drift.some((d) => d.kind === 'modified' && d.path === 'src/mcp/mcp-stdio-runtime.mjs'));
   });
 });

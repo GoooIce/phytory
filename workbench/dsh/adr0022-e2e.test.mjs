@@ -133,7 +133,7 @@ test('ADR-0022 Seam D E2E: rebuilt smoke-fixture-pack.phytorypack admits isolate
   const dry = await ctrl.importArchive({ archivePath: BUILT_SMOKE_PACK, confirmed: false })
   assert.equal(dry.ok, true)
   assert.equal(dry.summary.packId, 'smoke-fixture-pack')
-  assert.equal(dry.summary.fileCount, 12)
+  assert.equal(dry.summary.fileCount, 13)
   assert.equal(dry.summary.capabilities.quickTaskCount, 3)
   assert.ok(
     Array.isArray(dry.summary.redactionGatedQuickTasks)

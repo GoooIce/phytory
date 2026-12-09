@@ -548,7 +548,7 @@ export function runPackHygieneCheck({
     }
   }
 
-  // 9. Vendored SDK snapshot manifest self-consistency check
+  // 9. Vendored SDK snapshot manifest self-consistency check + sibling MCP runtime parity
   let checkedVendoredSdkFiles = 0;
   if (normVendorSdkDir) {
     const absVendorSdkDir = join(root, normVendorSdkDir);
@@ -563,6 +563,34 @@ export function runPackHygieneCheck({
             line: 1,
             message: msg,
           });
+        }
+      }
+      const vendoredMcpRuntimePath = join(absVendorSdkDir, 'mcp-stdio-runtime.mjs');
+      if (existsSync(vendoredMcpRuntimePath) && statSync(vendoredMcpRuntimePath).isFile()) {
+        const expectedSha = sha256Hex(readFileSync(vendoredMcpRuntimePath));
+        for (const relMcpDir of mcpScanDirs) {
+          const normMcpDir = toPosix(relMcpDir).replace(/^\/+|\/+$/g, '');
+          const siblingRuntimePath = join(root, normMcpDir, 'mcp-stdio-runtime.mjs');
+          if (!existsSync(siblingRuntimePath)) continue;
+          const siblingLst = lstatSync(siblingRuntimePath);
+          if (siblingLst.isSymbolicLink() || !siblingLst.isFile()) {
+            violations.push({
+              rule: 'mcp-runtime-drift',
+              file: `${normMcpDir}/mcp-stdio-runtime.mjs`,
+              line: 1,
+              message: `Sibling MCP runtime must be a regular file synced from ${normVendorSdkDir}/mcp-stdio-runtime.mjs`,
+            });
+            continue;
+          }
+          const actualSha = sha256Hex(readFileSync(siblingRuntimePath));
+          if (actualSha !== expectedSha) {
+            violations.push({
+              rule: 'mcp-runtime-drift',
+              file: `${normMcpDir}/mcp-stdio-runtime.mjs`,
+              line: 1,
+              message: `Sibling ${normMcpDir}/mcp-stdio-runtime.mjs differs from ${normVendorSdkDir}/mcp-stdio-runtime.mjs (re-sync via sync-sdk.mjs)`,
+            });
+          }
         }
       }
     }

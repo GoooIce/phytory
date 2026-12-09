@@ -41,8 +41,12 @@ const SNAPSHOT_VERBATIM_SOURCES = Object.freeze([
   { target: 'zip-writer.mjs', sourceRel: 'packages/domain-pack-sdk/src/zip-writer.mjs' },
   { target: 'packager.mjs', sourceRel: 'packages/domain-pack-sdk/src/packager.mjs' },
   { target: 'hygiene.mjs', sourceRel: 'packages/domain-pack-sdk/src/hygiene.mjs' },
+  { target: 'mcp-stdio-runtime.mjs', sourceRel: 'packages/domain-pack-sdk/src/mcp-stdio-runtime.mjs' },
+  { target: 'tier2-smoke-harness.mjs', sourceRel: 'packages/domain-pack-sdk/src/tier2-smoke-harness.mjs' },
   { target: 'index.mjs', sourceRel: 'packages/domain-pack-sdk/src/index.mjs' },
 ]);
+
+export const DEFAULT_MCP_RUNTIME_REL_PATH = 'src/mcp/mcp-stdio-runtime.mjs';
 
 function formatFrozenArray(values) {
   return `Object.freeze(${JSON.stringify([...values], null, 2)})`;
@@ -370,13 +374,38 @@ async function listExistingFiles(rootDir) {
   return { found, symlinks };
 }
 
+async function detectSiblingMcpRuntimeTarget(absTarget, mcpRuntimeRelPath = DEFAULT_MCP_RUNTIME_REL_PATH) {
+  const dest = join(absTarget, mcpRuntimeRelPath);
+  if (existsSync(dest)) return mcpRuntimeRelPath;
+  const mcpDir = dirname(dest);
+  if (!existsSync(mcpDir)) return null;
+  const lst = await lstat(mcpDir);
+  if (lst.isSymbolicLink() || !lst.isDirectory()) return null;
+  const names = (await readdir(mcpDir)).sort(comparePosixCodePoint);
+  for (const name of names) {
+    if (!/\.(?:mjs|js)$/i.test(name)) continue;
+    const full = join(mcpDir, name);
+    const fLst = await lstat(full);
+    if (fLst.isSymbolicLink() || !fLst.isFile()) continue;
+    const text = await readFile(full, 'utf8');
+    if (/['"]\.\/mcp-stdio-runtime\.mjs['"]/.test(text)) {
+      return mcpRuntimeRelPath;
+    }
+  }
+  return null;
+}
+
 /**
  * Sync the frozen Domain Pack SDK snapshot into `<targetPackDir>/<vendorRelDir>`.
+ * Also syncs `<targetPackDir>/src/mcp/mcp-stdio-runtime.mjs` whenever a pack's
+ * `src/mcp/` server imports `./mcp-stdio-runtime.mjs` (or already contains it).
  */
 export async function syncVendoredSdk({
   targetPackDir,
   baseRoot = DEFAULT_BASE_ROOT,
   vendorRelDir = DEFAULT_VENDOR_REL_DIR,
+  syncMcpRuntime = 'auto',
+  mcpRuntimeRelPath = DEFAULT_MCP_RUNTIME_REL_PATH,
 } = {}) {
   const absTarget = resolve(targetPackDir);
   if (!existsSync(absTarget)) {
@@ -417,23 +446,47 @@ export async function syncVendoredSdk({
     written.push(rel);
   }
 
+  let syncedMcpRuntimePath = null;
+  const runtimeTargetRel =
+    syncMcpRuntime === true
+      ? mcpRuntimeRelPath
+      : syncMcpRuntime === 'auto'
+        ? await detectSiblingMcpRuntimeTarget(absTarget, mcpRuntimeRelPath)
+        : null;
+  if (runtimeTargetRel) {
+    const runtimeDest = join(absTarget, runtimeTargetRel);
+    if (existsSync(runtimeDest)) {
+      const rLst = await lstat(runtimeDest);
+      if (rLst.isSymbolicLink()) {
+        await rm(runtimeDest, { force: true });
+      }
+    }
+    await mkdir(dirname(runtimeDest), { recursive: true });
+    await writeFile(runtimeDest, snapshot.files.get('mcp-stdio-runtime.mjs'));
+    syncedMcpRuntimePath = runtimeTargetRel;
+  }
+
   return {
     ok: true,
     vendorDir,
     fileCount: snapshot.fileList.length,
     written,
     removed: removed.sort(comparePosixCodePoint),
+    syncedMcpRuntimePath,
     manifestSha256: sha256Hex(snapshot.manifestBuffer),
   };
 }
 
 /**
- * Verify byte-for-byte parity between `<targetPackDir>/<vendorRelDir>` and live MIT Base.
+ * Verify byte-for-byte parity between `<targetPackDir>/<vendorRelDir>` (and any
+ * sibling `src/mcp/mcp-stdio-runtime.mjs`) and live MIT Base.
  */
 export async function checkVendoredSdk({
   targetPackDir,
   baseRoot = DEFAULT_BASE_ROOT,
   vendorRelDir = DEFAULT_VENDOR_REL_DIR,
+  checkMcpRuntime = 'auto',
+  mcpRuntimeRelPath = DEFAULT_MCP_RUNTIME_REL_PATH,
 } = {}) {
   const absTarget = resolve(targetPackDir);
   const vendorDir = join(absTarget, vendorRelDir);
@@ -508,6 +561,42 @@ export async function checkVendoredSdk({
         path: rel,
         message: `Unexpected extra file in vendored SDK snapshot: ${rel}`,
       });
+    }
+  }
+
+  const runtimeTargetRel =
+    checkMcpRuntime === true
+      ? mcpRuntimeRelPath
+      : checkMcpRuntime === 'auto'
+        ? await detectSiblingMcpRuntimeTarget(absTarget, mcpRuntimeRelPath)
+        : null;
+  if (runtimeTargetRel) {
+    const runtimeDest = join(absTarget, runtimeTargetRel);
+    const expectedRuntimeBuf = snapshot.files.get('mcp-stdio-runtime.mjs');
+    if (!existsSync(runtimeDest)) {
+      drift.push({
+        kind: 'missing',
+        path: runtimeTargetRel,
+        message: `Missing synced sibling MCP runtime: ${runtimeTargetRel}`,
+      });
+    } else {
+      const rLst = await lstat(runtimeDest);
+      if (rLst.isSymbolicLink() || !rLst.isFile()) {
+        drift.push({
+          kind: 'symlink',
+          path: runtimeTargetRel,
+          message: `Sibling MCP runtime must be a regular file: ${runtimeTargetRel}`,
+        });
+      } else {
+        const actualRuntimeBuf = await readFile(runtimeDest);
+        if (Buffer.compare(expectedRuntimeBuf, actualRuntimeBuf) !== 0) {
+          drift.push({
+            kind: 'modified',
+            path: runtimeTargetRel,
+            message: `Byte drift detected in ${runtimeTargetRel} (expected sha256=${sha256Hex(expectedRuntimeBuf).slice(0, 12)}, got ${sha256Hex(actualRuntimeBuf).slice(0, 12)})`,
+          });
+        }
+      }
     }
   }
 

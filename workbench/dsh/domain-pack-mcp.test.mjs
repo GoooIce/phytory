@@ -142,7 +142,7 @@ rl.on('line', (line) => {
       });
       return;
     }
-    send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unknown tool' } });
+    send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown tool' } });
     return;
   }
   send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });

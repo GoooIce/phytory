@@ -161,4 +161,23 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('catches sibling src/mcp/mcp-stdio-runtime.mjs drift against vendor/phytory-pack-sdk/mcp-stdio-runtime.mjs', () => {
+    const { dir, env } = initTempGitRepo('sdk-hygiene-mcprt-');
+    try {
+      const canonical = 'export function createStdioMcpServer() { return 1; }\n';
+      writeText(dir, 'package.json', JSON.stringify({ name: 'demo', type: 'module', dependencies: {} }));
+      writeText(dir, 'vendor/phytory-pack-sdk/mcp-stdio-runtime.mjs', canonical);
+      writeText(dir, 'vendor/phytory-pack-sdk/sdk-manifest.sha256', `${sha256Hex(canonical)}  mcp-stdio-runtime.mjs\n`);
+      writeText(dir, 'src/mcp/mcp-stdio-runtime.mjs', 'export function createStdioMcpServer() { return 2; }\n');
+      writeText(dir, 'src/mcp/server.mjs', "import { createStdioMcpServer } from './mcp-stdio-runtime.mjs';\nexport const f = createStdioMcpServer;\n");
+      execFileSync('git', ['add', '.'], { cwd: dir, env });
+
+      const res = runPackHygieneCheck({ repoRoot: dir, requireVendoredSdk: true });
+      assert.equal(res.ok, false);
+      assert.ok(res.violations.some((v) => v.rule === 'mcp-runtime-drift' && v.file === 'src/mcp/mcp-stdio-runtime.mjs'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

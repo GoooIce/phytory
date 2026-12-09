@@ -339,4 +339,87 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
     assert.equal(parsed.some((e) => e.path === 'mcp/lib.mjs'), true);
     assert.equal(parsed.some((e) => e.path === 'integrity.sha256'), true);
   });
+
+  it('auto-bundles canonical mcp/mcp-stdio-runtime.mjs sibling when referenced and rejects drifted runtime copies', async (t) => {
+    const root = await createMinimalStandardPackFixture();
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    await writeText(
+      root,
+      'src/mcp/server.mjs',
+      'import { createStdioMcpServer } from "./mcp-stdio-runtime.mjs";\nexport const OK = typeof createStdioMcpServer === "function";\n',
+    );
+
+    const runBuild = (outDir) =>
+      buildStandardDomainPack({
+        packId: 'demo-runtime-pack',
+        version: '1.0.0',
+        packDir: join(root, 'pack'),
+        mcpDir: join(root, 'src', 'mcp'),
+        mcpFiles: ['server.mjs'],
+        mcpEntry: 'server.mjs',
+        declaredDatasetSlots: ['demo-slot'],
+        outDir,
+        selfVerifyWithBase: validateAndVerifyPackEntries,
+        buildManifest: ({ version }) => ({
+          packId: 'demo-runtime-pack',
+          name: 'Demo Runtime Pack',
+          version,
+          compatibleHostContract: '^2.0.0',
+          dataRequirements: [
+            {
+              id: 'demo-slot',
+              required: false,
+              description: 'Optional demo slot',
+              versionFile: 'knowledge/index.md',
+              expectedSchemaVersion: '1.0.0',
+            },
+          ],
+          isolatedPanels: [{ id: 'demo-panel', entry: 'panel/index.html' }],
+          skillsIndex: 'indexes/skills.json',
+          quickTasksIndex: 'indexes/quick-tasks.json',
+          mcpServers: [
+            {
+              serverName: 'demo_rt',
+              transport: 'stdio',
+              runtime: 'node',
+              entry: 'mcp/server.mjs',
+              readOnly: true,
+              description: 'Uses SDK mcp-stdio-runtime sibling.',
+              declaredTools: [{ name: 'demo_ping', readOnly: true, summary: 'Ping' }],
+            },
+          ],
+        }),
+      });
+
+    const built = await runBuild(join(root, 'out-ok'));
+    const entries = parseZipArchive(built.archiveBuffer);
+    assert.equal(entries.some((e) => e.path === 'mcp/mcp-stdio-runtime.mjs'), true);
+
+    // If a drifted mcp-stdio-runtime.mjs exists alongside server.mjs, packager fails closed
+    await writeText(root, 'src/mcp/mcp-stdio-runtime.mjs', 'export function createStdioMcpServer() {}\n');
+    await assert.rejects(
+      () =>
+        buildStandardDomainPack({
+          packId: 'demo-runtime-pack',
+          version: '1.0.0',
+          packDir: join(root, 'pack'),
+          mcpDir: join(root, 'src', 'mcp'),
+          mcpFiles: ['server.mjs', 'mcp-stdio-runtime.mjs'],
+          mcpEntry: 'server.mjs',
+          declaredDatasetSlots: ['demo-slot'],
+          outDir: join(root, 'out-drift'),
+          buildManifest: ({ version }) => ({
+            packId: 'demo-runtime-pack',
+            name: 'Demo',
+            version,
+            compatibleHostContract: '^2.0.0',
+            isolatedPanels: [{ id: 'demo-panel', entry: 'panel/index.html' }],
+            skillsIndex: 'indexes/skills.json',
+            quickTasksIndex: 'indexes/quick-tasks.json',
+          }),
+        }),
+      (err) => err instanceof PackagerError && err.code === 'ERR_MCP_RUNTIME_DRIFT',
+    );
+  });
 });
