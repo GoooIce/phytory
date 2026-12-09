@@ -52,7 +52,7 @@ const harnessPromise = (async () => {
       import { renderToStaticMarkup } from 'react-dom/server';
       import { WorkbenchApp } from '../App.tsx';
       import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
-      import { buildIsolatedPanelThemeMessage } from '../evidence/IsolatedDomainPanel.tsx';
+      import { buildIsolatedPanelThemeMessage } from './isolated-panel-coordinator.ts';
       import {
         THEME_KEY,
         loadSettings,

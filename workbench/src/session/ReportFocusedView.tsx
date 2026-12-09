@@ -7,16 +7,16 @@ import type {
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
-import {
-  IsolatedDomainPanel,
-  type IsolatedPanelStageReturnHandler,
-} from '../evidence/IsolatedDomainPanel.tsx';
+import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+import type {
+  IsolatedPanelReturnRejectedInfo,
+  IsolatedPanelReturnResult,
+  IsolatedPanelStageReturnHandler,
+} from '../lib/isolated-panel-coordinator.ts';
 import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
-  type HandleIsolatedPanelReturnResult,
-  type IsolatedPanelReturnRejectedInfo,
   type PackStageActionEnvelope,
   type SelectedVariableRef,
   type VariableDictionaryQueryOptions,
@@ -72,7 +72,7 @@ export interface ReportFocusedViewProps {
     card: ReportStageCard,
     rawMessage: unknown,
     transportRejection?: IsolatedPanelReturnRejectedInfo,
-  ) => HandleIsolatedPanelReturnResult | void;
+  ) => IsolatedPanelReturnResult | void;
 }
 
 function resolveInitialFilterValues(

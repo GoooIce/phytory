@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { validateIsolatedPanelReturnMessage } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { CanvasTitlePill } from './canvas/CanvasTitlePill.tsx';
 import { Icon } from './canvas/icons.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
 import { WorkspaceInitDialog } from './canvas/WorkspaceInitDialog.tsx';
+import { StagePresentationBar } from './components/StagePresentationBar.tsx';
 import { SessionHeaderIdentity } from './session/SessionHeaderIdentity.tsx';
-import { SessionModeRoute, handleStagePresentationKeyDown } from './session/SessionModeRoute.tsx';
+import { SessionModeRoute } from './session/SessionModeRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
 import { PresentationCard } from './evidence/PresentationCard.tsx';
 import { FeedbackLayer } from './FeedbackLayer.tsx';
@@ -32,15 +32,12 @@ import {
   useSessionStageStore,
 } from './lib/session-stage-store.ts';
 import {
-  buildCardFromIsolatedPanelSendCanvas,
-  buildIsolatedPanelCitationChip,
-} from './lib/session-stage/stage-context.ts';
-import { sendReportCardToCanvas } from './lib/session-canvas-handoff.ts';
-import {
-  exportIsolatedPanelPngDataUrl,
-  type IsolatedPanelImageExportResult,
-} from './lib/isolated-panel-export.ts';
-import { IsolatedDomainPanel, type IsolatedPanelStageReturnHandler } from './evidence/IsolatedDomainPanel.tsx';
+  isPresentationActiveForContext,
+  usePresentationMode,
+  type IsolatedPanelStageReturnHandler,
+} from './lib/isolated-panel-coordinator.ts';
+import { workbenchPanelCoordinator } from './lib/workbench-panel-coordinator.ts';
+import { IsolatedDomainPanel } from './evidence/IsolatedDomainPanel.tsx';
 import { THEME_KEY, normalizeWorkbenchTheme, type WorkbenchTheme } from './lib/settings.ts';
 import { isLedgerWorkbenchRoute, type WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
@@ -50,6 +47,7 @@ import {
   hasOpenModalDialog,
   isEditableElement,
   resolveTablistArrowTarget,
+  type ModalDialogQueryRoot,
 } from './lib/a11y.ts';
 import { focusSidebarSearch } from './lib/sidebar-bridge.ts';
 
@@ -65,6 +63,7 @@ export function primaryOfRoute(route: WorkbenchRoute | string): PrimaryTab {
 export function handleWorkbenchGlobalShortcut(
   event: Pick<globalThis.KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'preventDefault'> & {
     target?: EventTarget | null;
+    composedPath?: () => unknown[];
   },
   options?: { root?: Document | ShadowRoot | null },
 ): boolean {
@@ -72,7 +71,7 @@ export function handleWorkbenchGlobalShortcut(
   const lower = event.key.toLowerCase();
   if (lower !== '1' && lower !== '2' && lower !== 'k') return false;
   const root = options?.root ?? null;
-  if (hasOpenModalDialog(root, event.target ?? null)) return false;
+  if (hasOpenModalDialog(root, event)) return false;
 
   if (lower === '1' || lower === '2') {
     const activeEl = getDeepActiveElement(root);
@@ -100,184 +99,59 @@ export function handleWorkbenchGlobalShortcut(
   return true;
 }
 
-export function handleIsolatedLedgerPanelStageReturn(
-  rawMessage: unknown,
-  transportRejection: Parameters<IsolatedPanelStageReturnHandler>[1],
-  options: {
-    panelId: string;
-    title: string;
-    workspaceId: string | null;
-    locale: 'zh' | 'en';
-    onSetPresentationMode: (active: boolean) => void;
-    exportImage?: (filename: string, dataUrl: string) => IsolatedPanelImageExportResult;
-  },
-): ReturnType<IsolatedPanelStageReturnHandler> {
-  if (transportRejection) {
-    return { handled: false, error: transportRejection.error };
-  }
-  const { panelId, title, workspaceId, locale, onSetPresentationMode } = options;
-  const isEn = locale === 'en';
-  const checked = validateIsolatedPanelReturnMessage(rawMessage, {
-    expectedPanelId: panelId,
-  });
-  if (!checked.ok) {
-    return { handled: false, error: checked.error };
-  }
-  if (checked.event.type === 'phytory:stage-presentation') {
-    onSetPresentationMode(checked.event.active);
-    return { handled: true, event: checked.event };
-  }
-  if (checked.event.type === 'phytory:stage-cite') {
-    const stageStore = useSessionStageStore.getState();
-    stageStore.citeReport(
-      workspaceId,
-      buildIsolatedPanelCitationChip(
-        { id: panelId, title, badge: isEn ? 'Extension Panel' : '扩展面板' },
-        checked.event,
-      ),
-    );
-    if (checked.event.draftPrompt) {
-      stageStore.setComposerPrefillDraft(workspaceId, {
-        text: checked.event.draftPrompt,
-        panelId: checked.event.panelId,
-      });
-    }
-    useWorkbench.getState().enterSessionMode();
-    return { handled: true, event: checked.event };
-  }
-  if (checked.event.type === 'phytory:stage-select') {
-    if (checked.event.focusEntity !== undefined) {
-      useSessionStageStore.getState().setFocusedEntity(workspaceId, checked.event.focusEntity);
-    }
-    return { handled: true, event: checked.event };
-  }
-  if (checked.event.type === 'phytory:stage-export-image') {
-    const exporter = options.exportImage ?? exportIsolatedPanelPngDataUrl;
-    const exportResult = exporter(checked.event.filename, checked.event.dataUrl);
-    const wb = useWorkbench.getState();
-    if (exportResult.ok) {
-      wb.notify(
-        'success',
-        isEn ? `Exported ${exportResult.filename}` : `已导出 ${exportResult.filename}`,
-      );
-    } else {
-      wb.notify(
-        'error',
-        exportResult.error ?? (isEn ? `Could not export ${checked.event.filename}.` : `无法导出 ${checked.event.filename}。`),
-      );
-    }
-    return { handled: true, event: checked.event, exportResult };
-  }
-  if (checked.event.type === 'phytory:stage-send-canvas') {
-    const stageStore = useSessionStageStore.getState();
-    const slice = stageStore.getWorkspaceSlice(workspaceId);
-    const snapshotCard = buildCardFromIsolatedPanelSendCanvas(
-      {
-        id: panelId,
-        badge: isEn ? 'Extension Panel' : '扩展面板',
-        source: 'domain_pack',
-      },
-      checked.event,
-      slice,
-    );
-    const wb = useWorkbench.getState();
-    if (!snapshotCard) {
-      const error = isEn
-        ? `Blocked invalid canvas snapshot from isolated panel "${checked.event.panelId}".`
-        : `隔离微面板「${checked.event.panelId}」提交的画布快照未通过只读契约校验，已拦截。`;
-      wb.notify('error', error);
-      return { handled: false, error };
-    }
-    const result = sendReportCardToCanvas(snapshotCard, {
-      workspaceId,
-      sessionId: wb.sessionModeSessionId,
-      activeFilters: snapshotCard.activeFilters,
-    });
-    if (!result.ok || !result.nodeId) {
-      const error = result.message ?? (isEn
-        ? `Could not send report "${snapshotCard.title}" to canvas.`
-        : `无法将报表「${snapshotCard.title}」发送到画布。`);
-      wb.notify('error', error);
-      return { handled: false, error };
-    }
-    const nodeId = result.nodeId;
-    stageStore.recordCanvasHandoff({
-      kind: 'report',
-      workspaceId,
-      id: snapshotCard.id,
-      title: snapshotCard.title,
-      nodeId,
-      deduplicated: result.deduplicated === true,
-    });
-    const openCanvasNode = () => {
-      const current = useWorkbench.getState();
-      current.enterCanvasMode();
-      current.focusNode(nodeId);
-    };
-    if (result.deduplicated) {
-      openCanvasNode();
-      return { handled: true, event: checked.event };
-    }
-    wb.notify(
-      'success',
-      isEn
-        ? `Sent report "${snapshotCard.title}" to canvas.`
-        : `已将报表「${snapshotCard.title}」发送到画布。`,
-      {
-        undoable: true,
-        actionLabel: isEn ? 'View on Canvas' : '去画布查看',
-        onUndo: openCanvasNode,
-      },
-    );
-    return { handled: true, event: checked.event };
-  }
-  return { handled: true, event: checked.event };
-}
-
 function IsolatedLedgerPanelView({
+  ledgerRoute,
   panelId,
   title,
   url,
   workspaceId,
   presentationMode,
-  onSetPresentationMode,
+  presentationNotice,
   locale,
   missingDatasetSlots = [],
   onOpenSettings,
 }: {
+  ledgerRoute: string;
   panelId: string;
   title: string;
   url: string;
   workspaceId: string | null;
   presentationMode: boolean;
-  onSetPresentationMode: (active: boolean) => void;
+  presentationNotice: string | null;
   locale: 'zh' | 'en';
   missingDatasetSlots?: readonly string[];
   onOpenSettings: () => void;
 }) {
+  const wsKey = stageWorkspaceKey(workspaceId);
+  const stageSlice = useSessionStageStore(
+    (state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE,
+  );
   const payload = useMemo(
     () => buildIsolatedPanelInitPayload({
       reportId: panelId,
+      sharedFilters: stageSlice.sharedFilters,
+      focusedEntity: stageSlice.focusedEntity,
       workspaceId,
       isolatedPanelUrl: url,
       compact: false,
       presentationMode,
     }),
-    [panelId, workspaceId, url, presentationMode],
+    [panelId, stageSlice.sharedFilters, stageSlice.focusedEntity, workspaceId, url, presentationMode],
   );
   const handleStageReturn = useCallback<IsolatedPanelStageReturnHandler>(
-    (rawMessage, transportRejection) => handleIsolatedLedgerPanelStageReturn(
-      rawMessage,
-      transportRejection,
+    (rawMessage, transportRejection) => workbenchPanelCoordinator.handlePanelReturn(
       {
+        kind: 'ledger',
+        route: ledgerRoute,
         panelId,
         title,
         workspaceId,
         locale,
-        onSetPresentationMode,
       },
+      rawMessage,
+      transportRejection,
     ),
-    [panelId, title, locale, workspaceId, onSetPresentationMode],
+    [ledgerRoute, panelId, title, workspaceId, locale],
   );
   if (missingDatasetSlots.length > 0) {
     const isEn = locale === 'en';
@@ -311,38 +185,19 @@ function IsolatedLedgerPanelView({
       </section>
     );
   }
-  const isEn = locale === 'en';
   return (
     <div
       className={`wb-ledger-panel-shell${presentationMode ? ' is-stage-presenting' : ''}`}
       data-ledger-panel-shell={panelId}
     >
       {presentationMode ? (
-        <div
-          className="wb-stage-presentation-bar wb-ledger-presentation-bar"
-          role="toolbar"
-          aria-label={isEn ? 'Extension panel presentation controls' : '扩展面板演示态控制条'}
-          data-ledger-presentation-bar=""
-        >
-          <div className="wb-stage-presentation-identity">
-            <h2 className="wb-stage-presentation-title" data-ledger-presentation-title="">
-              {title}
-            </h2>
-            <span className="wb-stage-presentation-notice" data-ledger-presentation-notice="">
-              {isEn ? 'Presentation Mode · Structural view only' : '演示态 · 仅用于结构展示'}
-            </span>
-          </div>
-          <div className="wb-stage-presentation-actions">
-            <button
-              type="button"
-              className="wb-toolbar-btn wb-stage-presentation-exit-btn"
-              data-ledger-presentation-exit=""
-              onClick={() => onSetPresentationMode(false)}
-            >
-              {isEn ? 'Exit full view (Esc)' : '退出全幅演示 (Esc)'}
-            </button>
-          </div>
-        </div>
+        <StagePresentationBar
+          variant="ledger"
+          title={title}
+          notice={presentationNotice}
+          locale={locale}
+          onExit={() => workbenchPanelCoordinator.exitPresentation()}
+        />
       ) : null}
       <div className="wb-ledger-panel-body">
         <IsolatedDomainPanel
@@ -364,19 +219,21 @@ function renderLedgerDescriptor(
   locale: 'zh' | 'en',
   workspaceId: string | null,
   presentationMode: boolean,
-  onSetPresentationMode: (active: boolean) => void,
+  presentationNotice: string | null,
   missingDatasetSlots: readonly string[],
   onOpenSettings: () => void,
 ) {
   if (descriptor.isolatedPanelUrl) {
+    const id = String(descriptor.id);
     return (
       <IsolatedLedgerPanelView
-        panelId={String(descriptor.id)}
+        ledgerRoute={id}
+        panelId={id}
         title={locale === 'zh' ? descriptor.labelZh : descriptor.labelEn}
         url={descriptor.isolatedPanelUrl}
         workspaceId={workspaceId}
         presentationMode={presentationMode}
-        onSetPresentationMode={onSetPresentationMode}
+        presentationNotice={presentationNotice}
         locale={locale}
         missingDatasetSlots={missingDatasetSlots}
         onOpenSettings={onOpenSettings}
@@ -533,40 +390,39 @@ export function WorkbenchApp() {
   const domainExtensions = useDomainExtensions();
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const ledgerPresentationMode = useWorkbench((state) => state.ledgerPresentationMode);
-  const setLedgerPresentationMode = useWorkbench((state) => state.setLedgerPresentationMode);
   const sessionStageSlice = useSessionStageStore(
     (state) => state.byWorkspace[stageWorkspaceKey(sessionModeWorkspaceId)] ?? EMPTY_WORKSPACE_STAGE_SLICE,
   );
+  const presentationState = usePresentationMode();
   const isLedgerRoute = isLedgerWorkbenchRoute(route);
-  const isStagePresenting =
-    (route === 'session' && sessionStageSlice.presentationMode === true)
-    || (isLedgerRoute && ledgerPresentationMode);
+  const isStagePresenting = isPresentationActiveForContext(presentationState, {
+    route,
+    workspaceId: sessionModeWorkspaceId,
+  });
+  const ledgerPresentationMode = presentationState.active
+    && presentationState.kind === 'ledger'
+    && isLedgerRoute
+    && presentationState.route === route;
+  const ledgerPresentationNotice = ledgerPresentationMode ? presentationState.notice : null;
+
   useEffect(() => {
-    if (route !== 'session' && sessionStageSlice.presentationMode) {
-      useSessionStageStore.getState().setPresentationMode(sessionModeWorkspaceId, false);
-    }
-    if (!isLedgerRoute && ledgerPresentationMode) {
-      setLedgerPresentationMode(false);
-    }
-  }, [route, isLedgerRoute, ledgerPresentationMode, setLedgerPresentationMode, sessionModeWorkspaceId, sessionStageSlice.presentationMode]);
+    workbenchPanelCoordinator.reconcilePresentationContext({
+      route,
+      workspaceId: sessionModeWorkspaceId,
+    });
+  }, [route, sessionModeWorkspaceId]);
+
+  // Single modal-aware Escape listener for Presentation Mode across both Session Mode and Extension Panels.
   useEffect(() => {
-    if (!ledgerPresentationMode || typeof window === 'undefined') return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const rootNode = shellRef.current && typeof shellRef.current.getRootNode === 'function'
-        ? shellRef.current.getRootNode()
-        : null;
-      handleStagePresentationKeyDown(
-        event,
-        () => {
-          setLedgerPresentationMode(false);
-        },
-        { root: rootNode as { querySelector?: (selector: string) => unknown } | null },
-      );
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [ledgerPresentationMode, setLedgerPresentationMode]);
+    if (!isStagePresenting) return undefined;
+    return workbenchPanelCoordinator.attachPresentationEscapeListener({
+      getRoot: () => (
+        shellRef.current && typeof shellRef.current.getRootNode === 'function'
+          ? (shellRef.current.getRootNode() as ModalDialogQueryRoot | null)
+          : null
+      ),
+    });
+  }, [isStagePresenting]);
   const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(domainExtensions), [domainExtensions]);
   const visibleLedgerRoutes = useMemo(
     () => domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true),
@@ -999,7 +855,7 @@ export function WorkbenchApp() {
             locale,
             sessionModeWorkspaceId ?? phytoryWorkspaceId,
             ledgerPresentationMode,
-            setLedgerPresentationMode,
+            ledgerPresentationNotice,
             activeLedgerMissingDatasetSlots,
             () => openSettingsSection('desktop-domain-packs'),
           ) ?? <CanvasRoute />

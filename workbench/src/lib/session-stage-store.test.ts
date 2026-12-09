@@ -19,6 +19,8 @@ import {
   splitUserCitedPrefix,
   useSessionStageStore,
 } from './session-stage-store.ts';
+import { createPresentationModeStore } from './isolated-panel-coordinator.ts';
+import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 import { renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
 import {
   createHttpWorkspaceReportsTransport,
@@ -937,20 +939,27 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
     stale: false,
     isolatedPanelUrl: '/domain-packs/metrics-pack/net.html',
   };
-
-  const citeResult = store.getState().handleIsolatedPanelReturn(wsId, panelCard, {
-    type: 'phytory:stage-cite',
-    panelId: 'mini-panel-1',
-    citation: {
-      title: '关键节点 G-42',
-      summary: '连通度 18，显著富集于模块 M3',
-      entityId: 'G-42',
-      entityLabel: '节点 G-42',
-      fields: { degree: 18, module: 'M3' },
-    },
-    draftPrompt: '请进一步分析 G-42',
-    readOnly: true,
+  const coordinator = createWorkbenchPanelCoordinator({
+    stageStore: store,
+    presentationStore: createPresentationModeStore(),
   });
+
+  const citeResult = coordinator.handlePanelReturn(
+    { kind: 'stage', workspaceId: wsId, card: panelCard },
+    {
+      type: 'phytory:stage-cite',
+      panelId: 'mini-panel-1',
+      citation: {
+        title: '关键节点 G-42',
+        summary: '连通度 18，显著富集于模块 M3',
+        entityId: 'G-42',
+        entityLabel: '节点 G-42',
+        fields: { degree: 18, module: 'M3' },
+      },
+      draftPrompt: '请进一步分析 G-42',
+      readOnly: true,
+    },
+  );
   assert.equal(citeResult.handled, true);
   const citedChip = store.getState().getWorkspaceSlice(wsId).citedReports[0];
   assert.ok(citedChip);
@@ -960,9 +969,15 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
   assert.equal(store.getState().getWorkspaceSlice(wsId).composerPrefillDraft?.text, '请进一步分析 G-42');
 
   let handedOffCard: ReportStageCard | null = null;
-  const sendResult = store.getState().handleIsolatedPanelReturn(
-    wsId,
-    panelCard,
+  const sendResult = coordinator.handlePanelReturn(
+    {
+      kind: 'stage',
+      workspaceId: wsId,
+      card: panelCard,
+      onSendReportToCanvas: (card) => {
+        handedOffCard = card;
+      },
+    },
     {
       type: 'phytory:stage-send-canvas',
       panelId: 'mini-panel-1',
@@ -974,11 +989,6 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
         provenance: { module: 'M3' },
       },
       readOnly: true,
-    },
-    {
-      onSendReportToCanvas: (card) => {
-        handedOffCard = card;
-      },
     },
   );
   assert.equal(sendResult.handled, true);
@@ -1035,10 +1045,10 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
     workspace: null,
   });
 
-  // Empty stage guard (#F7): setPresentationMode on an empty workspace without an explicit card refuses to enter
+  // Empty stage guard (#F7): enterStagePresentation on an empty workspace without an explicit card refuses to enter
   const emptyWs = 'ws-empty-present-guard';
-  store.getState().setPresentationMode(emptyWs, true);
-  assert.equal(store.getState().getWorkspaceSlice(emptyWs).presentationMode, false);
+  assert.equal(coordinator.enterStagePresentation(emptyWs), false);
+  assert.equal(coordinator.getPresentationState().active, false);
 });
 
 test('debounced selective refresh merges queued keys/flags, resolves all pending promises, and propagates rejections cleanly (Finding 7)', async () => {

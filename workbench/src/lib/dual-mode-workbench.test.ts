@@ -155,6 +155,7 @@ const harnessPromise = (async () => {
         registerDomainExtension,
       } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
+      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 
       function setupBrowserMock(workspaces) {
         const store = new Map();
@@ -340,24 +341,24 @@ const harnessPromise = (async () => {
           const modeAfterCreateNew = sidebarBridge.readWorkbenchMode();
 
           // Empty stage refuses to enter Presentation Mode (#F7)
-          useSessionStageStore.getState().setPresentationMode('ws-cache', true);
+          workbenchPanelCoordinator.enterStagePresentation('ws-cache');
           const modeDuringEmptyStageAttempt = sidebarBridge.readWorkbenchMode();
 
           // Stage Presentation Mode updates WorkbenchModeSnapshot.stagePresentation and triggers subscribeWorkbenchMode
           const notificationsBeforePresent = modeNotifications;
-          useSessionStageStore.getState().setPresentationMode('ws-cache', true, { reportId: 'report-1' });
+          workbenchPanelCoordinator.enterStagePresentation('ws-cache', { reportId: 'report-1' });
           const modeDuringPresentation = sidebarBridge.readWorkbenchMode();
           const notificationsAfterEnterPresent = modeNotifications;
 
           // Switching route away from session immediately drops stagePresentation to false
           sidebarBridge.openCanvas();
           const modeAfterLeaveSession = sidebarBridge.readWorkbenchMode();
-          useSessionStageStore.getState().setPresentationMode('ws-cache', false);
+          workbenchPanelCoordinator.exitPresentation();
 
           // Extension Panel Presentation Mode (#F7) propagates through sidebarBridge so outer dsh sidebar collapses
           useWorkbench.getState().setRoute('panel-ledger' as any);
           const notificationsBeforeLedgerPresent = modeNotifications;
-          useWorkbench.getState().setLedgerPresentationMode(true);
+          workbenchPanelCoordinator.enterLedgerPresentation('panel-ledger');
           const modeDuringLedgerPresentation = sidebarBridge.readWorkbenchMode();
           const notificationsAfterLedgerPresent = modeNotifications;
           useWorkbench.getState().enterCanvasMode();
@@ -521,16 +522,17 @@ const harnessPromise = (async () => {
             { ...baseState, route: 'session', sessionModeWorkspaceId: 'ws-perf', sessionModeSessionId: 'sess-1' },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
+          workbenchPanelCoordinator.enterLedgerPresentation('panel-ledger');
           const ledgerPresentationHtml = withWorkbenchSsrState(
             {
               ...baseState,
               route: 'panel-ledger',
-              ledgerPresentationMode: true,
               sessionModeWorkspaceId: 'ws-perf',
               sessionModeSessionId: 'sess-1',
             },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
+          workbenchPanelCoordinator.exitPresentation();
 
           clearDomainExtensions();
           return {

@@ -105,6 +105,7 @@ const harnessPromise = (async () => {
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
+      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 
       export function renderSessionChatPaneRedaction() {
         clearDomainExtensions();
@@ -635,7 +636,7 @@ const harnessPromise = (async () => {
               onBindWorkspace: () => {},
             }),
           );
-          useSessionStageStore.getState().setPresentationMode('ws-audience-1', true);
+          workbenchPanelCoordinator.enterStagePresentation('ws-audience-1');
           stInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
           presentationBarHtml = renderToStaticMarkup(
             React.createElement(WorkspaceReportStage, {
@@ -647,6 +648,7 @@ const harnessPromise = (async () => {
             }),
           );
         } finally {
+          workbenchPanelCoordinator.exitPresentation();
           stInit.byWorkspace = prevByWs;
           useSessionStageStore.getState().reset();
         }

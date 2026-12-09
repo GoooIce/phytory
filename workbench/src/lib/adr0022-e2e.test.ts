@@ -15,10 +15,15 @@ import {
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  createPresentationModeStore,
   dispatchIsolatedPanelMessage,
+  handleStagePresentationKeyDown,
   type IsolatedPanelMessageContext,
-} from '../evidence/IsolatedDomainPanel.tsx';
-import { handleStagePresentationKeyDown } from '../session/SessionModeRoute.tsx';
+} from './isolated-panel-coordinator.ts';
+import {
+  createWorkbenchPanelCoordinator,
+  workbenchPanelCoordinator,
+} from './workbench-panel-coordinator.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 import { emptyHistory } from './history.ts';
@@ -125,6 +130,7 @@ const harnessPromise = (async () => {
         sendReportCardToCanvas,
       } from './session-canvas-handoff.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
+      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 
       const SMOKE_MANIFEST = ${JSON.stringify(manifest)};
       const SMOKE_QUICK_TASKS = ${JSON.stringify(quickTasksIndex.quickTasks)};
@@ -316,7 +322,7 @@ const harnessPromise = (async () => {
           ));
 
           // Exit Presentation Mode -> restores 3-pane layout keeping focused card & draft
-          useSessionStageStore.getState().setPresentationMode(wsId, false);
+          workbenchPanelCoordinator.exitPresentation();
           const sessionAfterExitHtml = withStoreSsrSync(() => renderToStaticMarkup(
             React.createElement(SessionModeRoute, { initialDraft: '保留中的草稿文本' }),
           ));
@@ -396,6 +402,8 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
 
   const wsId = 'ws-smoke-e2e';
   const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const presentationStore = createPresentationModeStore();
+  const coordinator = createWorkbenchPanelCoordinator({ stageStore, presentationStore });
   const smokeCard = makeSmokePanelCard();
   stageStore.getState().seedCards(wsId, [smokeCard]);
   stageStore.getState().seedStageState(wsId, {
@@ -486,7 +494,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
       sharedFilters: slice.sharedFilters,
       focusedEntity: slice.focusedEntity,
       focused: slice.focusedReportId === smokeCard.id,
-      presentationMode: slice.presentationMode,
+      presentationMode: presentationStore.getSnapshot().active,
       workspaceId: wsId,
       packId: smokeCard.packId,
       isolatedPanelUrl: smokeCard.isolatedPanelUrl,
@@ -515,13 +523,19 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     onNavigateRoute: () => {},
     onFocusNode: () => {},
     onStageReturn: (rawMessage, transportRejection) => {
-      const result = stageStore.getState().handleIsolatedPanelReturn(wsId, smokeCard, rawMessage, {
-        refresh: false,
-        transportRejection,
-        onSendReportToCanvas: (snapshotCard) => {
-          handedOffSnapshots.push(snapshotCard);
+      const result = coordinator.handlePanelReturn(
+        {
+          kind: 'stage',
+          workspaceId: wsId,
+          card: smokeCard,
+          refresh: false,
+          onSendReportToCanvas: (snapshotCard) => {
+            handedOffSnapshots.push(snapshotCard);
+          },
         },
-      });
+        rawMessage,
+        transportRejection,
+      );
       if (result.handled && result.event?.type === 'phytory:stage-presentation') {
         sendInitToPanel();
       }
@@ -612,10 +626,10 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   );
   assert.match(elements.get('asset-result')?.textContent ?? '', /HTTP 200.*application\/json/);
 
-  // Toggle presentation mode from inside panel -> updates stageStore & reflects back via panel-init
+  // Toggle presentation mode from inside panel -> updates unified presentation state & reflects back via panel-init
   elements.get('btn-toggle-presentation')?.click();
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, true);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, '演示态 · 烟测微面板仅供展示参考');
+  assert.equal(presentationStore.getSnapshot().active, true);
+  assert.equal(presentationStore.getSnapshot().notice, '演示态 · 烟测微面板仅供展示参考');
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'true');
   assert.match(elements.get('presentation-badge')?.textContent ?? '', /演示态/);
 
@@ -631,8 +645,8 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     preventDefault: () => { escPrevented = true; },
   });
   assert.equal(escPrevented, true);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
-  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, null);
+  assert.equal(presentationStore.getSnapshot().active, false);
+  assert.equal(presentationStore.getSnapshot().notice, null);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'smoke-stage-panel');
   assert.equal(elements.get('meta-presentation-mode')?.textContent, 'false');
 
@@ -678,6 +692,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
   const replayedFromPanelSnapshot = await replayNodeViewInPresentationMode(sentSnapshot.nodeId, {
     refresh: false,
     stageStore,
+    presentationStore,
   });
   assert.equal(replayedFromPanelSnapshot.ok, true);
   assert.equal(
@@ -685,7 +700,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     'smoke-stage-panel',
     'View Replay of snapshot emitted by smoke panel must focus exact reportPreset id "smoke-stage-panel"',
   );
-  stageStore.getState().setPresentationMode(wsId, false);
+  presentationStore.exit();
 });
 
 test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay enters Presentation Mode, coordinates outer sidebar bridge, exits via Escape, and keeps Canvas snapshot immutable', async () => {
@@ -779,8 +794,9 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
     assert.equal(useWorkbench.getState().route, 'session');
     assert.equal(useWorkbench.getState().presentation, false, 'Canvas read-only presentation must stay false');
     const sliceAfter = stageStore.getState().getWorkspaceSlice(wsId);
-    assert.equal(sliceAfter.presentationMode, true);
-    assert.equal(sliceAfter.presentationNotice, '演示态 · 快照回放展示');
+    const presentationAfter = workbenchPanelCoordinator.getPresentationState();
+    assert.equal(presentationAfter.active, true);
+    assert.equal(presentationAfter.notice, '演示态 · 快照回放展示');
     assert.equal(sliceAfter.focusedReportId, 'smoke-stage-panel');
     assert.deepEqual(sliceAfter.sharedFilters, { region: 'R1' });
     assert.equal(sliceAfter.focusedEntity?.value, 'SMOKE-01');
@@ -798,10 +814,10 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
         target: null,
         preventDefault: () => {},
       },
-      () => stageStore.getState().setPresentationMode(wsId, false),
+      () => workbenchPanelCoordinator.exitPresentation(),
     );
     assert.equal(exited, true);
-    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
+    assert.equal(workbenchPanelCoordinator.getPresentationState().active, false);
     assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'smoke-stage-panel');
     assert.equal(readWorkbenchMode().stagePresentation, false);
 
@@ -813,7 +829,7 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
     });
     assert.equal(standardReplay.ok, true);
     assert.equal(standardReplay.presentationMode, false);
-    assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
+    assert.equal(workbenchPanelCoordinator.getPresentationState().active, false);
 
     // Original Canvas snapshot node, selection, and viewport remain strictly immutable
     const nodeAfter = useWorkbench.getState().nodes.find((n) => n.id === canvasNode.id)!;

@@ -65,7 +65,9 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { ReactFlowProvider } from '@xyflow/react';
-      import { SessionModeRoute, handleStagePresentationKeyDown } from '../session/SessionModeRoute.tsx';
+      import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
+      import { handleStagePresentationKeyDown } from './isolated-panel-coordinator.ts';
+      import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
       import { WorkbenchApp } from '../App.tsx';
       import { SessionHeaderIdentity } from '../session/SessionHeaderIdentity.tsx';
       import { ReportStageBlocksSurface } from '../session/ReportStageCard.tsx';
@@ -1020,7 +1022,7 @@ const harnessPromise = (async () => {
 
           // Presentation Mode (ADR-0022): custom notice + mounted iframe + mounted SessionChatPane draft
           useSessionStageStore.getState().setComposerPrefillDraft(wsT3, null);
-          useSessionStageStore.getState().setPresentationMode(wsT3, true, {
+          workbenchPanelCoordinator.enterStagePresentation(wsT3, {
             reportId: 'mini-net-card',
             notice: '演示态 · 仅用于结构展示',
           });
@@ -1030,7 +1032,7 @@ const harnessPromise = (async () => {
           );
 
           // Presentation Mode with default fallback notice
-          useSessionStageStore.getState().setPresentationMode(wsT3, true, {
+          workbenchPanelCoordinator.enterStagePresentation(wsT3, {
             reportId: 'mini-net-card',
             notice: null,
           });
@@ -1047,7 +1049,7 @@ const harnessPromise = (async () => {
             sessionModeSessionId: 'sess-t3',
           });
 
-          useSessionStageStore.getState().setPresentationMode(wsT3, false);
+          workbenchPanelCoordinator.exitPresentation();
 
           // Empty stage scenario (0 preset reports, 0 artifacts): Presentation toggle must be disabled (#F7)
           clearDomainExtensions();
