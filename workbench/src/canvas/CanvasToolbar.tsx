@@ -73,6 +73,7 @@ export function CanvasToolbar({
   const undo = useWorkbench((state) => state.undo);
   const redo = useWorkbench((state) => state.redo);
   const autoLayoutGraph = useWorkbench((state) => state.autoLayoutGraph);
+  const hasNodes = useWorkbench((state) => state.nodes.length > 0);
   const hasSelection = useWorkbench((state) => state.selectedId !== null);
   const presentation = useWorkbench((state) => state.presentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
@@ -432,13 +433,18 @@ export function CanvasToolbar({
       </button>
       <button
         type="button"
-        className={`wb-toolbar-icon-btn${canvasLens === 'all' ? ' is-pressed' : ''}`}
+        className={`wb-toolbar-icon-btn${hasNodes && canvasLens === 'all' ? ' is-pressed' : ''}`}
         aria-pressed={canvasLens === 'all'}
+        disabled={!hasNodes}
         data-canvas-lens-toggle=""
         data-canvas-lens={canvasLens}
-        data-tooltip={canvasLens === 'frontier' ? '前沿聚光（点击切换全量共存）' : '全量共存（点击切回前沿聚光）'}
+        data-tooltip={!hasNodes
+          ? '前沿聚光（添加节点后可用，用于切换前沿聚光与全量共存）'
+          : (canvasLens === 'frontier' ? '前沿聚光（点击切换全量共存）' : '全量共存（点击切回前沿聚光）')}
         aria-label={canvasLens === 'frontier' ? '前沿聚光' : '全量共存'}
-        onClick={toggleCanvasLens}
+        onClick={() => {
+          if (hasNodes) toggleCanvasLens();
+        }}
       >
         <Icon name="spotlight" />
       </button>

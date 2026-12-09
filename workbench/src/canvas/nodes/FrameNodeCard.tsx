@@ -4,6 +4,7 @@ import type { WorkbenchNode } from '../../lib/model.ts';
 import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
+import { isImeComposing } from '../../lib/a11y.ts';
 import { Icon } from '../icons.tsx';
 import { FRAME_COLORS, frameColorClass } from '../node-meta.ts';
 import type { WorkbenchCardProps } from '../types.ts';
@@ -140,6 +141,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             onChange={(event) => setDraft(event.target.value)}
             onBlur={commit}
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === 'Enter') commit();
               if (event.key === 'Escape') {
                 setDraft(data.question);

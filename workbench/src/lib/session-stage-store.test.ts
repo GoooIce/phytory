@@ -997,11 +997,13 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
     focusedEntity: { key: 'node', value: 'G-42' },
     excludeSemanticMissing: true,
     focused: true,
+    compact: false,
     workspaceId: 'ws-case-01',
     packId: 'metrics-pack',
   });
   assert.equal(initPayload.readOnly, true);
   assert.equal(initPayload.focused, true);
+  assert.equal(initPayload.compact, false);
   assert.equal(initPayload.reportId, 'mini-panel-1');
   assert.equal(initPayload.workspaceId, 'ws-case-01');
   assert.deepEqual(initPayload.assetBases, {
@@ -1010,6 +1012,15 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
     workspace: '/domain-packs/metrics-pack/workspace/ws-case-01/',
   });
 
+  const compactPayload = buildIsolatedPanelInitPayload({
+    reportId: 'mini-panel-inline',
+    compact: true,
+    workspaceId: 'ws-case-01',
+    packId: 'metrics-pack',
+  });
+  assert.equal(compactPayload.compact, true);
+  assert.equal(compactPayload.readOnly, true);
+
   // Derive packId from isolatedPanelUrl when packId omitted, and never leak host absolute paths
   const derivedPayload = buildIsolatedPanelInitPayload({
     reportId: 'mini-panel-2',
@@ -1017,11 +1028,17 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
     workspaceId: '/srv/host/secret-path',
   });
   assert.equal(derivedPayload.workspaceId, undefined);
+  assert.equal('compact' in derivedPayload, false);
   assert.deepEqual(derivedPayload.assetBases, {
     panel: '/domain-packs/viewer-pack/',
     datasets: '/domain-packs/viewer-pack/datasets/',
     workspace: null,
   });
+
+  // Empty stage guard (#F7): setPresentationMode on an empty workspace without an explicit card refuses to enter
+  const emptyWs = 'ws-empty-present-guard';
+  store.getState().setPresentationMode(emptyWs, true);
+  assert.equal(store.getState().getWorkspaceSlice(emptyWs).presentationMode, false);
 });
 
 test('debounced selective refresh merges queued keys/flags, resolves all pending promises, and propagates rejections cleanly (Finding 7)', async () => {

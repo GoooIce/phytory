@@ -313,7 +313,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
       <p>查询当前已加载领域数据集中的实体与关系；名称由 Agent 检索。</p>
       {researchRevision ? <p data-research-revision-source="">新修订来源任务 {researchRevision.taskId}。原目标与回执仍保留；新任务使用本次独立预算，确认原任务停止后才可明确开始。</p> : null}
       {!verification && !hypothesisScope ? <label><input type="checkbox" data-research-investigation="" checked={investigation} onChange={event => { setInvestigation(event.target.checked); if (!event.target.checked) setCompareExplanations(false); setInputChanged(true); }} />允许根据结果继续调查</label> : null}
-      {investigation ? <p>当前支持一次出向 assoc 查询，以及从返回实体对选择一项读取已有三层证据。Agent 会先提出具体范围供你确认；各项产物分别校验，共用下方预算。</p> : null}
+      {investigation ? <p>当前支持先检索关联实体，再从返回候选中选择一项读取已有结构化证据。Agent 会先提出具体范围供你确认；各项产物分别校验，共用下方预算。</p> : null}
       {investigation ? <label><input type="checkbox" data-research-compare-explanations="" checked={compareExplanations}
         onChange={event => { setCompareExplanations(event.target.checked); setInputChanged(true); }} />比较已有调整结果的不同解释</label> : null}
       {investigation && compareExplanations ? <p>有实际关联后，Agent 可提出两种待检验的解释供你选择，再读取同一实体对已有的混杂分析。缺少分析时如实保留未知；不会新增计算。提问与比较也消耗下方预算，请核对调用上限。</p> : null}

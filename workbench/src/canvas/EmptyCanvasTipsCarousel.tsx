@@ -95,7 +95,7 @@ export function EmptyCanvasTipsCarousel({
                 aria-label={`第 ${idx + 1} 条：${item.command}`}
                 aria-pressed={isActive}
                 onClick={() => commitIndex(selectEmptyCanvasTip(idx))}
-                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical"
+                className="inline-flex h-6 w-6 min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical"
               >
                 <span
                   aria-hidden="true"

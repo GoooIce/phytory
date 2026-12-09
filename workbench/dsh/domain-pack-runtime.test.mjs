@@ -781,3 +781,67 @@ test('confinedAssetHandler fails closed on datasets when declaredDatasetSlots/da
   )
   assert.equal(rejectedRes.status, 403, 'Pack with declaredDatasetSlots rejects undeclared bound slot')
 })
+
+test('GET /thoughtdag/api/workbench/extensions exposes missingDatasetSlots for unbound required slots and clears them when bound (#F4)', async (t) => {
+  let activeBindings = {}
+  const runtime = createDomainPackHostRuntime({
+    mountPrefix: '/thoughtdag',
+    getBindingsForPack: (packId) => (packId === 'atlas-pack' ? activeBindings : {}),
+    domainExtensions: [
+      {
+        id: 'atlas-pack',
+        name: 'Atlas Pack',
+        dataRequirements: [{ id: 'core-atlas', required: true }],
+        ledgerRoutes: [{
+          id: 'atlas-panel',
+          labelZh: '图谱面板',
+          labelEn: 'Atlas Panel',
+          isolatedPanelUrl: '/domain-packs/atlas-pack/index.html',
+        }],
+        reportPresets: [{
+          id: 'atlas-stage-card',
+          title: '图谱面板',
+          mode: 'isolated-panel',
+          panelId: 'atlas-panel',
+          isolatedPanelUrl: '/domain-packs/atlas-pack/index.html',
+          datasetRequirements: ['core-atlas'],
+          readOnly: true,
+        }],
+      },
+      {
+        id: 'optional-pack',
+        name: 'Optional Pack',
+        dataRequirements: [{ id: 'optional-ref', required: false }],
+        ledgerRoutes: [{
+          id: 'optional-panel',
+          labelZh: '可选面板',
+          labelEn: 'Optional Panel',
+          isolatedPanelUrl: '/domain-packs/optional-pack/index.html',
+        }],
+      },
+    ],
+  })
+  t.after(() => runtime.dispose())
+
+  const { metadataHandler } = runtime.createExtensionsHandlers()
+  const unboundRes = await callHandler(metadataHandler, mockReq('GET', '/thoughtdag/api/workbench/extensions'))
+  assert.equal(unboundRes.status, 200)
+  const unboundJson = JSON.parse(unboundRes.body.toString('utf8'))
+  const unboundAtlas = unboundJson.extensions.find((e) => e.id === 'atlas-pack')
+  const unboundOptional = unboundJson.extensions.find((e) => e.id === 'optional-pack')
+  assert.deepEqual(unboundAtlas.requiredDatasetSlots, ['core-atlas'])
+  assert.deepEqual(unboundAtlas.missingDatasetSlots, ['core-atlas'])
+  assert.equal(unboundAtlas.boundDatasetSlots, undefined)
+  assert.equal(unboundOptional.missingDatasetSlots, undefined)
+  assert.equal(unboundOptional.requiredDatasetSlots, undefined)
+
+  // Once required dataset slot is bound, missingDatasetSlots disappears and boundDatasetSlots is populated
+  activeBindings = { 'core-atlas': { path: '/tmp/atlas', schemaVersion: '1.0', required: true } }
+  const boundRes = await callHandler(metadataHandler, mockReq('GET', '/thoughtdag/api/workbench/extensions'))
+  assert.equal(boundRes.status, 200)
+  const boundJson = JSON.parse(boundRes.body.toString('utf8'))
+  const boundAtlas = boundJson.extensions.find((e) => e.id === 'atlas-pack')
+  assert.deepEqual(boundAtlas.requiredDatasetSlots, ['core-atlas'])
+  assert.deepEqual(boundAtlas.boundDatasetSlots, ['core-atlas'])
+  assert.equal(boundAtlas.missingDatasetSlots, undefined)
+})

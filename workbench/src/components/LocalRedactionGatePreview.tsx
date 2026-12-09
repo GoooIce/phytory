@@ -4,6 +4,7 @@ import {
   type LocalRedactionGateResult,
 } from '../../../packages/workbench-protocols/src/local-redaction-gate.mjs';
 import type { WorkbenchLocale } from '../lib/settings.ts';
+import { isImeComposing } from '../lib/a11y.ts';
 
 export interface LocalRedactionGatePreviewProps {
   open: boolean;
@@ -173,7 +174,7 @@ export function LocalRedactionGatePreview({
                     : `已阻断原始媒体 / 二进制文件（${blockedAttachments.length} 项）`}
                 </strong>
                 <span className="wb-redaction-blocked-policy">
-                  {isEn ? 'Local display only · never sent (attachments = [])' : '仅本机展示、绝不入模（attachments = []）'}
+                  {isEn ? 'Local display only · never sent (0 attachments)' : '仅本机展示、绝不入模（0 项附件入模）'}
                 </span>
               </div>
               <ul className="wb-redaction-blocked-list">
@@ -214,6 +215,7 @@ export function LocalRedactionGatePreview({
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
                     event.preventDefault();
+                    if (isImeComposing(event)) return;
                     handleAddTerm();
                   }
                 }}
@@ -256,7 +258,9 @@ export function LocalRedactionGatePreview({
           <section className="wb-redaction-section">
             <div className="wb-redaction-section-label">
               {isEn ? 'Exact outgoing redacted payload' : '待发送脱敏载荷（精确预览）'}
-              <span className="wb-redaction-attachments-badge">attachments: []</span>
+              <span className="wb-redaction-attachments-badge" data-redaction-attachments-badge="">
+                {isEn ? 'Raw attachments blocked (0 sent)' : '原始附件已拦截（0 项入模）'}
+              </span>
             </div>
             <pre
               className="wb-redaction-payload-pre"

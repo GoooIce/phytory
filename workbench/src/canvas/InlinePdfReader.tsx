@@ -18,6 +18,7 @@ import {
 import type { MaterialsHost } from '../lib/materials/host.ts';
 import type { ResearchLocalPdf } from '../lib/materials/reference-decoders.ts';
 import { synthesizePdfFallbackNode } from '../lib/materials/reference-lifecycle.ts';
+import { isImeComposing } from '../lib/a11y.ts';
 import type {
   MaterialEntry,
   MaterialPageRange,
@@ -233,6 +234,7 @@ export function PdfPageRangeBar({
             event.stopPropagation();
             if (event.key === 'Enter') {
               event.preventDefault();
+              if (isImeComposing(event)) return;
               applyRangeInput();
             }
           }}

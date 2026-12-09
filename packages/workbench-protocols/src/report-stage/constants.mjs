@@ -80,6 +80,7 @@ export const ISOLATED_PANEL_RETURN_EVENT_TYPES = Object.freeze([
   'phytory:stage-cite',
   'phytory:stage-send-canvas',
   'phytory:stage-presentation',
+  'phytory:stage-export-image',
 ]);
 
 export const REPORT_LOCAL_DATA_EXTENSIONS = Object.freeze([
@@ -98,6 +99,7 @@ export const MAX_STAGE_BLOCKS = 24;
 export const MAX_SQL_LENGTH = 16_000;
 export const MAX_SQL_IN_LIST_ITEMS = 100;
 export const MAX_ISOLATED_PANEL_MESSAGE_BYTES = 128 * 1024;
+export const MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES = 4 * 1024 * 1024;
 export const MAX_STAGE_CONTEXT_CHIP_BYTES = 8 * 1024;
 export const MAX_CANVAS_REPLAY_CONTEXT_BYTES = 16 * 1024;
 export const MAX_VARIABLE_DICTIONARY_ENTRIES = 10_000;

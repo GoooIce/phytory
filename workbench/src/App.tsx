@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { validateIsolatedPanelReturnMessage } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { CanvasTitlePill } from './canvas/CanvasTitlePill.tsx';
+import { Icon } from './canvas/icons.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
+import { WorkspaceInitDialog } from './canvas/WorkspaceInitDialog.tsx';
 import { SessionHeaderIdentity } from './session/SessionHeaderIdentity.tsx';
-import { SessionModeRoute } from './session/SessionModeRoute.tsx';
+import { SessionModeRoute, handleStagePresentationKeyDown } from './session/SessionModeRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
 import { PresentationCard } from './evidence/PresentationCard.tsx';
 import { FeedbackLayer } from './FeedbackLayer.tsx';
@@ -18,9 +20,9 @@ import { getCorpora } from './lib/corpus.ts';
 import {
   getDomainLedgerRoutes,
   hydrateDomainExtensionsFromHost,
+  resolveLedgerRouteMissingDatasetSlots,
   resolveLedgerTabRoute,
   useDomainExtensions,
-  useDomainReportPresets,
   type DomainLedgerRouteDescriptor,
 } from './lib/domain-extensions.ts';
 import {
@@ -29,12 +31,27 @@ import {
   stageWorkspaceKey,
   useSessionStageStore,
 } from './lib/session-stage-store.ts';
-import { buildIsolatedPanelCitationChip } from './lib/session-stage/stage-context.ts';
+import {
+  buildCardFromIsolatedPanelSendCanvas,
+  buildIsolatedPanelCitationChip,
+} from './lib/session-stage/stage-context.ts';
+import { sendReportCardToCanvas } from './lib/session-canvas-handoff.ts';
+import {
+  exportIsolatedPanelPngDataUrl,
+  type IsolatedPanelImageExportResult,
+} from './lib/isolated-panel-export.ts';
 import { IsolatedDomainPanel, type IsolatedPanelStageReturnHandler } from './evidence/IsolatedDomainPanel.tsx';
 import { THEME_KEY, normalizeWorkbenchTheme, type WorkbenchTheme } from './lib/settings.ts';
-import type { WorkbenchRoute } from './lib/ui-slice.ts';
+import { isLedgerWorkbenchRoute, type WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
 import { WorkbenchCopilotProvider } from './lib/copilotkit-bridge.tsx';
+import {
+  getDeepActiveElement,
+  hasOpenModalDialog,
+  isEditableElement,
+  resolveTablistArrowTarget,
+} from './lib/a11y.ts';
+import { focusSidebarSearch } from './lib/sidebar-bridge.ts';
 
 export type PrimaryTab = 'canvas' | 'session' | 'ledger' | 'aux';
 
@@ -46,33 +63,175 @@ export function primaryOfRoute(route: WorkbenchRoute | string): PrimaryTab {
 }
 
 export function handleWorkbenchGlobalShortcut(
-  event: Pick<globalThis.KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'preventDefault'>,
+  event: Pick<globalThis.KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'preventDefault'> & {
+    target?: EventTarget | null;
+  },
+  options?: { root?: Document | ShadowRoot | null },
 ): boolean {
   if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false;
   const lower = event.key.toLowerCase();
-  if (lower === '1') {
-    event.preventDefault();
-    useWorkbench.getState().enterCanvasMode();
-    return true;
-  }
-  if (lower === '2') {
+  if (lower !== '1' && lower !== '2' && lower !== 'k') return false;
+  const root = options?.root ?? null;
+  if (hasOpenModalDialog(root, event.target ?? null)) return false;
+
+  if (lower === '1' || lower === '2') {
+    const activeEl = getDeepActiveElement(root);
+    if (isEditableElement(activeEl) || isEditableElement(event.target ?? null)) {
+      return false;
+    }
+    if (lower === '1') {
+      event.preventDefault();
+      useWorkbench.getState().enterCanvasMode();
+      return true;
+    }
     const current = useWorkbench.getState();
     if (current.readOnly) return false;
     event.preventDefault();
     current.enterSessionMode();
     return true;
   }
-  if (lower !== 'k') return false;
+
   event.preventDefault();
   if (useWorkbench.getState().route === 'canvas') {
     window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
     return true;
   }
-  useWorkbench.getState().enterCanvasMode();
-  window.setTimeout(() => {
-    window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
-  }, 0);
+  focusSidebarSearch();
   return true;
+}
+
+export function handleIsolatedLedgerPanelStageReturn(
+  rawMessage: unknown,
+  transportRejection: Parameters<IsolatedPanelStageReturnHandler>[1],
+  options: {
+    panelId: string;
+    title: string;
+    workspaceId: string | null;
+    locale: 'zh' | 'en';
+    onSetPresentationMode: (active: boolean) => void;
+    exportImage?: (filename: string, dataUrl: string) => IsolatedPanelImageExportResult;
+  },
+): ReturnType<IsolatedPanelStageReturnHandler> {
+  if (transportRejection) {
+    return { handled: false, error: transportRejection.error };
+  }
+  const { panelId, title, workspaceId, locale, onSetPresentationMode } = options;
+  const isEn = locale === 'en';
+  const checked = validateIsolatedPanelReturnMessage(rawMessage, {
+    expectedPanelId: panelId,
+  });
+  if (!checked.ok) {
+    return { handled: false, error: checked.error };
+  }
+  if (checked.event.type === 'phytory:stage-presentation') {
+    onSetPresentationMode(checked.event.active);
+    return { handled: true, event: checked.event };
+  }
+  if (checked.event.type === 'phytory:stage-cite') {
+    const stageStore = useSessionStageStore.getState();
+    stageStore.citeReport(
+      workspaceId,
+      buildIsolatedPanelCitationChip(
+        { id: panelId, title, badge: isEn ? 'Extension Panel' : '扩展面板' },
+        checked.event,
+      ),
+    );
+    if (checked.event.draftPrompt) {
+      stageStore.setComposerPrefillDraft(workspaceId, {
+        text: checked.event.draftPrompt,
+        panelId: checked.event.panelId,
+      });
+    }
+    useWorkbench.getState().enterSessionMode();
+    return { handled: true, event: checked.event };
+  }
+  if (checked.event.type === 'phytory:stage-select') {
+    if (checked.event.focusEntity !== undefined) {
+      useSessionStageStore.getState().setFocusedEntity(workspaceId, checked.event.focusEntity);
+    }
+    return { handled: true, event: checked.event };
+  }
+  if (checked.event.type === 'phytory:stage-export-image') {
+    const exporter = options.exportImage ?? exportIsolatedPanelPngDataUrl;
+    const exportResult = exporter(checked.event.filename, checked.event.dataUrl);
+    const wb = useWorkbench.getState();
+    if (exportResult.ok) {
+      wb.notify(
+        'success',
+        isEn ? `Exported ${exportResult.filename}` : `已导出 ${exportResult.filename}`,
+      );
+    } else {
+      wb.notify(
+        'error',
+        exportResult.error ?? (isEn ? `Could not export ${checked.event.filename}.` : `无法导出 ${checked.event.filename}。`),
+      );
+    }
+    return { handled: true, event: checked.event, exportResult };
+  }
+  if (checked.event.type === 'phytory:stage-send-canvas') {
+    const stageStore = useSessionStageStore.getState();
+    const slice = stageStore.getWorkspaceSlice(workspaceId);
+    const snapshotCard = buildCardFromIsolatedPanelSendCanvas(
+      {
+        id: panelId,
+        badge: isEn ? 'Extension Panel' : '扩展面板',
+        source: 'domain_pack',
+      },
+      checked.event,
+      slice,
+    );
+    const wb = useWorkbench.getState();
+    if (!snapshotCard) {
+      const error = isEn
+        ? `Blocked invalid canvas snapshot from isolated panel "${checked.event.panelId}".`
+        : `隔离微面板「${checked.event.panelId}」提交的画布快照未通过只读契约校验，已拦截。`;
+      wb.notify('error', error);
+      return { handled: false, error };
+    }
+    const result = sendReportCardToCanvas(snapshotCard, {
+      workspaceId,
+      sessionId: wb.sessionModeSessionId,
+      activeFilters: snapshotCard.activeFilters,
+    });
+    if (!result.ok || !result.nodeId) {
+      const error = result.message ?? (isEn
+        ? `Could not send report "${snapshotCard.title}" to canvas.`
+        : `无法将报表「${snapshotCard.title}」发送到画布。`);
+      wb.notify('error', error);
+      return { handled: false, error };
+    }
+    const nodeId = result.nodeId;
+    stageStore.recordCanvasHandoff({
+      kind: 'report',
+      workspaceId,
+      id: snapshotCard.id,
+      title: snapshotCard.title,
+      nodeId,
+      deduplicated: result.deduplicated === true,
+    });
+    const openCanvasNode = () => {
+      const current = useWorkbench.getState();
+      current.enterCanvasMode();
+      current.focusNode(nodeId);
+    };
+    if (result.deduplicated) {
+      openCanvasNode();
+      return { handled: true, event: checked.event };
+    }
+    wb.notify(
+      'success',
+      isEn
+        ? `Sent report "${snapshotCard.title}" to canvas.`
+        : `已将报表「${snapshotCard.title}」发送到画布。`,
+      {
+        undoable: true,
+        actionLabel: isEn ? 'View on Canvas' : '去画布查看',
+        onUndo: openCanvasNode,
+      },
+    );
+    return { handled: true, event: checked.event };
+  }
+  return { handled: true, event: checked.event };
 }
 
 function IsolatedLedgerPanelView({
@@ -83,6 +242,8 @@ function IsolatedLedgerPanelView({
   presentationMode,
   onSetPresentationMode,
   locale,
+  missingDatasetSlots = [],
+  onOpenSettings,
 }: {
   panelId: string;
   title: string;
@@ -91,79 +252,109 @@ function IsolatedLedgerPanelView({
   presentationMode: boolean;
   onSetPresentationMode: (active: boolean) => void;
   locale: 'zh' | 'en';
+  missingDatasetSlots?: readonly string[];
+  onOpenSettings: () => void;
 }) {
   const payload = useMemo(
     () => buildIsolatedPanelInitPayload({
       reportId: panelId,
       workspaceId,
       isolatedPanelUrl: url,
+      compact: false,
       presentationMode,
     }),
     [panelId, workspaceId, url, presentationMode],
   );
   const handleStageReturn = useCallback<IsolatedPanelStageReturnHandler>(
-    (rawMessage, transportRejection) => {
-      if (transportRejection) {
-        return { handled: false, error: transportRejection.error };
-      }
-      const checked = validateIsolatedPanelReturnMessage(rawMessage, {
-        expectedPanelId: panelId,
-      });
-      if (!checked.ok) {
-        return { handled: false, error: checked.error };
-      }
-      if (checked.event.type === 'phytory:stage-presentation') {
-        onSetPresentationMode(checked.event.active);
-        return { handled: true, event: checked.event };
-      }
-      if (checked.event.type === 'phytory:stage-cite') {
-        const stageStore = useSessionStageStore.getState();
-        stageStore.citeReport(
-          workspaceId,
-          buildIsolatedPanelCitationChip(
-            { id: panelId, title, badge: locale === 'en' ? 'Extension Panel' : '扩展面板' },
-            checked.event,
-          ),
-        );
-        if (checked.event.draftPrompt) {
-          stageStore.setComposerPrefillDraft(workspaceId, {
-            text: checked.event.draftPrompt,
-            panelId: checked.event.panelId,
-          });
-        }
-        useWorkbench.getState().enterSessionMode();
-        return { handled: true, event: checked.event };
-      }
-      if (checked.event.type === 'phytory:stage-select') {
-        if (checked.event.focusEntity !== undefined) {
-          useSessionStageStore.getState().setFocusedEntity(workspaceId, checked.event.focusEntity);
-        }
-        return { handled: true, event: checked.event };
-      }
-      return { handled: true, event: checked.event };
-    },
+    (rawMessage, transportRejection) => handleIsolatedLedgerPanelStageReturn(
+      rawMessage,
+      transportRejection,
+      {
+        panelId,
+        title,
+        workspaceId,
+        locale,
+        onSetPresentationMode,
+      },
+    ),
     [panelId, title, locale, workspaceId, onSetPresentationMode],
   );
+  if (missingDatasetSlots.length > 0) {
+    const isEn = locale === 'en';
+    const slotList = missingDatasetSlots.join(isEn ? ', ' : '、');
+    return (
+      <section
+        className="wb-ledger-dataset-gate"
+        aria-label={title}
+        data-ledger-dataset-gate={panelId}
+        data-ledger-missing-datasets={missingDatasetSlots.join(',')}
+      >
+        <div className="wb-report-degraded-well wb-ledger-dataset-gate-card" role="status">
+          <div className="wb-report-degraded-title">
+            <Icon name="alert" size={14} />
+            <span>{isEn ? 'Dataset binding required' : '需先绑定领域数据集'}</span>
+          </div>
+          <p className="wb-report-degraded-reason">
+            {isEn
+              ? `Bind the required domain dataset slot(s) in Settings before opening "${title}" (missing: ${slotList}).`
+              : `打开「${title}」前需先在设置页完成领域数据集绑定（缺失槽位：${slotList}）。`}
+          </p>
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            data-ledger-bind-dataset={panelId}
+            onClick={onOpenSettings}
+          >
+            {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
+          </button>
+        </div>
+      </section>
+    );
+  }
+  const isEn = locale === 'en';
   return (
-    <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }}>
+    <div
+      className={`wb-ledger-panel-shell${presentationMode ? ' is-stage-presenting' : ''}`}
+      data-ledger-panel-shell={panelId}
+    >
       {presentationMode ? (
-        <button
-          type="button"
-          className="wb-presentation-exit"
-          data-ledger-presentation-exit=""
-          onClick={() => onSetPresentationMode(false)}
+        <div
+          className="wb-stage-presentation-bar wb-ledger-presentation-bar"
+          role="toolbar"
+          aria-label={isEn ? 'Extension panel presentation controls' : '扩展面板演示态控制条'}
+          data-ledger-presentation-bar=""
         >
-          {locale === 'en' ? 'Exit full view (Esc)' : '退出全幅演示 (Esc)'}
-        </button>
+          <div className="wb-stage-presentation-identity">
+            <h2 className="wb-stage-presentation-title" data-ledger-presentation-title="">
+              {title}
+            </h2>
+            <span className="wb-stage-presentation-notice" data-ledger-presentation-notice="">
+              {isEn ? 'Presentation Mode · Structural view only' : '演示态 · 仅用于结构展示'}
+            </span>
+          </div>
+          <div className="wb-stage-presentation-actions">
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-stage-presentation-exit-btn"
+              data-ledger-presentation-exit=""
+              onClick={() => onSetPresentationMode(false)}
+            >
+              {isEn ? 'Exit full view (Esc)' : '退出全幅演示 (Esc)'}
+            </button>
+          </div>
+        </div>
       ) : null}
-      <IsolatedDomainPanel
-        panelId={panelId}
-        title={title}
-        url={url}
-        payload={payload}
-        presentationMode={presentationMode}
-        onStageReturn={handleStageReturn}
-      />
+      <div className="wb-ledger-panel-body">
+        <IsolatedDomainPanel
+          key={panelId}
+          panelId={panelId}
+          title={title}
+          url={url}
+          payload={payload}
+          presentationMode={presentationMode}
+          onStageReturn={handleStageReturn}
+        />
+      </div>
     </div>
   );
 }
@@ -174,6 +365,8 @@ function renderLedgerDescriptor(
   workspaceId: string | null,
   presentationMode: boolean,
   onSetPresentationMode: (active: boolean) => void,
+  missingDatasetSlots: readonly string[],
+  onOpenSettings: () => void,
 ) {
   if (descriptor.isolatedPanelUrl) {
     return (
@@ -185,6 +378,8 @@ function renderLedgerDescriptor(
         presentationMode={presentationMode}
         onSetPresentationMode={onSetPresentationMode}
         locale={locale}
+        missingDatasetSlots={missingDatasetSlots}
+        onOpenSettings={onOpenSettings}
       />
     );
   }
@@ -217,7 +412,7 @@ const LABELS = {
     project: '画布',
     untitled: '未命名画布',
     share: '只读快照',
-    corpus: '示例图集',
+    corpus: '默认画布',
     loading: '读取中',
     nodes: '节点',
     edges: '边',
@@ -231,7 +426,7 @@ const LABELS = {
     project: 'Canvas',
     untitled: 'Untitled canvas',
     share: 'Read-only snapshot',
-    corpus: 'Sample corpus',
+    corpus: 'Default canvas',
     loading: 'Loading',
     nodes: 'nodes',
     edges: 'edges',
@@ -280,7 +475,10 @@ function DesktopStatusBanner() {
       }).catch(() => {});
     };
     refreshPacks();
-    const offP = desktop.domainPacks?.onStatusChanged?.(refreshPacks);
+    const offP = desktop.domainPacks?.onStatusChanged?.(() => {
+      refreshPacks();
+      void hydrateDomainExtensionsFromHost();
+    });
     return () => { offP?.(); };
   }, [desktop]);
 
@@ -323,6 +521,7 @@ export function WorkbenchApp() {
   const locale = useWorkbench((state) => state.locale);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setRoute = useWorkbench((state) => state.setRoute);
+  const openSettingsSection = useWorkbench((state) => state.openSettingsSection);
   const enterCanvasMode = useWorkbench((state) => state.enterCanvasMode);
   const enterSessionMode = useWorkbench((state) => state.enterSessionMode);
   const focusNode = useWorkbench((state) => state.focusNode);
@@ -332,14 +531,14 @@ export function WorkbenchApp() {
   const mainRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const domainExtensions = useDomainExtensions();
-  const domainReportPresets = useDomainReportPresets();
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
+  const ledgerPresentationMode = useWorkbench((state) => state.ledgerPresentationMode);
+  const setLedgerPresentationMode = useWorkbench((state) => state.setLedgerPresentationMode);
   const sessionStageSlice = useSessionStageStore(
     (state) => state.byWorkspace[stageWorkspaceKey(sessionModeWorkspaceId)] ?? EMPTY_WORKSPACE_STAGE_SLICE,
   );
-  const [ledgerPresentationMode, setLedgerPresentationMode] = useState(false);
-  const isLedgerRoute = route !== 'canvas' && route !== 'session' && route !== 'aux';
+  const isLedgerRoute = isLedgerWorkbenchRoute(route);
   const isStagePresenting =
     (route === 'session' && sessionStageSlice.presentationMode === true)
     || (isLedgerRoute && ledgerPresentationMode);
@@ -350,27 +549,24 @@ export function WorkbenchApp() {
     if (!isLedgerRoute && ledgerPresentationMode) {
       setLedgerPresentationMode(false);
     }
-  }, [route, isLedgerRoute, ledgerPresentationMode, sessionModeWorkspaceId, sessionStageSlice.presentationMode]);
+  }, [route, isLedgerRoute, ledgerPresentationMode, setLedgerPresentationMode, sessionModeWorkspaceId, sessionStageSlice.presentationMode]);
   useEffect(() => {
     if (!ledgerPresentationMode || typeof window === 'undefined') return undefined;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setLedgerPresentationMode(false);
-      }
+      const rootNode = shellRef.current && typeof shellRef.current.getRootNode === 'function'
+        ? shellRef.current.getRootNode()
+        : null;
+      handleStagePresentationKeyDown(
+        event,
+        () => {
+          setLedgerPresentationMode(false);
+        },
+        { root: rootNode as { querySelector?: (selector: string) => unknown } | null },
+      );
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [ledgerPresentationMode]);
-  const sessionStageCounts = useMemo(() => {
-    const presetIds = new Set<string>(domainReportPresets.map((preset) => preset.id));
-    let artifacts = 0;
-    for (const card of sessionStageSlice.cards) {
-      if (card.kind === 'preset') presetIds.add(card.id);
-      if (card.kind === 'artifact') artifacts += 1;
-    }
-    return { presets: presetIds.size, artifacts };
-  }, [domainReportPresets, sessionStageSlice.cards]);
+  }, [ledgerPresentationMode, setLedgerPresentationMode]);
   const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(domainExtensions), [domainExtensions]);
   const visibleLedgerRoutes = useMemo(
     () => domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true),
@@ -396,6 +592,10 @@ export function WorkbenchApp() {
     [modeTabs, secondaryTabs],
   );
   const activeLedgerDescriptor = visibleLedgerRoutes.find((item) => item.id === route) ?? null;
+  const activeLedgerMissingDatasetSlots = useMemo(
+    () => resolveLedgerRouteMissingDatasetSlots(activeLedgerDescriptor, domainExtensions, sessionStageSlice.cards),
+    [activeLedgerDescriptor, domainExtensions, sessionStageSlice.cards],
+  );
 
   const agentActivity = useMemo(() => {
     const entries = Object.values(executionViews).filter(item => !item.orphaned);
@@ -421,15 +621,28 @@ export function WorkbenchApp() {
 
   const navigatePrimaryTabs = (event: KeyboardEvent<HTMLElement>) => {
     const index = visiblePrimaryTabs.indexOf((event.target as HTMLElement).dataset.workbenchPrimaryTab as PrimaryTab);
-    if (index < 0) return;
-    const next = event.key === 'Home' ? 0
-      : event.key === 'End' ? visiblePrimaryTabs.length - 1
-        : event.key === 'ArrowRight' ? (index + 1) % visiblePrimaryTabs.length
-          : event.key === 'ArrowLeft' ? (index + visiblePrimaryTabs.length - 1) % visiblePrimaryTabs.length
-            : null;
+    const next = resolveTablistArrowTarget(event.key, index, visiblePrimaryTabs.length);
     if (next === null) return;
     event.preventDefault();
     event.currentTarget.querySelector<HTMLButtonElement>(`[data-workbench-primary-tab="${visiblePrimaryTabs[next]}"]`)?.focus();
+  };
+
+  const navigateLedgerSubnavTabs = (event: KeyboardEvent<HTMLElement>) => {
+    const currentId = (event.target as HTMLElement).dataset.workbenchRouteTab;
+    const index = visibleLedgerRoutes.findIndex((item) => item.id === currentId);
+    const next = resolveTablistArrowTarget(event.key, index, visibleLedgerRoutes.length);
+    if (next === null) return;
+    event.preventDefault();
+    const nextRoute = visibleLedgerRoutes[next].id as WorkbenchRoute;
+    setRoute(nextRoute);
+    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(nextRoute)
+      : nextRoute.replace(/["\\]/g, '\\$&');
+    const nextBtn = event.currentTarget.querySelector<HTMLButtonElement>(
+      `[data-workbench-route-tab="${escaped}"]`,
+    );
+    nextBtn?.focus();
+    nextBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   };
 
   useEffect(() => {
@@ -484,7 +697,12 @@ export function WorkbenchApp() {
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      handleWorkbenchGlobalShortcut(event);
+      const rootNode = shellRef.current && typeof shellRef.current.getRootNode === 'function'
+        ? shellRef.current.getRootNode()
+        : null;
+      handleWorkbenchGlobalShortcut(event, {
+        root: rootNode as Document | ShadowRoot | null,
+      });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -494,14 +712,24 @@ export function WorkbenchApp() {
   const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
   const corpusLabel = getCorpora().find((entry) => entry.id === corpusId)?.label ?? corpusId;
   const currentTitle = tutorialActive
-    ? (locale === 'zh' ? '使用教程' : 'Tutorial')
+    ? (locale === 'zh' ? '教程导览' : 'Guided Tutorial')
     : source === 'project'
       ? (projectName ?? labels.untitled)
       : source === 'share'
         ? labels.share
         : source === 'corpus'
-          ? `${labels.corpus} · ${locale === 'zh' ? corpusLabel ?? labels.untitled : corpusId ?? labels.untitled}`
+          ? (corpusId === 'guided-tutorial'
+            ? (locale === 'zh' ? '教程导览' : 'Guided Tutorial')
+            : `${labels.corpus} · ${locale === 'zh' ? corpusLabel ?? labels.untitled : corpusId ?? labels.untitled}`)
           : labels.loading;
+
+  const activeLedgerIdx = activePrimary === 'ledger'
+    ? visibleLedgerRoutes.findIndex((item) => item.id === route)
+    : -1;
+  const mainAriaLabelledBy = activePrimary === 'ledger'
+    ? (activeLedgerIdx >= 0 ? `wb-route-ledger-tab-${activeLedgerIdx}` : 'wb-route-identity-ledger')
+    : (visiblePrimaryTabs.includes(activePrimary) ? `wb-route-${activePrimary}` : undefined);
+  const mainAriaLabel = mainAriaLabelledBy ? undefined : labels.primary[activePrimary];
 
   return (
     <WorkbenchCopilotProvider>
@@ -536,6 +764,20 @@ export function WorkbenchApp() {
         {readOnly ? <span className="wb-badge">{locale === 'zh' ? '只读' : 'Read-only'}</span> : null}
         {route === 'session' ? (
           <SessionHeaderIdentity />
+        ) : route === 'aux' ? (
+          <div className="wb-route-identity" data-workbench-route-identity="aux">
+            <Icon name="sliders" size={14} />
+            <span>{locale === 'zh' ? '设置' : 'Settings'}</span>
+          </div>
+        ) : activePrimary === 'ledger' ? (
+          <div id="wb-route-identity-ledger" className="wb-route-identity" data-workbench-route-identity="ledger">
+            <Icon name="layers" size={14} />
+            <span>
+              {activeLedgerDescriptor
+                ? (locale === 'zh' ? activeLedgerDescriptor.labelZh : activeLedgerDescriptor.labelEn)
+                : labels.primary.ledger}
+            </span>
+          </div>
         ) : (
           <>
             <CanvasTitlePill currentTitle={currentTitle} />
@@ -616,19 +858,7 @@ export function WorkbenchApp() {
                 : `${agentActivity.runningCount} 个 Agent 运行中`}
             </span>
           </button>
-        ) : route === 'session' ? (
-          <div className="wb-status wb-status--on-session" data-workbench-status="">
-            <span>
-              {locale === 'zh'
-                ? (sessionStageCounts.artifacts > 0
-                  ? `${sessionStageCounts.presets} 预设 · ${sessionStageCounts.artifacts} 产物`
-                  : `${sessionStageCounts.presets} 预设报表`)
-                : (sessionStageCounts.artifacts > 0
-                  ? `${sessionStageCounts.presets} presets · ${sessionStageCounts.artifacts} artifacts`
-                  : `${sessionStageCounts.presets} presets`)}
-            </span>
-          </div>
-        ) : (
+        ) : route !== 'canvas' ? null : (
           <div className="wb-status wb-status--on-canvas" data-workbench-status="">
             {sharedCanvasActive() && source === 'project' && !readOnly ? <span data-shared-canvas-status="">{locale === 'zh' ? '共享画布' : 'Shared'}</span> : null}
             <span>{nodes.length} {labels.nodes} · {edges.length} {labels.edges}</span>
@@ -650,20 +880,21 @@ export function WorkbenchApp() {
                   className={`wb-theme-btn${active ? ' is-active' : ''}`}
                   data-workbench-theme-option={option.id}
                   aria-pressed={active}
+                  aria-label={locale === 'zh' ? option.titleZh : option.titleEn}
                   title={locale === 'zh' ? option.titleZh : option.titleEn}
                   onClick={() => setTheme(option.id)}
                 >
                   <span className={`wb-theme-swatch wb-theme-swatch--${option.id}`} aria-hidden="true" />
-                  <span>{locale === 'zh' ? option.shortZh : option.shortEn}</span>
+                  <span className="wb-theme-label">{locale === 'zh' ? option.shortZh : option.shortEn}</span>
                 </button>
               );
             })}
           </div>
         ) : null}
-        {!presentation ? (
+        {!presentation && !tutorialActive ? (
           <button
             type="button"
-            className={`wb-toolbar-btn wb-header-tutorial-btn${tutorialActive ? ' is-pressed' : ''}`}
+            className="wb-toolbar-btn wb-header-tutorial-btn"
             data-header-tutorial-trigger=""
             onClick={() => openGuidedTutorial()}
           >
@@ -672,17 +903,26 @@ export function WorkbenchApp() {
         ) : null}
       </header>
       {activePrimary === 'ledger' && visibleLedgerRoutes.length > 0 ? (
-        <nav className="wb-subnav" role="tablist" aria-label={labels.ledgerLabel} data-workbench-ledger-subnav="">
-          {visibleLedgerRoutes.map((item) => {
+        <nav
+          className="wb-subnav"
+          role="tablist"
+          aria-label={labels.ledgerLabel}
+          data-workbench-ledger-subnav=""
+          onKeyDown={navigateLedgerSubnavTabs}
+        >
+          {visibleLedgerRoutes.map((item, idx) => {
             const itemRoute = item.id as WorkbenchRoute;
             const itemLabel = locale === 'zh' ? item.labelZh : item.labelEn;
+            const active = route === itemRoute;
             return (
               <button
                 key={itemRoute}
+                id={`wb-route-ledger-tab-${idx}`}
                 type="button"
                 role="tab"
-                aria-selected={route === itemRoute}
-                className={`wb-subnav-tab${route === itemRoute ? ' is-active' : ''}`}
+                aria-selected={active}
+                tabIndex={active || (activeLedgerIdx < 0 && idx === 0) ? 0 : -1}
+                className={`wb-subnav-tab${active ? ' is-active' : ''}`}
                 data-workbench-route-tab={itemRoute}
                 onClick={() => setRoute(itemRoute)}
               >
@@ -713,7 +953,15 @@ export function WorkbenchApp() {
           {locale === 'zh' ? activeLedgerDescriptor.navigationScopeZh : activeLedgerDescriptor.navigationScopeEn}
         </p>
       ) : null}
-      <main ref={mainRef} id="wb-route-panel" className="wb-main" role="tabpanel" aria-labelledby={`wb-route-${route}`} tabIndex={0}>
+      <main
+        ref={mainRef}
+        id="wb-route-panel"
+        className="wb-main"
+        role="tabpanel"
+        aria-labelledby={mainAriaLabelledBy}
+        aria-label={mainAriaLabel}
+        tabIndex={-1}
+      >
         {!ready ? (
           <div className="wb-loading" data-workbench-loading="">读取本地画布…</div>
         ) : (
@@ -752,6 +1000,8 @@ export function WorkbenchApp() {
             sessionModeWorkspaceId ?? phytoryWorkspaceId,
             ledgerPresentationMode,
             setLedgerPresentationMode,
+            activeLedgerMissingDatasetSlots,
+            () => openSettingsSection('desktop-domain-packs'),
           ) ?? <CanvasRoute />
         ) : (
           <CanvasRoute />
@@ -760,6 +1010,7 @@ export function WorkbenchApp() {
         )}
       </main>
       {presentationRecordId ? <PresentationCard nodeId={presentationRecordId} /> : null}
+      <WorkspaceInitDialog />
       <FeedbackLayer />
     </div>
     </WorkbenchCopilotProvider>

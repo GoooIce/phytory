@@ -6,6 +6,7 @@ import { Icon } from '../canvas/icons.tsx';
 import { getResearchExampleLabel, resolveResearchExample } from '../lib/research-example.ts';
 import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { researchIdentityIssues } from '../lib/research-identity.ts';
+import { isImeComposing } from '../lib/a11y.ts';
 
 export type EntityType = 'gene' | 'metabolite' | 'microbe' | 'root_trait' | 'variant';
 type Side = 'src' | 'dst';
@@ -234,7 +235,7 @@ export function ResearchComposer({ controller }: { controller: ReturnType<typeof
                 placeholder="label 或 ID（至少 2 个字符）"
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  if (event.key === 'Enter' && !isImeComposing(event)) {
                     event.preventDefault();
                     void search();
                   }

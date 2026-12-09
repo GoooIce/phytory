@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { GUIDED_TUTORIAL_STEPS } from '../lib/guided-tutorial.ts';
+import { resolveTablistArrowTarget } from '../lib/a11y.ts';
 
 export interface GuidedTutorialStepperProps {
   readonly tutorialActive: boolean;
@@ -18,6 +19,17 @@ export const GuidedTutorialStepper: React.FC<GuidedTutorialStepperProps> = ({
 
   const currentStep = GUIDED_TUTORIAL_STEPS[tutorialStep] ?? GUIDED_TUTORIAL_STEPS[0];
   const stepCount = GUIDED_TUTORIAL_STEPS.length;
+  const isLastStep = tutorialStep >= stepCount - 1;
+
+  const handleDotsKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const rawIdx = (event.target as HTMLElement).dataset.tutorialStep;
+    const currentIndex = rawIdx !== undefined ? Number(rawIdx) : tutorialStep;
+    const next = resolveTablistArrowTarget(event.key, currentIndex, stepCount);
+    if (next === null) return;
+    event.preventDefault();
+    onSetStep(next);
+    event.currentTarget.querySelector<HTMLButtonElement>(`[data-tutorial-step="${next}"]`)?.focus();
+  };
 
   return (
     <div
@@ -28,7 +40,7 @@ export const GuidedTutorialStepper: React.FC<GuidedTutorialStepperProps> = ({
     >
       <div className="wb-tutorial-stepper-inner">
         <div className="wb-tutorial-header-info">
-          <span className="wb-tutorial-title-badge">使用教程</span>
+          <span className="wb-tutorial-title-badge">教程导览</span>
           <span className="wb-tutorial-counter">
             {tutorialStep + 1} / {stepCount}
           </span>
@@ -38,13 +50,19 @@ export const GuidedTutorialStepper: React.FC<GuidedTutorialStepperProps> = ({
         <p className="wb-tutorial-description">{currentStep.description}</p>
 
         <div className="wb-tutorial-controls">
-          <div className="wb-tutorial-dots" role="tablist" aria-label="教程步骤切换">
+          <div
+            className="wb-tutorial-dots"
+            role="tablist"
+            aria-label="教程步骤切换"
+            onKeyDown={handleDotsKeyDown}
+          >
             {GUIDED_TUTORIAL_STEPS.map((step, idx) => (
               <button
                 key={step.id}
                 type="button"
                 role="tab"
                 aria-selected={idx === tutorialStep}
+                tabIndex={idx === tutorialStep ? 0 : -1}
                 data-tutorial-step={idx}
                 className={`wb-tutorial-dot ${idx === tutorialStep ? 'active' : ''}`}
                 onClick={() => onSetStep(idx)}
@@ -65,22 +83,25 @@ export const GuidedTutorialStepper: React.FC<GuidedTutorialStepperProps> = ({
             >
               上一步
             </button>
-            <button
-              type="button"
-              data-tutorial-next=""
-              className="wb-tutorial-btn wb-tutorial-btn--primary"
-              disabled={tutorialStep >= stepCount - 1}
-              onClick={() => onSetStep(tutorialStep + 1)}
-            >
-              下一步
-            </button>
+            {!isLastStep ? (
+              <button
+                type="button"
+                data-tutorial-next=""
+                className="wb-tutorial-btn wb-tutorial-btn--primary"
+                onClick={() => onSetStep(tutorialStep + 1)}
+              >
+                下一步
+              </button>
+            ) : null}
             <button
               type="button"
               data-tutorial-exit=""
-              className="wb-tutorial-btn wb-tutorial-exit-btn"
+              className={isLastStep
+                ? 'wb-tutorial-btn wb-tutorial-btn--primary'
+                : 'wb-tutorial-btn wb-tutorial-exit-btn'}
               onClick={onExit}
             >
-              退出并开始使用
+              {isLastStep ? '完成教程' : '退出并开始使用'}
             </button>
           </div>
         </div>

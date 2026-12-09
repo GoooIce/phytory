@@ -1,4 +1,5 @@
 import { writeClipboardText } from '../../lib/browser-compat.ts';
+import { isImeComposing } from '../../lib/a11y.ts';
 import { NodePorts } from '../NodePorts.tsx';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { nodeFinding, stripMarkdown, type WorkbenchNode, type WorkbenchNodeData } from '../../lib/model.ts';
@@ -671,7 +672,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 onBlur={commitTitleEdit}
                 onKeyDown={(event) => {
                   event.stopPropagation();
-                  if (event.nativeEvent.isComposing || titleComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (isImeComposing(event, titleComposingRef.current)) return;
                   if (event.key === 'Enter') {
                     event.preventDefault();
                     commitTitleEdit();
@@ -1298,9 +1299,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   {capabilities.canCancelDshTurn && data.dshSessionId ? (
                     <button
                       type="button"
-                      className="wb-toolbar-btn wb-toolbar-btn--danger"
+                      className="wb-toolbar-btn wb-toolbar-btn--danger wb-dsh-cancel-btn"
                       data-dsh-cancel-btn=""
-                      style={{ flexShrink: 0, height: 22, padding: '0 7px', fontSize: 11 }}
                       onClick={event => {
                         event.stopPropagation();
                         if (!capabilities.canCancelDshTurn) return;
@@ -1333,8 +1333,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </div>
               ) : null}
               {data.dshTurnState === 'error' ? (
-                <div className="wb-dsh-error-panel nodrag nopan" data-dsh-error-panel="" style={{ margin: '6px 0', padding: '8px 10px', borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca' }}>
-                  <p role="alert" style={{ margin: '0 0 6px', color: '#991b1b', fontSize: 12, lineHeight: 1.45, wordBreak: 'break-word' }}>
+                <div className="wb-dsh-error-panel nodrag nopan" data-dsh-error-panel="" style={{ margin: '6px 0', padding: '8px 10px', borderRadius: 8, background: 'var(--color-status-danger-tint)', border: '1px solid color-mix(in oklab, var(--color-status-danger) 38%, transparent)' }}>
+                  <p role="alert" style={{ margin: '0 0 6px', color: 'var(--color-status-danger)', fontSize: 12, lineHeight: 1.45, wordBreak: 'break-word' }}>
                     {data.dshTurnError || '执行异常结束'}
                   </p>
                   {canMutate ? (

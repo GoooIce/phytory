@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
 import { useWorkbench } from '../store.ts';
+import { isImeComposing } from '../lib/a11y.ts';
 import { KIND_LABEL } from './node-meta.ts';
 
 export interface CanvasQuickSearchProps {
@@ -126,6 +127,7 @@ export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: 
       onClick={event => { if (event.target === event.currentTarget) onClose(); }}
       onKeyDown={event => {
         event.stopPropagation();
+        if (isImeComposing(event)) return;
         if (event.key === 'ArrowDown') {
           event.preventDefault();
           setActiveIndex(idx => (items.length ? (idx + 1) % items.length : 0));

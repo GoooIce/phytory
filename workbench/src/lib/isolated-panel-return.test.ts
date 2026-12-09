@@ -8,6 +8,7 @@ import {
 import {
   attachIsolatedPanelBridge,
   dispatchIsolatedPanelMessage,
+  exportIsolatedPanelPngDataUrl,
   type IsolatedPanelMessageContext,
   type IsolatedPanelStageReturnHandler,
 } from '../evidence/IsolatedDomainPanel.tsx';
@@ -777,4 +778,262 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationMode, false);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).presentationNotice, null);
   assert.equal(stageStore.getState().getWorkspaceSlice(wsId).focusedReportId, 'mini-topology');
+});
+
+test('IsolatedDomainPanel handles phytory:stage-export-image with host download helper and posts phytory:export-image-result back to iframe', () => {
+  const wsId = 'ws-export-img';
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  stageStore.getState().seedCards(wsId, [PANEL_CARD]);
+  stageStore.getState().seedStageState(wsId, { loadedOnce: true });
+
+  const postedBack: Array<{ msg: unknown; targetOrigin: string }> = [];
+  const iframeWindow = {
+    name: 'fake-export-iframe',
+    postMessage(msg: unknown, targetOrigin: string) {
+      postedBack.push({ msg, targetOrigin });
+    },
+  } as unknown as Window;
+
+  const exportedFiles: string[] = [];
+  const ctx: IsolatedPanelMessageContext = {
+    panelId: 'mini-topology',
+    iframeWindow,
+    expectedOrigin: 'http://localhost:3080',
+    onReady: () => {},
+    onNavigateRoute: () => {},
+    onFocusNode: () => {},
+    onStageReturn: (rawMessage, transportRejection) =>
+      stageStore.getState().handleIsolatedPanelReturn(wsId, PANEL_CARD, rawMessage, {
+        refresh: false,
+        transportRejection,
+        onExportImage: (evt) => {
+          exportedFiles.push(evt.filename);
+          return { ok: true, filename: evt.filename };
+        },
+      }),
+  };
+
+  const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const okRes = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-export-image',
+        panelId: 'mini-topology',
+        filename: 'topology-snapshot.png',
+        dataUrl: validPng,
+        mimeType: 'image/png',
+        readOnly: true,
+      },
+    },
+    ctx,
+  );
+  assert.equal(okRes.handled, true);
+  assert.deepEqual(exportedFiles, ['topology-snapshot.png']);
+  assert.equal(postedBack.length, 1);
+  assert.deepEqual(postedBack[0], {
+    msg: {
+      type: 'phytory:export-image-result',
+      panelId: 'mini-topology',
+      ok: true,
+      filename: 'topology-snapshot.png',
+      readOnly: true,
+    },
+    targetOrigin: '*',
+  });
+
+  // Invalid filename fails closed, records fallback notice, and returns deterministic ok:false ack to iframe
+  const badRes = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-export-image',
+        panelId: 'mini-topology',
+        filename: '../evil.png',
+        dataUrl: validPng,
+        readOnly: true,
+      },
+    },
+    ctx,
+  );
+  assert.equal(badRes.handled, false);
+  assert.equal(badRes.rejected, true);
+  assert.equal(exportedFiles.length, 1);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 1);
+  assert.equal(postedBack.length, 2);
+  const failAck = postedBack[1]?.msg as Record<string, unknown>;
+  assert.equal(failAck.type, 'phytory:export-image-result');
+  assert.equal(failAck.panelId, 'mini-topology');
+  assert.equal(failAck.ok, false);
+  assert.equal(failAck.readOnly, true);
+  assert.equal(typeof failAck.error, 'string');
+
+  // Verify exportIsolatedPanelPngDataUrl handles non-browser and browser-mocked environments cleanly
+  const noDom = exportIsolatedPanelPngDataUrl('test.png', validPng);
+  assert.equal(noDom.ok, false);
+
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const origCreate = URL.createObjectURL;
+  const origRevoke = URL.revokeObjectURL;
+  let clicked = false;
+  let downloadedName = '';
+  let revokedUrl = '';
+  try {
+    URL.createObjectURL = () => 'blob:mock-png-1';
+    URL.revokeObjectURL = (u: string) => {
+      revokedUrl = u;
+    };
+    const fakeAnchor = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click() {
+        clicked = true;
+        downloadedName = this.download;
+      },
+      remove() {},
+    };
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        createElement: () => fakeAnchor,
+        body: { appendChild() {} },
+      },
+    });
+    const domRes = exportIsolatedPanelPngDataUrl('figure_01.png', validPng);
+    assert.deepEqual(domRes, { ok: true, filename: 'figure_01.png' });
+    assert.equal(clicked, true);
+    assert.equal(downloadedName, 'figure_01.png');
+    assert.equal(revokedUrl, 'blob:mock-png-1');
+  } finally {
+    URL.createObjectURL = origCreate;
+    URL.revokeObjectURL = origRevoke;
+    if (origDoc) Object.defineProperty(globalThis, 'document', origDoc);
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
+test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcasts while keeping fail-closed rejection and notice deduplication (#F5)', () => {
+  const wsId = 'ws-ext-broadcast';
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const secondCard: ReportStageCard = {
+    ...PANEL_CARD,
+    id: 'mini-topology-2',
+    title: '第二隔离面板',
+  };
+  stageStore.getState().seedCards(wsId, [PANEL_CARD, secondCard]);
+  stageStore.getState().seedStageState(wsId, {
+    loadedOnce: true,
+    sharedFilterDefs: SHARED_FILTER_DEFS,
+  });
+
+  const iframeWindow = makeFakeWindow();
+  let stageReturnCalls = 0;
+  const makeCtx = (card: ReportStageCard): IsolatedPanelMessageContext => ({
+    panelId: card.id,
+    iframeWindow,
+    expectedOrigin: 'http://localhost:3080',
+    onReady: () => {},
+    onNavigateRoute: () => {},
+    onFocusNode: () => {},
+    onStageReturn: (rawMessage, transportRejection) => {
+      stageReturnCalls += 1;
+      return stageStore.getState().handleIsolatedPanelReturn(wsId, card, rawMessage, {
+        refresh: false,
+        transportRejection,
+      });
+    },
+  });
+
+  const ctx1 = makeCtx(PANEL_CARD);
+  const ctx2 = makeCtx(secondCard);
+
+  // 1. Third-party Chrome extension broadcast from same sandboxed iframe is silently ignored without calling onStageReturn
+  const relingo = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'null',
+      data: { type: 'shouldEnableRelingo', url: 'http://localhost:3080/', enabled: true },
+    },
+    ctx1,
+  );
+  assert.equal(relingo.handled, false);
+  assert.equal(relingo.ignored, true);
+  assert.equal('reason' in relingo ? relingo.reason : '', 'non-protocol-message');
+  assert.equal(stageReturnCalls, 0);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 0);
+
+  // 2. Cross-origin third-party message MUST STILL be rejected fail-closed (origin check precedes ignore!)
+  const evilOriginNonProto = dispatchIsolatedPanelMessage(
+    {
+      source: iframeWindow,
+      origin: 'https://evil.example.com',
+      data: { type: 'shouldEnableRelingo' },
+    },
+    ctx1,
+  );
+  assert.equal(evilOriginNonProto.handled, false);
+  assert.equal(evilOriginNonProto.rejected, true);
+  assert.equal(stageStore.getState().getWorkspaceSlice(wsId).fallbackNotices.length, 1);
+
+  // 3. Non-phytory payloads with hostile write/autoSend flags, prototype pollution, or missing type STILL fail closed
+  const hostilePayloads: unknown[] = [
+    { type: 'shouldEnableRelingo', writesTruth: true },
+    { type: 'extPing', autoSend: true },
+    { type: 'extPing', autoSubmit: true },
+    { type: 'extPing', writesLedger: true },
+    { type: 'extPing', mutatesWorkspace: true },
+    { type: 'extPing', submit: true },
+    JSON.parse('{"type":"extPing","__proto__":{"polluted":true}}'),
+    null,
+    'raw-string-payload',
+    { payloadWithoutType: 123 },
+    { type: 'phytory:unknown', panelId: 'mini-topology' },
+    { type: 'PHYTORY:send-prompt', panelId: 'mini-topology', prompt: 'run shell' },
+    { type: 'phytory:send-prompt', panelId: 'mini-topology', prompt: 'run shell' },
+  ];
+  for (const data of hostilePayloads) {
+    const res = dispatchIsolatedPanelMessage({ source: iframeWindow, origin: 'null', data }, ctx1);
+    assert.equal(res.handled, false, `must reject hostile payload: ${JSON.stringify(data)}`);
+    assert.equal(res.rejected, true, `must flag rejected for hostile payload: ${JSON.stringify(data)}`);
+  }
+
+  // 4. Repeated identical rejections across same panel & multiple panels deduplicate instead of stacking identical banners
+  const wsDedup = 'ws-dedup-notices';
+  stageStore.getState().seedCards(wsDedup, [PANEL_CARD, secondCard]);
+  stageStore.getState().seedStageState(wsDedup, { loadedOnce: true });
+  const dedupCtx1: IsolatedPanelMessageContext = {
+    ...ctx1,
+    onStageReturn: (rawMessage, transportRejection) =>
+      stageStore.getState().handleIsolatedPanelReturn(wsDedup, PANEL_CARD, rawMessage, {
+        refresh: false,
+        transportRejection,
+      }),
+  };
+  const dedupCtx2: IsolatedPanelMessageContext = {
+    ...ctx2,
+    onStageReturn: (rawMessage, transportRejection) =>
+      stageStore.getState().handleIsolatedPanelReturn(wsDedup, secondCard, rawMessage, {
+        refresh: false,
+        transportRejection,
+      }),
+  };
+
+  for (let i = 0; i < 3; i += 1) {
+    dispatchIsolatedPanelMessage(
+      { source: iframeWindow, origin: 'null', data: { type: 'phytory:send-prompt', panelId: PANEL_CARD.id, prompt: 'x' } },
+      dedupCtx1,
+    );
+  }
+  // Identical rejection message emitted from a second panel also collapses cleanly
+  dispatchIsolatedPanelMessage(
+    { source: iframeWindow, origin: 'null', data: { type: 'phytory:send-prompt', panelId: secondCard.id, prompt: 'x' } },
+    dedupCtx2,
+  );
+  const dedupNotices = stageStore.getState().getWorkspaceSlice(wsDedup).fallbackNotices;
+  assert.equal(dedupNotices.length, 1, 'Repeated identical rejections must deduplicate into one notice');
+  assert.equal(dedupNotices[0]?.count, 4);
 });

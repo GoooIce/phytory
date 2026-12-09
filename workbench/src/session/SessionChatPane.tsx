@@ -7,6 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
+import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
@@ -110,6 +111,12 @@ export interface SessionChatPaneProps {
   initialQuickTaskId?: string | null;
   /** Optional initial open state for the Local Redaction Gate preview modal (SSR / UI tests). */
   initialPendingRedactionOpen?: boolean;
+  /** Optional initial streaming state (SSR / UI tests). */
+  initialSending?: boolean;
+  /** Optional initial streaming new-session confirmation state (SSR / UI tests). */
+  initialConfirmNewWhileStreaming?: boolean;
+  /** Optional initial overflow menu open state (SSR / UI tests). */
+  initialMoreOpen?: boolean;
 }
 
 interface PendingSessionRedactionMeta {
@@ -470,10 +477,16 @@ export function SessionChatPane({
   initialRedactionGateEnabled = false,
   initialQuickTaskId = null,
   initialPendingRedactionOpen = false,
+  initialSending = false,
+  initialConfirmNewWhileStreaming = false,
+  initialMoreOpen = false,
 }: SessionChatPaneProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
   const slice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
+  const lockedTitleBySession = useSessionStageStore((state) => state.lockedTitleBySession);
+  const setSessionTitleLocked = useSessionStageStore((state) => state.setSessionTitleLocked);
+  const toggleSessionTitleLocked = useSessionStageStore((state) => state.toggleSessionTitleLocked);
   const focusReport = useSessionStageStore((state) => state.focusReport);
   const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
   const removeCitedReport = useSessionStageStore((state) => state.removeCitedReport);
@@ -506,19 +519,19 @@ export function SessionChatPane({
   const [loadingLog, setLoadingLog] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Editable session title & title lock
+  // Editable session title & title lock (lock state persists in useSessionStageStore across Canvas ⇄ Session switches)
   const [customTitleBySession, setCustomTitleBySession] = useState<Record<string, string>>({});
-  const [lockedTitleBySession, setLockedTitleBySession] = useState<Record<string, boolean>>({});
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(initialMoreOpen);
+  const [confirmNewWhileStreaming, setConfirmNewWhileStreaming] = useState(initialConfirmNewWhileStreaming);
 
   // Live streaming & Runtime Host Approval state
   const [draft, setDraft] = useState(initialDraft);
   const [stageCtxPreviewOpen, setStageCtxPreviewOpen] = useState(initialStageContextPreviewOpen);
   const [pendingQuickTaskId, setPendingQuickTaskId] = useState<string | null>(initialQuickTaskId);
   const [manualRedactionGate, setManualRedactionGate] = useState(initialRedactionGateEnabled);
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useState(initialSending);
   const [streamText, setStreamText] = useState('');
   const [activeToolHint, setActiveToolHint] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -548,8 +561,11 @@ export function SessionChatPane({
   const [popupDismissed, setPopupDismissed] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const moreWrapRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const composingRef = useRef(false);
+  const titleComposingRef = useRef(false);
   const activeTurnRef = useRef<SessionTurnController | null>(null);
 
   // Load presets & model catalog (matching CanvasToolbar ADR-0010 channel sync)
@@ -847,7 +863,7 @@ export function SessionChatPane({
     setEditingTitle(false);
     if (!clean) return;
     setCustomTitleBySession((prev) => ({ ...prev, [activeSessionKey]: clean }));
-    setLockedTitleBySession((prev) => ({ ...prev, [activeSessionKey]: true }));
+    setSessionTitleLocked(activeSessionKey, true);
     if (sessionId) {
       try {
         await renameRuntimeSession(sessionId, clean);
@@ -855,7 +871,49 @@ export function SessionChatPane({
     }
   };
 
-  const handleNewSession = () => {
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      const wrap = moreWrapRef.current;
+      if (!wrap) return;
+      if (!event.composedPath().includes(wrap)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMoreOpen(false);
+      moreTriggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [moreOpen]);
+
+  useEffect(() => {
+    if (!sending) {
+      setConfirmNewWhileStreaming(false);
+    }
+  }, [sending]);
+
+  useEffect(() => {
+    if (!confirmNewWhileStreaming) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setConfirmNewWhileStreaming(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmNewWhileStreaming]);
+
+  const executeResetNewSession = () => {
+    setConfirmNewWhileStreaming(false);
     void activeTurnRef.current?.cancel();
     activeTurnRef.current = null;
     setSending(false);
@@ -869,6 +927,14 @@ export function SessionChatPane({
     setSessionData(buildSessionViewData('', null));
     setHostSessionMeta(null);
     onSelectSession(null);
+  };
+
+  const handleNewSession = () => {
+    if (sending && !confirmNewWhileStreaming) {
+      setConfirmNewWhileStreaming(true);
+      return;
+    }
+    executeResetNewSession();
   };
 
   const handleSelectSessionPreset = (nextPresetId: string) => {
@@ -1050,7 +1116,7 @@ export function SessionChatPane({
       setStreamText('');
       setStreamingMount(null);
       setActiveToolHint(null);
-      feedEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+      feedEndRef.current?.scrollIntoView?.({ behavior: preferredScrollBehavior(), block: 'end' });
     }
   };
 
@@ -1160,7 +1226,7 @@ export function SessionChatPane({
   };
 
   const handleTextareaKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing || composingRef.current || event.keyCode === 229) return;
+    if (isImeComposing(event, composingRef.current)) return;
     const itemCount = popupKind === 'slash' ? slashFlatItems.length : popupKind === 'mention' ? mentionCandidates.length : 0;
 
     if (popupKind && itemCount > 0) {
@@ -1243,9 +1309,21 @@ export function SessionChatPane({
                   value={titleDraft}
                   autoFocus
                   onChange={(e) => setTitleDraft(e.currentTarget.value)}
+                  onCompositionStart={() => { titleComposingRef.current = true; }}
+                  onCompositionEnd={() => { titleComposingRef.current = false; }}
                   onBlur={() => { void handleSaveTitle(); }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Escape') setEditingTitle(false);
+                    if (isImeComposing(e, titleComposingRef.current)) {
+                      if (e.key === 'Enter') e.preventDefault();
+                      return;
+                    }
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveTitle();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditingTitle(false);
+                    }
                   }}
                 />
               </form>
@@ -1272,10 +1350,7 @@ export function SessionChatPane({
                     ? (isEn ? 'Title locked (click to unlock)' : '标题已锁定（点击解锁）')
                     : (isEn ? 'Title unlocked (click to lock)' : '标题未锁定（点击锁定）')}
                   title={isTitleLocked ? '标题锁定：阻止自动命名覆盖' : '点击锁定当前标题'}
-                  onClick={() => setLockedTitleBySession((prev) => ({
-                    ...prev,
-                    [activeSessionKey]: !prev[activeSessionKey],
-                  }))}
+                  onClick={() => toggleSessionTitleLocked(activeSessionKey)}
                 >
                   <Icon name={isTitleLocked ? 'lock' : 'unlock'} size={12} />
                 </button>
@@ -1287,12 +1362,15 @@ export function SessionChatPane({
         <div className="wb-session-chat-head-actions">
           <button
             type="button"
-            className="wb-report-foot-btn"
+            className={`wb-report-foot-btn${sending && confirmNewWhileStreaming ? ' is-danger' : ''}`}
             data-session-chat-new=""
+            data-session-chat-new-confirming={sending && confirmNewWhileStreaming ? 'true' : undefined}
             disabled={writeBlocked}
             onClick={handleNewSession}
           >
-            {isEn ? '+ New' : '+ 新会话'}
+            {sending && confirmNewWhileStreaming
+              ? (isEn ? 'Confirm stop & new' : '确认中断并新建')
+              : (isEn ? '+ New' : '+ 新会话')}
           </button>
           <button
             type="button"
@@ -1322,8 +1400,9 @@ export function SessionChatPane({
               ? (isEn ? 'On Canvas · View' : '已在画布 · 查看')
               : (isEn ? 'To Canvas' : '发送到画布')}
           </button>
-          <div className="wb-session-chat-more-wrap">
+          <div ref={moreWrapRef} className="wb-session-chat-more-wrap">
             <button
+              ref={moreTriggerRef}
               type="button"
               className="wb-report-foot-btn"
               data-session-chat-more=""
@@ -1368,6 +1447,38 @@ export function SessionChatPane({
             ) : null}
           </div>
         </div>
+        {sending && confirmNewWhileStreaming ? (
+          <div
+            className="wb-session-stream-guard"
+            role="alertdialog"
+            aria-label={isEn ? 'Confirm interrupting active reply' : '边界确认：中断正在生成的回复'}
+            data-session-new-streaming-guard=""
+          >
+            <span className="wb-session-stream-guard-copy">
+              {isEn
+                ? 'A reply is still streaming. Interrupt it and start a new session?'
+                : '当前回复仍在流式生成，确认中断并开启新会话？'}
+            </span>
+            <div className="wb-session-stream-guard-actions">
+              <button
+                type="button"
+                className="wb-report-foot-btn is-danger"
+                data-session-new-streaming-confirm=""
+                onClick={executeResetNewSession}
+              >
+                {isEn ? 'Confirm stop & new' : '确认中断并新建'}
+              </button>
+              <button
+                type="button"
+                className="wb-report-foot-btn"
+                data-session-new-streaming-cancel=""
+                onClick={() => setConfirmNewWhileStreaming(false)}
+              >
+                {isEn ? 'Keep streaming' : '继续生成'}
+              </button>
+            </div>
+          </div>
+        ) : null}
       </header>
 
       {/* Linear message feed */}
@@ -1852,7 +1963,7 @@ export function SessionChatPane({
                       className="wb-slash-bind-btn"
                       data-slash-open-settings={skill.name}
                       onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => useWorkbench.getState().setRoute('aux')}
+                      onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
                     >
                       {isEn ? 'Bind dataset' : '数据集绑定'}
                     </button>
@@ -1943,7 +2054,7 @@ export function SessionChatPane({
           />
 
           <div className="wb-session-composer-toolbar" data-session-composer-toolbar="">
-            <div className="wb-session-composer-controls">
+            <div className="wb-session-composer-row wb-session-composer-row--primary" data-session-composer-row="primary">
               <button
                 type="button"
                 className="wb-session-trigger-btn"
@@ -1994,7 +2105,9 @@ export function SessionChatPane({
                   onSelectQuickTask={handlePickSessionQuickTask}
                 />
               ) : null}
+            </div>
 
+            <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">
               <ExecutionChannelPicker
                 catalog={catalog}
                 modelId={normalizedModel}
@@ -2020,28 +2133,28 @@ export function SessionChatPane({
                 disabled={writeBlocked}
                 onToggle={() => setManualRedactionGate((prev) => !prev)}
               />
-            </div>
 
-            {sending ? (
-              <button
-                type="button"
-                className="wb-session-send-btn is-stop"
-                data-session-chat-stop=""
-                onClick={() => { void handleStopStream(); }}
-              >
-                {isEn ? 'Stop' : '停止'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="wb-session-send-btn"
-                data-session-chat-send=""
-                disabled={writeBlocked || !draft.trim()}
-                onClick={() => { void handleSend(); }}
-              >
-                {isEn ? 'Send' : '发送'}
-              </button>
-            )}
+              {sending ? (
+                <button
+                  type="button"
+                  className="wb-session-send-btn is-stop wb-session-send-btn--end"
+                  data-session-chat-stop=""
+                  onClick={() => { void handleStopStream(); }}
+                >
+                  {isEn ? 'Stop' : '停止'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="wb-session-send-btn wb-session-send-btn--end"
+                  data-session-chat-send=""
+                  disabled={writeBlocked || !draft.trim()}
+                  onClick={() => { void handleSend(); }}
+                >
+                  {isEn ? 'Send' : '发送'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

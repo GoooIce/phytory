@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSharedCanvasesHandler } from '../../dsh/shared-canvases.mjs';
 
-test('createCanvas auto-inherits valid default workspace, prompts when missing (even if onboarding dismissed), and never double-triggers', async (t) => {
+test('createCanvas auto-inherits valid default workspace and lands directly on empty canvas without auto-prompting when missing (#F8)', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'workspace-init-gate-'));
   t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -120,7 +120,7 @@ test('createCanvas auto-inherits valid default workspace, prompts when missing (
   assert.equal(getDefaultWorkspaceId(), 'ws-remaining');
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
-  // 3. No workspaces & onboarding previously dismissed -> STILL opens workspaceInitPrompt on explicit createCanvas
+  // 3. No workspaces & onboarding previously dismissed -> lands directly on empty canvas with NO auto workspaceInitPrompt (#F8 Push Right)
   hostWorkspaces = [];
   await setDefaultWorkspaceId(null);
   await setWorkspaceOnboardingDismissed(true);
@@ -129,11 +129,9 @@ test('createCanvas auto-inherits valid default workspace, prompts when missing (
   const emptyWsCanvasId = await useWorkbench.getState().createCanvas('无工作区新建画布');
   assert.ok(emptyWsCanvasId);
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt?.mode, 'bind');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt?.command, 'init-workspace');
-  assert.match(useWorkbench.getState().workspaceInitPrompt?.reason ?? '', /工作区/);
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
-  // 4. Workspaces exist but no default workspace set -> opens bind prompt on createCanvas
+  // 4. Workspaces exist but no default workspace set -> lands directly on empty canvas without opening bind modal (#F8)
   hostWorkspaces = [{ workspaceId: 'ws-1', title: '项目工作区', sessionIds: [] }];
   await setDefaultWorkspaceId(null);
   useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null });
@@ -141,8 +139,7 @@ test('createCanvas auto-inherits valid default workspace, prompts when missing (
   const noDefaultCanvasId = await useWorkbench.getState().createCanvas('未设默认画布');
   assert.ok(noDefaultCanvasId);
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt?.mode, 'bind');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt?.command, 'init-workspace');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
   // 5. Never double-trigger when called from WorkspaceInitDialog (skipWorkspaceInitPrompt / active prompt)
   const existingPrompt = {
@@ -187,7 +184,7 @@ test('createCanvas auto-inherits valid default workspace, prompts when missing (
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 0, 'subscription must clean up after ready');
 
-  // 8. 'loading' -> 'ready' with no default workspace -> opens bind prompt and unsubscribes
+  // 8. 'loading' -> 'ready' with no default workspace -> clears stale workspace, stays prompt-free (#F8), and unsubscribes
   hostPhase = 'loading';
   hostWorkspaces = [];
   await setDefaultWorkspaceId(null);
@@ -201,8 +198,7 @@ test('createCanvas auto-inherits valid default workspace, prompts when missing (
   hostPhase = 'ready';
   emitWorkspaceChange();
   assert.equal(useWorkbench.getState().phytoryWorkspaceId, null);
-  assert.equal(useWorkbench.getState().workspaceInitPrompt?.mode, 'bind');
-  assert.equal(useWorkbench.getState().workspaceInitPrompt?.command, 'init-workspace');
+  assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 0);
 
   // 9. 'loading' -> user switches away to another project before 'ready' -> unsubscribes without mutating new canvas

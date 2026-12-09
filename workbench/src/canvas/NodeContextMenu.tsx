@@ -1,4 +1,5 @@
 import { writeClipboardText } from '../lib/browser-compat.ts';
+import { isImeComposing } from '../lib/a11y.ts';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useWorkbench, updateCanvasProject } from '../store.ts';
 import { Icon } from './icons.tsx';
@@ -41,6 +42,26 @@ import {
 
 const MENU_WIDTH = 220;
 const MENU_HEIGHT = 340;
+const MENU_VIEWPORT_MARGIN = 8;
+
+export function clampContextMenuPosition(
+  x: number,
+  y: number,
+  menuWidth: number,
+  menuHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  margin = MENU_VIEWPORT_MARGIN,
+): { left: number; top: number } {
+  const safeW = menuWidth > 0 ? menuWidth : MENU_WIDTH;
+  const safeH = menuHeight > 0 ? menuHeight : MENU_HEIGHT;
+  const maxLeft = Math.max(margin, viewportWidth - safeW - margin);
+  const maxTop = Math.max(margin, viewportHeight - safeH - margin);
+  return {
+    left: Math.max(margin, Math.min(x, maxLeft)),
+    top: Math.max(margin, Math.min(y, maxTop)),
+  };
+}
 
 export function NodeContextMenu({
   onOpenDrawer,
@@ -118,14 +139,14 @@ export function NodeContextMenu({
 
   useLayoutEffect(() => {
     if (menu === null || nodeId === null) return;
-    const canvas = ref.current?.parentElement;
-    const width = canvas?.clientWidth ?? window.innerWidth;
-    const height = canvas?.clientHeight ?? window.innerHeight;
-    setPosition({
-      left: Math.max(8, Math.min(menu.x, width - (ref.current?.offsetWidth ?? MENU_WIDTH) - 8)),
-      top: Math.max(8, Math.min(menu.y, height - (ref.current?.offsetHeight ?? MENU_HEIGHT) - 8)),
-    });
-  }, [menu, nodeId]);
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const measuredW = ref.current?.offsetWidth || MENU_WIDTH;
+    const measuredH = ref.current?.offsetHeight || MENU_HEIGHT;
+    setPosition(
+      clampContextMenuPosition(menu.x, menu.y, measuredW, measuredH, viewportW, viewportH),
+    );
+  }, [menu, nodeId, titleEditorMode, overridePickerOpen]);
 
   useEffect(() => {
     if (menu === null || nodeId === null) return;
@@ -360,7 +381,7 @@ export function NodeContextMenu({
                 onCompositionEnd={() => { titleComposingRef.current = false; }}
                 onKeyDown={(event) => {
                   event.stopPropagation();
-                  if (event.nativeEvent.isComposing || titleComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (isImeComposing(event, titleComposingRef.current)) return;
                   if (event.key === 'Enter') {
                     event.preventDefault();
                     commitTitlePanel();
@@ -458,7 +479,7 @@ export function NodeContextMenu({
                 onCompositionEnd={() => { titleComposingRef.current = false; }}
                 onKeyDown={(event) => {
                   event.stopPropagation();
-                  if (event.nativeEvent.isComposing || titleComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (isImeComposing(event, titleComposingRef.current)) return;
                   if (event.key === 'Enter') {
                     event.preventDefault();
                     commitTitlePanel();
@@ -545,7 +566,7 @@ export function NodeContextMenu({
                 onCompositionEnd={() => { titleComposingRef.current = false; }}
                 onKeyDown={(event) => {
                   event.stopPropagation();
-                  if (event.nativeEvent.isComposing || titleComposingRef.current || event.nativeEvent.keyCode === 229) return;
+                  if (isImeComposing(event, titleComposingRef.current)) return;
                   if (event.key === 'Enter') {
                     event.preventDefault();
                     commitTitlePanel();
@@ -729,17 +750,6 @@ export function NodeContextMenu({
           </button>
         </>
       ) : null}
-      {capabilities.canOpenSession && typeof sessionId === 'string' ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-open-dsh=""
-          onClick={run(() => openDshSession(sessionId), false)}
-        >
-          <Icon name="link" /><span>在对话会话中打开</span>
-        </button>
-      ) : null}
       <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => focusNode(node.id))}>
         <Icon name="fit" /><span>居中聚焦</span>
       </button>
@@ -895,13 +905,36 @@ export function NodeContextMenu({
         type="button"
         role="menuitem"
         className="wb-menu-item"
+        data-workbench-menu-copy=""
         onClick={run(() => {
           const text = node.data.response || node.data.question || node.data.linkUrl;
-          if (text !== '') void writeClipboardText(text).catch(() => {});
+          if (text !== '') {
+            void writeClipboardText(text)
+              .then(() => {
+                notify('info', locale === 'en' ? 'Copied to clipboard' : '已复制到剪贴板');
+              })
+              .catch(() => {
+                notify('error', locale === 'en' ? 'Copy failed' : '复制失败');
+              });
+          }
         })}
       >
         <Icon name="copy-clipboard" /><span>复制内容</span>
       </button>
+      {capabilities.canOpenSession && typeof sessionId === 'string' ? (
+        <>
+          <div className="wb-menu-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-menu-item wb-menu-item--secondary"
+            data-workbench-menu-open-dsh=""
+            onClick={run(() => openDshSession(sessionId), false)}
+          >
+            <Icon name="link" /><span>{locale === 'en' ? 'Open in host chat' : '在原生宿主对话打开'}</span>
+          </button>
+        </>
+      ) : null}
       {capabilities.canToggleArchive || capabilities.canDelete ? (
         <>
           {capabilities.canToggleArchive ? (

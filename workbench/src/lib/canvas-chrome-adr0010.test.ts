@@ -124,7 +124,7 @@ const harnessPromise = loadPortalAwareTsxHarness(`
       ready: true,
       error: null,
       projectRecovery: null,
-      route: 'aux',
+      route: 'canvas',
       source: 'project',
       projectId: 'proj-header-chip',
       projectName: '耐盐基因分析画布',

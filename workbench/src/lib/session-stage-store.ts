@@ -32,6 +32,7 @@ import {
   type WorkspaceReportsListResult,
   type WorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
+import { exportIsolatedPanelPngDataUrl } from './isolated-panel-export.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   MAX_CITED_REPORTS,
@@ -523,6 +524,7 @@ export function createSessionStageStore(
 
   return create<SessionStageStoreState>((set, get) => ({
     byWorkspace: {},
+    lockedTitleBySession: {},
     lastCanvasHandoff: null,
 
     getWorkspaceSlice(workspaceId) {
@@ -1107,24 +1109,54 @@ export function createSessionStageStore(
     },
 
     recordFallbackNotice(workspaceId, notice) {
-      const entry: StageFallbackNotice = {
+      const now = nowFn();
+      const baseEntry: StageFallbackNotice = {
         id: nextStageId('stage-notice'),
         message: notice.message,
         ...(notice.action ? { action: notice.action } : {}),
-        at: nowFn(),
+        ...(notice.panelId ? { panelId: notice.panelId } : {}),
+        ...(notice.dedupeKey ? { dedupeKey: notice.dedupeKey } : {}),
+        count: 1,
+        at: now,
       };
-      set((state) => updateSlice(state, workspaceId, (prev) => ({
-        ...prev,
-        fallbackNotices: [...prev.fallbackNotices, entry].slice(-MAX_FALLBACK_NOTICES),
-      })));
-      return entry;
+      let resolvedEntry: StageFallbackNotice = baseEntry;
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        const matchIdx = prev.fallbackNotices.findIndex((existing) =>
+          (baseEntry.dedupeKey && existing.dedupeKey === baseEntry.dedupeKey)
+          || (existing.message === baseEntry.message && (existing.action ?? '') === (baseEntry.action ?? '')),
+        );
+        if (matchIdx >= 0) {
+          const existing = prev.fallbackNotices[matchIdx];
+          const updated: StageFallbackNotice = {
+            ...existing,
+            ...baseEntry,
+            id: existing.id,
+            count: (existing.count ?? 1) + 1,
+          };
+          resolvedEntry = updated;
+          const next = prev.fallbackNotices.filter((_, idx) => idx !== matchIdx);
+          next.push(updated);
+          return {
+            ...prev,
+            fallbackNotices: next.slice(-MAX_FALLBACK_NOTICES),
+          };
+        }
+        return {
+          ...prev,
+          fallbackNotices: [...prev.fallbackNotices, baseEntry].slice(-MAX_FALLBACK_NOTICES),
+        };
+      }));
+      return resolvedEntry;
     },
 
     handleIsolatedPanelReturn(workspaceId, card, rawMessage, options = {}): HandleIsolatedPanelReturnResult {
       const isEn = options.locale === 'en';
+      const noticePanelId = options.transportRejection?.panelId?.trim() || options.panelId?.trim() || card.id;
       const rejectWithNotice = (type: string, error: string, customMessage?: string): HandleIsolatedPanelReturnResult => {
         const notice = get().recordFallbackNotice(workspaceId, {
           action: type,
+          panelId: noticePanelId,
+          dedupeKey: `${noticePanelId}::${type}::${error}`,
           message: customMessage ?? (
             isEn
               ? `Blocked unsafe isolated panel message (${type}): ${error}`
@@ -1244,6 +1276,13 @@ export function createSessionStageStore(
         return { handled: true, event: verified };
       }
 
+      if (verified.type === 'phytory:stage-export-image') {
+        const exportResult = options.onExportImage
+          ? options.onExportImage(verified)
+          : exportIsolatedPanelPngDataUrl(verified.filename, verified.dataUrl);
+        return { handled: true, event: verified, exportResult };
+      }
+
       // phytory:stage-send-canvas
       const snapshotCard = buildCardFromIsolatedPanelSendCanvas(card, verified, get().getWorkspaceSlice(workspaceId));
       if (!snapshotCard) {
@@ -1285,11 +1324,16 @@ export function createSessionStageStore(
         const explicitId = typeof options?.reportId === 'string' && options.reportId.trim()
           ? options.reportId.trim()
           : null;
-        let nextFocusedId = explicitId ?? prev.focusedReportId;
+        const validFocusedId = prev.focusedReportId && prev.cards.some((c) => c.id === prev.focusedReportId)
+          ? prev.focusedReportId
+          : null;
+        let nextFocusedId = explicitId ?? validFocusedId;
         if (!nextFocusedId) {
           const visible = resolveVisibleStageCards(prev);
-          nextFocusedId = selectPrimaryPresentationCardId(visible)
-            ?? selectPrimaryPresentationCardId(prev.cards);
+          nextFocusedId = selectPrimaryPresentationCardId(visible);
+        }
+        if (!nextFocusedId) {
+          return prev;
         }
         const target = nextFocusedId ? prev.cards.find((c) => c.id === nextFocusedId) : null;
         const shouldResetCategory = target ? !cardMatchesStageCategory(target, prev.category) : false;
@@ -1598,6 +1642,28 @@ export function createSessionStageStore(
       set({ lastCanvasHandoff: null });
     },
 
+    setSessionTitleLocked(sessionKey, locked) {
+      const key = typeof sessionKey === 'string' && sessionKey.trim() ? sessionKey.trim() : '__new__';
+      set((state) => {
+        if (Boolean(state.lockedTitleBySession[key]) === locked) return state;
+        const next = { ...state.lockedTitleBySession };
+        if (locked) next[key] = true;
+        else delete next[key];
+        return { lockedTitleBySession: next };
+      });
+    },
+
+    toggleSessionTitleLocked(sessionKey) {
+      const key = typeof sessionKey === 'string' && sessionKey.trim() ? sessionKey.trim() : '__new__';
+      set((state) => {
+        const nextLocked = !state.lockedTitleBySession[key];
+        const next = { ...state.lockedTitleBySession };
+        if (nextLocked) next[key] = true;
+        else delete next[key];
+        return { lockedTitleBySession: next };
+      });
+    },
+
     reset() {
       for (const batch of pendingRefreshBatches.values()) {
         if (batch.timer !== null) {
@@ -1615,7 +1681,7 @@ export function createSessionStageStore(
       inFlightQueryByKey.clear();
       replayGenerationByWorkspace.clear();
       dictQueryGenerationByWorkspace.clear();
-      set({ byWorkspace: {}, lastCanvasHandoff: null });
+      set({ byWorkspace: {}, lockedTitleBySession: {}, lastCanvasHandoff: null });
     },
   }));
 }

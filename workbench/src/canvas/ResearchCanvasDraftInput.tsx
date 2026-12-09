@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useWorkbench } from '../store.ts';
+import { isImeComposing } from '../lib/a11y.ts';
 import {
   inspectCanvasDraft,
   isInlineThoughtDraft,
@@ -940,7 +941,7 @@ export function ResearchCanvasDraftInput({
             setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
           }}
           onKeyDown={event => {
-            const isIme = event.nativeEvent.isComposing || composing.current || event.nativeEvent.keyCode === 229;
+            const isIme = isImeComposing(event, composing.current);
             if (slashMenuOpen && !isIme) {
               if (event.key === 'ArrowDown') {
                 if (visibleSkillOptions.length > 0) {
@@ -1109,7 +1110,7 @@ export function ResearchCanvasDraftInput({
                         className="wb-slash-bind-btn"
                         data-slash-open-settings={skill.name}
                         onMouseDown={event => event.preventDefault()}
-                        onClick={() => useWorkbench.getState().setRoute('aux')}
+                        onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
                       >
                         数据集绑定
                       </button>
@@ -1570,7 +1571,7 @@ export function ResearchCanvasDraftInput({
         </div>
       ) : null}
 
-      {(error || view?.error) ? <p role="alert" style={{ color: '#a62626', margin: '4px 0' }}>{error || view?.error}</p> : null}
+      {(error || view?.error) ? <p role="alert" style={{ color: 'var(--color-status-danger)', margin: '4px 0' }}>{error || view?.error}</p> : null}
 
       <div className="wb-dsh-capability-bar" data-dsh-capability-bar="">
         <DomainModePresetSelector
@@ -1679,7 +1680,7 @@ export function ResearchCanvasDraftInput({
         <div
           role="status"
           data-dsh-model-health-hint={activeModelHealth.status}
-          style={{ fontSize: 11.5, color: activeModelHealth.status === 'rate_limited' ? '#b45309' : '#b91c1c', marginTop: 3 }}
+          style={{ fontSize: 11.5, color: activeModelHealth.status === 'rate_limited' ? 'var(--color-status-warn)' : 'var(--color-status-danger)', marginTop: 3 }}
         >
           通道提示：{activeModelHealth.reason}
         </div>
@@ -1688,7 +1689,7 @@ export function ResearchCanvasDraftInput({
         <div
           role="status"
           data-dsh-concurrency-hint=""
-          style={{ fontSize: 11.5, color: '#b45309', marginTop: 3 }}
+          style={{ fontSize: 11.5, color: 'var(--color-status-warn)', marginTop: 3 }}
         >
           同模型通道已有 {runningSameModelCount} 张卡片运行中，并发发送可能触发限流重试
         </div>

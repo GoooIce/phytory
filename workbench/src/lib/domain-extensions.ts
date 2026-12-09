@@ -37,6 +37,8 @@ export interface DomainLedgerRouteDescriptor {
   isolatedPanelUrl?: string;
   navigationScopeZh?: string;
   navigationScopeEn?: string;
+  datasetRequirements?: readonly string[];
+  missingDatasetSlots?: readonly string[];
 }
 
 export interface DomainCanvasExampleQuestion {
@@ -190,6 +192,9 @@ export interface DomainExtensionDescriptor {
   reportPresets?: readonly DomainReportPresetDef[];
   stageActions?: readonly DomainStageActionDef[];
   stageViews?: readonly StageViewDef[];
+  requiredDatasetSlots?: readonly string[];
+  boundDatasetSlots?: readonly string[];
+  missingDatasetSlots?: readonly string[];
 }
 
 export interface DomainExtensionRegistryApi {
@@ -385,6 +390,110 @@ export function resolveLedgerTabRoute(
   if (visibleLedgerRoutes.some((item) => item.id === route)) return route;
   if (visibleLedgerRoutes.some((item) => item.id === rememberedRoute)) return rememberedRoute;
   return visibleLedgerRoutes.length > 0 ? String(visibleLedgerRoutes[0].id) : '';
+}
+
+function normalizeDatasetSlotList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Determine any missing required dataset slot IDs blocking an Extension Panel (`ledgerRoutes`)
+ * using the same host dataset binding contract as `ReportStageCard`.
+ * Never blocks packs/panels with zero required dataset slots (or optional-only slots).
+ */
+export function resolveLedgerRouteMissingDatasetSlots(
+  descriptor: DomainLedgerRouteDescriptor | null | undefined,
+  extensions: readonly DomainExtensionDescriptor[] = registeredExtensions,
+  stageCards: ReadonlyArray<{
+    id: string;
+    packId?: string;
+    isolatedPanelUrl?: string;
+    status?: string;
+    provenance?: Record<string, unknown>;
+  }> = [],
+): string[] {
+  if (!descriptor) return [];
+  const routeId = String(descriptor.id);
+  const routeUrl = descriptor.isolatedPanelUrl?.trim() || '';
+
+  const ownerExt = extensions.find((ext) =>
+    (ext.ledgerRoutes ?? []).some((r) => String(r.id) === routeId),
+  ) ?? null;
+
+  const matchingPresets = (ownerExt?.reportPresets ?? []).filter((preset) =>
+    preset.panelId === routeId
+    || preset.id === routeId
+    || (routeUrl !== '' && preset.isolatedPanelUrl === routeUrl),
+  );
+
+  const panelRequiredSlots = new Set<string>();
+  for (const slot of normalizeDatasetSlotList(descriptor.datasetRequirements)) {
+    panelRequiredSlots.add(slot);
+  }
+  for (const preset of matchingPresets) {
+    for (const slot of normalizeDatasetSlotList(preset.datasetRequirements)) {
+      panelRequiredSlots.add(slot);
+    }
+  }
+
+  // 1. Live stage cards from /api/workspace-reports/list (identical source to ReportStageCard)
+  const stageCardMissing = new Set<string>();
+  let matchedStageCardReady = false;
+  for (const card of stageCards) {
+    const matchesCard = matchingPresets.some((preset) => preset.id === card.id)
+      || card.id === routeId
+      || (routeUrl !== '' && card.isolatedPanelUrl === routeUrl);
+    if (!matchesCard) continue;
+    const cardMissing = normalizeDatasetSlotList(card.provenance?.missingDatasetRequirements);
+    if (cardMissing.length > 0) {
+      for (const slot of cardMissing) stageCardMissing.add(slot);
+    } else if (card.status === 'ready') {
+      matchedStageCardReady = true;
+    }
+  }
+  if (stageCardMissing.size > 0) {
+    return [...stageCardMissing];
+  }
+
+  // 2. Explicit missing dataset slots directly on the ledger route descriptor
+  const explicitRouteMissing = normalizeDatasetSlotList(descriptor.missingDatasetSlots);
+  if (explicitRouteMissing.length > 0) {
+    return explicitRouteMissing;
+  }
+
+  // 3. Host-hydrated dataset binding state on the owning extension
+  if (ownerExt) {
+    const boundSet = new Set(normalizeDatasetSlotList(ownerExt.boundDatasetSlots));
+    const extMissing = normalizeDatasetSlotList(ownerExt.missingDatasetSlots);
+    const extRequired = normalizeDatasetSlotList(ownerExt.requiredDatasetSlots);
+
+    if (extMissing.length > 0) {
+      if (panelRequiredSlots.size > 0) {
+        const scoped = [...panelRequiredSlots].filter((slot) => extMissing.includes(slot) && !boundSet.has(slot));
+        if (scoped.length > 0) return scoped;
+      }
+      const unfulfilled = extMissing.filter((slot) => !boundSet.has(slot));
+      if (unfulfilled.length > 0) return unfulfilled;
+    }
+
+    if (Array.isArray(ownerExt.boundDatasetSlots) && !matchedStageCardReady) {
+      const requiredToCheck = panelRequiredSlots.size > 0 ? [...panelRequiredSlots] : extRequired;
+      const missing = requiredToCheck.filter((slot) => !boundSet.has(slot));
+      if (missing.length > 0) return missing;
+    }
+  }
+
+  return [];
 }
 
 export function getDomainCanvasExamples(): readonly DomainCanvasExampleDescriptor[] {
@@ -641,6 +750,9 @@ interface HostExtensionEntry {
   reportPresets?: unknown;
   stageActions?: unknown;
   stageViews?: unknown;
+  requiredDatasetSlots?: unknown;
+  boundDatasetSlots?: unknown;
+  missingDatasetSlots?: unknown;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -724,6 +836,12 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
       if (!Array.isArray(mergedDescriptor.stageViews) && Array.isArray(entry.stageViews)) {
         mergedDescriptor.stageViews = entry.stageViews;
       }
+      const reqSlots = normalizeDatasetSlotList(entry.requiredDatasetSlots ?? mergedDescriptor.requiredDatasetSlots);
+      const boundSlots = normalizeDatasetSlotList(entry.boundDatasetSlots ?? mergedDescriptor.boundDatasetSlots);
+      const missingSlots = normalizeDatasetSlotList(entry.missingDatasetSlots ?? mergedDescriptor.missingDatasetSlots);
+      mergedDescriptor.requiredDatasetSlots = reqSlots.length > 0 ? reqSlots : undefined;
+      mergedDescriptor.boundDatasetSlots = boundSlots.length > 0 ? boundSlots : undefined;
+      mergedDescriptor.missingDatasetSlots = missingSlots.length > 0 ? missingSlots : undefined;
       const typed = mergedDescriptor as unknown as DomainExtensionDescriptor;
       hostMetadataPatch = typed;
       mergeHostExtensionDescriptor(typed);
@@ -738,6 +856,9 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
               (typeof s === 'string' && s.trim() !== '') || (isObject(s) && typeof s.name === 'string' && s.name.trim() !== ''),
           )
         : [];
+      const reqSlots = normalizeDatasetSlotList(entry.requiredDatasetSlots);
+      const boundSlots = normalizeDatasetSlotList(entry.boundDatasetSlots);
+      const missingSlots = normalizeDatasetSlotList(entry.missingDatasetSlots);
       const hasFlatMetadata =
         flatLedgerRoutes.length > 0
         || flatSlashSkills.length > 0
@@ -745,7 +866,10 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
         || Array.isArray(entry.stageActions)
         || Array.isArray(entry.stageViews)
         || isObject(entry.domainMode)
-        || Array.isArray(entry.quickTasks);
+        || Array.isArray(entry.quickTasks)
+        || reqSlots.length > 0
+        || boundSlots.length > 0
+        || missingSlots.length > 0;
       if (hasFlatMetadata) {
         const typed: DomainExtensionDescriptor = {
           id: entry.id.trim(),
@@ -758,6 +882,9 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
           ...(Array.isArray(entry.reportPresets) ? { reportPresets: entry.reportPresets as DomainReportPresetDef[] } : {}),
           ...(Array.isArray(entry.stageActions) ? { stageActions: entry.stageActions as DomainStageActionDef[] } : {}),
           ...(Array.isArray(entry.stageViews) ? { stageViews: entry.stageViews as StageViewDef[] } : {}),
+          requiredDatasetSlots: reqSlots.length > 0 ? reqSlots : undefined,
+          boundDatasetSlots: boundSlots.length > 0 ? boundSlots : undefined,
+          missingDatasetSlots: missingSlots.length > 0 ? missingSlots : undefined,
         };
         hostMetadataPatch = typed;
         mergeHostExtensionDescriptor(typed);

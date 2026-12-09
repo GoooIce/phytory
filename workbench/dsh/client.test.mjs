@@ -851,6 +851,8 @@ async function mountSidebar(t, options = {}) {
   let workspaceItems = options.workspaces ?? []
   let defaultWorkspaceId = options.defaultWorkspaceId ?? null
   let projectRows = options.projects ?? [{ id: 'proj-1', name: '拟南芥信号通路', archived: false }]
+  let activeProjectId = options.activeProjectId ?? (projectRows[0]?.id ?? null)
+  let createdCanvasSeq = 0
   let projectSource = options.source ?? 'project'
   let sessionSnapshot = options.sessions ?? { ids: [], byId: {} }
   const sessionAssociationsList = options.associations ?? []
@@ -941,9 +943,10 @@ async function mountSidebar(t, options = {}) {
       return () => modeListeners.delete(fn)
     },
     async snapshot() {
+      const activeRow = projectRows.find(p => p.id === activeProjectId) ?? projectRows[0] ?? null
       return {
-        activeId: projectRows[0]?.id ?? null,
-        activeName: projectRows[0]?.name ?? null,
+        activeId: activeRow?.id ?? null,
+        activeName: activeRow?.name ?? null,
         source: projectSource,
         readOnly: false,
         switchingProject: false,
@@ -956,9 +959,28 @@ async function mountSidebar(t, options = {}) {
     async sessionAssociations() { return sessionAssociationsList },
     subscribeSessionAssociations() { return () => {} },
     sessionLabel(session) { return session.title || session.id },
+    async createProject(name) {
+      const nextId = `proj-new-${++createdCanvasSeq}`
+      const nextName = (typeof name === 'string' && name.trim()) ? name.trim() : '未命名画布'
+      calls.push({ kind: 'createProject', id: nextId, name: nextName })
+      projectRows = [{ id: nextId, name: nextName, archived: false }, ...projectRows]
+      activeProjectId = nextId
+      workbenchMode.route = 'canvas'
+      for (const fn of bridgeListeners) fn()
+      notifyMode()
+      return nextId
+    },
+    async renameProject(id, name) {
+      calls.push({ kind: 'renameProject', id, name })
+      projectRows = projectRows.map(p => (p.id === id ? { ...p, name } : p))
+      for (const fn of bridgeListeners) fn()
+      return true
+    },
     async switchProject(id) {
       calls.push({ kind: 'switchProject', id })
+      activeProjectId = id
       workbenchMode.route = 'canvas'
+      for (const fn of bridgeListeners) fn()
       notifyMode()
       return true
     },
@@ -1252,6 +1274,15 @@ async function mountSidebar(t, options = {}) {
     },
     dispatchWindowEvent(type, detail) {
       for (const fn of windowListeners.get(type) ?? []) fn({ type, detail })
+      return mounted.rerender()
+    },
+    dispatchDocumentEvent(type, event) {
+      for (const fn of documentListeners.get(type) ?? []) fn(event)
+      return mounted.rerender()
+    },
+    setActiveProject(id) {
+      activeProjectId = id
+      for (const fn of bridgeListeners) fn()
       return mounted.rerender()
     },
     resolveWorkbench() { resolveDeferredWorkbench?.() },
@@ -3022,4 +3053,130 @@ test('CanvasSidebar collapses on stagePresentation without stealing focus and re
     togglesBefore,
     'pre-collapsed sidebar must not call toggleSidebar during presentation enter/exit',
   )
+
+  // Case 5 (#F7): Extension Panel (ledger route) Presentation Mode also collapses and restores the outer sidebar
+  expanded.setWorkbenchMode({ route: 'bio-viewer', stagePresentation: true })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, true, 'expanded sidebar must collapse when entering Extension Panel presentation')
+  expanded.setWorkbenchMode({ route: 'bio-viewer', stagePresentation: false })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, false, 'sidebar must restore when exiting Extension Panel presentation')
+  expanded.setWorkbenchMode({ route: 'bio-viewer', stagePresentation: true })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, true)
+  expanded.setWorkbenchMode({ route: 'canvas', stagePresentation: false })
+  await expanded.flush()
+  assert.equal(expanded.collapsed, false, 'switching from Extension Panel presentation back to canvas must restore sidebar')
+})
+
+test('Sidebar + 新建画布 lands directly without auto-opening rename form, and manual rename closes on Escape, outside pointerdown, and navigation (#F8)', async t => {
+  const s = await mountSidebar(t, {
+    activePanel: 'native-workbench',
+    collapsed: false,
+    projects: [
+      { id: 'proj-1', name: '初始画布', archived: false },
+      { id: 'proj-2', name: '对照画布', archived: false },
+    ],
+  })
+
+  // 1. Clicking + 新建画布 creates and switches directly WITHOUT auto-opening inline rename form
+  const addBtn = findOne(s.tree(), n => 'data-td-canvas-add' in n.props)
+  assert.ok(addBtn, '+ 新建画布 button must render')
+  addBtn.props.onClick()
+  await s.flush(6)
+  assert.equal(s.calls.some(c => c.kind === 'createProject'), true, 'clicking + 新建画布 must call createProject')
+  assert.equal(
+    findOne(s.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})),
+    null,
+    '+ 新建画布 must NOT auto-open canvasRenaming inline rename form',
+  )
+
+  const openManualRename = async (canvasId) => {
+    const moreBtn = findOne(s.tree(), n => n.props?.['data-td-canvas-more'] === canvasId)
+    assert.ok(moreBtn, `overflow button must render for ${canvasId}`)
+    moreBtn.props.onClick()
+    await s.flush()
+    const renameMenuBtn = findOne(s.tree(), n => n.props?.['data-td-action'] === 'canvas-rename')
+    assert.ok(renameMenuBtn, 'manual 重命名画布 menu item must render')
+    renameMenuBtn.props.onClick()
+    await s.flush()
+    const form = findOne(s.tree(), n => n.props?.['data-td-canvas-rename-form'] === canvasId)
+    assert.ok(form, 'manual rename must open [data-td-canvas-rename-form]')
+    return form
+  }
+
+  // 2. Manual rename closes on Escape
+  await openManualRename('proj-1')
+  s.dispatchDocumentEvent('keydown', { key: 'Escape', isComposing: false, preventDefault() {} })
+  await s.flush()
+  assert.equal(
+    findOne(s.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})),
+    null,
+    'Escape must close canvasRenaming',
+  )
+
+  // 3. Manual rename stays open on pointerdown INSIDE form, and closes on pointerdown OUTSIDE form
+  await openManualRename('proj-1')
+  s.dispatchDocumentEvent('pointerdown', {
+    target: { closest: (sel) => (sel === '[data-td-canvas-rename-form]' ? {} : null) },
+  })
+  await s.flush()
+  assert.ok(
+    findOne(s.tree(), n => n.props?.['data-td-canvas-rename-form'] === 'proj-1'),
+    'pointerdown inside [data-td-canvas-rename-form] must keep rename form open',
+  )
+  s.dispatchDocumentEvent('pointerdown', {
+    target: { closest: () => null },
+  })
+  await s.flush()
+  assert.equal(
+    findOne(s.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})),
+    null,
+    'pointerdown outside [data-td-canvas-rename-form] must close rename form',
+  )
+
+  // 4. Switching active canvas closes manual rename form
+  await openManualRename('proj-1')
+  s.setActiveProject('proj-2')
+  await s.flush(4)
+  assert.equal(
+    findOne(s.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})),
+    null,
+    'switching active canvas must close canvasRenaming',
+  )
+
+  // 5. Switching routes closes manual rename form
+  await openManualRename('proj-2')
+  s.setWorkbenchMode({ route: 'session' })
+  await s.flush(4)
+  assert.equal(
+    findOne(s.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})),
+    null,
+    'switching route must close canvasRenaming',
+  )
+})
+
+test('Sidebar search exposes #td-sidebar-search, expands on wb-focus-sidebar-search, and replaces 示例图集 with 默认画布 (#F12/#F13)', async t => {
+  const s = await mountSidebar(t, {
+    activePanel: 'native-workbench',
+    collapsed: true,
+    locale: 'zh',
+    source: 'corpus',
+  })
+
+  const searchInput = findOne(s.tree(), n => 'data-td-workspaces-search' in (n?.props ?? {}))
+  assert.ok(searchInput, 'sidebar search input must render')
+  assert.equal(searchInput.props.id, 'td-sidebar-search')
+
+  // Corpus label uses 默认画布 rather than 示例图集
+  const corpusRow = findOne(s.tree(), n => 'data-td-corpus' in (n?.props ?? {}))
+  assert.ok(corpusRow, 'corpus row must render when source is corpus')
+  assert.equal(textOf(corpusRow), '默认画布')
+  assert.equal(textOf(corpusRow).includes('示例图集'), false)
+
+  // wb-focus-sidebar-search expands collapsed sidebar without switching routes
+  assert.equal(s.collapsed, true)
+  s.dispatchWindowEvent('wb-focus-sidebar-search')
+  await s.flush(4)
+  assert.equal(s.collapsed, false, 'wb-focus-sidebar-search must expand collapsed sidebar')
 })

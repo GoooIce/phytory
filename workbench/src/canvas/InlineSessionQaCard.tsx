@@ -294,7 +294,7 @@ export function SessionQaDrawerHistory({
   rounds: readonly SessionQaRound[];
 }) {
   if (rounds.length === 0) {
-    return <p style={{ color: '#78716c', fontSize: 13 }}>当前节点暂无多轮问答记录。</p>;
+    return <p style={{ color: 'var(--color-ink-muted)', fontSize: 13 }}>当前节点暂无多轮问答记录。</p>;
   }
   return (
     <div className="wb-qa-drawer-history" data-drawer-qa-history="">

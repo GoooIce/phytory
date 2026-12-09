@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { useWorkbench } from '../store.ts';
+import { preferredScrollBehavior, resolveTablistArrowTarget } from '../lib/a11y.ts';
 import { InspectorPanel } from '../evidence/InspectorPanel.tsx';
 import { CanvasExecutionPanel } from './CanvasExecutionPanel.tsx';
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
@@ -126,6 +127,7 @@ export function CanvasRightDrawer({
   const readOnly = useWorkbench(state => state.readOnly);
   const presentation = useWorkbench(state => state.presentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
+  const locale = useWorkbench(state => state.locale);
   const notify = useWorkbench(state => state.notify);
   const focusNode = useWorkbench(state => state.focusNode);
   const select = useWorkbench(state => state.select);
@@ -281,8 +283,30 @@ export function CanvasRightDrawer({
       ? CSS.escape(focusAnchorId)
       : focusAnchorId.replace(/["\\]/g, '\\$&');
     const target = container.querySelector<HTMLElement>(`[data-card-anchor="${escaped}"]`);
-    target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    target?.scrollIntoView?.({ behavior: preferredScrollBehavior(), block: 'center' });
   }, [focusAnchorId, focusAnchorNonce, node.id, tab]);
+
+  const visibleDrawerTabs: RightDrawerTab[] = ['content'];
+  if (hasQa) visibleDrawerTabs.push('qa');
+  if (hasDelivery) visibleDrawerTabs.push('delivery');
+  if (hasCharts) visibleDrawerTabs.push('charts');
+  if (hasLiteratureAudits) visibleDrawerTabs.push('literature');
+  if (hasPaperReviews) visibleDrawerTabs.push('review');
+  if (hasEvidence) visibleDrawerTabs.push('evidence');
+  if (hasExecution) visibleDrawerTabs.push('execution');
+
+  const handleDrawerTabKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const currentId = (event.target as HTMLElement).dataset.drawerTab as RightDrawerTab | undefined;
+    const currentIndex = currentId ? visibleDrawerTabs.indexOf(currentId) : -1;
+    const nextIndex = resolveTablistArrowTarget(event.key, currentIndex, visibleDrawerTabs.length);
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = visibleDrawerTabs[nextIndex];
+    setTab(nextTab);
+    const nextBtn = event.currentTarget.querySelector<HTMLButtonElement>(`[data-drawer-tab="${nextTab}"]`);
+    nextBtn?.focus();
+    nextBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  };
 
   return (
     <aside
@@ -367,16 +391,6 @@ export function CanvasRightDrawer({
               在会话模式继续
             </button>
           ) : null}
-          {capabilities.canOpenSession && typeof sessionId === 'string' && sessionId ? (
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              data-drawer-open-dsh=""
-              onClick={() => openDshSession(sessionId)}
-            >
-              在对话中打开
-            </button>
-          ) : null}
           <button
             type="button"
             className="wb-toolbar-btn"
@@ -388,11 +402,17 @@ export function CanvasRightDrawer({
           </button>
         </div>
       </header>
-      <nav className="wb-right-drawer-tabs" role="tablist" aria-label="详情分区">
+      <nav
+        className="wb-right-drawer-tabs"
+        role="tablist"
+        aria-label="详情分区"
+        onKeyDown={handleDrawerTabKeyDown}
+      >
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'content'}
+          tabIndex={tab === 'content' ? 0 : -1}
           className={`wb-right-drawer-tab${tab === 'content' ? ' is-active' : ''}`}
           data-drawer-tab="content"
           onClick={() => setTab('content')}
@@ -404,6 +424,7 @@ export function CanvasRightDrawer({
             type="button"
             role="tab"
             aria-selected={tab === 'qa'}
+            tabIndex={tab === 'qa' ? 0 : -1}
             className={`wb-right-drawer-tab${tab === 'qa' ? ' is-active' : ''}`}
             data-drawer-tab="qa"
             onClick={() => setTab('qa')}
@@ -416,6 +437,7 @@ export function CanvasRightDrawer({
             type="button"
             role="tab"
             aria-selected={tab === 'delivery'}
+            tabIndex={tab === 'delivery' ? 0 : -1}
             className={`wb-right-drawer-tab${tab === 'delivery' ? ' is-active' : ''}`}
             data-drawer-tab="delivery"
             onClick={() => setTab('delivery')}
@@ -428,6 +450,7 @@ export function CanvasRightDrawer({
             type="button"
             role="tab"
             aria-selected={tab === 'charts'}
+            tabIndex={tab === 'charts' ? 0 : -1}
             className={`wb-right-drawer-tab${tab === 'charts' ? ' is-active' : ''}`}
             data-drawer-tab="charts"
             onClick={() => setTab('charts')}
@@ -440,6 +463,7 @@ export function CanvasRightDrawer({
             type="button"
             role="tab"
             aria-selected={tab === 'literature'}
+            tabIndex={tab === 'literature' ? 0 : -1}
             className={`wb-right-drawer-tab${tab === 'literature' ? ' is-active' : ''}`}
             data-drawer-tab="literature"
             onClick={() => setTab('literature')}
@@ -452,6 +476,7 @@ export function CanvasRightDrawer({
             type="button"
             role="tab"
             aria-selected={tab === 'review'}
+            tabIndex={tab === 'review' ? 0 : -1}
             className={`wb-right-drawer-tab${tab === 'review' ? ' is-active' : ''}`}
             data-drawer-tab="review"
             onClick={() => setTab('review')}
@@ -464,6 +489,7 @@ export function CanvasRightDrawer({
             type="button"
             role="tab"
             aria-selected={tab === 'evidence'}
+            tabIndex={tab === 'evidence' ? 0 : -1}
             className={`wb-right-drawer-tab${tab === 'evidence' ? ' is-active' : ''}`}
             data-drawer-tab="evidence"
             onClick={() => setTab('evidence')}
@@ -476,6 +502,7 @@ export function CanvasRightDrawer({
             type="button"
             role="tab"
             aria-selected={tab === 'execution'}
+            tabIndex={tab === 'execution' ? 0 : -1}
             className={`wb-right-drawer-tab${tab === 'execution' ? ' is-active' : ''}`}
             data-drawer-tab="execution"
             onClick={() => setTab('execution')}
@@ -497,7 +524,7 @@ export function CanvasRightDrawer({
           <>
             {linkedViewerNode && capabilities.canLocateLinkedChartViewer ? (
               <div className="wb-drawer-charts-bar">
-                <span style={{ fontSize: 12, color: '#57534e' }}>
+                <span style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>
                   共 {node.data.analysisCharts!.length} 张图表 · 已引出到画布
                 </span>
                 <button
@@ -514,7 +541,7 @@ export function CanvasRightDrawer({
               </div>
             ) : !linkedViewerNode && capabilities.canExtractCharts ? (
               <div className="wb-drawer-charts-bar">
-                <span style={{ fontSize: 12, color: '#57534e' }}>
+                <span style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>
                   共 {node.data.analysisCharts!.length} 张图表
                 </span>
                 <button
@@ -585,8 +612,8 @@ export function CanvasRightDrawer({
             ) : null}
             {node.data.question ? (
               <section style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#78716c', marginBottom: 4 }}>问题</div>
-                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13.5, color: '#1c1917' }}>{node.data.question}</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink-muted)', marginBottom: 4 }}>问题</div>
+                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13.5, color: 'var(--color-ink)' }}>{node.data.question}</div>
               </section>
             ) : null}
             {hasCharts && !isChartExcerptNode ? (
@@ -778,6 +805,18 @@ export function CanvasRightDrawer({
           </div>
         )}
       </div>
+      {capabilities.canOpenSession && typeof sessionId === 'string' && sessionId ? (
+        <footer className="wb-right-drawer-secondary" data-drawer-secondary-actions="">
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-drawer-host-chat-btn"
+            data-drawer-open-dsh=""
+            onClick={() => openDshSession(sessionId)}
+          >
+            {locale === 'en' ? 'Open in host chat' : '在原生宿主对话打开'}
+          </button>
+        </footer>
+      ) : null}
     </aside>
   );
 }

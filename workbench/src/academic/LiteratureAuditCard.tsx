@@ -557,10 +557,10 @@ function ValidatedLiteratureAuditCard({
                       className="wb-lit-retracted-confirm"
                       data-retracted-confirm-panel={item.id}
                       role="alertdialog"
-                      aria-label="撤稿文献二次确认"
+                      aria-label="撤稿文献边界确认"
                     >
                       <p className="wb-lit-retracted-confirm-text">
-                        <strong>二次确认：</strong>该文献已标记为撤稿/重大勘误。继续勾选将强制注入硬标签{' '}
+                        <strong>边界确认：</strong>该文献已标记为撤稿/重大勘误。继续勾选将强制注入硬标签{' '}
                         <code>{RETRACTED_RISK_TAG}</code>，仅限用于讨论撤稿或反面案例。
                       </p>
                       <div className="wb-lit-retracted-confirm-actions">

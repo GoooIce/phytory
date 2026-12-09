@@ -657,7 +657,7 @@ export function PinnedDeliveryBriefNodeCard({ id, data, selected }: WorkbenchCar
       ) : (
         <div className="wb-delivery-canvas-card">
           <div className="wb-delivery-canvas-drag drag-handle">
-            <span>交付证据摘要 · 画布展开态</span>
+            <span>交付证据摘要 · 画布工作档</span>
             <code>{relPath}</code>
           </div>
           <DeliveryBriefCopilotSurface

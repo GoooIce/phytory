@@ -53,6 +53,7 @@ export declare const ISOLATED_PANEL_RETURN_EVENT_TYPES: readonly [
   'phytory:stage-cite',
   'phytory:stage-send-canvas',
   'phytory:stage-presentation',
+  'phytory:stage-export-image',
 ];
 export declare const REPORT_LOCAL_DATA_EXTENSIONS: readonly [
   '.sqlite',
@@ -70,6 +71,7 @@ export declare const MAX_STAGE_BLOCKS: 24;
 export declare const MAX_SQL_LENGTH: 16000;
 export declare const MAX_SQL_IN_LIST_ITEMS: 100;
 export declare const MAX_ISOLATED_PANEL_MESSAGE_BYTES: number;
+export declare const MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES: number;
 export declare const MAX_STAGE_CONTEXT_CHIP_BYTES: number;
 export declare const MAX_CANVAS_REPLAY_CONTEXT_BYTES: number;
 export declare const MAX_VARIABLE_DICTIONARY_ENTRIES: 10000;
@@ -612,6 +614,14 @@ export type IsolatedPanelReadOnlyReturnEvent =
       panelId: string;
       active: boolean;
       notice?: string;
+      readOnly: true;
+    }
+  | {
+      type: 'phytory:stage-export-image';
+      panelId: string;
+      filename: string;
+      mimeType: 'image/png';
+      dataUrl: string;
       readOnly: true;
     };
 

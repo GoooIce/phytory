@@ -618,13 +618,13 @@ function ComposedViewOverviewThumb({ model }: { model: ComposedViewOverviewThumb
     return (
       <div className="wb-composed-overview-thumb" data-composed-overview-thumb="forest" aria-label={`组合视图图表缩略图：${model.title}`}>
         <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={model.title} preserveAspectRatio="xMidYMid meet">
-          <line x1={zeroX} x2={zeroX} y1={6} y2={height - 6} stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="3 3" />
+          <line x1={zeroX} x2={zeroX} y1={6} y2={height - 6} stroke="var(--color-ink-faint)" strokeWidth="1.5" strokeDasharray="3 3" />
           {model.rows.map((row, idx) => {
             const y = step * (idx + 1);
-            const tone = row.decision === 'keep' ? '#047857' : row.decision === 'drop' ? '#b91c1c' : '#0284c7';
+            const tone = row.decision === 'keep' ? 'var(--color-status-ok)' : row.decision === 'drop' ? 'var(--color-status-danger)' : 'var(--color-botanical)';
             return (
               <g key={row.id}>
-                <line x1={padX} x2={width - padX} y1={y} y2={y} stroke="#e2e8f0" strokeWidth="1" />
+                <line x1={padX} x2={width - padX} y1={y} y2={y} stroke="var(--color-line)" strokeWidth="1" />
                 {row.ciLowRatio !== null && row.ciHighRatio !== null ? (
                   <line x1={toX(row.ciLowRatio)} x2={toX(row.ciHighRatio)} y1={y} y2={y} stroke={tone} strokeWidth="2.5" strokeLinecap="round" />
                 ) : null}
@@ -650,13 +650,13 @@ function ComposedViewOverviewThumb({ model }: { model: ComposedViewOverviewThumb
             const totalW = 340 - gap * (slotCount - 1);
             const w = totalW / slotCount;
             const x = 10 + idx * (w + gap);
-            return <rect key={idx} x={x} y={10} width={w} height={44} rx="5" fill="#e0f2fe" stroke="#7dd3fc" strokeWidth="1.5" />;
+            return <rect key={idx} x={x} y={10} width={w} height={44} rx="5" fill="var(--color-botanical-tint)" stroke="var(--color-botanical-line)" strokeWidth="1.5" />;
           }
           const gap = 6;
           const totalH = 48 - gap * (slotCount - 1);
           const h = Math.max(8, totalH / slotCount);
           const y = 8 + idx * (h + gap);
-          return <rect key={idx} x={10} y={y} width={340} height={h} rx="4" fill="#e0f2fe" stroke="#7dd3fc" strokeWidth="1.5" />;
+          return <rect key={idx} x={10} y={y} width={340} height={h} rx="4" fill="var(--color-botanical-tint)" stroke="var(--color-botanical-line)" strokeWidth="1.5" />;
         })}
       </svg>
     </div>

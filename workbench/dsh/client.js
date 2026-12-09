@@ -285,7 +285,8 @@ window.__ModuleLoader__.load({
           newCanvas: '新建画布', newSession: '新会话', noCanvasMatch: '没有匹配的画布', saved: '已保存',
           openInHostSession: '在宿主原会话中打开',
           canvases: '画布',
-          corpus: '示例图集',
+          corpus: '默认画布',
+          tutorialCanvas: '教程导览',
           sessions: '会话',
           noCanvases: '还没有画布',
           noSessions: '没有可读会话',
@@ -349,7 +350,7 @@ window.__ModuleLoader__.load({
           mcErrUrlRequired: '请输入有效的 http:// 或 https:// API 地址。',
           mcErrKeyRequired: '首次接入请输入 Magpie API 密钥。',
           mcErrKeyInvalid: '密钥格式无效：请勿包含空白字符、引号或 KEY=value 环境变量格式。',
-          mcErrSettingsUnavailable: '当前宿主未提供模型配置服务，请确认宿主已就绪。',
+          mcErrSettingsUnavailable: '当前宿主未提供模型接入服务，请确认宿主已就绪。',
           mcErrReadOnly: '当前部署配置为只读，无法保存模型网关配置。',
           mcErrDiscoverPrefix: '自动拉取 /models 失败：',
           mcErrDiscoverFallback: '可核对地址与密钥，或在「高级选项」中手动填入至少一个模型 ID 后保存。',
@@ -389,7 +390,8 @@ window.__ModuleLoader__.load({
           newCanvas: 'New canvas', newSession: 'New session', noCanvasMatch: 'No matching canvas', saved: 'Saved',
           openInHostSession: 'Open in host chat',
           canvases: 'Canvases',
-          corpus: 'Sample corpus',
+          corpus: 'Default canvas',
+          tutorialCanvas: 'Guided tutorial',
           sessions: 'Sessions',
           noCanvases: 'No canvases yet',
           noSessions: 'No sessions',
@@ -1609,6 +1611,7 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
         const stagePresentingRef = React.useRef(false)
         const collapsedBeforePresentationRef = React.useRef(null)
         const suppressCollapsedFocusRef = React.useRef(false)
+        const pendingSearchFocusRef = React.useRef(false)
         const [toolsOpen, setToolsOpen] = React.useState(false)
         const [workspaceManagementOpen, setWorkspaceManagementOpen] = React.useState(false)
         const [homeError, setHomeError] = React.useState(null)
@@ -1618,14 +1621,68 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
           .filter((panel) => panel.id !== WORKBENCH_PANEL_ID)
           .sort((a, b) => a.order - b.order)
         const [panels, setPanels] = React.useState(readPanels)
+        const focusSidebarSearchInput = React.useCallback(() => {
+          const focusInput = () => {
+            const input = document.getElementById?.('td-sidebar-search')
+              ?? document.querySelector?.('[data-td-workspaces-search]')
+            if (input && typeof input.focus === 'function') {
+              input.focus()
+              if (typeof input.select === 'function') input.select()
+            }
+          }
+          if (collapsedRef.current) {
+            pendingSearchFocusRef.current = true
+            suppressCollapsedFocusRef.current = false
+            ctx.layout.toggleSidebar()
+            return
+          }
+          focusInput()
+        }, [])
         React.useEffect(() => {
-          if (!collapsed) return
+          if (!collapsed) {
+            if (pendingSearchFocusRef.current) {
+              pendingSearchFocusRef.current = false
+              const focusInput = () => {
+                const input = document.getElementById?.('td-sidebar-search')
+                  ?? document.querySelector?.('[data-td-workspaces-search]')
+                if (input && typeof input.focus === 'function') {
+                  input.focus()
+                  if (typeof input.select === 'function') input.select()
+                }
+              }
+              focusInput()
+            }
+            return
+          }
           if (suppressCollapsedFocusRef.current) {
             suppressCollapsedFocusRef.current = false
             return
           }
           toggleRef.current?.focus()
         }, [collapsed])
+        React.useEffect(() => {
+          let alive = true
+          let offSearchFocus = () => {}
+          const onWindowSearchFocus = () => {
+            if (alive) focusSidebarSearchInput()
+          }
+          if (typeof window?.addEventListener === 'function') {
+            window.addEventListener('wb-focus-sidebar-search', onWindowSearchFocus)
+          }
+          bridgeReady.then((bridge) => {
+            if (!alive || !bridge || typeof bridge.subscribeSidebarSearchFocus !== 'function') return
+            offSearchFocus = bridge.subscribeSidebarSearchFocus(() => {
+              if (alive) focusSidebarSearchInput()
+            }) || (() => {})
+          }).catch(() => {})
+          return () => {
+            alive = false
+            offSearchFocus()
+            if (typeof window?.removeEventListener === 'function') {
+              window.removeEventListener('wb-focus-sidebar-search', onWindowSearchFocus)
+            }
+          }
+        }, [focusSidebarSearchInput])
         React.useEffect(() => {
           let alive = true
           let offMode = () => {}
@@ -1635,7 +1692,8 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
               if (!alive) return
               try {
                 const mode = bridge.readWorkbenchMode()
-                const nextPresenting = Boolean(mode && mode.stagePresentation === true && mode.route === 'session')
+                const isStageOrLedgerRoute = Boolean(mode && typeof mode.route === 'string' && mode.route !== '' && mode.route !== 'canvas' && mode.route !== 'aux')
+                const nextPresenting = Boolean(mode && mode.stagePresentation === true && isStageOrLedgerRoute)
                 if (nextPresenting === stagePresentingRef.current) return
                 stagePresentingRef.current = nextPresenting
                 if (nextPresenting) {
@@ -1976,6 +2034,50 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
           }
         }, [menuId])
 
+        const prevCanvasRenameNavRef = React.useRef({
+          activeId: projectState.activeId,
+          route: workbenchMode.route,
+        })
+        React.useEffect(() => {
+          const prev = prevCanvasRenameNavRef.current
+          if (prev.activeId !== projectState.activeId || prev.route !== workbenchMode.route) {
+            prevCanvasRenameNavRef.current = {
+              activeId: projectState.activeId,
+              route: workbenchMode.route,
+            }
+            setCanvasRenaming(null)
+          }
+        }, [projectState.activeId, workbenchMode.route])
+
+        React.useEffect(() => {
+          if (canvasRenaming === null) return undefined
+          const targetId = canvasRenaming.id
+          const onPointerDown = (event) => {
+            if (canvasRenameLock.current) return
+            const target = event?.target
+            if (target && typeof target.closest === 'function' && target.closest('[data-td-canvas-rename-form]') !== null) return
+            setCanvasRenaming(null)
+          }
+          const onKeyDown = (event) => {
+            if (event?.key !== 'Escape' || event?.isComposing || canvasRenameLock.current) return
+            event.preventDefault?.()
+            setCanvasRenaming((current) => (current?.id === targetId ? null : current))
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => {
+                const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(targetId) : targetId
+                const row = document.querySelector?.(`[data-td-project="${escaped}"]`)
+                ;(row ?? document.querySelector?.('[data-td-workspaces-search]'))?.focus?.()
+              })
+            }
+          }
+          document.addEventListener('pointerdown', onPointerDown, true)
+          document.addEventListener('keydown', onKeyDown)
+          return () => {
+            document.removeEventListener('pointerdown', onPointerDown, true)
+            document.removeEventListener('keydown', onKeyDown)
+          }
+        }, [canvasRenaming?.id])
+
         // Content search runs on the Host, so it can find a turn whose title
         // does not match. A failure is never rendered as "no match".
         React.useEffect(() => {
@@ -2141,6 +2243,7 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
         }
         const openSessionInMode = (sessionId) => {
           setSessionError(null)
+          setCanvasRenaming(null)
           const wsId = resolveWorkspaceForSession(sessionId)
           openSessionWorkbench(
             sessionId,
@@ -2402,12 +2505,11 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
         }
         const addCanvas = async () => {
           setCanvasNote(null)
+          setCanvasRenaming(null)
           try {
             const id = await callBridge('createProject')
             if (typeof id === 'string' && id !== '') {
               ctx.layout.selectPanel(WORKBENCH_PANEL_ID)
-              // Name it in place: one interaction, keyboard-complete.
-              setCanvasRenaming({ id, draft: '未命名画布', created: true })
               setMenuId(null)
             }
           } catch (error) {
@@ -2416,10 +2518,13 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
         }
         const closeCanvasRename = (id) => {
           setCanvasRenaming(current => current?.id === id ? null : current)
-          requestAnimationFrame(() => {
-            const row = document.querySelector(`[data-td-project="${CSS.escape(id)}"]`)
-            ;(row ?? document.querySelector('[data-td-workspaces-search]'))?.focus()
-          })
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+              const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id
+              const row = document.querySelector?.(`[data-td-project="${escaped}"]`)
+              ;(row ?? document.querySelector?.('[data-td-workspaces-search]'))?.focus?.()
+            })
+          }
         }
         const commitCanvasRename = async (canvas) => {
           if (canvasRenameLock.current || canvasRenaming?.id !== canvas.id) return
@@ -2492,6 +2597,7 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
           const menuKey = `cv:${canvas.id}`
           const isRenaming = canvasRenaming !== null && canvasRenaming.id === canvas.id
           const open = () => {
+            setCanvasRenaming(null)
             try { ctx.layout.selectPanel(WORKBENCH_PANEL_ID) } catch { /* host has no panel mode */ }
             void callBridge('switchProject', canvas.id).catch((error) => {
               setCanvasNote({ kind: 'error', text: `切换画布失败：${describeError(error)}` })
@@ -2509,7 +2615,7 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
             'data-td-canvas-workspace': canvas.workspaceId ?? '',
           },
             isRenaming
-              ? h('div', { className: 'dsh-td-canvas-rename-form' }, h('input', {
+              ? h('div', { className: 'dsh-td-canvas-rename-form', 'data-td-canvas-rename-form': canvas.id }, h('input', {
                 className: 'dsh-td-ws-rename',
                 value: canvasRenaming.draft,
                 autoFocus: true,
@@ -2526,7 +2632,8 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
                   created: current?.id === canvas.id && current.created === true,
                 })),
                 onKeyDown: (event) => {
-                  if (event.nativeEvent.isComposing || canvasRenameBusy) return
+                  const isIme = Boolean(event?.nativeEvent?.isComposing || event?.isComposing || event?.nativeEvent?.keyCode === 229 || event?.keyCode === 229)
+                  if (isIme || canvasRenameBusy) return
                   if (event.key === 'Enter') {
                     event.preventDefault()
                     void commitCanvasRename(canvas)
@@ -2670,6 +2777,8 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
                 'data-td-workspace-rename': '',
                 onChange: (event) => setWsRenaming({ ...wsRenaming, draft: event.target.value }),
                 onKeyDown: (event) => {
+                  const isIme = Boolean(event?.nativeEvent?.isComposing || event?.isComposing || event?.nativeEvent?.keyCode === 229 || event?.keyCode === 229)
+                  if (isIme) return
                   if (event.key === 'Enter') {
                     event.preventDefault()
                     void commitWorkspaceRename()
@@ -2774,6 +2883,8 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
                 'data-td-rename-input': '',
                 onChange: (event) => setRenaming({ id: session.id, draft: event.target.value }),
                 onKeyDown: (event) => {
+                  const isIme = Boolean(event?.nativeEvent?.isComposing || event?.isComposing || event?.nativeEvent?.keyCode === 229 || event?.keyCode === 229)
+                  if (isIme) return
                   if (event.key === 'Enter') {
                     event.preventDefault()
                     void commitRename(session)
@@ -2910,6 +3021,7 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
           ),
           h('label', { className: 'dsh-td-ws-search-wrap' }, h(SidebarIcon, { name: 'search', size: 15 }),
             h('input', {
+              id: 'td-sidebar-search',
               className: 'dsh-td-ws-search', type: 'search',
               value: searchQuery,
               placeholder: tWorkbench('search'),
@@ -2947,7 +3059,7 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
                       'data-td-corpus': '',
                       'aria-current': workbenchMode.route === 'canvas' ? 'true' : undefined,
                       onClick: () => { openCanvasWorkbench({ bridge: bridgeApi, selectBeforeLoad: true, onError: setBridgeError }) },
-                    }, h('span', { className: 'dsh-td-ws-dot' }), h('span', { className: 'dsh-td-ws-label' }, tWorkbench('corpus'))))
+                    }, h('span', { className: 'dsh-td-ws-dot' }), h('span', { className: 'dsh-td-ws-label' }, tWorkbench(projectState.tutorialActive ? 'tutorialCanvas' : 'corpus'))))
                   : null,
                 projectRows.length === 0
                   ? h('div', { className: 'dsh-td-ws-empty', 'data-td-canvases-empty': '' },
@@ -3540,7 +3652,7 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
           .dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail{width:36px;height:36px;padding:0;justify-content:center;margin:0 auto;position:relative}
           .dsh-td-mc-status-main{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
           .dsh-td-mc-status-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-          .dsh-td-mc-dot{width:7px;height:7px;border-radius:50%;background:#1f6e50;flex:none}
+          .dsh-td-mc-dot{width:7px;height:7px;border-radius:50%;background:var(--td-accent,#1f6e50);flex:none}
           .dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail .dsh-td-mc-dot{position:absolute;top:6px;right:6px;width:6px;height:6px}
           .dsh-td-mc-micro{flex:none;padding:1px 5px;border-radius:4px;background:var(--td-badge-bg,#eef5f2);color:var(--td-badge-ink,#17493a);font:600 10px/14px "Geist Mono","SF Mono",ui-monospace,Menlo,monospace}
           .dsh-td-mc-menu{position:absolute;left:0;bottom:calc(100% + 6px);min-width:224px;width:100%;z-index:40;padding:4px;border:1px solid var(--td-line,#e4e2da);border-radius:8px;background:var(--td-card,#ffffff);color:var(--td-ink,#18181b);box-shadow:0 12px 32px rgba(24,24,27,0.14)}
@@ -3552,105 +3664,80 @@ body[data-phytory-theme="command-dark"]{--dsw-specific-sidebar-fill:#050c17;--ds
           .dsh-td-mc-pill{flex:none;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:500;background:var(--td-hover,#f2f1ec);color:var(--td-faint,#71717a)}
           .dsh-td-mc-pill.is-ok{background:var(--td-badge-bg,#eef5f2);color:var(--td-badge-ink,#17493a)}
           .dsh-td-mc-shortcut{color:var(--td-faint,#71717a);font:500 11px/1 "Geist Mono","SF Mono",ui-monospace,Menlo,monospace}
-          dialog.dsh-td-mc-dialog{width:min(504px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow-y:auto;box-sizing:border-box;margin:auto;padding:24px;border-radius:12px;border:1px solid #e4e2da;background:#ffffff;color:#18181b;box-shadow:0 24px 64px rgba(24,24,27,0.18);font:13px/1.55 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif}
+          dialog.dsh-td-mc-dialog{--mc-bg:#ffffff;--mc-paper:#f6f5f0;--mc-wash:#f2f1ec;--mc-control:#ffffff;--mc-control-hover:#f2f1ec;--mc-line:#e4e2da;--mc-line-strong:#cbc8bc;--mc-ink:#18181b;--mc-ink-muted:#52525b;--mc-ink-faint:#71717a;--mc-accent:#1f5e4b;--mc-accent-hover:#17493a;--mc-on-accent:#ffffff;--mc-accent-tint:#eef5f2;--mc-accent-line:#c6ddd4;--mc-accent-text:#17493a;--mc-ok:#1f6e50;--mc-danger:#a62626;--mc-danger-bg:#a62626;--mc-on-danger:#ffffff;--mc-danger-tint:#fdf2f2;--mc-danger-line:#e5b4b4;--mc-danger-text:#7f1d1d;--mc-danger-outline-bg:#ffffff;--mc-danger-outline-hover:#fdf2f2;--mc-track:#e9e7e0;color-scheme:light;width:min(504px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow-y:auto;box-sizing:border-box;margin:auto;padding:24px;border-radius:12px;border:1px solid var(--mc-line);background:var(--mc-bg);color:var(--mc-ink);box-shadow:0 24px 64px rgba(24,24,27,0.18);font:13px/1.55 "Geist","SF Pro Text",-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB",system-ui,sans-serif}
           dialog.dsh-td-mc-dialog::backdrop{background:rgba(24,24,27,0.30);backdrop-filter:blur(2px)}
-          [data-ds-dark-theme] dialog.dsh-td-mc-dialog{background:#202024;color:#f4f4f5;border-color:#2e2e32}
-          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog{background:#101720;color:#eef4f8;border-color:#233142}
-          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog{background:#091527;color:#f1f6fb;border-color:#1b3252}
-          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog :is(button,input,select):focus-visible{outline-color:#22c58b}
-          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog :is(button,input,select):focus-visible{outline-color:#2ee68a}
-          [data-phytory-theme="precision-dark"] .dsh-td-mc-sub,[data-phytory-theme="precision-dark"] .dsh-td-mc-help,[data-phytory-theme="precision-dark"] .dsh-td-mc-card-copy,[data-phytory-theme="precision-dark"] .dsh-td-mc-adv-label,[data-phytory-theme="precision-dark"] .dsh-td-mc-adv-summary{color:#9fb0c3}
-          [data-phytory-theme="command-dark"] .dsh-td-mc-sub,[data-phytory-theme="command-dark"] .dsh-td-mc-help,[data-phytory-theme="command-dark"] .dsh-td-mc-card-copy,[data-phytory-theme="command-dark"] .dsh-td-mc-adv-label,[data-phytory-theme="command-dark"] .dsh-td-mc-adv-summary{color:#9eb4cc}
-          [data-phytory-theme="precision-dark"] .dsh-td-mc-tabs,[data-phytory-theme="precision-dark"] .dsh-td-mc-adv,[data-phytory-theme="precision-dark"] .dsh-td-mc-card,[data-phytory-theme="precision-dark"] .dsh-td-mc-note{background:#0a0f14;border-color:#233142;color:#9fb0c3}
-          [data-phytory-theme="command-dark"] .dsh-td-mc-tabs,[data-phytory-theme="command-dark"] .dsh-td-mc-adv,[data-phytory-theme="command-dark"] .dsh-td-mc-card,[data-phytory-theme="command-dark"] .dsh-td-mc-note{background:#050c17;border-color:#1b3252;color:#9eb4cc}
-          [data-phytory-theme="precision-dark"] .dsh-td-mc-row,[data-phytory-theme="precision-dark"] .dsh-td-mc-adv-body,[data-phytory-theme="precision-dark"] .dsh-td-mc-input,[data-phytory-theme="precision-dark"] .dsh-td-mc-select,[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-btn{background:#16202c;border-color:#33475e;color:#eef4f8}
-          [data-phytory-theme="command-dark"] .dsh-td-mc-row,[data-phytory-theme="command-dark"] .dsh-td-mc-adv-body,[data-phytory-theme="command-dark"] .dsh-td-mc-input,[data-phytory-theme="command-dark"] .dsh-td-mc-select,[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-btn{background:#0f2038;border-color:#2a4a73;color:#f1f6fb}
-          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"]{background:#16202c;color:#eef4f8}
-          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"]{background:#0f2038;color:#f1f6fb}
-          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary{border-color:#22c58b;background:#22c58b;color:#04150f}
-          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary{border-color:#2ee68a;background:#2ee68a;color:#03160f}
-          [data-phytory-theme="precision-dark"] .dsh-td-mc-note.is-ok,[data-phytory-theme="precision-dark"] .dsh-td-mc-tab-badge{border-color:#1f4f41;background:#122a24;color:#38d69d}
-          [data-phytory-theme="command-dark"] .dsh-td-mc-note.is-ok,[data-phytory-theme="command-dark"] .dsh-td-mc-tab-badge{border-color:#1d5e4b;background:#0c2b26;color:#56f0a2}
           dialog.dsh-td-mc-dialog *{box-sizing:border-box}
-          dialog.dsh-td-mc-dialog :is(button,input,select):focus-visible{outline:2px solid #1f5e4b;outline-offset:2px}
+          dialog.dsh-td-mc-dialog :is(button,input,select):focus-visible{outline:2px solid var(--mc-accent);outline-offset:2px}
           .dsh-td-mc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
           .dsh-td-mc-head-brand{display:flex;align-items:center;gap:10px}
           .dsh-td-mc-head-brand img{border-radius:6px;flex:none}
-          .dsh-td-mc-title{margin:0;font-size:18px;font-weight:600;line-height:24px;letter-spacing:-0.015em;outline:none}
-          .dsh-td-mc-sub{margin:6px 0 0;font-size:13px;line-height:20px;color:#52525b}
-          [data-ds-dark-theme] .dsh-td-mc-sub{color:#a1a1aa}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-close{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:#71717a;cursor:pointer;flex:none;transition:background-color 140ms ease}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover{background:#f2f1ec;color:#18181b}
-          [data-ds-dark-theme] dialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover{background:#27272a;color:#f4f4f5}
-          .dsh-td-mc-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:18px 0 16px;padding:4px;border-radius:8px;border:1px solid #e4e2da;background:#f2f1ec}
-          [data-ds-dark-theme] .dsh-td-mc-tabs{background:#18181b;border-color:#2e2e32}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-tab{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:#52525b;font:500 13px/1 inherit;cursor:pointer;transition:background-color 140ms ease}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-tab:hover{color:#18181b}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"]{background:#ffffff;color:#18181b;font-weight:600;box-shadow:0 1px 2px rgba(24,24,27,0.06)}
-          [data-ds-dark-theme] dialog.dsh-td-mc-dialog button.dsh-td-mc-tab{color:#a1a1aa}
-          [data-ds-dark-theme] dialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"]{background:#27272a;color:#f4f4f5}
-          .dsh-td-mc-tab-badge{padding:1px 5px;border-radius:4px;background:#eef5f2;color:#17493a;font-size:10.5px;font-weight:600}
+          .dsh-td-mc-title{margin:0;font-size:18px;font-weight:600;line-height:24px;letter-spacing:-0.015em;outline:none;color:var(--mc-ink)}
+          .dsh-td-mc-sub{margin:6px 0 0;font-size:13px;line-height:20px;color:var(--mc-ink-muted)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-close{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--mc-ink-faint);cursor:pointer;flex:none;transition:background-color 140ms ease}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover{background:var(--mc-wash);color:var(--mc-ink)}
+          .dsh-td-mc-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:18px 0 16px;padding:4px;border-radius:8px;border:1px solid var(--mc-line);background:var(--mc-wash)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-tab{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--mc-ink-muted);font:500 13px/1 inherit;cursor:pointer;transition:background-color 140ms ease}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-tab:hover{color:var(--mc-ink)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"]{background:var(--mc-control);color:var(--mc-ink);font-weight:600;box-shadow:0 1px 2px rgba(24,24,27,0.06)}
+          .dsh-td-mc-tab-badge{padding:1px 5px;border-radius:4px;border:1px solid var(--mc-accent-line);background:var(--mc-accent-tint);color:var(--mc-accent-text);font-size:10.5px;font-weight:600}
           .dsh-td-mc-field{margin-bottom:14px}
           .dsh-td-mc-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
-          .dsh-td-mc-label{display:block;font-size:13px;font-weight:600;color:inherit}
-          .dsh-td-mc-stored{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:500;color:#1f6e50}
+          .dsh-td-mc-label{display:block;font-size:13px;font-weight:600;color:var(--mc-ink)}
+          .dsh-td-mc-stored{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:500;color:var(--mc-ok)}
           .dsh-td-mc-input-wrap{position:relative;display:flex;align-items:center}
-          .dsh-td-mc-input,.dsh-td-mc-select{width:100%;height:36px;padding:0 11px;border:1px solid #cbc8bc;border-radius:6px;background:#ffffff;color:#18181b;font:400 13px/20px "Geist Mono","SF Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}
+          .dsh-td-mc-input,.dsh-td-mc-select{width:100%;height:36px;padding:0 11px;border:1px solid var(--mc-line-strong);border-radius:6px;background:var(--mc-control);color:var(--mc-ink);font:400 13px/20px "Geist Mono","SF Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}
           .dsh-td-mc-select{font-family:inherit}
-          [data-ds-dark-theme] .dsh-td-mc-input,[data-ds-dark-theme] .dsh-td-mc-select{background:#18181b;color:#f4f4f5;border-color:#46464c}
           .dsh-td-mc-input.has-eye{padding-right:36px}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-eye{position:absolute;right:4px;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:#71717a;cursor:pointer}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-eye:hover{color:#18181b;background:#f2f1ec}
-          .dsh-td-mc-help{display:flex;align-items:flex-start;gap:6px;margin:6px 0 0;font-size:12px;line-height:18px;color:#52525b}
-          [data-ds-dark-theme] .dsh-td-mc-help{color:#a1a1aa}
-          .dsh-td-mc-help svg{margin-top:2px;flex:none;color:#71717a}
-          .dsh-td-mc-adv{margin-bottom:14px;border:1px solid #e4e2da;border-radius:6px;background:#f6f5f0}
-          [data-ds-dark-theme] .dsh-td-mc-adv{background:#18181b;border-color:#2e2e32}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-eye{position:absolute;right:4px;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--mc-ink-faint);cursor:pointer}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-eye:hover{color:var(--mc-ink);background:var(--mc-wash)}
+          .dsh-td-mc-help{display:flex;align-items:flex-start;gap:6px;margin:6px 0 0;font-size:12px;line-height:18px;color:var(--mc-ink-muted)}
+          .dsh-td-mc-help svg{margin-top:2px;flex:none;color:var(--mc-ink-faint)}
+          .dsh-td-mc-adv{margin-bottom:14px;border:1px solid var(--mc-line);border-radius:6px;background:var(--mc-paper)}
           dialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 11px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:12.5px;font-weight:600;text-align:left;cursor:pointer}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover{background:#f2f1ec}
-          [data-ds-dark-theme] dialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover{background:#27272a}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover{background:var(--mc-wash)}
           .dsh-td-mc-adv-left{display:inline-flex;align-items:center;gap:6px}
-          .dsh-td-mc-adv-chevron{transition:transform 140ms ease;color:#52525b}
+          .dsh-td-mc-adv-chevron{transition:transform 140ms ease;color:var(--mc-ink-muted)}
           .dsh-td-mc-adv-chevron.is-open{transform:rotate(90deg)}
-          .dsh-td-mc-adv-summary{font:500 11.5px/16px "Geist Mono","SF Mono",ui-monospace,Menlo,monospace;color:#52525b}
-          .dsh-td-mc-adv-body{padding:11px;border-top:1px solid #e4e2da;background:#ffffff;border-radius:0 0 6px 6px;display:flex;flex-direction:column;gap:10px}
-          [data-ds-dark-theme] .dsh-td-mc-adv-body{background:#202024;border-color:#2e2e32}
-          .dsh-td-mc-adv-label{display:block;margin-bottom:4px;font-size:12px;font-weight:500;color:#52525b}
-          .dsh-td-mc-note{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;padding:10px 12px;border-radius:6px;border:1px solid #e4e2da;background:#f2f1ec;color:#52525b;font-size:12px;line-height:18px}
-          .dsh-td-mc-note.is-ok{border-color:#c6ddd4;background:#eef5f2;color:#17493a}
-          [data-ds-dark-theme] .dsh-td-mc-note{background:#18181b;border-color:#2e2e32;color:#a1a1aa}
+          .dsh-td-mc-adv-summary{font:500 11.5px/16px "Geist Mono","SF Mono",ui-monospace,Menlo,monospace;color:var(--mc-ink-muted)}
+          .dsh-td-mc-adv-body{padding:11px;border-top:1px solid var(--mc-line);background:var(--mc-control);border-radius:0 0 6px 6px;display:flex;flex-direction:column;gap:10px}
+          .dsh-td-mc-adv-label{display:block;margin-bottom:4px;font-size:12px;font-weight:500;color:var(--mc-ink-muted)}
+          .dsh-td-mc-note{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;padding:10px 12px;border-radius:6px;border:1px solid var(--mc-line);background:var(--mc-paper);color:var(--mc-ink-muted);font-size:12px;line-height:18px}
+          .dsh-td-mc-note.is-ok{border-color:var(--mc-accent-line);background:var(--mc-accent-tint);color:var(--mc-accent-text)}
           .dsh-td-mc-note-left{display:flex;align-items:flex-start;gap:8px}
-          .dsh-td-mc-alert{display:flex;align-items:flex-start;gap:8px;margin-bottom:14px;padding:10px 12px;border-radius:6px;border:1px solid #e5b4b4;background:#fdf2f2;color:#7f1d1d;font-size:12px;line-height:18px}
-          .dsh-td-mc-confirm{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;padding:10px 12px;border-radius:6px;border:1px solid #e5b4b4;background:#fdf2f2;color:#7f1d1d;font-size:12px;line-height:18px}
+          .dsh-td-mc-alert{display:flex;align-items:flex-start;gap:8px;margin-bottom:14px;padding:10px 12px;border-radius:6px;border:1px solid var(--mc-danger-line);background:var(--mc-danger-tint);color:var(--mc-danger-text);font-size:12px;line-height:18px}
+          .dsh-td-mc-confirm{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;padding:10px 12px;border-radius:6px;border:1px solid var(--mc-danger-line);background:var(--mc-danger-tint);color:var(--mc-danger-text);font-size:12px;line-height:18px}
           .dsh-td-mc-progress{margin-bottom:14px}
-          .dsh-td-mc-progress-text{font-size:12px;color:#52525b;margin-bottom:6px}
-          .dsh-td-mc-progress-track{height:3px;width:100%;border-radius:999px;background:#e9e7e0;overflow:hidden}
-          .dsh-td-mc-progress-bar{height:100%;width:42%;border-radius:999px;background:#1f5e4b;animation:dshTdMcSlide 1.3s cubic-bezier(0.2,0,0,1) infinite}
+          .dsh-td-mc-progress-text{font-size:12px;color:var(--mc-ink-muted);margin-bottom:6px}
+          .dsh-td-mc-progress-track{height:3px;width:100%;border-radius:999px;background:var(--mc-track);overflow:hidden}
+          .dsh-td-mc-progress-bar{height:100%;width:42%;border-radius:999px;background:var(--mc-accent);animation:dshTdMcSlide 1.3s cubic-bezier(0.2,0,0,1) infinite}
           @keyframes dshTdMcSlide{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
-          .dsh-td-mc-card{padding:12px 14px;border:1px solid #e4e2da;border-radius:8px;background:#f6f5f0;margin-bottom:14px}
-          [data-ds-dark-theme] .dsh-td-mc-card{background:#18181b;border-color:#2e2e32}
-          .dsh-td-mc-card-title{font-size:13px;font-weight:600;margin:0 0 4px}
-          .dsh-td-mc-card-copy{font-size:12px;line-height:19px;color:#52525b;margin:0}
-          [data-ds-dark-theme] .dsh-td-mc-card-copy{color:#a1a1aa}
-          .dsh-td-mc-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border:1px solid #e4e2da;border-radius:8px;background:#ffffff;margin-bottom:14px}
-          [data-ds-dark-theme] .dsh-td-mc-row{background:#202024;border-color:#2e2e32}
+          .dsh-td-mc-card{padding:12px 14px;border:1px solid var(--mc-line);border-radius:8px;background:var(--mc-paper);margin-bottom:14px}
+          .dsh-td-mc-card-title{font-size:13px;font-weight:600;margin:0 0 4px;color:var(--mc-ink)}
+          .dsh-td-mc-card-copy{font-size:12px;line-height:19px;color:var(--mc-ink-muted);margin:0}
+          .dsh-td-mc-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border:1px solid var(--mc-line);border-radius:8px;background:var(--mc-control);margin-bottom:14px}
           .dsh-td-mc-link-row{display:flex;align-items:center;gap:8px;margin-top:10px}
-          .dsh-td-mc-link-row .dsh-td-mc-input{height:32px;font-size:11.5px;background:#ffffff}
+          .dsh-td-mc-link-row .dsh-td-mc-input{height:32px;font-size:11.5px;background:var(--mc-control);color:var(--mc-ink);border-color:var(--mc-line-strong)}
           .dsh-td-mc-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:18px;padding-top:4px}
           .dsh-td-mc-foot-left,.dsh-td-mc-foot-right{display:flex;align-items:center;gap:10px}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 14px;border:1px solid #cbc8bc;border-radius:6px;background:#ffffff;color:#18181b;font-size:13px;font-weight:500;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn:hover:not(:disabled){background:#f2f1ec}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 14px;border:1px solid var(--mc-line-strong);border-radius:6px;background:var(--mc-control);color:var(--mc-ink);font-size:13px;font-weight:500;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn:hover:not(:disabled){background:var(--mc-control-hover)}
           dialog.dsh-td-mc-dialog button.dsh-td-mc-btn:disabled{opacity:.55;cursor:default}
           dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-sm{min-height:30px;padding:0 10px;font-size:12px}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary{border-color:#1f5e4b;background:#1f5e4b;color:#ffffff}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary:hover:not(:disabled){border-color:#17493a;background:#17493a}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger{border-color:#a62626;background:#a62626;color:#ffffff}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline{border-color:#e5b4b4;background:#ffffff;color:#a62626}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline:hover:not(:disabled){background:#fdf2f2}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-ghost{padding:6px 4px;border:0;background:transparent;color:#52525b;font-size:13px;font-weight:500;cursor:pointer}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-ghost:hover{color:#18181b}
-          dialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger{color:#a62626}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary{border-color:var(--mc-accent);background:var(--mc-accent);color:var(--mc-on-accent)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary:hover:not(:disabled){border-color:var(--mc-accent-hover);background:var(--mc-accent-hover)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger{border-color:var(--mc-danger-bg);background:var(--mc-danger-bg);color:var(--mc-on-danger)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline{border-color:var(--mc-danger-line);background:var(--mc-danger-outline-bg);color:var(--mc-danger)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline:hover:not(:disabled){border-color:var(--mc-danger);background:var(--mc-danger-outline-hover)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-ghost{padding:6px 4px;border:0;background:transparent;color:var(--mc-ink-muted);font-size:13px;font-weight:500;cursor:pointer}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-ghost:hover{color:var(--mc-ink)}
+          dialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger{color:var(--mc-danger)}
           dialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger:hover{text-decoration:underline}
+          [data-ds-dark-theme] dialog.dsh-td-mc-dialog{--mc-bg:#202024;--mc-paper:#18181b;--mc-wash:#27272a;--mc-control:#18181b;--mc-control-hover:#27272a;--mc-line:#2e2e32;--mc-line-strong:#46464c;--mc-ink:#f4f4f5;--mc-ink-muted:#a1a1aa;--mc-ink-faint:#a1a1aa;--mc-accent:#22c58b;--mc-accent-hover:#38d69d;--mc-on-accent:#04150f;--mc-accent-tint:#122a24;--mc-accent-line:#1f4f41;--mc-accent-text:#38d69d;--mc-ok:#22c58b;--mc-danger:#ef6b6b;--mc-danger-bg:#dc2626;--mc-on-danger:#ffffff;--mc-danger-tint:#2b1518;--mc-danger-line:#5c262c;--mc-danger-text:#fca5a5;--mc-danger-outline-bg:#2b1518;--mc-danger-outline-hover:#3a1c20;--mc-track:#2e2e32;color-scheme:dark;box-shadow:0 24px 64px rgba(0,0,0,0.48)}
+          [data-ds-dark-theme] dialog.dsh-td-mc-dialog::backdrop{background:rgba(0,0,0,0.58)}
+          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog{--mc-bg:#101720;--mc-paper:#0a0f14;--mc-wash:#16202c;--mc-control:#16202c;--mc-control-hover:#1e2b3b;--mc-line:#233142;--mc-line-strong:#33475e;--mc-ink:#eef4f8;--mc-ink-muted:#9fb0c3;--mc-ink-faint:#73879c;--mc-accent:#22c58b;--mc-accent-hover:#38d69d;--mc-on-accent:#04150f;--mc-accent-tint:#122a24;--mc-accent-line:#1f4f41;--mc-accent-text:#38d69d;--mc-ok:#22c58b;--mc-danger:#ef6b6b;--mc-danger-bg:#dc2626;--mc-on-danger:#ffffff;--mc-danger-tint:#2b1518;--mc-danger-line:#5c262c;--mc-danger-text:#fca5a5;--mc-danger-outline-bg:#2b1518;--mc-danger-outline-hover:#3a1c20;--mc-track:#233142;color-scheme:dark;box-shadow:0 24px 64px rgba(0,0,0,0.52)}
+          [data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog::backdrop{background:rgba(4,8,14,0.62)}
+          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog{--mc-bg:#091527;--mc-paper:#050c17;--mc-wash:#0f2038;--mc-control:#0f2038;--mc-control-hover:#162b4a;--mc-line:#1b3252;--mc-line-strong:#2a4a73;--mc-ink:#f1f6fb;--mc-ink-muted:#9eb4cc;--mc-ink-faint:#718aa8;--mc-accent:#2ee68a;--mc-accent-hover:#56f0a2;--mc-on-accent:#03160f;--mc-accent-tint:#0c2b26;--mc-accent-line:#1d5e4b;--mc-accent-text:#56f0a2;--mc-ok:#2ee68a;--mc-danger:#f87171;--mc-danger-bg:#dc2626;--mc-on-danger:#ffffff;--mc-danger-tint:#2e1419;--mc-danger-line:#632630;--mc-danger-text:#fca5a5;--mc-danger-outline-bg:#2e1419;--mc-danger-outline-hover:#3f1b22;--mc-track:#1b3252;color-scheme:dark;box-shadow:0 24px 64px rgba(0,0,0,0.58)}
+          [data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog::backdrop{background:rgba(2,6,14,0.68)}
           @media(prefers-reduced-motion:reduce){.dsh-td-mc-cta,.dsh-td-mc-status-btn,.dsh-td-mc-menu-item,.dsh-td-mc-close,.dsh-td-mc-tab,.dsh-td-mc-adv-chevron,.dsh-td-mc-btn{transition:none!important}.dsh-td-mc-progress-bar{animation:none!important;width:100%;transform:none;opacity:.5}}
         `
         document.head.append(mcStyle)

@@ -9,7 +9,9 @@ import {
   UI_SLICE_KEY,
   parseUiSlice,
   parseReading,
+  resolveSettingsSectionCategory,
   serializeUiSlice,
+  type SettingsCategory,
   type WorkbenchRoute,
   type WorkbenchViewport,
   type WorkbenchReading,
@@ -319,6 +321,8 @@ export interface WorkbenchState {
   presentation: boolean;
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
+  /** Transient presentation mode flag for Extension Panels (ledger routes). */
+  ledgerPresentationMode: boolean;
   tutorialDone: boolean;
   tutorialActive: boolean;
   tutorialStep: number;
@@ -352,6 +356,8 @@ export interface WorkbenchState {
   confirmRequest: ConfirmRequest | null;
   deleteBoundaryConfirm: DeleteBoundaryConfirm | null;
   route: WorkbenchRoute;
+  settingsCategory: SettingsCategory;
+  settingsFocusSection: string | null;
   reading: WorkbenchReading;
   readingRestore: number;
   rememberReading: (reading: WorkbenchReading) => void;
@@ -445,6 +451,9 @@ export interface WorkbenchState {
   closeWorkspaceInitPrompt: () => void;
 
   setRoute: (route: WorkbenchRoute) => void;
+  setSettingsCategory: (category: SettingsCategory) => void;
+  openSettingsSection: (section: string, category?: SettingsCategory) => void;
+  clearSettingsFocusSection: () => void;
   enterSessionMode: (options?: {
     sessionId?: string | null;
     workspaceId?: string | null;
@@ -539,6 +548,7 @@ export interface WorkbenchState {
   setPresentation: (on: boolean) => void;
   startPresentation: (nodeId: string) => void;
   stopPresentation: () => void;
+  setLedgerPresentationMode: (active: boolean) => void;
   setTutorialDone: (done: boolean) => void;
   setPaper: (paper: 'plain' | 'grid') => void;
   setTheme: (theme: WorkbenchTheme) => void;
@@ -816,6 +826,7 @@ export function createWorkbenchStore() {
       agentRole: settings.agentRole,
       presentation: settings.presentation,
       presentationRecordId: null,
+      ledgerPresentationMode: false,
       tutorialDone: settings.tutorialDone,
       tutorialActive: false,
       tutorialStep: 0,
@@ -838,6 +849,8 @@ export function createWorkbenchStore() {
     };
   })(),
   route: 'canvas',
+  settingsCategory: 'all',
+  settingsFocusSection: null,
   reading: {},
   readingRestore: 0,
   rememberReading: (reading) => set((state) => {
@@ -1380,8 +1393,28 @@ export function createWorkbenchStore() {
       get().enterSessionMode();
       return;
     }
-    set({ route: normalized });
+    set((state) => ({
+      route: normalized,
+      ...(state.route !== normalized && state.ledgerPresentationMode ? { ledgerPresentationMode: false } : {}),
+    }));
   },
+  setSettingsCategory: (settingsCategory) => set({
+    settingsCategory,
+    settingsFocusSection: null,
+  }),
+  openSettingsSection: (section, category) => {
+    const trimmed = section.trim();
+    const targetCategory = category ?? resolveSettingsSectionCategory(trimmed);
+    set((state) => ({
+      route: 'aux',
+      settingsCategory: targetCategory,
+      settingsFocusSection: trimmed || null,
+      ...(state.ledgerPresentationMode ? { ledgerPresentationMode: false } : {}),
+    }));
+  },
+  clearSettingsFocusSection: () => set((state) => (
+    state.settingsFocusSection === null ? state : { settingsFocusSection: null }
+  )),
   enterSessionMode: (options) => {
     const state = get();
     const hasExplicitWorkspace = options !== undefined && Object.prototype.hasOwnProperty.call(options, 'workspaceId');
@@ -1418,12 +1451,17 @@ export function createWorkbenchStore() {
       : state.reading;
     set({
       route: 'session',
+      ledgerPresentationMode: false,
       sessionModeWorkspaceId: nextWorkspaceId,
       sessionModeSessionId: nextSessionId,
       ...(JSON.stringify(nextReading) === JSON.stringify(state.reading) ? {} : { reading: nextReading }),
     });
   },
-  enterCanvasMode: () => set((state) => (state.route === 'canvas' ? state : { route: 'canvas' })),
+  enterCanvasMode: () => set((state) => (
+    state.route === 'canvas' && !state.ledgerPresentationMode
+      ? state
+      : { route: 'canvas', ledgerPresentationMode: false }
+  )),
   setSessionModeWorkspace: (workspaceId) => {
     const normalized = normalizeOptionalId(workspaceId);
     persistSessionModeWorkspace(normalized);
@@ -2411,6 +2449,9 @@ export function createWorkbenchStore() {
     savePresentation(false);
     set({ presentation: false, presentationRecordId: null });
   },
+  setLedgerPresentationMode: (active) => set((state) => (
+    state.ledgerPresentationMode === active ? state : { ledgerPresentationMode: active }
+  )),
   setTutorialDone: (tutorialDone) => {
     saveTutorialDone(tutorialDone);
     set({ tutorialDone });
@@ -2992,15 +3033,6 @@ export function createWorkbenchStore() {
           }
           if (current.phytoryWorkspaceId !== null) {
             current.setPhytoryWorkspaceId(null);
-          }
-          if (!options?.skipWorkspaceInitPrompt && current.workspaceInitPrompt === null) {
-            current.openWorkspaceInitPrompt({
-              mode: 'bind',
-              command: 'init-workspace',
-              reason: items.length === 0
-                ? '当前尚未建立本地工作区目录。建立默认工作区并初始化 .phytory/ 后，即可在画布上开始提问与协作。'
-                : '当前尚未设置默认工作区。请为新建画布绑定本地工作区目录（默认同时初始化 .phytory/）。',
-            });
           }
         };
 

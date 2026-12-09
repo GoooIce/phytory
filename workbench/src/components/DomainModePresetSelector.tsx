@@ -250,6 +250,106 @@ export function DomainModePresetSelector({
     );
   }
 
+  const hasInstalledDomainModes = grouped.domainOptions.length > 0;
+
+  const builtinGroupNode = (
+    <div
+      className="wb-dm-group"
+      role="group"
+      aria-label={isEn ? 'Built-in general modes' : '内置通用模式'}
+      data-domain-mode-group="builtin"
+    >
+      <div className="wb-dm-group-title">{isEn ? 'Built-in general modes' : '内置通用模式'}</div>
+      {grouped.builtinOptions.map((item) => {
+        const isSelected = item.id === value;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="menuitemradio"
+            aria-checked={isSelected}
+            className={`wb-dm-option${isSelected ? ' is-selected' : ''}`}
+            data-domain-mode-option={item.id}
+            data-domain-mode-kind="builtin"
+            onClick={() => handlePickPreset(item.id)}
+          >
+            <div className="wb-dm-option-top">
+              <span className="wb-dm-option-name">{item.name}</span>
+              {isSelected ? (
+                <span className="wb-dm-option-current">{isEn ? 'Active' : '当前'}</span>
+              ) : null}
+            </div>
+            {item.description ? (
+              <div className="wb-dm-option-desc is-single-line" title={item.description}>
+                {item.description}
+              </div>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const domainGroupNode = (
+    <div
+      className="wb-dm-group"
+      role="group"
+      aria-label={isEn ? 'Installed domain pack modes' : '已安装领域包模式'}
+      data-domain-mode-group="domain"
+    >
+      <div className="wb-dm-group-title">{isEn ? 'Installed domain pack modes' : '已安装领域包模式'}</div>
+      {hasInstalledDomainModes ? grouped.domainOptions.map((dm) => {
+        const isSelected = dm.presetId === value;
+        const capSummary = formatDomainModeCapabilityBadges(dm.capabilities, locale);
+        const baseLabel = dm.basePreset === 'ptc'
+          ? (isEn ? 'Based on PTC' : '基于 PTC 模式')
+          : (isEn ? 'Based on Standard' : '基于标准模式');
+        return (
+          <button
+            key={dm.presetId}
+            type="button"
+            role="menuitemradio"
+            aria-checked={isSelected}
+            className={`wb-dm-option is-domain${isSelected ? ' is-selected' : ''}`}
+            data-domain-mode-option={dm.presetId}
+            data-domain-mode-kind="domain"
+            onClick={() => handlePickPreset(dm.presetId)}
+          >
+            <div className="wb-dm-option-top">
+              <span className="wb-dm-option-name">
+                <span className="wb-dm-dot is-on" aria-hidden="true" />
+                <span>{dm.name}</span>
+              </span>
+              {isSelected ? (
+                <span className="wb-dm-option-current">{isEn ? 'Active' : '当前'}</span>
+              ) : (
+                <span className="wb-dm-option-base">{baseLabel}</span>
+              )}
+            </div>
+            {dm.description ? (
+              <div className="wb-dm-option-desc">{dm.description}</div>
+            ) : null}
+            <div
+              className="wb-dm-metrics"
+              data-domain-mode-capabilities={dm.presetId}
+              aria-label={capSummary.inlineSummary}
+            >
+              {capSummary.pills.map((pill) => (
+                <span key={pill} className="wb-dm-metric-pill">{pill}</span>
+              ))}
+            </div>
+          </button>
+        );
+      }) : (
+        <div className="wb-dm-empty" data-domain-mode-empty="">
+          {isEn
+            ? 'No domain pack modes installed. Import a local .phytorypack in Settings.'
+            : '暂未安装领域包模式；可在「设置」导入本地 .phytorypack。'}
+        </div>
+      )}
+    </div>
+  );
+
   const popoverBody = (
     <div
       ref={popoverRef}
@@ -282,99 +382,19 @@ export function DomainModePresetSelector({
       </div>
 
       <div className="wb-dm-pop-scroll">
-        <div
-          className="wb-dm-group"
-          role="group"
-          aria-label={isEn ? 'Built-in general modes' : '内置通用模式'}
-          data-domain-mode-group="builtin"
-        >
-          <div className="wb-dm-group-title">{isEn ? 'Built-in general modes' : '内置通用模式'}</div>
-          {grouped.builtinOptions.map((item) => {
-            const isSelected = item.id === value;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={isSelected}
-                className={`wb-dm-option${isSelected ? ' is-selected' : ''}`}
-                data-domain-mode-option={item.id}
-                data-domain-mode-kind="builtin"
-                onClick={() => handlePickPreset(item.id)}
-              >
-                <div className="wb-dm-option-top">
-                  <span className="wb-dm-option-name">{item.name}</span>
-                  {isSelected ? (
-                    <span className="wb-dm-option-current">{isEn ? 'Active' : '当前'}</span>
-                  ) : null}
-                </div>
-                {item.description ? (
-                  <div className="wb-dm-option-desc">{item.description}</div>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-
-        <hr className="wb-dm-sep" />
-
-        <div
-          className="wb-dm-group"
-          role="group"
-          aria-label={isEn ? 'Installed domain pack modes' : '已安装领域包模式'}
-          data-domain-mode-group="domain"
-        >
-          <div className="wb-dm-group-title">{isEn ? 'Installed domain pack modes' : '已安装领域包模式'}</div>
-          {grouped.domainOptions.length > 0 ? grouped.domainOptions.map((dm) => {
-            const isSelected = dm.presetId === value;
-            const capSummary = formatDomainModeCapabilityBadges(dm.capabilities, locale);
-            const baseLabel = dm.basePreset === 'ptc'
-              ? (isEn ? 'Based on PTC' : '基于 PTC 模式')
-              : (isEn ? 'Based on Standard' : '基于标准模式');
-            return (
-              <button
-                key={dm.presetId}
-                type="button"
-                role="menuitemradio"
-                aria-checked={isSelected}
-                className={`wb-dm-option is-domain${isSelected ? ' is-selected' : ''}`}
-                data-domain-mode-option={dm.presetId}
-                data-domain-mode-kind="domain"
-                onClick={() => handlePickPreset(dm.presetId)}
-              >
-                <div className="wb-dm-option-top">
-                  <span className="wb-dm-option-name">
-                    <span className="wb-dm-dot is-on" aria-hidden="true" />
-                    <span>{dm.name}</span>
-                  </span>
-                  {isSelected ? (
-                    <span className="wb-dm-option-current">{isEn ? 'Active' : '当前'}</span>
-                  ) : (
-                    <span className="wb-dm-option-base">{baseLabel}</span>
-                  )}
-                </div>
-                {dm.description ? (
-                  <div className="wb-dm-option-desc">{dm.description}</div>
-                ) : null}
-                <div
-                  className="wb-dm-metrics"
-                  data-domain-mode-capabilities={dm.presetId}
-                  aria-label={capSummary.inlineSummary}
-                >
-                  {capSummary.pills.map((pill) => (
-                    <span key={pill} className="wb-dm-metric-pill">{pill}</span>
-                  ))}
-                </div>
-              </button>
-            );
-          }) : (
-            <div className="wb-dm-empty" data-domain-mode-empty="">
-              {isEn
-                ? 'No domain pack modes installed. Import a local .phytorypack in Settings.'
-                : '暂未安装领域包模式；可在「设置」导入本地 .phytorypack。'}
-            </div>
-          )}
-        </div>
+        {hasInstalledDomainModes ? (
+          <>
+            {domainGroupNode}
+            <hr className="wb-dm-sep" />
+            {builtinGroupNode}
+          </>
+        ) : (
+          <>
+            {builtinGroupNode}
+            <hr className="wb-dm-sep" />
+            {domainGroupNode}
+          </>
+        )}
       </div>
 
       {isDraftOverridden && defaultPreset ? (

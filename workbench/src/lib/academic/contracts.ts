@@ -558,7 +558,7 @@ export function validateLiteratureSelectionForTarget(
       unconfirmedRetractedIds,
       hasUnverified,
       blockedForDraft,
-      reason: `撤稿文献（${unconfirmedRetractedIds.join(', ')}）未经二次确认，禁止直接勾选或带入下游节点`,
+      reason: `撤稿文献（${unconfirmedRetractedIds.join(', ')}）未经边界确认，禁止直接勾选或带入下游节点`,
     };
   }
 

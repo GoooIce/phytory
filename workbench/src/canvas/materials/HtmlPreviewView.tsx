@@ -9,6 +9,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react';
+import { preferredScrollBehavior } from '../../lib/a11y.ts';
 import {
   sanitizeHtmlToDocument,
   type HtmlBlockedStats,
@@ -93,7 +94,7 @@ function scrollToInternalAnchor(container: HTMLElement | null, rawFragment: stri
   const candidates = [...container.querySelectorAll<HTMLElement>('[id], [data-heading-id]')];
   const matched = candidates.find(el => el.id === decoded || el.dataset.headingId === decoded);
   if (matched && typeof matched.scrollIntoView === 'function') {
-    matched.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    matched.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' });
   }
 }
 
@@ -408,7 +409,7 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
     if (!activeAnchor || rawSource === null || !containerRef.current) return;
     const match = containerRef.current.querySelector<HTMLElement>('[data-source-highlight-match="true"]');
     if (match && typeof match.scrollIntoView === 'function') {
-      match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      match.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' });
     }
   }, [activeAnchor, rawSource, viewMode, highlight?.nonce]);
 

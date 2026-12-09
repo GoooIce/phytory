@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { preferredScrollBehavior } from '../../lib/a11y.ts';
 import type { CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { extractMarkdownOutline } from '../../lib/materials/plugins/markdown.ts';
 import {
@@ -202,7 +203,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
     if (!activeAnchor || !chunkState || !containerRef.current) return;
     const match = containerRef.current.querySelector<HTMLElement>('[data-source-highlight-match="true"]');
     if (match && typeof match.scrollIntoView === 'function') {
-      match.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      match.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' });
     }
   }, [activeAnchor, chunkState, displayMode, highlight?.nonce]);
 
@@ -254,7 +255,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
       const scrollToLine = () => {
         const lineEl = containerRef.current?.querySelector<HTMLElement>(`[data-line-number="${item.line}"]`);
         if (lineEl && typeof lineEl.scrollIntoView === 'function') {
-          lineEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          lineEl.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' });
         }
       };
       if (typeof requestAnimationFrame === 'function') {
@@ -271,7 +272,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
       (el) => el.dataset.headingText === item.title,
     );
     if (target && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      target.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' });
     }
   };
 

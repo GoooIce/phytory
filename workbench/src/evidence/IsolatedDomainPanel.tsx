@@ -10,6 +10,12 @@ import type {
   IsolatedPanelReturnRejectedInfo,
 } from '../lib/session-stage/types.ts';
 import { useWorkbench } from '../store.ts';
+import {
+  buildIsolatedPanelExportImageResultMessage,
+  exportIsolatedPanelPngDataUrl,
+  type IsolatedPanelExportImageResultMessage,
+  type IsolatedPanelImageExportResult,
+} from '../lib/isolated-panel-export.ts';
 import { normalizeWorkbenchTheme, type WorkbenchTheme } from '../lib/settings.ts';
 import { isWorkbenchRoute, type WorkbenchRoute } from '../lib/ui-slice.ts';
 
@@ -29,6 +35,16 @@ export type IsolatedPanelStagePresentationEvent = Extract<
   IsolatedPanelReadOnlyReturnEvent,
   { type: 'phytory:stage-presentation' }
 >;
+export type IsolatedPanelStageExportImageEvent = Extract<
+  IsolatedPanelReadOnlyReturnEvent,
+  { type: 'phytory:stage-export-image' }
+>;
+export {
+  buildIsolatedPanelExportImageResultMessage,
+  exportIsolatedPanelPngDataUrl,
+  type IsolatedPanelExportImageResultMessage,
+  type IsolatedPanelImageExportResult,
+};
 export type { IsolatedPanelReturnRejectedInfo };
 
 export interface IsolatedPanelStageAction {
@@ -47,8 +63,11 @@ export type IsolatedPanelStageReturnHandler = (
   transportRejection?: IsolatedPanelReturnRejectedInfo,
 ) => Pick<HandleIsolatedPanelReturnResult, 'handled'> & {
   event?: IsolatedPanelReadOnlyReturnEvent;
+  exportResult?: IsolatedPanelImageExportResult;
   error?: string;
 } | void;
+
+export const ISOLATED_PANEL_BOOT_TIMEOUT_MS = 12_000;
 
 export interface IsolatedDomainPanelProps {
   panelId: string;
@@ -63,6 +82,8 @@ export interface IsolatedDomainPanelProps {
   compact?: boolean;
   /** Full-viewport height adjustment when Presentation Mode is active (preserves iframe mount). */
   presentationMode?: boolean;
+  /** Optional bounded boot timeout (ms) before showing a recoverable reload fallback. */
+  bootTimeoutMs?: number;
 }
 
 interface RuntimeOrigin {
@@ -111,6 +132,41 @@ const HOST_SHELL_ALLOWED_KEYS: Record<string, ReadonlySet<string>> = {
   'phytory:navigate-route': new Set(['type', 'route', 'panelId', 'readOnly']),
   'phytory:focus-node': new Set(['type', 'nodeId', 'panelId', 'readOnly']),
 };
+const SUSPICIOUS_WRITE_FLAG_KEYS = new Set<string>([
+  'writesTruth',
+  'writesLedger',
+  'mutatesWorkspace',
+  'autoSend',
+  'autoSubmit',
+  'submit',
+]);
+const FORBIDDEN_PROTO_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
+function hasSuspiciousProtocolFlagsOrProto(value: unknown, depth = 0): boolean {
+  if (depth > 6 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasSuspiciousProtocolFlagsOrProto(item, depth + 1));
+  }
+  const rec = value as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (FORBIDDEN_PROTO_KEYS.has(key)) return true;
+    if (SUSPICIOUS_WRITE_FLAG_KEYS.has(key) && rec[key] !== undefined) return true;
+    if (hasSuspiciousProtocolFlagsOrProto(rec[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+function isIgnorableNonProtocolBroadcast(rawData: unknown): boolean {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return false;
+  const proto = Object.getPrototypeOf(rawData);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const msg = rawData as Record<string, unknown>;
+  const type = typeof msg.type === 'string' ? msg.type.trim() : '';
+  if (!type) return false;
+  if (type.toLowerCase().startsWith('phytory:')) return false;
+  if (hasSuspiciousProtocolFlagsOrProto(msg)) return false;
+  return true;
+}
 
 function isSafeHostShellMessage(msg: Record<string, unknown>, type: string): boolean {
   const allowedKeys = HOST_SHELL_ALLOWED_KEYS[type];
@@ -217,6 +273,12 @@ export function dispatchIsolatedPanelMessage(
     return { handled: false, rejected: true, error };
   }
 
+  // Silently ignore third-party browser/extension broadcasts (non-phytory:* messages without
+  // hostile write/autoSend flags or prototype pollution keys) after source & origin validation.
+  if (isIgnorableNonProtocolBroadcast(rawData)) {
+    return { handled: false, ignored: true, reason: 'non-protocol-message' };
+  }
+
   if (rawData && typeof rawData === 'object' && !Array.isArray(rawData)) {
     const msg = rawData as Record<string, unknown>;
     const type = typeof msg.type === 'string' ? msg.type.trim() : '';
@@ -244,14 +306,34 @@ export function dispatchIsolatedPanelMessage(
 
   const outcome = context.onStageReturn(rawData);
   if (outcome && outcome.handled && outcome.event) {
+    if (outcome.event.type === 'phytory:stage-export-image' && typeof context.iframeWindow.postMessage === 'function') {
+      const exportResult = outcome.exportResult ?? { ok: true, filename: outcome.event.filename };
+      context.iframeWindow.postMessage(
+        buildIsolatedPanelExportImageResultMessage(outcome.event.panelId, exportResult),
+        '*',
+      );
+    }
     return { handled: true, event: outcome.event };
+  }
+  const rejectionError = outcome && !outcome.handled && outcome.error
+    ? outcome.error
+    : `Isolated panel return message "${rawType}" was rejected`;
+  if (rawType === 'phytory:stage-export-image' && typeof context.iframeWindow.postMessage === 'function') {
+    const rawRec = rawData && typeof rawData === 'object' ? (rawData as Record<string, unknown>) : null;
+    const rawFilename = typeof rawRec?.filename === 'string' ? rawRec.filename.slice(0, 128) : '';
+    context.iframeWindow.postMessage(
+      buildIsolatedPanelExportImageResultMessage(context.panelId, {
+        ok: false,
+        filename: rawFilename,
+        error: rejectionError,
+      }),
+      '*',
+    );
   }
   return {
     handled: false,
     rejected: true,
-    error: outcome && !outcome.handled && outcome.error
-      ? outcome.error
-      : `Isolated panel return message "${rawType}" was rejected`,
+    error: rejectionError,
   };
 }
 
@@ -329,6 +411,7 @@ export function IsolatedDomainPanel({
   onStageReturn,
   compact = false,
   presentationMode = false,
+  bootTimeoutMs = ISOLATED_PANEL_BOOT_TIMEOUT_MS,
 }: IsolatedDomainPanelProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const lastForwardedActionIdRef = useRef<string | null>(null);
@@ -336,7 +419,10 @@ export function IsolatedDomainPanel({
   const panelIdRef = useRef(panelId);
   const onStageReturnRef = useRef(onStageReturn);
   const [ready, setReady] = useState(false);
+  const [loadFailed, setLoadFailed] = useState<'timeout' | 'error' | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const locale = useWorkbench((state) => state.locale);
+  const isEn = locale === 'en';
   const theme = useWorkbench((state) => state.theme);
   const projectId = useWorkbench((state) => state.projectId);
   const themeRef = useRef<WorkbenchTheme>(theme);
@@ -414,6 +500,7 @@ export function IsolatedDomainPanel({
 
   useEffect(() => {
     setReady(false);
+    setLoadFailed(null);
     lastForwardedActionIdRef.current = null;
     pinnedOpaqueOriginRef.current = null;
     lastSentInitRef.current = null;
@@ -426,6 +513,7 @@ export function IsolatedDomainPanel({
       pinnedOpaqueOriginRef,
       onReady: () => {
         setReady(true);
+        setLoadFailed(null);
         const latestInit = sendInitRef.current;
         lastSentInitRef.current = latestInit;
         latestInit();
@@ -439,7 +527,24 @@ export function IsolatedDomainPanel({
       },
       onStageReturnRef,
     });
-  }, [safePanel.src, safePanel.origin]);
+  }, [safePanel.src, safePanel.origin, reloadNonce]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !safePanel.src || ready || loadFailed) return undefined;
+    const effectiveTimeoutMs = typeof bootTimeoutMs === 'number' && Number.isFinite(bootTimeoutMs) && bootTimeoutMs > 0
+      ? bootTimeoutMs
+      : ISOLATED_PANEL_BOOT_TIMEOUT_MS;
+    const timer = window.setTimeout(() => {
+      setLoadFailed('timeout');
+    }, effectiveTimeoutMs);
+    return () => window.clearTimeout(timer);
+  }, [safePanel.src, ready, loadFailed, reloadNonce, bootTimeoutMs]);
+
+  const handleReload = useCallback(() => {
+    setReady(false);
+    setLoadFailed(null);
+    setReloadNonce((prev) => prev + 1);
+  }, []);
 
   useEffect(() => {
     if (!ready) return;
@@ -459,7 +564,9 @@ export function IsolatedDomainPanel({
   if (!safePanel.src) {
     return (
       <section className="wb-isolated-domain-panel" data-isolated-domain-panel={panelId} aria-label={title}>
-        <div className="wb-index-warning" role="alert">无效或非同源的领域扩展面板地址</div>
+        <div className="wb-index-warning" role="alert" data-isolated-panel-invalid-url={panelId}>
+          {isEn ? 'Invalid or cross-origin domain extension panel URL' : '无效或非同源的领域扩展面板地址'}
+        </div>
       </section>
     );
   }
@@ -481,18 +588,72 @@ export function IsolatedDomainPanel({
       data-isolated-has-asset-bases={hasAssetBases ? 'true' : 'false'}
       data-isolated-workspace-id={payloadWorkspaceId}
       data-isolated-stage-action={isValidReadOnlyStageAction(stageAction) ? stageAction.action : ''}
-      data-isolated-return-bridge={hasReturnBridge ? 'stage-select,stage-cite,stage-send-canvas,stage-presentation' : undefined}
+      data-isolated-return-bridge={hasReturnBridge ? 'stage-select,stage-cite,stage-send-canvas,stage-presentation,stage-export-image' : undefined}
       aria-label={title}
-      style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight }}
+      style={{ position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight }}
     >
       <iframe
+        key={`${safePanel.src}::${reloadNonce}`}
         ref={iframeRef}
         src={safePanel.src}
         title={title}
         sandbox="allow-scripts"
         onLoad={() => sendInit()}
+        onError={() => {
+          if (!ready) setLoadFailed('error');
+        }}
         style={{ border: 'none', width: '100%', flex: 1, minHeight }}
       />
+      {!ready && !loadFailed ? (
+        <div
+          className="wb-isolated-panel-loading"
+          role="status"
+          aria-live="polite"
+          data-isolated-panel-loading={panelId}
+        >
+          <div className="wb-isolated-panel-loading-bar" aria-hidden="true">
+            <span className="wb-isolated-panel-loading-bar-fill" />
+          </div>
+          <span className="wb-isolated-panel-loading-label">
+            {isEn ? 'Loading domain panel…' : '正在加载领域面板…'}
+          </span>
+        </div>
+      ) : null}
+      {!ready && loadFailed ? (
+        <div
+          className="wb-isolated-panel-error"
+          role="alert"
+          data-isolated-panel-error={panelId}
+          data-isolated-panel-error-reason={loadFailed}
+        >
+          <div className="wb-report-degraded-well wb-isolated-panel-error-card">
+            <div className="wb-report-degraded-title">
+              <span>
+                {loadFailed === 'timeout'
+                  ? (isEn ? 'Domain panel timed out' : '领域面板加载超时')
+                  : (isEn ? 'Domain panel failed to load' : '领域面板加载失败')}
+              </span>
+            </div>
+            <p className="wb-report-degraded-reason">
+              {loadFailed === 'timeout'
+                ? (isEn
+                  ? 'The isolated panel did not finish initializing within the time limit. Other workspace views remain unaffected.'
+                  : '隔离领域面板未在限定时间内完成初始化响应（画布与会话视图不受影响）。')
+                : (isEn
+                  ? 'The isolated panel failed to load. Verify that the domain pack assets are available and try reloading.'
+                  : '隔离领域面板未能成功加载，请确认领域包资源可用后尝试重新加载。')}
+            </p>
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-isolated-panel-reload={panelId}
+              onClick={handleReload}
+            >
+              {isEn ? 'Reload panel' : '重新加载'}
+            </button>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }
