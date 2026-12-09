@@ -395,6 +395,17 @@ export function ResearchCanvasDraftInput({
     }
   };
 
+  const readLiveDraftText = () => {
+    const liveNode = useWorkbench.getState().nodes.find((item) => item.id === nodeId);
+    const liveDraft = liveNode?.data.questionDraft;
+    if (liveDraft) {
+      return liveDraft.branchDraftText
+        ?? (liveNode?.data.researchCanvasFollowUp as { draftText?: string } | undefined)?.draftText
+        ?? liveDraft.question;
+    }
+    return input.current?.value ?? '';
+  };
+
   const dispatchDraftSubmit = async ({
     submitText,
     forceOutputCitation,
@@ -432,8 +443,9 @@ export function ResearchCanvasDraftInput({
         if (result.error) setError(result.error);
         if (redactionGate?.required) {
           composer.redaction.recoverAfterError({
-            currentDraft: text,
+            currentDraft: readLiveDraftText(),
             restoreDraftOnError: text,
+            currentPendingQuickTaskId: getPendingQuickTaskForDraft(nodeId),
             submittedQuickTaskId: effectiveQuickTaskId,
             redactionGateRequired: true,
           });
@@ -447,6 +459,7 @@ export function ResearchCanvasDraftInput({
         }
       } else if (result.status === 'dispatched') {
         clearPendingQuickTaskForDraft(nodeId);
+        composer.resetTransientAfterSubmit();
         setLiveVersionError(null);
       }
     } catch (caught) {
@@ -456,8 +469,9 @@ export function ResearchCanvasDraftInput({
         setError(caught instanceof Error ? caught.message : String(caught));
       }
       composer.redaction.recoverAfterError({
-        currentDraft: text,
+        currentDraft: readLiveDraftText(),
         restoreDraftOnError: text,
+        currentPendingQuickTaskId: getPendingQuickTaskForDraft(nodeId),
         submittedQuickTaskId: effectiveQuickTaskId,
         redactionGateRequired: Boolean(redactionGate?.required),
       });

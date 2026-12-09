@@ -304,6 +304,7 @@ test('slash skills: 3-group layout, collapsible global, no 12-item truncation, u
   assert.deepEqual(exactOutcome, { action: 'submit' });
   assert.equal(exactEnter.prevented, true);
   assert.equal(engine.getSnapshot().slashMenuOpen, false);
+  engine.resetTransientAfterSubmit();
 
   // Span-scoped Escape dismissal: dismissing `/custom` at start=0 keeps start=0 dismissed,
   // while typing a NEW slash trigger at a later index opens the popup again!
@@ -319,12 +320,20 @@ test('slash skills: 3-group layout, collapsible global, no 12-item truncation, u
   assert.equal(escEvt.stopped, true, 'Escape must call stopPropagation when dismissing open popup');
   assert.equal(engine.getSnapshot().slashMenuOpen, false);
 
-  // Move to a new slash span at index 8 (e.g. "/custom /glob") -> re-opens because start (8) !== dismissedSlashStart (0)
+  // Typing another character in the SAME dismissed span (`/customx` at start=0) keeps popup dismissed
+  ctx = { ...ctx, draftText: '/customx' };
+  engine.handleInputChange(ctx.draftText, ctx.draftText.length);
+  engine.syncContext(ctx);
+  assert.equal(engine.getSnapshot().slashMenuOpen, false, 'same span must stay dismissed across handleInputChange');
+  assert.equal(engine.getStateSnapshot().dismissedSlashStart, 0);
+
+  // Move to a new slash span at index 8 (e.g. "/custom /glob") via handleInputChange -> re-opens because start (8) !== dismissedSlashStart (0)
   ctx = { ...ctx, draftText: '/custom /glob' };
-  engine.syncCursor(ctx.draftText.length);
-  engine.setContextInputs(ctx);
+  engine.handleInputChange(ctx.draftText, ctx.draftText.length);
+  engine.syncContext(ctx);
   assert.equal(engine.getSnapshot().slashMenuOpen, true);
   assert.equal(engine.getSnapshot().slashMatch?.start, 8);
+  assert.equal(engine.getStateSnapshot().dismissedSlashStart, null);
 
   engine.dispose();
 });
@@ -942,4 +951,159 @@ test('SSR parity: SessionChatPane & ResearchCanvasDraftInput share grouped `/` p
   assert.match(sessionUnavailablePopupHtml, /data-slash-retry-btn=""/);
   assert.match(sessionUnavailablePopupHtml, /重试加载/);
   assert.match(sessionMentionUnboundHtml, /data-mention-workspace-unbound=""/);
+});
+
+test('global skill group collapses cleanly on non-empty query and resets override when returning to bare slash', async () => {
+  const skills: DshSkillOption[] = [
+    {
+      name: 'glob-alpha',
+      description: 'Global skill',
+      source: 'user-global',
+      path: '/Users/tester/.dsh/skills/glob-alpha/SKILL.md',
+    },
+    { name: 'lab-check', description: 'Action skill', role: 'research-action', source: 'project-dsh' },
+  ];
+  let ctx: ComposerContextInput = {
+    draftText: '/glob',
+    locked: false,
+    workspaceId: 'ws-1',
+    activePreset: 'standard',
+    domainModes: SAMPLE_DOMAIN_MODES,
+    includeCatalogDefaults: false,
+  };
+  const engine = createComposerInteractionEngine({
+    initialContext: ctx,
+    lookup: {
+      resolveWorkspaceCwd: () => '/tmp/ws-1',
+      loadSkills: async () => ({ skills, workspaceSignals: [], status: 'ok' }),
+      searchWorkspaceFiles: async () => ({ ok: true, items: [], truncated: false }),
+    },
+  });
+  engine.syncContext(ctx);
+  await flushMicrotasks();
+
+  // Non-empty query expands global group by default (`defaultExpanded: true`)
+  assert.equal(engine.getSnapshot().globalExpanded, true);
+  assert.ok(engine.getSnapshot().visibleSkillOptions.some((s) => s.name === 'glob-alpha'));
+
+  // Clicking collapse MUST actually collapse the global group even on non-empty query
+  engine.toggleGlobalSkills();
+  assert.equal(engine.getSnapshot().globalExpanded, false);
+  assert.equal(engine.getSnapshot().visibleSkillOptions.some((s) => s.name === 'glob-alpha'), false);
+
+  // Clearing back to bare `/` resets the override so global defaults back to collapsed (not stuck open)
+  ctx = { ...ctx, draftText: '/' };
+  engine.handleInputChange('/', 1);
+  engine.syncContext(ctx);
+  assert.equal(engine.getStateSnapshot().globalExpandedOverride, null);
+  assert.equal(engine.getSnapshot().globalExpanded, false);
+
+  // Expanding on bare `/` still works
+  engine.toggleGlobalSkills();
+  assert.equal(engine.getSnapshot().globalExpanded, true);
+
+  engine.dispose();
+});
+
+test('workspace switch A->B clears stale mention entries and knownWorkspacePaths and restarts search cleanly', async () => {
+  const timers = createFakeScheduler();
+  const wsBDeferred = createDeferred<WorkspaceSearchResult>();
+  let ctx: ComposerContextInput = {
+    draftText: '@alpha',
+    locked: false,
+    workspaceId: 'ws-a',
+    activePreset: 'standard',
+    domainModes: SAMPLE_DOMAIN_MODES,
+  };
+  const engine = createComposerInteractionEngine({
+    initialContext: ctx,
+    scheduler: timers.scheduler,
+    lookup: {
+      resolveWorkspaceCwd: (wsId) => (wsId ? `/tmp/${wsId}` : null),
+      loadSkills: async () => ({ skills: [], workspaceSignals: [], status: 'ok' }),
+      searchWorkspaceFiles: async (wsId: string) => {
+        if (wsId === 'ws-a') {
+          return {
+            ok: true,
+            items: [{ name: 'only.csv', path: 'ws-a/only.csv', kind: 'file', size: 120, mtimeMs: 1 }],
+            truncated: false,
+          };
+        }
+        return wsBDeferred.promise;
+      },
+    },
+  });
+
+  engine.syncContext(ctx);
+  assert.deepEqual(timers.flushAll(), [COMPOSER_MENTION_DEBOUNCE_MS]);
+  await flushMicrotasks();
+  assert.deepEqual(engine.getSnapshot().workspaceMentionEntries.map((e) => e.path), ['ws-a/only.csv']);
+  assert.equal(engine.getSnapshot().knownWorkspacePaths.has('ws-a/only.csv'), true);
+
+  // Switch workspace A -> B while `@alpha` stays open
+  ctx = { ...ctx, workspaceId: 'ws-b' };
+  engine.syncContext(ctx);
+  assert.deepEqual(engine.getSnapshot().workspaceMentionEntries, []);
+  assert.equal(engine.getSnapshot().knownWorkspacePaths.size, 0);
+
+  // Debounce fires -> loading is visible (not suppressed by ws-a entries)
+  assert.deepEqual(timers.flushAll(), [COMPOSER_MENTION_DEBOUNCE_MS]);
+  assert.equal(engine.getSnapshot().workspaceMentionLoading, true);
+  assert.deepEqual(engine.getSnapshot().workspaceMentionEntries, []);
+
+  wsBDeferred.resolve({
+    ok: true,
+    items: [{ name: 'fresh.csv', path: 'ws-b/fresh.csv', kind: 'file', size: 256, mtimeMs: 2 }],
+    truncated: false,
+  });
+  await flushMicrotasks();
+  assert.equal(engine.getSnapshot().workspaceMentionLoading, false);
+  assert.deepEqual(engine.getSnapshot().workspaceMentionEntries.map((e) => e.path), ['ws-b/fresh.csv']);
+
+  engine.dispose();
+});
+
+test('pauseEffects preserves subscribers and allows React 19 StrictMode remount recovery', async () => {
+  let skillCalls = 0;
+  let notifications = 0;
+  const ctx: ComposerContextInput = {
+    draftText: '/',
+    locked: false,
+    workspaceId: 'ws-1',
+    activePreset: 'standard',
+    domainModes: SAMPLE_DOMAIN_MODES,
+  };
+  const engine = createComposerInteractionEngine({
+    initialContext: ctx,
+    lookup: {
+      resolveWorkspaceCwd: () => '/tmp/ws-1',
+      loadSkills: async () => {
+        skillCalls += 1;
+        return {
+          skills: [{ name: `skill-${skillCalls}`, description: 'Loaded', role: 'research-action' }],
+          workspaceSignals: [],
+          status: 'ok',
+        };
+      },
+      searchWorkspaceFiles: async () => ({ ok: true, items: [], truncated: false }),
+    },
+  });
+
+  const unsubscribe = engine.subscribe(() => {
+    notifications += 1;
+  });
+
+  // StrictMode cycle: mount 1 -> cleanup (pauseEffects) -> mount 2
+  engine.syncContext(ctx);
+  engine.pauseEffects();
+  engine.syncContext(ctx);
+  await flushMicrotasks();
+
+  assert.equal(skillCalls, 2);
+  assert.ok(notifications > 0, 'subscriber must remain active across StrictMode pauseEffects + remount');
+  assert.equal(engine.getSnapshot().skills[0]?.name, 'skill-2');
+  assert.equal(engine.getSnapshot().skillsStatus, 'ok');
+
+  unsubscribe();
+  engine.dispose();
 });

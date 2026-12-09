@@ -204,9 +204,9 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     engine.syncContext(currentContext);
   }, [engine, currentContext, stateSnapshot]);
 
-  // Cleanup timers and invalidate in-flight async requests on unmount
+  // Cancel timers and invalidate in-flight async requests without bricking React 19 StrictMode remounts
   useEffect(() => () => {
-    engine.dispose();
+    engine.pauseEffects();
   }, [engine]);
 
   const view = useMemo(
@@ -388,9 +388,10 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     redactionGateRequired: boolean;
     currentPendingQuickTaskId?: string | null;
   }) => {
-    syncEngineInputs();
+    // Do NOT call syncEngineInputs() here: post-await error recovery runs from a send-time closure,
+    // while `engine` already holds the latest committed context synced by useEffect.
     return engine.recoverRedactionAfterError(input);
-  }, [engine, syncEngineInputs]);
+  }, [engine]);
 
   const setManualRedactionGate = useCallback((nextEnabled: boolean) => {
     engine.setManualRedactionGate(nextEnabled);

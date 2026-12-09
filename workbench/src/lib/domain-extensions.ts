@@ -819,11 +819,11 @@ async function runHostExtensionHydration(): Promise<readonly DomainExtensionDesc
       const hasFlatMetadata =
         (projected.ledgerRoutes?.length ?? 0) > 0
         || (projected.slashSkills?.length ?? 0) > 0
-        || Array.isArray(entry.reportPresets)
-        || Array.isArray(entry.stageActions)
-        || Array.isArray(entry.stageViews)
+        || (projected.reportPresets?.length ?? 0) > 0
+        || (projected.stageActions?.length ?? 0) > 0
+        || (projected.stageViews?.length ?? 0) > 0
         || Boolean(projected.domainMode)
-        || Array.isArray(entry.quickTasks)
+        || (projected.quickTasks?.length ?? 0) > 0
         || (projected.requiredDatasetSlots?.length ?? 0) > 0
         || (projected.boundDatasetSlots?.length ?? 0) > 0
         || (projected.missingDatasetSlots?.length ?? 0) > 0;

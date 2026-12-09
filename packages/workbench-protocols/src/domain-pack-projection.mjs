@@ -10,6 +10,8 @@
  * succeeds cleanly without Node polyfills.
  */
 import {
+  DOMAIN_MCP_ENDPOINT_SCOPES,
+  DOMAIN_MCP_STDIO_RUNTIMES,
   buildDomainPackCredentialRef,
   computeDomainModeStaticCapabilities,
   validateDomainModeConfig,
@@ -25,6 +27,8 @@ export const SAFE_RELATIVE_URL_RE = /^\/(?!\/)/;
 export const BUILTIN_DOMAIN_PRESET_IDS = Object.freeze(['standard', 'ptc', 'minimal', 'cordis']);
 
 const BUILTIN_PRESET_SET = new Set(BUILTIN_DOMAIN_PRESET_IDS);
+const MCP_ENDPOINT_SCOPE_SET = new Set(DOMAIN_MCP_ENDPOINT_SCOPES);
+const MCP_STDIO_RUNTIME_SET = new Set(DOMAIN_MCP_STDIO_RUNTIMES);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -176,14 +180,24 @@ export function resolveMcpServerActivationState(
 ) {
   const srv = isPlainObject(server) ? server : {};
   const transport = srv.transport === 'streamable-http' ? 'streamable-http' : 'stdio';
-  const endpointScope =
-    typeof srv.endpointScope === 'string' && srv.endpointScope.trim()
-      ? srv.endpointScope.trim()
-      : (transport === 'stdio' ? 'local_stdio' : 'remote_https');
+  const rawEndpointScope = typeof srv.endpointScope === 'string' ? srv.endpointScope.trim() : '';
+  let endpointScope;
+  if (!rawEndpointScope) {
+    endpointScope = transport === 'stdio' ? 'local_stdio' : 'remote_https';
+  } else if (MCP_ENDPOINT_SCOPE_SET.has(rawEndpointScope)) {
+    // Reject contradictory `streamable-http` + `local_stdio` by failing closed to `remote_https`.
+    endpointScope =
+      transport === 'streamable-http' && rawEndpointScope === 'local_stdio'
+        ? 'remote_https'
+        : rawEndpointScope;
+  } else {
+    // Unknown endpointScope must fail closed (ADR-0019).
+    endpointScope = 'remote_https';
+  }
+  // ADR-0019 fail-closed: remote HTTPS (or unknown scope coerced to remote_https) ALWAYS
+  // requires explicit remote authorization regardless of an untrusted `false` flag.
   const requiresRemoteAuthorization =
-    typeof srv.requiresRemoteAuthorization === 'boolean'
-      ? srv.requiresRemoteAuthorization
-      : endpointScope === 'remote_https';
+    endpointScope === 'remote_https' || srv.requiresRemoteAuthorization === true;
   const serverUrl = typeof srv.url === 'string' && srv.url.trim() ? srv.url.trim() : null;
   const serverName = typeof srv.serverName === 'string' ? srv.serverName.trim() : '';
 
@@ -287,6 +301,38 @@ export function projectRuntimeMcpServer(
     : [];
   const optionalCredentials = [...credMap.values()];
 
+  const runtime =
+    typeof rawServer.runtime === 'string' && MCP_STDIO_RUNTIME_SET.has(rawServer.runtime.trim())
+      ? rawServer.runtime.trim()
+      : undefined;
+  const args = Array.isArray(rawServer.args)
+    ? rawServer.args.filter((item) => typeof item === 'string')
+    : [];
+  let headers;
+  if (isPlainObject(rawServer.headers)) {
+    const cleanHeaders = {};
+    for (const [k, v] of Object.entries(rawServer.headers)) {
+      if (typeof k === 'string' && k.trim() && typeof v === 'string') {
+        cleanHeaders[k] = v;
+      }
+    }
+    if (Object.keys(cleanHeaders).length > 0) {
+      headers = cleanHeaders;
+    }
+  }
+  const toolCallTimeoutMs =
+    typeof rawServer.toolCallTimeoutMs === 'number'
+    && Number.isFinite(rawServer.toolCallTimeoutMs)
+    && rawServer.toolCallTimeoutMs > 0
+      ? Math.floor(rawServer.toolCallTimeoutMs)
+      : undefined;
+  const maxInstructionBytes =
+    typeof rawServer.maxInstructionBytes === 'number'
+    && Number.isFinite(rawServer.maxInstructionBytes)
+    && rawServer.maxInstructionBytes > 0
+      ? Math.floor(rawServer.maxInstructionBytes)
+      : undefined;
+
   return {
     ...(includeHostContext && cleanPackId ? { packId: cleanPackId } : {}),
     ...(includeHostContext ? { presetId: presetId ?? null } : {}),
@@ -297,15 +343,15 @@ export function projectRuntimeMcpServer(
     requiresRemoteAuthorization: state.requiresRemoteAuthorization,
     readOnly: rawServer.readOnly === true,
     ...(typeof rawServer.description === 'string' && rawServer.description ? { description: rawServer.description } : {}),
-    ...(typeof rawServer.runtime === 'string' && rawServer.runtime ? { runtime: rawServer.runtime } : {}),
+    ...(runtime ? { runtime } : {}),
     ...(typeof rawServer.entry === 'string' && rawServer.entry ? { entry: rawServer.entry } : {}),
-    ...(Array.isArray(rawServer.args) && rawServer.args.length > 0 ? { args: [...rawServer.args] } : {}),
+    ...(args.length > 0 ? { args } : {}),
     ...(typeof rawServer.url === 'string' && rawServer.url ? { url: rawServer.url } : {}),
-    ...(isPlainObject(rawServer.headers) ? { headers: { ...rawServer.headers } } : {}),
+    ...(headers ? { headers } : {}),
     ...(includeHostContext || declaredTools.length > 0 ? { declaredTools } : {}),
     ...(includeHostContext || optionalCredentials.length > 0 ? { optionalCredentials } : {}),
-    ...(rawServer.toolCallTimeoutMs !== undefined ? { toolCallTimeoutMs: rawServer.toolCallTimeoutMs } : {}),
-    ...(rawServer.maxInstructionBytes !== undefined ? { maxInstructionBytes: rawServer.maxInstructionBytes } : {}),
+    ...(toolCallTimeoutMs !== undefined ? { toolCallTimeoutMs } : {}),
+    ...(maxInstructionBytes !== undefined ? { maxInstructionBytes } : {}),
     enabled: state.enabled,
     remoteAuthorized: state.remoteAuthorized,
     active: state.active,
@@ -662,7 +708,18 @@ export function projectPublicExtensionMetadata(
   const skillsForProjection = Array.isArray(validatedSkills) ? validatedSkills : [];
   const quickTasksForProjection = validatedQuickTasks !== undefined
     ? (Array.isArray(validatedQuickTasks) ? validatedQuickTasks : [])
-    : (Array.isArray(rawEntry.quickTasks) ? rawEntry.quickTasks : []);
+    : (Array.isArray(rawEntry.quickTasks)
+        ? rawEntry.quickTasks.filter(
+            (qt) =>
+              isPlainObject(qt)
+              && typeof qt.id === 'string'
+              && qt.id.trim().length > 0
+              && typeof qt.title === 'string'
+              && qt.title.trim().length > 0
+              && typeof qt.displayPrompt === 'string'
+              && qt.displayPrompt.trim().length > 0,
+          )
+        : []);
   const mcpForCapabilities = Array.isArray(mcpServers) ? mcpServers : [];
 
   const hasAuthoritativeInputs = validatedSkills !== null || mcpServers !== null;

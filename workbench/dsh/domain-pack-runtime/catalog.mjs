@@ -172,7 +172,7 @@ function normalizeHostSkillEntries({
   return out
 }
 
-function matchesWorkspaceSignals(entry, signalSet) {
+export function matchesWorkspaceSignals(entry, signalSet) {
   const reqs = Array.isArray(entry.requiresWorkspaceSignals) ? entry.requiresWorkspaceSignals : []
   for (const req of reqs) {
     if (!signalSet.has(String(req).trim().toLowerCase())) return false

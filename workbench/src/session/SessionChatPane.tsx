@@ -744,12 +744,13 @@ export function SessionChatPane({
     restoreDraftOnError: string;
   }) => {
     const expectedTurnIndex = parsedSession.turns.length;
+    const sendScope = { workspaceId, sessionId };
 
     setSendError(null);
     setSending(true);
     setStreamText('');
     setActiveToolHint(null);
-    updateDraft('');
+    setSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId, '');
     composer.setPendingQuickTaskId(null);
     composer.resetTransientAfterSubmit();
 
@@ -822,17 +823,26 @@ export function SessionChatPane({
     } catch (error) {
       setSendError(error instanceof Error ? error.message : '发送消息失败');
       const liveScope = draftScopeRef.current;
-      const currentDraft = textareaRef.current?.value
-        ?? getSessionComposerDraft(liveScope.workspaceId, liveScope.sessionId);
-      const recovered = composer.redaction.recoverAfterError({
-        currentDraft,
-        restoreDraftOnError,
-        currentPendingQuickTaskId: null,
-        submittedQuickTaskId: activeQuickTaskId,
-        redactionGateRequired,
-      });
-      if (!getSessionComposerDraft(liveScope.workspaceId, liveScope.sessionId) && recovered.draft) {
-        setSessionComposerDraft(liveScope.workspaceId, liveScope.sessionId, recovered.draft);
+      const stillOnSendScope =
+        liveScope.workspaceId === sendScope.workspaceId
+        && liveScope.sessionId === sendScope.sessionId;
+      const sendScopeCurrentDraft = stillOnSendScope
+        ? (textareaRef.current?.value ?? getSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId))
+        : getSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId);
+      if (stillOnSendScope) {
+        const recovered = composer.redaction.recoverAfterError({
+          currentDraft: sendScopeCurrentDraft,
+          restoreDraftOnError,
+          currentPendingQuickTaskId: null,
+          submittedQuickTaskId: activeQuickTaskId,
+          redactionGateRequired,
+        });
+        if (!getSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId) && recovered.draft) {
+          setSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId, recovered.draft);
+        }
+      } else if (!sendScopeCurrentDraft && restoreDraftOnError) {
+        // User switched sessions/workspaces mid-turn: restore only into the originating send scope.
+        setSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId, restoreDraftOnError);
       }
     } finally {
       activeTurnRef.current = null;

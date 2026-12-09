@@ -56,7 +56,18 @@ export declare function buildDshRuntimeOverlay(
 ): DshOverlayEntry[];
 
 export interface WriteDesktopRuntimeConfigOptions
-  extends Omit<BuildDshRuntimeOverlayOptions, 'mode' | 'requireHostEntry' | 'defaultPreset'> {
+  extends Omit<
+    BuildDshRuntimeOverlayOptions,
+    | 'mode'
+    | 'requireHostEntry'
+    | 'defaultPreset'
+    | 'stateDir'
+    | 'mountPrefix'
+    | 'trustedHosts'
+    | 'taskControl'
+    | 'sharedCanvases'
+    | 'desktopPersistence'
+  > {
   readonly dshHomeDir: string;
 }
 

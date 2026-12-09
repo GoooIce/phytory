@@ -342,3 +342,57 @@ test('projectPublicDomainMode and projectPublicExtensionMetadata strictly strip 
   assert.equal(summary.readOnlyToolCount, 1);
   assert.equal(Object.hasOwn(summary, 'environmentNote'), false);
 });
+
+test('resolveMcpServerActivationState and projectRuntimeMcpServer fail closed on malformed ADR-0019 descriptors', () => {
+  // Forged requiresRemoteAuthorization: false on remote_https MUST NOT bypass authorization
+  const forgedRemote = resolveMcpServerActivationState({
+    serverName: 'remote_api',
+    transport: 'streamable-http',
+    endpointScope: 'remote_https',
+    requiresRemoteAuthorization: false,
+    url: 'https://api.example.org/mcp',
+    enabled: true,
+  });
+  assert.equal(forgedRemote.endpointScope, 'remote_https');
+  assert.equal(forgedRemote.requiresRemoteAuthorization, true);
+  assert.equal(forgedRemote.active, false);
+
+  // Unknown endpointScope or contradictory streamable-http + local_stdio must fail closed to remote_https
+  const unknownScope = resolveMcpServerActivationState({
+    serverName: 'weird_scope',
+    transport: 'stdio',
+    endpointScope: 'untrusted_custom_scope',
+    enabled: true,
+  });
+  assert.equal(unknownScope.endpointScope, 'remote_https');
+  assert.equal(unknownScope.requiresRemoteAuthorization, true);
+  assert.equal(unknownScope.active, false);
+
+  const contradictoryHttp = resolveMcpServerActivationState({
+    serverName: 'bad_http',
+    transport: 'streamable-http',
+    endpointScope: 'local_stdio',
+    url: 'https://remote.example.org/mcp',
+    enabled: true,
+  });
+  assert.equal(contradictoryHttp.endpointScope, 'remote_https');
+  assert.equal(contradictoryHttp.requiresRemoteAuthorization, true);
+  assert.equal(contradictoryHttp.active, false);
+
+  // Malformed runtime/args/headers/numeric bounds are sanitized out of projected MCP entries
+  const projected = projectRuntimeMcpServer({
+    serverName: 'sanitized_srv',
+    transport: 'stdio',
+    runtime: 'bash',
+    args: ['--ok', 123, null, '--flag'],
+    headers: { 'X-Valid': '1', 'X-Bad': 42, '': 'empty-key' },
+    toolCallTimeoutMs: -500,
+    maxInstructionBytes: Number.NaN,
+  });
+  assert.ok(projected);
+  assert.equal(projected.runtime, undefined);
+  assert.deepEqual(projected.args, ['--ok', '--flag']);
+  assert.deepEqual(projected.headers, { 'X-Valid': '1' });
+  assert.equal(projected.toolCallTimeoutMs, undefined);
+  assert.equal(projected.maxInstructionBytes, undefined);
+});

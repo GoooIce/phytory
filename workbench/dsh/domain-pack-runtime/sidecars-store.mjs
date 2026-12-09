@@ -277,32 +277,22 @@ export function createSidecarsAndBindingsStore({
     setPackBindings(domainPackBindings)
   }
 
-  if (initialSidecarEndpoints instanceof Map) {
-    for (const [packId, raw] of initialSidecarEndpoints.entries()) {
-      if (typeof packId !== 'string' || !packId.trim()) continue
-      if (typeof raw === 'string') {
-        updateSidecarEndpoint({ packId, baseUrl: raw, status: 'ready' })
-      } else if (isPlainObject(raw)) {
-        updateSidecarEndpoint({
-          packId,
-          baseUrl: raw.baseUrl ?? null,
-          status: raw.status,
-          updatedAt: raw.updatedAt,
-        })
-      }
-    }
-  } else if (isPlainObject(initialSidecarEndpoints)) {
-    for (const [packId, raw] of Object.entries(initialSidecarEndpoints)) {
-      if (typeof raw === 'string') {
-        updateSidecarEndpoint({ packId, baseUrl: raw, status: 'ready' })
-      } else if (isPlainObject(raw)) {
-        updateSidecarEndpoint({
-          packId,
-          baseUrl: raw.baseUrl ?? null,
-          status: raw.status,
-          updatedAt: raw.updatedAt,
-        })
-      }
+  const initialEndpointEntries = initialSidecarEndpoints instanceof Map
+    ? initialSidecarEndpoints.entries()
+    : isPlainObject(initialSidecarEndpoints)
+      ? Object.entries(initialSidecarEndpoints)
+      : []
+  for (const [packId, raw] of initialEndpointEntries) {
+    if (typeof packId !== 'string' || !packId.trim()) continue
+    if (typeof raw === 'string') {
+      updateSidecarEndpoint({ packId, baseUrl: raw, status: 'ready' })
+    } else if (isPlainObject(raw)) {
+      updateSidecarEndpoint({
+        packId,
+        baseUrl: raw.baseUrl ?? null,
+        status: raw.status,
+        updatedAt: raw.updatedAt,
+      })
     }
   }
 

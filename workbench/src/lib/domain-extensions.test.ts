@@ -424,3 +424,23 @@ test('hydrateDomainExtensionsFromHost ignores legacy descriptor-only payloads an
   assert.deepEqual(getDomainLedgerRoutes(), []);
   assert.equal(Object.hasOwn(hydrated[0].domainMode ?? {}, 'environmentNote'), false);
 });
+
+test('hydrateDomainExtensionsFromHost skips entries whose raw metadata arrays fail projection validation', async () => {
+  globalThis.fetch = (async () => Response.json({
+    extensions: [
+      {
+        id: 'invalid-meta-only',
+        name: 'Invalid Meta Only',
+        reportPresets: [{ id: 'bad', title: 'Bad', mode: 'sidecar', endpoint: '/bad', readOnly: false }],
+        stageActions: [{ name: 'wrong-pack:act', description: 'Mismatch', readOnly: true }],
+        stageViews: [{ id: 'bad-view', title: 'Bad View', readOnly: false }],
+        quickTasks: [{ id: '', title: '' }],
+      },
+    ],
+    domainModes: [],
+    quickTasksByPreset: {},
+  })) as typeof fetch;
+
+  const hydrated = await hydrateDomainExtensionsFromHost();
+  assert.deepEqual(hydrated, []);
+});

@@ -13,6 +13,7 @@ import {
   resolveConfinedPath,
 } from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import { safeService } from '../host-utils.mjs'
+import { matchesWorkspaceSignals } from './catalog.mjs'
 import { detectGitWorkspaceSignals, resolvePackBindingsGetter } from './sidecars-store.mjs'
 
 export const DOMAIN_PACK_SKILL_PROVIDER_NAME = 'domain-packs'
@@ -24,14 +25,6 @@ const SCOPE_PLUGIN_URL = pathToFileURL(join(__dirname, '..', 'domain-mode-scope-
 
 const BASE_PRESET_WAIT_TIMEOUT_MS = 500
 const BASE_PRESET_POLL_INTERVAL_MS = 10
-
-function matchesWorkspaceSignals(entry, signalSet) {
-  const reqs = Array.isArray(entry.requiresWorkspaceSignals) ? entry.requiresWorkspaceSignals : []
-  for (const req of reqs) {
-    if (!signalSet.has(String(req).trim().toLowerCase())) return false
-  }
-  return true
-}
 
 function deriveContainedRelPath(rootRaw, rootReal, targetPath) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) return null

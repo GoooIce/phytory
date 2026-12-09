@@ -193,4 +193,14 @@ test('writeDesktopRuntimeConfig and writePreviewRuntimeOverlay write 0o600/0o700
     { code: 'ERR_SYMLINK_REJECTED' },
   );
   assert.equal(await readFile(victim, 'utf8'), 'DO_NOT_OVERWRITE');
+
+  // Empty/whitespace dshHomeDir must be rejected rather than resolving to process.cwd()
+  await assert.rejects(
+    () => writeDesktopRuntimeConfig({ dshHomeDir: '', repoRoot: REPO_ROOT }),
+    TypeError,
+  );
+  await assert.rejects(
+    () => writeDesktopRuntimeConfig({ dshHomeDir: '   ', repoRoot: REPO_ROOT }),
+    TypeError,
+  );
 });

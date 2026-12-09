@@ -242,7 +242,10 @@ export async function writeDesktopRuntimeConfig({
   disabledDomainPackIds = [],
   extraPatches = [],
 } = {}) {
-  const resolvedHome = resolve(dshHomeDir);
+  if (typeof dshHomeDir !== 'string' || !dshHomeDir.trim()) {
+    throw new TypeError('dshHomeDir must be a non-empty string in writeDesktopRuntimeConfig');
+  }
+  const resolvedHome = resolve(dshHomeDir.trim());
   const profileDir = join(resolvedHome, 'desktop-profile');
   const overlayFile = join(resolvedHome, 'runtime-overlay.json');
 

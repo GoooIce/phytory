@@ -70,15 +70,11 @@ function normalizePackOptionalCredentials(packId, resolvedOptionalCredentials = 
   return [...byEnv.values()];
 }
 
-function resolvePersistedMcpServerState(srv, savedStateMap = {}) {
-  return resolveMcpServerActivationState(srv, { savedStateMap });
-}
-
 function buildNextMcpServerStateMap(validatedMcpServers, existingStateMap = {}) {
   const now = new Date().toISOString();
   const next = {};
   for (const srv of validatedMcpServers) {
-    const resolved = resolvePersistedMcpServerState(srv, existingStateMap);
+    const resolved = resolveMcpServerActivationState(srv, { savedStateMap: existingStateMap });
     const prev = existingStateMap && typeof existingStateMap === 'object' ? existingStateMap[srv.serverName] : null;
     next[srv.serverName] = {
       enabled: resolved.enabled,
@@ -95,7 +91,7 @@ function buildNextMcpServerStateMap(validatedMcpServers, existingStateMap = {}) 
 function summarizeMcpServersForUi(packId, resolvedMcpServers = [], savedStateMap = {}) {
   const servers = Array.isArray(resolvedMcpServers) ? resolvedMcpServers : [];
   return servers.map((srv) => {
-    const state = resolvePersistedMcpServerState(srv, savedStateMap);
+    const state = resolveMcpServerActivationState(srv, { savedStateMap });
     const declaredTools = Array.isArray(srv.declaredTools) ? srv.declaredTools : [];
     const readOnlyToolCount = declaredTools.filter((t) => t.readOnly === true).length;
     return {
@@ -247,7 +243,7 @@ export function createDomainPackController({
         ? summarizeMcpServersForUi(packId, runtime.resolvedMcpServers, mcpServerState)
         : Array.isArray(record.mcpServers)
           ? record.mcpServers.map((srv) => {
-              const resolved = resolvePersistedMcpServerState(srv, mcpServerState);
+              const resolved = resolveMcpServerActivationState(srv, { savedStateMap: mcpServerState });
               return {
                 ...srv,
                 enabled: resolved.enabled,
@@ -948,7 +944,7 @@ export function createDomainPackController({
       const stateMap = record.mcpServerState && typeof record.mcpServerState === 'object'
         ? { ...record.mcpServerState }
         : {};
-      const current = resolvePersistedMcpServerState(target, stateMap);
+      const current = resolveMcpServerActivationState(target, { savedStateMap: stateMap });
 
       let nextRemoteAuthorized = current.remoteAuthorized;
       let nextAuthorizedUrl = current.authorizedUrl;

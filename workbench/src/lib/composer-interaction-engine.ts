@@ -187,7 +187,7 @@ export interface ComposerEngineState {
   readonly workspaceSignals: readonly string[];
   readonly skillsStatus: HostSkillsFetchStatus;
   readonly activeSkillIndex: number;
-  readonly globalExpandedOverride: boolean;
+  readonly globalExpandedOverride: boolean | null;
   readonly dismissedSlashStart: number | null;
   readonly activeMentionIndex: number;
   readonly dismissedMentionStart: number | null;
@@ -325,6 +325,12 @@ export interface ComposerInteractionEngine {
     currentPendingQuickTaskId?: string | null;
   }): ComposerRedactionRecoveryState;
   resetTransientAfterSubmit(): void;
+  /**
+   * Cancel pending timers and invalidate in-flight async requests without
+   * clearing subscribers or permanently marking the engine disposed.
+   * Safe for React 19 StrictMode double-effect mount/cleanup/remount cycles.
+   */
+  pauseEffects(): void;
   dispose(): void;
 }
 
@@ -389,7 +395,9 @@ export function deriveComposerView(
     includeCatalogDefaults: context.includeCatalogDefaults ?? true,
     agentPreset: context.activePreset,
   });
-  const globalExpanded = groupedSkills.globalGroup.defaultExpanded || state.globalExpandedOverride;
+  const globalExpanded = state.globalExpandedOverride !== null
+    ? state.globalExpandedOverride
+    : groupedSkills.globalGroup.defaultExpanded;
   const visibleSkillOptions: DshSkillOption[] = [
     ...groupedSkills.methodologyGroup.items,
     ...groupedSkills.researchActionGroup.items,
@@ -507,7 +515,7 @@ export function createComposerInteractionEngine(
     workspaceSignals: initialPeek ? [...initialPeek.workspaceSignals] : [],
     skillsStatus: initialPeek ? initialPeek.status : 'idle',
     activeSkillIndex: 0,
-    globalExpandedOverride: false,
+    globalExpandedOverride: null,
     dismissedSlashStart: null,
     activeMentionIndex: 0,
     dismissedMentionStart: null,
@@ -530,6 +538,7 @@ export function createComposerInteractionEngine(
 
   // Reactive effect tracking
   let hasSyncedOnce = false;
+  let lastWorkspaceId: string | null = normalizeOptionalId(context.workspaceId);
   let lastSkillsEnabled = false;
   let lastSkillsScopeKey: string | null = null;
   let lastDomainExtensionsVersion: unknown = context.domainExtensionsVersion;
@@ -784,7 +793,7 @@ export function createComposerInteractionEngine(
     patchState({
       cursorPos: nextCursor,
       activeSkillIndex: 0,
-      globalExpandedOverride: false,
+      globalExpandedOverride: null,
       dismissedSlashStart: null,
     });
     return { nextText, nextCursor };
@@ -832,6 +841,17 @@ export function createComposerInteractionEngine(
       if (disposed) return;
       context = nextContext;
       cachedDerived = null;
+      const nextWorkspaceId = normalizeOptionalId(context.workspaceId);
+      if (nextWorkspaceId !== lastWorkspaceId) {
+        lastWorkspaceId = nextWorkspaceId;
+        lastMentionSearchKey = null;
+        cancelPendingMentionSearch();
+        patchState({
+          workspaceMentionEntries: [],
+          workspaceMentionLoading: false,
+          knownWorkspacePaths: new Set<string>(),
+        });
+      }
       reconcilePendingQuickTaskOnContext();
       const view = currentView();
       reconcileSkillsEffect(view);
@@ -880,12 +900,39 @@ export function createComposerInteractionEngine(
       if (nextPending !== currentPending) {
         updatePendingQuickTaskId(nextPending);
       }
+      const enabled = context.enabled !== false;
+      const nextSlashMatch = !context.locked && enabled
+        ? detectSlashQuery(nextText, clamped)
+        : null;
+      const nextMentionMatch = !context.locked && enabled
+        ? detectMentionQuery(nextText, clamped)
+        : null;
+      const nextDismissedSlashStart =
+        state.dismissedSlashStart !== null
+        && nextSlashMatch !== null
+        && nextSlashMatch.start === state.dismissedSlashStart
+          ? state.dismissedSlashStart
+          : null;
+      const nextDismissedMentionStart =
+        state.dismissedMentionStart !== null
+        && nextMentionMatch !== null
+        && nextMentionMatch.start === state.dismissedMentionStart
+          ? state.dismissedMentionStart
+          : null;
+      const slashQueryEmptinessChanged =
+        !nextSlashMatch
+        || !view.slashMatch
+        || nextSlashMatch.start !== view.slashMatch.start
+        || (nextSlashMatch.query.length > 0) !== (view.slashMatch.query.length > 0);
       patchState({
         cursorPos: clamped,
-        dismissedSlashStart: null,
-        dismissedMentionStart: null,
+        dismissedSlashStart: nextDismissedSlashStart,
+        dismissedMentionStart: nextDismissedMentionStart,
         activeSkillIndex: 0,
         activeMentionIndex: 0,
+        ...(slashQueryEmptinessChanged && state.globalExpandedOverride !== null
+          ? { globalExpandedOverride: null }
+          : {}),
       });
       return {
         nextText,
@@ -909,7 +956,8 @@ export function createComposerInteractionEngine(
     },
 
     toggleGlobalSkills() {
-      patchState({ globalExpandedOverride: !state.globalExpandedOverride });
+      const view = currentView();
+      patchState({ globalExpandedOverride: !view.globalExpanded });
     },
 
     selectSlashSkill(skillOrName) {
@@ -1151,8 +1199,15 @@ export function createComposerInteractionEngine(
         dismissedMentionStart: null,
         activeSkillIndex: 0,
         activeMentionIndex: 0,
-        globalExpandedOverride: false,
+        globalExpandedOverride: null,
       });
+    },
+
+    pauseEffects() {
+      skillsRequestSeq += 1;
+      cancelPendingMentionSearch();
+      lastSkillsEnabled = false;
+      lastMentionSearchKey = null;
     },
 
     dispose() {

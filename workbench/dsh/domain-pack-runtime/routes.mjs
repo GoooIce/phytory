@@ -2,12 +2,16 @@
  * HTTP route handlers for Domain Pack extensions metadata, extension bundles,
  * and ADR-0022 Confined Asset Routes (wrapping `createConfinedAssetResolver`).
  */
-import { lstat, readFile, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import {
   CONFINED_ASSET_ROUTE_CONTRACT_VERSION,
   buildConfinedAssetErrorResponse,
   createConfinedAssetResolver,
 } from '../../../packages/workbench-protocols/src/confined-asset-resolver.mjs'
+import {
+  SYMLINK_POLICIES,
+  readConfinedFile,
+} from '../../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import {
   DOMAIN_PACK_ID_RE,
   computeDatasetSlotStatus,
@@ -154,26 +158,40 @@ export function createDomainPackRoutes({
         const bundlePath = catalog.getBundlePath(packId)
         if (!bundlePath) fail(404, 'domain extension not found')
 
-        let lst
-        try {
-          lst = await lstat(bundlePath)
-        } catch (error) {
-          if (error?.code === 'ENOENT') fail(404, 'domain extension bundle not built')
-          throw error
+        const packEntry = catalog.getPackEntry(packId)
+        const resolvedBundle = resolve(bundlePath)
+        let rootDir
+        let relPath
+        if (packEntry?.packVersionDir) {
+          rootDir = resolve(packEntry.packVersionDir)
+          const rawRel = relative(rootDir, resolvedBundle)
+          if (!rawRel || rawRel === '.' || rawRel.startsWith('..') || isAbsolute(rawRel)) {
+            fail(403, 'domain extension bundle escapes pack directory')
+          }
+          relPath = rawRel.split(sep).join('/')
+        } else {
+          rootDir = dirname(resolvedBundle)
+          relPath = basename(resolvedBundle)
         }
-        if (lst.isSymbolicLink() || !lst.isFile()) {
-          fail(403, 'domain extension bundle must be a regular file')
+
+        const confined = await readConfinedFile({
+          rootDir,
+          relativePath: relPath,
+          symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+          headOnly: req.method === 'HEAD',
+        })
+        if (!confined.ok) {
+          if (confined.status === 404) fail(404, 'domain extension bundle not built')
+          fail(confined.status || 403, 'domain extension bundle must be a regular file')
         }
-        const st = await stat(bundlePath)
-        if (!st.isFile()) fail(403, 'domain extension bundle must be a regular file')
-        const body = await readFile(bundlePath)
+        const byteLength = confined.byteLength ?? confined.body?.length ?? 0
         res.writeHead(200, {
           'content-type': 'text/javascript; charset=utf-8',
-          'content-length': body.length,
+          'content-length': byteLength,
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         })
-        res.end(req.method === 'HEAD' ? undefined : body)
+        res.end(req.method === 'HEAD' ? undefined : confined.body)
       } catch (error) {
         if (error instanceof HostRouteError) {
           return send(res, error.status, { error: error.message }, error.headers)
