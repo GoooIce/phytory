@@ -21,9 +21,10 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, readFile, rename, rm, unlink } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, unlink } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { atomicWriteFile } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 import {
   BRAKE1_MAX_REPAIR_ROUNDS,
   CONFLICT_RESOLUTION_ACTIONS,
@@ -90,34 +91,6 @@ async function gitExec(cwd, args, { env, gitExecFn, execFileFn } = {}) {
     timeout: GIT_TIMEOUT_MS,
     env: env ? { ...process.env, ...env } : process.env,
   });
-}
-
-async function atomicWriteBuffer(workspaceReal, relativeParts, buffer) {
-  const { targetPath } = await assertSafeWorkspacePath(workspaceReal, relativeParts);
-  const parent = dirname(targetPath);
-  await mkdir(parent, { recursive: true, mode: 0o755 });
-  const tempPath = join(parent, `.${randomUUID()}.tmp`);
-  let handle;
-  try {
-    handle = await open(tempPath, 'wx', 0o644);
-    await handle.writeFile(buffer);
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
-    await rename(tempPath, targetPath);
-    const dirHandle = await open(parent, 'r');
-    try {
-      await dirHandle.sync();
-    } catch {
-      // Directory fsync may be unsupported on virtual filesystems.
-    } finally {
-      await dirHandle.close().catch(() => {});
-    }
-  } finally {
-    if (handle) await handle.close().catch(() => {});
-    await unlink(tempPath).catch(() => {});
-  }
-  return targetPath;
 }
 
 async function computeBufferSha256(filePath) {
@@ -392,7 +365,15 @@ async function mergeNonGitSliceIntoWorkspace({
         const originalBuf = await readFile(targetPath);
         const originalSha = createHash('sha256').update(originalBuf).digest('hex');
         const backupFileName = `bkp-${String(i + 1).padStart(2, '0')}-${randomUUID().slice(0, 6)}.bin`;
-        await atomicWriteBuffer(workspaceReal, [...backupRelParts, backupFileName], originalBuf);
+        await atomicWriteFile({
+          rootDir: workspaceReal,
+          segments: [...backupRelParts, backupFileName],
+          content: originalBuf,
+          mode: 0o644,
+          dirMode: 0o755,
+          syncDir: true,
+          allowMissingRoot: false,
+        });
         manifestEntries.push({
           targetPath: out.targetRel,
           existed: true,
@@ -419,7 +400,15 @@ async function mergeNonGitSliceIntoWorkspace({
     const mergedOutputs = [];
     for (const out of normalizedOutputs) {
       const content = await readFile(out.sandboxAbs);
-      await atomicWriteBuffer(workspaceReal, out.targetRel.split('/'), content);
+      await atomicWriteFile({
+        rootDir: workspaceReal,
+        segments: out.targetRel.split('/'),
+        content,
+        mode: 0o644,
+        dirMode: 0o755,
+        syncDir: true,
+        allowMissingRoot: false,
+      });
       mergedOutputs.push(out.targetRel);
     }
 
@@ -454,7 +443,15 @@ export async function rollbackNonGitSliceMerge(workspaceRoot, runId, sliceId) {
       const { targetPath } = await assertSafeWorkspacePath(workspaceReal, targetParts);
       if (entry.existed && entry.backupFile) {
         const backupBuf = await readFile(join(workspaceReal, ...backupRelParts, entry.backupFile));
-        await atomicWriteBuffer(workspaceReal, targetParts, backupBuf);
+        await atomicWriteFile({
+          rootDir: workspaceReal,
+          segments: targetParts,
+          content: backupBuf,
+          mode: 0o644,
+          dirMode: 0o755,
+          syncDir: true,
+          allowMissingRoot: false,
+        });
         restoredCount += 1;
       } else if (!entry.existed && existsSync(targetPath)) {
         await unlink(targetPath).catch(() => {});

@@ -95,6 +95,61 @@ test('CredentialVault encrypts at 0o600, honors vault > env precedence, strips d
   }
 });
 
+test('CredentialVault refuses symlinked secrets.enc and parent symlinks and enforces 0o600 under permissive umask', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'phytory-vault-hardened-'));
+  const prevUmask = process.platform === 'win32' ? null : process.umask(0o000);
+  try {
+    const victim = join(root, 'victim.txt');
+    const outsideDir = join(root, 'outside-dir');
+    await mkdir(outsideDir, { recursive: true });
+    await writeFile(victim, 'DO_NOT_OVERWRITE', 'utf8');
+
+    // 1. Pre-existing symlinked secrets.enc rejected on both initialize() and set()
+    const symlinkSecrets = join(root, 'secrets-link.enc');
+    await symlink(victim, symlinkSecrets);
+    const linkVault = new CredentialVault({
+      filePath: symlinkSecrets,
+      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
+    });
+    await assert.rejects(() => linkVault.initialize(), { code: 'ERR_SYMLINK_REJECTED' });
+    await assert.rejects(() => linkVault.set('MAGPIE_API_KEY', 'sk-test'), { code: 'ERR_SYMLINK_REJECTED' });
+    assert.equal(await readFile(victim, 'utf8'), 'DO_NOT_OVERWRITE');
+
+    // 2. Symlinked parent directory (and nested missing subdir beneath symlink parent) rejected
+    const symlinkParent = join(root, 'linked-vault-dir');
+    await symlink(outsideDir, symlinkParent);
+    const parentLinkVault = new CredentialVault({
+      filePath: join(symlinkParent, 'secrets.enc'),
+      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
+    });
+    await assert.rejects(() => parentLinkVault.initialize(), { code: 'ERR_SYMLINK_REJECTED' });
+    await assert.rejects(() => parentLinkVault.set('MAGPIE_API_KEY', 'sk-test'), { code: 'ERR_SYMLINK_REJECTED' });
+    assert.equal(existsSync(join(outsideDir, 'secrets.enc')), false);
+
+    const nestedParentLinkVault = new CredentialVault({
+      filePath: join(symlinkParent, 'nested', 'secrets.enc'),
+      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
+    });
+    await assert.rejects(() => nestedParentLinkVault.set('MAGPIE_API_KEY', 'sk-test'), { code: 'ERR_SYMLINK_REJECTED' });
+    assert.equal(existsSync(join(outsideDir, 'nested', 'secrets.enc')), false);
+
+    // 3. Umask-proof 0o600 enforcement under permissive umask(0o000)
+    const hardenedSecrets = join(root, 'real-vault', 'secrets.enc');
+    const hardenedVault = new CredentialVault({
+      filePath: hardenedSecrets,
+      cryptoAdapter: makeAesCryptoAdapter({ available: true }),
+    });
+    await hardenedVault.set('DEEPSEEK_API_KEY', 'sk-umask-proof');
+    if (process.platform !== 'win32') {
+      const st = await stat(hardenedSecrets);
+      assert.equal(st.mode & 0o777, 0o600, 'secrets.enc must remain 0o600 even under umask 0o000');
+    }
+  } finally {
+    if (prevUmask !== null) process.umask(prevUmask);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('dsh-credentials-plugin proxies ctx.credentials over IPC without reading disk YAML', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-cred-plugin-'));
   try {

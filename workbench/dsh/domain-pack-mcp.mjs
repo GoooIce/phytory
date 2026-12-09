@@ -9,9 +9,8 @@
  * and ZERO secrets/arguments/outputs persisted to audit logs.
  */
 import { existsSync } from 'node:fs'
-import { lstat, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   DOMAIN_MCP_PROVENANCE_TAG,
@@ -21,6 +20,10 @@ import {
   formatMcpPublicToolName,
   isForbiddenOptionalCredentialEnvVar,
 } from '../../packages/workbench-protocols/src/domain-mode-contract.mjs'
+import {
+  SYMLINK_POLICIES,
+  resolveConfinedPath,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import { resolveDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import { isPlainObject, safeService } from './host-utils.mjs'
 import { appendBoundedRedactedJsonAuditEntry } from './redacted-audit-store.mjs'
@@ -121,26 +124,23 @@ async function resolveContainedMcpEntry(packVersionDir, relEntry) {
     throw new Error(`Unsafe relative MCP entry path: ${cleanRel}`)
   }
 
-  const rootLst = await lstat(packVersionDir)
-  if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
-    throw new Error('packVersionDir must be a non-symlink directory')
-  }
-  const realPackDir = await realpath(packVersionDir)
-
-  const target = resolve(realPackDir, cleanRel)
-  if (!target.startsWith(realPackDir + sep)) {
-    throw new Error(`MCP entry escapes packVersionDir: ${cleanRel}`)
-  }
-  const entryLst = await lstat(target)
-  if (entryLst.isSymbolicLink() || !entryLst.isFile()) {
-    throw new Error(`MCP entry must be a regular non-symlink file: ${cleanRel}`)
-  }
-  const realEntry = await realpath(target)
-  if (!realEntry.startsWith(realPackDir + sep)) {
-    throw new Error(`MCP entry realpath escapes packVersionDir: ${cleanRel}`)
+  const resolved = await resolveConfinedPath({
+    rootDir: packVersionDir,
+    relativePath: cleanRel,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    expect: 'file',
+  })
+  if (!resolved.ok) {
+    if (resolved.reason === 'unsafe_root' || resolved.reason === 'root_not_found') {
+      throw new Error('packVersionDir must be a non-symlink directory')
+    }
+    if (resolved.reason === 'symlink' || resolved.reason === 'not_file' || resolved.reason === 'not_directory') {
+      throw new Error(`MCP entry must be a regular non-symlink file: ${cleanRel}`)
+    }
+    throw new Error(`MCP entry escapes or is missing inside packVersionDir: ${cleanRel}`)
   }
 
-  return { realPackDir, realEntry }
+  return { realPackDir: resolved.rootReal, realEntry: resolved.targetReal }
 }
 
 /**

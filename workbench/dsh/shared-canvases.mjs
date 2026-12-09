@@ -1,17 +1,21 @@
 /** Protected, opt-in shared canvas snapshot store. */
-import { randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
+import { mkdir, open, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
+import {
+  assertNoSymlinkFileTarget,
+  atomicWriteFile,
+  createSerialPathLock,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 
 export const SHARED_CANVASES_PATH = '/api/workbench/canvases'
 export const SHARED_CANVASES_WRITE_PATH = '/api/workbench/canvases/commit'
 const CATALOG = 'thoughtdag:projects'
 const PROJECT = 'thoughtdag:project:'
 const MAX_BODY = 16 * 1024 * 1024
-const locks = new Map()
+const canvasFileLock = createSerialPathLock({ normalizeAsPath: true })
 const response = (body, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
 })
@@ -69,16 +73,7 @@ function validValues(values) {
 }
 
 async function locked(file, action) {
-  const previous = locks.get(file) ?? Promise.resolve()
-  let release
-  const done = new Promise(resolveDone => { release = resolveDone })
-  const tail = previous.then(() => done)
-  locks.set(file, tail)
-  await previous
-  try { return await action() } finally {
-    release()
-    if (locks.get(file) === tail) locks.delete(file)
-  }
+  return canvasFileLock.withLock(file, action)
 }
 
 // The JSON file is replaced by rename, so its inode cannot be used as a lock.
@@ -112,7 +107,10 @@ async function withFileLock(file, action) {
 }
 async function readSnapshot(file) {
   let raw
-  try { raw = await readFile(file) } catch (error) {
+  try {
+    const checked = await assertNoSymlinkFileTarget(file)
+    raw = await readFile(checked.targetPath)
+  } catch (error) {
     if (error.code === 'ENOENT') return { enabled: true, revision: 0, values: {} }
     throw error
   }
@@ -121,23 +119,13 @@ async function readSnapshot(file) {
   return { enabled: true, revision: data.revision, values: data.values }
 }
 async function writeSnapshot(file, snapshot) {
-  const parent = dirname(file)
-  await mkdir(parent, { recursive: true, mode: 0o700 })
-  const temporary = join(parent, `.${randomUUID()}.tmp`)
-  let handle
-  try {
-    handle = await open(temporary, 'wx', 0o600)
-    await handle.writeFile(JSON.stringify({ schemaVersion: 1, revision: snapshot.revision, values: snapshot.values }))
-    await handle.sync()
-    await handle.close()
-    handle = undefined
-    await rename(temporary, file)
-    const directory = await open(parent, 'r')
-    try { await directory.sync() } finally { await directory.close() }
-  } finally {
-    if (handle) await handle.close().catch(() => {})
-    await unlink(temporary).catch(() => {})
-  }
+  await atomicWriteFile({
+    filePath: file,
+    content: JSON.stringify({ schemaVersion: 1, revision: snapshot.revision, values: snapshot.values }),
+    mode: 0o600,
+    dirMode: 0o700,
+    syncDir: true,
+  })
 }
 async function readBody(request) {
   const length = request.headers.get('content-length')

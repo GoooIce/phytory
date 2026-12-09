@@ -11,11 +11,18 @@
  * - Isolated from the append-only human & hypothesis ledgers (ADR-0002)
  */
 import { execFile } from 'node:child_process'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import {
+  HardenedLocalFsError,
+  SYMLINK_POLICIES,
+  atomicWriteFile,
+  createSerialPathLock,
+  resolveConfinedPath,
+} from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import {
   parseMarkdownFrontmatter,
   serializeMarkdownFrontmatter,
@@ -58,7 +65,7 @@ import {
 import { HostRouteError } from './host-utils.mjs'
 
 const execFileAsync = promisify(execFile)
-const SERIAL_LOCKS = new Map()
+const storeSerialLock = createSerialPathLock()
 const SEQ_PREFIX_RE = /^(\d{2,})-(.+)\.md$/i
 const DEFAULT_WIKI_INDEX = [
   '---',
@@ -87,76 +94,66 @@ export function sha256Text(text) {
 }
 
 export async function withSerialLock(lockKey, action) {
-  const prev = SERIAL_LOCKS.get(lockKey) ?? Promise.resolve()
-  let release
-  const gate = new Promise(resolveGate => { release = resolveGate })
-  const tail = prev.then(() => gate)
-  SERIAL_LOCKS.set(lockKey, tail)
-  await prev
-  try {
-    return await action()
-  } finally {
-    release()
-    if (SERIAL_LOCKS.get(lockKey) === tail) SERIAL_LOCKS.delete(lockKey)
-  }
+  return storeSerialLock.withLock(lockKey, action)
 }
 
 export async function assertSafeWorkspacePath(workspaceRoot, relativeParts = []) {
-  const wsStat = await stat(workspaceRoot).catch(() => null)
-  if (!wsStat?.isDirectory()) {
-    throw new HostRouteError(404, '工作区目录不可用')
-  }
-  const workspaceReal = await realpath(workspaceRoot)
-  let cur = workspaceReal
-  for (let i = 0; i < relativeParts.length; i += 1) {
-    const seg = relativeParts[i]
+  for (const seg of relativeParts) {
     if (typeof seg !== 'string' || !seg || seg === '.' || seg === '..' || seg.includes('/') || seg.includes('\\') || seg.includes('\0')) {
       throw new HostRouteError(400, '工作区路径包含非法片段')
     }
-    const next = resolve(cur, seg)
-    if (next !== cur + sep + seg) {
-      throw new HostRouteError(403, '路径越界已被拒绝')
-    }
-    const st = await lstat(next).catch(err => (err?.code === 'ENOENT' ? null : Promise.reject(err)))
-    if (st) {
-      if (st.isSymbolicLink()) {
-        throw new HostRouteError(403, '拒绝通过符号链接读写 .phytory/ 真源')
-      }
-      if (i < relativeParts.length - 1 && !st.isDirectory()) {
-        throw new HostRouteError(403, '路径中间节点不是目录')
-      }
-    }
-    cur = next
   }
-  return { workspaceReal, targetPath: cur }
+  const resolved = await resolveConfinedPath({
+    rootDir: workspaceRoot,
+    segments: relativeParts,
+    symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
+    expect: 'any',
+    allowMissing: true,
+    allowRootSelf: true,
+  })
+  if (!resolved.ok) {
+    if (resolved.reason === 'root_not_found') {
+      throw new HostRouteError(404, '工作区目录不可用')
+    }
+    if (resolved.reason === 'symlink') {
+      throw new HostRouteError(403, '拒绝通过符号链接读写 .phytory/ 真源')
+    }
+    if (resolved.reason === 'not_directory') {
+      throw new HostRouteError(403, '路径中间节点不是目录')
+    }
+    throw new HostRouteError(403, '路径越界已被拒绝')
+  }
+  return { workspaceReal: resolved.rootReal, targetPath: resolved.targetPath }
 }
 
 export async function atomicWriteText(workspaceRoot, relativeParts, content) {
-  const { targetPath } = await assertSafeWorkspacePath(workspaceRoot, relativeParts)
-  const parent = dirname(targetPath)
-  await mkdir(parent, { recursive: true, mode: 0o755 })
-  const tempPath = join(parent, `.${randomUUID()}.tmp`)
-  let handle
-  try {
-    handle = await open(tempPath, 'wx', 0o644)
-    await handle.writeFile(content, 'utf8')
-    await handle.sync()
-    await handle.close()
-    handle = undefined
-    await rename(tempPath, targetPath)
-    const dirHandle = await open(parent, 'r')
-    try {
-      await dirHandle.sync()
-    } catch {
-      // Directory fsync may be unsupported on some virtual filesystems.
-    } finally {
-      await dirHandle.close().catch(() => {})
+  for (const seg of relativeParts) {
+    if (typeof seg !== 'string' || !seg || seg === '.' || seg === '..' || seg.includes('/') || seg.includes('\\') || seg.includes('\0')) {
+      throw new HostRouteError(400, '工作区路径包含非法片段')
     }
-  } finally {
-    if (handle) await handle.close().catch(() => {})
-    await unlink(tempPath).catch(() => {})
   }
-  return targetPath
+  try {
+    return await atomicWriteFile({
+      rootDir: workspaceRoot,
+      segments: relativeParts,
+      content: String(content),
+      mode: 0o644,
+      dirMode: 0o755,
+      syncDir: true,
+      allowMissingRoot: false,
+    })
+  } catch (error) {
+    if (error instanceof HardenedLocalFsError) {
+      if (error.reason === 'root_not_found') {
+        throw new HostRouteError(404, '工作区目录不可用')
+      }
+      if (error.reason === 'symlink' || error.reason === 'symlink_parent') {
+        throw new HostRouteError(403, '拒绝通过符号链接读写 .phytory/ 真源')
+      }
+      throw new HostRouteError(error.status, error.message)
+    }
+    throw error
+  }
 }
 
 function hasGitAncestor(startDir) {
@@ -1208,30 +1205,6 @@ export async function createContextPointer(workspaceRoot, input) {
       mtimeMs: st.mtimeMs,
     }
   })
-}
-
-/**
- * Resolve and verify a regular file inside `workspaceRoot` for safe external opening.
- */
-export async function resolveSafeWorkspaceFile(workspaceRoot, relativePath) {
-  if (typeof relativePath !== 'string' || !relativePath.trim() || relativePath.startsWith('/') || relativePath.startsWith('\\')) {
-    throw new HostRouteError(400, '文件路径必须是工作区内的相对路径')
-  }
-  const normalized = relativePath.replaceAll('\\', '/')
-  const parts = normalized.split('/').filter(Boolean)
-  if (parts.length === 0 || parts.some(seg => seg === '.' || seg === '..')) {
-    throw new HostRouteError(403, '拒绝访问工作区外的路径')
-  }
-  const { workspaceReal, targetPath } = await assertSafeWorkspacePath(workspaceRoot, parts)
-  const st = await lstat(targetPath).catch(() => null)
-  if (!st || !st.isFile()) {
-    throw new HostRouteError(404, `未找到目标文件：${normalized}`)
-  }
-  return {
-    workspaceReal,
-    targetPath,
-    relativePath: parts.join('/'),
-  }
 }
 
 /**

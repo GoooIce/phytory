@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
+import { SYMLINK_POLICIES } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
 import {
   HostRouteError,
   assertSafeTree,
@@ -11,9 +15,11 @@ import {
   openWithSystemDefault,
   readFetchJsonBody,
   readJsonBody,
+  resolveSafeWorkspaceFile,
   resolveWorkspace,
   validateWorkspaceId,
 } from './host-utils.mjs'
+import * as phytoryStore from './phytory-store.mjs'
 import { callNodeHandler, makeFetchReq, makeNodeReq } from './test-host.mjs'
 
 test('buildSystemOpenCommand never invokes cmd on win32 for URLs with shell metacharacters', () => {
@@ -304,4 +310,50 @@ test('createDualTransportHandlers & mountDualTransportRoutes uniformly enforce f
     'fetch:/api/demo/ping',
     'extra',
   ])
+})
+
+test('resolveSafeWorkspaceFile defaults to reject-all, permits explicit allow-contained-symlinks, rejects root mounts, and has no colliding phytory-store export', async (t) => {
+  assert.equal('resolveSafeWorkspaceFile' in phytoryStore, false, 'phytory-store.mjs must not export colliding resolveSafeWorkspaceFile')
+
+  const base = await mkdtemp(join(tmpdir(), 'host-utils-ws-policy-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+
+  const wsDir = join(base, 'ws')
+  const outsideDir = join(base, 'outside')
+  await mkdir(join(wsDir, 'notes'), { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+  await writeFile(join(wsDir, 'notes', 'real.md'), '# real\n', 'utf8')
+  await writeFile(join(outsideDir, 'secret.md'), 'secret\n', 'utf8')
+  await symlink(join(wsDir, 'notes', 'real.md'), join(wsDir, 'notes', 'contained.md'))
+  await symlink(join(outsideDir, 'secret.md'), join(wsDir, 'notes', 'escape.md'))
+
+  // Regular file succeeds under default reject-all
+  const okDefault = await resolveSafeWorkspaceFile(wsDir, 'notes/real.md')
+  assert.equal(okDefault.targetReal, await realpath(join(wsDir, 'notes', 'real.md')))
+
+  // Contained symlink rejected under mandatory default reject-all
+  await assert.rejects(
+    () => resolveSafeWorkspaceFile(wsDir, 'notes/contained.md'),
+    (err) => err instanceof HostRouteError && err.status === 403,
+  )
+
+  // Contained symlink permitted under explicit opt-in allow-contained-symlinks
+  const okContained = await resolveSafeWorkspaceFile(wsDir, 'notes/contained.md', {
+    symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
+  })
+  assert.equal(okContained.targetReal, await realpath(join(wsDir, 'notes', 'real.md')))
+
+  // Escaping symlink & filesystem root rejected even under allow-contained-symlinks
+  await assert.rejects(
+    () => resolveSafeWorkspaceFile(wsDir, 'notes/escape.md', {
+      symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
+    }),
+    (err) => err instanceof HostRouteError && err.status === 403,
+  )
+  await assert.rejects(
+    () => resolveSafeWorkspaceFile('/', 'etc/hosts', {
+      symlinkPolicy: SYMLINK_POLICIES.ALLOW_CONTAINED_SYMLINKS,
+    }),
+    (err) => err instanceof HostRouteError && err.status === 403,
+  )
 })

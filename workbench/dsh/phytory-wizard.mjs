@@ -17,12 +17,12 @@
  *    explicit archive writes `scripts/<slug>.sh` + `.phytory/artifacts/wizards/<slug>.md`.
  */
 import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { chmod, readdir, readFile, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { serializeMarkdownFrontmatter } from '../../packages/workbench-protocols/src/frontmatter.mjs';
+import { HardenedLocalFsError, atomicWriteFile } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 import {
   WIZARD_ENV_KEY_RE,
   WIZARD_SCHEMA_VERSION,
@@ -70,26 +70,22 @@ function validateSlug(raw) {
 }
 
 async function atomicWriteSecretFile0600(workspaceReal, relParts, content) {
-  const { targetPath } = await assertSafeWorkspacePath(workspaceReal, relParts);
-  const parent = dirname(targetPath);
-  await mkdir(parent, { recursive: true, mode: 0o755 });
-  const tempPath = join(parent, `.${randomUUID()}.tmp`);
-  let handle;
   try {
-    handle = await open(tempPath, 'wx', 0o600);
-    await handle.writeFile(content, 'utf8');
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
-    await rename(tempPath, targetPath);
-    if (process.platform !== 'win32') {
-      await chmod(targetPath, 0o600).catch(() => {});
+    return await atomicWriteFile({
+      rootDir: workspaceReal,
+      segments: relParts,
+      content: String(content),
+      mode: 0o600,
+      dirMode: 0o755,
+      syncDir: true,
+      allowMissingRoot: false,
+    });
+  } catch (error) {
+    if (error instanceof HardenedLocalFsError) {
+      throw new HostRouteError(error.status, error.message);
     }
-  } finally {
-    if (handle) await handle.close().catch(() => {});
-    await unlink(tempPath).catch(() => {});
+    throw error;
   }
-  return targetPath;
 }
 
 /**
