@@ -7,6 +7,10 @@ import {
   type DropMaterialBatch,
 } from '../canvas-material-import.ts';
 import { defaultMaterialsHost } from '../host-bridge.ts';
+import {
+  getDefaultHostEnvironmentPort,
+  type HostEnvironmentPort,
+} from '../host-environment-port.ts';
 import { handlesStore, readStoredMaterialFile } from '../local-material-storage.ts';
 import type { WorkbenchNode } from '../model.ts';
 import { readLocalPdfReference, readResearchFileReference } from './reference-decoders.ts';
@@ -56,13 +60,6 @@ export interface WorkspaceReferenceTarget {
   kind: 'file' | 'directory';
   size?: number;
   name?: string;
-}
-
-interface DesktopWorkspaceBridge {
-  resolveDroppedPath?: (
-    file: File,
-    scope?: { workspaceId?: string; workspaceRoot?: string },
-  ) => Promise<DesktopDroppedPathResolution>;
 }
 
 function basenameOf(normalizedPath: string): string {
@@ -143,22 +140,22 @@ export function getBoundWorkspaceRootPath(
   }
 }
 
-export function hasDesktopDropPathBridge(): boolean {
-  if (typeof window === 'undefined') return false;
-  const bridge = (window as unknown as { phytoryDesktop?: { workspace?: DesktopWorkspaceBridge } }).phytoryDesktop;
-  return typeof bridge?.workspace?.resolveDroppedPath === 'function';
+export function hasDesktopDropPathBridge(
+  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+): boolean {
+  return typeof env.getDesktopBridge()?.workspace?.resolveDroppedPath === 'function';
 }
 
 export async function resolveDesktopDroppedWorkspacePath(
   file: File | undefined,
   workspaceId: string,
   workspaceRoot?: string,
+  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
 ): Promise<DesktopDroppedPathResolution> {
-  if (!file || !workspaceId || typeof window === 'undefined') {
+  if (!file || !workspaceId) {
     return { ok: false, insideWorkspace: false };
   }
-  const bridge = (window as unknown as { phytoryDesktop?: { workspace?: DesktopWorkspaceBridge } }).phytoryDesktop;
-  const resolver = bridge?.workspace?.resolveDroppedPath;
+  const resolver = env.getDesktopBridge()?.workspace?.resolveDroppedPath;
   if (typeof resolver !== 'function') {
     return { ok: false, insideWorkspace: false };
   }

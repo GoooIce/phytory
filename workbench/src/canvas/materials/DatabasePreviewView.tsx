@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasMaterialPreview } from '../../lib/canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
+import { getDefaultHostEnvironmentPort } from '../../lib/host-environment-port.ts';
 import {
   nextLastProbeKeyOnCleanup,
   probeLocalDatabase,
@@ -64,14 +65,11 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
   const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const [workspaceNonce, setWorkspaceNonce] = useState(0);
   useEffect(() => {
-    const onBound = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string }>).detail;
+    return getDefaultHostEnvironmentPort().events.onWorkspaceBound((detail) => {
       if (!detail?.projectId || detail.projectId === props.projectId) {
         setWorkspaceNonce(prev => prev + 1);
       }
-    };
-    window.addEventListener('wb-workspace-bound', onBound);
-    return () => window.removeEventListener('wb-workspace-bound', onBound);
+    });
   }, [props.projectId]);
 
   const boundWorkspaceId = useMemo(() => {

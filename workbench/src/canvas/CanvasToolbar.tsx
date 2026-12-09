@@ -19,20 +19,14 @@ import {
 import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
-import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
+import { useDomainModes } from '../lib/domain-extensions.ts';
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import {
   clearPendingQuickTaskForDraft,
   isBuiltinPresetId,
 } from '../lib/domain-mode-mounting.ts';
-import {
-  getAvailableDshModelCatalog,
-  getFallbackDshPresets,
-  listAvailableDshPresets,
-} from '../lib/canvas-turn/index.ts';
+import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import type { DshPresetOption, HostModelCatalog } from '../lib/host-bridge.ts';
-import { DEFAULT_AGENT_MODEL } from '../lib/settings.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { ExecutionChannelPicker } from './ExecutionChannelPicker.tsx';
@@ -94,21 +88,11 @@ export function CanvasToolbar({
   const readOnly = useWorkbench((state) => state.readOnly);
   const canvasBlocked = readOnly || presentation || switchingProject;
   const locale = useWorkbench((state) => state.locale);
-  const domainExtensions = useDomainExtensions();
   const domainModes = useDomainModes();
 
-  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
+  const presets = useHostPresets(locale);
   const normalizedModel = toCanvasModelId(agentModel);
-  const [catalog, setCatalog] = useState<HostModelCatalog>(() => ({
-    models: [
-      {
-        id: DEFAULT_AGENT_MODEL,
-        name: locale === 'en' ? 'Host default model' : '宿主默认模型',
-        provider: 'dsh',
-      },
-    ],
-    defaultSelection: null,
-  }));
+  const catalog = useHostModelCatalog().catalog;
   const [checkingDrift, setCheckingDrift] = useState(false);
 
   const [moreOpen, setMoreOpen] = useState(false);
@@ -129,20 +113,6 @@ export function CanvasToolbar({
   useEffect(() => {
     void probeHostDriftOnce();
   }, []);
-
-  useEffect(() => {
-    let active = true;
-    setPresets(getFallbackDshPresets(locale));
-    void listAvailableDshPresets(locale).then((list) => {
-      if (active && list.length > 0) setPresets(list);
-    });
-    void getAvailableDshModelCatalog().then((nextCatalog) => {
-      if (active && (nextCatalog.models.length > 0 || nextCatalog.defaultSelection !== null)) {
-        setCatalog(nextCatalog);
-      }
-    });
-    return () => { active = false; };
-  }, [domainExtensions, locale]);
 
   useEffect(() => {
     if (!showMoreMenu) {

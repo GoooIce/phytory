@@ -6,6 +6,7 @@ import { nodeFinding, stripMarkdown, type WorkbenchNode, type WorkbenchNodeData 
 import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import { openBranchDraft, openComparativeReplayDraft } from '../../lib/canvas-draft-store.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
+import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
 import { retryThoughtNodeRequest } from '../../lib/canvas-turn/index.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
@@ -282,9 +283,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const isInteractiveCardActive = Boolean(activeCardView && effectiveCardViewMode === 'interactive');
   const openFullContentDrawer = (anchorId?: string) => {
     useWorkbench.getState().select(id);
-    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-      detail: { nodeId: id, tab: 'content', ...(anchorId ? { anchorId } : {}) },
-    }));
+    emitOpenDrawer({ nodeId: id, tab: 'content', ...(anchorId ? { anchorId } : {}) });
   };
   const setCardViewMode = (nextMode: CardViewMode) => {
     if (!activeCardView) return;
@@ -498,9 +497,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const openPremiseDriftDrawer = (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     useWorkbench.getState().select(id);
-    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-      detail: { nodeId: id, tab: 'content', section: 'premise-drift' },
-    }));
+    emitOpenDrawer({ nodeId: id, tab: 'content', section: 'premise-drift' });
   };
 
   const hasSmartZoneBadge = typeof data.tokenCount === 'number'
@@ -744,9 +741,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 onClick={event => {
                   event.stopPropagation();
                   useWorkbench.getState().select(id);
-                  window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-                    detail: { nodeId: id, tab: data.record ? 'evidence' : 'content' },
-                  }));
+                  emitOpenDrawer({ nodeId: id, tab: data.record ? 'evidence' : 'content' });
                 }}
               >
                 详情
@@ -1227,9 +1222,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   readOnly={!canMutate}
                   onOpenDrawer={() => {
                     useWorkbench.getState().select(id);
-                    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-                      detail: { nodeId: id, tab: 'literature' },
-                    }));
+                    emitOpenDrawer({ nodeId: id, tab: 'literature' });
                   }}
                   onOpenFullscreen={() => {
                     const rootNode = fullscreenTriggerRef.current?.getRootNode();
@@ -1246,9 +1239,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   readOnly={!canMutate}
                   onOpenDrawer={() => {
                     useWorkbench.getState().select(id);
-                    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-                      detail: { nodeId: id, tab: 'review' },
-                    }));
+                    emitOpenDrawer({ nodeId: id, tab: 'review' });
                   }}
                   onOpenFullscreen={() => {
                     const rootNode = fullscreenTriggerRef.current?.getRootNode();
@@ -1264,9 +1255,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   readOnly={!canMutate}
                   onOpenDrawer={() => {
                     useWorkbench.getState().select(id);
-                    window.dispatchEvent(new CustomEvent('wb-open-drawer', {
-                      detail: { nodeId: id, tab: 'charts' },
-                    }));
+                    emitOpenDrawer({ nodeId: id, tab: 'charts' });
                   }}
                   onOpenFullscreen={() => {
                     const rootNode = fullscreenTriggerRef.current?.getRootNode();
@@ -1325,7 +1314,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       event.stopPropagation();
                       useWorkbench.getState().select(id);
                       if (data.dshSessionId) openDshSession(data.dshSessionId);
-                      else window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'execution' } }));
+                      else emitOpenDrawer({ nodeId: id, tab: 'execution' });
                     }}
                   >
                     立即处理

@@ -86,57 +86,32 @@ const harnessPromise = (async () => {
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
+      import {
+        createInMemoryHostEnvironmentPort,
+        withHostEnvironmentPort,
+      } from './host-environment-port.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
 
-      function withBrowserEnv<T>(opts: { withDesktop?: boolean }, fn: () => T): T {
-        const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-        const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-        Object.defineProperty(globalThis, 'document', {
-          configurable: true,
-          value: {
-            title: '',
-            body: { setAttribute: () => {} },
-            documentElement: { setAttribute: () => {} },
-            addEventListener: () => {},
-            removeEventListener: () => {},
-          },
-        });
-        Object.defineProperty(globalThis, 'window', {
-          configurable: true,
-          value: {
-            innerWidth: 1280,
-            innerHeight: 800,
-            location: { href: 'http://localhost:3080/', origin: 'http://localhost:3080', search: '', hash: '' },
-            addEventListener: () => {},
-            removeEventListener: () => {},
-            dispatchEvent: () => true,
-            localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-            ...(opts.withDesktop ? {
-              phytoryDesktop: {
-                domainPacks: {
-                  list: async () => ({ ok: true, packs: [], banners: [] }),
-                  importArchive: async () => ({ ok: true }),
-                  setEnabled: async () => ({ ok: true }),
-                  bindDataset: async () => ({ ok: true }),
-                  restartEngine: async () => ({ ok: true }),
-                  onStatusChanged: () => () => {},
-                },
-                releaseInfo: {
-                  get: async () => ({ currentVersion: '0.2.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
-                  openReleasesPage: async () => true,
-                },
+      function withFakeHostEnv<T>(opts: { withDesktop?: boolean }, fn: (env: ReturnType<typeof createInMemoryHostEnvironmentPort>) => T): T {
+        const env = createInMemoryHostEnvironmentPort({
+          ...(opts.withDesktop ? {
+            desktop: {
+              domainPacks: {
+                list: async () => ({ ok: true, packs: [], banners: [] }),
+                importArchive: async () => ({ ok: true }),
+                setEnabled: async () => ({ ok: true }),
+                bindDataset: async () => ({ ok: true }),
+                restartEngine: async () => ({ ok: true }),
+                onStatusChanged: () => () => {},
               },
-            } : {}),
-          },
+              releaseInfo: {
+                get: async () => ({ currentVersion: '0.2.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
+                openReleasesPage: async () => true,
+              },
+            },
+          } : {}),
         });
-        try {
-          return fn();
-        } finally {
-          if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
-          else Reflect.deleteProperty(globalThis, 'window');
-          if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
-          else Reflect.deleteProperty(globalThis, 'document');
-        }
+        return withHostEnvironmentPort(env, () => fn(env));
       }
 
       function withWorkbenchPatch<T>(patch: Record<string, unknown>, fn: () => T): T {
@@ -216,34 +191,34 @@ const harnessPromise = (async () => {
           history: emptyHistory(),
         };
 
-        const allHtml = withBrowserEnv({ withDesktop: true }, () =>
+        const allHtml = withFakeHostEnv({ withDesktop: true }, (env) =>
           withWorkbenchPatch({ ...basePatch, settingsCategory: 'all', settingsFocusSection: null }, () =>
-            renderToStaticMarkup(React.createElement(SettingsRoute)),
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
           ),
         );
-        const modelsWorkspaceHtml = withBrowserEnv({ withDesktop: true }, () =>
+        const modelsWorkspaceHtml = withFakeHostEnv({ withDesktop: true }, (env) =>
           withWorkbenchPatch({ ...basePatch, settingsCategory: 'models-workspace', settingsFocusSection: null }, () =>
-            renderToStaticMarkup(React.createElement(SettingsRoute)),
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
           ),
         );
-        const packsDesktopHtml = withBrowserEnv({ withDesktop: true }, () =>
+        const packsDesktopHtml = withFakeHostEnv({ withDesktop: true }, (env) =>
           withWorkbenchPatch({ ...basePatch, settingsCategory: 'packs', settingsFocusSection: null }, () =>
-            renderToStaticMarkup(React.createElement(SettingsRoute)),
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
           ),
         );
-        const packsWebFallbackHtml = withBrowserEnv({ withDesktop: false }, () =>
+        const packsWebFallbackHtml = withFakeHostEnv({ withDesktop: false }, (env) =>
           withWorkbenchPatch({ ...basePatch, settingsCategory: 'packs', settingsFocusSection: null }, () =>
-            renderToStaticMarkup(React.createElement(SettingsRoute)),
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
           ),
         );
-        const appearanceHtml = withBrowserEnv({ withDesktop: true }, () =>
+        const appearanceHtml = withFakeHostEnv({ withDesktop: true }, (env) =>
           withWorkbenchPatch({ ...basePatch, settingsCategory: 'appearance', settingsFocusSection: null }, () =>
-            renderToStaticMarkup(React.createElement(SettingsRoute)),
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
           ),
         );
-        const advancedHtml = withBrowserEnv({ withDesktop: true }, () =>
+        const advancedHtml = withFakeHostEnv({ withDesktop: true }, (env) =>
           withWorkbenchPatch({ ...basePatch, settingsCategory: 'advanced', settingsFocusSection: null }, () =>
-            renderToStaticMarkup(React.createElement(SettingsRoute)),
+            renderToStaticMarkup(React.createElement(SettingsRoute, { env })),
           ),
         );
 
@@ -262,13 +237,13 @@ const harnessPromise = (async () => {
           settingsCategory: snap.settingsCategory,
           settingsFocusSection: snap.settingsFocusSection,
         };
-        const deepLinkHtml = withBrowserEnv({ withDesktop: true }, () =>
+        const deepLinkHtml = withFakeHostEnv({ withDesktop: true }, (env) =>
           withWorkbenchPatch({
             ...basePatch,
             route: snap.route,
             settingsCategory: snap.settingsCategory,
             settingsFocusSection: snap.settingsFocusSection,
-          }, () => renderToStaticMarkup(React.createElement(SettingsRoute))),
+          }, () => renderToStaticMarkup(React.createElement(SettingsRoute, { env }))),
         );
         resetWorkbenchStore();
 
@@ -285,7 +260,7 @@ const harnessPromise = (async () => {
       }
 
       export function runHeaderScenarios() {
-        return withBrowserEnv({ withDesktop: false }, () => {
+        return withFakeHostEnv({ withDesktop: false }, () => {
           clearDomainExtensions();
           registerDomainExtension({
             id: 'neutral-pack',
@@ -413,7 +388,7 @@ const harnessPromise = (async () => {
       }
 
       export function runSessionChatScenarios() {
-        return withBrowserEnv({ withDesktop: false }, () => {
+        return withFakeHostEnv({ withDesktop: false }, () => {
           clearDomainExtensions();
           registerDomainExtension({
             id: SAMPLE_DOMAIN_MODE.packId,

@@ -19,6 +19,10 @@ import {
   hostRequestJson,
   type HostTransportOption,
 } from './host-json-transport.ts';
+import {
+  getDefaultHostEnvironmentPort,
+  type HostEnvironmentPort,
+} from './host-environment-port.ts';
 
 export interface GitEnvIgnoreStatus {
   isGitRepo: boolean;
@@ -112,17 +116,10 @@ export async function submitPhytoryWizardSecret(
   workspaceId: string,
   slug: string,
   input: { stepId: string; key: string; target: 'env' | 'credential-vault' | 'gh-secret'; value: string },
-  options?: HostTransportOption,
+  options?: HostTransportOption & { env?: HostEnvironmentPort },
 ): Promise<{ receipt: WizardSecretReceipt; state?: WizardResumeState; keyProbes?: WizardKeyProbeResult[] }> {
-  const desktopWizard = typeof window !== 'undefined'
-    ? (window as unknown as {
-        phytoryDesktop?: {
-          wizard?: {
-            writeSecret?: (payload: { stepId: string; key: string; value: string }) => Promise<WizardSecretReceipt>;
-          };
-        };
-      }).phytoryDesktop?.wizard
-    : undefined;
+  const env = options?.env ?? getDefaultHostEnvironmentPort();
+  const desktopWizard = env.getDesktopBridge()?.wizard;
 
   if (input.target === 'credential-vault' && typeof desktopWizard?.writeSecret === 'function') {
     const receipt = await desktopWizard.writeSecret({
@@ -197,21 +194,9 @@ export async function archivePhytoryWizard(
   });
 }
 
-export async function openWizardExternalUrl(url: string): Promise<void> {
-  const desktopWizard = typeof window !== 'undefined'
-    ? (window as unknown as {
-        phytoryDesktop?: {
-          wizard?: {
-            openExternalUrl?: (targetUrl: string) => Promise<{ ok: boolean }>;
-          };
-        };
-      }).phytoryDesktop?.wizard
-    : undefined;
-  if (typeof desktopWizard?.openExternalUrl === 'function') {
-    await desktopWizard.openExternalUrl(url);
-    return;
-  }
-  if (typeof window !== 'undefined') {
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
+export async function openWizardExternalUrl(
+  url: string,
+  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+): Promise<void> {
+  await env.runtime.openExternalUrl(url);
 }

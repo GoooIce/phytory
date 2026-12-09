@@ -360,6 +360,10 @@ export function getDomainExtensions(): readonly DomainExtensionDescriptor[] {
   return registeredExtensions;
 }
 
+export function subscribeDomainExtensions(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 export function useDomainExtensions(): readonly DomainExtensionDescriptor[] {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

@@ -14,6 +14,10 @@ import {
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from './host-bridge.ts';
 import {
+  getDefaultHostEnvironmentPort,
+  type HostEnvironmentPort,
+} from './host-environment-port.ts';
+import {
   HostApiError,
   hostRequestJson,
   type HostJsonTransport,
@@ -125,12 +129,13 @@ export interface OpenWorkspaceFileOptions {
   workspaceRoot?: string;
   host?: MaterialsHost;
   transport?: HostJsonTransport;
+  env?: HostEnvironmentPort;
 }
 
 /**
  * Open a workspace-relative file in the user's external editor.
  * Priority chain:
- * 1. Electron desktop IPC (`window.phytoryDesktop.workspace.openPath`)
+ * 1. Electron desktop IPC (`HostEnvironmentPort.getDesktopBridge().workspace.openPath`)
  * 2. MaterialsHost adapter (`options.host` or `defaultMaterialsHost` when DSH host bridge is mounted)
  * 3. Safe host HTTP route (`POST /thoughtdag/api/phytory/open-file`)
  */
@@ -139,22 +144,11 @@ export async function openPhytoryWorkspaceFile(
   relativePath: string,
   options?: OpenWorkspaceFileOptions,
 ): Promise<OpenWorkspaceFileResult> {
-  const win = typeof window !== 'undefined'
-    ? (window as unknown as {
-        phytoryDesktop?: {
-          workspace?: {
-            openPath?: (payload: {
-              workspaceId: string;
-              relativePath: string;
-              workspaceRoot?: string;
-            }) => Promise<{ ok?: boolean; opened?: boolean; path?: string; absolutePath?: string }>;
-          };
-        };
-      })
-    : undefined;
+  const env = options?.env ?? getDefaultHostEnvironmentPort();
+  const desktopOpenPath = env.getDesktopBridge()?.workspace?.openPath;
 
-  if (typeof win?.phytoryDesktop?.workspace?.openPath === 'function') {
-    const res = await win.phytoryDesktop.workspace.openPath({
+  if (typeof desktopOpenPath === 'function') {
+    const res = await desktopOpenPath({
       workspaceId,
       relativePath,
       ...(options?.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {}),

@@ -27,6 +27,7 @@ const harnessPromise = (async () => {
       import { DesktopPackMcpAndCredentialsPanel, SettingsRoute } from '../evidence/SettingsRoute.tsx';
       import { resetWorkbenchStore } from '../store.ts';
       import { emptyHistory } from './history.ts';
+      import { createInMemoryHostEnvironmentPort } from './host-environment-port.ts';
 
       export function renderDesktopPacksWithMcp() {
         return renderToStaticMarkup(
@@ -83,30 +84,19 @@ const harnessPromise = (async () => {
       }
 
       export function renderSettingsDesktopCard() {
-        const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-        const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-        Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '', body: {} } });
-        Object.defineProperty(globalThis, 'window', {
-          configurable: true,
-          value: {
-            location: { href: 'http://localhost:3080/', origin: 'http://localhost:3080', search: '' },
-            addEventListener: () => {},
-            removeEventListener: () => {},
-            dispatchEvent: () => true,
-            localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-            phytoryDesktop: {
-              domainPacks: {
-                list: async () => ({ ok: true, packs: [], banners: [] }),
-                importArchive: async () => ({ ok: true }),
-                setEnabled: async () => ({ ok: true }),
-                bindDataset: async () => ({ ok: true }),
-                restartEngine: async () => ({ ok: true }),
-                onStatusChanged: () => () => {},
-              },
-              releaseInfo: {
-                get: async () => ({ currentVersion: '0.2.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
-                openReleasesPage: async () => true,
-              },
+        const env = createInMemoryHostEnvironmentPort({
+          desktop: {
+            domainPacks: {
+              list: async () => ({ ok: true, packs: [], banners: [] }),
+              importArchive: async () => ({ ok: true }),
+              setEnabled: async () => ({ ok: true }),
+              bindDataset: async () => ({ ok: true }),
+              restartEngine: async () => ({ ok: true }),
+              onStatusChanged: () => () => {},
+            },
+            releaseInfo: {
+              get: async () => ({ currentVersion: '0.2.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
+              openReleasesPage: async () => true,
             },
           },
         });
@@ -121,13 +111,9 @@ const harnessPromise = (async () => {
           history: emptyHistory(),
         });
         try {
-          return renderToStaticMarkup(React.createElement(SettingsRoute));
+          return renderToStaticMarkup(React.createElement(SettingsRoute, { env }));
         } finally {
           resetWorkbenchStore();
-          if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
-          else Reflect.deleteProperty(globalThis, 'window');
-          if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
-          else Reflect.deleteProperty(globalThis, 'document');
         }
       }
     `,

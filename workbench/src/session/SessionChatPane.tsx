@@ -33,9 +33,6 @@ import {
 import {
   answerRuntimeApproval,
   forkRuntimeSession,
-  getAvailableHostModelCatalog,
-  getFallbackDshPresets,
-  listAvailableHostPresets,
   loadHostSkillsCatalog,
   loadSessionLogWithMeta,
   openRuntimeNativeSession,
@@ -45,6 +42,7 @@ import {
   type AgentApproval,
   type SessionTurnController,
 } from '../lib/host-turn-runtime.ts';
+import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
 import {
   applyMentionSelection,
   buildWorkspaceMentionItems,
@@ -63,9 +61,7 @@ import {
   defaultMaterialsHost,
   hostRejected,
   searchWorkspaceFiles,
-  type DshPresetOption,
   type DshSkillOption,
-  type HostModelCatalog,
   type HostSession,
   type WorkspaceTreeEntry,
 } from '../lib/host-bridge.ts';
@@ -84,7 +80,7 @@ import {
   type StageActionLogEntry,
 } from '../lib/session-stage-store.ts';
 import type { ParsedSession, SessionTurn } from '../lib/session-turns.ts';
-import { DEFAULT_AGENT_MODEL, type WorkbenchLocale } from '../lib/settings.ts';
+import type { WorkbenchLocale } from '../lib/settings.ts';
 import { extractToolReadReceiptFromLog, type TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
 import { useWorkbench } from '../store.ts';
 
@@ -464,18 +460,9 @@ export function SessionChatPane({
   const [turnMountsByIndex, setTurnMountsByIndex] = useState<Record<number, DomainModeTurnMountState>>({});
   const [streamingMount, setStreamingMount] = useState<DomainModeTurnMountState | null>(initialStreamingMount);
 
-  // Execution channel state synced with host catalog
-  const [presets, setPresets] = useState<DshPresetOption[]>(() => getFallbackDshPresets(locale));
-  const [catalog, setCatalog] = useState<HostModelCatalog>(() => ({
-    models: [
-      {
-        id: DEFAULT_AGENT_MODEL,
-        name: locale === 'en' ? 'Host default model' : '宿主默认模型',
-        provider: 'dsh',
-      },
-    ],
-    defaultSelection: null,
-  }));
+  // Execution channel state synced with cached host catalog
+  const presets = useHostPresets(locale);
+  const catalog = useHostModelCatalog().catalog;
 
   // Slash `/` & `@` file mention autocomplete state
   const [cursorPos, setCursorPos] = useState(() => initialDraft.length);
@@ -492,21 +479,6 @@ export function SessionChatPane({
   const composingRef = useRef(false);
   const titleComposingRef = useRef(false);
   const activeTurnRef = useRef<SessionTurnController | null>(null);
-
-  // Load presets & model catalog (matching CanvasToolbar ADR-0010 channel sync)
-  useEffect(() => {
-    let active = true;
-    setPresets(getFallbackDshPresets(locale));
-    void listAvailableHostPresets(locale).then((list) => {
-      if (active && list.length > 0) setPresets(list);
-    });
-    void getAvailableHostModelCatalog().then((nextCatalog) => {
-      if (active && (nextCatalog.models.length > 0 || nextCatalog.defaultSelection !== null)) {
-        setCatalog(nextCatalog);
-      }
-    });
-    return () => { active = false; };
-  }, [domainExtensions, locale]);
 
   const parsedSession = sessionData.parsed;
   const extractedStageEvents = sessionData.stageEvents;

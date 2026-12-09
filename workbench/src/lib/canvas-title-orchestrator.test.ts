@@ -1085,6 +1085,7 @@ test('SettingsRoute Auto-Titling card SSR renders toggle, model override selecto
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { AutoTitlingSettingsCard } from '../evidence/SettingsRoute.tsx';
+      import { createInMemoryHostEnvironmentPort } from './host-environment-port.ts';
       import { useWorkbench } from '../store.ts';
 
       function withStore(patch: Record<string, unknown>, fn: () => string): string {
@@ -1119,44 +1120,46 @@ test('SettingsRoute Auto-Titling card SSR renders toggle, model override selecto
             resolvedHostDefault: resolvedDefault,
             modelsLoading: false,
             locale: 'zh',
-            initialAuditResult: {
-              ok: true,
-              data: {
+            env: createInMemoryHostEnvironmentPort({
+              initialTitleAudit: {
                 ok: true,
-                totalCalls: 12,
-                renamedCount: 8,
-                keptCount: 3,
-                lockedCount: 0,
-                fallbackCount: 1,
-                errorCount: 0,
-                totalInputTokens: 5420,
-                totalOutputTokens: 318,
-                recentEvents: [
-                  {
-                    timestamp: '2026-12-03T04:20:00.000Z',
-                    targetKind: 'canvas',
-                    status: 'renamed',
-                    model: 'deepseek-account/deepseek-chat',
-                    durationMs: 412,
-                    inputTokens: 610,
-                    outputTokens: 28,
-                    reason: 'ok',
-                    candidateLength: 14,
-                  },
-                  {
-                    timestamp: '2026-12-03T04:21:00.000Z',
-                    targetKind: 'node',
-                    status: 'kept',
-                    model: 'deepseek-account/deepseek-chat',
-                    durationMs: 280,
-                    inputTokens: 430,
-                    outputTokens: 19,
-                    reason: 'model_kept',
-                    candidateLength: 12,
-                  },
-                ],
+                data: {
+                  ok: true,
+                  totalCalls: 12,
+                  renamedCount: 8,
+                  keptCount: 3,
+                  lockedCount: 0,
+                  fallbackCount: 1,
+                  errorCount: 0,
+                  totalInputTokens: 5420,
+                  totalOutputTokens: 318,
+                  recentEvents: [
+                    {
+                      timestamp: '2026-12-03T04:20:00.000Z',
+                      targetKind: 'canvas',
+                      status: 'renamed',
+                      model: 'deepseek-account/deepseek-chat',
+                      durationMs: 412,
+                      inputTokens: 610,
+                      outputTokens: 28,
+                      reason: 'ok',
+                      candidateLength: 14,
+                    },
+                    {
+                      timestamp: '2026-12-03T04:21:00.000Z',
+                      targetKind: 'node',
+                      status: 'kept',
+                      model: 'deepseek-account/deepseek-chat',
+                      durationMs: 280,
+                      inputTokens: 430,
+                      outputTokens: 19,
+                      reason: 'model_kept',
+                      candidateLength: 12,
+                    },
+                  ],
+                },
               },
-            },
+            }),
           })),
         );
 
@@ -1166,11 +1169,13 @@ test('SettingsRoute Auto-Titling card SSR renders toggle, model override selecto
             resolvedHostDefault: resolvedDefault,
             modelsLoading: false,
             locale: 'zh',
-            initialAuditResult: {
-              ok: false,
-              offline: true,
-              error: 'Failed to fetch',
-            },
+            env: createInMemoryHostEnvironmentPort({
+              initialTitleAudit: {
+                ok: false,
+                offline: true,
+                error: 'Failed to fetch',
+              },
+            }),
           })),
         );
 
@@ -1180,21 +1185,23 @@ test('SettingsRoute Auto-Titling card SSR renders toggle, model override selecto
             resolvedHostDefault: resolvedDefault,
             modelsLoading: false,
             locale: 'zh',
-            initialAuditResult: {
-              ok: true,
-              data: {
+            env: createInMemoryHostEnvironmentPort({
+              initialTitleAudit: {
                 ok: true,
-                totalCalls: 0,
-                renamedCount: 0,
-                keptCount: 0,
-                lockedCount: 0,
-                fallbackCount: 0,
-                errorCount: 0,
-                totalInputTokens: 0,
-                totalOutputTokens: 0,
-                recentEvents: [],
+                data: {
+                  ok: true,
+                  totalCalls: 0,
+                  renamedCount: 0,
+                  keptCount: 0,
+                  lockedCount: 0,
+                  fallbackCount: 0,
+                  errorCount: 0,
+                  totalInputTokens: 0,
+                  totalOutputTokens: 0,
+                  recentEvents: [],
+                },
               },
-            },
+            }),
           })),
         );
 

@@ -18,6 +18,7 @@ import {
 import { useWorkbench } from '../store.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
+import { emitOpenDrawer } from '../lib/host-environment-port.ts';
 import { investigationVerification } from '../lib/research-verification.ts';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
 import { investigationForObservation } from '../lib/research-explanations.ts';
@@ -879,7 +880,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
               onClick={(event) => {
                 event.stopPropagation();
                 useWorkbench.getState().select(id);
-                window.dispatchEvent(new CustomEvent('wb-open-drawer', { detail: { nodeId: id, tab: 'content' } }));
+                emitOpenDrawer({ nodeId: id, tab: 'content' });
               }}
             >
               详情

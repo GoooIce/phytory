@@ -15,6 +15,7 @@ import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
+import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
 
 function readInitialWorkspaces(): HostWorkspaceSummary[] {
   if (typeof window === 'undefined') return [];
@@ -79,16 +80,17 @@ export function WorkspaceBindingChip() {
       refreshWorkspaces();
       setBindingTick((tick) => tick + 1);
     });
+    const env = getDefaultHostEnvironmentPort();
     const onBindingChanged = () => {
       refreshWorkspaces();
       setBindingTick((tick) => tick + 1);
     };
-    window.addEventListener('wb-workspace-bound', onBindingChanged);
-    window.addEventListener('wb-default-workspace-changed', onBindingChanged);
+    const offBound = env.events.onWorkspaceBound(onBindingChanged);
+    const offDefault = env.events.onDefaultWorkspaceChanged(onBindingChanged);
     return () => {
       unsubscribeHost?.();
-      window.removeEventListener('wb-workspace-bound', onBindingChanged);
-      window.removeEventListener('wb-default-workspace-changed', onBindingChanged);
+      offBound();
+      offDefault();
     };
   }, [refreshWorkspaces]);
 
@@ -133,17 +135,13 @@ export function WorkspaceBindingChip() {
 
   // Keep convention version badge in sync if saved from Settings or Dialog.
   useEffect(() => {
-    if (typeof window === 'undefined' || !workspaceId) return undefined;
-    const onSaved = (event: Event) => {
-      const detail = (event as CustomEvent<{ workspaceId?: string; version?: number }>).detail;
+    if (!workspaceId) return undefined;
+    const env = getDefaultHostEnvironmentPort();
+    return env.events.onWorkspaceConventionSaved((detail) => {
       if (detail?.workspaceId === workspaceId && typeof detail.version === 'number') {
         setConventionVersion(detail.version);
       }
-    };
-    window.addEventListener('wb-workspace-convention-saved', onSaved);
-    return () => {
-      window.removeEventListener('wb-workspace-convention-saved', onSaved);
-    };
+    });
   }, [workspaceId]);
 
   // Dismiss binding popover on outside click or Escape.

@@ -16,6 +16,12 @@ import {
 } from '../canvas-material-import.ts';
 import { emptyHistory } from '../history.ts';
 import { createHttpMaterialsHost } from '../host-bridge.ts';
+import {
+  createInMemoryHostEnvironmentPort,
+  resetDefaultHostEnvironmentPort,
+  setDefaultHostEnvironmentPort,
+  type DesktopBridge,
+} from '../host-environment-port.ts';
 import { decodeGraph, encodeGraph } from '../model.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { importBatchToCanvas } from './import-batch.ts';
@@ -29,7 +35,6 @@ const resolveDir = dirname(fileURLToPath(import.meta.url));
 
 const idbData = new Map<string, unknown>();
 const origIndexedDB = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
 Object.defineProperty(globalThis, 'indexedDB', {
   configurable: true,
@@ -82,24 +87,23 @@ Object.defineProperty(globalThis, 'indexedDB', {
   },
 });
 
-function setMockWindow(win: Record<string, unknown> | undefined) {
-  if (win === undefined) {
-    Reflect.deleteProperty(globalThis, 'window');
+function setMockDesktopBridge(desktop: DesktopBridge | null) {
+  if (desktop === null) {
+    resetDefaultHostEnvironmentPort();
     return;
   }
-  Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: win });
+  setDefaultHostEnvironmentPort(createInMemoryHostEnvironmentPort({ desktop }));
 }
 
 after(() => {
   if (origIndexedDB) Object.defineProperty(globalThis, 'indexedDB', origIndexedDB);
   else Reflect.deleteProperty(globalThis, 'indexedDB');
-  if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
-  else Reflect.deleteProperty(globalThis, 'window');
+  resetDefaultHostEnvironmentPort();
 });
 
 beforeEach(() => {
   idbData.clear();
-  setMockWindow(undefined);
+  resetDefaultHostEnvironmentPort();
   useWorkbench.setState({
     ready: true,
     source: 'project',
@@ -286,15 +290,13 @@ test('desktop in-workspace drop auto-downgrades to zero-copy workspace-ref; exte
   const inWsFile = new File(['%PDF-1.7\nlocal\n'], 'local.pdf', { type: 'application/pdf' });
   const extFile = new File(['external report body'], 'outside.md', { type: 'text/markdown' });
 
-  setMockWindow({
-    phytoryDesktop: {
-      workspace: {
-        resolveDroppedPath: async (file: File) => {
-          if (file === inWsFile) {
-            return { ok: true, insideWorkspace: true, relativePath: 'papers/local.pdf', kind: 'file', size: inWsFile.size };
-          }
-          return { ok: true, insideWorkspace: false };
-        },
+  setMockDesktopBridge({
+    workspace: {
+      resolveDroppedPath: async (file: File) => {
+        if (file === inWsFile) {
+          return { ok: true, insideWorkspace: true, relativePath: 'papers/local.pdf', kind: 'file', size: inWsFile.size };
+        }
+        return { ok: true, insideWorkspace: false };
       },
     },
   });
@@ -466,15 +468,13 @@ test('desktop in-workspace folder drop auto-downgrades to zero-copy workspace-re
   const inDirHandle = new File([], 'exp-in');
   const childFile = new File(['x\n1\n'], 'a.csv', { type: 'text/csv' });
 
-  setMockWindow({
-    phytoryDesktop: {
-      workspace: {
-        resolveDroppedPath: async (file: File) => {
-          if (file === inDirHandle) {
-            return { ok: true, insideWorkspace: true, relativePath: 'exp-in', kind: 'directory' };
-          }
-          return { ok: true, insideWorkspace: false };
-        },
+  setMockDesktopBridge({
+    workspace: {
+      resolveDroppedPath: async (file: File) => {
+        if (file === inDirHandle) {
+          return { ok: true, insideWorkspace: true, relativePath: 'exp-in', kind: 'directory' };
+        }
+        return { ok: true, insideWorkspace: false };
       },
     },
   });
@@ -498,7 +498,7 @@ test('desktop in-workspace folder drop auto-downgrades to zero-copy workspace-re
   assert.equal(wsDirNode.data.entries?.length, 2);
 
   // Unbound external folder -> local-preview -> flush on bind
-  setMockWindow(undefined);
+  setMockDesktopBridge(null);
   const extFolderRes = await importBatchToCanvas(
     [{
       kind: 'folder',
