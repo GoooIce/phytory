@@ -14,6 +14,8 @@
     "./confined-asset-contract": "./src/confined-asset-contract.mjs",
     "./packager": "./src/packager.mjs",
     "./hygiene": "./src/hygiene.mjs",
+    "./mcp-stdio-runtime": "./src/mcp-stdio-runtime.mjs",
+    "./tier2-smoke-harness": "./src/tier2-smoke-harness.mjs",
     "./sync": "./src/sync-sdk.mjs"
   },
   "dependencies": {}

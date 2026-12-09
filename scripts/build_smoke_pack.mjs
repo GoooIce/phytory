@@ -20,6 +20,7 @@ export async function buildSmokePack({
   return packageExistingPackDirectory({
     sourceDir,
     outputPath,
+    includeSdkMcpRuntime: true,
     selfVerifyWithBase: validateAndVerifyPackEntries,
   });
 }

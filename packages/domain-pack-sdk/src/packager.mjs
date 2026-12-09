@@ -68,6 +68,81 @@ export const PANEL_TEXT_EXT_RE = /\.(?:html|htm|css|js|mjs|json|svg)$/i;
 
 export const DEFAULT_STRIPPED_FILE_NAMES = Object.freeze(new Set(['.DS_Store', 'Thumbs.db']));
 export const DEFAULT_STRIPPED_DIR_NAMES = Object.freeze(new Set(['.git', '.omc', '__pycache__']));
+export const SDK_MCP_STDIO_RUNTIME_FILENAME = 'mcp-stdio-runtime.mjs';
+
+async function loadCanonicalSdkMcpRuntimeBuffer() {
+  const runtimePath = fileURLToPath(new URL(`./${SDK_MCP_STDIO_RUNTIME_FILENAME}`, import.meta.url));
+  if (!existsSync(runtimePath)) {
+    throw new PackagerError(
+      'ERR_MCP_RUNTIME_MISSING',
+      `Canonical Domain Pack SDK MCP runtime not found alongside packager: ${runtimePath}`,
+    );
+  }
+  return readFile(runtimePath);
+}
+
+async function ensureSdkMcpRuntimeSibling(
+  mcpEntries,
+  { archivePrefix = 'mcp', includeSdkMcpRuntime = 'auto' } = {},
+) {
+  if (includeSdkMcpRuntime === false) {
+    return { injected: null, errors: [] };
+  }
+  const cleanPrefix = archivePrefix.replace(/^\/+|\/+$/g, '');
+  const runtimeArchivePath = `${cleanPrefix}/${SDK_MCP_STDIO_RUNTIME_FILENAME}`;
+
+  let referencesRuntime = false;
+  for (const entry of mcpEntries) {
+    if (!/\.(?:mjs|js)$/i.test(entry.path)) continue;
+    const text = Buffer.isBuffer(entry.content) ? entry.content.toString('utf8') : String(entry.content ?? '');
+    const specs = extractEsmImportSpecifiers(text);
+    const entryDir = pathPosix.dirname(entry.path);
+    for (const rawSpec of specs) {
+      const spec = rawSpec.trim();
+      if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
+      const cleanSpec = spec.split(/[?#]/, 1)[0];
+      const resolved = pathPosix.normalize(pathPosix.join(entryDir, cleanSpec));
+      if (resolved === runtimeArchivePath) {
+        referencesRuntime = true;
+        break;
+      }
+    }
+    if (referencesRuntime) break;
+  }
+
+  const existing = mcpEntries.find((entry) => entry.path === runtimeArchivePath);
+  if (includeSdkMcpRuntime !== true && !referencesRuntime && !existing) {
+    return { injected: null, errors: [] };
+  }
+
+  const canonicalBuf = await loadCanonicalSdkMcpRuntimeBuffer();
+  if (existing) {
+    const existingBuf = Buffer.isBuffer(existing.content)
+      ? existing.content
+      : Buffer.from(String(existing.content ?? ''), 'utf8');
+    if (Buffer.compare(existingBuf, canonicalBuf) !== 0) {
+      return {
+        injected: null,
+        errors: [
+          {
+            code: 'ERR_MCP_RUNTIME_DRIFT',
+            relativePath: runtimeArchivePath,
+            message: `Packaged ${runtimeArchivePath} does not match canonical Domain Pack SDK mcp-stdio-runtime.mjs (re-sync via sync-sdk.mjs)`,
+          },
+        ],
+      };
+    }
+    return { injected: null, errors: [] };
+  }
+
+  const injected = {
+    path: runtimeArchivePath,
+    content: canonicalBuf,
+    mode: 0o644,
+  };
+  mcpEntries.push(injected);
+  return { injected, errors: [] };
+}
 
 export class PackagerError extends Error {
   constructor(code, message, diagnostics = undefined) {
@@ -918,6 +993,7 @@ export async function collectMcpServerFiles({
   files: explicitFiles = null,
   entryFile = null,
   archivePrefix = 'mcp',
+  includeSdkMcpRuntime = 'auto',
   checkSyntax = true,
   nodeBin = process.execPath,
 } = {}) {
@@ -949,6 +1025,11 @@ export async function collectMcpServerFiles({
       const mode = entryFile && f.relativePath === entryFile ? 0o755 : f.mode;
       collected.push({ path: f.path, content: f.content, mode });
     }
+    const rtCheck = await ensureSdkMcpRuntimeSibling(collected, {
+      archivePrefix: cleanPrefix,
+      includeSdkMcpRuntime,
+    });
+    errors.push(...rtCheck.errors);
     const importErrors = validateMcpModuleImports(collected, { scopePrefix: cleanPrefix });
     errors.push(...importErrors);
     return { files: collected, errors };
@@ -1000,6 +1081,11 @@ export async function collectMcpServerFiles({
     collected.push({ path: archivePath, content, mode });
   }
 
+  const rtCheck = await ensureSdkMcpRuntimeSibling(collected, {
+    archivePrefix: cleanPrefix,
+    includeSdkMcpRuntime,
+  });
+  errors.push(...rtCheck.errors);
   const importErrors = validateMcpModuleImports(collected, { scopePrefix: cleanPrefix });
   errors.push(...importErrors);
   return { files: collected, errors };
@@ -1300,6 +1386,7 @@ export async function buildStandardDomainPack({
   mcpDir = null,
   mcpFiles = null,
   mcpEntry = null,
+  includeSdkMcpRuntime = 'auto',
   outDir,
   reportPath = null,
   skillGroupMap = {},
@@ -1470,6 +1557,7 @@ export async function buildStandardDomainPack({
       mcpDir,
       files: mcpFiles,
       entryFile: mcpEntry,
+      includeSdkMcpRuntime,
       checkSyntax,
       nodeBin,
     });
@@ -1583,6 +1671,7 @@ export async function packageExistingPackDirectory({
   sourceDir,
   outputPath,
   allowLegacyModulePanelScript = false,
+  includeSdkMcpRuntime = 'auto',
   checkSyntax = true,
   selfVerifyWithBase = true,
   nodeBin = process.execPath,
@@ -1633,8 +1722,9 @@ export async function packageExistingPackDirectory({
     }
   }
 
-  // Validate packaged `mcp/**` sibling imports & syntax
+  // Validate packaged `mcp/**` sibling imports & syntax (auto-bundling canonical SDK mcp-stdio-runtime.mjs if referenced)
   const mcpEntries = collected.files.filter((f) => f.path.startsWith('mcp/'));
+  const extraEntries = [];
   if (mcpEntries.length > 0) {
     if (checkSyntax) {
       for (const f of mcpEntries) {
@@ -1650,6 +1740,14 @@ export async function packageExistingPackDirectory({
         }
       }
     }
+    const rtCheck = await ensureSdkMcpRuntimeSibling(mcpEntries, {
+      archivePrefix: 'mcp',
+      includeSdkMcpRuntime,
+    });
+    if (rtCheck.injected) {
+      extraEntries.push(rtCheck.injected);
+    }
+    errors.push(...rtCheck.errors);
     errors.push(...validateMcpModuleImports(mcpEntries, { scopePrefix: 'mcp' }));
   }
 
@@ -1662,11 +1760,14 @@ export async function packageExistingPackDirectory({
     );
   }
 
-  const entries = collected.files.map((f) => ({
-    path: f.path,
-    content: f.content,
-    mode: f.mode,
-  }));
+  const entries = [
+    ...collected.files.map((f) => ({
+      path: f.path,
+      content: f.content,
+      mode: f.mode,
+    })),
+    ...extraEntries,
+  ];
 
   return assembleDeterministicPack({
     entries,
