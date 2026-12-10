@@ -6,6 +6,13 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
+  DEFAULT_POPOVER_MARGIN,
+  DEFAULT_POPOVER_OFFSET,
+  computeFloatingPopoverPosition,
+  createFloatingPopover,
+  readHostThemeAttributes,
+} from './client-src/floating-popover.mjs'
+import {
   WORKBENCH_PANEL_ID,
   collectProtocolPresets,
   createHostBridge,
@@ -32,6 +39,7 @@ import {
 } from './client-src/model-connection.mjs'
 import {
   PHYTORY_THEME_KEY,
+  WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
   computePresentationCollapseTransition,
   cwdMatchesWorkspace,
@@ -56,6 +64,297 @@ const compiledBundleSource = await readFile(new URL('./client.js', import.meta.u
 // ---------------------------------------------------------------------------
 // 1. Pure in-process unit tests (zero adapters, zero node:vm)
 // ---------------------------------------------------------------------------
+
+test('floating-popover primitive: pure placement geometry, auto flip/clamping, theme inheritance, portal mount, dismissal, focus return, and menu keys', async () => {
+  // 1. Collapsed 56px rail -> right-end expands cleanly outside sidebar column
+  const railPos = computeFloatingPopoverPosition({
+    anchorRect: { left: 10, right: 46, top: 716, bottom: 752, width: 36, height: 36 },
+    menuSize: { width: 224, height: 180 },
+    viewport: { width: 1024, height: 768 },
+    placement: 'right-end',
+    offset: 8,
+    margin: 8,
+  })
+  assert.equal(railPos.left, 54)
+  assert.equal(railPos.top, 572)
+  assert.equal(railPos.placement, 'right-end')
+  assert.equal(railPos.flipped, false)
+  assert.ok(railPos.left + 224 <= 1024 - 8)
+  assert.ok(railPos.top >= 8 && railPos.top + 180 <= 768 - 8)
+
+  // 2. Expanded footer -> top-start renders above trigger
+  const footerPos = computeFloatingPopoverPosition({
+    anchorRect: { left: 12, right: 268, top: 848, bottom: 884, width: 256, height: 36 },
+    menuSize: { width: 256, height: 180 },
+    viewport: { width: 1440, height: 900 },
+    placement: 'top-start',
+    offset: DEFAULT_POPOVER_OFFSET,
+    margin: DEFAULT_POPOVER_MARGIN,
+  })
+  assert.equal(footerPos.left, 12)
+  assert.equal(footerPos.top, 662)
+  assert.equal(footerPos.placement, 'top-start')
+  assert.equal(footerPos.flipped, false)
+
+  // 3. Bottom-end row menu near bottom edge flips upward to top-end
+  const flippedUp = computeFloatingPopoverPosition({
+    anchorRect: { left: 236, right: 264, top: 700, bottom: 728, width: 28, height: 28 },
+    menuSize: { width: 184, height: 220 },
+    viewport: { width: 1440, height: 768 },
+    placement: 'bottom-end',
+    offset: 6,
+    margin: 8,
+  })
+  assert.equal(flippedUp.placement, 'top-end')
+  assert.equal(flippedUp.flipped, true)
+  assert.equal(flippedUp.top, 474)
+  assert.equal(flippedUp.left, 80)
+
+  // 4. Horizontal clamping on narrow viewport (375px) & right-end flip to left-end near right edge
+  const clampedX = computeFloatingPopoverPosition({
+    anchorRect: { left: 320, right: 365, top: 100, bottom: 132, width: 45, height: 32 },
+    menuSize: { width: 224, height: 160 },
+    viewport: { width: 375, height: 768 },
+    placement: 'bottom-start',
+    offset: 6,
+    margin: 8,
+  })
+  assert.equal(clampedX.placement, 'bottom-start')
+  assert.equal(clampedX.left, 375 - 8 - 224)
+  assert.equal(clampedX.top, 138)
+
+  const flippedLeft = computeFloatingPopoverPosition({
+    anchorRect: { left: 960, right: 996, top: 400, bottom: 436, width: 36, height: 36 },
+    menuSize: { width: 224, height: 160 },
+    viewport: { width: 1024, height: 768 },
+    placement: 'right-end',
+    offset: 8,
+    margin: 8,
+  })
+  assert.equal(flippedLeft.placement, 'left-end')
+  assert.equal(flippedLeft.flipped, true)
+  assert.equal(flippedLeft.left, 960 - 8 - 224)
+
+  // 5. Theme attribute reader across all 3 Phytory themes
+  const makeThemeDoc = (bodyTheme, darkAttr = false) => ({
+    body: {
+      getAttribute: (k) => (k === 'data-phytory-theme' ? bodyTheme : null),
+      hasAttribute: (k) => (k === 'data-ds-dark-theme' ? darkAttr : false),
+    },
+    documentElement: { getAttribute: () => null, hasAttribute: () => false },
+  })
+  assert.deepEqual(readHostThemeAttributes(makeThemeDoc('archival-light', false)), { theme: 'archival-light', isDark: false })
+  assert.deepEqual(readHostThemeAttributes(makeThemeDoc('precision-dark', true)), { theme: 'precision-dark', isDark: true })
+  assert.deepEqual(readHostThemeAttributes(makeThemeDoc('command-dark', false)), { theme: 'command-dark', isDark: true })
+
+  // 6. Component behavior: portal mount, theme attributes, Escape focus restoration, outside click, resize reposition, menu arrow keys
+  const { React, mount } = createTestReact()
+  const docListeners = new Map()
+  const winListeners = new Map()
+  const portalCalls = []
+  let activeTheme = 'precision-dark'
+  let viewport = { innerWidth: 1024, innerHeight: 768 }
+  let anchorBox = { left: 10, right: 46, top: 716, bottom: 752, width: 36, height: 36 }
+  const bodyEl = {
+    appendChild() {},
+    getAttribute: (k) => (k === 'data-phytory-theme' ? activeTheme : null),
+    hasAttribute: (k) => k === 'data-ds-dark-theme' && activeTheme !== 'archival-light',
+  }
+  const mockDoc = {
+    body: bodyEl,
+    documentElement: { getAttribute: () => activeTheme, hasAttribute: () => false },
+    activeElement: null,
+    addEventListener(type, fn) {
+      const set = docListeners.get(type) ?? new Set()
+      set.add(fn)
+      docListeners.set(type, set)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+  }
+  const mockWin = {
+    get innerWidth() { return viewport.innerWidth },
+    get innerHeight() { return viewport.innerHeight },
+    addEventListener(type, fn) {
+      const set = winListeners.get(type) ?? new Set()
+      set.add(fn)
+      winListeners.set(type, set)
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn) },
+  }
+  const mockReactDOM = {
+    createPortal(node, container) {
+      portalCalls.push({ container })
+      return React.createElement('portal-host', { 'data-portal-target': container === bodyEl ? 'body' : 'other' }, node)
+    },
+  }
+
+  const { FloatingPopover } = createFloatingPopover({
+    React,
+    ReactDOM: mockReactDOM,
+    doc: mockDoc,
+    win: mockWin,
+  })
+
+  const closeReasons = []
+  let setOpenExternal = null
+  const Harness = () => {
+    const [open, setOpen] = React.useState(true)
+    setOpenExternal = setOpen
+    const anchorRef = React.useRef(null)
+    return React.createElement(
+      'div',
+      null,
+      React.createElement('button', {
+        ref: (el) => {
+          if (el) {
+            el.getBoundingClientRect = () => anchorBox
+            el.contains = (target) => target === el
+          }
+          anchorRef.current = el
+        },
+        type: 'button',
+        'data-test-trigger': '',
+      }, 'Trigger'),
+      React.createElement(
+        FloatingPopover,
+        {
+          open,
+          anchorRef,
+          onClose: (reason) => { closeReasons.push(reason); setOpen(false) },
+          placement: 'right-end',
+          offset: 8,
+          estimatedWidth: 224,
+          estimatedHeight: 160,
+          role: 'menu',
+          'data-test-menu': '',
+        },
+        React.createElement('button', { type: 'button', role: 'menuitem', 'data-item': '1' }, 'First'),
+        React.createElement('button', { type: 'button', role: 'menuitem', 'data-item': '2' }, 'Second'),
+      ),
+    )
+  }
+
+  const view = mount(() => React.createElement(Harness))
+  await view.flush()
+
+  assert.ok(portalCalls.length >= 1 && portalCalls[0].container === bodyEl, 'must mount via ReactDOM.createPortal into document.body')
+  const popoverNode = findOne(view.tree(), n => 'data-test-menu' in n.props)
+  assert.ok(popoverNode)
+  assert.equal(popoverNode.props['data-phytory-theme'], 'precision-dark')
+  assert.equal(popoverNode.props['data-ds-dark-theme'], '')
+  assert.equal(popoverNode.props['data-placement'], 'right-end')
+  assert.equal(popoverNode.props.style.left, '54px')
+  assert.equal(popoverNode.props.style.top, '592px')
+
+  // Escape closes and returns focus to trigger
+  let prevented = false
+  for (const fn of docListeners.get('keydown') ?? []) {
+    fn({ key: 'Escape', preventDefault() { prevented = true }, stopPropagation() {} })
+  }
+  await view.flush()
+  assert.equal(prevented, true)
+  assert.deepEqual(closeReasons, ['escape'])
+  assert.equal(findOne(view.tree(), n => 'data-test-menu' in n.props), null)
+  assert.ok(view.focusLog.some(el => 'data-test-trigger' in el.props), 'Escape must return focus to anchor trigger')
+
+  // Reopen under command-dark and verify outside pointerdown dismisses without stealing focus
+  activeTheme = 'command-dark'
+  view.focusLog.length = 0
+  setOpenExternal(true)
+  await view.flush()
+  const reopened = findOne(view.tree(), n => 'data-test-menu' in n.props)
+  assert.equal(reopened.props['data-phytory-theme'], 'command-dark')
+
+  const outsideTarget = { tag: 'div' }
+  for (const fn of docListeners.get('pointerdown') ?? []) {
+    fn({ target: outsideTarget })
+  }
+  await view.flush()
+  assert.deepEqual(closeReasons, ['escape', 'outside'])
+  assert.equal(findOne(view.tree(), n => 'data-test-menu' in n.props), null)
+  assert.equal(view.focusLog.length, 0, 'outside pointerdown must not steal focus back to trigger')
+
+  // Reopen and verify window resize recalculates position
+  setOpenExternal(true)
+  await view.flush()
+  anchorBox = { left: 10, right: 46, top: 616, bottom: 652, width: 36, height: 36 }
+  for (const fn of winListeners.get('resize') ?? []) fn()
+  await view.flush()
+  const resized = findOne(view.tree(), n => 'data-test-menu' in n.props)
+  assert.equal(resized.props.style.top, '492px')
+
+  // Tab and scrollBehavior="close" + menu arrow-key navigation
+  const closeOnScrollReasons = []
+  const menuScrollDocListeners = new Map()
+  const menuScrollWinListeners = new Map()
+  const focusableItems = [
+    { tag: 'button', disabled: false, getAttribute: () => null, focusCount: 0, focus() { this.focusCount += 1; menuScrollDoc.activeElement = this } },
+    { tag: 'button', disabled: false, getAttribute: () => null, focusCount: 0, focus() { this.focusCount += 1; menuScrollDoc.activeElement = this } },
+  ]
+  const menuScrollDoc = {
+    body: bodyEl,
+    documentElement: { getAttribute: () => 'archival-light', hasAttribute: () => false },
+    activeElement: focusableItems[0],
+    addEventListener(type, fn) {
+      const set = menuScrollDocListeners.get(type) ?? new Set()
+      set.add(fn)
+      menuScrollDocListeners.set(type, set)
+    },
+    removeEventListener(type, fn) { menuScrollDocListeners.get(type)?.delete(fn) },
+  }
+  const menuScrollWin = {
+    innerWidth: 1024,
+    innerHeight: 768,
+    addEventListener(type, fn) {
+      const set = menuScrollWinListeners.get(type) ?? new Set()
+      set.add(fn)
+      menuScrollWinListeners.set(type, set)
+    },
+    removeEventListener(type, fn) { menuScrollWinListeners.get(type)?.delete(fn) },
+  }
+  const { FloatingPopover: ScrollClosePopover } = createFloatingPopover({
+    React,
+    ReactDOM: mockReactDOM,
+    doc: menuScrollDoc,
+    win: menuScrollWin,
+  })
+  const ScrollHarness = () => {
+    const [open, setOpen] = React.useState(true)
+    const anchorRef = React.useRef({ getBoundingClientRect: () => ({ left: 20, right: 56, top: 100, bottom: 132, width: 36, height: 32 }) })
+    return React.createElement(
+      ScrollClosePopover,
+      {
+        open,
+        anchorRef,
+        onClose: (reason) => { closeOnScrollReasons.push(reason); setOpen(false) },
+        scrollBehavior: 'close',
+        role: 'menu',
+        'data-scroll-menu': '',
+      },
+      React.createElement('button', { type: 'button', role: 'menuitem' }, 'One'),
+    )
+  }
+  const scrollView = mount(() => React.createElement(ScrollHarness))
+  await scrollView.flush()
+  const popHost = findOne(scrollView.tree(), n => 'data-scroll-menu' in n.props)
+  popHost.querySelectorAll = () => focusableItems
+  for (const fn of menuScrollDocListeners.get('keydown') ?? []) {
+    fn({ key: 'ArrowDown', preventDefault() {} })
+  }
+  assert.equal(focusableItems[1].focusCount, 1, 'ArrowDown must advance focus to next menuitem')
+  for (const fn of menuScrollDocListeners.get('keydown') ?? []) {
+    fn({ key: 'Home', preventDefault() {} })
+  }
+  assert.equal(focusableItems[0].focusCount, 1, 'Home must move focus to first menuitem')
+  for (const fn of menuScrollWinListeners.get('scroll') ?? []) {
+    fn({ target: { tag: 'main' } })
+  }
+  await scrollView.flush()
+  assert.deepEqual(closeOnScrollReasons, ['scroll'])
+  scrollView.unmount()
+
+  view.unmount()
+})
 
 test('host-bridge pure helpers: stream folding, preset resolution, model catalog, skill source, file matching, dev origin', () => {
   const chunk = (turn, attemptId, value) => ({
@@ -814,7 +1113,7 @@ test('researchMaterials workspace lifecycle & openWorkspacePreservingPanel keeps
 // 3. Hooks-capable virtual-tree React harness for Controller/Sidebar tests
 // ---------------------------------------------------------------------------
 
-function createTestReact() {
+function createTestReact(options = {}) {
   const Fragment = Symbol('Fragment')
   const createElement = (type, props, ...children) => ({
     $$el: true,
@@ -932,6 +1231,7 @@ function createTestReact() {
           focusLog.push(this)
         },
       }
+      if (typeof options.onHostNode === 'function') options.onHostNode(hostNode)
       if (node.props.ref && typeof node.props.ref === 'object') {
         node.props.ref.current = hostNode
       } else if (typeof node.props.ref === 'function') {
@@ -1343,6 +1643,184 @@ test('ADR-0014 Model Connection: Layout A launcher, Magpie discovery/fallback/tu
   assert.equal(h3.credentialUnsets.length, 0)
 })
 
+test('Model Connection launcher uses FloatingPopover (unclipped right-end on 56px rail, top-start when wide), crisp key icon, and 宿主高级设置 copy', async t => {
+  const flush = async (rounds = 6) => {
+    for (let i = 0; i < rounds; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+  let wideFlag = false
+  const railAnchorBox = { left: 10, right: 46, top: 716, bottom: 752, width: 36, height: 36 }
+  const wideAnchorBox = { left: 12, right: 268, top: 716, bottom: 752, width: 256, height: 36 }
+  const { React, mount } = createTestReact({
+    onHostNode(node) {
+      if (node.props?.['data-phytory-mc-trigger'] === 'connected') {
+        node.getBoundingClientRect = () => (wideFlag ? wideAnchorBox : railAnchorBox)
+        node.contains = (target) => target === node
+      }
+    },
+  })
+  const docListeners = new Map()
+  const winListeners = new Map()
+  const portalTargets = []
+  let activeTheme = 'precision-dark'
+  const bodyEl = {
+    appendChild() {},
+    getAttribute: (k) => (k === 'data-phytory-theme' ? activeTheme : null),
+    hasAttribute: (k) => k === 'data-ds-dark-theme' && activeTheme !== 'archival-light',
+  }
+  const mockDoc = {
+    body: bodyEl,
+    documentElement: { getAttribute: () => activeTheme, hasAttribute: () => false },
+    addEventListener(type, fn) {
+      const set = docListeners.get(type) ?? new Set()
+      set.add(fn)
+      docListeners.set(type, set)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+  }
+  const mockWin = {
+    innerWidth: 1024,
+    innerHeight: 768,
+    addEventListener(type, fn) {
+      const set = winListeners.get(type) ?? new Set()
+      set.add(fn)
+      winListeners.set(type, set)
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn) },
+  }
+  const mockReactDOM = {
+    createPortal(node, container) {
+      portalTargets.push(container)
+      return React.createElement('portal-root', { 'data-portal': 'body' }, node)
+    },
+  }
+
+  const controller = createModelConnectionController({
+    getRemoteSettings: () => ({
+      async describe() {
+        return {
+          ok: true,
+          value: {
+            writable: true,
+            namespaces: [{
+              ns: 'llm-pi-ai',
+              value: {
+                providers: {
+                  magpie: {
+                    baseURL: 'http://127.0.0.1:3425/v1',
+                    api: 'openai-completions',
+                    apiKeyEnv: 'MAGPIE_API_KEY',
+                    models: [{ id: 'group/never-stuck' }],
+                  },
+                },
+              },
+              revision: 1,
+            }],
+          },
+        }
+      },
+    }),
+    getRemoteCredentials: () => ({
+      async describe() { return { ok: true, value: { MAGPIE_API_KEY: { configured: true, writable: true } } } },
+    }),
+    getModelCatalog: async () => ({ models: [{ id: 'magpie::group/never-stuck' }] }),
+  })
+  await controller.refresh()
+  t.after(() => controller.dispose())
+
+  const { FloatingPopover } = createFloatingPopover({
+    React,
+    ReactDOM: mockReactDOM,
+    doc: mockDoc,
+    win: mockWin,
+  })
+  const { PhytoryModelConnectionLauncher } = createModelConnectionComponents({
+    React,
+    controller,
+    BrandMark: () => React.createElement('span', { 'data-phytory-mark': '' }),
+    FloatingPopover,
+    tWorkbench: (k) => WORKBENCH_LOCALE_DICTS.zh[k] ?? k,
+    env: { doc: mockDoc, win: mockWin, getColorScheme: () => 'dark' },
+  })
+
+  // Collapsed 56px rail mode (wide=false)
+  const view = mount(() => React.createElement(PhytoryModelConnectionLauncher, {
+    wide: wideFlag,
+    openSettings() {},
+    t: (k) => WORKBENCH_LOCALE_DICTS.zh[k] ?? k,
+  }))
+  await flush()
+
+  const railTrigger = findOne(view.tree(), n => n.props?.['data-phytory-mc-trigger'] === 'connected')
+  assert.ok(railTrigger)
+
+  // Key SVG path on rail button must be crisp and valid (not the malformed legacy path)
+  const railKeyPath = findOne(railTrigger, n => n.tag === 'path')
+  assert.ok(railKeyPath && typeof railKeyPath.props.d === 'string')
+  assert.equal(railKeyPath.props.d.includes('M15 7a4 4 0 1 1-7.75'), false, 'broken legacy key SVG path must be replaced')
+  assert.match(railKeyPath.props.d, /a\d+(?:\.\d+)? \d+(?:\.\d+)? 0 1 0/, 'key SVG must have a clean circular bow')
+
+  railTrigger.props.onClick()
+  await flush()
+
+  assert.ok(portalTargets.includes(bodyEl), 'Model Connection menu must portal to document.body outside clipping sidebar')
+  const railMenu = findOne(view.tree(), n => 'data-phytory-mc-menu' in n.props)
+  assert.ok(railMenu)
+  assert.equal(railMenu.props['data-placement'], 'right-end')
+  assert.equal(railMenu.props['data-phytory-theme'], 'precision-dark')
+  assert.equal(railMenu.props['data-ds-dark-theme'], '')
+  assert.equal(parseInt(railMenu.props.style.left, 10) >= railAnchorBox.right, true, 'collapsed menu must open to the right of the 56px rail')
+
+  // Host settings copy in zh and en
+  assert.equal(WORKBENCH_LOCALE_DICTS.zh.mcMenuHostSettings, '宿主高级设置')
+  assert.equal(WORKBENCH_LOCALE_DICTS.en.mcMenuHostSettings, 'Host settings')
+  const hostSettingsBtn = findOne(railMenu, n => 'data-phytory-mc-menu-settings' in n.props)
+  assert.equal(textOf(hostSettingsBtn), '宿主高级设置')
+
+  // Menu key icon matches the redrawn crisp path
+  const menuMagpieBtn = findOne(railMenu, n => 'data-phytory-mc-menu-magpie' in n.props)
+  const menuKeyPath = findOne(menuMagpieBtn, n => n.tag === 'path')
+  assert.equal(menuKeyPath.props.d, railKeyPath.props.d)
+
+  // Escape closes menu and returns focus to trigger
+  view.focusLog.length = 0
+  for (const fn of docListeners.get('keydown') ?? []) {
+    fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  }
+  await flush()
+  assert.equal(findOne(view.tree(), n => 'data-phytory-mc-menu' in n.props), null)
+  assert.ok(view.focusLog.some(el => el.props?.['data-phytory-mc-trigger'] === 'connected'))
+
+  // Expanded footer mode (wide=true) opens upward (top-start) under command-dark
+  activeTheme = 'command-dark'
+  wideFlag = true
+  view.rerender()
+  await flush()
+  const wideTrigger = findOne(view.tree(), n => n.props?.['data-phytory-mc-trigger'] === 'connected')
+  wideTrigger.props.onClick()
+  await flush()
+
+  const wideMenu = findOne(view.tree(), n => 'data-phytory-mc-menu' in n.props)
+  assert.ok(wideMenu)
+  assert.equal(wideMenu.props['data-placement'], 'top-start')
+  assert.equal(wideMenu.props['data-phytory-theme'], 'command-dark')
+  assert.equal(parseInt(wideMenu.props.style.top, 10) < wideAnchorBox.top, true)
+
+  // Outside pointerdown closes
+  for (const fn of docListeners.get('pointerdown') ?? []) fn({ target: { tag: 'main' } })
+  await flush()
+  assert.equal(findOne(view.tree(), n => 'data-phytory-mc-menu' in n.props), null)
+
+  // CSS contract: .dsh-td-floating-popover defines 3-theme tokens and .dsh-td-mc-menu is not clipped by position: absolute
+  assert.match(clientCssText, /\.dsh-td-floating-popover\s*\{[\s\S]*?position:\s*fixed/)
+  assert.match(clientCssText, /\[data-phytory-theme="precision-dark"\]\.dsh-td-floating-popover/)
+  assert.match(clientCssText, /\[data-phytory-theme="command-dark"\]\.dsh-td-floating-popover/)
+  assert.equal(/\.dsh-td-mc-menu\s*\{[^}]*position:\s*absolute/i.test(clientCssText), false)
+
+  view.unmount()
+})
+
 // ---------------------------------------------------------------------------
 // 5. Sidebar Shell, Workspace/Session Tree, Presentation & Onboarding tests
 // ---------------------------------------------------------------------------
@@ -1621,6 +2099,16 @@ async function mountSidebarDirect(t, options = {}) {
       documentListeners.set(type, set)
     },
     removeEventListener(type, fn) { documentListeners.get(type)?.delete(fn) },
+    getElementById(id) {
+      return mounted ? findOne(mounted.tree(), n => n.props?.id === id) : null
+    },
+    querySelector(selector) {
+      if (!mounted) return null
+      if (selector === '[data-td-workspaces-search]') {
+        return findOne(mounted.tree(), n => 'data-td-workspaces-search' in (n?.props ?? {}))
+      }
+      return null
+    },
   }
 
   const storage = new Map()
@@ -1654,6 +2142,13 @@ async function mountSidebarDirect(t, options = {}) {
   })
 
   plugin.apply(ctx)
+
+  if (options.includeSettingsSlot) {
+    addSlotEntry('sidebar.settings', {
+      options: { name: 'sidebar.settings', id: 'settings-host-proxy' },
+      component: (slotProps) => renderSlot('settings.launcher', slotProps),
+    })
+  }
 
   const sidebarEntry = (slotEntries.get('sidebar') ?? [])[0]
   assert.ok(sidebarEntry, 'sidebar slot must be registered')
@@ -2005,19 +2500,76 @@ test('top workspace switcher filters canvases/sessions, manages default workspac
   await s.flush()
   assert.deepEqual(s.calls.filter(c => c.kind === 'deleteWorkspace'), [{ kind: 'deleteWorkspace', id: 'ws-2' }])
 
-  // Collapsed rail folder toggle opens inline management in sync
+  // Collapsed 56px rail removes old folder button and renders the 6 settled slots
   const rail = await mountSidebarDirect(t, {
     activePanel: 'host-chat',
     collapsed: true,
-    workspaces: [{ workspaceId: 'ws-1', title: '主工作区', sessionIds: ['s-1'] }],
+    includeSettingsSlot: true,
+    workspaces: [{ workspaceId: 'ws-1', title: '主工作区', path: '/tmp/ws-1', sessionIds: ['s-1'] }],
     defaultWorkspaceId: 'ws-1',
+    initialMode: { route: 'canvas', workspaceFilter: 'ws-1', workspaceId: 'ws-1' },
+    createSession: async () => ({ sessionId: 's-rail-new-1' }),
   })
+  assert.equal(findOne(rail.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props), null, 'old collapsed folder button must be removed')
   const visibleButtons = findAll(rail.tree(), n => n.tag === 'button' && !isHiddenInTree(n))
-  assert.equal(visibleButtons.length, 4)
-  findOne(rail.tree(), n => 'data-td-sidebar-workspaces-toggle' in n.props).props.onClick()
+  assert.equal(visibleButtons.length, 6, 'collapsed 56px rail must render exactly 6 slots')
+  assert.ok('data-td-sidebar-brand-home' in visibleButtons[0].props, 'slot 1: brand mark')
+  assert.ok('data-td-sidebar-toggle' in visibleButtons[1].props, 'slot 2: expand sidebar')
+  assert.ok('data-td-sidebar-rail-search' in visibleButtons[2].props, 'slot 3: search (⌘K)')
+  assert.ok('data-td-sidebar-quick-new' in visibleButtons[3].props, 'slot 4: mode-aware quick new')
+  assert.ok('data-td-sidebar-rail-tools' in visibleButtons[4].props, 'slot 5: tools & management')
+  assert.ok('data-phytory-mc-trigger' in visibleButtons[5].props, 'slot 6: model connection')
+
+  // Slot 2 expand toggle shows right-pointing arrow when collapsed and left-pointing arrow when expanded
+  const collapsedTogglePath = findOne(visibleButtons[1], n => n.tag === 'path')
+  assert.equal(collapsedTogglePath.props.d, 'M9 4v16M4 4h16v16H4zM13 9l3 3-3 3')
+
+  // Slot 4 quick new in Canvas Mode creates a canvas
+  assert.equal(visibleButtons[3].props['data-td-quick-new-mode'], 'canvas')
+  assert.equal(visibleButtons[3].props['aria-label'], '新建画布')
+  visibleButtons[3].props.onClick()
+  await rail.flush()
+  assert.ok(rail.calls.some(c => c.kind === 'createProject'), 'quick new in Canvas Mode must create canvas')
+  assert.equal(rail.activePanel, WORKBENCH_PANEL_ID)
+
+  // Slot 4 quick new in Session Mode creates a session scoped to active workspace
+  rail.calls.length = 0
+  rail.setWorkbenchMode({ route: 'session', workspaceFilter: 'ws-1', workspaceId: 'ws-1' })
+  await rail.flush()
+  const quickNewSession = findOne(rail.tree(), n => 'data-td-sidebar-quick-new' in n.props)
+  assert.equal(quickNewSession.props['data-td-quick-new-mode'], 'session')
+  assert.equal(quickNewSession.props['aria-label'], '新会话')
+  quickNewSession.props.onClick()
+  await rail.flush()
+  assert.ok(rail.calls.some(c => c.kind === 'createSession' && c.input?.workspaceId === 'ws-1' && c.input?.cwd === '/tmp/ws-1'))
+  assert.ok(rail.calls.some(c => c.kind === 'openSessionMode' && c.sessionId === 's-rail-new-1' && c.options?.workspaceId === 'ws-1'))
+
+  // Slot 3 search expands sidebar and focuses #td-sidebar-search
+  rail.focusLog.length = 0
+  findOne(rail.tree(), n => 'data-td-sidebar-rail-search' in n.props).props.onClick()
   await rail.flush()
   assert.equal(rail.collapsed, false)
-  assert.ok(findOne(rail.tree(), n => 'data-td-workspace-management' in n.props))
+  assert.ok(rail.focusLog.some(el => el.props?.id === 'td-sidebar-search'), 'rail search must expand sidebar and focus #td-sidebar-search')
+
+  // Expanded toggle flips back to left-pointing collapse arrow
+  const expandedTogglePath = findOne(findOne(rail.tree(), n => 'data-td-sidebar-toggle' in n.props), n => n.tag === 'path')
+  assert.equal(expandedTogglePath.props.d, 'M9 4v16M4 4h16v16H4zM16 9l-3 3 3 3')
+
+  // Slot 5 tools expands sidebar and opens 工具与管理
+  rail.setCollapsed(true)
+  await rail.flush()
+  findOne(rail.tree(), n => 'data-td-sidebar-rail-tools' in n.props).props.onClick()
+  await rail.flush()
+  assert.equal(rail.collapsed, false)
+  assert.equal(findOne(rail.tree(), n => 'data-td-tools' in n.props).props.open, true)
+
+  // Brand mark renders dark-theme SVG companion switched via precision-dark / command-dark CSS
+  const darkMarkSvg = findOne(rail.tree(), n => n.tag === 'svg' && 'data-phytory-mark-dark' in n.props)
+  assert.ok(darkMarkSvg, 'BrandMark must provide dark-theme SVG mark for precision-dark and command-dark')
+  assert.match(clientCssText, /\[data-phytory-theme="precision-dark"\] \.dsh-td-brand-mark-dark/)
+  assert.match(clientCssText, /\[data-phytory-theme="command-dark"\] \.dsh-td-brand-mark-dark/)
+  assert.match(clientCssText, /\[data-phytory-theme="precision-dark"\] \.dsh-td-brand-mark-light/)
+  assert.match(clientCssText, /\[data-phytory-theme="command-dark"\] \.dsh-td-brand-mark-light/)
 
   // Controlled standalone WorkbenchWorkspaces
   const observed = []
@@ -2345,10 +2897,14 @@ test('compiled workbench/dsh/client.js matches client-src deterministically and 
 
   assert.equal(registrations.length, 1)
   assert.equal(registrations[0].id, 'dsh-thoughtdag')
+  const requiredModules = []
   const plugin = registrations[0].factory((name) => {
-    assert.equal(name, 'react')
-    return { createElement() {} }
+    requiredModules.push(name)
+    if (name === 'react') return { createElement() {} }
+    if (name === 'react-dom') return { createPortal(node) { return node } }
+    assert.fail(`unexpected module require: ${name}`)
   })
+  assert.deepEqual(requiredModules, ['react', 'react-dom'])
   assert.deepEqual([...plugin.inject], [...DSH_THOUGHTDAG_INJECT])
 
   const registeredSlots = []
@@ -2368,6 +2924,8 @@ test('compiled workbench/dsh/client.js matches client-src deterministically and 
   })
   assert.ok(styles.has(HOST_SHELL_CSS_ID), 'compiled bundle must inject extracted client.css')
   assert.ok(styles.get(HOST_SHELL_CSS_ID).textContent.includes('dialog.dsh-td-mc-dialog'))
+  assert.ok(styles.get(HOST_SHELL_CSS_ID).textContent.includes('.dsh-td-floating-popover'))
+  assert.ok(styles.get(HOST_SHELL_CSS_ID).textContent.includes('.dsh-td-brand-mark-dark'))
   assert.ok(styles.get(HOST_SHELL_CSS_ID).textContent.includes(PHYTORY_THEME_KEY) === false)
   assert.equal(sandboxDoc.title, 'Phytory 禾络')
   assert.ok(registeredSlots.includes('main'))
