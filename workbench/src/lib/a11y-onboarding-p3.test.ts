@@ -56,6 +56,8 @@ interface P3Harness {
     sessionHtml: string;
     auxHtml: string;
     ledgerHtml: string;
+    singleLedgerHtml: string;
+    staleSingleLedgerHtml: string;
     tutorialHtml: string;
   };
   renderStepperStep: (step: number) => string;
@@ -351,7 +353,21 @@ const harnessPromise = loadTsxHarness<P3Harness>({
             { ...base, route: 'canvas', source: 'corpus', corpusId: 'guided-tutorial', projectName: null, tutorialActive: true, readOnly: true },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
-          return { canvasHtml, sessionHtml, auxHtml, ledgerHtml, tutorialHtml };
+          clearDomainExtensions();
+          registerDomainExtension({
+            id: 'single-pack',
+            name: 'Single Pack',
+            ledgerRoutes: [
+              { id: 'single-pack:only', labelZh: '单扩展面板', labelEn: 'Single Panel', isolatedPanelUrl: '/panel-only.html', readOnlyAllowed: true },
+            ],
+          });
+          const singleLedgerHtml = withWorkbenchSsrState({ ...base, route: 'single-pack:only' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const staleSingleLedgerHtml = withWorkbenchSsrState({ ...base, route: 'single-pack:missing' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          return { canvasHtml, sessionHtml, auxHtml, ledgerHtml, singleLedgerHtml, staleSingleLedgerHtml, tutorialHtml };
         } finally {
           clearDomainExtensions();
           resetWorkbenchStore();
@@ -632,13 +648,15 @@ test('#F12: route-scoped Cmd/Ctrl+K and input/modal-guarded Cmd/Ctrl+1/2', async
 
 test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including ledger, and roving tablist semantics', async () => {
   const harness = await harnessPromise;
-  const { canvasHtml, sessionHtml, auxHtml, ledgerHtml } = harness.renderAppA11yStates();
+  const { canvasHtml, sessionHtml, auxHtml, ledgerHtml, singleLedgerHtml, staleSingleLedgerHtml } = harness.renderAppA11yStates();
 
   for (const [name, html] of [
     ['canvas', canvasHtml],
     ['session', sessionHtml],
     ['aux', auxHtml],
     ['ledger', ledgerHtml],
+    ['singleLedger', singleLedgerHtml],
+    ['staleSingleLedger', staleSingleLedgerHtml],
   ] as const) {
     const mainTag = html.match(/<main\b[^>]*>/)?.[0] ?? '';
     assert.ok(mainTag.length > 0, `${name}: expected <main> tag`);

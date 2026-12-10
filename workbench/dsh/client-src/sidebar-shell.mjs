@@ -319,6 +319,7 @@ export function createSidebarShellComponents({
     const toggleRef = React.useRef(null)
     const collapsedRef = React.useRef(collapsed)
     collapsedRef.current = collapsed
+    const sidebarBridgeRef = React.useRef(null)
     const stagePresentingRef = React.useRef(false)
     const collapsedBeforePresentationRef = React.useRef(null)
     const suppressCollapsedFocusRef = React.useRef(false)
@@ -377,6 +378,28 @@ export function createSidebarShellComponents({
         return
       }
       toggleRef.current?.focus()
+    }, [collapsed])
+
+    React.useEffect(() => {
+      let alive = true
+      bridgeReady.then((bridge) => {
+        if (!alive || !bridge) return
+        sidebarBridgeRef.current = bridge
+        if (typeof bridge.setSidebarCollapsed === 'function') {
+          bridge.setSidebarCollapsed(Boolean(collapsedRef.current))
+        }
+      }).catch(() => {})
+      return () => {
+        alive = false
+        sidebarBridgeRef.current = null
+      }
+    }, [])
+
+    React.useEffect(() => {
+      const bridge = sidebarBridgeRef.current
+      if (bridge && typeof bridge.setSidebarCollapsed === 'function') {
+        bridge.setSidebarCollapsed(Boolean(collapsed))
+      }
     }, [collapsed])
 
     React.useEffect(() => {

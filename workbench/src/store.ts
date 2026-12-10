@@ -340,6 +340,8 @@ export interface WorkbenchState {
   exitGuidedTutorial: () => void;
   paper: 'plain' | 'grid';
   theme: WorkbenchTheme;
+  /** Outer host sidebar collapsed state (defaults false = expanded when standalone/unbridged). */
+  sidebarCollapsed: boolean;
   locale: WorkbenchLocale;
   autoTitleEnabled: boolean;
   autoTitleModel: string;
@@ -556,6 +558,7 @@ export interface WorkbenchState {
   setTutorialDone: (done: boolean) => void;
   setPaper: (paper: 'plain' | 'grid') => void;
   setTheme: (theme: WorkbenchTheme) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   setLocale: (locale: WorkbenchLocale) => void;
   setAutoTitleEnabled: (enabled: boolean) => void;
   setAutoTitleModel: (model: string) => void;
@@ -861,6 +864,7 @@ export function createWorkbenchStore() {
       tutorialReturnSnapshot: null,
       paper: settings.paper,
       theme: settings.theme,
+      sidebarCollapsed: false,
       locale: settings.locale,
       autoTitleEnabled: settings.autoTitleEnabled,
       autoTitleModel: settings.autoTitleModel,
@@ -2525,6 +2529,11 @@ export function createWorkbenchStore() {
     const normalized = normalizeWorkbenchTheme(theme);
     saveTheme(normalized);
     set({ theme: normalized });
+  },
+  setSidebarCollapsed: (collapsed) => {
+    const next = Boolean(collapsed);
+    if (get().sidebarCollapsed === next) return;
+    set({ sidebarCollapsed: next });
   },
   setLocale: (locale) => {
     saveLocale(locale);

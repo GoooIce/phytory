@@ -154,6 +154,18 @@ interface SidebarScopeHarness {
       phytoryWorkspaceId: string | null;
     };
   }>;
+  runSidebarCollapsedBridgeScenario: () => {
+    initialBridge: boolean;
+    initialStore: boolean;
+    afterRedundantFalse: boolean[];
+    collapsedBridge: boolean;
+    collapsedStore: boolean;
+    afterRedundantTrue: boolean[];
+    expandedBridge: boolean;
+    expandedStore: boolean;
+    afterUnsubscribeObserved: boolean[];
+    finalCollapsed: boolean;
+  };
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -839,6 +851,55 @@ const harnessPromise = (async () => {
           mock.restore();
         }
       }
+
+      export function runSidebarCollapsedBridgeScenario() {
+        resetWorkbenchStore();
+        const initialBridge = sidebarBridge.readSidebarCollapsed();
+        const initialStore = useWorkbench.getState().sidebarCollapsed;
+
+        const observed: boolean[] = [];
+        const off = sidebarBridge.subscribeSidebarCollapsed((collapsed) => {
+          observed.push(collapsed);
+        });
+
+        // Idempotent false -> false emits zero notifications
+        sidebarBridge.setSidebarCollapsed(false);
+        const afterRedundantFalse = [...observed];
+
+        // Collapse transition updates both bridge reader and store reactively
+        sidebarBridge.setSidebarCollapsed(true);
+        const collapsedBridge = sidebarBridge.readSidebarCollapsed();
+        const collapsedStore = useWorkbench.getState().sidebarCollapsed;
+
+        // Idempotent true -> true emits zero duplicate notifications
+        sidebarBridge.setSidebarCollapsed(true);
+        const afterRedundantTrue = [...observed];
+
+        // Store-side direct update propagates back to bridge subscribers
+        useWorkbench.getState().setSidebarCollapsed(false);
+        const expandedBridge = sidebarBridge.readSidebarCollapsed();
+        const expandedStore = useWorkbench.getState().sidebarCollapsed;
+
+        // Unsubscribe stops further notifications
+        off();
+        sidebarBridge.setSidebarCollapsed(true);
+        const afterUnsubscribeObserved = [...observed];
+        const finalCollapsed = sidebarBridge.readSidebarCollapsed();
+
+        resetWorkbenchStore();
+        return {
+          initialBridge,
+          initialStore,
+          afterRedundantFalse,
+          collapsedBridge,
+          collapsedStore,
+          afterRedundantTrue,
+          expandedBridge,
+          expandedStore,
+          afterUnsubscribeObserved,
+          finalCollapsed,
+        };
+      }
     `,
   });
   disposeHarness = harness.dispose;
@@ -1018,4 +1079,20 @@ test('sidebar WorkspaceInitDialog preserves existing open canvas binding and doe
     canvasBinding: 'ws-created-3',
     phytoryWorkspaceId: 'ws-created-3',
   });
+});
+
+test('sidebarBridge exposes reactive sidebar collapsed state synced with useWorkbench store (ADR-0026 T1)', async () => {
+  const harness = await harnessPromise;
+  const res = harness.runSidebarCollapsedBridgeScenario();
+
+  assert.equal(res.initialBridge, false, 'standalone default must assume expanded sidebar (false)');
+  assert.equal(res.initialStore, false);
+  assert.deepEqual(res.afterRedundantFalse, []);
+  assert.equal(res.collapsedBridge, true);
+  assert.equal(res.collapsedStore, true);
+  assert.deepEqual(res.afterRedundantTrue, [true]);
+  assert.equal(res.expandedBridge, false);
+  assert.equal(res.expandedStore, false);
+  assert.deepEqual(res.afterUnsubscribeObserved, [true, false]);
+  assert.equal(res.finalCollapsed, true);
 });
