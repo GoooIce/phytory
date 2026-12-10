@@ -21,10 +21,8 @@ import {
 import {
   emitOpenDrawer,
   useHostModelCatalog,
-  useHostPresets,
 } from '../lib/host-environment-port.ts';
 import {
-  localizePresetLabel,
   localizeReasoningEffortLabel,
   localizeReasoningEffortOption,
   reconcileReasoningEffort,
@@ -42,13 +40,11 @@ import { useCanvasTopology, useNodeLineageState } from './CanvasSemanticContexts
 
 function DraftRetryChannelStrip({
   nodeId,
-  dshPreset,
   dshModel,
   dshReasoningEffort,
   readOnly: readOnlyProp,
 }: {
   nodeId: string;
-  dshPreset?: string;
   dshModel?: string;
   dshReasoningEffort?: string;
   readOnly?: boolean;
@@ -56,17 +52,14 @@ function DraftRetryChannelStrip({
   const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const archived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || archived);
-  const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
   const locale = useWorkbench(state => state.locale);
   const updateNodeData = useWorkbench(state => state.updateNodeData);
-  const presets = useHostPresets(locale, undefined, { enabled: !readOnly });
   const catalog = useHostModelCatalog(undefined, { enabled: !readOnly }).catalog;
 
   if (readOnly) return null;
 
-  const currentPreset = dshPreset ?? agentPreset;
   const currentModel = dshModel ? toCanvasModelId(dshModel) : toCanvasModelId(agentModel);
   const currentEffort = dshReasoningEffort !== undefined ? dshReasoningEffort : agentReasoningEffort;
   const resolvedModel = resolveModelCatalogEntry(currentModel, catalog);
@@ -83,23 +76,6 @@ function DraftRetryChannelStrip({
   return (
     <div className="wb-draft-retry-channel nodrag nopan" data-draft-retry-channel-strip={nodeId}>
       <span className="wb-draft-retry-channel-label">重试通道</span>
-      {presets.length >= 2 ? (
-        <select
-          className="wb-draft-retry-select"
-          aria-label="重试模式"
-          data-draft-retry-preset-select=""
-          value={currentPreset}
-          onChange={event => {
-            const next = event.target.value;
-            updateNodeData(nodeId, { dshPreset: next === agentPreset ? undefined : next }, true);
-          }}
-        >
-          {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          {!presets.some(item => item.id === currentPreset) ? (
-            <option value={currentPreset}>{localizePresetLabel(currentPreset, undefined, locale)}</option>
-          ) : null}
-        </select>
-      ) : null}
       <select
         className="wb-draft-retry-select"
         aria-label="重试模型"
@@ -119,14 +95,14 @@ function DraftRetryChannelStrip({
           <option key={item.id} value={item.id}>
             {item.id === 'harness/agent' && hostDefaultLabel
               ? `宿主默认模型（${hostDefaultLabel}）`
-              : (item.name || item.id)}
+              : (item.name || shortModelDisplayName(item.id, locale))}
           </option>
         ))}
         {!catalog.models.some(item => item.id === currentModel) ? (
           <option value={currentModel}>
             {currentModel === 'harness/agent'
               ? (hostDefaultLabel ? `宿主默认模型（${hostDefaultLabel}）` : '宿主默认模型')
-              : currentModel}
+              : shortModelDisplayName(currentModel, locale)}
           </option>
         ) : null}
       </select>
@@ -355,7 +331,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         {data.dshOverridePrompt && !sent && !sending && !readOnly ? (
           <DraftRetryChannelStrip
             nodeId={id}
-            dshPreset={data.dshPreset}
             dshModel={data.dshModel}
             dshReasoningEffort={data.dshReasoningEffort}
             readOnly={readOnly}

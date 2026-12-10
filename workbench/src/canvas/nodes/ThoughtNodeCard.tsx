@@ -512,7 +512,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     || data.dshTurnState === 'cancelled'
     || data.dshTurnState === 'error'
     || data.replayOf
-    || rejected
     || premiseDrift.drifted
     || hasSmartZoneBadge
     || validation !== undefined
@@ -785,8 +784,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
               {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}
               {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
-              {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
-              {rejected ? <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span> : null}
+              {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑分支</span> : null}
               {premiseDrift.drifted ? (
                 <button
                   type="button"
@@ -1269,15 +1267,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 return signalPanel ? <ResearchCanvasExamplePanel nodeId={id} panel={signalPanel} /> : null;
               })() : null}
               {expanded ? <ResearchCanvasSourceReturns nodeId={id} /> : null}
-              {expanded && data.response !== '' ? <ResearchAnswerExcerpt sourceNodeId={id} response={data.response} readOnly={!canMutate} /> : null}
               {expanded && data.record ? <ResearchFigureExcerpt sourceNodeId={id} readOnly={!canMutate} /> : null}
               {expanded ? <ResearchSubmissionSnapshotView value={submissionSnapshot} /> : null}
-              {!data.record && data.summary !== '' && data.dshTurnState !== 'running' ? (
-                <div className="wb-takeaway" data-node-takeaway="">
-                  {badge !== undefined ? <span className="wb-takeaway-glyph" aria-hidden="true"><Icon name={badge.icon} size={13} /></span> : null}
-                  <span>{data.summary}</span>
-                </div>
-              ) : null}
               {data.dshTurnState === 'running' ? (
                 <div
                   role="status"

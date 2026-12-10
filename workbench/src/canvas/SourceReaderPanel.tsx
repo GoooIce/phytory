@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import type { MaterialsHost } from '../lib/materials/host.ts';
 import {
@@ -154,6 +155,7 @@ export function SourceReaderPanel({
   onClose,
   onClearHighlight,
 }: SourceReaderPanelProps) {
+  const theme = useWorkbench((state) => state.theme);
   const storeReadOnly = useWorkbench((state) => state.readOnly);
   const presentation = useWorkbench((state) => state.presentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
@@ -175,6 +177,7 @@ export function SourceReaderPanel({
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const fullscreenDialogRef = useRef<HTMLDialogElement | null>(null);
+  const closingFullscreenProgrammaticallyRef = useRef(false);
   const fullscreenToggleRef = useRef<HTMLButtonElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const prevModeRef = useRef<SourceReaderMode>(mode);
@@ -304,11 +307,15 @@ export function SourceReaderPanel({
 
     if (mode === 'fullscreen') {
       const dialog = fullscreenDialogRef.current;
+      closingFullscreenProgrammaticallyRef.current = false;
       if (dialog && !dialog.open) {
         try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
       }
       return () => {
-        if (dialog?.open) dialog.close();
+        if (dialog?.open) {
+          closingFullscreenProgrammaticallyRef.current = true;
+          dialog.close();
+        }
       };
     }
 
@@ -924,15 +931,23 @@ export function SourceReaderPanel({
         data-source-reader-mode="fullscreen"
         data-reader-node={node.id}
         data-card-fullscreen-dialog=""
-        aria-modal="true"
+        data-theme={theme}
         aria-label={`资料阅读器全屏：${targetDescriptor.name}`}
+        {...({ closedby: 'any' } as Record<string, string>)}
         onCancel={(event) => {
           event.preventDefault();
           event.stopPropagation();
           onSetMode('drawer');
         }}
+        onClose={() => {
+          if (closingFullscreenProgrammaticallyRef.current) {
+            closingFullscreenProgrammaticallyRef.current = false;
+            return;
+          }
+          if (mode === 'fullscreen') onSetMode('drawer');
+        }}
         onClick={(event) => {
-          if (event.target === event.currentTarget) {
+          if (event.target === event.currentTarget && isClickOutsideDialog(event, event.currentTarget.getBoundingClientRect())) {
             onSetMode('drawer');
           }
         }}
