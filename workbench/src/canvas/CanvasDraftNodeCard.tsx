@@ -199,6 +199,19 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       })
     : null;
   const { primaryParentId: parentId, effectivePassMode } = resolveDraftPassModeState(draft, nodes);
+  const isFollowUpDraft = Boolean(
+    parentId
+    || draft.branchParentNodeId
+    || draft.sourceNodeIds.length > 0
+    || draft.intent === 'branch'
+    || draft.intent === 'continue'
+    || draft.intent === 'fan-in',
+  );
+  const draftHeaderLabel = inlineDraft
+    ? (isFollowUpDraft
+      ? (locale === 'en' ? 'Follow-up draft' : '追问草稿')
+      : (locale === 'en' ? 'New conversation' : '新建对话'))
+    : null;
   const hasHistory = effectivePassMode === 'session-carry';
   const nextSourceIds = hasHistory && parentId
     ? draft.sourceNodeIds.filter(sourceId => sourceId !== parentId)
@@ -278,6 +291,14 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         <span className="wb-node-mark" data-tone={isScientificPreset(activePreset) ? 'research' : 'note'} aria-hidden="true">
           <Icon name="draft" size={16} />
         </span>
+        {draftHeaderLabel ? (
+          <span
+            className="wb-draft-head-label"
+            data-draft-head-label={isFollowUpDraft ? 'follow-up' : 'new'}
+          >
+            {draftHeaderLabel}
+          </span>
+        ) : null}
         {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
         {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
         {sent ? <span className="wb-dsh-status-pill is-running">已发送</span> : null}
@@ -373,7 +394,14 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           <p className="wb-context-caption contextCaption" data-context-anchor="used">{usedSummary.caption}</p>
         ) : null}
         {nextSummary ? (
-          <p className="wb-context-caption contextCaption refDrop" data-context-anchor="next">{nextSummary.caption}</p>
+          <p
+            className={`wb-context-caption contextCaption refDrop${nextSummary.total === 0 && !hasHistory ? ' wb-context-caption--drop-empty' : ''}`}
+            data-context-anchor="next"
+            data-context-drop-empty={nextSummary.total === 0 && !hasHistory ? 'true' : undefined}
+          >
+            {nextSummary.total === 0 && !hasHistory ? <Icon name="link" size={12} className="wb-context-drop-icon" /> : null}
+            <span>{nextSummary.caption}</span>
+          </p>
         ) : null}
         <FrozenTableCitationsView value={data.researchSendSnapshot} />
         <ResearchSubmissionSnapshotView value={data.researchSendSnapshot} />

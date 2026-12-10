@@ -2458,6 +2458,10 @@
     @apply min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug tracking-[-0.01em] text-ink;
   }
 
+  .wb-draft-head-label {
+    @apply shrink-0 text-[12.5px] font-semibold tracking-[-0.01em] text-ink;
+  }
+
   .wb-node-head-title.is-editable {
     @apply cursor-text rounded-[4px] px-1 -mx-1 transition-colors duration-150 hover:bg-wash/80;
   }
@@ -2568,6 +2572,14 @@
     @apply m-0 rounded-[var(--radius-control)] border border-line/80 bg-wash/60 px-2.5 py-1 font-mono text-[11px] text-ink-muted;
   }
 
+  .wb-context-caption--drop-empty {
+    @apply flex items-center gap-1.5 border border-dashed border-line-strong/80 bg-transparent px-2.5 py-1 font-sans text-[11.5px] text-ink-faint transition-colors duration-150;
+  }
+
+  .wb-context-drop-icon {
+    @apply shrink-0 opacity-75;
+  }
+
   .wb-draft-upstream-hint,
   .wb-queue-waiting-banner,
   .wb-queue-hint {
@@ -2580,6 +2592,32 @@
 
   .wb-dsh-capability-bar {
     @apply mt-1 flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-2;
+  }
+
+  .wb-draft-input-anchor {
+    @apply relative w-full;
+  }
+
+  .wb-draft-input-anchor[data-draft-autocomplete-open='true'] {
+    z-index: 50;
+  }
+
+  .wb-draft-autocomplete-popover {
+    @apply absolute left-0 right-0 z-[60];
+  }
+
+  .wb-draft-autocomplete-popover--bottom {
+    top: calc(100% + 4px);
+    bottom: auto;
+  }
+
+  .wb-draft-autocomplete-popover--top {
+    bottom: calc(100% + 4px);
+    top: auto;
+  }
+
+  .wb-flow-node:has([data-draft-autocomplete-open='true']) {
+    z-index: 1200 !important;
   }
 
   .wb-draft-input-field {
@@ -2600,6 +2638,11 @@
 
   .wb-skill-menu {
     @apply z-30 mt-1 flex max-h-[260px] flex-col gap-1 overflow-y-auto rounded-[var(--radius-card)] border border-line bg-surface p-1.5 shadow-[0_12px_30px_rgba(24,24,27,0.12)];
+    overscroll-behavior: contain;
+  }
+
+  .wb-skill-menu--floating {
+    @apply mt-0 max-h-[240px] border-line-strong shadow-[0_14px_34px_rgba(24,24,27,0.18)];
   }
 
   .wb-skill-menu--session {
@@ -2662,6 +2705,11 @@
   /* ── Dual-source @ Mention Autocomplete & Pre-Submit Gates ──────────────── */
   .wb-mention-menu {
     @apply z-30 mt-1 flex max-h-[280px] flex-col gap-1 overflow-y-auto rounded-[var(--radius-card)] border border-line bg-surface p-1.5 shadow-[0_12px_30px_rgba(24,24,27,0.12)];
+    overscroll-behavior: contain;
+  }
+
+  .wb-mention-menu--floating {
+    @apply mt-0 max-h-[240px] border-line-strong shadow-[0_14px_34px_rgba(24,24,27,0.18)];
   }
 
   .wb-mention-menu--session {
