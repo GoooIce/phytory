@@ -8,6 +8,7 @@
  */
 
 import { parseSessionJsonl, type ParsedSession } from './session-turns.ts';
+import type { WorkbenchLocale } from './settings.ts';
 
 export const DEFAULT_MAX_SMART_ZONE = 170_000;
 export const SMART_ZONE_WARN_TOKENS = 120_000;
@@ -117,31 +118,86 @@ export function formatTokenCountCompact(tokens: number): string {
   return String(Math.round(tokens));
 }
 
+/** Localized fixed-priority Phase Boundary 5-option list (`zh` preserves exact canonical list). */
+export function getLocalizedPhaseBoundaryOptions(
+  locale: WorkbenchLocale = 'zh',
+): readonly PhaseBoundaryOption[] {
+  if (locale !== 'en') return PHASE_BOUNDARY_OPTIONS;
+  return [
+    {
+      id: 'continue',
+      priority: 1,
+      label: 'Continue current session',
+      shortLabel: 'Continue',
+      description: 'Advance to the next phase in place while context is still clear.',
+    },
+    {
+      id: 'fresh',
+      priority: 2,
+      label: 'Start a Fresh session (/clear)',
+      shortLabel: 'Fresh /clear',
+      description: 'Open the next phase in a clean context window carrying only persisted conclusion pointers.',
+      command: '/clear',
+    },
+    {
+      id: 'handoff',
+      priority: 3,
+      label: 'Portable Handoff (/handoff)',
+      shortLabel: '/handoff',
+      description: 'Generate a redacted Handoff Packet and launch a Fresh top-level session.',
+      command: '/handoff',
+    },
+    {
+      id: 'subagent',
+      priority: 4,
+      label: 'Dispatch Subagent',
+      shortLabel: 'Subagent',
+      description: 'Delegate independent read-only research or slice execution to a clean subagent.',
+    },
+    {
+      id: 'compact',
+      priority: 5,
+      label: 'Manual Context Compact (/compact)',
+      shortLabel: '/compact',
+      description: 'Manually trigger compaction only when you explicitly need to stay in the same session window.',
+      command: '/compact',
+    },
+  ];
+}
+
 export function smartZoneHeaderLabel(
   tokens: number,
   maxSmartZone = DEFAULT_MAX_SMART_ZONE,
+  locale: WorkbenchLocale = 'zh',
 ): { status: SmartZoneStatus; label: string | null; title: string } {
   const status = computeSmartZoneStatus(tokens, maxSmartZone);
   const compact = formatTokenCountCompact(tokens);
   const pct = maxSmartZone > 0 ? Math.round((tokens / maxSmartZone) * 100) : 0;
+  const en = locale === 'en';
   if (status === 'normal') {
     return {
       status: 'normal',
       label: null,
-      title: `上下文占用正常（约 ${compact} tokens，${pct}%）`,
+      title: en
+        ? `Context usage normal (~${compact} tokens, ${pct}%)`
+        : `上下文占用正常（约 ${compact} tokens，${pct}%）`,
     };
   }
   if (status === 'warn') {
     return {
       status: 'warn',
-      label: `上下文 ${compact} · 预警`,
-      title: `已进入上下文预警区（约 ${compact} tokens，${pct}%）；阶段中途不会自动压缩，建议在阶段边界换窗或交接。`,
+      label: en ? `Context ${compact} · Warn` : `上下文 ${compact} · 预警`,
+      title: en
+        ? `Approaching Smart Zone threshold (~${compact} tokens, ${pct}%); auto-compaction never runs mid-phase—consider a Fresh session or /handoff at the phase boundary.`
+        : `已进入上下文预警区（约 ${compact} tokens，${pct}%）；阶段中途不会自动压缩，建议在阶段边界换窗或交接。`,
     };
   }
   return {
     status: 'over',
-    label: `上下文 ${compact} · 超区`,
-    title: `已超出清晰工作区（约 ${compact} tokens，${pct}%）；绝不会静默切断或自动压缩，建议切至「输出引用」或使用 /handoff 交接。`,
+    label: en ? `Context ${compact} · Over` : `上下文 ${compact} · 超区`,
+    title: en
+      ? `Over Smart Zone (~${compact} tokens, ${pct}%); never truncated or auto-compacted—switch to Output Citation or /handoff.`
+      : `已超出清晰工作区（约 ${compact} tokens，${pct}%）；绝不会静默切断或自动压缩，建议切至「输出引用」或使用 /handoff 交接。`,
   };
 }
 

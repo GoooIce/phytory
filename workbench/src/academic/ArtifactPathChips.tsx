@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useWorkbench } from '../store.ts';
+import { getAcademicSpecialtyCopy } from '../lib/canvas-specialty-i18n.ts';
 import {
   findMountedWorkspaceArtifactNode,
   mountWorkspaceArtifactCard,
@@ -23,6 +24,8 @@ export function ArtifactPathChips({
   variant?: 'compact' | 'drawer';
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getAcademicSpecialtyCopy(locale).artifacts;
   const nodes = useWorkbench(state => state.nodes);
   const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const sourceArchived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === sourceNodeId)?.data.archived));
@@ -45,8 +48,8 @@ export function ArtifactPathChips({
       notify(
         'success',
         result.alreadyMounted
-          ? `已定位画布资料卡 @${path}`
-          : `已挂为画布资料卡 @${path}`,
+          ? copy.notifyLocated(path)
+          : copy.notifyMounted(path),
       );
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
@@ -89,7 +92,7 @@ export function ArtifactPathChips({
                 void handleMount(artifact);
               }}
             >
-              {busy ? '挂载中…' : mounted ? '已挂载 · 定位' : '挂为画布资料卡'}
+              {busy ? copy.mounting : mounted ? copy.mountedLocate : copy.mountBtn}
             </button>
           </div>
         );

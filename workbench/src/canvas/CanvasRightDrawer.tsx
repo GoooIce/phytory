@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type Keyboa
 import { useWorkbench } from '../store.ts';
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import { classifyTurnError, getCanvasCopy } from '../lib/canvas-i18n.ts';
+import { getWorkItemCardCopy } from '../lib/canvas-specialty-i18n.ts';
 import { Icon } from './icons.tsx';
 import { preferredScrollBehavior, resolveTablistArrowTarget, shouldDismissInspectorOnEscape } from '../lib/a11y.ts';
 import { InspectorPanel } from '../evidence/InspectorPanel.tsx';
@@ -600,7 +601,12 @@ export function CanvasRightDrawer({
                   onClick={() => {
                     const res = extractChartsToCanvasViewer(node.id);
                     if (res) {
-                      notify('success', res.created ? '已将全部图表引出为画布查看器' : '已定位画布图表查看器');
+                      notify(
+                        'success',
+                        locale === 'en'
+                          ? (res.created ? 'Extracted all charts into a canvas viewer' : 'Focused canvas chart viewer')
+                          : (res.created ? '已将全部图表引出为画布查看器' : '已定位画布图表查看器'),
+                      );
                     }
                   }}
                 >
@@ -618,7 +624,12 @@ export function CanvasRightDrawer({
                   const res = extractSingleChartToCanvasNode(node.id, index);
                   if (res) {
                     const chartTitle = analysisChartTitle(node.data.analysisCharts![index], index);
-                    notify('success', res.created ? `已摘出图表节点：${chartTitle}` : `已定位图表节点：${chartTitle}`);
+                    notify(
+                      'success',
+                      locale === 'en'
+                        ? (res.created ? `Extracted chart node: ${chartTitle}` : `Focused chart node: ${chartTitle}`)
+                        : (res.created ? `已摘出图表节点：${chartTitle}` : `已定位图表节点：${chartTitle}`),
+                    );
                   }
                 },
                 isChartExtracted: (index: number) => Boolean(
@@ -744,8 +755,8 @@ export function CanvasRightDrawer({
                           setCancelling(true);
                           void cancelDshTurn(node.id)
                             .then(res => {
-                              if (res.ok) notify('info', '已发送停止生成请求');
-                              else notify('error', res.error || '停止生成失败');
+                              if (res.ok) notify('info', locale === 'en' ? 'Sent stop generation request' : '已发送停止生成请求');
+                              else notify('error', res.error || (locale === 'en' ? 'Failed to stop generation' : '停止生成失败'));
                             })
                             .finally(() => setCancelling(false));
                         }}
@@ -788,9 +799,9 @@ export function CanvasRightDrawer({
                         onClick={() => {
                           void syncDshTurnFromSession(node.id)
                             .then(status => {
-                              if (status === 'completed') notify('success', '已从会话同步最新完成结果');
-                              else if (status === 'running') notify('info', '会话仍在运行中，已刷新最新进度');
-                              else if (status === 'missing') notify('error', '未在会话日志中找到对应回合');
+                              if (status === 'completed') notify('success', locale === 'en' ? 'Synced latest completed result from session' : '已从会话同步最新完成结果');
+                              else if (status === 'running') notify('info', locale === 'en' ? 'Session is still running; refreshed latest progress' : '会话仍在运行中，已刷新最新进度');
+                              else if (status === 'missing') notify('error', locale === 'en' ? 'Could not find matching turn in session log' : '未在会话日志中找到对应回合');
                             })
                             .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
                         }}
@@ -1356,19 +1367,26 @@ function ThoughtDrawerActions({
             const wb = useWorkbench.getState();
             const wsId = wb.phytoryWorkspaceId
               || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [node.id], wb.nodes) : null);
+            const en = locale === 'en';
             void createHandoffPacketApi({
               workspaceId: wsId,
               sourceNodeId: node.id,
               sourceSessionId: node.data.dshSessionId ?? node.data.researchSessionId ?? null,
-              title: `交接：${(question || node.data.summary || '当前会话').slice(0, 48)}`,
+              title: en
+                ? `Handoff: ${(question || node.data.summary || 'Current session').slice(0, 48)}`
+                : `交接：${(question || node.data.summary || '当前会话').slice(0, 48)}`,
               summary: response.slice(0, 600),
-              currentState: [question ? `原问题：${question.slice(0, 120)}` : '当前节点已完成本轮讨论'],
-              nextSteps: ['在干净的 Fresh 窗口对照上下文指针继续下一步'],
-              pointers: [
-                { label: '来源思维节点', ref: node.id, kind: 'node' },
-                ...(wsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+              currentState: [
+                question
+                  ? (en ? `Original question: ${question.slice(0, 120)}` : `原问题：${question.slice(0, 120)}`)
+                  : (en ? 'Completed this discussion round on the current node' : '当前节点已完成本轮讨论'),
               ],
-              suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按阶段选择下一步入口' }],
+              nextSteps: [en ? 'Continue in a clean Fresh window using the context pointers' : '在干净的 Fresh 窗口对照上下文指针继续下一步'],
+              pointers: [
+                { label: en ? 'Source Thought Node' : '来源思维节点', ref: node.id, kind: 'node' },
+                ...(wsId ? [{ label: en ? 'Workspace Wiki index' : '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+              ],
+              suggestedSkills: [{ skill: 'ask-phytory', reason: en ? 'Choose the next phase entry in a fresh window' : '进入干净窗口后按阶段选择下一步入口' }],
             })
               .then((res) => {
                 wb.updateNodeData(node.id, {
@@ -1422,13 +1440,16 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
     }
   }, [item, editing]);
 
+  const locale = useWorkbench(state => state.locale);
+  const workCopy = getWorkItemCardCopy(locale).drawerEditor;
+
   if (!projection || !item) return null;
 
   const commitEdit = async () => {
     if (!capabilities.canEditWorkItem) return;
     const nextTitle = draftTitle.trim();
     if (!nextTitle) {
-      notify('error', '工作项标题不能为空');
+      notify('error', workCopy.errEmptyTitle);
       return;
     }
     setSaving(true);
@@ -1440,7 +1461,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
     setSaving(false);
     if (result.ok) {
       setEditing(false);
-      notify('success', `已将「${nextTitle}」原子写回磁盘真源`);
+      notify('success', workCopy.notifySaved(nextTitle));
     }
   };
 
@@ -1449,7 +1470,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
     setSaving(true);
     try {
       const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
-        title: `诊断：${item.title}`,
+        title: workCopy.diagTitlePrefix(item.title),
         symptom: item.body,
         sourceTriageId: item.id,
       });
@@ -1475,7 +1496,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
       latestWb.applyPhytorySnapshot(res.snapshot);
       latestWb.select(targetNodeId);
       latestWb.focusNode(targetNodeId);
-      notify('success', `已从接诊单 ${item.id} 转入故障诊断环 ${res.item.id}`);
+      notify('success', workCopy.notifyConvertedDiag(item.id, res.item.id));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -1486,7 +1507,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
   return (
     <section className="wb-drawer-section wb-drawer-section--work">
       <div className="wb-drawer-section-head">
-        <strong className="wb-drawer-work-heading">工作项编辑与操作</strong>
+        <strong className="wb-drawer-work-heading">{workCopy.heading}</strong>
         <span className="wb-drawer-meta-muted">{item.id} · {item.kind}</span>
       </div>
       {editing && capabilities.canEditWorkItem ? (
@@ -1518,7 +1539,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
                 setDraftBody(item.body);
               }}
             >
-              取消
+              {workCopy.cancel}
             </button>
             <button
               type="button"
@@ -1527,7 +1548,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
               disabled={saving}
               onClick={() => void commitEdit()}
             >
-              {saving ? '保存中…' : '保存写盘'}
+              {saving ? workCopy.saving : workCopy.saveToDisk}
             </button>
           </div>
         </div>
@@ -1543,7 +1564,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
                 setEditing(true);
               }}
             >
-              编辑标题与正文
+              {workCopy.editBtn}
             </button>
           ) : null}
           {capabilities.canOpenWorkItemWizard ? (
@@ -1553,7 +1574,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
               data-work-wizard-btn={item.id}
               onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
             >
-              人工向导
+              {workCopy.humanWizardBtn}
             </button>
           ) : null}
           {capabilities.canConvertTriageToDiagnostic ? (
@@ -1564,7 +1585,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
               disabled={saving}
               onClick={() => void handleConvertTriageToDiagnostic()}
             >
-              转故障诊断环
+              {workCopy.convertDiagBtn}
             </button>
           ) : null}
         </div>

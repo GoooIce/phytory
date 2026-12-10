@@ -30,6 +30,7 @@ import {
   defaultHostJsonTransport,
   type HostJsonTransport,
 } from './host-json-transport.ts';
+import type { WorkbenchLocale } from './settings.ts';
 
 const EXECUTION_ERROR_PREFIX = '执行请求失败';
 
@@ -446,7 +447,9 @@ export function selectSliceExecutionState(
 export function deriveSpecExecutionBannerModel(
   trackInfo: ResolvedExecutionTrackResult | null,
   activeRun: ExecutionRunRecord | null,
+  locale: WorkbenchLocale = 'zh',
 ): SpecExecutionBannerModel {
+  const en = locale === 'en';
   const track = activeRun?.track ?? trackInfo?.track ?? 'non-git-sandbox';
   const windowsBoundary = activeRun?.windowsSandboxBoundary ?? trackInfo?.windowsSandboxBoundary ?? {
     active: false,
@@ -458,7 +461,9 @@ export function deriveSpecExecutionBannerModel(
 
   return {
     track,
-    trackLabel: track === 'git-worktree' ? 'Git Worktree 隔离轨' : '非 Git 沙箱 cwd 隔离轨',
+    trackLabel: track === 'git-worktree'
+      ? (en ? 'Git Worktree track' : 'Git Worktree 隔离轨')
+      : (en ? 'Non-Git sandbox cwd track' : '非 Git 沙箱 cwd 隔离轨'),
     integrationBranch: activeRun?.integrationBranch ?? null,
     showWindowsAclWarning: Boolean(windowsBoundary.showWarning),
     windowsAclNotice: windowsBoundary.notice ?? null,
@@ -472,7 +477,9 @@ export function deriveSliceExecutionViewModel(
   item: WorkItemRecord,
   sliceState: SliceExecutionState | null,
   run: ExecutionRunRecord | null,
+  locale: WorkbenchLocale = 'zh',
 ): SliceExecutionViewModel {
+  const en = locale === 'en';
   const boundSkill = sliceState?.boundSkill ?? item.boundSkill ?? null;
   const skillMeta = boundSkill ? getPhytorySkillMetadata(boundSkill) : undefined;
   const isUserOnlySkill = Boolean(
@@ -498,14 +505,20 @@ export function deriveSliceExecutionViewModel(
   const conflictTrack = sliceState?.conflictTrack ?? run?.track ?? 'git-worktree';
   const conflictTitle = showConflictAlert
     ? (conflictTrack === 'non-git-sandbox'
-      ? '无 Git 目标路径碰撞（当前切片暂停，后续切片等待）'
-      : 'Git 合并冲突（当前切片暂停，后续切片等待）')
+      ? (en
+        ? 'Non-Git target path collision (this slice paused; downstream waiting)'
+        : '无 Git 目标路径碰撞（当前切片暂停，后续切片等待）')
+      : (en
+        ? 'Git merge conflict (this slice paused; downstream waiting)'
+        : 'Git 合并冲突（当前切片暂停，后续切片等待）'))
     : null;
 
   const showTakeoverBanner = Boolean(sliceState?.takeoverActive || pauseReason === 'unexpected_block');
   const dispatchMode = sliceState?.dispatchMode ?? null;
   // Historical dispatch values remain readable without advertising a retired mode.
-  const dispatchLabel = dispatchMode === 'top-level-fresh' ? '顶层 Fresh 会话' : null;
+  const dispatchLabel = dispatchMode === 'top-level-fresh'
+    ? (en ? 'Fresh top-level session' : '顶层 Fresh 会话')
+    : null;
 
   return {
     runId: run?.runId ?? null,
@@ -517,9 +530,15 @@ export function deriveSliceExecutionViewModel(
     showUserOnlyGate,
     awaitingUserSkill,
     brake1Visible,
-    brake1RoundLabel: brake1Round > 0 ? `第 ${brake1Round}/${brake1Max} 轮` : null,
+    brake1RoundLabel: brake1Round > 0
+      ? (en ? `Round ${brake1Round}/${brake1Max}` : `第 ${brake1Round}/${brake1Max} 轮`)
+      : null,
     brake1Status,
-    brake1Summary: latestBrake1?.summary ?? (showFuseAlert ? '刹车 1 已达到 2 轮自动返修上限，停在「待人工介入」态。' : null),
+    brake1Summary: latestBrake1?.summary ?? (showFuseAlert
+      ? (en
+        ? 'Brake 1 reached the 2-round auto-repair fuse limit; paused for human intervention.'
+        : '刹车 1 已达到 2 轮自动返修上限，停在「待人工介入」态。')
+      : null),
     brake1Checks: latestBrake1?.checks ?? [],
     showFuseAlert,
     failureLogs: latestBrake1?.failureLogs ?? [],
@@ -530,7 +549,11 @@ export function deriveSliceExecutionViewModel(
       ? sliceState.conflictResolutionOptions
       : ['top-level-session', 'external-editor-reverify', 'rerun'],
     showTakeoverBanner,
-    takeoverReason: sliceState?.takeoverReason ?? (pauseReason === 'unexpected_block' ? '当前切片遇阻，等待顶层交互会话接管。' : null),
+    takeoverReason: sliceState?.takeoverReason ?? (pauseReason === 'unexpected_block'
+      ? (en
+        ? 'This slice hit a blocker and is waiting for top-level interactive takeover.'
+        : '当前切片遇阻，等待顶层交互会话接管。')
+      : null),
     showRollbackButton: Boolean(
       run?.track === 'non-git-sandbox'
       && sliceState?.status === 'merged'

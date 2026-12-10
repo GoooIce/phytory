@@ -14,6 +14,7 @@ import {
   relocateWorkspaceReferencePath,
 } from '../lib/materials/workspace-reference.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
+import { getWorkspaceDialogCopy } from '../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../store.ts';
 
 export interface WorkspacePathRelocatePickerProps {
@@ -40,6 +41,8 @@ export function WorkspacePathRelocatePicker({
   onSuccess,
   onCancel,
 }: WorkspacePathRelocatePickerProps) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getWorkspaceDialogCopy(locale).relocate;
   const notify = useWorkbench((state) => state.notify);
   const openWorkspaceInitPrompt = useWorkbench((state) => state.openWorkspaceInitPrompt);
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
@@ -116,14 +119,14 @@ export function WorkspacePathRelocatePicker({
         setError(result.error);
         return;
       }
-      notify('success', `已重新定位引用资料：@${result.workspacePath}`);
+      notify('success', copy.notifyRelocated(result.workspacePath));
       onSuccess?.(result.workspacePath);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setSaving(false);
     }
-  }, [effectiveReadOnly, saving, node.id, workspaceId, notify, onSuccess]);
+  }, [effectiveReadOnly, saving, node.id, workspaceId, notify, onSuccess, copy]);
 
   const handleRecheckOriginal = useCallback(async () => {
     const live = useWorkbench.getState();
@@ -138,17 +141,17 @@ export function WorkspacePathRelocatePicker({
         includeHash: true,
       });
       if (res.ok && res.restoredNodeIds.includes(node.id)) {
-        notify('success', `原路径已恢复可用：@${node.data.workspacePath}`);
+        notify('success', copy.notifyRestored(node.data.workspacePath));
         onSuccess?.(node.data.workspacePath);
       } else if (res.ok && res.missingNodeIds.includes(node.id)) {
-        setError(`原路径 @${node.data.workspacePath} 仍不存在，请从下方选择新位置。`);
+        setError(copy.errorStillMissing(node.data.workspacePath));
       } else {
-        setError('未能完成路径校验，请稍后重试。');
+        setError(copy.errorVerifyFailed);
       }
     } finally {
       setChecking(false);
     }
-  }, [effectiveReadOnly, projectId, workspaceId, node.id, node.data.workspacePath, checking, notify, onSuccess]);
+  }, [effectiveReadOnly, projectId, workspaceId, node.id, node.data.workspacePath, checking, notify, onSuccess, copy]);
 
   const handleReplaceFile = async (file: File) => {
     const live = useWorkbench.getState();
@@ -158,7 +161,7 @@ export function WorkspacePathRelocatePicker({
     setError(null);
     try {
       const res = await replaceImportedCopySource(projectId, node.id, file, { workspaceId });
-      notify('success', `已重新导入并替换引用资料：${res.name}`);
+      notify('success', copy.notifyReplaced(res.name));
       onSuccess?.(res.workspacePath ?? res.name);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -177,7 +180,7 @@ export function WorkspacePathRelocatePicker({
     >
       {node.data.workspacePath ? (
         <div className="wb-relocate-current">
-          <span>原路径：</span>
+          <span>{copy.currentPathLabel}</span>
           <code>@{node.data.workspacePath}</code>
           {workspaceId && projectId ? (
             <button
@@ -187,7 +190,7 @@ export function WorkspacePathRelocatePicker({
               data-relocate-recheck=""
               onClick={() => void handleRecheckOriginal()}
             >
-              {checking ? '检查中…' : '重新检查原路径'}
+              {checking ? copy.checkingBtn : copy.recheckBtn}
             </button>
           ) : null}
         </div>
@@ -195,7 +198,7 @@ export function WorkspacePathRelocatePicker({
 
       {!workspaceId ? (
         <div className="wb-relocate-unbound" role="status">
-          <p>当前画布尚未绑定本地工作区，请先绑定工作区后再选择目标文件路径。</p>
+          <p>{copy.unboundHint}</p>
           <button
             type="button"
             className="wb-toolbar-btn wb-toolbar-btn--primary"
@@ -207,18 +210,18 @@ export function WorkspacePathRelocatePicker({
               openWorkspaceInitPrompt({
                 mode: 'bind',
                 command: 'relocate-source',
-                reason: '绑定本地工作区后，可重新定位引用资料路径或同步导入副本。',
+                reason: copy.bindReason,
               });
             }}
           >
-            绑定本地工作区
+            {copy.bindWorkspaceBtn}
           </button>
         </div>
       ) : (
         <>
           <div className="wb-relocate-field">
             <label htmlFor={inputId} className="wb-reader-relocate-label">
-              搜索工作区文件或输入新相对路径
+              {copy.searchLabel}
             </label>
             <input
               id={inputId}
@@ -226,7 +229,7 @@ export function WorkspacePathRelocatePicker({
               autoFocus
               value={pathDraft}
               disabled={effectiveReadOnly || saving}
-              placeholder={desc.isFolder ? '例如：experiments/run-02' : '例如：docs/updated-report.md'}
+              placeholder={desc.isFolder ? copy.placeholderFolder : copy.placeholderFile}
               data-relocate-input=""
               role="combobox"
               aria-autocomplete="list"
@@ -268,13 +271,13 @@ export function WorkspacePathRelocatePicker({
 
           <div className="wb-relocate-results-wrap">
             {searching ? (
-              <div className="wb-relocate-hint">正在搜索工作区文件…</div>
+              <div className="wb-relocate-hint">{copy.searchingHint}</div>
             ) : searchResults.length > 0 ? (
               <div
                 id={listId}
                 className="wb-relocate-list"
                 role="listbox"
-                aria-label="匹配的工作区文件"
+                aria-label={copy.resultsAriaLabel}
                 data-relocate-results=""
               >
                 {searchResults.map((item, idx) => (
@@ -294,7 +297,7 @@ export function WorkspacePathRelocatePicker({
                       void commitPath(item.path);
                     }}
                   >
-                    <span className="wb-relocate-option-kind">{item.kind === 'directory' ? '目录' : '文件'}</span>
+                    <span className="wb-relocate-option-kind">{item.kind === 'directory' ? copy.kindDirectory : copy.kindFile}</span>
                     <code className="wb-relocate-option-path">{item.path}</code>
                     {item.kind === 'file' ? (
                       <span className="wb-relocate-option-size wb-tabular">{formatByteSize(item.size)}</span>
@@ -303,7 +306,7 @@ export function WorkspacePathRelocatePicker({
                 ))}
               </div>
             ) : (
-              <div className="wb-relocate-hint">未匹配到工作区文件，可直接输入相对路径或换个关键词搜索。</div>
+              <div className="wb-relocate-hint">{copy.noMatchesHint}</div>
             )}
           </div>
 
@@ -315,16 +318,16 @@ export function WorkspacePathRelocatePicker({
               data-relocate-confirm=""
               onClick={() => void commitPath(pathDraft)}
             >
-              {saving ? '校验并保存中…' : '确认并重新定位'}
+              {saving ? copy.savingBtn : copy.confirmBtn}
             </button>
             {canReplaceImportedCopy ? (
               <label className="wb-toolbar-btn wb-reader-file-label" data-relocate-replace-file="">
-                {replacing ? '替换中…' : '重新导入替换文件'}
+                {replacing ? copy.replacingBtn : copy.replaceFileBtn}
                 <input
                   type="file"
                   disabled={effectiveReadOnly || replacing || saving}
                   className="wb-sr-file-input"
-                  aria-label="重新导入替换文件"
+                  aria-label={copy.replaceFileBtn}
                   onChange={(event) => {
                     const nextFile = event.currentTarget.files?.[0];
                     event.currentTarget.value = '';
@@ -340,7 +343,7 @@ export function WorkspacePathRelocatePicker({
                 data-relocate-cancel=""
                 onClick={onCancel}
               >
-                取消
+                {copy.cancelBtn}
               </button>
             ) : null}
           </div>
@@ -369,6 +372,8 @@ export function WorkspacePathRelocateDialog({
   root,
   workspaceId,
 }: WorkspacePathRelocateDialogProps) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getWorkspaceDialogCopy(locale).relocate;
   const relocateNodeId = useWorkbench((state) => state.relocateSourceNodeId);
   const closeSourceRelocateDialog = useWorkbench((state) => state.closeSourceRelocateDialog);
   const readOnly = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
@@ -441,19 +446,19 @@ export function WorkspacePathRelocateDialog({
       <div className="wb-relocate-dialog-inner" onClick={(event) => event.stopPropagation()}>
         <header className="wb-relocate-dialog-head">
           <h1 id={titleId} className="wb-relocate-dialog-title">
-            重新定位引用资料路径
+            {copy.dialogTitle}
           </h1>
           <button
             type="button"
             className="wb-toolbar-btn"
-            aria-label="关闭重新定位窗口"
+            aria-label={copy.dialogCloseAria}
             onClick={closeSourceRelocateDialog}
           >
-            关闭
+            {copy.dialogCloseBtn}
           </button>
         </header>
         <p className="wb-relocate-dialog-desc">
-          原件可能已移动、重命名或位于其他工作区。重新选择有效路径后将立即恢复 <code>@path</code> 引用并刷新文件指纹。
+          {copy.dialogDescBefore}<code>@path</code>{copy.dialogDescAfter}
         </p>
         <WorkspacePathRelocatePicker
           node={node}
