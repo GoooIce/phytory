@@ -1280,18 +1280,23 @@ export function WorkspaceReportStage({
         );
       })() : null}
 
-      {/* Unbound workspace prompt */}
+      {/* All-workspaces scope guidance banner (ADR-0025 / ADR-0026) */}
       {!workspaceId ? (
-        <div className="wb-report-stage-unbound" role="status" data-session-unbound-banner="">
+        <div
+          className="wb-report-stage-unbound is-all-scope"
+          role="status"
+          data-session-unbound-banner=""
+          data-session-scope-banner="all"
+        >
           <div className="wb-report-stage-unbound-row">
             <div>
               <div className="wb-report-stage-unbound-title">
-                {isEn ? 'No workspace bound for Session Mode' : '当前会话模式未绑定工作区'}
+                {isEn ? 'Viewing all workspaces' : '当前为全部工作区视角'}
               </div>
               <p className="wb-report-stage-unbound-desc">
                 {isEn
-                  ? 'Bind a local workspace to load read-only preset reports and datasets, or inspect recent session artifacts below and chat on the right.'
-                  : '绑定本地工作区即可加载只读预设报表与本地数据概览；未绑定时仍可查看下方近期会话产物，并在右侧直接对话。'}
+                  ? 'Select a specific local workspace in the sidebar to load its read-only preset reports and local datasets; in All workspaces scope, recent session artifacts below and chat on the right remain available.'
+                  : '在左侧边栏选择具体本地工作区即可加载该工作区的只读预设报表与本地数据概览；当前全部工作区视角下仍可查看下方近期会话产物，并在右侧直接对话。'}
               </p>
             </div>
             <button
@@ -1300,7 +1305,7 @@ export function WorkspaceReportStage({
               data-session-bind-workspace=""
               onClick={onBindWorkspace}
             >
-              {isEn ? 'Bind workspace' : '绑定工作区'}
+              {isEn ? 'Create or select workspace' : '选择或新建工作区'}
             </button>
           </div>
         </div>

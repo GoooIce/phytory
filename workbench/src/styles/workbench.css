@@ -367,14 +367,6 @@
     @apply inline-flex h-7 min-w-0 max-w-[230px] shrink items-center truncate whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-wash px-2.5 font-mono text-[11px] font-medium text-ink-muted;
   }
 
-  .wb-session-index-pill {
-    @apply inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 font-mono text-[11px] font-medium tabular-nums text-botanical-hover;
-  }
-
-  .wb-session-index-pill.is-stale {
-    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
-  }
-
   /* ── Session Mode Shell, Workspace Report Stage & Linear Chat (ADR-0016 / ADR-0020) ─ */
   .wb-session-stage-shell {
     @apply flex min-h-0 flex-1 overflow-hidden bg-paper;
@@ -3722,36 +3714,82 @@
     @apply flex items-center justify-between gap-2 border-t border-line pt-2;
   }
 
+  /* ── TopBar T3 (#215): Clickable Workspace List Popover & All-Workspaces Scope ── */
+  .wb-workspace-chip.is-all-scope {
+    @apply border-line-strong bg-surface text-ink hover:border-botanical-line hover:bg-wash hover:text-ink;
+  }
+
+  .wb-workspace-chip.is-all-scope .wb-workspace-chip-icon {
+    @apply text-ink-muted;
+  }
+
+  .wb-report-stage-unbound.is-all-scope {
+    @apply border-line-strong bg-surface;
+  }
+
+  .wb-report-stage-unbound.is-all-scope .wb-report-stage-unbound-title {
+    @apply text-ink;
+  }
+
   .wb-portal-popover--workspace {
-    @apply w-[344px] gap-2.5 p-3.5;
+    @apply w-[328px] max-w-[calc(100vw-24px)] gap-2 p-2.5;
+  }
+
+  .wb-workspace-popover-head {
+    @apply flex flex-col gap-1 px-1 pt-0.5 pb-1;
+  }
+
+  .wb-workspace-popover-title {
+    @apply text-[12.5px] font-semibold leading-snug text-ink;
   }
 
   .wb-workspace-popover-desc {
-    @apply m-0 text-[12px] leading-relaxed text-ink-muted;
+    @apply m-0 text-[11.5px] leading-relaxed text-ink-muted;
   }
 
-  .wb-workspace-popover-field {
-    @apply flex flex-col gap-1.5 text-[12px] font-medium text-ink;
+  .wb-workspace-popover-list {
+    @apply flex max-h-[240px] flex-col gap-0.5 overflow-y-auto py-0.5;
+    scrollbar-width: thin;
   }
 
-  .wb-workspace-popover-field > span {
-    @apply text-[11.5px] font-medium text-ink-muted;
+  .wb-workspace-popover-option {
+    @apply flex min-h-[34px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border border-transparent bg-transparent px-2 py-1.5 text-left text-[12.5px] font-normal text-ink transition-colors duration-150 hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
 
-  .wb-workspace-popover-field select {
-    @apply h-8 w-full rounded-[var(--radius-control)] border border-line-strong bg-surface px-2.5 text-[12.5px] font-normal text-ink outline-none transition-colors focus:border-botanical focus:ring-2 focus:ring-botanical/15;
+  .wb-workspace-popover-option.is-active {
+    @apply border-botanical-line/70 bg-botanical-tint font-semibold text-botanical hover:bg-botanical-tint;
+  }
+
+  .wb-workspace-popover-option-icon {
+    @apply h-3.5 w-3.5 shrink-0 text-ink-muted;
+  }
+
+  .wb-workspace-popover-option.is-active .wb-workspace-popover-option-icon {
+    @apply text-botanical;
+  }
+
+  .wb-workspace-popover-option-label {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .wb-workspace-popover-check-slot {
+    @apply inline-flex h-4 w-4 shrink-0 items-center justify-center text-botanical;
+  }
+
+  .wb-workspace-popover-sep {
+    @apply my-1 h-px w-full border-0 bg-line;
+  }
+
+  .wb-workspace-popover-empty {
+    @apply px-2.5 py-2 text-[11.5px] text-ink-muted;
   }
 
   .wb-workspace-popover-create {
-    @apply w-full justify-center border-dashed border-line-strong bg-paper text-ink hover:border-botanical-line hover:bg-botanical-tint/60 hover:text-botanical;
+    @apply min-h-[34px] w-full justify-center border-botanical-line bg-botanical-tint/60 text-[12px] font-medium text-botanical hover:border-botanical hover:bg-botanical-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
 
   .wb-workspace-popover-error {
     @apply m-0 rounded-[var(--radius-control)] border border-status-danger/25 bg-status-danger-tint px-2.5 py-1.5 text-[12px] text-status-danger;
-  }
-
-  .wb-workspace-popover-divider {
-    @apply my-0.5 h-px w-full bg-line;
   }
 
   .wb-workspace-popover-foot {

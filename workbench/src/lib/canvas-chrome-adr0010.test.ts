@@ -10,6 +10,8 @@ interface ChromeHarness {
   renderAppHeaderStates: () => {
     boundHtml: string;
     unboundHtml: string;
+    boundOpenPopoverZhHtml: string;
+    unboundOpenPopoverEnHtml: string;
   };
   renderConventionDialogHtml: () => string;
   renderSettingsStates: () => {
@@ -49,6 +51,7 @@ const harnessPromise = loadPortalAwareTsxHarness(`
   import { WorkbenchApp } from '../App.tsx';
   import { CanvasRoute } from '../canvas/CanvasRoute.tsx';
   import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
+  import { WorkspaceBindingChip } from '../canvas/WorkspaceBindingChip.tsx';
   import { WorkspaceConventionDialog } from '../canvas/WorkspaceConventionDialog.tsx';
   import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
   import { useWorkbench } from '../store.ts';
@@ -143,11 +146,38 @@ const harnessPromise = loadPortalAwareTsxHarness(`
     }, () => {
       rememberCanvasWorkspace('proj-header-chip', 'ws-rice');
       const boundHtml = renderToStaticMarkup(React.createElement(WorkbenchApp));
+      const boundOpenPopoverZhHtml = renderToStaticMarkup(
+        React.createElement(WorkspaceBindingChip, { defaultOpen: true }),
+      );
 
       rememberCanvasWorkspace('proj-header-chip', '');
       const unboundHtml = renderToStaticMarkup(React.createElement(WorkbenchApp));
+      const unboundOpenPopoverEnHtml = withBrowserMock(
+        [{ workspaceId: 'ws-salt', title: 'Salt Tolerance Lab', rootPath: '/tmp/ws-salt' }],
+        () => withWorkbenchSsrState({
+          ready: true,
+          error: null,
+          projectRecovery: null,
+          route: 'canvas',
+          source: 'project',
+          projectId: 'proj-header-chip',
+          projectName: 'Salt Tolerance Canvas',
+          readOnly: false,
+          tutorialActive: false,
+          presentation: false,
+          locale: 'en',
+          nodes: [],
+          edges: [],
+          history: emptyHistory(),
+        }, () => {
+          rememberCanvasWorkspace('proj-header-chip', '');
+          return renderToStaticMarkup(
+            React.createElement(WorkspaceBindingChip, { defaultOpen: true }),
+          );
+        }),
+      );
 
-      return { boundHtml, unboundHtml };
+      return { boundHtml, unboundHtml, boundOpenPopoverZhHtml, unboundOpenPopoverEnHtml };
     }));
   }
 
@@ -275,14 +305,15 @@ const harnessPromise = loadPortalAwareTsxHarness(`
   }
 `);
 
-test('WorkbenchApp header mounts WorkspaceBindingChip with distinct bound and explicit unbound states', async () => {
+test('WorkbenchApp header mounts WorkspaceBindingChip with distinct bound and explicit unbound states and clickable list popover', async () => {
   const harness = await harnessPromise;
-  const { boundHtml, unboundHtml } = harness.renderAppHeaderStates();
+  const { boundHtml, unboundHtml, boundOpenPopoverZhHtml, unboundOpenPopoverEnHtml } = harness.renderAppHeaderStates();
 
   const boundHeader = boundHtml.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
   assert.ok(boundHeader.length > 0, 'WorkbenchApp must render .wb-header');
   assert.match(boundHeader, /data-header-workspace-chip=""/);
   assert.match(boundHeader, /data-workspace-binding-state="bound"/);
+  assert.match(boundHeader, /aria-haspopup="menu"/);
   assert.match(boundHeader, /水稻耐盐工作区/);
   assert.doesNotMatch(boundHeader, /wb-workspace-chip is-unbound/);
 
@@ -291,6 +322,27 @@ test('WorkbenchApp header mounts WorkspaceBindingChip with distinct bound and ex
   assert.match(unboundHeader, /data-workspace-binding-state="unbound"/);
   assert.match(unboundHeader, /wb-workspace-chip is-unbound/);
   assert.match(unboundHeader, /未绑定工作区/);
+
+  // Open binding popover uses clickable list rows, zero <select>, zero Close button, preserves convention footer
+  assert.match(boundOpenPopoverZhHtml, /data-workspace-binding-popover=""/);
+  assert.match(boundOpenPopoverZhHtml, /role="menu"/);
+  assert.doesNotMatch(boundOpenPopoverZhHtml, /<select\b/i);
+  assert.doesNotMatch(boundOpenPopoverZhHtml, /data-workspace-binding-select=""/);
+  assert.doesNotMatch(boundOpenPopoverZhHtml, />关闭<\/button>|>Close<\/button>/);
+  assert.match(boundOpenPopoverZhHtml, /role="menuitemradio"[^>]*aria-checked="true"[^>]*data-workspace-option="ws-rice"/);
+  assert.match(boundOpenPopoverZhHtml, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workspace-option=""/);
+  assert.match(boundOpenPopoverZhHtml, /未绑定工作区/);
+  assert.match(boundOpenPopoverZhHtml, /data-workspace-binding-create=""[^>]*>\+ 建立或选择本地工作区<\/button>/);
+  assert.match(boundOpenPopoverZhHtml, /data-workspace-open-convention=""/);
+  assert.match(boundOpenPopoverZhHtml, /编辑「水稻耐盐工作区」共享约定…/);
+
+  // English locale renders fully localized unbound list popover with zero hardcoded Chinese
+  assert.match(unboundOpenPopoverEnHtml, /data-workspace-binding-popover=""/);
+  assert.match(unboundOpenPopoverEnHtml, /role="menuitemradio"[^>]*aria-checked="true"[^>]*data-workspace-option=""/);
+  assert.match(unboundOpenPopoverEnHtml, /Unbound workspace/);
+  assert.match(unboundOpenPopoverEnHtml, /data-workspace-binding-create=""[^>]*>\+ Create or select local workspace<\/button>/);
+  assert.match(unboundOpenPopoverEnHtml, /Bind a workspace to edit shared convention/);
+  assert.doesNotMatch(unboundOpenPopoverEnHtml, /[\u4e00-\u9fff]/, 'en WorkspaceBindingChip popover must not leak Chinese');
 });
 
 test('WorkspaceConventionDialog renders cross-canvas shared scope header and editor controls', async () => {

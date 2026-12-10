@@ -181,6 +181,9 @@ interface DualModeHarness {
     sessionBoundBaseHtml: string;
     sessionBoundWithPackHtml: string;
     sessionUnboundHtml: string;
+    sessionCollapsedBoundHtml: string;
+    sessionCollapsedAllHtml: string;
+    sessionCollapsedAllEnHtml: string;
     withLedgerExtensionHtml: string;
     ledgerPresentationHtml: string;
   };
@@ -568,10 +571,24 @@ const harnessPromise = (async () => {
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
-          // 4. Session mode unbound workspace
+          // 4. Session mode All workspaces scope (expanded sidebar)
           clearDomainExtensions();
           const sessionUnboundHtml = withWorkbenchSsrState(
-            { ...baseState, route: 'session', sessionModeWorkspaceId: null, sessionModeSessionId: null },
+            { ...baseState, route: 'session', sidebarCollapsed: false, sessionModeWorkspaceId: null, sessionModeSessionId: null },
+            () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+
+          // 4b. Session mode collapsed sidebar (56px rail): surfaces compact Workspace Scope chip
+          const sessionCollapsedBoundHtml = withWorkbenchSsrState(
+            { ...baseState, route: 'session', sidebarCollapsed: true, sessionModeWorkspaceId: 'ws-perf', sessionModeSessionId: 'sess-1' },
+            () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const sessionCollapsedAllHtml = withWorkbenchSsrState(
+            { ...baseState, route: 'session', sidebarCollapsed: true, sessionModeWorkspaceId: null, sessionModeSessionId: null },
+            () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const sessionCollapsedAllEnHtml = withWorkbenchSsrState(
+            { ...baseState, locale: 'en', route: 'session', sidebarCollapsed: true, sessionModeWorkspaceId: null, sessionModeSessionId: null },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
@@ -605,6 +622,9 @@ const harnessPromise = (async () => {
             sessionBoundBaseHtml,
             sessionBoundWithPackHtml,
             sessionUnboundHtml,
+            sessionCollapsedBoundHtml,
+            sessionCollapsedAllHtml,
+            sessionCollapsedAllEnHtml,
             withLedgerExtensionHtml,
             ledgerPresentationHtml,
           };
@@ -741,6 +761,9 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
     sessionBoundBaseHtml,
     sessionBoundWithPackHtml,
     sessionUnboundHtml,
+    sessionCollapsedBoundHtml,
+    sessionCollapsedAllHtml,
+    sessionCollapsedAllEnHtml,
     withLedgerExtensionHtml,
     ledgerPresentationHtml,
   } = harness.renderHeaderAndSessionViews();
@@ -757,20 +780,21 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
   assert.match(canvasHeader, /data-header-workspace-chip=""/);
   assert.doesNotMatch(canvasHeader, /avatar|person/i, 'header must not render a far-right user avatar placeholder');
 
-  // 2. Session mode header (bound, general workbench): identity strip replaces canvas title/chip with 工作区：<name> + 通用工作台
+  // 2. Session mode header (sidebar expanded, 0 domain packs): zero duplicate workspace chip, zero static 通用工作台 placeholder, zero duplicate index pill
   const sessionBaseHeader = headerOf(sessionBoundBaseHtml);
-  assert.match(sessionBaseHeader, /data-session-header-identity=""/);
-  assert.match(sessionBaseHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="bound"/);
-  assert.match(sessionBaseHeader, /工作区：实验性能分析/);
-  assert.match(sessionBaseHeader, /data-session-header-pack-pill=""[^>]*data-session-preset-count="0"[^>]*>通用工作台<\/span>/);
+  assert.doesNotMatch(sessionBaseHeader, /data-session-header-workspace-chip=""/, 'expanded sidebar owns Workspace Scope; header must not duplicate workspace chip');
+  assert.doesNotMatch(sessionBaseHeader, /data-session-header-pack-pill=""/, '0 domain packs must not render static 通用工作台 placeholder pill');
+  assert.doesNotMatch(sessionBaseHeader, /通用工作台|General Workbench/, 'must not render static General Workbench placeholder in header');
+  assert.doesNotMatch(sessionBaseHeader, /data-session-header-index-pill=""/, 'Analysis Index pill belongs solely to WorkspaceReportStage');
   assert.doesNotMatch(sessionBaseHeader, /data-header-workspace-chip=""/, 'Canvas WorkspaceBindingChip must swap out in Session Mode');
   assert.match(sessionBoundBaseHtml, /data-session-mode-route=""/);
   assert.match(sessionBoundBaseHtml, /data-workspace-report-stage=""/);
   assert.match(sessionBoundBaseHtml, /data-session-chat-pane=""/);
   assert.match(sessionBoundBaseHtml, /data-session-chat-active-id="sess-1"/);
 
-  // 3. Session mode header + stage with domain pack reportPresets (#F6 deduplicated chrome)
+  // 3. Session mode header + stage with domain pack reportPresets (#F6 + ADR-0026 deduplicated chrome)
   const sessionPackHeader = headerOf(sessionBoundWithPackHtml);
+  assert.doesNotMatch(sessionPackHeader, /data-session-header-workspace-chip=""/, 'expanded sidebar must suppress header workspace chip even with active domain pack');
   assert.match(sessionPackHeader, /data-session-header-pack-pill=""[^>]*>指标分析扩展包<\/span>/);
   assert.doesNotMatch(sessionPackHeader, /预设报表|preset reports/i, 'header must not repeat preset report counts');
   assert.doesNotMatch(sessionPackHeader, /wb-status--on-session/, 'duplicate wb-status--on-session block must be removed');
@@ -780,11 +804,33 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
   assert.match(sessionBoundWithPackHtml, /批次吞吐与失败率趋势/);
   assert.match(sessionBoundWithPackHtml, /data-report-preset-card="tail-latency"/);
 
-  // 4. Session mode unbound state
+  // 4. Session mode All workspaces scope: expanded sidebar has no header workspace chip; collapsed sidebar surfaces 全部工作区 / All workspaces chip
   const sessionUnboundHeader = headerOf(sessionUnboundHtml);
-  assert.match(sessionUnboundHeader, /data-session-workspace-state="unbound"/);
-  assert.match(sessionUnboundHeader, /未绑定工作区/);
+  assert.doesNotMatch(sessionUnboundHeader, /data-session-header-workspace-chip=""/);
+  assert.doesNotMatch(sessionUnboundHeader, /未绑定工作区/);
   assert.match(sessionUnboundHtml, /data-session-unbound-banner=""/);
+  assert.match(sessionUnboundHtml, /data-session-scope-banner="all"/);
+  assert.match(sessionUnboundHtml, /当前为全部工作区视角/);
+  assert.doesNotMatch(sessionUnboundHtml, /当前会话模式未绑定工作区/);
+
+  const sessionCollapsedBoundHeader = headerOf(sessionCollapsedBoundHtml);
+  assert.match(sessionCollapsedBoundHeader, /data-session-header-identity=""/);
+  assert.match(sessionCollapsedBoundHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="bound"/);
+  assert.match(sessionCollapsedBoundHeader, /aria-haspopup="menu"/);
+  assert.match(sessionCollapsedBoundHeader, /工作区：实验性能分析/);
+  assert.doesNotMatch(sessionCollapsedBoundHeader, /data-session-header-pack-pill=""/);
+
+  const sessionCollapsedAllHeader = headerOf(sessionCollapsedAllHtml);
+  assert.match(sessionCollapsedAllHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="all"/);
+  assert.match(sessionCollapsedAllHeader, /全部工作区/);
+  assert.doesNotMatch(sessionCollapsedAllHeader, /未绑定工作区|is-unbound/, 'Session Mode All workspaces scope must never use 未绑定工作区 or is-unbound');
+
+  const sessionCollapsedAllEnHeader = headerOf(sessionCollapsedAllEnHtml);
+  assert.match(sessionCollapsedAllEnHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="all"/);
+  assert.match(sessionCollapsedAllEnHeader, /All workspaces/);
+  assert.doesNotMatch(sessionCollapsedAllEnHeader, /Unbound workspace|is-unbound/);
+  assert.match(sessionCollapsedAllEnHtml, /Viewing all workspaces/);
+  assert.doesNotMatch(sessionCollapsedAllEnHtml, /No workspace bound for Session Mode/);
 
   // 5. Conditional 扩展面板 appears only when domain pack registers ledgerRoutes
   const ledgerHeader = headerOf(withLedgerExtensionHtml);
@@ -798,7 +844,17 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
   assert.doesNotMatch(ledgerPresentationHtml, /class="wb-presentation-exit"/, 'floating overlay exit button must be replaced by non-overlapping top bar');
 
   // 6. Strict zero CopilotKit / A2UI brand leakage across all rendered views
-  for (const html of [canvasHtml, sessionBoundBaseHtml, sessionBoundWithPackHtml, sessionUnboundHtml, withLedgerExtensionHtml, ledgerPresentationHtml]) {
+  for (const html of [
+    canvasHtml,
+    sessionBoundBaseHtml,
+    sessionBoundWithPackHtml,
+    sessionUnboundHtml,
+    sessionCollapsedBoundHtml,
+    sessionCollapsedAllHtml,
+    sessionCollapsedAllEnHtml,
+    withLedgerExtensionHtml,
+    ledgerPresentationHtml,
+  ]) {
     assert.doesNotMatch(html, /CopilotKit|A2UI/i, 'rendered workbench UI must never expose CopilotKit or A2UI brand strings');
   }
 });
