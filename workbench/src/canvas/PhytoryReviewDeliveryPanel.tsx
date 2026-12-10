@@ -26,24 +26,24 @@ import {
   selectTargetError,
   usePhytoryReviewDeliveryStore,
 } from '../lib/phytory-review-delivery.ts';
+import { getExecutionAndDeliveryCopy } from '../lib/canvas-specialty-i18n.ts';
+import type { WorkbenchLocale } from '../lib/settings.ts';
 import { useWorkbench } from '../store.ts';
 import { DeliveryBriefCopilotSurface } from './DeliveryBriefCopilotSurface.tsx';
-
-const FINDING_SEVERITY_LABELS: Record<string, string> = {
-  blocking: '阻塞',
-  warning: '提醒',
-  note: '建议',
-};
 
 function DualAxisColumnCard({
   column,
   title,
   subtitle,
+  locale,
 }: {
   column: Brake2AxisColumn;
   title: string;
   subtitle: string;
+  locale: WorkbenchLocale;
 }) {
+  const edCopy = getExecutionAndDeliveryCopy(locale);
+  const copy = edCopy.reviewDelivery;
   return (
     <div
       className={`wb-b2-axis-col wb-b2-axis-col--${column.status}`}
@@ -57,7 +57,7 @@ function DualAxisColumnCard({
           <div className="wb-b2-axis-sub">{subtitle}</div>
         </div>
         <span className={`wb-b2-status-pill wb-b2-status-pill--${column.status}`}>
-          {column.status === 'pass' ? '通过' : '存在阻塞'}
+          {column.status === 'pass' ? copy.axisPass : copy.axisBlocked}
         </span>
       </div>
       <p className="wb-b2-axis-summary">{column.summary}</p>
@@ -67,7 +67,7 @@ function DualAxisColumnCard({
             <li key={f.id} className={`wb-b2-finding wb-b2-finding--${f.severity}`}>
               <div className="wb-b2-finding-top">
                 <span className={`wb-b2-sev wb-b2-sev--${f.severity}`}>
-                  {FINDING_SEVERITY_LABELS[f.severity] ?? f.severity}
+                  {edCopy.findingSeverityLabels[f.severity] ?? f.severity}
                 </span>
                 <strong>{f.title}</strong>
               </div>
@@ -77,7 +77,7 @@ function DualAxisColumnCard({
           ))}
         </ul>
       ) : (
-        <div className="wb-b2-clean-note">未检出阻塞或异常项</div>
+        <div className="wb-b2-clean-note">{copy.axisClean}</div>
       )}
     </div>
   );
@@ -93,6 +93,7 @@ function Brake3MergeBoundaryDialog({
   sourceBranch,
   brief,
   busy,
+  locale,
   onCancel,
   onConfirm,
 }: {
@@ -102,9 +103,11 @@ function Brake3MergeBoundaryDialog({
   sourceBranch: string;
   brief: PersistedDeliveryBriefRecord | null;
   busy: boolean;
+  locale: WorkbenchLocale;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const copy = getExecutionAndDeliveryCopy(locale).reviewDelivery;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -119,7 +122,7 @@ function Brake3MergeBoundaryDialog({
   }, [open]);
 
   const doorType = brief?.payload?.merge_danger.door_type ?? 'two-way';
-  const blastSummary = brief?.payload?.merge_danger.blast_radius.summary ?? '请确认已完成交付证据与影响半径核查。';
+  const blastSummary = brief?.payload?.merge_danger.blast_radius.summary ?? copy.mergeBlastFallback;
 
   return (
     <dialog
@@ -137,15 +140,15 @@ function Brake3MergeBoundaryDialog({
       {open ? (
         <>
           <h1 id={titleId} className="wb-confirm-title">
-            边界确认：合并集成分支至基础分支
+            {copy.mergeDialogTitle}
           </h1>
           <p className="wb-confirm-summary">
-            此操作会将集成分支 <code>{sourceBranch}</code> 合并进基础分支 <code>{baseBranch}</code>，同时自动清理临时 <code>git worktree</code> 与运行目录。
+            {copy.mergeDialogBeforeSource}<code>{sourceBranch}</code>{copy.mergeDialogBetween}<code>{baseBranch}</code>{copy.mergeDialogAfterBase}
           </p>
           <ul className="wb-confirm-impact-list">
-            <li>门类型：{doorType === 'one-way' ? '单向门（one-way · 回退成本高）' : '双向门（two-way · 可回退）'}</li>
-            <li>影响半径：{blastSummary}</li>
-            <li>如希望改走外部 GitHub Pull Request 审核，请点击取消并改选「保留集成分支并复制 PR 正文」。</li>
+            <li>{copy.mergeDoorLabel}{doorType === 'one-way' ? copy.mergeDoorOneWay : copy.mergeDoorTwoWay}</li>
+            <li>{copy.mergeBlastLabel}{blastSummary}</li>
+            <li>{copy.mergePrHint}</li>
           </ul>
           <div className="wb-confirm-actions">
             <button
@@ -155,7 +158,7 @@ function Brake3MergeBoundaryDialog({
               disabled={busy}
               onClick={onCancel}
             >
-              取消（保留基础分支不变）
+              {copy.mergeCancelBtn}
             </button>
             <button
               type="button"
@@ -164,7 +167,7 @@ function Brake3MergeBoundaryDialog({
               disabled={busy}
               onClick={onConfirm}
             >
-              {busy ? '正在合并并清理…' : `确认合并至 ${baseBranch}`}
+              {busy ? copy.merging : copy.mergeConfirmBtn(baseBranch)}
             </button>
           </div>
         </>
@@ -182,6 +185,8 @@ export function SpecReviewDeliveryPanel({
   activeRun: ExecutionRunRecord | null;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getExecutionAndDeliveryCopy(locale).reviewDelivery;
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
@@ -210,15 +215,15 @@ export function SpecReviewDeliveryPanel({
     void refreshTarget(phytoryWorkspaceId, specRef, activeRun?.runId ?? null);
   }, [phytoryWorkspaceId, specRef, activeRun?.runId, refreshTarget]);
 
-  const b2 = useMemo(() => deriveBrake2DisplayModel(review), [review]);
+  const b2 = useMemo(() => deriveBrake2DisplayModel(review, locale), [review, locale]);
   const signoffOpts = useMemo(
     () => deriveBrake3SignoffOptions({
       isGitRepo: Boolean(brief?.payload?.git_delivery.is_git_repo ?? activeRun?.isGitRepo),
       baseBranch: brief?.payload?.git_delivery.base_branch ?? activeRun?.baseBranch ?? null,
       integrationBranch: brief?.payload?.git_delivery.integration_branch ?? activeRun?.integrationBranch ?? null,
       signedOff: Boolean(brief?.signedOff),
-    }),
-    [brief, activeRun],
+    }, locale),
+    [brief, activeRun, locale],
   );
 
   const handleRunBrake2 = async () => {
@@ -235,9 +240,9 @@ export function SpecReviewDeliveryPanel({
       });
       applyPhytorySnapshot(res.snapshot);
       if (res.review.fused) {
-        notify('error', '刹车 2 自动返修已达 2 轮熔断上限，停在「待人工介入」态');
+        notify('error', copy.notifyB2Fused);
       } else {
-        notify('success', '刹车 2 冷眼双轴复核通过，已自动生成 delivery-brief/1 交付证据摘要');
+        notify('success', copy.notifyB2Passed);
       }
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -259,7 +264,7 @@ export function SpecReviewDeliveryPanel({
         userConfirmedPaperReview: enablePaperReview,
       });
       applyPhytorySnapshot(res.snapshot);
-      notify(res.review.fused ? 'error' : 'success', res.review.fused ? '刹车 2 仍存在阻塞项' : '刹车 2 重跑通过，已进入刹车 3 签收');
+      notify(res.review.fused ? 'error' : 'success', res.review.fused ? copy.notifyB2StillBlocked : copy.notifyB2ResumedPass);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -281,7 +286,7 @@ export function SpecReviewDeliveryPanel({
       },
       region.regionId,
     );
-    notify('success', `已将交付证据摘要「${brief.slug}」钉到画布工作档`);
+    notify('success', copy.notifyBriefPinned(brief.slug));
   };
 
   const handleOpenBriefInDrawer = () => {
@@ -319,11 +324,11 @@ export function SpecReviewDeliveryPanel({
         if (prText) {
           await writeClipboardText(prText).catch(() => {});
         }
-        notify('success', '已签收结案、清理临时目录并复制 PR 正文（基础分支保持未改动）');
+        notify('success', copy.notifySignoffKeepPr);
       } else if (action === 'merge_to_base') {
-        notify('success', `已通过边界确认合并至基础分支 ${res.baseBranch ?? ''}，并清理临时目录`);
+        notify('success', copy.notifySignoffMerged(res.baseBranch ?? ''));
       } else {
-        notify('success', '已完成刹车 3 人类签收并清理临时运行目录');
+        notify('success', copy.notifySignoffNonGit);
       }
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -336,7 +341,7 @@ export function SpecReviewDeliveryPanel({
     <div className="wb-review-delivery-panel nodrag nopan" data-review-delivery-panel={region.slug}>
       <div className="wb-b2-toolbar">
         <div className="wb-b2-title-row">
-          <strong>刹车 2 · 冷眼双轴复核与刹车 3 交付签收</strong>
+          <strong>{copy.toolbarHeading}</strong>
           {b2.roundLabel ? (
             <span className={`wb-b2-round-chip wb-b2-round-chip--${b2.status}`} data-brake2-round={b2.roundLabel}>
               {b2.roundLabel}
@@ -345,14 +350,14 @@ export function SpecReviewDeliveryPanel({
         </div>
         {!readOnly ? (
           <div className="wb-b2-controls">
-            <label className="wb-exec-check-label" title="/paper-review 为 user-only 只读科研技能，需人工显式勾选">
+            <label className="wb-exec-check-label" title={copy.paperReviewTooltip}>
               <input
                 type="checkbox"
                 data-brake2-paper-review-toggle={region.slug}
                 checked={enablePaperReview}
                 onChange={(event) => setEnablePaperReview(event.target.checked)}
               />
-              <span>显式启用只读 /paper-review</span>
+              <span>{copy.paperReviewToggle}</span>
             </label>
             {enablePaperReview ? (
               <select
@@ -361,8 +366,8 @@ export function SpecReviewDeliveryPanel({
                 value={paperReviewMode}
                 onChange={(event) => setPaperReviewMode(event.target.value as 'overlay' | 'switch')}
               >
-                <option value="overlay">叠加只读审稿</option>
-                <option value="switch">切换只读审稿</option>
+                <option value="overlay">{copy.paperReviewOverlay}</option>
+                <option value="switch">{copy.paperReviewSwitch}</option>
               </select>
             ) : null}
             <button
@@ -375,7 +380,7 @@ export function SpecReviewDeliveryPanel({
                 void handleRunBrake2();
               }}
             >
-              {busy ? '复核中…' : '运行刹车 2 /code-review'}
+              {busy ? copy.runningBrake2 : copy.runBrake2Btn}
             </button>
           </div>
         ) : null}
@@ -391,13 +396,15 @@ export function SpecReviewDeliveryPanel({
         <div className="wb-b2-columns" data-brake2-dual-columns={region.slug}>
           <DualAxisColumnCard
             column={b2.standardsColumn}
-            title="Standards 轴"
-            subtitle="代码规范 · 架构边界 · 坏味道（冷眼独立）"
+            title={copy.standardsTitle}
+            subtitle={copy.standardsSubtitle}
+            locale={locale}
           />
           <DualAxisColumnCard
             column={b2.specColumn}
-            title="Spec 轴"
-            subtitle="冻结规格 · 切片验收契约（冷眼独立）"
+            title={copy.specTitle}
+            subtitle={copy.specSubtitle}
+            locale={locale}
           />
         </div>
       ) : null}
@@ -405,7 +412,7 @@ export function SpecReviewDeliveryPanel({
       {b2.paperReview ? (
         <div className="wb-b2-paper-review-box" data-brake2-paper-review="readonly">
           <div className="wb-b2-paper-head">
-            <strong>只读 /paper-review（{b2.paperReviewMode === 'switch' ? '切换模式' : '叠加模式'} · 未修改原稿）</strong>
+            <strong>{copy.paperReviewBoxHeading(b2.paperReviewMode)}</strong>
             <span>
               major {b2.paperReview.summary.major} · minor {b2.paperReview.summary.minor} · polish {b2.paperReview.summary.polish}
             </span>
@@ -414,19 +421,19 @@ export function SpecReviewDeliveryPanel({
             <ul className="wb-b2-finding-list">
               {b2.paperReview.items.map((item) => (
                 <li key={item.id} className="wb-b2-finding">
-                  <strong>[{item.severity}] {item.location}</strong>：{item.issue}
+                  <strong>[{item.severity}] {item.location}</strong>{locale === 'en' ? ': ' : '：'}{item.issue}
                 </li>
               ))}
             </ul>
           ) : (
-            <div className="wb-b2-clean-note">只读论文审稿未发现需处理的审稿问题。</div>
+            <div className="wb-b2-clean-note">{copy.paperReviewClean}</div>
           )}
         </div>
       ) : null}
 
       {b2.isFused ? (
         <div className="wb-exec-gate-box wb-exec-gate-box--danger" data-brake2-fuse-alert={region.slug} role="alert">
-          <div className="wb-exec-gate-title">待人工介入 · 刹车 2 已达 2 轮熔断上限</div>
+          <div className="wb-exec-gate-title">{copy.brake2FusedTitle}</div>
           {b2.summaryText ? <div className="wb-exec-gate-desc">{b2.summaryText}</div> : null}
           {!readOnly ? (
             <button
@@ -439,7 +446,7 @@ export function SpecReviewDeliveryPanel({
                 void handleResumeBrake2();
               }}
             >
-              人工修复后重跑刹车 2
+              {copy.resumeBrake2Btn}
             </button>
           ) : null}
         </div>
@@ -470,7 +477,7 @@ export function SpecReviewDeliveryPanel({
                         setMergeDialogOpen(true);
                       }}
                     >
-                      合并至基础分支
+                      {copy.mergeToBaseBtn}
                     </button>
                     <button
                       type="button"
@@ -482,7 +489,7 @@ export function SpecReviewDeliveryPanel({
                         void handleSignoff('keep_branch_copy_pr', false);
                       }}
                     >
-                      保留集成分支并复制 PR 正文
+                      {copy.keepBranchCopyPrBtn}
                     </button>
                   </>
                 ) : (
@@ -496,7 +503,7 @@ export function SpecReviewDeliveryPanel({
                       void handleSignoff('signoff_non_git', false);
                     }}
                   >
-                    签收结案并清理运行目录
+                    {copy.signoffNonGitBtn}
                   </button>
                 )}
               </div>
@@ -510,6 +517,7 @@ export function SpecReviewDeliveryPanel({
             sourceBranch={signoffOpts.sourceBranch ?? ''}
             brief={brief}
             busy={busy}
+            locale={locale}
             onCancel={() => setMergeDialogOpen(false)}
             onConfirm={() => { void handleSignoff('merge_to_base', true); }}
           />
@@ -530,6 +538,8 @@ export function SliceReviewDeliveryPanel({
   item: WorkItemRecord;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getExecutionAndDeliveryCopy(locale).reviewDelivery;
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === workItemNodeId(item.id))?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
@@ -559,7 +569,7 @@ export function SliceReviewDeliveryPanel({
         autoEmitBrief: true,
       });
       applyPhytorySnapshot(res.snapshot);
-      notify(res.review.fused ? 'error' : 'success', res.review.fused ? '单票刹车 2 触发 2 轮熔断' : '单票刹车 2 通过，已产出交付摘要');
+      notify(res.review.fused ? 'error' : 'success', res.review.fused ? copy.notifySliceB2Fused : copy.notifySliceB2Pass);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -571,8 +581,8 @@ export function SliceReviewDeliveryPanel({
     <div className="wb-slice-b23-panel nodrag nopan" data-slice-b23-panel={item.id}>
       {isEarlyHumanGate ? (
         <div className="wb-exec-gate-box wb-exec-gate-box--user-skill" data-slice-human-gate-brake3={item.id}>
-          <div className="wb-exec-gate-title">高风险切片提前停在刹车 3（require_human_gate: true）</div>
-          <div className="wb-exec-gate-desc">该切片已通过刹车 1，按 Frontmatter 声明提前交由人工检查并签收。</div>
+          <div className="wb-exec-gate-title">{copy.earlyGateTitle}</div>
+          <div className="wb-exec-gate-desc">{copy.earlyGateDesc}</div>
         </div>
       ) : null}
 
@@ -587,7 +597,7 @@ export function SliceReviewDeliveryPanel({
             void handleRunSliceBrake2();
           }}
         >
-          {busy ? '双轴复核中…' : '单票运行刹车 2 /code-review'}
+          {busy ? copy.sliceRunningBrake2 : copy.sliceRunBrake2Btn}
         </button>
       ) : null}
 
@@ -618,6 +628,8 @@ export function DeliveryBriefDrawerPanel({
   workspaceId: string | null;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getExecutionAndDeliveryCopy(locale).reviewDelivery;
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const latestBriefSlugByTarget = usePhytoryReviewDeliveryStore((state) => state.latestBriefSlugByTarget);
@@ -650,7 +662,7 @@ export function DeliveryBriefDrawerPanel({
   }, [workspaceId, resolvedSlug, brief, briefError, loadBriefBySlug]);
 
   if (!resolvedSlug) {
-    return <div className="wb-brief-muted">当前节点尚未关联交付证据摘要。</div>;
+    return <div className="wb-brief-muted">{copy.drawerEmpty}</div>;
   }
 
   if (briefError && !brief) {
@@ -684,7 +696,7 @@ export function DeliveryBriefDrawerPanel({
               },
               node.id,
             );
-            notify('success', `已将交付证据摘要「${brief.slug}」钉到画布工作档`);
+            notify('success', copy.notifyBriefPinned(brief.slug));
           },
         } : {})}
       />

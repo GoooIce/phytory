@@ -10,6 +10,7 @@ import type {
   WorkItemKind,
   WorkItemState,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import type { WorkbenchLocale } from './settings.ts';
 
 export interface ManualTriageOverrideResult {
   /** Manual state overrides are NEVER blocked (Ticket #38 AC #2). */
@@ -32,6 +33,7 @@ export function evaluateManualTriageStateOverride(
     triageMeta?: TriageItemMeta | null;
   },
   nextState: WorkItemState,
+  locale: WorkbenchLocale = 'zh',
 ): ManualTriageOverrideResult {
   if (item.kind !== 'triage') {
     return { allowImmediate: true, showMissingBriefHint: false, message: null };
@@ -45,7 +47,9 @@ export function evaluateManualTriageStateOverride(
   return {
     allowImmediate: true,
     showMissingBriefHint: true,
-    message: '已切换分诊状态；当前接诊单还缺少结构化 Brief，是否顺手补全？',
+    message: locale === 'en'
+      ? 'Triage state updated; this item is still missing a structured Brief. Fill it in now?'
+      : '已切换分诊状态；当前接诊单还缺少结构化 Brief，是否顺手补全？',
   };
 }
 

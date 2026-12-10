@@ -47,6 +47,8 @@ import {
   usePhytoryReviewDeliveryStore,
 } from '../lib/phytory-review-delivery.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
+import { getExecutionAndDeliveryCopy } from '../lib/canvas-specialty-i18n.ts';
+import type { WorkbenchLocale } from '../lib/settings.ts';
 import { useWorkbench } from '../store.ts';
 import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
@@ -54,23 +56,8 @@ import type { WorkbenchCardProps } from './types.ts';
 
 export type DeliveryBriefVariant = 'compact' | 'drawer' | 'canvas';
 
-const VIEW_KIND_LABELS: Record<string, string> = {
-  file_tree: '文件树',
-  call_tree: '调用树',
-  component_tree: '组件树',
-  mermaid: 'Mermaid',
-  diff: '核心差异',
-  pseudocode: '关键伪代码',
-};
-
-const POINTER_KIND_LABELS: Record<string, string> = {
-  evidence_record: '冻结 EvidenceRecord',
-  analysis_chart: 'analysis-chart/1',
-  workspace_file: '工作区文件',
-  external_url: '外部只读引用',
-};
-
 interface DeliveryBriefHostContextValue {
+  locale: WorkbenchLocale;
   variant: DeliveryBriefVariant;
   slug: string;
   relativePath: string;
@@ -85,12 +72,13 @@ interface DeliveryBriefHostContextValue {
 }
 
 const DeliveryBriefHostContext = createContext<DeliveryBriefHostContextValue>({
+  locale: 'zh',
   variant: 'compact',
   slug: '',
   relativePath: '',
   signedOff: false,
   rawMarkdown: '',
-  validation: { ok: false, errors: ['未初始化交付摘要'] },
+  validation: { ok: false, errors: [getExecutionAndDeliveryCopy('zh').brief.uninitializedError] },
 });
 
 const unitSchema = z.object({}).strict();
@@ -123,12 +111,13 @@ function makeDeliveryBriefCatalog() {
         const brief = useSurfaceValue<ValidatedDeliveryBrief>(context.dataModel, '/brief');
         const host = useContext(DeliveryBriefHostContext);
         if (!brief) return null;
+        const copy = getExecutionAndDeliveryCopy(host.locale).brief;
         const doorClass = brief.merge_danger.door_type === 'one-way'
           ? 'wb-brief-door--one-way'
           : 'wb-brief-door--two-way';
         const doorText = brief.merge_danger.door_type === 'one-way'
-          ? '单向门 one-way'
-          : '双向门 two-way';
+          ? copy.doorOneWay
+          : copy.doorTwoWay;
 
         return (
           <header className="wb-brief-head">
@@ -139,20 +128,20 @@ function makeDeliveryBriefCatalog() {
               </span>
               {host.signedOff ? (
                 <span className="wb-brief-badge wb-brief-badge--signed" data-brief-signed-off="true">
-                  已签收结案
+                  {copy.signedOff}
                 </span>
               ) : (
                 <span className="wb-brief-badge wb-brief-badge--pending" data-brief-signed-off="false">
-                  刹车 3 待签收
+                  {copy.pendingSignoff}
                 </span>
               )}
             </div>
             <div className="wb-brief-head-meta">
-              <span>{brief.target_kind === 'spec' ? '规格' : '切片'} {brief.target_id}</span>
-              <span>· 刹车 1 {brief.brake_status.brake1}</span>
-              <span>· 刹车 2 {brief.brake_status.brake2}（{brief.brake_status.brake2_rounds}/2 轮）</span>
+              <span>{brief.target_kind === 'spec' ? copy.targetKindSpec : copy.targetKindSlice} {brief.target_id}</span>
+              <span>{copy.brake1Meta(brief.brake_status.brake1)}</span>
+              <span>{copy.brake2Meta(brief.brake_status.brake2, brief.brake_status.brake2_rounds)}</span>
               {brief.git_delivery.integration_branch ? (
-                <span>· 分支 <code>{brief.git_delivery.integration_branch}</code></span>
+                <span>{copy.branchMeta}<code>{brief.git_delivery.integration_branch}</code></span>
               ) : null}
             </div>
             <div className="wb-brief-actions nodrag nopan">
@@ -165,7 +154,7 @@ function makeDeliveryBriefCatalog() {
                   host.onCopyPr?.(renderExternalPrBodyMarkdown(brief));
                 }}
               >
-                复制 PR 正文
+                {copy.copyPrBtn}
               </button>
               {host.variant !== 'drawer' && host.onOpenDrawer ? (
                 <button
@@ -177,7 +166,7 @@ function makeDeliveryBriefCatalog() {
                     host.onOpenDrawer?.();
                   }}
                 >
-                  抽屉精读
+                  {copy.openDrawerBtn}
                 </button>
               ) : null}
               {host.variant !== 'canvas' && host.onPinToCanvas ? (
@@ -190,7 +179,7 @@ function makeDeliveryBriefCatalog() {
                     host.onPinToCanvas?.();
                   }}
                 >
-                  钉到画布展开
+                  {copy.pinCanvasBtn}
                 </button>
               ) : null}
             </div>
@@ -205,7 +194,8 @@ function makeDeliveryBriefCatalog() {
         const brief = useSurfaceValue<ValidatedDeliveryBrief>(context.dataModel, '/brief');
         const host = useContext(DeliveryBriefHostContext);
         if (!brief) return null;
-        const viewLabel = VIEW_KIND_LABELS[brief.summary.view_kind] ?? brief.summary.view_kind;
+        const { viewKindLabels } = getExecutionAndDeliveryCopy(host.locale);
+        const viewLabel = viewKindLabels[brief.summary.view_kind] ?? brief.summary.view_kind;
 
         return (
           <div className="wb-brief-section" data-brief-section="summary">
@@ -239,6 +229,8 @@ function makeDeliveryBriefCatalog() {
         const brief = useSurfaceValue<ValidatedDeliveryBrief>(context.dataModel, '/brief');
         const host = useContext(DeliveryBriefHostContext);
         if (!brief) return null;
+        const { brief: copy, pointerKindLabels } = getExecutionAndDeliveryCopy(host.locale);
+        const colon = host.locale === 'en' ? ': ' : '：';
         const { grade_s, grade_a, research_comparison, pointers } = brief.evidence;
 
         return (
@@ -247,10 +239,10 @@ function makeDeliveryBriefCatalog() {
               <h4>② Evidence</h4>
               <div className="wb-brief-chip-row">
                 <span className="wb-brief-chip wb-brief-chip--grade-s" data-brief-grade-s-count={String(grade_s.length)}>
-                  S 级 {grade_s.length}
+                  {copy.gradeSChip(grade_s.length)}
                 </span>
                 <span className="wb-brief-chip wb-brief-chip--grade-a" data-brief-grade-a-count={String(grade_a.length)}>
-                  A 级 {grade_a.length}
+                  {copy.gradeAChip(grade_a.length)}
                 </span>
               </div>
             </div>
@@ -259,27 +251,27 @@ function makeDeliveryBriefCatalog() {
               <div className="wb-brief-evidence-groups">
                 {grade_s.length > 0 ? (
                   <div className="wb-brief-subblock">
-                    <div className="wb-brief-subtitle">S 级前后截图 / 交互实测</div>
+                    <div className="wb-brief-subtitle">{copy.gradeSHeading}</div>
                     <ul className="wb-brief-list">
                       {grade_s.map((ev) => (
                         <li key={ev.id}>
-                          <strong>{ev.label}</strong>：{ev.detail}
+                          <strong>{ev.label}</strong>{colon}{ev.detail}
                           {ev.workspace_path ? <code> ({ev.workspace_path})</code> : null}
                         </li>
                       ))}
                     </ul>
                   </div>
                 ) : (
-                  <div className="wb-brief-muted">S 级截图证据：未附带（已显式标注）</div>
+                  <div className="wb-brief-muted">{copy.gradeSMissing}</div>
                 )}
 
                 {grade_a.length > 0 ? (
                   <div className="wb-brief-subblock">
-                    <div className="wb-brief-subtitle">A 级确定性测试与脚本输出</div>
+                    <div className="wb-brief-subtitle">{copy.gradeAHeading}</div>
                     <ul className="wb-brief-list">
                       {grade_a.map((ev) => (
                         <li key={ev.id}>
-                          <strong>{ev.label}</strong>：{ev.detail}
+                          <strong>{ev.label}</strong>{colon}{ev.detail}
                           {ev.command ? <code> · {ev.command}</code> : null}
                         </li>
                       ))}
@@ -289,15 +281,15 @@ function makeDeliveryBriefCatalog() {
 
                 {research_comparison && (research_comparison.metric_changes.length > 0 || research_comparison.chart_before_after.length > 0) ? (
                   <div className="wb-brief-subblock" data-brief-research-comparison="">
-                    <div className="wb-brief-subtitle">科研指标与前后图表对比</div>
+                    <div className="wb-brief-subtitle">{copy.researchComparisonHeading}</div>
                     {research_comparison.metric_changes.length > 0 ? (
                       <table className="wb-brief-metric-table">
                         <thead>
                           <tr>
-                            <th>指标</th>
-                            <th>变更前</th>
-                            <th>变更后</th>
-                            <th>差值</th>
+                            <th>{copy.colMetric}</th>
+                            <th>{copy.colBefore}</th>
+                            <th>{copy.colAfter}</th>
+                            <th>{copy.colDelta}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -316,7 +308,7 @@ function makeDeliveryBriefCatalog() {
                       <ul className="wb-brief-list">
                         {research_comparison.chart_before_after.map((c, idx) => (
                           <li key={idx}>
-                            <strong>{c.label}</strong>：<code>{c.before_ref}</code> → <code>{c.after_ref}</code>
+                            <strong>{c.label}</strong>{colon}<code>{c.before_ref}</code> → <code>{c.after_ref}</code>
                           </li>
                         ))}
                       </ul>
@@ -335,15 +327,15 @@ function makeDeliveryBriefCatalog() {
                     className={`wb-brief-pointer-btn wb-brief-pointer-btn--${ptr.kind}`}
                     data-brief-pointer-kind={ptr.kind}
                     data-brief-pointer-id={ptr.id}
-                    title={`只读跳转：${ptr.ref}`}
+                    title={copy.pointerJumpTooltip(ptr.ref)}
                     onClick={(event) => {
                       event.stopPropagation();
                       host.onJumpPointer?.(ptr);
                     }}
                   >
-                    <span>{POINTER_KIND_LABELS[ptr.kind] ?? ptr.kind}</span>
+                    <span>{pointerKindLabels[ptr.kind] ?? ptr.kind}</span>
                     <strong>{ptr.label}</strong>
-                    {ptr.frozen ? <span className="wb-brief-frozen-tag">只读冻结</span> : <span className="wb-brief-frozen-tag">只读</span>}
+                    {ptr.frozen ? <span className="wb-brief-frozen-tag">{copy.frozenTag}</span> : <span className="wb-brief-frozen-tag">{copy.readOnlyTag}</span>}
                   </button>
                 ))}
               </div>
@@ -359,6 +351,7 @@ function makeDeliveryBriefCatalog() {
         const brief = useSurfaceValue<ValidatedDeliveryBrief>(context.dataModel, '/brief');
         const host = useContext(DeliveryBriefHostContext);
         if (!brief) return null;
+        const copy = getExecutionAndDeliveryCopy(host.locale).brief;
         const { door_type, rationale, rollback_plan, blast_radius } = brief.merge_danger;
 
         return (
@@ -366,38 +359,38 @@ function makeDeliveryBriefCatalog() {
             <div className="wb-brief-section-head">
               <h4>③ Merge Danger</h4>
               <span className={`wb-brief-door ${door_type === 'one-way' ? 'wb-brief-door--one-way' : 'wb-brief-door--two-way'}`}>
-                {door_type === 'one-way' ? '单向门 one-way' : '双向门 two-way'}
+                {door_type === 'one-way' ? copy.doorOneWay : copy.doorTwoWay}
               </span>
             </div>
             <p className="wb-brief-blast-summary" data-brief-blast-summary="">
-              <strong>影响半径：</strong>{blast_radius.summary}
+              <strong>{copy.blastRadiusPrefix}</strong>{blast_radius.summary}
             </p>
             {host.variant !== 'compact' ? (
               <div className="wb-brief-danger-details">
-                <div><strong>判断依据：</strong>{rationale}</div>
-                <div><strong>回退方案：</strong>{rollback_plan}</div>
+                <div><strong>{copy.rationalePrefix}</strong>{rationale}</div>
+                <div><strong>{copy.rollbackPrefix}</strong>{rollback_plan}</div>
                 {blast_radius.engineering_consumers.length > 0 ? (
                   <div data-brief-blast-engineering="">
-                    <strong>工程消费方：</strong>
-                    {blast_radius.engineering_consumers.join('、')}
+                    <strong>{copy.engConsumersPrefix}</strong>
+                    {blast_radius.engineering_consumers.join(copy.listSep)}
                   </div>
                 ) : null}
                 {blast_radius.downstream_claims.length > 0 ? (
                   <div data-brief-blast-claims="">
-                    <strong>下游论文主张：</strong>
-                    {blast_radius.downstream_claims.join('、')}
+                    <strong>{copy.claimsPrefix}</strong>
+                    {blast_radius.downstream_claims.join(copy.listSep)}
                   </div>
                 ) : null}
                 {blast_radius.downstream_charts.length > 0 ? (
                   <div data-brief-blast-charts="">
-                    <strong>下游图表：</strong>
-                    {blast_radius.downstream_charts.join('、')}
+                    <strong>{copy.chartsPrefix}</strong>
+                    {blast_radius.downstream_charts.join(copy.listSep)}
                   </div>
                 ) : null}
                 {blast_radius.analysis_scripts.length > 0 ? (
                   <div data-brief-blast-scripts="">
-                    <strong>关联分析脚本：</strong>
-                    {blast_radius.analysis_scripts.join('、')}
+                    <strong>{copy.scriptsPrefix}</strong>
+                    {blast_radius.analysis_scripts.join(copy.listSep)}
                   </div>
                 ) : null}
               </div>
@@ -411,8 +404,9 @@ function makeDeliveryBriefCatalog() {
       { name: 'InvalidDeliveryBriefFallback', schema: unitSchema },
       () => {
         const host = useContext(DeliveryBriefHostContext);
+        const copy = getExecutionAndDeliveryCopy(host.locale).brief;
         const errors = host.validation.ok ? [] : host.validation.errors;
-        const fallbackMd = buildDeliveryBriefFallbackMarkdown(null, host.rawMarkdown);
+        const fallbackMd = buildDeliveryBriefFallbackMarkdown(null, host.rawMarkdown, host.locale);
 
         return (
           <div
@@ -421,7 +415,7 @@ function makeDeliveryBriefCatalog() {
             role="alert"
           >
             <div className="wb-brief-fallback-banner">
-              <strong>delivery-brief/1 校验未通过 · 已 fail-closed 降级展示原始 Markdown</strong>
+              <strong>{copy.fallbackBanner}</strong>
               {errors.length > 0 ? (
                 <ul className="wb-brief-fallback-errors" data-delivery-brief-errors="">
                   {errors.slice(0, 4).map((err, idx) => (
@@ -463,6 +457,8 @@ export function DeliveryBriefCopilotSurface({
   onOpenDrawer?: () => void;
   onPinToCanvas?: () => void;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getExecutionAndDeliveryCopy(locale).brief;
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const focusNode = useWorkbench((state) => state.focusNode);
   const select = useWorkbench((state) => state.select);
@@ -532,8 +528,8 @@ export function DeliveryBriefCopilotSurface({
 
   const handleCopyPr = (prText: string) => {
     void writeClipboardText(prText)
-      .then(() => notify('success', '已复制 Show-Me 外部 PR 正文到剪贴板'))
-      .catch(() => notify('info', '未能写入系统剪贴板，请直接从交付摘要正文复制'));
+      .then(() => notify('success', copy.notifyCopiedPr))
+      .catch(() => notify('info', copy.notifyCopyPrFallback));
   };
 
   const handleJumpPointer = (pointer: DeliveryEvidencePointer) => {
@@ -542,9 +538,9 @@ export function DeliveryBriefCopilotSurface({
       if (recordNode) {
         select(recordNode.id);
         focusNode(recordNode.id, { savedEvidence: true });
-        notify('info', `已定位冻结 EvidenceRecord 节点：${pointer.id}`);
+        notify('info', copy.notifyLocatedEvidence(pointer.id));
       } else {
-        notify('info', `冻结 EvidenceRecord 指针：${pointer.id}`);
+        notify('info', copy.notifyEvidencePointer(pointer.id));
       }
       return;
     }
@@ -559,25 +555,26 @@ export function DeliveryBriefCopilotSurface({
       if (chartNode) {
         select(chartNode.id);
         focusNode(chartNode.id);
-        notify('info', `已定位只读 analysis-chart/1 节点：${pointer.label}`);
+        notify('info', copy.notifyLocatedChart(pointer.label));
       } else {
-        notify('info', `只读图表指针 ${pointer.ref}（${pointer.label}）`);
+        notify('info', copy.notifyChartPointer(pointer.ref, pointer.label));
       }
       return;
     }
     if (pointer.kind === 'workspace_file' && phytoryWorkspaceId) {
       void openPhytoryWorkspaceFile(phytoryWorkspaceId, pointer.ref)
         .then((res) => {
-          notify('info', res.opened ? `已打开只读指针文件：${res.relativePath}` : `文件位于：${res.relativePath}`);
+          notify('info', res.opened ? copy.notifyOpenedFile(res.relativePath) : copy.notifyFileLocation(res.relativePath));
         })
-        .catch(() => notify('info', `只读文件指针：${pointer.ref}`));
+        .catch(() => notify('info', copy.notifyFilePointer(pointer.ref)));
       return;
     }
-    notify('info', `只读指针：${pointer.ref}`);
+    notify('info', copy.notifyGenericPointer(pointer.ref));
   };
 
   const hostValue = useMemo<DeliveryBriefHostContextValue>(
     () => ({
+      locale,
       variant,
       slug: effectiveSlug,
       relativePath: effectivePath,
@@ -591,13 +588,13 @@ export function DeliveryBriefCopilotSurface({
       onJumpPointer: handleJumpPointer,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [variant, effectiveSlug, effectivePath, effectiveSignedOff, effectiveSignoffAction, effectiveMarkdown, validation, onOpenDrawer, onPinToCanvas],
+    [locale, variant, effectiveSlug, effectivePath, effectiveSignedOff, effectiveSignoffAction, effectiveMarkdown, validation, onOpenDrawer, onPinToCanvas],
   );
 
   if (!surface) {
     return (
       <div className="wb-brief-fallback" data-delivery-brief-fallback="raw-markdown">
-        <SafeMarkdownView text={buildDeliveryBriefFallbackMarkdown(effectivePayload, effectiveMarkdown)} />
+        <SafeMarkdownView text={buildDeliveryBriefFallbackMarkdown(effectivePayload, effectiveMarkdown, locale)} />
       </div>
     );
   }
@@ -614,6 +611,8 @@ export function DeliveryBriefCopilotSurface({
  */
 export function PinnedDeliveryBriefNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getExecutionAndDeliveryCopy(locale).brief;
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const select = useWorkbench((state) => state.select);
   const loadBriefBySlug = usePhytoryReviewDeliveryStore((state) => state.loadBriefBySlug);
@@ -652,12 +651,12 @@ export function PinnedDeliveryBriefNodeCard({ id, data, selected }: WorkbenchCar
           title={title}
           summary={brief?.payload?.summary.headline ?? relPath}
           status={brief?.signedOff ? 'done' : 'waiting'}
-          statusLabel={brief?.signedOff ? '已签收' : '待签收'}
+          statusLabel={brief?.signedOff ? copy.overviewSignedOff : copy.overviewPending}
         />
       ) : (
         <div className="wb-delivery-canvas-card">
           <div className="wb-delivery-canvas-drag drag-handle">
-            <span>交付证据摘要 · 画布工作档</span>
+            <span>{copy.canvasDragLabel}</span>
             <code>{relPath}</code>
           </div>
           <DeliveryBriefCopilotSurface

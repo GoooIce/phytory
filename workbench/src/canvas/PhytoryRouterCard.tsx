@@ -7,10 +7,12 @@ import { NODE_WIDTH } from '../lib/graph.ts';
 import { createPhytoryWorkItem } from '../lib/phytory-work-client.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
+import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../store.ts';
 
 function spawnPrefilledRightThoughtNode(sourceNodeId: string, entry: PhytoryRouteEntry): string | null {
   const state = useWorkbench.getState();
+  const copy = getCollabAndGatesCopy(state.locale).router;
   const projectId = state.projectId;
   if (!projectId || state.readOnly || state.presentation || state.switchingProject) return null;
   const source = state.nodes.find((n) => n.id === sourceNodeId);
@@ -19,7 +21,7 @@ function spawnPrefilledRightThoughtNode(sourceNodeId: string, entry: PhytoryRout
   const newId = `thought-route-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
   const pointerSummary = entry.contextPointers.length > 0
-    ? `\n\n上下文指针：${entry.contextPointers.map((p) => `${p.label} (${p.ref})`).join('；')}`
+    ? `${copy.contextPointersPrefix}${entry.contextPointers.map((p) => `${p.label} (${p.ref})`).join(copy.contextPointersSep)}`
     : '';
   const draftText = `/${entry.skill} ${entry.prefillPrompt}${pointerSummary}`;
   const workspaceId = source.data.questionDraft?.workspaceId
@@ -152,6 +154,7 @@ export async function activatePhytoryRouteEntry(
   entry: PhytoryRouteEntry,
 ): Promise<void> {
   const wb = useWorkbench.getState();
+  const copy = getCollabAndGatesCopy(wb.locale).router;
   const source = wb.nodes.find((n) => n.id === nodeId);
   if (wb.readOnly || wb.presentation || wb.switchingProject || source?.data.archived) return;
 
@@ -164,8 +167,8 @@ export async function activatePhytoryRouteEntry(
       wb.openWorkspaceInitPrompt({
         command: `/${entry.skill}`,
         reason: !wsId
-          ? '创建或打开本地工作项需要先绑定本地工作区目录。'
-          : '当前工作区尚未初始化 .phytory/ 真源目录，请先完成初始化。',
+          ? copy.needBindWorkspaceReason
+          : copy.needInitWorkspaceReason,
         pendingText: `/${entry.skill} ${entry.prefillPrompt}`,
         sourceNodeId: nodeId,
       });
@@ -178,7 +181,7 @@ export async function activatePhytoryRouteEntry(
       ensureProvenanceEdge(nodeId, targetId);
       wb.select(targetId);
       wb.focusNode(targetId);
-      wb.notify('success', `已定位工作项投影节点 ${entry.workItemId} 并连出溯源引用边。`);
+      wb.notify('success', copy.notifyLocatedWorkItem(entry.workItemId));
       return;
     }
 
@@ -187,7 +190,7 @@ export async function activatePhytoryRouteEntry(
     const pointerLines = entry.contextPointers.map((p) => `- ${p.label}: \`${p.ref}\``);
     const bodyParts = [
       entry.prefillPrompt,
-      ...(pointerLines.length > 0 ? ['', '## 上下文指针', ...pointerLines] : []),
+      ...(pointerLines.length > 0 ? ['', copy.contextPointersHeading, ...pointerLines] : []),
     ];
     const created = await createPhytoryWorkItem(wsId, {
       kind: workKind,
@@ -204,14 +207,14 @@ export async function activatePhytoryRouteEntry(
     ensureProvenanceEdge(nodeId, targetId);
     latestWb.select(targetId);
     latestWb.focusNode(targetId);
-    latestWb.notify('success', `已创建工作项「${created.item.title}」并连出非阻塞溯源引用边。`);
+    latestWb.notify('success', copy.notifyCreatedWorkItem(created.item.title));
     return;
   }
 
   // Research-action or non-work-item methodology entry -> spawn prefilled Thought Node on the right
   const spawnedId = spawnPrefilledRightThoughtNode(nodeId, entry);
   if (spawnedId) {
-    wb.notify('success', `已在右侧派生预填思维节点（/${entry.skill}）。`);
+    wb.notify('success', copy.notifySpawnedThought(entry.skill));
   }
 }
 
@@ -226,6 +229,8 @@ export function PhytoryRouterCard({
   variant?: 'compact' | 'drawer';
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getCollabAndGatesCopy(locale).router;
   const storeReadOnly = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
   const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
@@ -247,13 +252,13 @@ export function PhytoryRouterCard({
   return (
     <section
       className={`wb-route-card wb-route-card--${variant} nodrag nopan`}
-      aria-label="禾络技能路由动作卡"
+      aria-label={copy.ariaLabel}
       data-phytory-route-card={nodeId}
       onClick={(event) => event.stopPropagation()}
     >
       <div className="wb-route-card-head">
-        <strong className="wb-route-card-title">/ask-phytory 直达入口</strong>
-        <span className="wb-route-card-count">{card.entries.length} 个推荐方向</span>
+        <strong className="wb-route-card-title">{copy.title}</strong>
+        <span className="wb-route-card-count">{copy.entryCount(card.entries.length)}</span>
       </div>
       <p className="wb-route-card-summary">{card.summary}</p>
       <div className="wb-route-card-entries">
@@ -270,7 +275,7 @@ export function PhytoryRouterCard({
               <div className="wb-route-entry-top">
                 <code className="wb-route-entry-skill">/{entry.skill}</code>
                 <span className={`wb-route-role-badge is-${entry.role}`}>
-                  {entry.role === 'methodology' ? '方法论编排' : '科研专项'}
+                  {entry.role === 'methodology' ? copy.roleMethodology : copy.roleResearchAction}
                 </span>
                 <button
                   type="button"
@@ -279,7 +284,7 @@ export function PhytoryRouterCard({
                   disabled={readOnly || busySkill !== null}
                   onClick={() => void handleEntryClick(entry)}
                 >
-                  {isBusy ? '处理中…' : entry.label}
+                  {isBusy ? copy.busyBtn : entry.label}
                 </button>
               </div>
               <p className="wb-route-entry-rationale">{entry.rationale}</p>
@@ -304,7 +309,7 @@ export function PhytoryRouterCard({
       {card.disambiguation ? (
         <aside className="wb-route-disambiguation" data-route-disambiguation="">
           <strong>
-            辨析 /{card.disambiguation.comparedSkills[0]} 与 /{card.disambiguation.comparedSkills[1]}：
+            {copy.disambiguationPrefix(card.disambiguation.comparedSkills[0], card.disambiguation.comparedSkills[1])}
           </strong>
           <span>{card.disambiguation.note}</span>
         </aside>

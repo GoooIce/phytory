@@ -12,15 +12,9 @@ import {
 } from '../lib/phytory-planning-client.ts';
 import { openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
 import { phytoryRegionFrameId } from '../lib/phytory-projection.ts';
+import { getWayfinderCopy } from '../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../store.ts';
 import { WayfinderToSpecInlinePanel } from './PhytorySpecHandoffPanel.tsx';
-
-const DECISION_TYPE_OPTIONS: ReadonlyArray<{ value: DecisionTicketType; label: string }> = [
-  { value: 'grilling', label: '拷问' },
-  { value: 'research', label: '调研' },
-  { value: 'prototype', label: '原型' },
-  { value: 'task', label: '任务' },
-];
 
 export function WayfinderOverviewHeader({
   region,
@@ -31,6 +25,8 @@ export function WayfinderOverviewHeader({
   tier: 'work' | 'overview';
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getWayfinderCopy(locale).map;
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
@@ -49,17 +45,17 @@ export function WayfinderOverviewHeader({
       >
         {region.destination ? (
           <span className="wb-wf-overview-dest" title={region.destination}>
-            目标：{region.destination}
+            {copy.overviewDestPrefix}{region.destination}
           </span>
         ) : null}
         <span className="wb-work-chip wb-work-chip--neutral">
-          已决 {Math.max(decisionsCount, region.resolvedCount)}/{region.totalCount}
+          {copy.overviewResolved(Math.max(decisionsCount, region.resolvedCount), region.totalCount)}
         </span>
         <span
           className={`wb-work-chip ${region.frontierCount > 0 ? 'wb-work-chip--frontier wb-wf-frontier-highlight' : 'wb-work-chip--neutral'}`}
           data-wayfinder-frontier-badge="overview"
         >
-          活跃前沿 {region.frontierCount}
+          {copy.activeFrontier(region.frontierCount)}
         </span>
         {handedOffSpecs.map((ptr) => (
           <span
@@ -68,7 +64,7 @@ export function WayfinderOverviewHeader({
             data-wayfinder-handed-spec-chip={ptr.specId}
             data-handed-spec-state={ptr.state}
           >
-            已交接规格：{ptr.title}（{ptr.state}）
+            {copy.handedSpecOverview(ptr.title, ptr.state)}
           </span>
         ))}
       </div>
@@ -85,19 +81,19 @@ export function WayfinderOverviewHeader({
         <div className="wb-frame-region-summary">
           {region.destination ? (
             <span className="wb-wf-destination" data-wayfinder-destination="">
-              <strong>终点目标：</strong>
+              <strong>{copy.destinationLabel}</strong>
               {region.destination}
             </span>
           ) : null}
           <span className="wb-work-chip wb-work-chip--neutral" data-wayfinder-decisions-count={String(decisionsCount)}>
-            已决指针 {decisionsCount} · 已决票 {region.resolvedCount}/{region.totalCount}
+            {copy.decisionsSummary(decisionsCount, region.resolvedCount, region.totalCount)}
           </span>
           <span
             className={`wb-work-chip ${region.frontierCount > 0 ? 'wb-work-chip--frontier wb-wf-frontier-highlight' : 'wb-work-chip--neutral'}`}
             data-wayfinder-frontier-badge="work"
             data-wayfinder-frontier-count={String(region.frontierCount)}
           >
-            活跃前沿 {region.frontierCount}
+            {copy.activeFrontier(region.frontierCount)}
           </span>
           {handedOffSpecs.map((ptr) => (
             <button
@@ -106,13 +102,13 @@ export function WayfinderOverviewHeader({
               className="wb-wf-handed-spec-chip nopan"
               data-wayfinder-handed-spec-chip={ptr.specId}
               data-handed-spec-state={ptr.state}
-              title={`点击聚焦规格区域框：${ptr.relativePath}`}
+              title={copy.handedSpecTooltip(ptr.relativePath)}
               onClick={(event) => {
                 event.stopPropagation();
                 focusNode(phytoryRegionFrameId('spec', ptr.specSlug));
               }}
             >
-              已交接规格 · {ptr.title} ({ptr.state})
+              {copy.handedSpecBtn(ptr.title, ptr.state)}
             </button>
           ))}
           {!readOnly ? (
@@ -126,7 +122,7 @@ export function WayfinderOverviewHeader({
                 setToSpecOpen((prev) => !prev);
               }}
             >
-              {toSpecOpen ? '收起 /to-spec' : '/to-spec 冻结规格'}
+              {toSpecOpen ? copy.closeToSpec : copy.openToSpec}
             </button>
           ) : null}
         </div>
@@ -145,6 +141,9 @@ export function WayfinderBottomPanels({
   region: PhytoryRegionFrameMeta;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const wfCopy = getWayfinderCopy(locale);
+  const copy = wfCopy.map;
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
@@ -176,8 +175,8 @@ export function WayfinderBottomPanels({
       notify(
         'success',
         res.dispatchedJob
-          ? `已将迷雾毕业为调研决策票 ${res.ticket.id}，并加入 Fresh 子代理队列`
-          : `已将迷雾原子毕业为决策票 ${res.ticket.id}（${res.ticket.title}）`,
+          ? copy.notifyGraduatedDispatched(res.ticket.id)
+          : copy.notifyGraduated(res.ticket.id, res.ticket.title),
       );
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -195,7 +194,7 @@ export function WayfinderBottomPanels({
         fogItemId,
       });
       applyPhytorySnapshot(res.snapshot);
-      notify('info', '已将该迷雾条目原子移入「超出范围」');
+      notify('info', copy.notifyMovedOos);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -207,7 +206,7 @@ export function WayfinderBottomPanels({
     if (!phytoryWorkspaceId) return;
     try {
       const res = await openPhytoryWorkspaceFile(phytoryWorkspaceId, relativePath);
-      notify('info', res.opened ? `已请求打开调研报告：${res.relativePath}` : `调研报告路径：${res.absolutePath ?? res.relativePath}`);
+      notify('info', res.opened ? copy.notifyResearchOpened(res.relativePath) : copy.notifyResearchPath(res.absolutePath ?? res.relativePath));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     }
@@ -225,10 +224,10 @@ export function WayfinderBottomPanels({
         open={region.fogItems.length > 0}
       >
         <summary>
-          <span>迷雾区 · Not yet specified（{region.fogItems.length}）</span>
+          <span>{copy.fogSummary(region.fogItems.length)}</span>
         </summary>
         {region.fogItems.length === 0 ? (
-          <p className="wb-wf-empty-note">当前探索地图已清空全部迷雾。</p>
+          <p className="wb-wf-empty-note">{copy.fogEmpty}</p>
         ) : (
           <ul className="wb-wf-fog-list">
             {region.fogItems.map((item) => {
@@ -241,7 +240,7 @@ export function WayfinderBottomPanels({
                     <span className="wb-wf-fog-actions">
                       <select
                         className="wb-wf-type-select"
-                        aria-label={`选择「${item.text}」毕业后的决策票类型`}
+                        aria-label={copy.fogTypeAria(item.text)}
                         data-fog-type-select={item.id}
                         value={pickedType}
                         disabled={isBusy}
@@ -252,7 +251,7 @@ export function WayfinderBottomPanels({
                           }));
                         }}
                       >
-                        {DECISION_TYPE_OPTIONS.map((opt) => (
+                        {wfCopy.decisionTypeOptions.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
                           </option>
@@ -265,7 +264,7 @@ export function WayfinderBottomPanels({
                         disabled={isBusy}
                         onClick={() => void handleGraduate(item.id)}
                       >
-                        {isBusy ? '处理中…' : '毕业为决策票'}
+                        {isBusy ? copy.processing : copy.graduateBtn}
                       </button>
                       <button
                         type="button"
@@ -274,7 +273,7 @@ export function WayfinderBottomPanels({
                         disabled={isBusy}
                         onClick={() => void handleMoveToOutOfScope(item.id)}
                       >
-                        划入超出范围
+                        {copy.moveOosBtn}
                       </button>
                     </span>
                   ) : null}
@@ -290,10 +289,10 @@ export function WayfinderBottomPanels({
         data-wayfinder-oos-panel={region.slug}
       >
         <summary>
-          <span>超出范围 · Out of scope（{region.outOfScopeItems.length}）</span>
+          <span>{copy.oosSummary(region.outOfScopeItems.length)}</span>
         </summary>
         {region.outOfScopeItems.length === 0 ? (
-          <p className="wb-wf-empty-note">暂无超出范围条目。</p>
+          <p className="wb-wf-empty-note">{copy.oosEmpty}</p>
         ) : (
           <ul className="wb-wf-oos-list">
             {region.outOfScopeItems.map((item) => (
@@ -311,7 +310,7 @@ export function WayfinderBottomPanels({
           data-wayfinder-decisions-panel={region.slug}
         >
           <summary>
-            <span>已决指针 · Decisions so far（{decisionsSoFar.length}）</span>
+            <span>{copy.decisionsPanelSummary(decisionsSoFar.length)}</span>
           </summary>
           <ul className="wb-wf-decisions-list">
             {decisionsSoFar.map((entry) => (
@@ -325,7 +324,7 @@ export function WayfinderBottomPanels({
                     data-wayfinder-research-open={entry.researchPath}
                     onClick={() => void handleOpenResearch(entry.researchPath!)}
                   >
-                    打开调研报告
+                    {copy.openResearchBtn}
                   </button>
                 ) : null}
               </li>

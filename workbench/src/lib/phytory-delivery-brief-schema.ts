@@ -165,6 +165,7 @@ export function validateDeliveryBriefZod(raw: unknown): DeliveryBriefZodResult {
 export function buildDeliveryBriefFallbackMarkdown(
   rawPayload: unknown,
   rawMarkdown?: string | null,
+  locale: 'zh' | 'en' = 'zh',
 ): string {
   const trimmedMd = typeof rawMarkdown === 'string' ? rawMarkdown.trim() : '';
   if (trimmedMd.length > 0) {
@@ -173,9 +174,14 @@ export function buildDeliveryBriefFallbackMarkdown(
   if (typeof rawPayload === 'string' && rawPayload.trim().length > 0) {
     return rawPayload.trim();
   }
+  const heading = locale === 'en'
+    ? '### Raw payload snapshot (validation failed)'
+    : '### 原始载荷快照（校验未通过）';
   try {
-    return ['### 原始载荷快照（校验未通过）', '', '```json', JSON.stringify(rawPayload ?? null, null, 2), '```'].join('\n');
+    return [heading, '', '```json', JSON.stringify(rawPayload ?? null, null, 2), '```'].join('\n');
   } catch {
-    return '### 原始载荷快照（校验未通过）\n\n无法序列化该交付载荷。';
+    return locale === 'en'
+      ? `${heading}\n\nUnable to serialize this delivery payload.`
+      : `${heading}\n\n无法序列化该交付载荷。`;
   }
 }

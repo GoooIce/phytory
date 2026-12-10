@@ -20,20 +20,9 @@ import {
   usePhytoryExecutionStore,
 } from '../lib/phytory-execution.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
+import { getExecutionAndDeliveryCopy } from '../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../store.ts';
 import { SpecReviewDeliveryPanel } from './PhytoryReviewDeliveryPanel.tsx';
-
-const CHECK_STATUS_LABEL: Record<string, string> = {
-  pass: '通过',
-  fail: '失败',
-  not_run: '未触发',
-};
-
-const CONFLICT_ACTION_LABELS: Record<ConflictResolutionAction, string> = {
-  'top-level-session': '顶层会话消解',
-  'external-editor-reverify': '外部修改后重验',
-  rerun: '清理重跑',
-};
 
 export function SpecExecutionBar({
   region,
@@ -42,6 +31,9 @@ export function SpecExecutionBar({
   region: PhytoryRegionFrameMeta;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const execCopy = getExecutionAndDeliveryCopy(locale);
+  const copy = execCopy.execution;
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
@@ -66,8 +58,8 @@ export function SpecExecutionBar({
   }, [phytoryWorkspaceId, specRef, refreshWorkspaceRuns]);
 
   const banner = useMemo(
-    () => deriveSpecExecutionBannerModel(trackInfo, activeRun),
-    [trackInfo, activeRun],
+    () => deriveSpecExecutionBannerModel(trackInfo, activeRun, locale),
+    [trackInfo, activeRun, locale],
   );
 
   if (region.specState !== 'locked' || region.totalCount <= 0) return null;
@@ -80,10 +72,7 @@ export function SpecExecutionBar({
         trackMode,
       });
       applyPhytorySnapshot(res.snapshot);
-      notify(
-        'success',
-        `已启动 /implement-spec 按前沿顺序执行（${res.run.track === 'git-worktree' ? `集成分支 ${res.run.integrationBranch}` : '非 Git 沙箱 cwd'}）`,
-      );
+      notify('success', copy.notifyStarted(res.run.track, res.run.integrationBranch));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -97,7 +86,7 @@ export function SpecExecutionBar({
     try {
       const res = await cleanupExecutionRun(phytoryWorkspaceId, banner.runId);
       applyPhytorySnapshot(res.snapshot);
-      notify('info', '已清理临时 worktree/沙箱目录');
+      notify('info', copy.notifyCleaned);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -117,7 +106,7 @@ export function SpecExecutionBar({
         </span>
         {banner.integrationBranch ? (
           <span className="wb-exec-pill wb-exec-pill--branch" data-exec-integration-branch={banner.integrationBranch}>
-            分支：{banner.integrationBranch}
+            {copy.branchPrefix}{banner.integrationBranch}
           </span>
         ) : null}
 
@@ -125,7 +114,7 @@ export function SpecExecutionBar({
 
       {banner.showWindowsAclWarning && banner.windowsAclNotice ? (
         <div className="wb-exec-windows-warning" data-exec-windows-acl-warning="partial" role="alert">
-          <strong>Windows 隔离边界（partial）：</strong>
+          <strong>{copy.windowsAclHeading}</strong>
           <span>{banner.windowsAclNotice}</span>
         </div>
       ) : null}
@@ -133,16 +122,16 @@ export function SpecExecutionBar({
       {!readOnly ? (
         <div className="wb-exec-spec-controls">
           <label className="wb-exec-select-label">
-            <span>隔离轨：</span>
+            <span>{copy.trackLabel}</span>
             <select
               className="wb-exec-select"
               data-exec-track-select={region.slug}
               value={trackMode}
               onChange={(event) => setTrackMode(event.target.value as ExecutionTrackMode)}
             >
-              <option value="auto">自动识别双轨</option>
-              {trackInfo?.isGitRepo ? <option value="git-worktree">Git Worktree</option> : null}
-              <option value="non-git-sandbox">非 Git 沙箱 cwd</option>
+              <option value="auto">{copy.trackAuto}</option>
+              {trackInfo?.isGitRepo ? <option value="git-worktree">{copy.trackGit}</option> : null}
+              <option value="non-git-sandbox">{copy.trackNonGit}</option>
             </select>
           </label>
           <button
@@ -155,7 +144,7 @@ export function SpecExecutionBar({
               void handleStartSpecExecution();
             }}
           >
-            {busy ? '顺序执行中…' : '运行 /implement-spec 前沿'}
+            {busy ? copy.runningSpec : copy.runSpecBtn}
           </button>
           {banner.runId && banner.runStatus !== 'cleaned_up' ? (
             <button
@@ -168,7 +157,7 @@ export function SpecExecutionBar({
                 void handleCleanupRun();
               }}
             >
-              清理临时目录
+              {copy.cleanupBtn}
             </button>
           ) : null}
         </div>
@@ -176,18 +165,18 @@ export function SpecExecutionBar({
 
       {banner.runId ? (
         <div className="wb-exec-summary-chips" data-exec-run-summary={banner.runId}>
-          <span className="wb-exec-stat wb-exec-stat--ok">已合入 {banner.counts.merged}</span>
+          <span className="wb-exec-stat wb-exec-stat--ok">{copy.statMerged(banner.counts.merged)}</span>
           {banner.counts.pausedUserSkill > 0 ? (
-            <span className="wb-exec-stat wb-exec-stat--amber">待人工触发技能 {banner.counts.pausedUserSkill}</span>
+            <span className="wb-exec-stat wb-exec-stat--amber">{copy.statUserSkill(banner.counts.pausedUserSkill)}</span>
           ) : null}
           {banner.counts.pausedFuse > 0 ? (
-            <span className="wb-exec-stat wb-exec-stat--danger">2 轮熔断 {banner.counts.pausedFuse}</span>
+            <span className="wb-exec-stat wb-exec-stat--danger">{copy.statFuse(banner.counts.pausedFuse)}</span>
           ) : null}
           {banner.counts.pausedConflict > 0 ? (
-            <span className="wb-exec-stat wb-exec-stat--danger">局部冲突暂停 {banner.counts.pausedConflict}</span>
+            <span className="wb-exec-stat wb-exec-stat--danger">{copy.statConflict(banner.counts.pausedConflict)}</span>
           ) : null}
           {banner.counts.pausedTakeover > 0 ? (
-            <span className="wb-exec-stat wb-exec-stat--amber">顶层接管 {banner.counts.pausedTakeover}</span>
+            <span className="wb-exec-stat wb-exec-stat--amber">{copy.statTakeover(banner.counts.pausedTakeover)}</span>
           ) : null}
         </div>
       ) : null}
@@ -212,6 +201,9 @@ export function SliceExecutionStatus({
   isBlocked: boolean;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const execCopy = getExecutionAndDeliveryCopy(locale);
+  const copy = execCopy.execution;
   const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === workItemNodeId(item.id))?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
@@ -231,8 +223,8 @@ export function SliceExecutionStatus({
   const [busy, setBusy] = useState(false);
 
   const vm = useMemo(
-    () => deriveSliceExecutionViewModel(item, sliceState, run),
-    [item, sliceState, run],
+    () => deriveSliceExecutionViewModel(item, sliceState, run, locale),
+    [item, sliceState, run, locale],
   );
 
   const handleRunSingleSlice = async () => {
@@ -244,7 +236,7 @@ export function SliceExecutionStatus({
         branchMode,
       });
       applyPhytorySnapshot(res.snapshot);
-      notify('success', `切片 ${item.id} 已完成单票 /implement 调度`);
+      notify('success', copy.notifySingleDispatched(item.id));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -263,7 +255,7 @@ export function SliceExecutionStatus({
             branchMode: useSliceBranch ? 'slice-branch' : 'current',
           });
       applyPhytorySnapshot(res.snapshot);
-      notify('success', `已按人工点击在顶层 Fresh 会话触发 /${vm.awaitingUserSkill ?? vm.boundSkill}`);
+      notify('success', copy.notifyUserSkillTriggered(vm.awaitingUserSkill ?? vm.boundSkill ?? ''));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -277,7 +269,7 @@ export function SliceExecutionStatus({
     try {
       const res = await resolveSliceConflict(phytoryWorkspaceId, vm.runId, item.id, action);
       applyPhytorySnapshot(res.snapshot);
-      notify('info', `切片 ${item.id} 已执行冲突处理：${CONFLICT_ACTION_LABELS[action]}`);
+      notify('info', copy.notifyConflictResolved(item.id, execCopy.conflictActionLabels[action]));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -291,7 +283,7 @@ export function SliceExecutionStatus({
     try {
       const res = await resumePausedSlice(phytoryWorkspaceId, vm.runId, item.id);
       applyPhytorySnapshot(res.snapshot);
-      notify('info', `切片 ${item.id} 已重新进入顶层验证流程`);
+      notify('info', copy.notifyResumedFused(item.id));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -305,7 +297,7 @@ export function SliceExecutionStatus({
     try {
       const res = await rollbackNonGitSlice(phytoryWorkspaceId, vm.runId, item.id);
       applyPhytorySnapshot(res.snapshot);
-      notify('info', `已从合入前备份回滚切片 ${item.id}（恢复 ${res.restoredCount} 项，清理 ${res.removedCount} 项）`);
+      notify('info', copy.notifyRolledBack(item.id, res.restoredCount, res.removedCount));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -324,7 +316,7 @@ export function SliceExecutionStatus({
             data-slice-bound-skill={vm.boundSkill}
             data-slice-skill-policy={vm.isUserOnlySkill ? 'user-only' : 'composable'}
           >
-            /{vm.boundSkill} · {vm.isUserOnlySkill ? '仅人工触发' : '可组合调用'}
+            /{vm.boundSkill} · {vm.isUserOnlySkill ? copy.skillPolicyUserOnly : copy.skillPolicyComposable}
           </span>
         ) : null}
         {vm.dispatchLabel ? (
@@ -337,7 +329,7 @@ export function SliceExecutionStatus({
         ) : null}
         {vm.sandboxCwd ? (
           <span className="wb-exec-pill wb-exec-pill--non-git-sandbox" title={vm.sandboxCwd}>
-            沙箱 cwd
+            {copy.sandboxCwdPill}
           </span>
         ) : null}
       </div>
@@ -351,7 +343,7 @@ export function SliceExecutionStatus({
               checked={useSliceBranch}
               onChange={(event) => setUseSliceBranch(event.target.checked)}
             />
-            <span>单票独立分支</span>
+            <span>{copy.sliceBranchToggle}</span>
           </label>
           <button
             type="button"
@@ -363,7 +355,7 @@ export function SliceExecutionStatus({
               void handleRunSingleSlice();
             }}
           >
-            {busy ? '执行中…' : '执行 /implement'}
+            {busy ? copy.runningSlice : copy.runSliceBtn}
           </button>
         </div>
       ) : null}
@@ -371,10 +363,10 @@ export function SliceExecutionStatus({
       {vm.showUserOnlyGate && vm.awaitingUserSkill ? (
         <div className="wb-exec-gate-box wb-exec-gate-box--user-skill" data-slice-user-only-gate={vm.awaitingUserSkill}>
           <div className="wb-exec-gate-title">
-            人工门禁：等待手动触发 /{vm.awaitingUserSkill}
+            {copy.userOnlyGateTitle(vm.awaitingUserSkill)}
           </div>
           <div className="wb-exec-gate-desc">
-            该技能属于 <code>user-only</code> 科研专项技能，顺序执行到达此处时自动停住，不会静默运行。
+            {copy.userOnlyGateDescBefore}<code>user-only</code>{copy.userOnlyGateDescAfter}
           </div>
           {!readOnly ? (
             <button
@@ -387,7 +379,7 @@ export function SliceExecutionStatus({
                 void handleTriggerUserSkill();
               }}
             >
-              {busy ? '启动中…' : `点击人工触发 /${vm.awaitingUserSkill}`}
+              {busy ? copy.startingSkill : copy.triggerSkillBtn(vm.awaitingUserSkill)}
             </button>
           ) : null}
         </div>
@@ -400,7 +392,7 @@ export function SliceExecutionStatus({
           data-slice-brake1-status={vm.brake1Status ?? 'running'}
         >
           <div className="wb-exec-brake1-header">
-            <strong>刹车 1 · 确定性门禁</strong>
+            <strong>{copy.brake1Heading}</strong>
             {vm.brake1RoundLabel ? (
               <span className="wb-exec-round-pill" data-slice-brake1-round={vm.brake1RoundLabel}>
                 {vm.brake1RoundLabel}
@@ -418,7 +410,7 @@ export function SliceExecutionStatus({
                   data-brake1-check-status={chk.status}
                   title={chk.summary}
                 >
-                  {chk.name} · {CHECK_STATUS_LABEL[chk.status] ?? chk.status}
+                  {chk.name} · {execCopy.checkStatusLabels[chk.status] ?? chk.status}
                 </span>
               ))}
             </div>
@@ -428,7 +420,7 @@ export function SliceExecutionStatus({
 
       {vm.showFuseAlert ? (
         <div className="wb-exec-gate-box wb-exec-gate-box--danger" data-slice-fuse-alert={item.id} role="alert">
-          <div className="wb-exec-gate-title">待人工介入 · 刹车 1 已达 2 轮熔断上限</div>
+          <div className="wb-exec-gate-title">{copy.fuseTitle}</div>
           {vm.failureLogs.length > 0 ? (
             <pre className="wb-exec-log-pre" data-slice-fuse-logs={item.id}>
               {vm.failureLogs.join('\n')}
@@ -445,7 +437,7 @@ export function SliceExecutionStatus({
                 void handleResumeFused();
               }}
             >
-              人工修复后重跑刹车 1
+              {copy.resumeBrake1Btn}
             </button>
           ) : null}
         </div>
@@ -455,7 +447,7 @@ export function SliceExecutionStatus({
         <div className="wb-exec-gate-box wb-exec-gate-box--danger" data-slice-conflict-panel={item.id} role="alert">
           <div className="wb-exec-gate-title">{vm.conflictTitle}</div>
           <div className="wb-exec-gate-desc">
-            当前切片暂停，其余前沿切片等待。冲突清单：
+            {copy.conflictDesc}
           </div>
           <ul className="wb-exec-conflict-list" data-slice-conflict-files={vm.conflictFiles.join(',')}>
             {vm.conflictFiles.map((file) => (
@@ -476,7 +468,7 @@ export function SliceExecutionStatus({
                     void handleResolveConflict(action);
                   }}
                 >
-                  {CONFLICT_ACTION_LABELS[action]}
+                  {execCopy.conflictActionLabels[action]}
                 </button>
               ))}
             </div>
@@ -486,7 +478,7 @@ export function SliceExecutionStatus({
 
       {vm.showTakeoverBanner ? (
         <div className="wb-exec-gate-box wb-exec-gate-box--takeover" data-slice-takeover-banner={item.id}>
-          <div className="wb-exec-gate-title">已切回顶层交互会话等待接管</div>
+          <div className="wb-exec-gate-title">{copy.takeoverTitle}</div>
           {vm.takeoverReason ? <div className="wb-exec-gate-desc">{vm.takeoverReason}</div> : null}
           {!readOnly && vm.runId ? (
             <button
@@ -499,7 +491,7 @@ export function SliceExecutionStatus({
                 void handleResumeFused();
               }}
             >
-              确认后继续顶层执行
+              {copy.resumeTakeoverBtn}
             </button>
           ) : null}
         </div>
@@ -517,7 +509,7 @@ export function SliceExecutionStatus({
               void handleRollback();
             }}
           >
-            从合入前快照回滚
+            {copy.rollbackBtn}
           </button>
         </div>
       ) : null}

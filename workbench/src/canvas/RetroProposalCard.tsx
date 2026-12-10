@@ -3,8 +3,6 @@ import { Handle, Position } from '@xyflow/react';
 import {
   sortRetroProposalsBySeverity,
   type RetroProposalItem,
-  type RetroSeverity,
-  type RetroTargetKind,
 } from '../../../packages/workbench-protocols/src/phytory-retro-contract.mjs';
 import {
   applyPhytoryRetroApi,
@@ -17,33 +15,15 @@ import {
 } from '../lib/phytory-retro-client.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
+import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../store.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import type { WorkbenchCardProps } from './types.ts';
 
-const SEVERITY_LABELS: Record<RetroSeverity, string> = {
-  critical: '严重',
-  high: '高',
-  medium: '中',
-  low: '低',
-};
-
-const TARGET_KIND_LABELS: Record<RetroTargetKind, string> = {
-  check: '刹车 1 确定性门禁',
-  'check-entrypoint': '检查入口',
-  agents: 'AGENTS.md',
-  'coding-standards': 'CODING_STANDARDS.md',
-  glossary: 'GLOSSARY.md 术语表',
-  wiki: '工作区百科',
-  skill: '技能文档',
-  'git-hook': '本地 Git Hook',
-  'ci-config': 'CI 配置',
-};
-
-function proposalStatusLabel(prop: RetroProposalItem): string {
-  if (prop.applied) return '已原子回写';
-  if (prop.requiresSecondaryConfirmation) return '需边界确认';
-  return '待勾选';
+function proposalStatusLabel(prop: RetroProposalItem, copy: ReturnType<typeof getCollabAndGatesCopy>['retro']): string {
+  if (prop.applied) return copy.statusApplied;
+  if (prop.requiresSecondaryConfirmation) return copy.statusBoundary;
+  return copy.statusPending;
 }
 
 /**
@@ -57,6 +37,8 @@ function proposalStatusLabel(prop: RetroProposalItem): string {
  */
 export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getCollabAndGatesCopy(locale).retro;
   const payload = data.retroProposal as RetroProposalCardData | undefined;
   const storeReadOnly = useWorkbench((s) => s.readOnly);
   const presentation = useWorkbench((s) => s.presentation);
@@ -150,7 +132,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
       glossaryAuthMap,
     });
     if (reqPayload.approvedIds.length === 0) {
-      notify('info', '请先勾选至少 1 条复盘提案再执行回写。');
+      notify('info', copy.notifySelectFirst);
       return;
     }
 
@@ -167,22 +149,22 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
 
       // Clear checkmarks on applied items
       setCheckedMap((prev) => {
-        const copy = { ...prev };
+        const nextChecked = { ...prev };
         for (const item of res.applied) {
-          copy[item.id] = false;
+          nextChecked[item.id] = false;
         }
-        return copy;
+        return nextChecked;
       });
 
       if (res.applied.length > 0 && res.blocked.length === 0) {
-        notify('success', `已原子回写 ${res.applied.length} 条复盘提案；未勾选条目保持未改动。`);
+        notify('success', copy.notifyAppliedAll(res.applied.length));
       } else if (res.applied.length > 0 && res.blocked.length > 0) {
-        notify('info', `已回写 ${res.applied.length} 条提案，另有 ${res.blocked.length} 条需补充确认后才能写入。`);
+        notify('info', copy.notifyAppliedPartial(res.applied.length, res.blocked.length));
       } else if (res.blocked.length > 0) {
-        notify('error', `未执行写入：${res.blocked[0].error}`);
+        notify('error', copy.notifyBlocked(res.blocked[0].error));
       }
     } catch (error) {
-      notify('error', error instanceof Error ? error.message : '复盘提案回写失败');
+      notify('error', error instanceof Error ? error.message : copy.notifyApplyFailed);
     } finally {
       setBusyApply(false);
     }
@@ -196,7 +178,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
       setBrake1Result(res);
       notify(res.passed ? 'success' : 'error', res.summary);
     } catch (error) {
-      notify('error', error instanceof Error ? error.message : '刹车 1 只读沙箱校验失败');
+      notify('error', error instanceof Error ? error.message : copy.notifyBrake1Failed);
     } finally {
       setBusyVerify(false);
     }
@@ -214,7 +196,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
           icon="file"
           tone="note"
           title={report.title}
-          summary={`${proposals.length} 条提案 · 已回写 ${report.appliedIds.length}`}
+          summary={copy.overviewSummary(proposals.length, report.appliedIds.length)}
         />
         <Handle type="source" position={Position.Right} id="out" className="wb-handle wb-handle--anchor wb-handle--anchor-right" />
       </article>
@@ -233,27 +215,27 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
 
       <header className="wb-retro-head">
         <div className="wb-retro-head-badges">
-          <span className="wb-retro-badge wb-retro-badge--fresh">Fresh 只读复盘</span>
+          <span className="wb-retro-badge wb-retro-badge--fresh">{copy.badgeFresh}</span>
           <span className="wb-retro-badge wb-retro-badge--redact" data-retro-redaction-count={String(report.redaction.redactedCount)}>
-            日志脱敏 {report.redaction.redactedCount} 处
+            {copy.badgeRedacted(report.redaction.redactedCount)}
           </span>
           <span className="wb-retro-badge">
-            {report.isGitRepo ? 'Git 仓库' : '非 Git 目录'}
+            {report.isGitRepo ? copy.badgeGitRepo : copy.badgeNonGit}
           </span>
         </div>
         <h3 className="wb-retro-title">{report.title}</h3>
         <div className="wb-retro-artifact-path" data-retro-artifact-path="">
-          落盘：{report.artifactPath}
+          {copy.artifactPathPrefix}{report.artifactPath}
         </div>
       </header>
 
       <div className="wb-retro-policy-note">
-        仅对逐条勾选批准的提案执行原子回写；机械性检查优先落盘 <code>.phytory/checks/</code> 并接入刹车 1 只读沙箱，绝不静默改写 <code>.git/hooks/</code> 或全局配置。
+        {copy.policyBeforeChecks}<code>.phytory/checks/</code>{copy.policyBetween}<code>.git/hooks/</code>{copy.policyAfterHooks}
       </div>
 
       {proposals.length === 0 ? (
         <div className="wb-retro-empty" data-retro-empty="">
-          本次只读复盘未发现待沉淀的新提案。
+          {copy.emptyState}
         </div>
       ) : (
         <ul className="wb-retro-list" data-retro-proposal-list="">
@@ -283,17 +265,17 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
                       onChange={() => toggleChecked(prop.id)}
                     />
                     <span className={`wb-retro-sev wb-retro-sev--${prop.severity}`}>
-                      {SEVERITY_LABELS[prop.severity]}
+                      {copy.severityLabels[prop.severity]}
                     </span>
                     <span className="wb-retro-item-title">{prop.title}</span>
                   </label>
                   <span className={`wb-retro-status${prop.applied ? ' is-applied' : ''}`}>
-                    {proposalStatusLabel(prop)}
+                    {proposalStatusLabel(prop, copy)}
                   </span>
                 </div>
 
                 <div className="wb-retro-meta-row">
-                  <span className="wb-retro-kind-pill">{TARGET_KIND_LABELS[prop.targetKind] ?? prop.targetKind}</span>
+                  <span className="wb-retro-kind-pill">{copy.targetKindLabels[prop.targetKind] ?? prop.targetKind}</span>
                   <code className="wb-retro-target-path">{prop.targetPath}</code>
                   <button
                     type="button"
@@ -301,7 +283,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
                     data-retro-diff-toggle={prop.id}
                     onClick={() => setExpandedDiffs((prev) => ({ ...prev, [prop.id]: !prev[prop.id] }))}
                   >
-                    {isExpanded ? '收起 diff' : `查看 diff (+${prop.diff.addedCount}/-${prop.diff.removedCount})`}
+                    {isExpanded ? copy.hideDiffBtn : copy.showDiffBtn(prop.diff.addedCount, prop.diff.removedCount)}
                   </button>
                 </div>
 
@@ -318,11 +300,11 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
                           data-retro-secondary-confirm={prop.id}
                           onChange={() => toggleSecondary(prop.id)}
                         />
-                        <span>二次显式确认：允许修改当前 Git 仓库的 <code>{prop.targetPath}</code>（不改动全局配置）</span>
+                        <span>{copy.secondaryConfirmBefore}<code>{prop.targetPath}</code>{copy.secondaryConfirmAfter}</span>
                       </label>
                     ) : (
                       <span className="wb-retro-blocked-msg">
-                        非 Git 仓库禁止写入本地 Git Hook 或 CI 配置。
+                        {copy.nonGitHookBlocked}
                       </span>
                     )}
                   </div>
@@ -340,7 +322,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
                           data-retro-glossary-auth={prop.id}
                           onChange={() => toggleGlossaryAuth(prop.id)}
                         />
-                        <span>明确授权修订既有术语定义</span>
+                        <span>{copy.glossaryAuthLabel}</span>
                       </label>
                     ) : null}
                   </div>
@@ -371,8 +353,8 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
           onClick={() => void handleApplyChecked()}
         >
           {busyApply
-            ? '原子回写中…'
-            : `仅回写已勾选提案（${selectionSummary.checkedCount}/${proposals.length}）`}
+            ? copy.applyingBtn
+            : copy.applyBtn(selectionSummary.checkedCount, proposals.length)}
         </button>
         <button
           type="button"
@@ -381,7 +363,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
           disabled={busyVerify}
           onClick={() => void handleVerifyBrake1()}
         >
-          {busyVerify ? '沙箱校验中…' : '在刹车 1 只读沙箱试跑门禁'}
+          {busyVerify ? copy.verifyingBrake1Btn : copy.verifyBrake1Btn}
         </button>
       </div>
 

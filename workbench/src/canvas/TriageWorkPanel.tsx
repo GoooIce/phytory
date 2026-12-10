@@ -29,35 +29,8 @@ import {
   type TriageThoughtDraftSpec,
 } from '../lib/phytory-triage-flow.ts';
 import { phytoryRegionFrameId, workItemNodeId } from '../lib/phytory-projection.ts';
+import { getTriageAndPromotionCopy } from '../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../store.ts';
-
-const CATEGORY_LABELS: Record<TriageCategory, string> = {
-  bug: '故障异常 · bug',
-  enhancement: '功能增强 · enhancement',
-  'research-lead': '科研线索 · research-lead',
-};
-
-const TRIAGE_STATE_LABELS: Record<TriageState, string> = {
-  'needs-triage': '待接诊（needs-triage）',
-  'needs-info': '待补充信息（needs-info）',
-  'ready-for-agent': '待代理执行（ready-for-agent）',
-  'ready-for-human': '待人工处理（ready-for-human）',
-  wontfix: '不纳入（wontfix）',
-};
-
-const WONTFIX_REASON_LABELS: Record<TriageWontfixReason, string> = {
-  'out-of-scope': '超出范围 · 拒绝纳入',
-  'already-implemented': '已实现 / 已有覆盖（不写排除记忆）',
-  duplicate: '重复条目',
-  'cannot-reproduce': '无法复现',
-};
-
-const EXIT_LABELS: Record<TriageExitTarget, string> = {
-  implement: '已直达 /implement',
-  'diagnosing-bugs': '已转为故障诊断环',
-  wayfinder: '已升格为探索地图',
-  'grill-with-docs': '已转入 /grill-with-docs',
-};
 
 function spawnThoughtWithProvenance(sourceNodeId: string, draft: TriageThoughtDraftSpec): string | null {
   const state = useWorkbench.getState();
@@ -167,6 +140,8 @@ export function TriageWorkPanel({
   missingBriefHint,
   onDismissMissingBriefHint,
 }: TriageWorkPanelProps) {
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getTriageAndPromotionCopy(locale).panel;
   const storeBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
   const nodeArchived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
@@ -303,7 +278,7 @@ export function TriageWorkPanel({
               brief: {
                 background: briefBackground.trim() || rationale.trim() || item.title,
                 verification: verificationSummary.trim(),
-                nextStep: briefNextStep.trim() || TRIAGE_STATE_LABELS[nextState],
+                nextStep: briefNextStep.trim() || copy.triageStateLabels[nextState],
               },
             }
           : {}),
@@ -312,13 +287,13 @@ export function TriageWorkPanel({
       onDismissMissingBriefHint();
       setWorkflowOpen(false);
       if (res.outOfScopeWritten && res.outOfScopePath) {
-        notify('success', `已关闭 ${item.id} 并写入排除记忆：${res.outOfScopePath}`);
+        notify('success', copy.notifyOosWritten(item.id, res.outOfScopePath));
       } else if (nextState === 'wontfix' && wontfixReason === 'already-implemented') {
-        notify('success', `已按「已实现/已有覆盖」关闭 ${item.id}（未写入排除记忆）`);
+        notify('success', copy.notifyAlreadyImpl(item.id));
       } else if (nextState === 'needs-info') {
-        notify('success', `已为 ${item.id} 追加结构化 Triage Notes`);
+        notify('success', copy.notifyNotesSaved(item.id));
       } else {
-        notify('success', `已落盘 ${item.id} 的分诊结论与结构化 Brief`);
+        notify('success', copy.notifyFinalized(item.id));
       }
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -334,10 +309,12 @@ export function TriageWorkPanel({
       triageItemId: item.id,
       triageTitle: item.title,
       triagePath: item.relativePath,
-      prefillPrompt: '/to-questionnaire 根据接诊单中的已确认事实与待补充问题，在用户指定位置起草异步 Markdown 征询单。',
+      prefillPrompt: locale === 'en'
+        ? '/to-questionnaire Draft an async Markdown questionnaire at the user-chosen location based on confirmed facts and open questions from this triage item.'
+        : '/to-questionnaire 根据接诊单中的已确认事实与待补充问题，在用户指定位置起草异步 Markdown 征询单。',
     });
     if (spawnThoughtWithProvenance(nodeId, draft)) {
-      notify('info', '已创建发现问卷提示词草稿，可补充收件人与保存位置后发送');
+      notify('info', copy.notifyQuestionnaireDraft);
     }
   };
 
@@ -357,7 +334,7 @@ export function TriageWorkPanel({
         addProvenanceEdge(nodeId, diagNodeId);
         select(diagNodeId);
         focusNode(diagNodeId);
-        notify('success', `已一键转为故障诊断环 ${res.createdItem.id} 并连出溯源引用边`);
+        notify('success', copy.notifyConvertedDiag(res.createdItem.id));
         return;
       }
 
@@ -366,7 +343,7 @@ export function TriageWorkPanel({
         addProvenanceEdge(nodeId, effortFrameId);
         select(effortFrameId);
         focusNode(effortFrameId);
-        notify('success', `已显式升格为探索地图「${res.createdItem.title}」，原接诊单已关闭并保留溯源边`);
+        notify('success', copy.notifyPromotedWayfinder(res.createdItem.title));
         return;
       }
 
@@ -379,12 +356,7 @@ export function TriageWorkPanel({
         prefillPrompt: res.prefillPrompt,
       });
       spawnThoughtWithProvenance(nodeId, draft);
-      notify(
-        'success',
-        target === 'implement'
-          ? `已从 ${item.id} 直达 /implement（无空壳规格）并连出溯源引用边`
-          : `已关闭原接诊单 ${item.id} 并显式升格进入 /grill-with-docs`,
-      );
+      notify('success', copy.notifyExitDraft(target === 'implement' ? 'implement' : 'grill-with-docs', item.id));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -410,28 +382,28 @@ export function TriageWorkPanel({
       <div className="wb-triage-badges">
         {meta?.category ? (
           <span className={`wb-triage-badge wb-triage-badge--${meta.category}`} data-triage-category={meta.category}>
-            {CATEGORY_LABELS[meta.category]}
+            {copy.categoryLabels[meta.category]}
           </span>
         ) : null}
         <span
           className={`wb-triage-badge ${briefPresent ? 'wb-triage-badge--brief-ok' : 'wb-triage-badge--brief-missing'}`}
           data-triage-brief-status={briefPresent ? 'present' : 'missing'}
         >
-          {briefPresent ? '已含 Brief' : '待补 Brief'}
+          {briefPresent ? copy.briefPresent : copy.briefMissing}
         </span>
         {isClosed && meta?.exitTarget ? (
           <span className="wb-triage-badge wb-triage-badge--closed" data-triage-closed-exit={meta.exitTarget}>
-            已结案 · {EXIT_LABELS[meta.exitTarget]}
+            {copy.closedPrefix}{copy.exitLabels[meta.exitTarget]}
           </span>
         ) : null}
         {meta?.outOfScopeRef ? (
           <span className="wb-triage-badge wb-triage-badge--oos" data-triage-oos-ref={meta.outOfScopeRef}>
-            排除记忆：{meta.outOfScopeRef.replace(/^\.phytory\/out-of-scope\//, '')}
+            {copy.oosPrefix}{meta.outOfScopeRef.replace(/^\.phytory\/out-of-scope\//, '')}
           </span>
         ) : null}
         {meta?.wontfixReason === 'already-implemented' && meta.existingImplementationRef ? (
           <span className="wb-triage-badge wb-triage-badge--brief-ok" data-triage-existing-ref={meta.existingImplementationRef}>
-            现存实现：{meta.existingImplementationRef}
+            {copy.existingRefPrefix}{meta.existingImplementationRef}
           </span>
         ) : null}
       </div>
@@ -447,7 +419,7 @@ export function TriageWorkPanel({
                 data-triage-fill-brief={item.id}
                 onClick={openWorkflow}
               >
-                补全 Brief
+                {copy.fillBriefBtn}
               </button>
               <button
                 type="button"
@@ -455,7 +427,7 @@ export function TriageWorkPanel({
                 data-triage-dismiss-brief-hint={item.id}
                 onClick={onDismissMissingBriefHint}
               >
-                暂不补全
+                {copy.dismissBriefHintBtn}
               </button>
             </div>
           ) : null}
@@ -464,10 +436,10 @@ export function TriageWorkPanel({
 
       {item.state === 'needs-info' ? (
         <div className="wb-triage-notes-box" data-triage-notes-summary={item.id}>
-          <strong>Triage Notes（待补充信息）</strong>
+          <strong>{copy.triageNotesHeading}</strong>
           {parsedNotes.confirmedFacts.length > 0 ? (
             <div>
-              <span>已确认事实：</span>
+              <span>{copy.confirmedFactsLabel}</span>
               <ul className="wb-triage-notes-list">
                 {parsedNotes.confirmedFacts.slice(0, 3).map((fact, idx) => (
                   <li key={`f-${idx}`}>{fact}</li>
@@ -477,7 +449,7 @@ export function TriageWorkPanel({
           ) : null}
           {parsedNotes.openQuestions.length > 0 ? (
             <div>
-              <span>待补充问题：</span>
+              <span>{copy.openQuestionsLabel}</span>
               <ul className="wb-triage-notes-list">
                 {parsedNotes.openQuestions.slice(0, 3).map((q, idx) => (
                   <li key={`q-${idx}`}>{q}</li>
@@ -485,7 +457,7 @@ export function TriageWorkPanel({
               </ul>
             </div>
           ) : (
-            <span className="wb-triage-dedup-empty">暂未记录待补充问题，可在下方 /triage 流程补录。</span>
+            <span className="wb-triage-dedup-empty">{copy.noQuestionsHint}</span>
           )}
         </div>
       ) : null}
@@ -498,7 +470,7 @@ export function TriageWorkPanel({
             data-triage-open-workflow={item.id}
             onClick={() => (workflowOpen ? setWorkflowOpen(false) : openWorkflow())}
           >
-            {workflowOpen ? '收起 /triage 五步面板' : '/triage 查重与分诊'}
+            {workflowOpen ? copy.toggleWorkflowOpen : copy.toggleWorkflowClosed}
           </button>
 
           {item.state === 'needs-info' ? (
@@ -509,7 +481,7 @@ export function TriageWorkPanel({
               disabled={transitioning !== null}
               onClick={() => { void handleDeriveQuestionnaire(); }}
             >
-              起草发现问卷提示词
+              {copy.deriveQuestionnaireBtn}
             </button>
           ) : null}
 
@@ -522,7 +494,7 @@ export function TriageWorkPanel({
                 disabled={transitioning !== null}
                 onClick={() => { void handleExitTransition('implement'); }}
               >
-                {transitioning === 'implement' ? '流转中…' : '直达 /implement'}
+                {transitioning === 'implement' ? copy.exitImplementBusy : copy.exitImplement}
               </button>
               <button
                 type="button"
@@ -531,7 +503,7 @@ export function TriageWorkPanel({
                 disabled={transitioning !== null}
                 onClick={() => { void handleExitTransition('diagnosing-bugs'); }}
               >
-                {transitioning === 'diagnosing-bugs' ? '转换中…' : '转为故障诊断环'}
+                {transitioning === 'diagnosing-bugs' ? copy.exitDiagBusy : copy.exitDiag}
               </button>
               <button
                 type="button"
@@ -540,7 +512,7 @@ export function TriageWorkPanel({
                 disabled={transitioning !== null}
                 onClick={() => { void handleExitTransition('wayfinder'); }}
               >
-                {transitioning === 'wayfinder' ? '升格中…' : '升格为探索地图'}
+                {transitioning === 'wayfinder' ? copy.exitWayfinderBusy : copy.exitWayfinder}
               </button>
               <button
                 type="button"
@@ -549,7 +521,7 @@ export function TriageWorkPanel({
                 disabled={transitioning !== null}
                 onClick={() => { void handleExitTransition('grill-with-docs'); }}
               >
-                {transitioning === 'grill-with-docs' ? '转入中…' : '转入 /grill-with-docs'}
+                {transitioning === 'grill-with-docs' ? copy.exitGrillBusy : copy.exitGrill}
               </button>
             </>
           ) : null}
@@ -561,7 +533,7 @@ export function TriageWorkPanel({
           {/* Step 1: Collect context & 4-source dedup */}
           <div className="wb-triage-step" data-triage-step="1">
             <div className="wb-triage-step-head">
-              <span>第 1 步 · 收集上下文与四源查重</span>
+              <span>{copy.step1Title}</span>
               <button
                 type="button"
                 className="wb-triage-btn"
@@ -569,31 +541,31 @@ export function TriageWorkPanel({
                 disabled={analyzing}
                 onClick={() => { void runAnalysis(); }}
               >
-                {analyzing ? '查重中…' : '重新查重'}
+                {analyzing ? copy.rerunDedupBusy : copy.rerunDedupBtn}
               </button>
             </div>
             {analysis ? (
               <div className="wb-triage-dedup-groups" data-triage-dedup-results={item.id}>
                 <div className={`wb-triage-dedup-group${analysis.hits.outOfScopeMemory.length > 0 ? ' is-alert' : ''}`}>
                   <span className="wb-triage-dedup-title">
-                    排除记忆（{analysis.hits.outOfScopeMemory.length}）
+                    {copy.dedupOosTitle(analysis.hits.outOfScopeMemory.length)}
                   </span>
                   {analysis.hits.outOfScopeMemory.length === 0 ? (
-                    <span className="wb-triage-dedup-empty">未命中 .phytory/out-of-scope/</span>
+                    <span className="wb-triage-dedup-empty">{copy.dedupOosEmpty}</span>
                   ) : (
                     analysis.hits.outOfScopeMemory.map((hit) => (
                       <span key={hit.slug} className="wb-triage-dedup-item" data-dedup-hit-oos={hit.slug}>
-                        • {hit.title}（<code>{hit.relativePath}</code>）
+                        • {hit.title} (<code>{hit.relativePath}</code>)
                       </span>
                     ))
                   )}
                 </div>
                 <div className={`wb-triage-dedup-group${analysis.hits.outOfScopeDecisions.length > 0 ? ' is-alert' : ''}`}>
                   <span className="wb-triage-dedup-title">
-                    out_of_scope 决策票（{analysis.hits.outOfScopeDecisions.length}）
+                    {copy.dedupOosDecisionsTitle(analysis.hits.outOfScopeDecisions.length)}
                   </span>
                   {analysis.hits.outOfScopeDecisions.length === 0 ? (
-                    <span className="wb-triage-dedup-empty">未命中已拒决策票</span>
+                    <span className="wb-triage-dedup-empty">{copy.dedupOosDecisionsEmpty}</span>
                   ) : (
                     analysis.hits.outOfScopeDecisions.map((hit) => (
                       <span key={hit.id} className="wb-triage-dedup-item" data-dedup-hit-oos-decision={hit.id}>
@@ -604,10 +576,10 @@ export function TriageWorkPanel({
                 </div>
                 <div className="wb-triage-dedup-group">
                   <span className="wb-triage-dedup-title">
-                    活跃工作项（{analysis.hits.workItems.length}）
+                    {copy.dedupWorkItemsTitle(analysis.hits.workItems.length)}
                   </span>
                   {analysis.hits.workItems.length === 0 ? (
-                    <span className="wb-triage-dedup-empty">未命中相近工作项</span>
+                    <span className="wb-triage-dedup-empty">{copy.dedupWorkItemsEmpty}</span>
                   ) : (
                     analysis.hits.workItems.map((hit) => (
                       <span key={hit.id} className="wb-triage-dedup-item" data-dedup-hit-work={hit.id}>
@@ -618,10 +590,10 @@ export function TriageWorkPanel({
                 </div>
                 <div className="wb-triage-dedup-group">
                   <span className="wb-triage-dedup-title">
-                    现存代码与分析产物（{analysis.hits.codebase.length}）
+                    {copy.dedupCodebaseTitle(analysis.hits.codebase.length)}
                   </span>
                   {analysis.hits.codebase.length === 0 ? (
-                    <span className="wb-triage-dedup-empty">未命中现存实现文件</span>
+                    <span className="wb-triage-dedup-empty">{copy.dedupCodebaseEmpty}</span>
                   ) : (
                     analysis.hits.codebase.map((hit) => (
                       <span key={hit.relativePath} className="wb-triage-dedup-item" data-dedup-hit-code={hit.relativePath}>
@@ -632,14 +604,14 @@ export function TriageWorkPanel({
                 </div>
               </div>
             ) : (
-              <span className="wb-triage-dedup-empty">{analyzing ? '正在检索四类来源…' : '点击「重新查重」检索上下文。'}</span>
+              <span className="wb-triage-dedup-empty">{analyzing ? copy.dedupSearching : copy.dedupIdle}</span>
             )}
           </div>
 
           {/* Step 2: Dual-domain 3-category classification & 5-state recommendation */}
           <div className="wb-triage-step" data-triage-step="2">
             <div className="wb-triage-step-head">
-              <span>第 2 步 · 双栖三分类与分诊推荐</span>
+              <span>{copy.step2Title}</span>
             </div>
             {analysis ? (
               <div className="wb-triage-recommendation" data-triage-recommendation={item.id}>
@@ -648,7 +620,7 @@ export function TriageWorkPanel({
             ) : null}
             <div className="wb-triage-field-row">
               <label className="wb-triage-field">
-                <span>双栖分类</span>
+                <span>{copy.categoryFieldLabel}</span>
                 <select
                   value={category}
                   data-triage-category-select={item.id}
@@ -658,12 +630,12 @@ export function TriageWorkPanel({
                   }}
                 >
                   {TRIAGE_CATEGORIES.map((cat) => (
-                    <option key={cat} value={cat}>{CATEGORY_LABELS[cat]}</option>
+                    <option key={cat} value={cat}>{copy.categoryLabels[cat]}</option>
                   ))}
                 </select>
               </label>
               <label className="wb-triage-field">
-                <span>目标五态分诊状态</span>
+                <span>{copy.stateFieldLabel}</span>
                 <select
                   value={nextState}
                   data-triage-final-state-select={item.id}
@@ -673,7 +645,7 @@ export function TriageWorkPanel({
                   }}
                 >
                   {TRIAGE_STATES.map((st) => (
-                    <option key={st} value={st}>{TRIAGE_STATE_LABELS[st]}</option>
+                    <option key={st} value={st}>{copy.triageStateLabels[st]}</option>
                   ))}
                 </select>
               </label>
@@ -683,27 +655,27 @@ export function TriageWorkPanel({
           {/* Step 3: Verification / reproduction */}
           <div className="wb-triage-step" data-triage-step="3">
             <div className="wb-triage-step-head">
-              <span>第 3 步 · 复现与事实核验</span>
+              <span>{copy.step3Title}</span>
             </div>
             <div className="wb-triage-field-row">
               <label className="wb-triage-field">
-                <span>核验状态</span>
+                <span>{copy.verifyStatusLabel}</span>
                 <select
                   value={verificationStatus}
                   onChange={(event) => setVerificationStatus(event.target.value as TriageVerificationStatus)}
                 >
-                  <option value="verified">已复现 / 已核验</option>
-                  <option value="needs-repro">待补充复现线索</option>
-                  <option value="not-reproduced">暂未复现</option>
-                  <option value="not-needed">无需复现</option>
+                  <option value="verified">{copy.verifyVerified}</option>
+                  <option value="needs-repro">{copy.verifyNeedsRepro}</option>
+                  <option value="not-reproduced">{copy.verifyNotReproduced}</option>
+                  <option value="not-needed">{copy.verifyNotNeeded}</option>
                 </select>
               </label>
               <label className="wb-triage-field">
-                <span>核验摘要</span>
+                <span>{copy.verifySummaryLabel}</span>
                 <input
                   type="text"
                   value={verificationSummary}
-                  placeholder="命令、文件或数据口径核验结果"
+                  placeholder={copy.verifySummaryPlaceholder}
                   onChange={(event) => setVerificationSummary(event.target.value)}
                 />
               </label>
@@ -713,7 +685,7 @@ export function TriageWorkPanel({
           {/* Step 4: In-place grilling & domain-modeling hook */}
           <div className="wb-triage-step" data-triage-step="4">
             <div className="wb-triage-step-head">
-              <span>第 4 步 · 按需原地展开 grilling 与 domain-modeling</span>
+              <span>{copy.step4Title}</span>
               <button
                 type="button"
                 className="wb-triage-btn"
@@ -725,36 +697,38 @@ export function TriageWorkPanel({
                     triageItemId: item.id,
                     triageTitle: item.title,
                     triagePath: item.relativePath,
-                    prefillPrompt: `/grill-with-docs 在接诊单 ${item.id} 基础上做轻量边界拷问与术语核对。`,
+                    prefillPrompt: locale === 'en'
+                      ? `/grill-with-docs Run a lightweight boundary & terminology check based on triage item ${item.id}.`
+                      : `/grill-with-docs 在接诊单 ${item.id} 基础上做轻量边界拷问与术语核对。`,
                   });
                   spawnThoughtWithProvenance(nodeId, draft);
                 }}
               >
-                拉起原地拷问
+                {copy.inlineGrillBtn}
               </button>
             </div>
             <span className="wb-triage-dedup-empty">
-              范围清晰时可直接进入第 5 步落盘；涉及术语变更或硬约束时可拉起拷问并同步回写文档。
+              {copy.step4Hint}
             </span>
           </div>
 
           {/* Step 5: Persist state, Brief, Triage Notes, or wontfix closure */}
           <div className="wb-triage-step" data-triage-step="5">
             <div className="wb-triage-step-head">
-              <span>第 5 步 · 落盘状态与结构化 Brief</span>
+              <span>{copy.step5Title}</span>
             </div>
 
             {nextState === 'wontfix' ? (
               <>
                 <label className="wb-triage-field">
-                  <span>关闭原因</span>
+                  <span>{copy.wontfixReasonLabel}</span>
                   <select
                     value={wontfixReason}
                     data-triage-wontfix-reason={item.id}
                     onChange={(event) => setWontfixReason(event.target.value as TriageWontfixReason)}
                   >
                     {TRIAGE_WONTFIX_REASONS.map((reason) => (
-                      <option key={reason} value={reason}>{WONTFIX_REASON_LABELS[reason]}</option>
+                      <option key={reason} value={reason}>{copy.wontfixReasonLabels[reason]}</option>
                     ))}
                   </select>
                 </label>
@@ -763,7 +737,7 @@ export function TriageWorkPanel({
                   <>
                     <div className="wb-triage-field-row">
                       <label className="wb-triage-field">
-                        <span>被拒概念标识（slug）</span>
+                        <span>{copy.conceptSlugLabel}</span>
                         <input
                           type="text"
                           value={conceptSlug}
@@ -772,7 +746,7 @@ export function TriageWorkPanel({
                         />
                       </label>
                       <label className="wb-triage-field">
-                        <span>概念名称</span>
+                        <span>{copy.conceptTitleLabel}</span>
                         <input
                           type="text"
                           value={conceptTitle}
@@ -782,36 +756,36 @@ export function TriageWorkPanel({
                       </label>
                     </div>
                     <div className="wb-triage-policy-note wb-triage-policy-note--write-oos">
-                      将按概念写入或追加 <code>.phytory/out-of-scope/{slugifyWorkItemTitle(conceptSlug || item.title, 'concept')}.md</code>，并保留历史 Prior requests。
+                      {copy.oosWriteNoteBefore}<code>.phytory/out-of-scope/{slugifyWorkItemTitle(conceptSlug || item.title, 'concept')}.md</code>{copy.oosWriteNoteAfter}
                     </div>
                   </>
                 ) : (
                   <>
                     {wontfixReason === 'already-implemented' ? (
                       <label className="wb-triage-field">
-                        <span>现存实现位置</span>
+                        <span>{copy.existingRefLabel}</span>
                         <input
                           type="text"
                           value={existingRef}
                           data-triage-existing-ref-input={item.id}
-                          placeholder="例如 pipeline/stat_charts.py 或现存工作项路径"
+                          placeholder={copy.existingRefPlaceholder}
                           onChange={(event) => setExistingRef(event.target.value)}
                         />
                       </label>
                     ) : null}
                     <div className="wb-triage-policy-note wb-triage-policy-note--no-oos">
-                      此次关闭不会写入排除记忆（.phytory/out-of-scope/），仅在结案说明中记录依据与现存位置。
+                      {copy.noOosPolicyNote}
                     </div>
                   </>
                 )}
 
                 <label className="wb-triage-field">
-                  <span>关闭理由</span>
+                  <span>{copy.rationaleLabel}</span>
                   <textarea
                     rows={2}
                     value={rationale}
                     data-triage-rationale-input={item.id}
-                    placeholder="说明不纳入的实质原因，或现存已覆盖位置"
+                    placeholder={copy.rationalePlaceholder}
                     onChange={(event) => setRationale(event.target.value)}
                   />
                 </label>
@@ -821,22 +795,22 @@ export function TriageWorkPanel({
             {nextState === 'needs-info' ? (
               <>
                 <label className="wb-triage-field">
-                  <span>已确认事实（每行一条，将写入 Triage Notes）</span>
+                  <span>{copy.factsInputLabel}</span>
                   <textarea
                     rows={2}
                     value={factsText}
                     data-triage-facts-input={item.id}
-                    placeholder="例如：输入数据表位于 data/cohort.csv"
+                    placeholder={copy.factsPlaceholder}
                     onChange={(event) => setFactsText(event.target.value)}
                   />
                 </label>
                 <label className="wb-triage-field">
-                  <span>待补充问题（每行一条，可供一键派生发现问卷）</span>
+                  <span>{copy.questionsInputLabel}</span>
                   <textarea
                     rows={2}
                     value={questionsText}
                     data-triage-questions-input={item.id}
-                    placeholder="例如：样本缺失阈值应设为 5% 还是 10%？"
+                    placeholder={copy.questionsPlaceholder}
                     onChange={(event) => setQuestionsText(event.target.value)}
                   />
                 </label>
@@ -844,22 +818,22 @@ export function TriageWorkPanel({
             ) : null}
 
             <label className="wb-triage-field">
-              <span>结构化 Brief · 背景与范围</span>
+              <span>{copy.briefBgLabel}</span>
               <textarea
                 rows={2}
                 value={briefBackground}
                 data-triage-brief-background={item.id}
-                placeholder="一句话讲清背景、影响面与验收边界"
+                placeholder={copy.briefBgPlaceholder}
                 onChange={(event) => setBriefBackground(event.target.value)}
               />
             </label>
             <label className="wb-triage-field">
-              <span>结构化 Brief · 建议下一步</span>
+              <span>{copy.briefNextLabel}</span>
               <input
                 type="text"
                 value={briefNextStep}
                 data-triage-brief-next={item.id}
-                placeholder="例如：交给 /implement 修复，或升格为探索地图"
+                placeholder={copy.briefNextPlaceholder}
                 onChange={(event) => setBriefNextStep(event.target.value)}
               />
             </label>
@@ -872,7 +846,7 @@ export function TriageWorkPanel({
                 disabled={saving}
                 onClick={() => { void handleFinalize(); }}
               >
-                {saving ? '落盘中…' : '落盘分诊结论'}
+                {saving ? copy.saving : copy.saveDecisionBtn}
               </button>
               <button
                 type="button"
@@ -880,7 +854,7 @@ export function TriageWorkPanel({
                 disabled={saving}
                 onClick={() => setWorkflowOpen(false)}
               >
-                取消
+                {copy.cancel}
               </button>
             </div>
           </div>

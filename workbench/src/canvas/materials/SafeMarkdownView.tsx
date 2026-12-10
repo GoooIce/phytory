@@ -12,6 +12,8 @@ import {
   type MathNode,
 } from '../../lib/materials/safe-markdown.ts';
 import type { SourceExcerptAnchor } from '../../lib/materials/types.ts';
+import type { WorkbenchLocale } from '../../lib/settings.ts';
+import { useWorkbench } from '../../store.ts';
 import { InlineCitationProseSpan } from '../InlineCitationText.tsx';
 
 export interface MarkdownCitationContext extends InlineCitationContext {
@@ -41,12 +43,20 @@ function inlinePlainText(inlines: MarkdownInline[]): string {
     .trim();
 }
 
-const CALLOUT_LABELS: Record<MarkdownCalloutKind, string> = {
+const CALLOUT_LABELS_ZH: Record<MarkdownCalloutKind, string> = {
   note: '说明',
   tip: '提示',
   important: '重要',
   warning: '注意',
   caution: '警告',
+};
+
+const CALLOUT_LABELS_EN: Record<MarkdownCalloutKind, string> = {
+  note: 'Note',
+  tip: 'Tip',
+  important: 'Important',
+  warning: 'Warning',
+  caution: 'Caution',
 };
 
 function renderMathNodes(nodes: MathNode[], keyPrefix: string): ReactNode[] {
@@ -76,14 +86,17 @@ function CodeBlockView({
   highlighted = false,
   cardAnchorId,
   cardAnchorHighlighted = false,
+  locale = 'zh',
 }: {
   lang: string;
   code: string;
   highlighted?: boolean;
   cardAnchorId?: string;
   cardAnchorHighlighted?: boolean;
+  locale?: WorkbenchLocale;
 }) {
   const [copied, setCopied] = useState(false);
+  const en = locale === 'en';
   return (
     <div
       className={[
@@ -108,7 +121,7 @@ function CodeBlockView({
             }).catch(() => {});
           }}
         >
-          {copied ? '已复制' : '复制'}
+          {copied ? (en ? 'Copied' : '已复制') : (en ? 'Copy' : '复制')}
         </button>
       </div>
       <pre data-lang={lang || undefined}>
@@ -190,7 +203,9 @@ function renderList(
   citationContext?: MarkdownCitationContext,
   cardAnchorId?: string,
   cardAnchorHighlighted = false,
+  locale: WorkbenchLocale = 'zh',
 ): ReactNode {
+  const en = locale === 'en';
   const items = block.items.map((item, idx) => {
     const itemKey = `${key}-li-${idx}`;
     const isTask = item.checked !== undefined;
@@ -208,11 +223,11 @@ function renderList(
             className="wb-md-task-checkbox"
             checked={item.checked}
             disabled
-            aria-label={item.checked ? '已完成任务项' : '未完成任务项'}
+            aria-label={item.checked ? (en ? 'Completed task' : '已完成任务项') : (en ? 'Incomplete task' : '未完成任务项')}
           />
         ) : null}
         <span>{renderInlines(item.children, itemKey, citationContext)}</span>
-        {item.sublists?.map((sub, subIdx) => renderList(sub, `${itemKey}-sub-${subIdx}`, anchor, citationContext))}
+        {item.sublists?.map((sub, subIdx) => renderList(sub, `${itemKey}-sub-${subIdx}`, anchor, citationContext, undefined, false, locale))}
       </li>
     );
   });
@@ -296,6 +311,7 @@ function renderBlocks(
   citationContext?: MarkdownCitationContext,
   cardAnchors?: ReadonlyMap<number, string>,
   highlightedAnchorId?: string | null,
+  locale: WorkbenchLocale = 'zh',
 ): ReactNode[] {
   return blocks.map((block, index) => {
     const key = `${keyPrefix}-b-${index}`;
@@ -356,6 +372,7 @@ function renderBlocks(
             highlighted={highlighted}
             cardAnchorId={cardAnchorId}
             cardAnchorHighlighted={cardAnchorHighlighted}
+            locale={locale}
           />
         );
       }
@@ -383,24 +400,26 @@ function renderBlocks(
             data-card-anchor={cardAnchorId}
           >
             {block.callout ? (
-              <div className="wb-md-callout-title">{CALLOUT_LABELS[block.callout]}</div>
+              <div className="wb-md-callout-title">
+                {(locale === 'en' ? CALLOUT_LABELS_EN : CALLOUT_LABELS_ZH)[block.callout]}
+              </div>
             ) : null}
-            {renderBlocks(block.blocks, key, anchor, headingCounter, citationContext)}
+            {renderBlocks(block.blocks, key, anchor, headingCounter, citationContext, undefined, undefined, locale)}
           </blockquote>
         );
       case 'hr':
         return <hr key={key} />;
       case 'list':
-        return renderList(block, key, anchor, citationContext, cardAnchorId, cardAnchorHighlighted);
+        return renderList(block, key, anchor, citationContext, cardAnchorId, cardAnchorHighlighted, locale);
       case 'footnotes':
         return (
-          <section key={key} className="wb-md-footnotes" data-md-footnotes="" aria-label="脚注">
+          <section key={key} className="wb-md-footnotes" data-md-footnotes="" aria-label={locale === 'en' ? 'Footnotes' : '脚注'}>
             <hr />
             <ol className="wb-md-footnotes-list">
               {block.items.map(fn => (
                 <li key={`${key}-fn-${fn.id}`} data-footnote-id={fn.id}>
                   <span className="wb-md-fn-label">[{fn.id}]</span>
-                  <div className="wb-md-fn-body">{renderBlocks(fn.blocks, `${key}-fn-${fn.id}`, anchor, headingCounter, citationContext)}</div>
+                  <div className="wb-md-fn-body">{renderBlocks(fn.blocks, `${key}-fn-${fn.id}`, anchor, headingCounter, citationContext, undefined, undefined, locale)}</div>
                 </li>
               ))}
             </ol>
@@ -468,10 +487,11 @@ export function SafeMarkdownView({
   cardAnchors?: ReadonlyMap<number, string>;
   highlightedAnchorId?: string | null;
 }) {
+  const locale = useWorkbench((state) => state.locale);
   const blocks = parseSafeMarkdown(text);
   return (
     <div className="markdownText wb-markdown-view" data-safe-markdown="">
-      {renderBlocks(blocks, 'md', highlightAnchor, { count: 0 }, citationContext, cardAnchors, highlightedAnchorId)}
+      {renderBlocks(blocks, 'md', highlightAnchor, { count: 0 }, citationContext, cardAnchors, highlightedAnchorId, locale)}
     </div>
   );
 }
