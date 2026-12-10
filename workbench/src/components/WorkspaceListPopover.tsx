@@ -138,9 +138,14 @@ export function WorkspaceListPopover({
   const [resolvedTarget, setResolvedTarget] = useState<ShadowRoot | HTMLElement | null>(null);
 
   const isEn = locale === 'en';
-  const fallbackBody = typeof document !== 'undefined' && document.body ? document.body : null;
-  const effectivePortalTarget = portalTarget ?? resolvedTarget ?? fallbackBody;
+  const effectivePortalTarget = portalTarget ?? resolvedTarget;
   const effectiveCoords = measuredCoords ?? externalCoords;
+
+  useLayoutEffect(() => {
+    if (typeof window === 'undefined') return;
+    const target = resolvePortalContainer(triggerRef.current);
+    if (target) setResolvedTarget(target);
+  }, [triggerRef]);
 
   useLayoutEffect(() => {
     if (!open || typeof window === 'undefined') return undefined;
@@ -148,9 +153,19 @@ export function WorkspaceListPopover({
       const trigger = triggerRef.current;
       if (!trigger) return;
       const target = resolvePortalContainer(trigger);
-      if (target) setResolvedTarget(target);
+      if (target && target !== resolvedTarget) setResolvedTarget(target);
       const rect = trigger.getBoundingClientRect();
-      const panelRect = panelRef.current?.getBoundingClientRect();
+      const panelEl = panelRef.current;
+      const panelInTarget = Boolean(
+        panelEl
+        && (portalTarget ?? target ?? resolvedTarget)
+        && panelEl.getRootNode() === (
+          (portalTarget ?? target ?? resolvedTarget) instanceof ShadowRoot
+            ? (portalTarget ?? target ?? resolvedTarget)
+            : (portalTarget ?? target ?? resolvedTarget)?.ownerDocument
+        ),
+      );
+      const panelRect = panelInTarget ? panelEl?.getBoundingClientRect() : null;
       setMeasuredCoords(
         computeWorkspacePopoverPosition(
           rect,
@@ -169,7 +184,7 @@ export function WorkspaceListPopover({
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [open, triggerRef, workspaces.length]);
+  }, [open, triggerRef, workspaces.length, portalTarget, resolvedTarget]);
 
   useEffect(() => {
     if (!open || typeof window === 'undefined') return undefined;
@@ -349,7 +364,11 @@ export function WorkspaceListPopover({
   if (effectivePortalTarget) {
     return createPortal(panelNode, effectivePortalTarget);
   }
-  if (typeof window === 'undefined') {
+  const hasRealBrowserBody = typeof window !== 'undefined'
+    && typeof document !== 'undefined'
+    && typeof HTMLElement !== 'undefined'
+    && document.body instanceof HTMLElement;
+  if (!hasRealBrowserBody) {
     return panelNode;
   }
   return null;
