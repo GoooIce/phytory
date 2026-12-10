@@ -57,6 +57,111 @@ test('F9 Escape dismissal guard ignores IME composition, inputs/textareas/select
   assert.equal(shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [alertDialogEl] }), false);
 });
 
+test('F9 Escape dismissal guard yields to topmost context menu, radial wheel, legend popover, autocomplete, and wizard drawer', () => {
+  const makeRootWith = (activeSelectors: readonly string[]) => ({
+    querySelector: (selector: string) => (
+      activeSelectors.some((token) => selector.includes(token)) ? { tagName: 'DIV' } : null
+    ),
+  });
+
+  // Topmost transient overlays in active root must prevent Escape from hijacking and dismissing the inspector
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['[role="menu"]'])),
+    false,
+    'open [role="menu"] (NodeContextMenu / dropdown) must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['.wb-menu'])),
+    false,
+    'open .wb-menu must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['data-radial-wheel'])),
+    false,
+    'open RadialWheel must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['data-canvas-legend-popover'])),
+    false,
+    'open bottom-left legend popover must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['data-canvas-legend-toggle'])),
+    false,
+    'expanded legend disclosure button must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['data-phytory-wizard-drawer'])),
+    false,
+    'open PhytoryWizardDrawer ([data-phytory-wizard-drawer]) must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['data-wizard-drawer'])),
+    false,
+    'open PhytoryWizardDrawer ([data-wizard-drawer]) must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['data-slash-skill-menu'])),
+    false,
+    'open floating slash skill menu must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith(['data-mention-menu'])),
+    false,
+    'open floating mention menu must block inspector Escape dismiss',
+  );
+
+  // Also detects transient overlays along composedPath (even if root querySelector returns null)
+  const menuEl = {
+    tagName: 'DIV',
+    getAttribute: (name: string) => (name === 'role' ? 'menu' : null),
+    hasAttribute: () => false,
+  };
+  const radialEl = {
+    tagName: 'DIV',
+    getAttribute: () => null,
+    hasAttribute: (name: string) => name === 'data-radial-wheel',
+  };
+  const hiddenMenuEl = {
+    tagName: 'DIV',
+    hidden: true,
+    getAttribute: (name: string) => (name === 'role' ? 'menu' : null),
+    hasAttribute: (name: string) => name === 'hidden',
+  };
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [menuEl] }, makeRootWith([])),
+    false,
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [radialEl] }, makeRootWith([])),
+    false,
+  );
+
+  // Store-level overlay guard (`hasOpenOverlay`) also blocks dismissal when menu or wizard is open
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith([]), { hasOpenOverlay: true }),
+    false,
+    'hasOpenOverlay: true must block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith([]), { hasOpenOverlay: false }),
+    true,
+    'hasOpenOverlay: false must allow inspector Escape dismiss',
+  );
+
+  // Once transient overlays are closed (or hidden), Escape resumes closing the inspector
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [hiddenMenuEl] }, makeRootWith([])),
+    true,
+    'hidden menu elements must not block inspector Escape dismiss',
+  );
+  assert.equal(
+    shouldDismissInspectorOnEscape({ key: 'Escape', composedPath: () => [] }, makeRootWith([])),
+    true,
+    'closing all transient overlays must allow Escape to dismiss the inspector',
+  );
+});
+
 test('F9 bottom-left HUD collapses static legend into compact toggle button, localizes zoom tier, and keeps stale wiki explicit', async () => {
   const { CanvasRoute } = await import('../canvas/CanvasRoute.tsx');
   const graph = decodeGraph({
@@ -821,6 +926,222 @@ test('F10 core i18n: NodeContextMenu, ContentNodeCard (+ long @path title), Fram
     assert.match(enReader, /Fullscreen/);
     assert.match(enReader, /Close/);
     assert.doesNotMatch(enReader, /[\u4e00-\u9fff]/, 'en SourceReaderPanel shell must have zero leaked Chinese');
+  } finally {
+    resetWorkbenchStore();
+  }
+});
+
+test('F10 EN regression: slash skills, mention autocomplete, TurnProvenancePanel range notes, SourceReader degradation, and CanvasImportDialog have zero CJK leakage in en', async () => {
+  const { groupAndFilterSlashSkills } = await import('./canvas-slash-skills.ts');
+  const { collectCanvasMentionItems } = await import('./canvas-mention-autocomplete.ts');
+  const { ComposerSlashSkillPopup, ComposerMentionPopup } = await import('./ComposerAutocompletePopups.tsx');
+  const { TurnProvenancePanel } = await import('../canvas/TurnProvenancePanel.tsx');
+  const { SourceDegradationCard } = await import('../canvas/materials/SourceDegradationCard.tsx');
+  const { getCanvasCopy } = await import('./canvas-i18n.ts');
+
+  const skills = [
+    { name: 'to-spec', description: 'Draft a specification', role: 'methodology' as const, invocationPolicy: 'user-only' as const },
+    { name: 'lit-review', description: 'Audit literature', role: 'research-action' as const, invocationPolicy: 'composable' as const },
+    {
+      name: 'blocked-skill',
+      description: 'Needs dataset',
+      role: 'research-action' as const,
+      invocationPolicy: 'user-only' as const,
+      datasetReady: false,
+      disabled: true,
+      missingDatasetSlots: ['cohort_a', 'cohort_b'],
+    },
+    { name: 'custom-global', description: 'Workspace helper', source: 'user-global' as const },
+  ];
+
+  // 1. Slash skill grouping & popup in zh and en
+  const zhGrouped = groupAndFilterSlashSkills(skills, '', { includeCatalogDefaults: false, locale: 'zh' });
+  assert.equal(zhGrouped.methodologyGroup.label, '方法论编排技能');
+  assert.equal(zhGrouped.researchActionGroup.label, '科研专项技能');
+  assert.equal(zhGrouped.globalGroup.label, '更多工作区/全局技能');
+
+  const enGrouped = groupAndFilterSlashSkills(skills, '', { includeCatalogDefaults: false, locale: 'en' });
+  assert.equal(enGrouped.methodologyGroup.label, 'Methodology skills');
+  assert.equal(enGrouped.researchActionGroup.label, 'Research skills');
+  assert.equal(enGrouped.globalGroup.label, 'More workspace & global skills');
+
+  const enSlashHtml = renderToStaticMarkup(createElement(ComposerSlashSkillPopup, {
+    scope: 'canvas',
+    ownerId: 'draft-1',
+    menuId: 'slash-menu-1',
+    locale: 'en',
+    floating: true,
+    groupedSkills: enGrouped,
+    skillsCount: skills.length,
+    skillsStatus: 'ok',
+    slashQuery: '',
+    globalExpanded: true,
+    safeActiveSkillIndex: 0,
+    onHoverIndex: () => {},
+    onSelectSkill: () => {},
+    onToggleGlobal: () => {},
+    onRetryLoad: () => {},
+    onOpenDatasetSettings: () => {},
+  }));
+  assert.match(enSlashHtml, /Methodology skills \(1\)/);
+  assert.match(enSlashHtml, /Research skills \(2\)/);
+  assert.match(enSlashHtml, /More workspace &amp; global skills \(1\)/);
+  assert.doesNotMatch(enSlashHtml, /[\u4e00-\u9fff（）]/, 'en ComposerSlashSkillPopup must have zero CJK or fullwidth parens');
+
+  // 2. Mention autocomplete categories & popup in zh and en
+  const mentionGraph = decodeGraph({
+    nodes: [
+      { id: 'f1', position: { x: 0, y: 0 }, data: { kind: 'file', question: 'data.csv', workspacePath: 'data/data.csv', workspacePathStatus: 'missing' } },
+      { id: 'f2', position: { x: 10, y: 0 }, data: { kind: 'file', question: 'local.pdf' } },
+      {
+        id: 'e1',
+        position: { x: 20, y: 0 },
+        data: {
+          kind: 'note',
+          question: 'Excerpt text',
+          researchExcerpt: { kind: 'pdf-text', sourceNodeId: 'f2', filename: 'local.pdf', anchor: { page: 4 } },
+        },
+      },
+      { id: 'n1', position: { x: 30, y: 0 }, data: { kind: 'note', question: 'Plain note' } },
+      { id: 't1', position: { x: 40, y: 0 }, data: { kind: 'thought', question: 'Compare models', response: 'Summary result' } },
+      { id: 'l1', position: { x: 50, y: 0 }, data: { kind: 'link', question: 'Paper URL', linkUrl: 'https://example.org/paper' } },
+    ],
+    edges: [],
+  })!;
+
+  const zhMentions = collectCanvasMentionItems(mentionGraph.nodes, '', { locale: 'zh' });
+  assert.deepEqual(
+    zhMentions.map((m) => m.categoryLabel),
+    ['引用资料', '引用资料', '资料摘录', '便签', '对话', '链接'],
+  );
+
+  const enMentions = collectCanvasMentionItems(mentionGraph.nodes, '', { locale: 'en' });
+  assert.deepEqual(
+    enMentions.map((m) => m.categoryLabel),
+    ['Source', 'Source', 'Excerpt', 'Note', 'Thought', 'Link'],
+  );
+  for (const item of enMentions) {
+    assert.doesNotMatch(`${item.categoryLabel} ${item.title} ${item.subtitle ?? ''}`, /[\u4e00-\u9fff]/);
+  }
+
+  const enMentionHtml = renderToStaticMarkup(createElement(ComposerMentionPopup, {
+    scope: 'canvas',
+    ownerId: 'draft-1',
+    menuId: 'mention-menu-1',
+    locale: 'en',
+    floating: true,
+    workspaceId: 'ws-1',
+    mentionQuery: '',
+    extraMentionOptions: enMentions,
+    workspaceMentionOptions: [
+      { source: 'workspace', path: 'data/cohort.csv', name: 'cohort.csv', kind: 'file', size: 1024, sizeLabel: '1.0 KB', insertText: '@data/cohort.csv', mountedNodeId: null },
+    ],
+    workspaceLoading: false,
+    safeActiveMentionIndex: 0,
+    onHoverIndex: () => {},
+    onSelectOption: () => {},
+  }));
+  assert.match(enMentionHtml, /Workspace files \(inserts @path only\) \(1\)/);
+  assert.doesNotMatch(enMentionHtml, /[\u4e00-\u9fff（）]/, 'en ComposerMentionPopup must have zero CJK or fullwidth parens');
+
+  // 3. TurnProvenancePanel material range notes & excerpt provenance in en
+  const provGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'turn-prov',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'thought',
+          question: 'Analyze sheet',
+          response: 'Done',
+          dshTurnState: 'completed',
+          turnProvenance: {
+            version: 1,
+            capturedAt: '2026-12-10T00:00:00Z',
+            strategyKind: 'create',
+            nodes: [],
+            materials: [
+              {
+                kind: 'file-ref',
+                nodeId: 'src-sheet',
+                name: 'metrics.xlsx',
+                resolvedPath: 'data/metrics.xlsx',
+                structuralRange: {
+                  pageRanges: [{ start: 2, end: 5 }],
+                  activeSheet: 'CohortA',
+                },
+                selectedColumns: ['id', 'arm', 'score', 'delta', 'pvalue'],
+                frozenTables: [
+                  {
+                    sheet: 'CohortA',
+                    header: ['arm', 'score'],
+                    fieldPositions: [2, 3],
+                    rowCount: 10,
+                  },
+                ],
+              },
+              {
+                kind: 'excerpt',
+                nodeId: 'exc-1',
+                text: 'Observed lift across cohorts',
+                provenance: { kind: 'pdf-text', filename: 'paper.pdf', sourceNodeId: 'src-pdf', anchor: { page: 7 } },
+              },
+            ],
+            inlineWorkspaceMentions: [],
+            shortCodeIndex: [],
+          },
+        },
+      },
+    ],
+    edges: [],
+  })!;
+
+  try {
+    syncWorkbenchSsrState({
+      ready: true,
+      source: 'project',
+      projectId: 'p-en-prov',
+      locale: 'en',
+      nodes: provGraph.nodes,
+      edges: [],
+    });
+    const enProvHtml = renderToStaticMarkup(createElement(TurnProvenancePanel, { node: provGraph.nodes[0] }));
+    assert.match(enProvHtml, /Sheet CohortA/);
+    assert.match(enProvHtml, /Columns:/);
+    assert.doesNotMatch(enProvHtml, /[\u4e00-\u9fff]/, 'en TurnProvenancePanel must have zero leaked Chinese');
+
+    // 4. SourceDegradationCard & SourceReaderPanel copy in en
+    const enMissingCardHtml = renderToStaticMarkup(createElement(SourceDegradationCard, {
+      title: 'cohort.csv',
+      formatLabel: 'Table',
+      size: 2048,
+      code: 'missing',
+      reason: getCanvasCopy('en').sourceReader.missingMessage,
+      resolvedPath: 'data/cohort.csv',
+      canOpenSystemApp: true,
+      onOpenSystemApp: () => {},
+      onRetry: () => {},
+      onRelocatePath: () => {},
+    }));
+    assert.match(enMissingCardHtml, /Relocate path/);
+    assert.match(enMissingCardHtml, /Retry/);
+    assert.doesNotMatch(enMissingCardHtml, /[\u4e00-\u9fff]/, 'en SourceDegradationCard must have zero leaked Chinese');
+
+    // 5. CanvasImportDialog & SourceReaderPanel EN copy dictionary completeness (zero CJK)
+    const enImportCopy = getCanvasCopy('en').importDialog as Record<string, unknown>;
+    const enReaderCopy = getCanvasCopy('en').sourceReader as Record<string, unknown>;
+    for (const [k, v] of Object.entries(enImportCopy)) {
+      const sample = typeof v === 'function' ? String((v as (arg: unknown) => string)('sample.csv')) : String(v);
+      assert.doesNotMatch(sample, /[\u4e00-\u9fff]/, `en importDialog.${k} must have zero CJK`);
+    }
+    for (const [k, v] of Object.entries(enReaderCopy)) {
+      const sample = typeof v === 'function' ? String((v as (arg: unknown) => string)('sample.csv')) : String(v);
+      assert.doesNotMatch(sample, /[\u4e00-\u9fff]/, `en sourceReader.${k} must have zero CJK`);
+    }
+    assert.equal(typeof enImportCopy.readTreeFailed, 'string');
+    assert.equal(typeof enImportCopy.noImportableFiles, 'string');
+    assert.equal(typeof enImportCopy.addedSourceSingle, 'function');
+    assert.equal(typeof enReaderCopy.corruptedFallback, 'string');
   } finally {
     resetWorkbenchStore();
   }

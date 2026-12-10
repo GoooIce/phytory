@@ -358,6 +358,7 @@ export function PhytoryWizardDrawer() {
     <aside
       className="wb-collab-drawer nodrag nopan"
       data-wizard-drawer=""
+      data-phytory-wizard-drawer=""
       aria-label={copy.drawerAriaLabel}
     >
       <header className="wb-collab-head">

@@ -31,6 +31,7 @@ import {
   type ComposerInteractionEngine,
   type ComposerLookupAdapter,
 } from './composer-interaction-engine.ts';
+import type { WorkbenchLocale } from './settings.ts';
 import type { DomainModeSummary } from './domain-extensions.ts';
 import type { DshSkillOption, WorkspaceTreeEntry } from './host-bridge.ts';
 import type {
@@ -59,6 +60,7 @@ export interface UseDualModeComposerOptions {
   onSelectMentionOption?: (option: MentionAutocompleteOption) => void;
   focusPreventScroll?: boolean;
   includeCatalogDefaults?: boolean;
+  locale?: WorkbenchLocale;
   lookup?: ComposerLookupAdapter;
   debounceMs?: number;
   workspaceSearchLimit?: number;
@@ -145,6 +147,7 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     onSelectMentionOption,
     focusPreventScroll = true,
     includeCatalogDefaults = true,
+    locale,
     lookup,
     debounceMs,
     workspaceSearchLimit,
@@ -168,6 +171,7 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
       controlledPendingQuickTaskId,
       onPendingQuickTaskIdChange,
       includeCatalogDefaults,
+      locale,
     }),
     [
       draftText,
@@ -183,6 +187,7 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
       controlledPendingQuickTaskId,
       onPendingQuickTaskIdChange,
       includeCatalogDefaults,
+      locale,
     ],
   );
 

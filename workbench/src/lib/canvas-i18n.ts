@@ -12,12 +12,11 @@
 import type { WorkbenchLocale } from './settings.ts';
 import type { StepKind, WorkbenchNode } from './model.ts';
 import type { MaterialSourceOrigin } from './materials/types.ts';
-
-export type CanvasLocale = WorkbenchLocale;
-
-export function isEnglishLocale(locale: WorkbenchLocale | undefined): boolean {
-  return locale === 'en';
-}
+import {
+  NETWORK_ERROR_RE,
+  RATE_LIMIT_ERROR_RE,
+  TIMEOUT_ERROR_RE,
+} from './turn-error-patterns.ts';
 
 export function pickLocale(locale: WorkbenchLocale | undefined, zh: string, en: string): string {
   return locale === 'en' ? en : zh;
@@ -156,10 +155,6 @@ export interface ClassifiedTurnError {
   rawDetail: string | null;
   detailsSummary: string;
 }
-
-const TIMEOUT_ERROR_RE = /\b504\b|gateway\s*timeout|timed?\s*out|etimedout|deadline\s*exceeded|超时/i;
-const RATE_LIMIT_ERROR_RE = /\b429\b|rate[_\s-]*limit|too\s+many\s+requests|quota|throttl|限流|频率/i;
-const NETWORK_ERROR_RE = /\b(?:502|503)\b|failed\s+to\s+fetch|fetch\s+failed|econnrefused|econnreset|enotfound|enetunreach|socket\s+hang\s+up|network\s*(?:error|down|unreachable)|offline|断网|网络|连接失败|无法连接/i;
 
 /**
  * Classify common gateway / runtime errors into calm, actionable recovery copy while preserving
@@ -318,12 +313,6 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       cancelAria: en ? 'Cancel creation wheel' : '取消轮盘',
       cuePinned: en ? 'Click to create' : '点击确认',
       cueDragging: en ? 'Release to create' : '松手创建',
-      labels: {
-        root: en ? 'Thought' : '对话节点',
-        note: en ? 'Note' : '便签',
-        frame: en ? 'Frame' : '区域框',
-        import: en ? 'Sources' : '引用资料',
-      },
     },
     fullscreen: {
       exit: en ? 'Exit fullscreen' : '退出全屏',
@@ -432,6 +421,13 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       archiveNode: en ? 'Archive node' : '归档节点',
       unarchiveNode: en ? 'Unarchive' : '取消归档',
       deleteNode: en ? 'Delete node' : '删除节点',
+      toastTitleRestored: en
+        ? 'Restored default title and unlocked auto-titling'
+        : '已恢复节点默认占位标题并解锁自动命名',
+      toastTitleUnlocked: en ? 'Auto-titling unlocked' : '已解锁节点自动命名',
+      toastAliasCleared: en ? 'Cleared display alias' : '已清除节点显示别名',
+      toastCopied: en ? 'Copied to clipboard' : '已复制到剪贴板',
+      toastCopyFailed: en ? 'Copy failed' : '复制失败',
     },
     thought: {
       details: en ? 'Details' : '详情',
@@ -799,6 +795,31 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
         ? 'Browser local preview cache (auto-syncs to .phytory/runtime/imports/ once bound)'
         : '浏览器本地预览暂存（绑定工作区后将自动同步至 .phytory/runtime/imports/）',
       boundaryDestLabel: en ? 'Destination: ' : '目标落盘位置：',
+      readTreeFailed: en ? 'Failed to read workspace directory' : '读取工作区目录失败',
+      noImportableFiles: en
+        ? 'No importable files found (.git, node_modules, .venv, and .DS_Store are skipped automatically). Empty folders can be dropped directly.'
+        : '没有读到可导入文件（已自动跳过 .git、node_modules、.venv 与 .DS_Store）。空文件夹可直接拖入。',
+      openCanvasFirst: en
+        ? 'Open or create a canvas before adding reference sources.'
+        : '请先打开或新建一个画布，再添加引用资料。',
+      noFilesRead: en
+        ? 'No files read. Empty folders can be dropped directly here.'
+        : '没有读到文件。空文件夹可以直接拖到这里。',
+      addedSourceSingle: (label: string) => (
+        en ? `Added reference source · ${label}` : `已添加引用资料 · ${label}`
+      ),
+      addedSourceMulti: (count: number) => (
+        en ? `Added reference sources · ${count} items` : `已添加引用资料 · ${count} 个项目`
+      ),
+      mountedWorkspaceSingle: (label: string) => (
+        en ? `Mounted workspace source · ${label}` : `已引用工作区资料 · ${label}`
+      ),
+      mountedWorkspaceMulti: (count: number) => (
+        en ? `Mounted workspace sources · ${count} items` : `已引用工作区资料 · ${count} 个项目`
+      ),
+      bindWorkspaceReason: en
+        ? 'Bind a local workspace to mount project files and folders as zero-copy references.'
+        : '绑定本地工作区后，可直接零拷贝引用目录内文件或文件夹。',
     },
     drawer: {
       aria: en ? 'Node details drawer' : '节点详情抽屉',
@@ -959,6 +980,85 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       missingMessage: en
         ? 'The original workspace file was moved, renamed, or deleted.'
         : '工作区原文件已移动、重命名或删除，路径已失效。',
+      corruptedFallback: en
+        ? 'An error occurred while parsing this reference source; switched to safe fallback view.'
+        : '解析该引用资料时发生异常，已安全降级。',
+      detachedEntryToast: (title: string) => (
+        en ? `Detached standalone reference source card: ${title}` : `已拆出独立引用资料卡：${title}`
+      ),
+      openSystemAppFailed: en
+        ? 'Failed to open file with system default application'
+        : '未能用系统默认应用打开文件',
+      downloadedPreviewToast: en
+        ? 'Local preview copy — triggered file download'
+        : '当前为本地预览副本，已触发文件下载',
+      openedSystemAppToast: en
+        ? 'Opened original file with system default application'
+        : '已调用系统默认应用打开原文件',
+      readOnlyExcerptError: en
+        ? 'Canvas is read-only; cannot create source excerpts'
+        : '当前画布为只读模式，无法创建资料摘录',
+      createdExcerptToast: (name: string) => (
+        en ? `Created source excerpt: ${name}` : `已生成资料摘录：${name}`
+      ),
+      replacedFileToast: (name: string) => (
+        en
+          ? `Replaced with updated file: ${name} (existing excerpt snapshots remain unchanged)`
+          : `已替换为新版文件：${name}（既有资料摘录快照保持不变）`
+      ),
+      degradation: {
+        aria: (title: string) => (en ? `${title} fallback preview` : `${title} 降级预览`),
+        legacyHeading: (fmt: string) => (
+          en
+            ? `Legacy binary .${fmt} is not supported for inline preview`
+            : `旧版二进制 .${fmt} 暂不支持在线预览`
+        ),
+        headings: {
+          missing: en ? 'Original file path is missing' : '原文件路径已失效',
+          unreadable: en ? 'Unable to read this reference source' : '暂时无法读取该引用资料',
+          truncated: en ? 'Preview truncated at safety limit' : '文件已按安全上限截断预览',
+          encrypted: en ? 'File is encrypted and cannot be parsed inline' : '文件已加密，无法在线解析',
+          corrupted: en ? 'File is corrupted or malformed' : '文件已损坏或结构异常，无法在线解析',
+          'legacy-binary': en ? 'Legacy binary format is not supported inline' : '旧版二进制格式暂不支持在线预览',
+          unbound: en ? 'Canvas is not bound to a workspace' : '画布尚未绑定工作区',
+          oversized: en ? 'File exceeds inline preview size limit' : '文件体积超出在线预览上限',
+          unsupported: en ? 'Format is not supported for inline preview' : '当前格式暂不支持在线预览',
+        },
+        reasons: {
+          missing: en
+            ? 'The workspace file may have been moved, renamed, or deleted. Relocate the path or check its location on disk.'
+            : '工作区原文件可能已移动、重命名或删除。请重新定位路径，或在外部检查文件位置。',
+          unreadable: en
+            ? 'Failed to read file contents. Check file permissions or open it with the system default application.'
+            : '读取文件内容失败，请检查文件访问权限或使用系统默认应用打开。',
+          truncated: en
+            ? 'Only the leading portion is shown to protect performance. Open with the system default app to inspect the full file.'
+            : '为保护画布与浏览器性能，仅展示前段内容，完整内容可使用系统默认应用打开。',
+          encrypted: en
+            ? 'This file requires a password or contains an encrypted stream that cannot be parsed locally. Open with the system default app.'
+            : '该文件需要密码或包含受保护的加密流，无法在本地直接解析，请使用系统默认应用打开。',
+          corrupted: en
+            ? 'The parser could not recognize this file structure. It may be damaged or have a mismatched extension.'
+            : '解析器未能识别该文件结构，可能已损坏或扩展名与实际格式不符，可使用系统默认应用打开核对。',
+          'legacy-binary': en
+            ? 'Legacy binary Office files (.xls / .doc / .ppt) have no built-in converter. Open in the default app or save as a modern format.'
+            : '旧版二进制 Office 文件（.xls / .doc / .ppt）不内置转换器，请使用系统默认应用查看，或另存为新版格式。',
+          unbound: en
+            ? 'Bind a local workspace to this canvas first to read the original workspace file.'
+            : '请先为当前画布绑定本地工作区，绑定后即可直接读取工作区原件。',
+          oversized: en
+            ? 'This file is too large for inline preview. Open it directly with the system default application.'
+            : '该文件过大，建议直接使用系统默认应用打开查看。',
+          unsupported: en
+            ? 'Metadata and @path reference are preserved. Open with the system default application to view full contents.'
+            : '已保留文件元信息与 @path 引用；查看完整内容请使用系统默认应用打开。',
+        },
+        openSystemApp: en ? 'Open in default app' : '用系统默认应用打开',
+        opening: en ? 'Opening…' : '正在打开…',
+        openSystemAppFailed: en ? 'Failed to open with system default app' : '打开系统默认应用失败',
+        relocatePath: en ? 'Relocate path' : '重新定位路径',
+        retryRead: en ? 'Retry' : '重试读取',
+      },
     },
   };
 }

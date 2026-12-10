@@ -9,8 +9,9 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
+import { resolveDialogPortalTarget, useShadowModalDialog } from '../lib/use-shadow-modal-dialog.ts';
 import { shouldDismissInspectorOnEscape } from '../lib/a11y.ts';
+import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 import { getCanvasCopy, localizeMaterialKindLabel, localizeSourceOrigin } from '../lib/canvas-i18n.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import type { MaterialsHost } from '../lib/materials/host.ts';
@@ -179,12 +180,10 @@ export function SourceReaderPanel({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [relocatingPath, setRelocatingPath] = useState(false);
 
+  const readerAsideRef = useRef<HTMLElement | null>(null);
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
-  const fullscreenDialogRef = useRef<HTMLDialogElement | null>(null);
-  const closingFullscreenProgrammaticallyRef = useRef(false);
   const fullscreenToggleRef = useRef<HTMLButtonElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
-  const prevModeRef = useRef<SourceReaderMode>(mode);
 
   const expanded = width >= 620;
   const nodeMeta = useMemo(() => readReferenceSourceMetadata(node), [node]);
@@ -305,38 +304,37 @@ export function SourceReaderPanel({
   }, []);
 
   // Manage fullscreen <dialog> modal lifecycle & focus restoration back to drawer toggle button.
-  useEffect(() => {
-    const prevMode = prevModeRef.current;
-    prevModeRef.current = mode;
+  const { dialogProps: fullscreenDialogProps } = useShadowModalDialog({
+    open: mode === 'fullscreen',
+    theme,
+    onClose: () => onSetMode('drawer'),
+    closedBy: 'any',
+    returnFocusTo: fullscreenToggleRef,
+    reopenDep: root,
+    stopCancelPropagation: true,
+    stopKeyDownPropagation: true,
+    handleEscapeKeyDown: true,
+  });
 
-    if (mode === 'fullscreen') {
-      const dialog = fullscreenDialogRef.current;
-      closingFullscreenProgrammaticallyRef.current = false;
-      if (dialog && !dialog.open) {
-        try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
-      }
-      return () => {
-        if (dialog?.open) {
-          closingFullscreenProgrammaticallyRef.current = true;
-          dialog.close();
-        }
-      };
-    }
-
-    if (prevMode === 'fullscreen' && mode === 'drawer') {
-      const targetBtn = fullscreenToggleRef.current;
-      if (targetBtn && targetBtn.isConnected && typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => targetBtn.focus({ preventScroll: true }));
-      }
-    }
-    return undefined;
-  }, [mode, root]);
-
-  // Esc in drawer mode closes reader cleanly when not typing in an input or nested dialog.
+  // Esc in drawer mode closes reader cleanly when not typing in an input, nested dialog, or topmost overlay.
   useEffect(() => {
     if (mode !== 'drawer') return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!shouldDismissInspectorOnEscape(event, root ?? null)) return;
+      const fallbackRoot = readerAsideRef.current?.getRootNode();
+      const queryRoot = root ?? (
+        fallbackRoot && 'querySelector' in fallbackRoot
+          ? (fallbackRoot as ShadowRoot | Document)
+          : null
+      );
+      const modalState = useWorkbench.getState();
+      const hasOpenOverlay = modalState.menu !== null
+        || modalState.deleteBoundaryConfirm !== null
+        || modalState.workItemDeleteConfirm !== null
+        || modalState.promotionPrompt !== null
+        || modalState.triageCreatePromptOpen
+        || modalState.confirmRequest !== null
+        || usePhytoryCollabUi.getState().wizardTarget !== null;
+      if (!shouldDismissInspectorOnEscape(event, queryRoot, { hasOpenOverlay })) return;
       event.preventDefault();
       event.stopPropagation();
       onClose();
@@ -359,7 +357,7 @@ export function SourceReaderPanel({
           if (!entryRes.exists) {
             setDegradation({
               code: 'missing',
-              message: '工作区原文件已移动、重命名或删除，路径已失效。',
+              message: getCanvasCopy(useWorkbench.getState().locale).sourceReader.missingMessage,
             });
             return;
           }
@@ -384,7 +382,7 @@ export function SourceReaderPanel({
         if (!result.exists) {
           setDegradation({
             code: 'missing',
-            message: '工作区原文件已移动、重命名或删除，路径已失效。',
+            message: getCanvasCopy(useWorkbench.getState().locale).sourceReader.missingMessage,
           });
           if (canRefreshMetadataRef.current && Object.keys(result.patch).length > 0) {
             updateNodeData(node.id, result.patch, false);
@@ -441,11 +439,11 @@ export function SourceReaderPanel({
     if (!projectId || !capabilities.canDetachFolderEntry) return;
     try {
       const res = detachFolderEntryToCard(projectId, node.id, entry.id);
-      notify('success', `已拆出独立引用资料卡：${res.title}`);
+      notify('success', copy.detachedEntryToast(res.title));
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
     }
-  }, [projectId, capabilities.canDetachFolderEntry, node.id, notify]);
+  }, [projectId, capabilities.canDetachFolderEntry, node.id, notify, copy]);
 
   const handleOpenSystemApp = useCallback(async (entryOverride?: MaterialEntry) => {
     if (!capabilities.canOpenSourceWithSystemApp) return;
@@ -455,13 +453,13 @@ export function SourceReaderPanel({
       workspaceId,
     });
     if (!res.ok) {
-      notify('error', res.error || '未能用系统默认应用打开文件');
+      notify('error', res.error || copy.openSystemAppFailed);
     } else if (res.via === 'download') {
-      notify('info', '当前为本地预览副本，已触发文件下载');
+      notify('info', copy.downloadedPreviewToast);
     } else {
-      notify('success', '已调用系统默认应用打开原文件');
+      notify('success', copy.openedSystemAppToast);
     }
-  }, [capabilities.canOpenSourceWithSystemApp, node, activeEntry, workspaceId, notify]);
+  }, [capabilities.canOpenSourceWithSystemApp, node, activeEntry, workspaceId, notify, copy]);
 
   const handleCreateTextExcerpt = useCallback((capture: {
     sourceKind: SourceExcerptFormat;
@@ -469,7 +467,7 @@ export function SourceReaderPanel({
     anchor: SourceExcerptAnchor;
   }): string | null => {
     if (!projectId || !capabilities.canCreateSourceExcerpt) {
-      notify('error', '当前画布为只读模式，无法创建资料摘录');
+      notify('error', copy.readOnlyExcerptError);
       return null;
     }
     const version = effectiveLiveVersion || 'unknown';
@@ -482,13 +480,13 @@ export function SourceReaderPanel({
         ...(activeEntry ? { entryId: activeEntry.id } : {}),
         anchor: capture.anchor,
       });
-      notify('success', `已生成资料摘录：${targetDescriptor.name}`);
+      notify('success', copy.createdExcerptToast(targetDescriptor.name));
       return excerptId;
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
       return null;
     }
-  }, [projectId, capabilities.canCreateSourceExcerpt, effectiveLiveVersion, node.id, targetDescriptor.name, activeEntry, notify]);
+  }, [projectId, capabilities.canCreateSourceExcerpt, effectiveLiveVersion, node.id, targetDescriptor.name, activeEntry, notify, copy]);
 
   const handleReplaceFile = async (file: File) => {
     if (!projectId || !capabilities.canReplaceSourceCopy || replacing) return;
@@ -498,7 +496,7 @@ export function SourceReaderPanel({
       setLiveFileVersion(res.fileVersion);
       setDegradation(null);
       setReloadNonce((n) => n + 1);
-      notify('success', `已替换为新版文件：${res.name}（既有资料摘录快照保持不变）`);
+      notify('success', copy.replacedFileToast(res.name));
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -583,7 +581,7 @@ export function SourceReaderPanel({
         filename: highlight.filename,
         fileVersion: highlight.fileVersion,
         anchor: highlight.anchor,
-      });
+      }, locale);
       return (
         <section className="wb-reader-snapshot-panel" data-reader-snapshot-panel="" aria-label={copy.snapshotTitle}>
           <div className="wb-reader-snapshot-head">
@@ -631,10 +629,10 @@ export function SourceReaderPanel({
         <div className="wb-reader-degradation-wrap">
           <SourceDegradationCard
             title={targetDescriptor.name}
-            formatLabel={resolvedPlugin.label}
+            formatLabel={pluginBadgeLabel}
             size={targetDescriptor.size}
             code={degradation.code}
-            reason={degradation.message}
+            reason={degradation.code === 'missing' ? copy.missingMessage : degradation.message}
             legacyFormat={degradation.legacyFormat}
             resolvedPath={targetDescriptor.hasWorkspacePath ? targetDescriptor.resolvedPath : undefined}
             canOpenSystemApp={capabilities.canOpenSourceWithSystemApp}
@@ -689,10 +687,10 @@ export function SourceReaderPanel({
         fallback={(error, reset) => (
           <SourceDegradationCard
             title={targetDescriptor.name}
-            formatLabel={activePlugin.label}
+            formatLabel={localizeMaterialKindLabel(activePlugin.kind, activePlugin.label, locale)}
             size={targetDescriptor.size}
             code="corrupted"
-            reason={error.message || '解析该引用资料时发生异常，已安全降级。'}
+            reason={error.message || copy.corruptedFallback}
             resolvedPath={targetDescriptor.hasWorkspacePath ? targetDescriptor.resolvedPath : undefined}
             canOpenSystemApp={capabilities.canOpenSourceWithSystemApp}
             handleId={targetDescriptor.handleId}
@@ -905,7 +903,7 @@ export function SourceReaderPanel({
               filename: highlight.filename,
               fileVersion: highlight.fileVersion,
               anchor: highlight.anchor,
-            })}
+            }, locale)}
           </span>
           <button type="button" className="wb-toolbar-btn" onClick={onClearHighlight}>
             {copy.clearHighlight}
@@ -927,53 +925,28 @@ export function SourceReaderPanel({
   if (mode === 'fullscreen') {
     const dialogNode = (
       <dialog
-        ref={fullscreenDialogRef}
+        {...fullscreenDialogProps}
         open={!root}
         className="wb-root wb-card-fullscreen-dialog wb-source-reader-fullscreen nodrag nopan nowheel"
         data-source-reader=""
         data-source-reader-mode="fullscreen"
         data-reader-node={node.id}
         data-card-fullscreen-dialog=""
-        data-theme={theme}
         aria-label={copy.fullscreenAria(targetDescriptor.name)}
-        {...({ closedby: 'any' } as Record<string, string>)}
-        onCancel={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          onSetMode('drawer');
-        }}
-        onClose={() => {
-          if (closingFullscreenProgrammaticallyRef.current) {
-            closingFullscreenProgrammaticallyRef.current = false;
-            return;
-          }
-          if (mode === 'fullscreen') onSetMode('drawer');
-        }}
-        onClick={(event) => {
-          if (event.target === event.currentTarget && isClickOutsideDialog(event, event.currentTarget.getBoundingClientRect())) {
-            onSetMode('drawer');
-          }
-        }}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            onSetMode('drawer');
-          }
-        }}
       >
         <div className="wb-card-fullscreen-inner wb-source-reader-fullscreen-inner">
           {headerAndContent}
         </div>
       </dialog>
     );
-    if (!root) return dialogNode;
-    const portalTarget = root instanceof Document ? root.body : root;
+    const portalTarget = resolveDialogPortalTarget(root);
+    if (!portalTarget) return dialogNode;
     return createPortal(dialogNode, portalTarget);
   }
 
   return (
     <aside
+      ref={readerAsideRef}
       className={`wb-right-drawer wb-source-reader nodrag nopan${expanded ? ' is-expanded' : ''}${resizing ? ' is-resizing' : ''}${overlay ? ' is-overlay' : ''}`}
       data-source-reader=""
       data-source-reader-mode="drawer"

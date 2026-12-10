@@ -15,6 +15,11 @@ export const CONTENT_WIDTH = 408;
 export const PARADIGM_WIDTH = 408;
 export const FRAME_DEFAULT_WIDTH = 480;
 export const FRAME_DEFAULT_HEIGHT = 320;
+export const FRAME_ENCLOSE_PAD_X = 28;
+export const FRAME_ENCLOSE_PAD_TOP = 64;
+export const FRAME_ENCLOSE_PAD_BOTTOM = 28;
+export const FRAME_MIN_WIDTH = 280;
+export const FRAME_MIN_HEIGHT = 180;
 export const COLLAPSED_HEIGHT = 64;
 export const DEFAULT_NODE_HEIGHT = 220;
 
@@ -199,6 +204,9 @@ export interface Rect {
   height: number;
 }
 
+export type CardSize = Pick<Rect, 'width' | 'height'>;
+export type CardSizeLookup = Pick<WeakMap<WorkbenchNode['data'], CardSize>, 'get'>;
+
 export function nodeWidth(node: WorkbenchNode): number {
   if (node.width !== undefined && node.width > 0) return node.width;
   if (isFrameNode(node)) return FRAME_DEFAULT_WIDTH;
@@ -214,6 +222,45 @@ export function nodeHeight(node: WorkbenchNode): number {
 
 export function nodeRect(node: WorkbenchNode): Rect {
   return { x: node.position.x, y: node.position.y, width: nodeWidth(node), height: nodeHeight(node) };
+}
+
+export function measuredNodeRect(node: WorkbenchNode, cardSizes?: CardSizeLookup): Rect {
+  const measured = isFrameNode(node) ? undefined : cardSizes?.get(node.data);
+  const width = measured !== undefined && measured.width > 0 ? measured.width : nodeWidth(node);
+  const height = measured !== undefined && measured.height > 0 ? measured.height : nodeHeight(node);
+  return { x: node.position.x, y: node.position.y, width, height };
+}
+
+/**
+ * Compute the enclosing free-frame bounds around `nodes` with standard header/side/bottom
+ * padding and minimum frame dimensions, respecting measured `cardSizes` when available.
+ */
+export function computeEnclosingFrameBounds(
+  nodes: readonly WorkbenchNode[],
+  cardSizes?: CardSizeLookup,
+  resolveRect?: (node: WorkbenchNode) => Rect,
+): Rect | null {
+  if (nodes.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxRight = -Infinity;
+  let maxBottom = -Infinity;
+  for (const node of nodes) {
+    const rect = resolveRect ? resolveRect(node) : measuredNodeRect(node, cardSizes);
+    if (rect.x < minX) minX = rect.x;
+    if (rect.y < minY) minY = rect.y;
+    if (rect.x + rect.width > maxRight) maxRight = rect.x + rect.width;
+    if (rect.y + rect.height > maxBottom) maxBottom = rect.y + rect.height;
+  }
+  return {
+    x: Math.round(minX - FRAME_ENCLOSE_PAD_X),
+    y: Math.round(minY - FRAME_ENCLOSE_PAD_TOP),
+    width: Math.max(FRAME_MIN_WIDTH, Math.round(maxRight - minX + FRAME_ENCLOSE_PAD_X * 2)),
+    height: Math.max(
+      FRAME_MIN_HEIGHT,
+      Math.round(maxBottom - minY + FRAME_ENCLOSE_PAD_TOP + FRAME_ENCLOSE_PAD_BOTTOM),
+    ),
+  };
 }
 
 export function nodeCenter(node: WorkbenchNode): { x: number; y: number } {

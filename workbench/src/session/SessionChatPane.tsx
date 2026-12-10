@@ -461,6 +461,7 @@ export function SessionChatPane({
     domainModes,
     domainExtensionsVersion: domainExtensions,
     focusPreventScroll: false,
+    locale,
   });
 
   const { syncCursor: syncComposerCursor, restoreFocusAndCaret: restoreComposerFocusAndCaret } = composer;

@@ -6,6 +6,7 @@ import { formatByteSize, validateWorkspacePathDraft } from './materials/workspac
 import { mountWorkspaceReferences } from './materials/workspace-reference.ts';
 import { mentionTitle, type WorkbenchNode } from './model.ts';
 import { formatSourceExcerptAnchorLabel, readSourceExcerptProvenance } from './research-excerpt.ts';
+import type { WorkbenchLocale } from './settings.ts';
 
 export interface MentionQueryMatch {
   start: number;
@@ -83,13 +84,13 @@ export function applyMentionSelection(
   return { nextText, nextCursor };
 }
 
-function sanitizeMentionTitle(raw: string): string {
+function sanitizeMentionTitle(raw: string, locale: WorkbenchLocale = 'zh'): string {
   const cleaned = raw
     .replaceAll('」', '')
     .replaceAll('「', '')
     .replace(/\s+/g, ' ')
     .trim();
-  return (cleaned || '未命名节点').slice(0, 80);
+  return (cleaned || (locale === 'en' ? 'Untitled node' : '未命名节点')).slice(0, 80);
 }
 
 const CATEGORY_RANK: Record<CanvasMentionCategory, number> = {
@@ -100,13 +101,21 @@ const CATEGORY_RANK: Record<CanvasMentionCategory, number> = {
   link: 4,
 };
 
-const CATEGORY_LABEL: Record<CanvasMentionCategory, string> = {
-  'reference-source': '引用资料',
-  excerpt: '资料摘录',
-  note: '便签',
-  turn: '对话',
-  link: '链接',
+const CATEGORY_LABEL: Record<CanvasMentionCategory, { zh: string; en: string }> = {
+  'reference-source': { zh: '引用资料', en: 'Source' },
+  excerpt: { zh: '资料摘录', en: 'Excerpt' },
+  note: { zh: '便签', en: 'Note' },
+  turn: { zh: '对话', en: 'Thought' },
+  link: { zh: '链接', en: 'Link' },
 };
+
+export function localizeMentionCategoryLabel(
+  category: CanvasMentionCategory,
+  locale: WorkbenchLocale = 'zh',
+): string {
+  const entry = CATEGORY_LABEL[category];
+  return locale === 'en' ? entry.en : entry.zh;
+}
 
 function classifyCanvasMentionNode(node: WorkbenchNode): CanvasMentionCategory | null {
   if (node.data.archived || node.data.kind === 'frame' || node.data.canvasResearchView !== undefined || node.data.sessionCopyRemoved === true) {
@@ -127,10 +136,12 @@ function classifyCanvasMentionNode(node: WorkbenchNode): CanvasMentionCategory |
 export function collectCanvasMentionItems(
   nodes: readonly WorkbenchNode[],
   query: string,
-  options: { excludeNodeId?: string; limit?: number } = {},
+  options: { excludeNodeId?: string; limit?: number; locale?: WorkbenchLocale } = {},
 ): CanvasMentionCandidate[] {
   const needle = query.trim().toLowerCase();
   const limit = options.limit ?? 20;
+  const locale = options.locale ?? 'zh';
+  const isEn = locale === 'en';
   const results: Array<{ item: CanvasMentionCandidate; prefixHit: boolean }> = [];
 
   for (const node of nodes) {
@@ -138,7 +149,7 @@ export function collectCanvasMentionItems(
     const category = classifyCanvasMentionNode(node);
     if (!category) continue;
 
-    const title = sanitizeMentionTitle(mentionTitle(node));
+    const title = sanitizeMentionTitle(mentionTitle(node), locale);
     const wsPath = typeof node.data.workspacePath === 'string' && node.data.workspacePath.trim()
       ? node.data.workspacePath.trim()
       : undefined;
@@ -150,10 +161,12 @@ export function collectCanvasMentionItems(
     if (category === 'reference-source') {
       if (node.data.workspacePathStatus === 'missing') {
         status = 'missing';
-        subtitle = wsPath ? `路径失效 · @${wsPath}` : '路径失效';
+        subtitle = wsPath
+          ? (isEn ? `Missing path · @${wsPath}` : `路径失效 · @${wsPath}`)
+          : (isEn ? 'Missing path' : '路径失效');
       } else if (!wsPath) {
         status = 'local-preview';
-        subtitle = '仅本地预览';
+        subtitle = isEn ? 'Local preview only' : '仅本地预览';
       } else {
         status = 'matched';
         subtitle = `@${wsPath}`;
@@ -162,7 +175,7 @@ export function collectCanvasMentionItems(
     } else if (category === 'excerpt') {
       const prov = readSourceExcerptProvenance(node.data.researchExcerpt);
       if (prov) {
-        const anchor = formatSourceExcerptAnchorLabel(prov);
+        const anchor = formatSourceExcerptAnchorLabel(prov, locale);
         subtitle = prov.filename ? `${prov.filename} · ${anchor}` : anchor;
         searchBlob += ` ${prov.filename ?? ''} ${anchor}`;
       }
@@ -189,7 +202,7 @@ export function collectCanvasMentionItems(
         source: 'canvas',
         nodeId: node.id,
         category,
-        categoryLabel: CATEGORY_LABEL[category],
+        categoryLabel: localizeMentionCategoryLabel(category, locale),
         title,
         insertText: `@「${title}」`,
         ...(subtitle ? { subtitle } : {}),

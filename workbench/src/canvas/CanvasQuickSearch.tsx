@@ -5,7 +5,7 @@ import { useWorkbench } from '../store.ts';
 import { isImeComposing } from '../lib/a11y.ts';
 import { getCanvasCopy, localizeStepKind } from '../lib/canvas-i18n.ts';
 import { KIND_LABEL } from './node-meta.ts';
-import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
+import { resolveDialogPortalTarget, useShadowModalDialog } from '../lib/use-shadow-modal-dialog.ts';
 
 export interface CanvasQuickSearchProps {
   open: boolean;
@@ -103,26 +103,12 @@ export function CanvasQuickSearch({
   const requestFit = useWorkbench(state => state.requestFit);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const closingProgrammaticallyRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!open || !dialog) return;
-    closingProgrammaticallyRef.current = false;
+    if (!open) return;
     setQuery('');
     setActiveIndex(0);
-    if (!dialog.open) {
-      try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
-    }
-    requestAnimationFrame(() => inputRef.current?.focus());
-    return () => {
-      if (dialog.open) {
-        closingProgrammaticallyRef.current = true;
-        dialog.close();
-      }
-    };
   }, [open]);
 
   const items = useMemo(() => {
@@ -151,44 +137,37 @@ export function CanvasQuickSearch({
     return [...matchedNodes, ...matchedCommands];
   }, [query, nodes, readOnly, locale, onClose, onNewNode, onNewNote, onNewFrame, onImport, autoLayoutGraph, requestFit, focusNode]);
 
-  if (!open || !root) return null;
-  const target = root instanceof Document ? root.body : root;
+  const { dialogProps } = useShadowModalDialog({
+    open,
+    theme,
+    onClose,
+    closedBy: 'any',
+    initialFocusRef: inputRef,
+    stopKeyDownPropagation: true,
+    onKeyDown: event => {
+      if (isImeComposing(event)) return;
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setActiveIndex(idx => (items.length ? (idx + 1) % items.length : 0));
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setActiveIndex(idx => (items.length ? (idx - 1 + items.length) % items.length : 0));
+      } else if (event.key === 'Enter' && items.length > 0) {
+        event.preventDefault();
+        items[Math.min(activeIndex, items.length - 1)]?.run();
+      }
+    },
+  });
+
+  const target = open ? resolveDialogPortalTarget(root) : null;
+  if (!open || !target) return null;
 
   return createPortal(
     <dialog
-      ref={dialogRef}
+      {...dialogProps}
       className="wb-root wb-quick-search-dialog nodrag nopan nowheel"
       data-canvas-quick-search=""
-      data-theme={theme}
       aria-label={copy.dialogAria}
-      {...({ closedby: 'any' } as Record<string, string>)}
-      onCancel={event => { event.preventDefault(); onClose(); }}
-      onClose={() => {
-        if (closingProgrammaticallyRef.current) {
-          closingProgrammaticallyRef.current = false;
-          return;
-        }
-        if (open) onClose();
-      }}
-      onClick={event => {
-        if (event.target === event.currentTarget && isClickOutsideDialog(event, event.currentTarget.getBoundingClientRect())) {
-          onClose();
-        }
-      }}
-      onKeyDown={event => {
-        event.stopPropagation();
-        if (isImeComposing(event)) return;
-        if (event.key === 'ArrowDown') {
-          event.preventDefault();
-          setActiveIndex(idx => (items.length ? (idx + 1) % items.length : 0));
-        } else if (event.key === 'ArrowUp') {
-          event.preventDefault();
-          setActiveIndex(idx => (items.length ? (idx - 1 + items.length) % items.length : 0));
-        } else if (event.key === 'Enter' && items.length > 0) {
-          event.preventDefault();
-          items[Math.min(activeIndex, items.length - 1)]?.run();
-        }
-      }}
     >
       <div className="wb-quick-search-input-wrap">
         <input

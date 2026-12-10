@@ -15,11 +15,14 @@ import {
   COLLAPSED_HEIGHT,
   CONTENT_WIDTH,
   NODE_WIDTH,
+  computeEnclosingFrameBounds,
   frameMembers,
   isFrameNode,
   nodeHeight,
   nodeRect,
   nodeWidth,
+  type CardSize,
+  type CardSizeLookup,
   type Rect,
 } from './graph.ts';
 import {
@@ -37,11 +40,6 @@ const COLUMN_STEP = NODE_WIDTH + H_GAP;
 const PENDING_ANSWER_HEIGHT = 280;
 // The scrollable 300 px material body plus its header and outer padding.
 const UNMEASURED_MATERIAL_HEIGHT = 360;
-const FRAME_REFIT_PAD_X = 28;
-const FRAME_REFIT_PAD_TOP = 64;
-const FRAME_REFIT_PAD_BOTTOM = 28;
-const FRAME_MIN_WIDTH = 280;
-const FRAME_MIN_HEIGHT = 180;
 
 function isRefittableFreeFrame(node: WorkbenchNode): boolean {
   return isFrameNode(node)
@@ -101,27 +99,23 @@ function refitCarryFreeFrames(
     });
     if (!anyMemberChangedOrSpills) continue;
 
-    const memberRects: Rect[] = [];
+    const memberNodes: WorkbenchNode[] = [];
     for (const memberId of memberIds) {
       const after = postById.get(memberId);
-      if (after === undefined) continue;
-      memberRects.push({
-        x: after.position.x,
-        y: after.position.y,
-        width: effectiveWidth(after, measurements),
-        height: effectiveHeight(after, measurements),
-      });
+      if (after !== undefined) memberNodes.push(after);
     }
-    if (memberRects.length === 0) continue;
-
-    const minX = Math.min(...memberRects.map((rect) => rect.x));
-    const minY = Math.min(...memberRects.map((rect) => rect.y));
-    const maxRight = Math.max(...memberRects.map((rect) => rect.x + rect.width));
-    const maxBottom = Math.max(...memberRects.map((rect) => rect.y + rect.height));
-    const nextX = Math.round(minX - FRAME_REFIT_PAD_X);
-    const nextY = Math.round(minY - FRAME_REFIT_PAD_TOP);
-    const nextWidth = Math.max(FRAME_MIN_WIDTH, Math.round(maxRight - minX + FRAME_REFIT_PAD_X * 2));
-    const nextHeight = Math.max(FRAME_MIN_HEIGHT, Math.round(maxBottom - minY + FRAME_REFIT_PAD_TOP + FRAME_REFIT_PAD_BOTTOM));
+    const nextBounds = computeEnclosingFrameBounds(
+      memberNodes,
+      measurements,
+      (member) => ({
+        x: member.position.x,
+        y: member.position.y,
+        width: effectiveWidth(member, measurements),
+        height: effectiveHeight(member, measurements),
+      }),
+    );
+    if (nextBounds === null) continue;
+    const { x: nextX, y: nextY, width: nextWidth, height: nextHeight } = nextBounds;
 
     const current = postById.get(frame.id)!;
     if (
@@ -143,8 +137,8 @@ function refitCarryFreeFrames(
   return changed ? postLayoutNodes.map((node) => postById.get(node.id) ?? node) : postLayoutNodes;
 }
 
-export type CardSize = Pick<Rect, 'width' | 'height'>;
-type CardMeasurements = Pick<WeakMap<WorkbenchNode['data'], CardSize>, 'get'>;
+export type { CardSize };
+type CardMeasurements = CardSizeLookup;
 
 function effectiveWidth(node: WorkbenchNode, measurements?: CardMeasurements): number {
   const measured = measurements?.get(node.data)?.width;

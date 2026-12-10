@@ -308,22 +308,22 @@ export function CanvasRightDrawer({
     target?.scrollIntoView?.({ behavior: preferredScrollBehavior(), block: 'center' });
   }, [focusAnchorId, focusAnchorNonce, node.id, tab]);
 
-  // Escape closes CanvasRightDrawer across all viewports (ignoring IME, inputs, and nested modal dialogs).
+  // Escape closes CanvasRightDrawer across all viewports (yielding to IME, inputs, modals, and topmost overlays).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const rootNode = drawerAsideRef.current?.getRootNode();
       const queryRoot = rootNode && 'querySelector' in rootNode
         ? (rootNode as ShadowRoot | Document)
         : null;
-      if (!shouldDismissInspectorOnEscape(event, queryRoot)) return;
       const modalState = useWorkbench.getState();
-      if (
-        modalState.deleteBoundaryConfirm !== null
+      const hasOpenOverlay = modalState.menu !== null
+        || modalState.deleteBoundaryConfirm !== null
         || modalState.workItemDeleteConfirm !== null
         || modalState.promotionPrompt !== null
         || modalState.triageCreatePromptOpen
         || modalState.confirmRequest !== null
-      ) return;
+        || usePhytoryCollabUi.getState().wizardTarget !== null;
+      if (!shouldDismissInspectorOnEscape(event, queryRoot, { hasOpenOverlay })) return;
       event.preventDefault();
       event.stopPropagation();
       onClose();

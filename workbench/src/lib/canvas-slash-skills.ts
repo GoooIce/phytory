@@ -8,6 +8,7 @@ import {
 } from '../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import type { DshSkillOption } from './host-bridge.ts';
 import { getDomainSlashSkills } from './domain-extensions.ts';
+import type { WorkbenchLocale } from './settings.ts';
 
 export {
   PHYTORY_SKILLS_CATALOG,
@@ -45,6 +46,8 @@ export interface GroupSlashSkillsOptions {
   includeCatalogDefaults?: boolean;
   /** Active execution preset ID used to isolate domain-mode skills from builtin presets. */
   agentPreset?: string | null;
+  /** UI locale for group headers (`zh` default, `en` English). */
+  locale?: WorkbenchLocale;
 }
 
 /** Ordered base workflow command list derived strictly from the metadata catalog (no hardcoded 6-skill list). */
@@ -322,29 +325,30 @@ export function groupAndFilterSlashSkills(
   globalItems.sort((a, b) => a.name.localeCompare(b.name));
 
   const projectItems = [...methodologyItems, ...researchActionItems];
+  const isEn = options.locale === 'en';
 
   return {
     methodologyGroup: {
       id: 'methodology',
-      label: '方法论编排技能',
+      label: isEn ? 'Methodology skills' : '方法论编排技能',
       items: methodologyItems,
       defaultExpanded: true,
     },
     researchActionGroup: {
       id: 'research-action',
-      label: '科研专项技能',
+      label: isEn ? 'Research skills' : '科研专项技能',
       items: researchActionItems,
       defaultExpanded: true,
     },
     projectGroup: {
       id: 'project',
-      label: '禾络技能',
+      label: isEn ? 'Phytory skills' : '禾络技能',
       items: projectItems,
       defaultExpanded: true,
     },
     globalGroup: {
       id: 'global',
-      label: '更多工作区/全局技能',
+      label: isEn ? 'More workspace & global skills' : '更多工作区/全局技能',
       items: globalItems,
       defaultExpanded: needle.length > 0,
     },
