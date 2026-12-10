@@ -15,6 +15,11 @@
  *                                    referenced in components have matching selectors in `workbench.css`
  *   7. design-shadow-vendor-layer  - `workbench/src/main.tsx` composes `@xyflow/react/dist/style.css` with
  *                                    `workbench.css` via `composeShadowStylesheet(` so vendor CSS stays layered
+ *   8. design-css-brace-syntax     - `.css` files maintain balanced `{`/`}` braces and closed `/*` comments and strings
+ *   9. design-css-shorthand-wide-keyword - CSS shorthands (`font`, `border`, `margin`, `padding`, `background`,
+ *                                    `outline`, `animation`, `transition`) reject CSS-wide keywords combined with other tokens
+ *  10. design-token-contrast       - Paired foreground/background hex custom properties across themes in `client.css`
+ *                                    and Tailwind token stylesheets meet WCAG 2.1 AA contrast (`>= 4.5:1`)
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -47,6 +52,60 @@ const ALLOWED_TRANSITION_PROPS = new Set([
   'box-shadow',
   'fill',
   'stroke',
+]);
+
+const CSS_WIDE_KEYWORDS = new Set([
+  'inherit',
+  'initial',
+  'unset',
+  'revert',
+  'revert-layer',
+]);
+
+const CSS_SHORTHAND_PROPS = new Set([
+  'font',
+  'border',
+  'margin',
+  'padding',
+  'background',
+  'outline',
+  'animation',
+  'transition',
+]);
+
+const WCAG_AA_MIN_CONTRAST = 4.5;
+
+const DSH_CONTRAST_PAIRS = Object.freeze([
+  ['--td-on-danger', '--td-danger'],
+  ['--td-on-danger', '--td-danger-bg'],
+  ['--td-on-accent', '--td-accent'],
+  ['--td-on-accent', '--td-accent-hover'],
+  ['--td-badge-ink', '--td-badge-bg'],
+]);
+
+const TAILWIND_CONTRAST_PAIRS = Object.freeze([
+  ['--color-ink', '--color-paper'],
+  ['--color-ink', '--color-surface'],
+  ['--color-ink-muted', '--color-paper'],
+  ['--color-ink-muted', '--color-surface'],
+  ['--color-ink-faint', '--color-paper'],
+  ['--color-ink-faint', '--color-surface'],
+  ['--color-on-botanical', '--color-botanical'],
+  ['--color-on-botanical', '--color-botanical-hover'],
+  ['--color-botanical', '--color-botanical-tint'],
+  ['--color-on-status', '--color-status-ok'],
+  ['--color-on-status', '--color-status-warn'],
+  ['--color-on-status', '--color-status-warn-hover'],
+  ['--color-on-status', '--color-status-danger'],
+  ['--color-status-warn', '--color-status-warn-tint'],
+  ['--color-status-danger', '--color-status-danger-tint'],
+]);
+
+const TAILWIND_TOKENS_REL_FILE = 'workbench/src/styles/tailwind-tokens.css';
+const TAILWIND_THEME_FILES = Object.freeze([
+  TAILWIND_TOKENS_REL_FILE,
+  'workbench/src/styles/workbench.css',
+  'workbench/src/styles/shell-tailwind.css',
 ]);
 
 // Match raw CSS `transition:` or `transition-property:` declarations (not JS keys or `transition-duration`).
@@ -303,6 +362,555 @@ function scanRuntimeChromeCss(resolvedRoot, files, violations) {
   }
 }
 
+function scanCssBraceSyntax(relFile, raw, lines, violations) {
+  const braceStack = [];
+  let line = 1;
+  let inComment = false;
+  let commentStartLine = 0;
+  let quote = null;
+  let quoteStartLine = 0;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+
+    if (inComment) {
+      if (ch === '\n') {
+        line += 1;
+      } else if (ch === '*' && next === '/') {
+        inComment = false;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (quote !== null) {
+      if (ch === '\\') {
+        if (next === '\r' && raw[i + 2] === '\n') {
+          line += 1;
+          i += 2;
+        } else if (next === '\n' || next === '\r') {
+          line += 1;
+          i += 1;
+        } else if (next !== undefined) {
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      if (ch === '\n' || ch === '\r') {
+        violations.push({
+          rule: 'design-css-brace-syntax',
+          file: relFile,
+          line: quoteStartLine,
+          snippet: trimSnippet(lines[quoteStartLine - 1] ?? relFile),
+          message: `Unclosed CSS string literal (${quote})`,
+        });
+        quote = null;
+        if (ch === '\r' && next === '\n') {
+          i += 1;
+        }
+        line += 1;
+        continue;
+      }
+      continue;
+    }
+
+    if (ch === '\n') {
+      line += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inComment = true;
+      commentStartLine = line;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      quoteStartLine = line;
+      continue;
+    }
+    if (ch === '\\') {
+      if (next === '\r' && raw[i + 2] === '\n') {
+        line += 1;
+        i += 2;
+      } else if (next === '\n' || next === '\r') {
+        line += 1;
+        i += 1;
+      } else if (next !== undefined) {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      braceStack.push(line);
+      continue;
+    }
+    if (ch === '}') {
+      if (braceStack.length === 0) {
+        violations.push({
+          rule: 'design-css-brace-syntax',
+          file: relFile,
+          line,
+          snippet: trimSnippet(lines[line - 1] ?? '}'),
+          message: 'Unmatched closing brace "}" in CSS stylesheet',
+        });
+      } else {
+        braceStack.pop();
+      }
+    }
+  }
+
+  if (inComment) {
+    violations.push({
+      rule: 'design-css-brace-syntax',
+      file: relFile,
+      line: commentStartLine,
+      snippet: trimSnippet(lines[commentStartLine - 1] ?? '/*'),
+      message: 'Unclosed CSS block comment "/*"',
+    });
+  }
+  if (quote !== null) {
+    violations.push({
+      rule: 'design-css-brace-syntax',
+      file: relFile,
+      line: quoteStartLine,
+      snippet: trimSnippet(lines[quoteStartLine - 1] ?? quote),
+      message: `Unclosed CSS string literal (${quote})`,
+    });
+  }
+  for (const openLine of braceStack) {
+    violations.push({
+      rule: 'design-css-brace-syntax',
+      file: relFile,
+      line: openLine,
+      snippet: trimSnippet(lines[openLine - 1] ?? '{'),
+      message: 'Unclosed opening brace "{" in CSS stylesheet',
+    });
+  }
+}
+
+function parseCssBlocks(raw) {
+  const blockStack = [];
+  const completedBlocks = [];
+  let line = 1;
+  let inComment = false;
+  let quote = null;
+  let parenDepth = 0;
+  let segText = '';
+  let segStartLine = 1;
+  let segHasNonWs = false;
+
+  const pushDeclaration = (endLine) => {
+    const trimmed = segText.trim();
+    if (!trimmed || trimmed.startsWith('@') || blockStack.length === 0) return;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) return;
+    const property = trimmed.slice(0, colonIdx).trim();
+    const value = trimmed.slice(colonIdx + 1).trim();
+    if (!/^(?:--[A-Za-z0-9_-]+|[A-Za-z-]+)$/.test(property)) return;
+    blockStack[blockStack.length - 1].declarations.push({
+      property,
+      value,
+      startLine: segStartLine,
+      endLine,
+    });
+  };
+
+  const resetSegment = () => {
+    segText = '';
+    segHasNonWs = false;
+  };
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+
+    if (inComment) {
+      if (ch === '\n') {
+        line += 1;
+      } else if (ch === '*' && next === '/') {
+        inComment = false;
+        if (segHasNonWs) segText += ' ';
+        i += 1;
+      }
+      continue;
+    }
+
+    if (quote !== null) {
+      segText += ch;
+      if (ch === '\\') {
+        if (next === '\r' && raw[i + 2] === '\n') {
+          segText += '\r\n';
+          line += 1;
+          i += 2;
+        } else if (next === '\n' || next === '\r') {
+          segText += next;
+          line += 1;
+          i += 1;
+        } else if (next !== undefined) {
+          segText += next;
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === '\n' || ch === '\r') {
+        quote = null;
+        if (ch === '\r' && next === '\n') {
+          segText += '\n';
+          i += 1;
+        }
+        line += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      inComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (!segHasNonWs) {
+        segStartLine = line;
+        segHasNonWs = true;
+      }
+      quote = ch;
+      segText += ch;
+      continue;
+    }
+    if (ch === '\\') {
+      if (!segHasNonWs) {
+        segStartLine = line;
+        segHasNonWs = true;
+      }
+      segText += ch;
+      if (next === '\r' && raw[i + 2] === '\n') {
+        segText += '\r\n';
+        line += 1;
+        i += 2;
+      } else if (next === '\n' || next === '\r') {
+        segText += next;
+        line += 1;
+        i += 1;
+      } else if (next !== undefined) {
+        segText += next;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      if (!segHasNonWs) {
+        segStartLine = line;
+        segHasNonWs = true;
+      }
+      segText += ch;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) parenDepth -= 1;
+      segText += ch;
+      continue;
+    }
+    if (ch === '{' && parenDepth === 0) {
+      blockStack.push({
+        selector: segText.trim(),
+        startLine: segHasNonWs ? segStartLine : line,
+        declarations: [],
+      });
+      resetSegment();
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0) {
+      pushDeclaration(line);
+      resetSegment();
+      continue;
+    }
+    if (ch === '}' && parenDepth === 0) {
+      pushDeclaration(line);
+      if (blockStack.length > 0) {
+        completedBlocks.push(blockStack.pop());
+      }
+      resetSegment();
+      continue;
+    }
+
+    if (ch === '\n') {
+      line += 1;
+      if (segHasNonWs) segText += ' ';
+      continue;
+    }
+    if (!segHasNonWs && !/\s/.test(ch)) {
+      segStartLine = line;
+      segHasNonWs = true;
+    }
+    if (segHasNonWs) {
+      segText += ch;
+    }
+  }
+
+  while (blockStack.length > 0) {
+    completedBlocks.push(blockStack.pop());
+  }
+  return completedBlocks;
+}
+
+function tokenizeCssValue(value) {
+  const stripped = value.replace(/!\s*important\s*$/i, '').trim();
+  const tokens = [];
+  let i = 0;
+
+  while (i < stripped.length) {
+    const ch = stripped[i];
+    if (/[\s,/]/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      let j = i + 1;
+      while (j < stripped.length) {
+        if (stripped[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (stripped[j] === q) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      tokens.push({ kind: 'string', text: stripped.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (ch === '(') {
+      let depth = 1;
+      let j = i + 1;
+      let q = null;
+      while (j < stripped.length && depth > 0) {
+        const c = stripped[j];
+        if (q !== null) {
+          if (c === '\\') j += 1;
+          else if (c === q) q = null;
+        } else if (c === '"' || c === "'") {
+          q = c;
+        } else if (c === '(') {
+          depth += 1;
+        } else if (c === ')') {
+          depth -= 1;
+        }
+        j += 1;
+      }
+      tokens.push({ kind: 'paren', text: stripped.slice(i, j) });
+      i = j;
+      continue;
+    }
+
+    let j = i;
+    while (j < stripped.length && !/[\s,/"'()]/.test(stripped[j])) {
+      j += 1;
+    }
+    if (j < stripped.length && stripped[j] === '(') {
+      let depth = 1;
+      j += 1;
+      let q = null;
+      while (j < stripped.length && depth > 0) {
+        const c = stripped[j];
+        if (q !== null) {
+          if (c === '\\') j += 1;
+          else if (c === q) q = null;
+        } else if (c === '"' || c === "'") {
+          q = c;
+        } else if (c === '(') {
+          depth += 1;
+        } else if (c === ')') {
+          depth -= 1;
+        }
+        j += 1;
+      }
+      tokens.push({ kind: 'function', text: stripped.slice(i, j) });
+      i = j;
+      continue;
+    }
+
+    tokens.push({ kind: 'atom', text: stripped.slice(i, j) });
+    i = j;
+  }
+
+  return tokens;
+}
+
+function scanCssShorthandWideKeywords(relFile, blocks, lines, violations) {
+  for (const block of blocks) {
+    for (const decl of block.declarations) {
+      const prop = decl.property.toLowerCase();
+      if (!CSS_SHORTHAND_PROPS.has(prop)) continue;
+      if (lines.slice(decl.startLine - 1, decl.endLine).some((l) => l.includes('design-token-ignore'))) {
+        continue;
+      }
+      const tokens = tokenizeCssValue(decl.value);
+      if (tokens.length <= 1) continue;
+      const offending = tokens.find(
+        (t) => t.kind === 'atom' && CSS_WIDE_KEYWORDS.has(t.text.toLowerCase()),
+      );
+      if (offending) {
+        violations.push({
+          rule: 'design-css-shorthand-wide-keyword',
+          file: relFile,
+          line: decl.startLine,
+          snippet: trimSnippet(lines[decl.startLine - 1] ?? `${decl.property}: ${decl.value}`),
+          message: `CSS shorthand "${prop}" combines CSS-wide keyword "${offending.text.toLowerCase()}" with other tokens (invalid CSS; use standalone "${prop}: ${offending.text.toLowerCase()};" or longhand properties)`,
+        });
+      }
+    }
+  }
+}
+
+function parseHexColor(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/!\s*important\s*$/i, '').trim();
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(cleaned);
+  if (!match) return null;
+  let hex = match[1];
+  if (hex.length === 3) {
+    hex = `${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`;
+  }
+  return [
+    Number.parseInt(hex.slice(0, 2), 16) / 255,
+    Number.parseInt(hex.slice(2, 4), 16) / 255,
+    Number.parseInt(hex.slice(4, 6), 16) / 255,
+  ];
+}
+
+function relativeLuminance([r, g, b]) {
+  const linearize = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
+export function computeContrastRatio(fgValue, bgValue) {
+  const fgRgb = parseHexColor(fgValue);
+  const bgRgb = parseHexColor(bgValue);
+  if (!fgRgb || !bgRgb) return null;
+  const lumFg = relativeLuminance(fgRgb);
+  const lumBg = relativeLuminance(bgRgb);
+  const lighter = Math.max(lumFg, lumBg);
+  const darker = Math.min(lumFg, lumBg);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function extractBlockCustomProps(block, lines) {
+  const props = new Map();
+  for (const decl of block.declarations) {
+    if (!decl.property.startsWith('--')) continue;
+    const ignored = lines
+      .slice(decl.startLine - 1, decl.endLine)
+      .some((l) => l.includes('design-token-ignore'));
+    props.set(decl.property, {
+      value: decl.value,
+      startLine: decl.startLine,
+      endLine: decl.endLine,
+      ignored,
+    });
+  }
+  return props;
+}
+
+function checkBlocksContrast({ relFile, blocks, lines, pairs, baseTokens, violations }) {
+  const ordered = [...blocks].sort((a, b) => a.startLine - b.startLine);
+  for (const block of ordered) {
+    const props = extractBlockCustomProps(block, lines);
+    if (props.size === 0) continue;
+    for (const [fgProp, bgProp] of pairs) {
+      const localFg = props.get(fgProp);
+      const localBg = props.get(bgProp);
+      if (!localFg && !localBg) continue;
+      const fg = localFg ?? baseTokens.get(fgProp);
+      const bg = localBg ?? baseTokens.get(bgProp);
+      if (!fg || !bg) continue;
+      if (fg.ignored || bg.ignored) continue;
+      const ratio = computeContrastRatio(fg.value, bg.value);
+      if (ratio !== null && ratio < WCAG_AA_MIN_CONTRAST) {
+        const reportLine = (localFg ?? localBg).startLine;
+        const scopeLabel = block.selector ? ` in "${trimSnippet(block.selector)}"` : '';
+        violations.push({
+          rule: 'design-token-contrast',
+          file: relFile,
+          line: reportLine,
+          snippet: trimSnippet(lines[reportLine - 1] ?? `${fgProp}: ${fg.value}`),
+          message: `Contrast ratio ${ratio.toFixed(2)}:1 for ${fgProp} (${fg.value}) on ${bgProp} (${bg.value})${scopeLabel} falls below WCAG 2.1 AA ${WCAG_AA_MIN_CONTRAST}:1`,
+        });
+      }
+    }
+  }
+}
+
+function scanTokenContrast(resolvedRoot, files, violations) {
+  const dshCssAbs = resolve(resolvedRoot, DESIGN_TARGET_PATHS.dshClientCssFile);
+  if (files.has(dshCssAbs) && existsSync(dshCssAbs)) {
+    const raw = readFileSync(dshCssAbs, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    const blocks = parseCssBlocks(raw).sort((a, b) => a.startLine - b.startLine);
+    const dshTokenNames = new Set(DSH_CONTRAST_PAIRS.flat());
+    let baseTokens = new Map();
+    for (const block of blocks) {
+      const props = extractBlockCustomProps(block, lines);
+      if ([...props.keys()].some((k) => dshTokenNames.has(k))) {
+        baseTokens = props;
+        break;
+      }
+    }
+    checkBlocksContrast({
+      relFile: DESIGN_TARGET_PATHS.dshClientCssFile,
+      blocks,
+      lines,
+      pairs: DSH_CONTRAST_PAIRS,
+      baseTokens,
+      violations,
+    });
+  }
+
+  const presentTailwindFiles = TAILWIND_THEME_FILES.filter((rel) =>
+    files.has(resolve(resolvedRoot, rel)),
+  );
+  if (presentTailwindFiles.length === 0) return;
+
+  const tailwindBaseTokens = new Map();
+  const tailwindTokensAbs = resolve(resolvedRoot, TAILWIND_TOKENS_REL_FILE);
+  if (existsSync(tailwindTokensAbs)) {
+    const baseRaw = readFileSync(tailwindTokensAbs, 'utf8');
+    const baseLines = baseRaw.split(/\r?\n/);
+    for (const block of parseCssBlocks(baseRaw).sort((a, b) => a.startLine - b.startLine)) {
+      for (const [key, entry] of extractBlockCustomProps(block, baseLines)) {
+        tailwindBaseTokens.set(key, entry);
+      }
+    }
+  }
+
+  for (const relFile of presentTailwindFiles) {
+    const abs = resolve(resolvedRoot, relFile);
+    if (!existsSync(abs)) continue;
+    const raw = readFileSync(abs, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    const blocks = parseCssBlocks(raw);
+    checkBlocksContrast({
+      relFile,
+      blocks,
+      lines,
+      pairs: TAILWIND_CONTRAST_PAIRS,
+      baseTokens: relFile === TAILWIND_TOKENS_REL_FILE ? new Map() : tailwindBaseTokens,
+      violations,
+    });
+  }
+}
+
 function scanFile(root, absFile, violations) {
   const relFile = toPosix(relative(root, absFile));
   const raw = readFileSync(absFile, 'utf8');
@@ -400,6 +1008,13 @@ function scanFile(root, absFile, violations) {
   if (relFile === 'workbench/src/main.tsx') {
     scanShadowVendorLayer(relFile, raw, lines, violations);
   }
+
+  // 8 & 9. Pure-JS CSS brace/comment/string check and shorthand wide-keyword check
+  if (isCssLike) {
+    scanCssBraceSyntax(relFile, raw, lines, violations);
+    const cssBlocks = parseCssBlocks(raw);
+    scanCssShorthandWideKeywords(relFile, cssBlocks, lines, violations);
+  }
 }
 
 export function scanDesignTokens({ root = SCRIPT_REPO_ROOT, scope } = {}) {
@@ -424,6 +1039,9 @@ export function scanDesignTokens({ root = SCRIPT_REPO_ROOT, scope } = {}) {
 
   // 6. Critical runtime Shadow DOM chrome classes must exist in workbench.css
   scanRuntimeChromeCss(resolvedRoot, files, violations);
+
+  // 10. WCAG 2.1 AA contrast check across themed token pairs
+  scanTokenContrast(resolvedRoot, files, violations);
 
   return {
     ok: violations.length === 0,
