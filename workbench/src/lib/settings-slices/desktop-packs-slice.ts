@@ -84,6 +84,103 @@ export function deriveDegradedDesktopPacks(
   return flagged;
 }
 
+export interface SharedDesktopPacksState {
+  readonly packs: readonly DesktopPackSummary[];
+  readonly banners: readonly DesktopPackBanner[];
+}
+
+const EMPTY_SHARED_DESKTOP_PACKS_STATE: SharedDesktopPacksState = Object.freeze({
+  packs: Object.freeze([]),
+  banners: Object.freeze([]),
+});
+
+let sharedDesktopPacksBridgeRef: unknown = null;
+let sharedDesktopPacksState: SharedDesktopPacksState = EMPTY_SHARED_DESKTOP_PACKS_STATE;
+const sharedDesktopPacksListeners = new Set<() => void>();
+let detachSharedDesktopStatus: (() => void) | null = null;
+let sharedDesktopRefreshSeq = 0;
+
+function emitSharedDesktopPacksState(): void {
+  for (const listener of [...sharedDesktopPacksListeners]) {
+    try {
+      listener();
+    } catch {
+      /* subscriber owns errors */
+    }
+  }
+}
+
+function publishSharedDesktopPacksState(
+  bridgeRef: unknown,
+  packs: readonly DesktopPackSummary[],
+  banners: readonly DesktopPackBanner[],
+): void {
+  sharedDesktopPacksBridgeRef = bridgeRef;
+  sharedDesktopPacksState = Object.freeze({
+    packs: Object.freeze([...packs]),
+    banners: Object.freeze([...banners]),
+  });
+  emitSharedDesktopPacksState();
+}
+
+export function readSharedDesktopPacksState(
+  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+): SharedDesktopPacksState {
+  const domainPacks = env.getDesktopBridge()?.domainPacks;
+  if (!domainPacks) return EMPTY_SHARED_DESKTOP_PACKS_STATE;
+  if (sharedDesktopPacksBridgeRef !== domainPacks) {
+    return EMPTY_SHARED_DESKTOP_PACKS_STATE;
+  }
+  return sharedDesktopPacksState;
+}
+
+function refreshSharedDesktopPacks(env: HostEnvironmentPort): void {
+  const domainPacks = env.getDesktopBridge()?.domainPacks;
+  if (!domainPacks?.list) return;
+  const seq = ++sharedDesktopRefreshSeq;
+  void domainPacks.list().then((res) => {
+    if (seq !== sharedDesktopRefreshSeq) return;
+    if (env.getDesktopBridge()?.domainPacks !== domainPacks) return;
+    const nextPacks = Array.isArray(res?.packs) ? res.packs : [];
+    const nextBanners = Array.isArray(res?.banners) ? res.banners : [];
+    publishSharedDesktopPacksState(domainPacks, nextPacks, nextBanners);
+  }).catch(() => {
+    /* keep last known snapshot */
+  });
+}
+
+export function subscribeSharedDesktopPacksHealth(
+  listener: () => void,
+  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+): () => void {
+  const domainPacks = env.getDesktopBridge()?.domainPacks;
+  const needsBridgeAttach = Boolean(domainPacks) && (
+    detachSharedDesktopStatus === null || sharedDesktopPacksBridgeRef !== domainPacks
+  );
+  if (needsBridgeAttach) {
+    detachSharedDesktopStatus?.();
+    detachSharedDesktopStatus = null;
+    if (sharedDesktopPacksBridgeRef !== domainPacks) {
+      sharedDesktopPacksBridgeRef = domainPacks;
+      sharedDesktopPacksState = EMPTY_SHARED_DESKTOP_PACKS_STATE;
+    }
+    const offStatus = domainPacks?.onStatusChanged?.(() => {
+      refreshSharedDesktopPacks(env);
+    });
+    detachSharedDesktopStatus = typeof offStatus === 'function' ? offStatus : (() => {});
+    refreshSharedDesktopPacks(env);
+  }
+  sharedDesktopPacksListeners.add(listener);
+  return () => {
+    sharedDesktopPacksListeners.delete(listener);
+    if (sharedDesktopPacksListeners.size === 0 && detachSharedDesktopStatus !== null) {
+      const detach = detachSharedDesktopStatus;
+      detachSharedDesktopStatus = null;
+      detach();
+    }
+  };
+}
+
 export function createDesktopPacksController(
   env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
   options: {
@@ -172,7 +269,8 @@ export function createDesktopPacksController(
   };
 
   const refreshPacks = async (): Promise<void> => {
-    const list = env.getDesktopBridge()?.domainPacks?.list;
+    const domainPacks = env.getDesktopBridge()?.domainPacks;
+    const list = domainPacks?.list;
     if (!list) return;
     try {
       const res = await list();
@@ -184,6 +282,9 @@ export function createDesktopPacksController(
         banners: nextBanners,
         degradedPacks: nextDegraded,
       });
+      if (env === getDefaultHostEnvironmentPort()) {
+        publishSharedDesktopPacksState(domainPacks, nextPacks, nextBanners);
+      }
       if (Array.isArray(res?.packs)) {
         await refreshCredentialStatuses(res.packs);
       }

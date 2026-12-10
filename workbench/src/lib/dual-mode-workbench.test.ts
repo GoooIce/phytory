@@ -42,6 +42,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       modeAfterFilterInSession: {
         route: string;
@@ -49,6 +56,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       modeAfterFilterInCanvas: {
         route: string;
@@ -56,6 +70,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       modeAfterCreateNew: {
         route: string;
@@ -63,6 +84,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       modeDuringEmptyStageAttempt: {
         route: string;
@@ -70,6 +98,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       modeDuringPresentation: {
         route: string;
@@ -77,6 +112,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       modeAfterLeaveSession: {
         route: string;
@@ -84,6 +126,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       modeDuringLedgerPresentation: {
         route: string;
@@ -91,6 +140,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       modeAfterExitLedgerPresentation: {
         route: string;
@@ -98,6 +154,13 @@ interface DualModeHarness {
         workspaceId: string | null;
         workspaceFilter: string;
         stagePresentation: boolean;
+        settingsCategory: string | null;
+        settingsSection: string | null;
+        domainPackHealth: {
+          hasDegradedOrMissingDatasets: boolean;
+          degradedCount: number;
+          missingDatasetCount: number;
+        };
       };
       presentNotificationsDelta: number;
       ledgerPresentNotificationsDelta: number;
@@ -276,7 +339,8 @@ const harnessPromise = (async () => {
           rememberCanvasWorkspace('proj-unbound', '');
           referenceCanvasSession('proj-bound', '延迟突增排查｜根因定位', 'sess-associated-1');
 
-          // 1. Canvas -> Session automatically aligns bound workspace and latest associated session without resetting viewport/selection
+          // 1. Canvas -> Session respects active concrete Workspace Scope (ADR-0025) and latest associated session without resetting viewport/selection
+          sidebarBridge.setWorkspaceFilter('ws-perf');
           useWorkbench.getState().enterSessionMode();
           const s1 = useWorkbench.getState();
           const afterEnterBound = {
@@ -301,7 +365,8 @@ const harnessPromise = (async () => {
             viewport: { ...s2.viewport },
           };
 
-          // 3. Explicit unbound canvas entering Session Mode stays explicitly unbound (null) even when defaultWorkspaceId exists
+          // 3. Switching Workspace Scope to 全部工作区 ('') and entering Session Mode stays unbound (null) even when defaultWorkspaceId exists
+          sidebarBridge.setWorkspaceFilter('');
           useWorkbench.setState({
             projectId: 'proj-unbound',
             projectName: '本地吞吐基线｜未绑定',
@@ -586,13 +651,21 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     { id: 'proj-bound', workspaceId: 'ws-perf' },
     { id: 'proj-unbound', workspaceId: null },
   ]);
+  const healthyPacks = {
+    hasDegradedOrMissingDatasets: false,
+    degradedCount: 0,
+    missingDatasetCount: 0,
+  };
   assert.ok(result.bridgeChecks.modeNotifications >= 4);
   assert.deepEqual(result.bridgeChecks.modeAfterOpenSession, {
     route: 'session',
     sessionId: 'sess-from-sidebar',
     workspaceId: 'ws-cache',
-    workspaceFilter: '',
+    workspaceFilter: 'ws-cache',
     stagePresentation: false,
+    settingsCategory: null,
+    settingsSection: null,
+    domainPackHealth: healthyPacks,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterFilterInSession, {
     route: 'session',
@@ -600,13 +673,19 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     workspaceId: 'ws-perf',
     workspaceFilter: 'ws-perf',
     stagePresentation: false,
+    settingsCategory: null,
+    settingsSection: null,
+    domainPackHealth: healthyPacks,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterFilterInCanvas, {
     route: 'canvas',
     sessionId: 'sess-from-sidebar',
-    workspaceId: 'ws-perf',
+    workspaceId: 'ws-cache',
     workspaceFilter: 'ws-cache',
     stagePresentation: false,
+    settingsCategory: null,
+    settingsSection: null,
+    domainPackHealth: healthyPacks,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterCreateNew, {
     route: 'session',
@@ -614,6 +693,9 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     workspaceId: 'ws-cache',
     workspaceFilter: 'ws-cache',
     stagePresentation: false,
+    settingsCategory: null,
+    settingsSection: null,
+    domainPackHealth: healthyPacks,
   });
   assert.equal(result.bridgeChecks.modeDuringEmptyStageAttempt.stagePresentation, false);
   assert.equal(result.bridgeChecks.presentNotificationsDelta, 1);
@@ -623,6 +705,9 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     workspaceId: 'ws-cache',
     workspaceFilter: 'ws-cache',
     stagePresentation: true,
+    settingsCategory: null,
+    settingsSection: null,
+    domainPackHealth: healthyPacks,
   });
   assert.equal(result.bridgeChecks.modeAfterLeaveSession.route, 'canvas');
   assert.equal(result.bridgeChecks.modeAfterLeaveSession.stagePresentation, false);

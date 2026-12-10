@@ -6,6 +6,7 @@
  * `window.__ModuleLoader__.load({ id: 'dsh-thoughtdag', factory })`.
  */
 
+import { createFloatingPopover } from './floating-popover.mjs'
 import {
   WORKBENCH_PANEL_ID,
   createHostBridge,
@@ -17,6 +18,7 @@ import {
   resolveAccountCallbackOrigin,
 } from './model-connection.mjs'
 import {
+  BRAND_DOC_TITLE,
   WB_NS,
   WORKBENCH_LOCALE_DICTS,
   createSidebarShellComponents,
@@ -56,6 +58,10 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
 
   let React = null
   try { React = requireFn('react') } catch { React = null }
+  let ReactDOM = runtime.ReactDOM ?? null
+  if (!ReactDOM) {
+    try { ReactDOM = requireFn('react-dom') } catch { ReactDOM = null }
+  }
 
   pluginExports.inject = [...DSH_THOUGHTDAG_INJECT]
   pluginExports.apply = (ctx) => {
@@ -186,6 +192,9 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       } catch { /* optional */ }
     }
 
+    ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), 'dsh-thoughtdag: workbench dictionaries')
+    const tWorkbench = ctx.locale.bind(WB_NS)
+
     const hostBridge = createHostBridge({
       sessions: ctx.sessions,
       uiSession: ctx.uiSession,
@@ -197,6 +206,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       getRemoteSkills: () => remoteSkillsSvc,
       getRemoteFileRefs: () => remoteFileRefsSvc,
       fetchImpl,
+      tWorkbench,
       workbenchPanelId: WORKBENCH_PANEL_ID,
     })
 
@@ -256,8 +266,13 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
 
     try { win.__dshThoughtDagHost = hostBridge.hostApi } catch { /* frozen window */ }
 
-    ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), 'dsh-thoughtdag: workbench dictionaries')
-    const tWorkbench = ctx.locale.bind(WB_NS)
+    const { FloatingPopover } = createFloatingPopover({
+      React,
+      ReactDOM,
+      doc,
+      win,
+      requestAnimationFrameFn,
+    })
 
     const shellComponents = createSidebarShellComponents({
       React,
@@ -266,6 +281,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       loadWorkbench,
       bridgeReady,
       tWorkbench,
+      FloatingPopover,
       workbenchPanelId: WORKBENCH_PANEL_ID,
       workbenchDevOrigin,
       env: {
@@ -298,11 +314,13 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       React,
       controller: modelConnection,
       BrandMark,
+      FloatingPopover,
       tWorkbench,
       env: {
         win,
         doc,
         navigatorObj,
+        requestAnimationFrameFn,
         getColorScheme,
         openExternalWindow: (url, target, features) => win?.open?.(url, target, features) ?? null,
       },
@@ -314,8 +332,8 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       if (doc) {
         const prevTitle = doc.title
         if (!prevTitle || /^\s*DeepSeek Harness\s*$/i.test(prevTitle)) {
-          doc.title = 'Phytory 禾络'
-          restore.push(() => { if (doc.title === 'Phytory 禾络') doc.title = prevTitle })
+          doc.title = BRAND_DOC_TITLE
+          restore.push(() => { if (doc.title === BRAND_DOC_TITLE) doc.title = prevTitle })
         }
       }
       loadWorkbench().then(({ BRAND }) => {

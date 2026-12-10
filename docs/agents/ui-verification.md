@@ -4,14 +4,7 @@ Reference for live browser verification of Phytory UI changes (`workbench/src/`,
 
 ## 1. Launch an isolated local server
 
-Use a fresh ephemeral port, `--dsh-home`, and `--state-dir` so verification starts clean without mutating user workspaces: `ego-browser` persists `localStorage` and IndexedDB per origin (`127.0.0.1:<port>`), so pick an unused port for each run. Because Chrome scopes `HttpOnly` session cookies by host (`127.0.0.1`) rather than port, a stale cookie from an earlier preview daemon can trigger `401` (`ERR_HTTP_RESPONSE_CODE_FAILURE`) even on a fresh port; clear loopback cookies for the target origin immediately before navigating to the tokenized URL:
-
-```js
-await page.cdp('Storage.clearDataForOrigin', {
-  origin: 'http://127.0.0.1:3089',
-  storageTypes: 'cookies',
-});
-```
+Use a fresh ephemeral port, `--dsh-home`, and `--state-dir` so verification starts clean without mutating user workspaces: `ego-browser` persists `localStorage` and IndexedDB per origin (`127.0.0.1:<port>`), so pick an unused port for each run. Because Chrome scopes `HttpOnly` session cookies by host (`127.0.0.1`) rather than port, a stale cookie from an earlier preview daemon can trigger `401` (`ERR_HTTP_RESPONSE_CODE_FAILURE`) even on a fresh port; clear loopback cookies for the target origin via `Storage.clearDataForOrigin` immediately before navigating to the tokenized URL (shown below).
 
 Keep `--host` as an IP literal (`127.0.0.1`, not `localhost`, which `dsh-host-webserver` rejects), and open the printed `?token=...` URL directly in `ego-browser` without probing it with `curl` first (the bootstrap token is single-use).
 
@@ -21,9 +14,19 @@ Build the workbench bundle first (`npm --prefix workbench run build`), then star
 rtk bypass .venv/bin/python -u -m pipeline.workbench_launcher --port 3089 --dsh-home /tmp/phytory-verify-3089-dsh --state-dir /tmp/phytory-verify-3089-state
 ```
 
-Run it as a background daemon (`WaitMsBeforeAsync: 3000`, `IsDaemon: true`), read the printed `dsh web: http://127.0.0.1:3089/?token=...` URL from the daemon log, and navigate `ego-browser` to that exact tokenized URL. (`make web-isolated PORT=3089` runs the same launcher after `workbench-build` for manual interactive use.) Stop the daemon and run `rm -rf /tmp/phytory-verify-3089-dsh /tmp/phytory-verify-3089-state` when finished.
+Run it as a background daemon (`WaitMsBeforeAsync: 3000`, `IsDaemon: true`), read the printed `dsh web: http://127.0.0.1:3089/?token=...` URL from the daemon log, and drive it with `ego-browser nodejs <<'EOF'` (ESM runtime with top-level `await`, global `taskSpace(...)`, and `await import(...)` for Node built-ins; run `ego-browser skill` first for its compact non-Playwright API):
 
-Note: `ego-browser` exposes its own compact API (run `ego-browser skill` first) — it is not Playwright, so avoid Playwright-only methods such as `page.setViewportSize()` or `page.locator()`.
+```bash
+ego-browser nodejs <<'EOF'
+const task = await taskSpace('phytory-verify');
+const page = (await task.pages())[0] ?? await task.newPage();
+await page.cdp('Storage.clearDataForOrigin', { origin: 'http://127.0.0.1:3089', storageTypes: 'cookies' });
+await page.goto('http://127.0.0.1:3089/?token=<TOKEN>');
+console.log({ taskSpaceId: task.spaceId, page: page.label, url: await page.url() });
+EOF
+```
+
+(`make web-isolated PORT=3089` runs the same launcher after `workbench-build` for manual interactive use.) Stop the daemon and run `rm -rf /tmp/phytory-verify-3089-dsh /tmp/phytory-verify-3089-state` when finished.
 
 ## 2. Seed a synthetic canvas fixture (optional)
 
@@ -82,6 +85,8 @@ const box = await page.evaluate(() => {
 ```
 
 When interacting with repeated controls (such as identical row or toolbar buttons), target unique `data-*` selectors or a snapshot `ref` so `ego-browser` resolves a single element cleanly without `ElementResolutionError`. After route, presentation-mode, or isolated-panel preset transitions, take a fresh snapshot or re-query elements instead of reusing pre-transition `ref` handles (prevents `element is not connected`).
+
+Outer `dsh` host slot wrappers render `<div style="display: contents"><div class="*_triggerRow">` nodes carrying negative horizontal margins (for example `-2px` in `@deepseek-ai/dsh-client-ui-settings-general`). Target nested wrappers (such as `[class*="triggerRow"]`) in sidebar alignment CSS and assert computed `getBoundingClientRect()` box edges during live checks.
 
 ## 4. Capture screenshots and clean up
 
