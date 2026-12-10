@@ -5,7 +5,7 @@ import { isScientificPreset } from '../domain-extensions.ts';
 import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
-import { localizePresetLabel, localizeReasoningEffortLabel } from '../execution-channel.ts';
+import { localizePresetLabel, localizeReasoningEffortLabel, shortModelDisplayName } from '../execution-channel.ts';
 import { observeExecution } from '../execution-observation.ts';
 import type {
   CanvasHostObserver,
@@ -821,8 +821,11 @@ export function getNodeChannelOverride(
   const effortLabel = hasReasoningEffortOverride
     ? localizeReasoningEffortLabel(normalizedNodeEffort, undefined, locale)
     : null;
+  const modelLabel = hasModelOverride && normalizedNodeModel
+    ? shortModelDisplayName(normalizedNodeModel, locale)
+    : null;
   const label = isOverridden
-    ? [presetLabel, hasModelOverride ? normalizedNodeModel : null, effortLabel].filter(Boolean).join(' · ')
+    ? [presetLabel, modelLabel, effortLabel].filter(Boolean).join(' · ')
     : null;
   return {
     hasPresetOverride,

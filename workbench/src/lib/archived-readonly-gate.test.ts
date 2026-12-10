@@ -2022,9 +2022,9 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
 
   try {
     const out = harness.exports.runIteration2Probes();
-    // Writable baseline sanity
+    // Writable baseline sanity (ADR-0027: answer excerpt lives in drawer & fullscreen modal, not dynamically injected on ThoughtNodeCard face)
     assert.match(out.cards.writable.thoughtSentHtml, /data-request-import=""/);
-    assert.match(out.cards.writable.thoughtCompletedHtml, /data-research-answer-excerpt=""/);
+    assert.doesNotMatch(out.cards.writable.thoughtCompletedHtml, /data-research-answer-excerpt|摘录回答原文/);
     assert.match(out.cards.writable.thoughtCompletedHtml, /摘整张图/);
     assert.match(out.cards.writable.thoughtFullscreenAnswerHtml, /data-research-answer-excerpt=""/);
     assert.match(out.cards.writable.questionsHtml, /data-research-canvas-question-key="q-iter2"/);

@@ -20,7 +20,9 @@ import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
 import { SafeMarkdownView, type MarkdownCitationContext } from './materials/SafeMarkdownView.tsx';
+import { ResearchAnswerExcerpt } from './ResearchAnswerExcerpt.tsx';
 import { navigateInlineCitation } from './InlineCitationText.tsx';
+import { shortModelDisplayName } from '../lib/execution-channel.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import {
@@ -712,7 +714,11 @@ export function CanvasRightDrawer({
               <section role="alert" className="wb-drawer-error-box">
                 <div>
                   <strong>执行出错</strong>
-                  {node.data.dshModel ? <span className="wb-drawer-meta-muted wb-drawer-error-model">模型：{node.data.dshModel}</span> : null}
+                  {node.data.dshModel ? (
+                    <span className="wb-drawer-meta-muted wb-drawer-error-model">
+                      模型：{shortModelDisplayName(node.data.dshModel, locale)}
+                    </span>
+                  ) : null}
                   <div className="wb-drawer-error-text">{node.data.dshTurnError}</div>
                 </div>
                 {node.data.dshSessionId && capabilities.canSyncDshTurn ? (
@@ -759,6 +765,13 @@ export function CanvasRightDrawer({
                     highlightedAnchorId={focusAnchorId ?? null}
                   />
                 </div>
+                {isThoughtDetailNode ? (
+                  <ResearchAnswerExcerpt
+                    sourceNodeId={node.id}
+                    response={node.data.response}
+                    readOnly={!capabilities.canMutateNode}
+                  />
+                ) : null}
               </section>
             ) : null}
             {Array.isArray(node.data.phytoryRouteCards) && node.data.phytoryRouteCards.length > 0 ? (

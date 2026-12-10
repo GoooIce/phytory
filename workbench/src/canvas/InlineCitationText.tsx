@@ -13,6 +13,7 @@ import {
 } from '../lib/materials/safe-markdown.ts';
 import type { SourceExcerptAnchor, SourceHighlightTarget } from '../lib/materials/types.ts';
 import type { TurnProvenanceSnapshot } from '../lib/provenance-types.ts';
+import { summarizeMarkdownTable } from '../lib/model.ts';
 import { buildSourceHighlightFromExcerpt } from '../lib/research-excerpt.ts';
 import { useWorkbench } from '../store.ts';
 import { MentionText } from './MentionText.tsx';
@@ -318,18 +319,11 @@ function flattenCompactBlocks(blocks: readonly MarkdownBlock[], runs: CompactRun
       case 'list':
         flattenCompactList(block, runs);
         break;
-      case 'table':
-        for (const cell of block.headers) {
-          flattenCompactInlines(cell, runs);
-          pushCompactRun(runs, 'prose', ' ');
-        }
-        for (const row of block.rows) {
-          for (const cell of row) {
-            flattenCompactInlines(cell, runs);
-            pushCompactRun(runs, 'prose', ' ');
-          }
-        }
+      case 'table': {
+        const headers = block.headers.map(cell => inlineLiteralText(cell).replace(/\s+/g, ' ').trim());
+        pushCompactRun(runs, 'literal', summarizeMarkdownTable(headers, block.rows.length));
         break;
+      }
       case 'footnotes':
         for (const fn of block.items) flattenCompactBlocks(fn.blocks, runs);
         break;

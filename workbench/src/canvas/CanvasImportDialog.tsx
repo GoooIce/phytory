@@ -18,6 +18,7 @@ import {
   type WorkspaceReferenceTarget,
 } from '../lib/materials/workspace-reference.ts';
 import { useWorkbench } from '../store.ts';
+import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
 
 export { importBatchToCanvas } from '../lib/materials/import-batch.ts';
 
@@ -89,15 +90,23 @@ export function ImportBoundaryConfirmDialog({
   root: ShadowRoot | Document | null;
   onDecision: (confirmed: boolean) => void;
 }) {
+  const theme = useWorkbench(state => state.theme);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const closingProgrammaticallyRef = useRef(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!need || !dialog) return;
+    closingProgrammaticallyRef.current = false;
     if (!dialog.open) {
       try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
     }
-    return () => { if (dialog.open) dialog.close(); };
+    return () => {
+      if (dialog.open) {
+        closingProgrammaticallyRef.current = true;
+        dialog.close();
+      }
+    };
   }, [need, root]);
 
   if (!need) return null;
@@ -107,13 +116,24 @@ export function ImportBoundaryConfirmDialog({
       ref={dialogRef}
       open={!root}
       className="wb-root wb-confirm nodrag nopan nowheel"
+      data-theme={theme}
       aria-label="边界确认：外部导入确认"
+      {...({ closedby: 'any' } as Record<string, string>)}
       onCancel={(event) => {
         event.preventDefault();
         onDecision(false);
       }}
+      onClose={() => {
+        if (closingProgrammaticallyRef.current) {
+          closingProgrammaticallyRef.current = false;
+          return;
+        }
+        onDecision(false);
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onDecision(false);
+        if (event.target === event.currentTarget && isClickOutsideDialog(event, event.currentTarget.getBoundingClientRect())) {
+          onDecision(false);
+        }
       }}
     >
       <ImportBoundaryConfirmView need={need} workspaceBound={workspaceBound} onDecision={onDecision} />
@@ -428,7 +448,9 @@ export function CanvasImportDialog({
   workspaceId?: string | null;
   onClose: () => void;
 }) {
+  const theme = useWorkbench(state => state.theme);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const closingProgrammaticallyRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
   const storeWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
@@ -466,10 +488,16 @@ export function CanvasImportDialog({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
+    closingProgrammaticallyRef.current = false;
     if (!dialog.open) {
       try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
     }
-    return () => { if (dialog.open) dialog.close(); };
+    return () => {
+      if (dialog.open) {
+        closingProgrammaticallyRef.current = true;
+        dialog.close();
+      }
+    };
   }, [open]);
 
   // Load workspace directory tree or search results without requiring any active dsh session.
@@ -637,7 +665,9 @@ export function CanvasImportDialog({
       ref={dialogRef}
       className="wb-root wb-import-dialog nodrag nopan nowheel"
       data-canvas-import-dialog=""
+      data-theme={theme}
       aria-label="添加引用资料"
+      {...({ closedby: busy || pendingBoundary ? 'none' : 'any' } as Record<string, string>)}
       onCancel={(event) => {
         event.preventDefault();
         if (pendingBoundary) {
@@ -646,8 +676,26 @@ export function CanvasImportDialog({
         }
         if (!busy) onClose();
       }}
+      onClose={() => {
+        if (closingProgrammaticallyRef.current) {
+          closingProgrammaticallyRef.current = false;
+          return;
+        }
+        if (pendingBoundary) {
+          handleBoundaryDecision(false);
+          return;
+        }
+        if (!busy && open) onClose();
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget && !busy && !pendingBoundary) onClose();
+        if (
+          event.target === event.currentTarget
+          && !busy
+          && !pendingBoundary
+          && isClickOutsideDialog(event, event.currentTarget.getBoundingClientRect())
+        ) {
+          onClose();
+        }
       }}
     >
       <CanvasImportDialogContent

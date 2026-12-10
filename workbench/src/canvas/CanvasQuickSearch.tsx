@@ -4,6 +4,7 @@ import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
 import { useWorkbench } from '../store.ts';
 import { isImeComposing } from '../lib/a11y.ts';
 import { KIND_LABEL } from './node-meta.ts';
+import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
 
 export interface CanvasQuickSearchProps {
   open: boolean;
@@ -69,6 +70,7 @@ export function buildCanvasQuickSearchCommands({
 }
 
 export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: CanvasQuickSearchProps) {
+  const theme = useWorkbench(state => state.theme);
   const nodes = useWorkbench(state => state.nodes);
   const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const focusNode = useWorkbench(state => state.focusNode);
@@ -77,18 +79,25 @@ export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const closingProgrammaticallyRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
+    closingProgrammaticallyRef.current = false;
     setQuery('');
     setActiveIndex(0);
     if (!dialog.open) {
       try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
     }
     requestAnimationFrame(() => inputRef.current?.focus());
-    return () => { if (dialog.open) dialog.close(); };
+    return () => {
+      if (dialog.open) {
+        closingProgrammaticallyRef.current = true;
+        dialog.close();
+      }
+    };
   }, [open]);
 
   const items = useMemo(() => {
@@ -122,9 +131,22 @@ export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: 
       ref={dialogRef}
       className="wb-root wb-quick-search-dialog nodrag nopan nowheel"
       data-canvas-quick-search=""
+      data-theme={theme}
       aria-label="画布速查"
+      {...({ closedby: 'any' } as Record<string, string>)}
       onCancel={event => { event.preventDefault(); onClose(); }}
-      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+      onClose={() => {
+        if (closingProgrammaticallyRef.current) {
+          closingProgrammaticallyRef.current = false;
+          return;
+        }
+        if (open) onClose();
+      }}
+      onClick={event => {
+        if (event.target === event.currentTarget && isClickOutsideDialog(event, event.currentTarget.getBoundingClientRect())) {
+          onClose();
+        }
+      }}
       onKeyDown={event => {
         event.stopPropagation();
         if (isImeComposing(event)) return;
