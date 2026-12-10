@@ -1,3 +1,4 @@
+import { isFrameNode } from '../lib/graph.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 
@@ -6,6 +7,7 @@ export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const nodes = useWorkbench((state) => state.nodes);
   const alignNodes = useWorkbench((state) => state.alignNodes);
+  const wrapNodesInFrame = useWorkbench((state) => state.wrapNodesInFrame);
   const duplicateNodes = useWorkbench((state) => state.duplicateNodes);
   const setArchived = useWorkbench((state) => state.setArchived);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
@@ -13,6 +15,7 @@ export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
 
   if (readOnly || selectedIds.length < 2) return null;
   const selected = nodes.filter((node) => selectedIds.includes(node.id));
+  const nonFrameSelectedIds = selected.filter((node) => !isFrameNode(node)).map((node) => node.id);
   const tokens = selected.reduce((sum, node) => sum + node.data.tokenCount, 0);
 
   const button = (label: string, icon: Parameters<typeof Icon>[0]['name'], run: () => void, danger = false, dataAttr?: Record<string, string>) => (
@@ -47,6 +50,9 @@ export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
       </span>
       <span className="wb-toolbar-sep" aria-hidden="true" />
       {onFanIn ? button('合并提问', 'spark', onFanIn, false, { 'data-selection-fan-in': '' }) : null}
+      {nonFrameSelectedIds.length >= 2
+        ? button('框选为区域', 'frame', () => { wrapNodesInFrame(nonFrameSelectedIds); }, false, { 'data-selection-wrap-frame': '' })
+        : null}
       {button('对齐', 'layout', () => alignNodes(selectedIds))}
       {button('复制', 'copy', () => duplicateNodes(selectedIds))}
       {button('归档', 'archive', () => setArchived(selectedIds, true))}

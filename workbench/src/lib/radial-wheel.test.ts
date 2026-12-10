@@ -33,19 +33,21 @@ test('pickRadialAction respects move threshold, inner deadzone, and outer rim', 
   assert.equal(pickRadialAction(anchor, 500, 400 - (WHEEL_RADIUS + 4)), null);
 });
 
-test('pickRadialAction maps top, bottom-right, and bottom-left sectors', () => {
+test('pickRadialAction maps top, right, bottom, and left sectors across 4 symmetric petals', () => {
   assert.equal(pickRadialAction(anchor, 500, 400 - 70), 'root');
-  assert.equal(pickRadialAction(anchor, 500 + 60, 400 + 35), 'note');
-  assert.equal(pickRadialAction(anchor, 500 - 60, 400 + 35), 'import');
+  assert.equal(pickRadialAction(anchor, 500 + 70, 400), 'note');
+  assert.equal(pickRadialAction(anchor, 500, 400 + 70), 'frame');
+  assert.equal(pickRadialAction(anchor, 500 - 70, 400), 'import');
 });
 
-test('RADIAL_WHEEL_ACTIONS preserves 3 sectors and unifies root label to 对话节点', () => {
+test('RADIAL_WHEEL_ACTIONS exposes 4 symmetric sectors with glossary-aligned labels', () => {
   assert.deepEqual(
     RADIAL_WHEEL_ACTIONS.map(({ id, label, tone, icon }) => ({ id, label, tone, icon })),
     [
       { id: 'root', label: '对话节点', tone: 'research', icon: 'spark' },
       { id: 'note', label: '便签', tone: 'note', icon: 'sticky' },
-      { id: 'import', label: '文件或文件夹', tone: 'research', icon: 'paperclip' },
+      { id: 'frame', label: '区域框', tone: 'frame', icon: 'frame' },
+      { id: 'import', label: '引用资料', tone: 'research', icon: 'paperclip' },
     ],
   );
   assert.equal(WHEEL_RADIUS, 132);
@@ -59,8 +61,9 @@ test('pickRadialActionInRing enforces 27..132 ring bounds without requiring move
   assert.equal(pickRadialActionInRing(center, 500, 400 - 27), 'root');
   assert.equal(pickRadialActionInRing(center, 500, 400 - 132), 'root');
   assert.equal(pickRadialActionInRing(center, 500, 400 - 133), null);
-  assert.equal(pickRadialActionInRing(center, 500 + 70, 400 + 40), 'note');
-  assert.equal(pickRadialActionInRing(center, 500 - 70, 400 + 40), 'import');
+  assert.equal(pickRadialActionInRing(center, 500 + 70, 400), 'note');
+  assert.equal(pickRadialActionInRing(center, 500, 400 + 70), 'frame');
+  assert.equal(pickRadialActionInRing(center, 500 - 70, 400), 'import');
 });
 
 test('isRadialWheelTriggerEvent accepts right-click and macOS Ctrl+left-click only', () => {
@@ -112,6 +115,13 @@ test('Gesture A drag-release triggers action at original flow position and cance
   assert.equal(releasedRoot.action, 'root');
   assert.deepEqual(releasedRoot.position, { x: 320, y: 210 });
 
+  const draggingFrame = updateRadialWheelPointer(opened, 500, 400 + 80);
+  assert.equal(draggingFrame.active, 'frame');
+  const releasedFrame = releaseRadialWheelPointer(draggingFrame, 500, 400 + 80);
+  assert.equal(releasedFrame.next, null);
+  assert.equal(releasedFrame.action, 'frame');
+  assert.deepEqual(releasedFrame.position, { x: 320, y: 210 });
+
   const releasedDeadzone = releaseRadialWheelPointer(opened, 500, 400 - 15);
   assert.equal(releasedDeadzone.next, null);
   assert.equal(releasedDeadzone.action, null);
@@ -142,43 +152,51 @@ test('Gesture A short click (< 5px) transitions to pinned, hovers without move t
   assert.equal(pinnedResult.next.active, null);
   assert.equal(pinnedResult.next.pointerId, null);
 
-  // Hovering inside the clamped ring highlights note sector even without dragging from startX/Y
-  const hovered = updateRadialWheelPointer(pinnedResult.next, pinnedResult.next.centerX + 68, pinnedResult.next.centerY + 38);
+  // Hovering inside the clamped right sector highlights note even without dragging from startX/Y
+  const hovered = updateRadialWheelPointer(pinnedResult.next, pinnedResult.next.centerX + 72, pinnedResult.next.centerY);
   assert.equal(hovered.active, 'note');
 
+  // Hovering inside the bottom sector highlights frame
+  const hoveredFrame = updateRadialWheelPointer(hovered, hovered.centerX, hovered.centerY + 72);
+  assert.equal(hoveredFrame.active, 'frame');
+
   // Hovering back into deadzone clears active sector
-  const inDeadzone = updateRadialWheelPointer(hovered, hovered.centerX + 5, hovered.centerY + 5);
+  const inDeadzone = updateRadialWheelPointer(hoveredFrame, hoveredFrame.centerX + 5, hoveredFrame.centerY + 5);
   assert.equal(inDeadzone.active, null);
 
   // Committing clicked sector uses the original pointer-down flow coordinates
-  const committed = commitRadialWheelAction(hovered, 'note');
-  assert.deepEqual(committed, { action: 'note', position: { x: 48, y: 64 } });
+  const committed = commitRadialWheelAction(hovered, 'frame');
+  assert.deepEqual(committed, { action: 'frame', position: { x: 48, y: 64 } });
 });
 
-test('buildRadialWheelPetals produces 3 detached curved-arc petals and contiguous full-sector hit paths matching pickRadialActionInRing', () => {
+test('buildRadialWheelPetals produces 4 symmetric curved-arc petals and contiguous full-sector hit paths matching pickRadialActionInRing', () => {
   const petals = buildRadialWheelPetals(154, 154);
-  assert.equal(petals.length, 3);
-  assert.deepEqual(petals.map((petal) => petal.id), ['root', 'note', 'import']);
+  assert.equal(petals.length, 4);
+  assert.deepEqual(petals.map((petal) => petal.id), ['root', 'note', 'frame', 'import']);
 
-  const [root, note, imp] = petals;
+  const [root, note, frame, imp] = petals;
   // Breathing gaps exist between consecutive visual petals
   assert.ok(note.startDeg > root.endDeg);
-  assert.ok(imp.startDeg > note.endDeg);
+  assert.ok(frame.startDeg > note.endDeg);
+  assert.ok(imp.startDeg > frame.endDeg);
   assert.ok(root.startDeg + 360 > imp.endDeg);
 
-  // Underlying sector boundaries partition the full 360° ring with zero angular gap
-  assert.equal(root.sectorStartDeg, -150);
-  assert.equal(root.sectorEndDeg, -30);
+  // Underlying sector boundaries partition the full 360° ring into 4 equal 90° quadrants with zero angular gap
+  assert.equal(root.sectorStartDeg, -135);
+  assert.equal(root.sectorEndDeg, -45);
   assert.equal(note.sectorStartDeg, root.sectorEndDeg);
-  assert.equal(note.sectorEndDeg, 90);
-  assert.equal(imp.sectorStartDeg, note.sectorEndDeg);
-  assert.equal(imp.sectorEndDeg, 210);
+  assert.equal(note.sectorEndDeg, 45);
+  assert.equal(frame.sectorStartDeg, note.sectorEndDeg);
+  assert.equal(frame.sectorEndDeg, 135);
+  assert.equal(imp.sectorStartDeg, frame.sectorEndDeg);
+  assert.equal(imp.sectorEndDeg, 225);
   assert.equal(imp.sectorEndDeg - root.sectorStartDeg, 360);
 
-  // Top petal nudges strictly upward (negative Y), bottom-right down-right, bottom-left down-left
+  // Cardinal nudges: top up, right right, bottom down, left left
   assert.ok(Math.abs(root.nudgeX) < 0.01 && root.nudgeY < -5);
-  assert.ok(note.nudgeX > 4 && note.nudgeY > 2);
-  assert.ok(imp.nudgeX < -4 && imp.nudgeY > 2);
+  assert.ok(note.nudgeX > 5 && Math.abs(note.nudgeY) < 0.01);
+  assert.ok(Math.abs(frame.nudgeX) < 0.01 && frame.nudgeY > 5);
+  assert.ok(imp.nudgeX < -5 && Math.abs(imp.nudgeY) < 0.01);
 
   // Sample points inside the 27..35px inner band and inter-petal angular gap map to the derived sector
   const center = { centerX: 154, centerY: 154 };
@@ -248,31 +266,33 @@ test('openRadialWheelFromKeyboard opens pinned wheel at canvas center with root 
   });
 });
 
-test('stepRadialWheelAction cycles sectors across arrows, Tab/Shift+Tab, Home, and End', () => {
-  // Forward navigation (ArrowRight, ArrowDown, Tab) wraps root -> note -> import -> root
+test('stepRadialWheelAction cycles 4 sectors across arrows, Tab/Shift+Tab, Home, and End', () => {
+  // Forward navigation (ArrowRight, ArrowDown, Tab) wraps root -> note -> frame -> import -> root
   assert.equal(stepRadialWheelAction(null, 'ArrowRight'), 'root');
   assert.equal(stepRadialWheelAction(null, 'ArrowDown'), 'root');
   assert.equal(stepRadialWheelAction(null, 'Tab', false), 'root');
   assert.equal(stepRadialWheelAction('root', 'ArrowRight'), 'note');
-  assert.equal(stepRadialWheelAction('note', 'ArrowDown'), 'import');
+  assert.equal(stepRadialWheelAction('note', 'ArrowDown'), 'frame');
+  assert.equal(stepRadialWheelAction('frame', 'ArrowRight'), 'import');
   assert.equal(stepRadialWheelAction('import', 'Tab', false), 'root');
 
-  // Backward navigation (ArrowLeft, ArrowUp, Shift+Tab) wraps root -> import -> note -> root
+  // Backward navigation (ArrowLeft, ArrowUp, Shift+Tab) wraps root -> import -> frame -> note -> root
   assert.equal(stepRadialWheelAction(null, 'ArrowLeft'), 'import');
   assert.equal(stepRadialWheelAction(null, 'ArrowUp'), 'import');
   assert.equal(stepRadialWheelAction(null, 'Tab', true), 'import');
   assert.equal(stepRadialWheelAction('root', 'ArrowLeft'), 'import');
-  assert.equal(stepRadialWheelAction('import', 'ArrowUp'), 'note');
+  assert.equal(stepRadialWheelAction('import', 'ArrowUp'), 'frame');
+  assert.equal(stepRadialWheelAction('frame', 'ArrowLeft'), 'note');
   assert.equal(stepRadialWheelAction('note', 'Tab', true), 'root');
 
   // Home / End jump directly to first / last sectors
-  assert.equal(stepRadialWheelAction('import', 'Home'), 'root');
+  assert.equal(stepRadialWheelAction('frame', 'Home'), 'root');
   assert.equal(stepRadialWheelAction(null, 'Home'), 'root');
   assert.equal(stepRadialWheelAction('root', 'End'), 'import');
   assert.equal(stepRadialWheelAction(null, 'End'), 'import');
 
   // Unrelated keys leave active sector unchanged
-  assert.equal(stepRadialWheelAction('note', 'a'), 'note');
+  assert.equal(stepRadialWheelAction('frame', 'a'), 'frame');
   assert.equal(stepRadialWheelAction(null, 'Escape'), null);
 });
 

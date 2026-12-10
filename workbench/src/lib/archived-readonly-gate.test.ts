@@ -3972,7 +3972,7 @@ test('remaining store.ts mutators, CanvasQuickSearch, and CanvasImportDialog enf
     assert.equal(out.archivedSyncTurnSkipped, true, 'archived imported node must skip syncSessionTurns update');
     assert.equal(out.unarchiveSucceeded, true, 'setArchived(false) must still unarchive');
 
-    assert.deepEqual(out.quickSearchWritableIds, ['cmd:new', 'cmd:import', 'cmd:layout', 'cmd:fit']);
+    assert.deepEqual(out.quickSearchWritableIds, ['cmd:new', 'cmd:note', 'cmd:frame', 'cmd:import', 'cmd:layout', 'cmd:fit']);
     assert.deepEqual(out.quickSearchBlockedIds, ['cmd:fit']);
   } finally {
     await harness.dispose();

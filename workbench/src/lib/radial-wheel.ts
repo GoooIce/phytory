@@ -1,8 +1,8 @@
 export interface RadialWheelAction {
-  id: 'root' | 'note' | 'import';
+  id: 'root' | 'note' | 'frame' | 'import';
   label: string;
-  icon: 'spark' | 'sticky' | 'paperclip';
-  tone: 'research' | 'note';
+  icon: 'spark' | 'sticky' | 'frame' | 'paperclip';
+  tone: 'research' | 'note' | 'frame';
 }
 
 export const WHEEL_RADIUS = 132;
@@ -17,7 +17,8 @@ export const WHEEL_SVG_SIZE = 308;
 export const RADIAL_WHEEL_ACTIONS: ReadonlyArray<RadialWheelAction> = [
   { id: 'root', label: '对话节点', icon: 'spark', tone: 'research' },
   { id: 'note', label: '便签', icon: 'sticky', tone: 'note' },
-  { id: 'import', label: '文件或文件夹', icon: 'paperclip', tone: 'research' },
+  { id: 'frame', label: '区域框', icon: 'frame', tone: 'frame' },
+  { id: 'import', label: '引用资料', icon: 'paperclip', tone: 'research' },
 ];
 
 export interface RadialWheelAnchor {
