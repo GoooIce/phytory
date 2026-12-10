@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useWorkbench, updateCanvasProject } from '../store.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { Icon } from './icons.tsx';
 import {
   canvasViewOrder,
@@ -112,6 +113,7 @@ export function NodeContextMenu({
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale).contextMenu;
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const setNodeDisplayTitle = useWorkbench((state) => state.setNodeDisplayTitle);
   const setNodeTitleLocked = useWorkbench((state) => state.setNodeTitleLocked);
@@ -396,14 +398,14 @@ export function NodeContextMenu({
     if (titleEditorMode === 'thought') {
       if (trimmed === '') {
         setNodeDisplayTitle(node.id, null, { record: true });
-        notify('info', '已恢复节点默认占位标题并解锁自动命名');
+        notify('info', locale === 'en' ? 'Restored default title and unlocked auto-titling' : '已恢复节点默认占位标题并解锁自动命名');
       } else {
         setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
       }
     } else if (titleEditorMode === 'alias') {
       if (trimmed === '') {
         setNodeDisplayTitle(node.id, null, { record: true });
-        notify('info', '已清除节点显示别名');
+        notify('info', locale === 'en' ? 'Cleared display alias' : '已清除节点显示别名');
       } else {
         setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
       }
@@ -463,7 +465,7 @@ export function NodeContextMenu({
           catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
         }, false)}
       >
-        <Icon name="spark" /><span>继续追问</span>
+        <Icon name="spark" /><span>{copy.followUp}</span>
       </button>,
     );
   }
@@ -482,7 +484,7 @@ export function NodeContextMenu({
           catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
         }, false)}
       >
-        <Icon name="refresh" /><span>对照重跑</span>
+        <Icon name="refresh" /><span>{copy.comparativeReplay}</span>
       </button>,
     );
   }
@@ -498,7 +500,7 @@ export function NodeContextMenu({
         onMouseEnter={onHoverPlainTopItem}
         onClick={run(() => openPromotionPrompt(node.id), false)}
       >
-        <Icon name="layers" /><span>显式升格为工作项…</span>
+        <Icon name="layers" /><span>{copy.promoteToWorkItem}</span>
       </button>,
     );
   }
@@ -517,7 +519,7 @@ export function NodeContextMenu({
         })}
       >
         <Icon name={node.data.rejectedExploration ? 'unarchive' : 'close'} />
-        <span>{node.data.rejectedExploration ? '取消探索否定' : '标记为探索否定'}</span>
+        <span>{node.data.rejectedExploration ? copy.unmarkRejected : copy.markRejected}</span>
       </button>,
     );
   }
@@ -538,7 +540,7 @@ export function NodeContextMenu({
         onClick={run(() => toggleCollapse(node.id))}
       >
         <Icon name={node.data.isCollapsed ? 'chevron-right' : 'chevron-down'} />
-        <span>{node.data.isCollapsed ? '展开节点' : '折叠节点'}</span>
+        <span>{node.data.isCollapsed ? copy.expandNode : copy.collapseNode}</span>
       </button>,
     );
   }
@@ -557,7 +559,7 @@ export function NodeContextMenu({
           setTitleEditorMode((prev) => (prev === 'thought' ? null : 'thought'));
         }}
       >
-        <Icon name="edit" /><span>重命名标题</span>
+        <Icon name="edit" /><span>{copy.renameTitle}</span>
       </button>,
     );
     if (titleEditorMode === 'thought') {
@@ -572,8 +574,8 @@ export function NodeContextMenu({
             type="text"
             className="wb-menu-title-input"
             data-node-title-menu-input=""
-            aria-label="编辑节点语义标题"
-            placeholder={thoughtResolvedTitle?.fallbackTitle ?? '短词：说明'}
+            aria-label={copy.editTitleAria}
+            placeholder={thoughtResolvedTitle?.fallbackTitle ?? copy.titlePlaceholder}
             autoFocus
             value={titleDraft}
             onChange={(event) => setTitleDraft(event.currentTarget.value)}
@@ -594,7 +596,7 @@ export function NodeContextMenu({
               }
             }}
           />
-          <div className="wb-menu-title-hint">留空保存可恢复默认占位并解锁</div>
+          <div className="wb-menu-title-hint">{copy.titleResetHint}</div>
           <div className="wb-menu-title-actions">
             <button
               type="button"
@@ -602,7 +604,7 @@ export function NodeContextMenu({
               data-node-title-menu-save=""
               onClick={commitTitlePanel}
             >
-              保存标题
+              {copy.saveTitle}
             </button>
             <button
               type="button"
@@ -610,10 +612,10 @@ export function NodeContextMenu({
               data-node-title-menu-reset=""
               onClick={run(() => {
                 setNodeDisplayTitle(node.id, null, { record: true });
-                notify('info', '已恢复节点默认占位标题并解锁自动命名');
+                notify('info', locale === 'en' ? 'Restored default title and unlocked auto-titling' : '已恢复节点默认占位标题并解锁自动命名');
               })}
             >
-              恢复默认
+              {copy.resetDefault}
             </button>
           </div>
         </div>,
@@ -631,7 +633,7 @@ export function NodeContextMenu({
             void regenerateNodeTitle(node.id);
           })}
         >
-          <Icon name="refresh" /><span>重新生成标题</span>
+          <Icon name="refresh" /><span>{copy.regenerateTitle}</span>
         </button>,
       );
     }
@@ -645,10 +647,10 @@ export function NodeContextMenu({
           data-workbench-menu-unlock-title=""
           onClick={run(() => {
             setNodeTitleLocked(node.id, false);
-            notify('info', '已解锁节点自动命名');
+            notify('info', locale === 'en' ? 'Auto-titling unlocked' : '已解锁节点自动命名');
           })}
         >
-          <Icon name="unlock" /><span>解锁自动命名</span>
+          <Icon name="unlock" /><span>{copy.unlockTitle}</span>
         </button>,
       );
     }
@@ -668,7 +670,7 @@ export function NodeContextMenu({
           setTitleEditorMode((prev) => (prev === 'alias' ? null : 'alias'));
         }}
       >
-        <Icon name="edit" /><span>{existingDisplayTitle ? '修改显示别名' : '设置显示别名'}</span>
+        <Icon name="edit" /><span>{existingDisplayTitle ? copy.editAlias : copy.setAlias}</span>
       </button>,
     );
     if (titleEditorMode === 'alias') {
@@ -683,8 +685,8 @@ export function NodeContextMenu({
             type="text"
             className="wb-menu-title-input"
             data-node-alias-menu-input=""
-            aria-label="编辑节点显示别名"
-            placeholder="输入当前画布显示别名…"
+            aria-label={copy.editAliasAria}
+            placeholder={copy.aliasPlaceholder}
             autoFocus
             value={titleDraft}
             onChange={(event) => setTitleDraft(event.currentTarget.value)}
@@ -705,7 +707,7 @@ export function NodeContextMenu({
               }
             }}
           />
-          <div className="wb-menu-title-hint">仅作用于当前画布显示，不修改磁盘文件或原件</div>
+          <div className="wb-menu-title-hint">{copy.aliasHint}</div>
           <div className="wb-menu-title-actions">
             <button
               type="button"
@@ -713,7 +715,7 @@ export function NodeContextMenu({
               data-node-alias-menu-save=""
               onClick={commitTitlePanel}
             >
-              保存别名
+              {copy.saveAlias}
             </button>
             {existingDisplayTitle ? (
               <button
@@ -722,10 +724,10 @@ export function NodeContextMenu({
                 data-node-alias-menu-clear=""
                 onClick={run(() => {
                   setNodeDisplayTitle(node.id, null, { record: true });
-                  notify('info', '已清除节点显示别名');
+                  notify('info', locale === 'en' ? 'Cleared display alias' : '已清除节点显示别名');
                 })}
               >
-                清除别名
+                {copy.clearAliasShort}
               </button>
             ) : null}
           </div>
@@ -742,10 +744,10 @@ export function NodeContextMenu({
           data-workbench-menu-clear-alias=""
           onClick={run(() => {
             setNodeDisplayTitle(node.id, null, { record: true });
-            notify('info', '已清除节点显示别名');
+            notify('info', locale === 'en' ? 'Cleared display alias' : '已清除节点显示别名');
           })}
         >
-          <Icon name="close" /><span>清除显示别名</span>
+          <Icon name="close" /><span>{copy.clearAlias}</span>
         </button>,
       );
     }
@@ -765,7 +767,7 @@ export function NodeContextMenu({
           void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
         }, false)}
       >
-        <Icon name="chevron-up" /><span>块前移（末项上移）</span>
+        <Icon name="chevron-up" /><span>{copy.moveBlockUp}</span>
       </button>,
       <button
         key="composed-down"
@@ -779,7 +781,7 @@ export function NodeContextMenu({
           void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
         }, false)}
       >
-        <Icon name="chevron-down" /><span>块后移（首项下移）</span>
+        <Icon name="chevron-down" /><span>{copy.moveBlockDown}</span>
       </button>,
     );
   }
@@ -796,7 +798,7 @@ export function NodeContextMenu({
           void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
         }, false)}
       >
-        <Icon name="close" /><span>撤下视图</span>
+        <Icon name="close" /><span>{copy.hideComposedView}</span>
       </button>,
     );
   }
@@ -819,7 +821,7 @@ export function NodeContextMenu({
         })}
       >
         <Icon name="layout" />
-        <span>{activeCardView.mode === 'interactive' ? '切换为精简原文' : '切换为交互视图'}</span>
+        <span>{activeCardView.mode === 'interactive' ? copy.switchToCompact : copy.switchToInteractive}</span>
       </button>,
     );
   }
@@ -837,7 +839,7 @@ export function NodeContextMenu({
           }));
         })}
       >
-        <Icon name="spark" /><span>重新决策卡面视图</span>
+        <Icon name="spark" /><span>{copy.reevaluateCardView}</span>
       </button>,
     );
   }
@@ -855,7 +857,7 @@ export function NodeContextMenu({
           setOverridePickerOpen((prev) => !prev);
         }}
       >
-        <Icon name="sliders" /><span>覆盖本节点执行通道…</span>
+        <Icon name="sliders" /><span>{copy.overrideChannel}</span>
       </button>,
     );
     if (overridePickerOpen) {
@@ -866,13 +868,13 @@ export function NodeContextMenu({
           data-node-override-panel=""
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="wb-menu-override-title">覆盖本节点执行通道</div>
+          <div className="wb-menu-override-title">{copy.overrideChannelTitle}</div>
           <div className="wb-menu-override-fields">
             {presets.length >= 2 ? (
               <label className="wb-menu-override-field">
-                <span>模式</span>
+                <span>{copy.overrideMode}</span>
                 <select
-                  aria-label="覆盖本节点模式"
+                  aria-label={copy.overrideModeAria}
                   className="wb-menu-override-select"
                   data-node-override-preset-select=""
                   value={overridePresetDraft}
@@ -888,9 +890,9 @@ export function NodeContextMenu({
               </label>
             ) : null}
             <label className="wb-menu-override-field">
-              <span>模型</span>
+              <span>{copy.overrideModel}</span>
               <select
-                aria-label="覆盖本节点模型"
+                aria-label={copy.overrideModelAria}
                 className="wb-menu-override-select"
                 data-node-override-model-select=""
                 value={overrideModelDraft}
@@ -904,14 +906,14 @@ export function NodeContextMenu({
                 {catalog.models.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.id === 'harness/agent' && hostDefaultLabel
-                      ? `宿主默认模型（${hostDefaultLabel}）`
+                      ? copy.hostDefaultModel(hostDefaultLabel)
                       : (item.name || item.id)}
                   </option>
                 ))}
                 {!catalog.models.some((item) => item.id === overrideModelDraft) ? (
                   <option value={overrideModelDraft}>
                     {overrideModelDraft === 'harness/agent'
-                      ? (hostDefaultLabel ? `宿主默认模型（${hostDefaultLabel}）` : '宿主默认模型')
+                      ? copy.hostDefaultModel(hostDefaultLabel || undefined)
                       : overrideModelDraft}
                   </option>
                 ) : null}
@@ -919,9 +921,9 @@ export function NodeContextMenu({
             </label>
             {resolvedOverrideModel.supportsReasoning ? (
               <label className="wb-menu-override-field">
-                <span>推理强度</span>
+                <span>{copy.overrideEffort}</span>
                 <select
-                  aria-label="覆盖本节点推理强度"
+                  aria-label={copy.overrideEffortAria}
                   className="wb-menu-override-select"
                   data-node-override-effort-select=""
                   value={reconciledOverrideEffort}
@@ -929,12 +931,12 @@ export function NodeContextMenu({
                 >
                   <option value="">
                     {resolvedOverrideModel.defaultEffort
-                      ? `跟随默认（${localizeReasoningEffortLabel(
+                      ? copy.followDefaultEffort(localizeReasoningEffortLabel(
                         resolvedOverrideModel.defaultEffort,
                         resolvedOverrideModel.efforts.find((item) => item.id === resolvedOverrideModel.defaultEffort)?.name,
                         locale,
-                      )}）`
-                      : '跟随默认'}
+                      ))
+                      : copy.followDefaultEffort()}
                   </option>
                   {localizedOverrideEfforts.map((effort) => (
                     <option key={effort.id} value={effort.id}>{effort.name || effort.id}</option>
@@ -963,7 +965,7 @@ export function NodeContextMenu({
                   }, true);
                 })}
               >
-                应用覆盖
+                {copy.applyOverride}
               </button>
               <button
                 type="button"
@@ -977,7 +979,7 @@ export function NodeContextMenu({
                   }, true);
                 })}
               >
-                恢复画布默认
+                {copy.resetCanvasDefault}
               </button>
             </div>
           </div>
@@ -997,7 +999,7 @@ export function NodeContextMenu({
           void replayNodeViewInSessionMode(node.id);
         }, false)}
       >
-        <Icon name="refresh" /><span>在会话模式恢复此视角</span>
+        <Icon name="refresh" /><span>{copy.replayView}</span>
       </button>,
     );
   }
@@ -1013,7 +1015,7 @@ export function NodeContextMenu({
           void replayNodeViewInSessionMode(node.id, { presentationMode: true });
         }, false)}
       >
-        <Icon name="fit" /><span>视角回放并进入演示态</span>
+        <Icon name="fit" /><span>{copy.replayPresentation}</span>
       </button>,
     );
   }
@@ -1028,7 +1030,7 @@ export function NodeContextMenu({
       {...(isTopLevel ? { 'data-menu-top-item': '', onMouseEnter: onHoverPlainTopItem } : {})}
       onClick={run(() => focusNode(node.id))}
     >
-      <Icon name="fit" /><span>居中聚焦</span>
+      <Icon name="fit" /><span>{copy.focusNode}</span>
     </button>
   );
 
@@ -1043,7 +1045,7 @@ export function NodeContextMenu({
         {...(isTopLevel ? { 'data-menu-top-item': '', onMouseEnter: onHoverPlainTopItem } : {})}
         onClick={run(() => openDshSession(sessionId), false)}
       >
-        <Icon name="link" /><span>{locale === 'en' ? 'Open in host chat' : '在原生宿主对话打开'}</span>
+        <Icon name="link" /><span>{copy.openHostChat}</span>
       </button>
     ) : null
   );
@@ -1079,7 +1081,7 @@ export function NodeContextMenu({
         }
       })}
     >
-      <Icon name="copy-clipboard" /><span>复制内容</span>
+      <Icon name="copy-clipboard" /><span>{copy.copyContent}</span>
     </button>
   );
 
@@ -1102,7 +1104,7 @@ export function NodeContextMenu({
           setTitleEditorMode((prev) => (prev === 'frame' ? null : 'frame'));
         }}
       >
-        <Icon name="edit" /><span>重命名区域</span>
+        <Icon name="edit" /><span>{copy.renameFrame}</span>
       </button>,
     );
     if (titleEditorMode === 'frame') {
@@ -1117,8 +1119,8 @@ export function NodeContextMenu({
             type="text"
             className="wb-menu-title-input"
             data-frame-title-menu-input=""
-            aria-label="编辑区域标题"
-            placeholder="输入区域标题…"
+            aria-label={copy.editFrameTitleAria}
+            placeholder={copy.frameTitlePlaceholder}
             autoFocus
             value={titleDraft}
             onChange={(event) => setTitleDraft(event.currentTarget.value)}
@@ -1146,7 +1148,7 @@ export function NodeContextMenu({
               data-frame-title-menu-save=""
               onClick={commitTitlePanel}
             >
-              保存区域名
+              {copy.saveFrameTitle}
             </button>
           </div>
         </div>,
@@ -1166,7 +1168,7 @@ export function NodeContextMenu({
             void suggestFrameTitle(node.id);
           })}
         >
-          <Icon name="spark" /><span>建议区域标题</span>
+          <Icon name="spark" /><span>{copy.suggestFrameTitle}</span>
         </button>,
       );
     }
@@ -1183,7 +1185,7 @@ export function NodeContextMenu({
         onMouseEnter={onHoverPlainTopItem}
         onClick={run(() => onOpenDrawer(node.id, 'content'), false)}
       >
-        <Icon name="layout" /><span>在右侧整理视图</span>
+        <Icon name="layout" /><span>{copy.arrangeComposedView}</span>
       </button>,
     );
   }
@@ -1199,7 +1201,7 @@ export function NodeContextMenu({
         onMouseEnter={onHoverPlainTopItem}
         onClick={run(() => onOpenDrawer(node.id, node.data.record ? 'evidence' : 'content'), false)}
       >
-        <Icon name="book" /><span>{node.data.kind === 'file' ? '在资料阅读器中打开' : '在右侧查看详情'}</span>
+        <Icon name="book" /><span>{node.data.kind === 'file' ? copy.openSourceReader : copy.openDetails}</span>
       </button>,
     );
   }
@@ -1217,7 +1219,7 @@ export function NodeContextMenu({
           continueNodeInSessionMode(node.id);
         }, false)}
       >
-        <Icon name="thought" /><span>在会话模式继续</span>
+        <Icon name="thought" /><span>{copy.continueInSession}</span>
       </button>,
     );
   }
@@ -1235,7 +1237,7 @@ export function NodeContextMenu({
           void replayNodeViewInSessionMode(node.id);
         }, false)}
       >
-        <Icon name="refresh" /><span>在会话模式恢复此视角</span>
+        <Icon name="refresh" /><span>{copy.replayView}</span>
       </button>,
     );
   }
@@ -1252,7 +1254,7 @@ export function NodeContextMenu({
         onClick={run(() => toggleCollapse(node.id))}
       >
         <Icon name={node.data.isCollapsed ? 'chevron-right' : 'chevron-down'} />
-        <span>{node.data.isCollapsed ? '展开节点' : '折叠节点'}</span>
+        <span>{node.data.isCollapsed ? copy.expandNode : copy.collapseNode}</span>
       </button>,
     );
   }
@@ -1290,7 +1292,7 @@ export function NodeContextMenu({
           }}
         >
           <Icon name="copy" />
-          <span>复制</span>
+          <span>{copy.copy}</span>
           <span className="wb-menu-submenu-caret" aria-hidden="true">
             <Icon name="chevron-right" size={12} />
           </span>
@@ -1300,7 +1302,7 @@ export function NodeContextMenu({
           ref={(el) => { submenuPanelRefs.current.copy = el; }}
           className="wb-menu wb-menu-submenu"
           role="menu"
-          aria-label="复制子菜单"
+          aria-label={copy.copySubmenuAria}
           data-menu-submenu="copy"
           data-submenu-side={copyOpen ? submenuPosition.side : undefined}
           hidden={!copyOpen}
@@ -1316,7 +1318,7 @@ export function NodeContextMenu({
               data-workbench-menu-duplicate=""
               onClick={run(() => duplicateNodes([node.id]))}
             >
-              <Icon name="copy" /><span>复制节点</span>
+              <Icon name="copy" /><span>{copy.duplicateNode}</span>
             </button>
             {copyContentButton(false)}
           </div>
@@ -1358,7 +1360,7 @@ export function NodeContextMenu({
           }}
         >
           <Icon name="more" />
-          <span>更多</span>
+          <span>{copy.more}</span>
           <span className="wb-menu-submenu-caret" aria-hidden="true">
             <Icon name="chevron-right" size={12} />
           </span>
@@ -1368,7 +1370,7 @@ export function NodeContextMenu({
           ref={(el) => { submenuPanelRefs.current.more = el; }}
           className="wb-menu wb-menu-submenu"
           role="menu"
-          aria-label="更多操作子菜单"
+          aria-label={copy.moreSubmenuAria}
           data-menu-submenu="more"
           data-submenu-side={moreOpen ? submenuPosition.side : undefined}
           hidden={!moreOpen}
@@ -1403,7 +1405,7 @@ export function NodeContextMenu({
         onClick={run(() => setArchived([node.id], !node.data.archived))}
       >
         <Icon name={node.data.archived ? 'unarchive' : 'archive'} />
-        <span>{node.data.archived ? '取消归档' : '归档节点'}</span>
+        <span>{node.data.archived ? copy.unarchiveNode : copy.archiveNode}</span>
       </button>,
     );
   }
@@ -1419,15 +1421,15 @@ export function NodeContextMenu({
         onMouseEnter={onHoverPlainTopItem}
         onClick={run(() => deleteNodes([node.id]), false)}
       >
-        <Icon name="trash" /><span>删除节点</span>
+        <Icon name="trash" /><span>{copy.deleteNode}</span>
       </button>,
     );
   }
 
   const allSections: Array<{ id: 'explore' | 'organize' | 'cleanup'; label: string; items: ReactNode[] }> = [
-    { id: 'explore', label: '探索', items: exploreItems },
-    { id: 'organize', label: '组织与视图', items: organizeItems },
-    { id: 'cleanup', label: '清理', items: cleanupItems },
+    { id: 'explore', label: copy.sectionExplore, items: exploreItems },
+    { id: 'organize', label: copy.sectionOrganize, items: organizeItems },
+    { id: 'cleanup', label: copy.sectionCleanup, items: cleanupItems },
   ];
   const sections = allSections.filter((section) => section.items.length > 0);
 
@@ -1436,7 +1438,7 @@ export function NodeContextMenu({
       ref={ref}
       className="wb-menu"
       role="menu"
-      aria-label="节点菜单"
+      aria-label={copy.menuAria}
       data-node-context-menu=""
       style={{ left: position.left, top: position.top }}
       onKeyDown={onMenuKeyDown}

@@ -2445,7 +2445,7 @@ export function createWorkbenchStore() {
         height,
         data: {
           kind: 'frame',
-          question: bounds?.title ?? '未命名区域',
+          question: bounds?.title ?? (state.locale === 'en' ? 'Untitled frame' : '未命名区域'),
           frameColor: 'gray',
           frameCarry: true,
         },

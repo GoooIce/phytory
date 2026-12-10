@@ -220,6 +220,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
       '在原生宿主对话打开',
       '关闭',
       '完整内容',
+      '复制回答',
       '定位源头',
       '查看重跑节点',
       '阅读器打开',

@@ -16,7 +16,8 @@ import {
   researchPreviewVersion as version,
 } from '../lib/research-preview-surface.ts';
 import { useWorkbench } from '../store.ts';
-import { nodeDisplayTitle } from '../lib/model.ts';
+import { nodeDisplayTitle, stripMarkdown } from '../lib/model.ts';
+import { getCanvasCopy, localizeComposedBlockKind, localizeComposedPresetLabel } from '../lib/canvas-i18n.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
 import { investigationVerification } from '../lib/research-verification.ts';
@@ -57,12 +58,6 @@ const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewRe
   summary: 'ViewSummary', table: 'ViewTable', chart: 'ViewChart', checklist: 'ViewChecklist',
   delivery_brief: 'ViewDeliveryBrief', kpi_strip: 'ViewKpiStrip', ranked_candidates: 'ViewRankedCandidates',
   variable_dictionary: 'ViewVariableDictionary', extension: 'ViewExtension' } as Record<string, string>;
-const labels = { criterion: '判据原文', quote: '引用原文', reading: '配对读数', answer: '已接收回答',
-  source: '引用出处', figure: '科学图形', status: '执行状态', preset: '完整研究组件',
-  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', delivery_brief: '交付证据摘要',
-  kpi_strip: '指标带', ranked_candidates: '候选排序', variable_dictionary: '变量字典', extension: '扩展块' } as Record<string, string>;
-const presetLabels = { ResearchScope: '研究范围', ResearchProgress: '研究进度', EvidenceLocator: '出处和产物',
-  ResearchFigure: '科学图形', ResearchQuestions: '建议下一问', EvidenceSpecimen: '完整证据卡', InvestigationPreview: '完整调查详情' } as const;
 type Slot = { component: CanvasViewComponent; material: CanvasViewMaterial };
 const Owner = createContext<{ view: SavedCanvasView; receipt: CanvasViewReceipt; cardArchived?: boolean } | null>(null);
 const PairChoice = createContext<{ selected: CanvasViewPairSelection | null; choose: (choice: CanvasViewPairSelection | null) => void } | null>(null);
@@ -80,6 +75,8 @@ function allows(component: CanvasViewComponent, action: CanvasViewAction) {
 
 function MaterialSource({ component, material }: Slot) {
   const owner = useContext(Owner)!;
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale);
   const { nodeId, requestNodeId } = material;
   function open(id: string) {
     const state = useWorkbench.getState();
@@ -90,12 +87,12 @@ function MaterialSource({ component, material }: Slot) {
     if (!state.nodes.some(node => node.id === id && !node.data.archived)) return;
     state.focusNode(id, { savedEvidence: id === nodeId && Boolean(material.record) });
   }
-  return <nav className="wb-composed-sources" aria-label="当前引用出处">
-    {nodeId && allows(component, 'source') && <button type="button" className="wb-source-link" data-view-source-node={nodeId} onClick={() => open(nodeId)}>查看原出处</button>}
+  return <nav className="wb-composed-sources" aria-label={copy.composed.sourcesAria}>
+    {nodeId && allows(component, 'source') && <button type="button" className="wb-source-link" data-view-source-node={nodeId} onClick={() => open(nodeId)}>{copy.composed.viewSource}</button>}
     {requestNodeId && requestNodeId !== nodeId && allows(component, 'source') && <button type="button" className="wb-source-link"
-      data-view-source-request={requestNodeId} onClick={() => open(requestNodeId)}>查看原请求</button>}
+      data-view-source-request={requestNodeId} onClick={() => open(requestNodeId)}>{copy.composed.viewRequest}</button>}
     {material.quote && <small>{material.quote.attribution}</small>}
-    {material.record && <small>记录 {material.record.id} · dataset {material.record.datasetVersion ?? '未记录'}</small>}
+    {material.record && <small>{locale === 'en' ? `Record ${material.record.id} · dataset ${material.record.datasetVersion ?? 'unrecorded'}` : `记录 ${material.record.id} · dataset ${material.record.datasetVersion ?? '未记录'}`}</small>}
   </nav>;
 }
 
@@ -509,8 +506,11 @@ function MaterialReading({ slot }: { slot: Slot }) {
 function SlotReading({ slot }: { slot: Slot }) {
   const owner = useContext(Owner)!;
   const nodes = useWorkbench(state => state.nodes);
+  const locale = useWorkbench(state => state.locale);
   const label = slot.component.title
-    || (slot.component.kind === 'preset' && slot.component.preset ? presetLabels[slot.component.preset] : labels[slot.component.kind])
+    || (slot.component.kind === 'preset' && slot.component.preset
+      ? localizeComposedPresetLabel(slot.component.preset, locale)
+      : localizeComposedBlockKind(slot.component.kind, locale))
     || slot.component.kind;
   return <section className="wb-composed-slot" data-view-component={slot.component.id} data-view-kind={slot.component.kind}
     data-composed-block-kind={slot.component.kind}
@@ -607,7 +607,45 @@ function ComposedSurface({ view, receipt, cardArchived }: { view: SavedCanvasVie
   </div>;
 }
 
-function ComposedViewOverviewThumb({ model }: { model: ComposedViewOverviewThumbModel }) {
+function extractFirstBlockSummaryText(
+  component: CanvasViewComponent,
+  material: CanvasViewMaterial | null,
+  locale: 'zh' | 'en',
+): string | undefined {
+  const rawMarkdown = component.markdown || material?.markdown || material?.quote?.text || material?.status;
+  if (rawMarkdown && rawMarkdown.trim()) {
+    const plain = stripMarkdown(rawMarkdown, locale);
+    if (plain) return plain.length > 120 ? `${plain.slice(0, 119)}…` : plain;
+  }
+  const payload = component.payload ?? material?.payload;
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const rec = payload as Record<string, unknown>;
+    if (Array.isArray(rec.columns)) {
+      const cols = rec.columns.map(String).slice(0, 3).join(' / ');
+      const rowCount = Array.isArray(rec.rows) ? rec.rows.length : 0;
+      return locale === 'en'
+        ? `${cols}${rowCount > 0 ? ` · ${rowCount} rows` : ''}`
+        : `${cols}${rowCount > 0 ? ` · 共 ${rowCount} 行` : ''}`;
+    }
+    if (Array.isArray(rec.items)) {
+      const labelsList = rec.items
+        .map((item) => (item && typeof item === 'object' && typeof (item as { label?: unknown }).label === 'string' ? (item as { label: string }).label : ''))
+        .filter(Boolean)
+        .slice(0, 2);
+      if (labelsList.length > 0) return labelsList.join(' · ');
+    }
+  }
+  return undefined;
+}
+
+function ComposedViewOverviewThumb({
+  model,
+  locale,
+}: {
+  model: ComposedViewOverviewThumbModel;
+  locale: 'zh' | 'en';
+}) {
+  const copy = getCanvasCopy(locale);
   if (model.kind === 'forest') {
     const padX = 18;
     const width = 360;
@@ -617,7 +655,7 @@ function ComposedViewOverviewThumb({ model }: { model: ComposedViewOverviewThumb
     const zeroX = toX(model.zeroRatio);
     const step = height / (model.rows.length + 1);
     return (
-      <div className="wb-composed-overview-thumb" data-composed-overview-thumb="forest" aria-label={`组合视图图表缩略图：${model.title}`}>
+      <div className="wb-composed-overview-thumb" data-composed-overview-thumb="forest" aria-label={copy.composed.forestAria(model.title)}>
         <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={model.title} preserveAspectRatio="xMidYMid meet">
           <line x1={zeroX} x2={zeroX} y1={6} y2={height - 6} stroke="var(--color-ink-faint)" strokeWidth="1.5" strokeDasharray="3 3" />
           {model.rows.map((row, idx) => {
@@ -640,26 +678,29 @@ function ComposedViewOverviewThumb({ model }: { model: ComposedViewOverviewThumb
     );
   }
 
-  const slotCount = Math.max(1, Math.min(4, model.slotCount));
-  const isRow = model.layout === 'row';
   return (
-    <div className="wb-composed-overview-thumb" data-composed-overview-thumb="slots" aria-label={`组合视图结构缩略图（${model.slotCount} 个分区）`}>
-      <svg viewBox="0 0 360 64" role="img" aria-label={`组合视图 · ${model.slotCount} 个分区`} preserveAspectRatio="xMidYMid meet">
-        {Array.from({ length: slotCount }, (_, idx) => {
-          if (isRow) {
-            const gap = 8;
-            const totalW = 340 - gap * (slotCount - 1);
-            const w = totalW / slotCount;
-            const x = 10 + idx * (w + gap);
-            return <rect key={idx} x={x} y={10} width={w} height={44} rx="5" fill="var(--color-botanical-tint)" stroke="var(--color-botanical-line)" strokeWidth="1.5" />;
-          }
-          const gap = 6;
-          const totalH = 48 - gap * (slotCount - 1);
-          const h = Math.max(8, totalH / slotCount);
-          const y = 8 + idx * (h + gap);
-          return <rect key={idx} x={10} y={y} width={340} height={h} rx="4" fill="var(--color-botanical-tint)" stroke="var(--color-botanical-line)" strokeWidth="1.5" />;
-        })}
-      </svg>
+    <div
+      className="wb-composed-overview-thumb wb-composed-overview-summary"
+      data-composed-overview-thumb="slots"
+      data-composed-overview-block-count={model.slotCount}
+      aria-label={copy.composed.overviewAria(model.slotCount)}
+    >
+      <div className="wb-composed-overview-meta">
+        <span className="wb-composed-overview-count">{copy.composed.blocksCount(model.slotCount)}</span>
+        {model.firstBlockKind ? (
+          <span className="wb-composed-overview-kind">{model.firstBlockKind}</span>
+        ) : null}
+      </div>
+      {model.firstBlockTitle ? (
+        <div className="wb-composed-overview-block-title" data-composed-overview-first-title="">
+          {model.firstBlockTitle}
+        </div>
+      ) : null}
+      {model.firstBlockSummary ? (
+        <p className="wb-composed-overview-block-excerpt" data-composed-overview-first-summary="">
+          {model.firstBlockSummary}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -672,6 +713,8 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
   const presentation = useWorkbench(state => state.presentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
+  const locale = useWorkbench(state => state.locale);
+  const copy = useMemo(() => getCanvasCopy(locale), [locale]);
   const toggleCollapse = useWorkbench(state => state.toggleCollapse);
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(
@@ -719,19 +762,44 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
           if (model) return model;
         }
       }
-      return { kind: 'slots', slotCount: components.length, layout: receipt.declaration.layout };
+      const firstComponent = components[0];
+      const firstMaterial = firstComponent
+        ? resolveCanvasViewMaterial(nodes, view, receipt, firstComponent)
+        : null;
+      const firstBlockKind = firstComponent
+        ? (firstComponent.kind === 'preset' && firstComponent.preset
+          ? localizeComposedPresetLabel(firstComponent.preset, locale)
+          : localizeComposedBlockKind(firstComponent.kind, locale))
+        : undefined;
+      const firstBlockTitle = firstComponent?.title?.trim() || firstMaterial?.title?.trim() || firstBlockKind;
+      const firstBlockSummary = firstComponent
+        ? extractFirstBlockSummaryText(firstComponent, firstMaterial, locale)
+        : undefined;
+      return {
+        kind: 'slots',
+        slotCount: components.length,
+        layout: receipt.declaration.layout,
+        firstBlockTitle,
+        firstBlockKind,
+        firstBlockSummary,
+      };
     }
-    return { kind: 'slots', slotCount: 1, layout: 'column' };
-  }, [available, nodes, receipt, view]);
+    return {
+      kind: 'slots',
+      slotCount: receipt?.declaration.components.length ?? 1,
+      layout: receipt?.declaration.layout ?? 'column',
+      firstBlockTitle: data.summary || data.question || copy.composed.defaultTitle,
+    };
+  }, [available, copy.composed.defaultTitle, data.question, data.summary, locale, nodes, receipt, view]);
 
   const aliasTitle = nodeDisplayTitle(data);
   const naturalTitle = (overviewThumb.kind === 'forest' && overviewThumb.title)
     || data.question
     || data.topic
     || view?.viewId
-    || '组合视图';
+    || copy.composed.defaultTitle;
   const overviewTitle = aliasTitle ?? naturalTitle;
-  const workHeadTitle = aliasTitle ?? (data.question || '组合视图');
+  const workHeadTitle = aliasTitle ?? (data.question || copy.composed.defaultTitle);
 
   const startAliasEdit = () => {
     if (!capabilities.canEditDisplayAlias) return;
@@ -815,9 +883,9 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
         tone="composed"
         title={overviewTitle}
         status={available ? 'done' : 'stale'}
-        statusLabel={available ? '组合视图已核对' : '视图待核对'}
+        statusLabel={available ? copy.composed.verifiedStatus : copy.composed.pendingStatus}
       >
-        <ComposedViewOverviewThumb model={overviewThumb} />
+        <ComposedViewOverviewThumb model={overviewThumb} locale={locale} />
       </OverviewCardShell>
     ) : (
       <>
@@ -831,8 +899,8 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
               type="text"
               className="wb-node-title-input nodrag nopan"
               data-node-alias-input={id}
-              aria-label="编辑组合视图显示别名"
-              placeholder={data.question || '组合视图'}
+              aria-label={copy.composed.editAliasAria}
+              placeholder={data.question || copy.composed.defaultTitle}
               value={aliasDraft}
               onChange={(event) => setAliasDraft(event.currentTarget.value)}
               onCompositionStart={() => { aliasComposingRef.current = true; }}
@@ -860,7 +928,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
                 className={`wb-node-head-title${capabilities.canEditDisplayAlias ? ' is-editable' : ''}`}
                 data-node-display-title={id}
                 data-has-display-alias={aliasTitle ? 'true' : 'false'}
-                title={capabilities.canEditDisplayAlias ? `${workHeadTitle}（双击设置显示别名）` : workHeadTitle}
+                title={capabilities.canEditDisplayAlias ? copy.composed.doubleClickAliasHint(workHeadTitle) : workHeadTitle}
                 onDoubleClick={(event) => {
                   if (!capabilities.canEditDisplayAlias) return;
                   event.stopPropagation();
@@ -876,36 +944,36 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
               type="button"
               className="wb-toolbar-btn nodrag nopan"
               data-card-open-drawer={id}
-              aria-label="在右侧查看详情"
+              aria-label={copy.composed.detailsAria}
               onClick={(event) => {
                 event.stopPropagation();
                 useWorkbench.getState().select(id);
                 emitOpenDrawer({ nodeId: id, tab: 'content' });
               }}
             >
-              详情
+              {copy.composed.details}
             </button>
             <button
               ref={fullscreenTriggerRef}
               type="button"
               className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
               data-card-fullscreen=""
-              aria-label="全屏查看"
+              aria-label={copy.composed.fullscreenAria}
               onClick={(event) => {
                 event.stopPropagation();
                 setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
                 setFullscreen(true);
               }}
             >
-              全屏
+              {copy.composed.fullscreen}
             </button>
             {capabilities.canToggleCollapse ? (
               <button
                 type="button"
                 className="wb-icon-btn nodrag"
                 aria-expanded={!collapsed}
-                aria-label={collapsed ? '展开节点' : '折叠节点'}
-                title={collapsed ? '展开节点' : '折叠节点'}
+                aria-label={collapsed ? copy.composed.expand : copy.composed.collapse}
+                title={collapsed ? copy.composed.expand : copy.composed.collapse}
                 onClick={(event) => {
                   event.stopPropagation();
                   if (!capabilities.canToggleCollapse) return;

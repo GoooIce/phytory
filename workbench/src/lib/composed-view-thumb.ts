@@ -19,6 +19,10 @@ export interface OverviewThumbSlots {
   kind: 'slots';
   slotCount: number;
   layout: 'row' | 'column';
+  firstBlockTitle?: string;
+  firstBlockKind?: string;
+  firstBlockSummary?: string;
+  blockKinds?: string[];
 }
 
 export type ComposedViewOverviewThumbModel = OverviewThumbForest | OverviewThumbSlots;

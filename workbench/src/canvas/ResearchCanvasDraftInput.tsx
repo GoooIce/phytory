@@ -87,6 +87,7 @@ import {
   type DraftAutocompletePlacement,
 } from '../lib/draft-autocomplete-placement.ts';
 import { useDualModeComposer } from '../lib/useDualModeComposer.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -132,6 +133,7 @@ export function ResearchCanvasDraftInput({
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale).draft;
   const domainExtensions = useDomainExtensions();
   const domainModes = useDomainModes();
   const presets = useHostPresets(locale);
@@ -406,6 +408,7 @@ export function ResearchCanvasDraftInput({
     nodes,
     hasHistory,
     ...(effectivePassMode ? { contextPassMode: effectivePassMode } : {}),
+    locale,
   });
 
   const staticCarryBlock: SessionCarryBlockedInfo | null =
@@ -427,26 +430,24 @@ export function ResearchCanvasDraftInput({
   );
 
   const parentLabel = compactParentLabel(parent);
-  const extraSuffix = (strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0
-    ? ` · 附加 ${strategy.extraSourceIds.length} 项`
-    : '';
+  const extraCount = (strategy.kind === 'continue' || strategy.kind === 'fork') ? strategy.extraSourceIds.length : 0;
   const strategyLabel = strategy.kind === 'continue'
     ? (parentLabel
-      ? `续接「${parentLabel}」主线${extraSuffix}`
-      : `续接主线会话${extraSuffix}`)
+      ? copy.strategyContinueNamed(parentLabel, extraCount)
+      : copy.strategyContinueAnon(extraCount))
     : strategy.kind === 'fork'
       ? (parentLabel
-        ? `从「${parentLabel}」分叉分支${extraSuffix}`
-        : `原生分叉父会话${extraSuffix}`)
+        ? copy.strategyForkNamed(parentLabel, extraCount)
+        : copy.strategyForkAnon(extraCount))
       : strategy.kind === 'blocked'
         ? (parentWaiting && strategy.reasonCode === 'parent-session-missing'
-          ? '等待父轮完成后续接'
-          : `当前无法续接 · ${strategy.reasonCode === 'preset-mismatch' ? '执行模式不兼容' : '父会话不可延续'}`)
+          ? copy.strategyWaitingParent
+          : (strategy.reasonCode === 'preset-mismatch' ? copy.strategyBlockedPreset : copy.strategyBlockedMissing))
         : sourceNodeIds.length > 0
           ? (parentLabel && sourceNodeIds.length === 1
-            ? `输出引用 · 仅带入「${parentLabel}」单节点输出`
-            : `输出引用 · 仅带入 ${sourceNodeIds.length} 项单节点输出（不继承祖先会话）`)
-          : '新建独立会话';
+            ? copy.strategyOutputSingle(parentLabel)
+            : copy.strategyOutputMulti(sourceNodeIds.length))
+          : copy.strategyNewSession;
 
   const isEmptyDropTarget = canToggleContextPassMode
     ? nextSummary.total === 0
@@ -770,14 +771,14 @@ export function ResearchCanvasDraftInput({
           <textarea
             ref={input}
             data-research-canvas-draft-input={nodeId}
-            aria-label="提问内容"
+            aria-label={copy.promptAria}
             {...composer.comboboxAria}
             aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
             rows={3}
             value={text}
             disabled={locked}
             maxLength={24000}
-            placeholder="输入问题，输入 / 调用禾络与本地技能（/ask-phytory）或 @ 引用资料（Enter 发送，Shift+Enter 换行）"
+            placeholder={copy.promptPlaceholder}
             {...composer.textareaHandlers}
             onKeyDown={(event) => composer.handleTextareaKeyDown(event, submit)}
           />
@@ -834,7 +835,7 @@ export function ResearchCanvasDraftInput({
               onSelectOption={composer.selectMentionOption}
               renderWorkspaceItemAccessory={(item) => (
                 item.mountedNodeId ? (
-                  <span className="wb-mention-mounted-tag">已在画布</span>
+                  <span className="wb-mention-mounted-tag">{copy.onCanvasTag}</span>
                 ) : !readOnly && projectId ? (
                   <button
                     type="button"
@@ -849,7 +850,7 @@ export function ResearchCanvasDraftInput({
                       name: item.name,
                     })}
                   >
-                    {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
+                    {pinningPath === item.path ? copy.pinning : copy.pinToCanvas}
                   </button>
                 ) : null
               )}
@@ -863,7 +864,7 @@ export function ResearchCanvasDraftInput({
           className="wb-draft-unmounted-mentions"
           data-draft-unmounted-mentions={nodeId}
         >
-          <span className="wb-draft-unmounted-label">已引用工作区路径（未建卡）：</span>
+          <span className="wb-draft-unmounted-label">{copy.unmountedMentionsLabel}</span>
           {unmountedWorkspaceMentions.map(item => (
             <span key={item.path} className="wb-draft-unmounted-chip">
               <code title={item.path}>{item.rawMention}</code>
@@ -877,7 +878,7 @@ export function ResearchCanvasDraftInput({
                   kind: item.isDirectory ? 'directory' : 'file',
                 })}
               >
-                {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
+                {pinningPath === item.path ? copy.pinning : copy.pinToCanvas}
               </button>
             </span>
           ))}
@@ -900,21 +901,21 @@ export function ResearchCanvasDraftInput({
         const later = laterBranchAnswers(sourceId, nodes, edges);
         return (
           <div className="research-branch-reference" key={sourceId} data-branch-reference={sourceId}>
-            <p>引用：{source?.data.question || '来源不可用'}{pending ? ' · 等待回答' : ''}</p>
+            <p>{copy.citationPrefix}{source?.data.question || copy.sourceUnavailable}{pending ? copy.waitingAnswerSuffix : ''}</p>
             <button type="button" className="wb-toolbar-btn" data-branch-reference-open={sourceId}
-              onClick={() => useWorkbench.getState().focusNode(sourceId)}>查看</button>
-            <button type="button" className="wb-toolbar-btn" data-branch-reference-remove={sourceId} title="断开待发送引用" disabled={wireLocked}
-              onClick={() => action(() => removeBranchReference(nodeId, sourceId))}>移除</button>
+              onClick={() => useWorkbench.getState().focusNode(sourceId)}>{copy.view}</button>
+            <button type="button" className="wb-toolbar-btn" data-branch-reference-remove={sourceId} title={copy.removeRefTitle} disabled={wireLocked}
+              onClick={() => action(() => removeBranchReference(nodeId, sourceId))}>{copy.remove}</button>
             {later.length ? (
               <details data-branch-reference-later={sourceId}>
-                <summary>有后续回答</summary>
+                <summary>{locale === 'en' ? 'Later answers available' : '有后续回答'}</summary>
                 {later.map(laterId => (
                   <div key={laterId} data-branch-reference-later-answer={laterId}>
                     <p>{nodes.find(item => item.id === laterId)?.data.response}</p>
                     <button type="button" className="wb-toolbar-btn" disabled={wireLocked}
-                      onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'replace'))}>换用后续轮</button>
+                      onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'replace'))}>{locale === 'en' ? 'Use later turn' : '换用后续轮'}</button>
                     <button type="button" className="wb-toolbar-btn" disabled={wireLocked}
-                      onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'both'))}>并列引用</button>
+                      onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'both'))}>{locale === 'en' ? 'Cite both' : '并列引用'}</button>
                   </div>
                 ))}
               </details>
@@ -946,7 +947,7 @@ export function ResearchCanvasDraftInput({
                         void handleSyncLocalPreviewCopies();
                       }}
                     >
-                      {syncingLocalPreview ? '正在同步导入副本…' : '同步导入副本到工作区'}
+                      {syncingLocalPreview ? copy.syncingCopies : copy.syncCopiesToWorkspace}
                     </button>
                   ) : (
                     <button
@@ -965,7 +966,7 @@ export function ResearchCanvasDraftInput({
                         });
                       }}
                     >
-                      绑定工作区
+                      {copy.bindWorkspace}
                     </button>
                   )
                 ) : (
@@ -980,7 +981,7 @@ export function ResearchCanvasDraftInput({
                         useWorkbench.getState().openSourceRelocateDialog(issue.nodeId);
                       }}
                     >
-                      重新定位路径
+                      {copy.relocatePath}
                     </button>
                     {skillWorkspaceId && projectId ? (
                       <button
@@ -993,7 +994,7 @@ export function ResearchCanvasDraftInput({
                           void handleRecheckMissingNode(issue.nodeId);
                         }}
                       >
-                        {recheckingNodeId === issue.nodeId ? '检查中…' : '重新检查'}
+                        {recheckingNodeId === issue.nodeId ? copy.checking : copy.recheck}
                       </button>
                     ) : null}
                   </>
@@ -1008,7 +1009,7 @@ export function ResearchCanvasDraftInput({
                     action(() => removeBranchReference(nodeId, issue.nodeId));
                   }}
                 >
-                  移除此引用后再发
+                  {copy.removeRefAndSend}
                 </button>
               </div>
             </div>
@@ -1024,14 +1025,18 @@ export function ResearchCanvasDraftInput({
         >
           {referenceGate.warnings.map(warn => (
             <div key={warn.nodeId} className="wb-draft-stale-warning-item">
-              <span>{warn.title}：{warn.summary}（不会静默按位移列号引用，可直接发送或重选列）</span>
+              <span>
+                {locale === 'en'
+                  ? `${warn.title}: ${warn.summary} (shifted column indices are never cited silently; send as-is or reselect columns)`
+                  : `${warn.title}：${warn.summary}（不会静默按位移列号引用，可直接发送或重选列）`}
+              </span>
               <button
                 type="button"
                 className="wb-toolbar-btn"
                 data-draft-stale-open-reader={warn.nodeId}
                 onClick={() => useWorkbench.getState().openSourceReader(warn.nodeId)}
               >
-                打开阅读器重选列
+                {locale === 'en' ? 'Open reader to reselect' : '打开阅读器重选列'}
               </button>
             </div>
           ))}
@@ -1040,7 +1045,7 @@ export function ResearchCanvasDraftInput({
 
       {upstreamStale && !waiting ? (
         <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={nodeId}>
-          上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。
+          {copy.upstreamStaleHint}
         </p>
       ) : null}
       {waiting ? (
@@ -1051,14 +1056,12 @@ export function ResearchCanvasDraftInput({
           data-queue-waiting-banner={nodeId}
           data-queue-redaction-locked={queuedRedactionLocked ? 'true' : undefined}
         >
-          {queuedRedactionLocked
-            ? '排队等待中（已确认脱敏）：待父轮正常完成后自动发出；正文已锁定，如需修改请先点击「取消排队」并重新预览脱敏。'
-            : '排队等待中：待父轮正常完成后自动纳入最新结果并发出（期间可随时原地修改正文或取消排队）。'}
+          {queuedRedactionLocked ? copy.queuedRedactionBanner : copy.queuedWaitingBanner}
         </p>
       ) : null}
       {!waiting && anySourceWaiting ? (
         <p className="wb-queue-hint" role="status" data-branch-parent-waiting="">
-          父轮仍在后台运行：写好问题后可点击「排队发送」，待父轮正常完成后自动发出。
+          {copy.parentRunningHint}
         </p>
       ) : null}
       {revertReason ? (
@@ -1071,7 +1074,7 @@ export function ResearchCanvasDraftInput({
               data-queue-revert-dismiss={nodeId}
               onClick={() => clearQueueRevertReason(nodeId)}
             >
-              知道了
+              {copy.dismiss}
             </button>
           ) : null}
         </div>
@@ -1092,7 +1095,7 @@ export function ResearchCanvasDraftInput({
               data-session-carry-fallback-send={nodeId}
               onClick={() => void fallbackToOutputCitationAndSend()}
             >
-              改用「仅引输出」发送
+              {copy.fallbackSendCitation}
             </button>
             <button
               type="button"
@@ -1101,7 +1104,7 @@ export function ResearchCanvasDraftInput({
               data-session-carry-switch-only={nodeId}
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
             >
-              仅切为「仅引输出」
+              {copy.switchToCitation}
             </button>
           </div>
         </div>
@@ -1114,7 +1117,9 @@ export function ResearchCanvasDraftInput({
           data-smart-zone-carry-advisory="over"
         >
           <span>
-            父会话已进入超区（约 {formatTokenCountCompact(parentTokenCount)} tokens），不会自动切断或压缩；建议切至「仅引输出」隔离历史，或使用 /handoff 交接续跑。
+            {locale === 'en'
+              ? `Parent session is over Smart Zone (~${formatTokenCountCompact(parentTokenCount)} tokens); switch to Output citation to isolate history or create a handoff.`
+              : `父会话已进入超区（约 ${formatTokenCountCompact(parentTokenCount)} tokens），不会自动切断或压缩；建议切至「仅引输出」隔离历史，或使用 /handoff 交接续跑。`}
           </span>
           <button
             type="button"
@@ -1123,7 +1128,7 @@ export function ResearchCanvasDraftInput({
             data-smart-zone-switch-citation={nodeId}
             onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
           >
-            切至「仅引输出」
+            {locale === 'en' ? 'Switch to output citation' : '切至「仅引输出」'}
           </button>
         </div>
       ) : null}
@@ -1169,7 +1174,7 @@ export function ResearchCanvasDraftInput({
           <div
             className="wb-context-pass-toggle"
             role="group"
-            aria-label="上下文传递模式"
+            aria-label={copy.passModeGroupAria}
             data-context-pass-group={nodeId}
           >
             <button
@@ -1178,10 +1183,10 @@ export function ResearchCanvasDraftInput({
               disabled={wireLocked}
               data-context-pass-toggle="session-carry"
               aria-pressed={effectivePassMode === 'session-carry'}
-              title="延续父节点完整会话历史（额外资料与跨分支引用增量注入）"
+              title={copy.sessionCarryTitle}
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'session-carry'))}
             >
-              会话延续
+              {copy.sessionCarry}
             </button>
             <button
               type="button"
@@ -1189,10 +1194,10 @@ export function ResearchCanvasDraftInput({
               disabled={wireLocked}
               data-context-pass-toggle="output-citation"
               aria-pressed={effectivePassMode === 'output-citation'}
-              title="新建隔离会话，仅引入父节点最终输出与产物指针，不继承祖先链"
+              title={copy.outputCitationTitle}
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
             >
-              仅引输出
+              {copy.outputCitation}
             </button>
           </div>
         ) : null}
@@ -1207,13 +1212,13 @@ export function ResearchCanvasDraftInput({
             data-research-canvas-convert-native={nodeId}
             onClick={() => void convertToLive()}
           >
-            {convertingLive ? '读取版本中…' : '转为实测'}
+            {convertingLive ? copy.readingVersion : copy.convertLive}
           </button>
         ) : null}
 
         {cancelable && !dispatching ? (
           <button type="button" className="wb-toolbar-btn" disabled={readOnly || busy}
-            data-branch-send-modify={nodeId} data-queue-cancel={nodeId} onClick={() => void modify()}>取消排队</button>
+            data-branch-send-modify={nodeId} data-queue-cancel={nodeId} onClick={() => void modify()}>{copy.cancelQueue}</button>
         ) : (
           <button
             type="button"
@@ -1225,7 +1230,7 @@ export function ResearchCanvasDraftInput({
             data-research-canvas-draft-send={example ? nodeId : undefined}
             onClick={() => void submit()}
           >
-            {busy ? '发送中…' : anySourceWaiting ? '排队发送' : upstreamStale ? '同步最新上下文并发送' : '发送'}
+            {busy ? copy.sendingBtn : anySourceWaiting ? copy.queueSend : upstreamStale ? copy.syncAndSend : copy.send}
           </button>
         )}
       </div>
@@ -1239,7 +1244,7 @@ export function ResearchCanvasDraftInput({
           data-dsh-model-health-hint={activeModelHealth.status}
           style={{ fontSize: 11.5, color: activeModelHealth.status === 'rate_limited' ? 'var(--color-status-warn)' : 'var(--color-status-danger)', marginTop: 3 }}
         >
-          通道提示：{activeModelHealth.reason}
+          {copy.channelHintPrefix}{activeModelHealth.reason}
         </div>
       ) : null}
       {runningSameModelCount > 0 ? (
@@ -1248,7 +1253,7 @@ export function ResearchCanvasDraftInput({
           data-dsh-concurrency-hint=""
           style={{ fontSize: 11.5, color: 'var(--color-status-warn)', marginTop: 3 }}
         >
-          同模型通道已有 {runningSameModelCount} 张卡片运行中，并发发送可能触发限流重试
+          {copy.concurrencyHint(runningSameModelCount)}
         </div>
       ) : null}
 

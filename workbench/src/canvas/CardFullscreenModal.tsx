@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useWorkbench } from '../store.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 
 export type FocusReturnTarget = HTMLElement | RefObject<HTMLElement | null> | null | undefined;
 
@@ -44,6 +45,8 @@ export function CardFullscreenModal({
   children: ReactNode;
 }) {
   const theme = useWorkbench(state => state.theme);
+  const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale).fullscreen;
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closingProgrammaticallyRef = useRef(false);
@@ -113,7 +116,7 @@ export function CardFullscreenModal({
             data-card-fullscreen-close=""
             onClick={onClose}
           >
-            退出全屏
+            {copy.exit}
           </button>
         </header>
         <div className="wb-card-fullscreen-body">{children}</div>

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
 import { useWorkbench } from '../store.ts';
 import { isImeComposing } from '../lib/a11y.ts';
+import { getCanvasCopy, localizeStepKind } from '../lib/canvas-i18n.ts';
 import { KIND_LABEL } from './node-meta.ts';
 import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
 
@@ -27,6 +28,7 @@ export interface CanvasQuickSearchNodeItem {
 export function buildCanvasQuickSearchNodeItems(
   nodes: readonly WorkbenchNode[],
   onSelectNode: (nodeId: string) => void,
+  locale: 'zh' | 'en' = 'zh',
 ): CanvasQuickSearchNodeItem[] {
   return nodes
     .filter(node => !node.data.archived && node.data.sessionCopyRemoved !== true)
@@ -34,7 +36,9 @@ export function buildCanvasQuickSearchNodeItems(
       const semanticTitle = nodeDisplayTitle(node.data);
       const fallbackRaw = node.data.question || node.data.summary || node.data.response || node.id;
       const label = (semanticTitle ?? fallbackRaw).split('\n')[0].slice(0, 72);
-      const kind = KIND_LABEL[node.data.kind] ?? node.data.kind;
+      const kind = locale === 'en'
+        ? localizeStepKind(node.data.kind, 'en')
+        : (KIND_LABEL[node.data.kind] ?? node.data.kind);
       const haystack = `${label} ${node.data.question} ${node.data.response} ${node.data.summary} ${node.id}`.toLowerCase();
       return {
         id: `node:${node.id}`,
@@ -48,6 +52,7 @@ export function buildCanvasQuickSearchNodeItems(
 
 export function buildCanvasQuickSearchCommands({
   readOnly,
+  locale = 'zh',
   onClose,
   onNewNode,
   onNewNote,
@@ -57,6 +62,7 @@ export function buildCanvasQuickSearchCommands({
   requestFit,
 }: {
   readOnly: boolean;
+  locale?: 'zh' | 'en';
   onClose: () => void;
   onNewNode: () => void;
   onNewNote?: () => void;
@@ -65,15 +71,16 @@ export function buildCanvasQuickSearchCommands({
   autoLayoutGraph: () => void;
   requestFit: () => void;
 }) {
+  const copy = getCanvasCopy(locale).quickSearch;
   return [
     ...(!readOnly ? [
-      { id: 'cmd:new', label: '新建对话节点', meta: '命令', run: () => { onClose(); onNewNode(); } },
-      { id: 'cmd:note', label: '新建便签', meta: '命令', run: () => { onClose(); onNewNote?.(); } },
-      { id: 'cmd:frame', label: '新建区域框', meta: '命令', run: () => { onClose(); onNewFrame?.(); } },
-      { id: 'cmd:import', label: '添加引用资料', meta: '命令', run: () => { onClose(); onImport(); } },
-      { id: 'cmd:layout', label: '自动横向布局', meta: '命令', run: () => { onClose(); autoLayoutGraph(); } },
+      { id: 'cmd:new', label: copy.cmdNewNode, meta: copy.metaCommand, run: () => { onClose(); onNewNode(); } },
+      { id: 'cmd:note', label: copy.cmdNewNote, meta: copy.metaCommand, run: () => { onClose(); onNewNote?.(); } },
+      { id: 'cmd:frame', label: copy.cmdNewFrame, meta: copy.metaCommand, run: () => { onClose(); onNewFrame?.(); } },
+      { id: 'cmd:import', label: copy.cmdAddSources, meta: copy.metaCommand, run: () => { onClose(); onImport(); } },
+      { id: 'cmd:layout', label: copy.cmdAutoLayout, meta: copy.metaCommand, run: () => { onClose(); autoLayoutGraph(); } },
     ] : []),
-    { id: 'cmd:fit', label: '适应视图', meta: '快捷键 F', run: () => { onClose(); requestFit(); } },
+    { id: 'cmd:fit', label: copy.cmdFitView, meta: copy.metaShortcutF, run: () => { onClose(); requestFit(); } },
   ];
 }
 
@@ -87,6 +94,8 @@ export function CanvasQuickSearch({
   onImport,
 }: CanvasQuickSearchProps) {
   const theme = useWorkbench(state => state.theme);
+  const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale).quickSearch;
   const nodes = useWorkbench(state => state.nodes);
   const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const focusNode = useWorkbench(state => state.focusNode);
@@ -120,6 +129,7 @@ export function CanvasQuickSearch({
     const q = query.trim().toLowerCase();
     const commands = buildCanvasQuickSearchCommands({
       readOnly,
+      locale,
       onClose,
       onNewNode,
       onNewNote,
@@ -131,7 +141,7 @@ export function CanvasQuickSearch({
     const nodeItems = buildCanvasQuickSearchNodeItems(nodes, (nodeId) => {
       onClose();
       focusNode(nodeId);
-    });
+    }, locale);
     const matchedNodes = q
       ? nodeItems.filter(item => item.haystack.includes(q))
       : nodeItems.slice(0, 12);
@@ -139,7 +149,7 @@ export function CanvasQuickSearch({
       ? commands.filter(item => `${item.label} ${item.meta}`.toLowerCase().includes(q))
       : commands;
     return [...matchedNodes, ...matchedCommands];
-  }, [query, nodes, readOnly, onClose, onNewNode, onNewNote, onNewFrame, onImport, autoLayoutGraph, requestFit, focusNode]);
+  }, [query, nodes, readOnly, locale, onClose, onNewNode, onNewNote, onNewFrame, onImport, autoLayoutGraph, requestFit, focusNode]);
 
   if (!open || !root) return null;
   const target = root instanceof Document ? root.body : root;
@@ -150,7 +160,7 @@ export function CanvasQuickSearch({
       className="wb-root wb-quick-search-dialog nodrag nopan nowheel"
       data-canvas-quick-search=""
       data-theme={theme}
-      aria-label="画布速查"
+      aria-label={copy.dialogAria}
       {...({ closedby: 'any' } as Record<string, string>)}
       onCancel={event => { event.preventDefault(); onClose(); }}
       onClose={() => {
@@ -186,15 +196,15 @@ export function CanvasQuickSearch({
           type="search"
           className="wb-quick-search-input"
           data-canvas-quick-search-input=""
-          placeholder="搜索当前画布节点或命令…（↑↓ 选择，Enter 定位，Esc 关闭）"
+          placeholder={copy.placeholder}
           value={query}
           onChange={event => { setQuery(event.target.value); setActiveIndex(0); }}
         />
-        <button type="button" className="wb-toolbar-btn" onClick={onClose}>关闭</button>
+        <button type="button" className="wb-toolbar-btn" onClick={onClose}>{copy.close}</button>
       </div>
-      <div className="wb-quick-search-list" role="listbox" aria-label="匹配结果">
+      <div className="wb-quick-search-list" role="listbox" aria-label={copy.listAria}>
         {items.length === 0 ? (
-          <div className="wb-quick-search-item"><span>没有匹配的节点或命令</span></div>
+          <div className="wb-quick-search-item"><span>{copy.empty}</span></div>
         ) : items.map((item, idx) => (
           <button
             key={item.id}

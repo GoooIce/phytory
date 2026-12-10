@@ -20,6 +20,7 @@ export interface MaterialContextSummaryInput {
   snapshot?: ResearchMaterialSnapshot[];
   hasHistory?: boolean;
   contextPassMode?: ContextPassMode;
+  locale?: 'zh' | 'en';
 }
 
 export interface MaterialContextSummaryResult {
@@ -75,7 +76,22 @@ function classifySnapshotItem(item: ResearchMaterialSnapshot): MaterialContextCa
   return 'file';
 }
 
-export function formatMaterialContextCounts(counts: MaterialContextCounts): string {
+export function formatMaterialContextCounts(
+  counts: MaterialContextCounts,
+  locale: 'zh' | 'en' = 'zh',
+): string {
+  if (locale === 'en') {
+    const parts: string[] = [];
+    if (counts.textClip > 0) parts.push(`${counts.textClip} text excerpt${counts.textClip === 1 ? '' : 's'}`);
+    if (counts.imageClip > 0) parts.push(`${counts.imageClip} image${counts.imageClip === 1 ? '' : 's'}`);
+    if (counts.table > 0) parts.push(`${counts.table} table${counts.table === 1 ? '' : 's'}`);
+    if (counts.note > 0) parts.push(`${counts.note} note${counts.note === 1 ? '' : 's'}`);
+    if (counts.file > 0) parts.push(`${counts.file} file${counts.file === 1 ? '' : 's'}`);
+    if (counts.turn > 0) parts.push(`${counts.turn} turn${counts.turn === 1 ? '' : 's'}`);
+    if (parts.length === 0) return '';
+    if (parts.length === 1) return parts[0];
+    return `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+  }
   const parts: string[] = [];
   if (counts.textClip > 0) parts.push(`${counts.textClip} 段文字`);
   if (counts.imageClip > 0) parts.push(`${counts.imageClip} 张截图`);
@@ -119,11 +135,24 @@ export function summarizeMaterialContext(input: MaterialContextSummaryInput): Ma
     }
   }
 
+  const locale = input.locale ?? 'zh';
   const total = counts.textClip + counts.imageClip + counts.table + counts.note + counts.file + counts.turn;
-  const description = formatMaterialContextCounts(counts);
+  const description = formatMaterialContextCounts(counts, locale);
 
   let caption = '';
-  if (input.scope === 'used') {
+  if (locale === 'en') {
+    if (input.scope === 'used') {
+      caption = description ? `Cited ${description}` : '';
+    } else if (input.contextPassMode === 'session-carry') {
+      caption = description ? `Session carry, +${description}` : 'Session carry';
+    } else if (input.contextPassMode === 'output-citation') {
+      caption = description ? `Output citation: ${description}` : 'Output citation';
+    } else if (description) {
+      caption = input.hasHistory ? `Carrying context, +${description}` : `Added ${description}`;
+    } else {
+      caption = input.hasHistory ? 'Carrying context' : 'Drop reference sources here';
+    }
+  } else if (input.scope === 'used') {
     caption = description ? `本轮引用了 ${description}` : '';
   } else if (input.contextPassMode === 'session-carry') {
     caption = description ? `延续会话，新增 ${description}` : '延续会话';

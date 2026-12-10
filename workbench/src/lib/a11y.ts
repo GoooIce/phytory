@@ -202,6 +202,50 @@ export function hasOpenModalDialog(
 }
 
 /**
+ * Determine whether an Escape keydown should dismiss a non-modal inspector drawer
+ * (`CanvasRightDrawer` / `SourceReaderPanel`).
+ * Ignores IME composition, already-handled events, focused form/text inputs across
+ * Shadow DOM boundaries, and open nested `<dialog>` / alertdialog overlays.
+ */
+export function shouldDismissInspectorOnEscape(
+  event: (ImeKeyEventLike & ModalDialogEventLike & {
+    readonly key?: string;
+    readonly defaultPrevented?: boolean;
+  }) | null | undefined,
+  root?: ModalDialogQueryRoot | null,
+): boolean {
+  if (!event || event.key !== 'Escape' || event.defaultPrevented) return false;
+  if (isImeComposing(event)) return false;
+
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  const origin = path[0] ?? event.target;
+  if (isEditableElement(origin) || isEditableElement(event.target)) return false;
+
+  for (const part of path) {
+    if (isEditableElement(part)) return false;
+    if (part && typeof part === 'object') {
+      const el = part as {
+        tagName?: string;
+        open?: boolean;
+        getAttribute?: (name: string) => string | null;
+        hasAttribute?: (name: string) => boolean;
+      };
+      if (el.tagName?.toUpperCase() === 'DIALOG' && el.open === true) return false;
+      if (typeof el.getAttribute === 'function') {
+        const role = el.getAttribute('role');
+        if (role === 'dialog' || role === 'alertdialog') return false;
+      }
+      if (typeof el.hasAttribute === 'function' && el.hasAttribute('data-confirm-dialog')) {
+        return false;
+      }
+    }
+  }
+
+  if (hasOpenModalDialog(root, event)) return false;
+  return true;
+}
+
+/**
  * Compute the next focused/selected index for horizontal ARIA tablist keyboard navigation.
  * Supports ArrowRight, ArrowLeft (wrapping cleanly), Home, and End.
  */

@@ -18,6 +18,7 @@ import {
   type WorkspaceReferenceTarget,
 } from '../lib/materials/workspace-reference.ts';
 import { useWorkbench } from '../store.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
 
 export { importBatchToCanvas } from '../lib/materials/import-batch.ts';
@@ -35,25 +36,42 @@ export function ImportBoundaryConfirmView({
   busy?: boolean;
   onDecision: (confirmed: boolean) => void;
 }) {
-  const destination = workspaceBound
-    ? '工作区隔离目录 .phytory/runtime/imports/（已纳入 .gitignore）'
-    : '浏览器本地预览暂存（绑定工作区后将自动同步至 .phytory/runtime/imports/）';
+  const locale = useWorkbench((state) => state.locale);
+  const en = locale === 'en';
+  const copy = getCanvasCopy(locale).importDialog;
+  const destination = workspaceBound ? copy.boundaryDestBound : copy.boundaryDestUnbound;
   return (
-    <div className="wb-import-boundary" data-import-boundary-confirm="" role="alertdialog" aria-label="边界确认：外部导入确认">
-      <div className="wb-import-boundary-title">边界确认：外部导入体积或文件数较大</div>
+    <div className="wb-import-boundary" data-import-boundary-confirm="" role="alertdialog" aria-label={copy.boundaryAria}>
+      <div className="wb-import-boundary-title">{copy.boundaryTitle}</div>
       <p className="wb-import-boundary-desc">
-        即将导入 <strong className="font-mono tabular-nums">{need.fileCount}</strong> 个外部文件，总计{' '}
-        <strong className="font-mono tabular-nums">{formatByteSize(need.totalBytes)}</strong>
-        {need.largestFileName ? (
+        {en ? (
           <>
-            （最大单文件 <code className="wb-inline-code">{need.largestFileName}</code> ·{' '}
-            <span className="font-mono tabular-nums">{formatByteSize(need.largestFileBytes)}</span>）
+            About to import <strong className="font-mono tabular-nums">{need.fileCount}</strong> external files totaling{' '}
+            <strong className="font-mono tabular-nums">{formatByteSize(need.totalBytes)}</strong>
+            {need.largestFileName ? (
+              <>
+                {' '}(largest file <code className="wb-inline-code">{need.largestFileName}</code> ·{' '}
+                <span className="font-mono tabular-nums">{formatByteSize(need.largestFileBytes)}</span>)
+              </>
+            ) : null}
+            .
           </>
-        ) : null}
-        。
+        ) : (
+          <>
+            即将导入 <strong className="font-mono tabular-nums">{need.fileCount}</strong> 个外部文件，总计{' '}
+            <strong className="font-mono tabular-nums">{formatByteSize(need.totalBytes)}</strong>
+            {need.largestFileName ? (
+              <>
+                （最大单文件 <code className="wb-inline-code">{need.largestFileName}</code> ·{' '}
+                <span className="font-mono tabular-nums">{formatByteSize(need.largestFileBytes)}</span>）
+              </>
+            ) : null}
+            。
+          </>
+        )}
       </p>
-      <p className="wb-import-boundary-meta">目标落盘位置：{destination}</p>
-      <p className="wb-import-boundary-meta">取消后不会写入任何本地缓存或磁盘副本。</p>
+      <p className="wb-import-boundary-meta">{copy.boundaryDestLabel}{destination}</p>
+      <p className="wb-import-boundary-meta">{copy.boundaryCancelNote}</p>
       <div className="wb-import-actions">
         <button
           type="button"
@@ -62,7 +80,7 @@ export function ImportBoundaryConfirmView({
           data-boundary-cancel=""
           onClick={() => onDecision(false)}
         >
-          取消
+          {copy.boundaryCancel}
         </button>
         <button
           type="button"
@@ -71,7 +89,7 @@ export function ImportBoundaryConfirmView({
           data-boundary-confirm=""
           onClick={() => onDecision(true)}
         >
-          确认导入
+          {copy.boundaryConfirm}
         </button>
       </div>
     </div>
@@ -91,6 +109,8 @@ export function ImportBoundaryConfirmDialog({
   onDecision: (confirmed: boolean) => void;
 }) {
   const theme = useWorkbench(state => state.theme);
+  const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale).importDialog;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closingProgrammaticallyRef = useRef(false);
 
@@ -117,7 +137,7 @@ export function ImportBoundaryConfirmDialog({
       open={!root}
       className="wb-root wb-confirm nodrag nopan nowheel"
       data-theme={theme}
-      aria-label="边界确认：外部导入确认"
+      aria-label={copy.boundaryAria}
       {...({ closedby: 'any' } as Record<string, string>)}
       onCancel={(event) => {
         event.preventDefault();
@@ -200,19 +220,21 @@ export function CanvasImportDialogContent({
   pendingBoundary,
   onConfirmBoundaryDecision,
 }: CanvasImportDialogContentProps) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale).importDialog;
   const breadcrumbs = treePath ? treePath.split('/').filter(Boolean) : [];
   const isSearching = searchQuery.trim().length > 0;
 
   return (
     <>
       <header className="wb-import-dialog-head">
-        <strong>添加引用资料</strong>
-        <button type="button" className="wb-toolbar-btn" disabled={busy} onClick={onClose} aria-label="关闭添加引用资料">
-          关闭
+        <strong>{copy.title}</strong>
+        <button type="button" className="wb-toolbar-btn" disabled={busy} onClick={onClose} aria-label={copy.closeAria}>
+          {copy.close}
         </button>
       </header>
 
-      <div className="wb-import-tabs" role="tablist" aria-label="引用资料来源">
+      <div className="wb-import-tabs" role="tablist" aria-label={copy.tabsAria}>
         <button
           type="button"
           role="tab"
@@ -222,7 +244,7 @@ export function CanvasImportDialogContent({
           disabled={busy}
           onClick={() => onSelectTab('workspace')}
         >
-          从工作区引用
+          {copy.tabWorkspace}
         </button>
         <button
           type="button"
@@ -233,7 +255,7 @@ export function CanvasImportDialogContent({
           disabled={busy}
           onClick={() => onSelectTab('external')}
         >
-          导入外部文件/文件夹
+          {copy.tabExternal}
         </button>
       </div>
 
@@ -247,21 +269,21 @@ export function CanvasImportDialogContent({
                 data-workspace-tree-search=""
                 value={searchQuery}
                 disabled={busy}
-                placeholder="搜索工作区文件名或路径…"
-                aria-label="搜索工作区文件"
+                placeholder={copy.searchPlaceholder}
+                aria-label={copy.searchAria}
                 onChange={(event) => onSearchChange(event.currentTarget.value)}
               />
             </div>
 
             {!isSearching ? (
-              <nav className="wb-workspace-breadcrumbs" aria-label="工作区目录路径">
+              <nav className="wb-workspace-breadcrumbs" aria-label={copy.breadcrumbsAria}>
                 <button
                   type="button"
                   className="wb-workspace-crumb"
                   disabled={busy || breadcrumbs.length === 0}
                   onClick={() => onNavigateDir('')}
                 >
-                  根目录
+                  {copy.rootDir}
                 </button>
                 {breadcrumbs.map((seg, idx) => {
                   const target = breadcrumbs.slice(0, idx + 1).join('/');
@@ -285,10 +307,10 @@ export function CanvasImportDialogContent({
 
             <div className="wb-workspace-tree-list" data-workspace-tree-list="" role="list">
               {treeLoading ? (
-                <p className="wb-workspace-tree-empty" role="status">正在读取工作区目录…</p>
+                <p className="wb-workspace-tree-empty" role="status">{copy.loadingTree}</p>
               ) : treeEntries.length === 0 ? (
                 <p className="wb-workspace-tree-empty">
-                  {isSearching ? '未找到匹配的工作区文件或文件夹。' : '当前目录为空（已自动忽略 .git、node_modules、.venv 与 .DS_Store）。'}
+                  {isSearching ? copy.emptySearch : copy.emptyDir}
                 </p>
               ) : (
                 treeEntries.map((entry) => {
@@ -305,10 +327,10 @@ export function CanvasImportDialogContent({
                           type="checkbox"
                           checked={checked}
                           disabled={busy}
-                          aria-label={`选择 ${entry.path}`}
+                          aria-label={locale === 'en' ? `Select ${entry.path}` : `选择 ${entry.path}`}
                           onChange={() => onToggleSelect(entry)}
                         />
-                        <span className="wb-workspace-tree-kind">{entry.kind === 'directory' ? '目录' : '文件'}</span>
+                        <span className="wb-workspace-tree-kind">{entry.kind === 'directory' ? copy.kindDir : copy.kindFile}</span>
                         <span className="wb-workspace-tree-name" title={entry.path}>
                           {isSearching ? entry.path : entry.name}
                         </span>
@@ -324,7 +346,7 @@ export function CanvasImportDialogContent({
                             data-workspace-enter-dir={entry.path}
                             onClick={() => onNavigateDir(entry.path)}
                           >
-                            进入
+                            {copy.enterDir}
                           </button>
                         )}
                       </div>
@@ -335,12 +357,12 @@ export function CanvasImportDialogContent({
             </div>
 
             {treeTruncated ? (
-              <p className="wb-workspace-tree-note">结果已按安全上限截断，可通过上方关键字缩小范围。</p>
+              <p className="wb-workspace-tree-note">{copy.truncatedNote}</p>
             ) : null}
 
             <footer className="wb-workspace-picker-foot">
               <span className="wb-workspace-picker-count">
-                已选 <strong className="font-mono tabular-nums">{selectedMap.size}</strong> 项 · 零拷贝工作区引用
+                {copy.selectedPrefix}<strong className="font-mono tabular-nums">{selectedMap.size}</strong>{copy.selectedSuffix}
               </span>
               <button
                 type="button"
@@ -349,15 +371,15 @@ export function CanvasImportDialogContent({
                 data-workspace-ref-submit=""
                 onClick={onSubmitWorkspaceRefs}
               >
-                {busy ? '正在引用…' : '添加到画布'}
+                {busy ? copy.addingToCanvas : copy.addToCanvas}
               </button>
             </footer>
           </div>
         ) : (
           <div className="wb-workspace-unbound-guide" data-workspace-unbound-guide="">
-            <p className="wb-workspace-unbound-title">当前画布尚未绑定本地工作区</p>
+            <p className="wb-workspace-unbound-title">{copy.unboundTitle}</p>
             <p className="wb-workspace-unbound-desc">
-              绑定本地工作区后，无需活跃会话即可直接浏览并搜索项目目录，零拷贝挂载为工作区引用资料，实时读取磁盘最新内容。
+              {copy.unboundDesc}
             </p>
             <div className="wb-import-actions">
               <button
@@ -367,7 +389,7 @@ export function CanvasImportDialogContent({
                 data-import-bind-workspace=""
                 onClick={onBindWorkspace}
               >
-                绑定本地工作区
+                {copy.bindWorkspace}
               </button>
               <button
                 type="button"
@@ -375,7 +397,7 @@ export function CanvasImportDialogContent({
                 disabled={busy}
                 onClick={() => onSelectTab('external')}
               >
-                先导入外部文件（仅本地预览）
+                {copy.importExternalFirst}
               </button>
             </div>
           </div>
@@ -396,15 +418,13 @@ export function CanvasImportDialogContent({
           onDrop={onDrop}
         >
           <p role="status" aria-live="polite">
-            {busy ? '正在导入引用资料…' : '把外部文件或文件夹拖到这里，或点击下方选择'}
+            {busy ? copy.importingStatus : copy.dropzonePrompt}
           </p>
           <p className="wb-import-hint">
-            {workspaceId
-              ? '外部文件将按内容指纹去重落盘至 .phytory/runtime/imports/（已纳入 .gitignore）；桌面端拖入当前工作区内文件将自动降级为零拷贝工作区引用。'
-              : '当前画布未绑定工作区，外部文件将暂存为「仅本地预览」；绑定工作区后将自动同步落盘并激活 @path。'}
+            {workspaceId ? copy.dropzoneBoundHint : copy.dropzoneUnboundHint}
           </p>
           <p className="wb-import-hint">
-            文件夹自动跳过 .git、node_modules、.venv 与 .DS_Store；单批超 50 MB 或文件数超 100 时将先触发边界确认。
+            {copy.dropzoneLimitsHint}
           </p>
           <div className="wb-import-actions">
             <button
@@ -414,7 +434,7 @@ export function CanvasImportDialogContent({
               data-import-choose-files=""
               onClick={onChooseFiles}
             >
-              选择文件
+              {copy.chooseFiles}
             </button>
             <button
               type="button"
@@ -423,7 +443,7 @@ export function CanvasImportDialogContent({
               data-import-choose-folder=""
               onClick={onChooseFolder}
             >
-              选择文件夹
+              {copy.chooseFolder}
             </button>
           </div>
         </div>
@@ -449,6 +469,8 @@ export function CanvasImportDialog({
   onClose: () => void;
 }) {
   const theme = useWorkbench(state => state.theme);
+  const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale).importDialog;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closingProgrammaticallyRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -666,7 +688,7 @@ export function CanvasImportDialog({
       className="wb-root wb-import-dialog nodrag nopan nowheel"
       data-canvas-import-dialog=""
       data-theme={theme}
-      aria-label="添加引用资料"
+      aria-label={copy.title}
       {...({ closedby: busy || pendingBoundary ? 'none' : 'any' } as Record<string, string>)}
       onCancel={(event) => {
         event.preventDefault();
