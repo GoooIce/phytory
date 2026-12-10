@@ -221,63 +221,18 @@ const harnessPromise = (async () => {
         registerDomainExtension,
       } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
+      import { setupSsrBrowserMock } from './test-tsx-ssr.ts';
       import { workbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 
       function setupBrowserMock(workspaces) {
-        const store = new Map();
-        const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-        const origLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-        const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-        const origFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
-
-        const storage = {
-          getItem: (k) => store.get(k) ?? null,
-          setItem: (k, v) => { store.set(k, String(v)); },
-          removeItem: (k) => { store.delete(k); },
-          key: (i) => [...store.keys()][i] ?? null,
-          get length() { return store.size; },
-        };
-
-        Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
-        Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '', body: {} } });
-        Object.defineProperty(globalThis, 'fetch', {
-          configurable: true,
-          value: async () => ({ ok: true, status: 200, async json() { return {}; } }),
+        const mock = setupSsrBrowserMock({
+          workspaces,
+          fetch: true,
+          syncSetTimeout: true,
+          onCleanup: resetWorkspaceOnboardingCache,
         });
-        Object.defineProperty(globalThis, 'window', {
-          configurable: true,
-          value: {
-            localStorage: storage,
-            location: { href: 'http://localhost:3080/', search: '' },
-            addEventListener: () => {},
-            removeEventListener: () => {},
-            dispatchEvent: () => true,
-            setTimeout: (cb) => { cb(); return 1; },
-            __dshThoughtDagHost: {
-              researchMaterials: {
-                listWorkspaces: () => workspaces,
-                getWorkspacesState: () => ({ phase: 'ready', items: workspaces }),
-                subscribeWorkspaces: () => () => {},
-              },
-            },
-          },
-        });
-
         resetWorkspaceOnboardingCache();
-        return {
-          storage,
-          restore() {
-            resetWorkspaceOnboardingCache();
-            if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
-            else Reflect.deleteProperty(globalThis, 'window');
-            if (origLocalStorage) Object.defineProperty(globalThis, 'localStorage', origLocalStorage);
-            else Reflect.deleteProperty(globalThis, 'localStorage');
-            if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
-            else Reflect.deleteProperty(globalThis, 'document');
-            if (origFetch) Object.defineProperty(globalThis, 'fetch', origFetch);
-            else Reflect.deleteProperty(globalThis, 'fetch');
-          },
-        };
+        return mock;
       }
 
       function withBrowserMock(workspaces, fn) {

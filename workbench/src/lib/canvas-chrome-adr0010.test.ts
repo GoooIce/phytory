@@ -90,51 +90,17 @@ const harnessPromise = loadPortalAwareTsxHarness(`
     withHostEnvironmentPort,
   } from './host-environment-port.ts';
   import { createInMemoryMaterialsHost } from './materials/host.ts';
+  import { withSsrBrowserMock } from './test-tsx-ssr.ts';
   import { computeNextZoomTier, tierLabel } from './zoom.ts';
 
   function withBrowserMock(workspaces, fn) {
-    const store = new Map();
-    const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-    const origLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-    const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-
-    const storage = {
-      getItem: (k) => store.get(k) ?? null,
-      setItem: (k, v) => { store.set(k, String(v)); },
-      removeItem: (k) => { store.delete(k); },
-      key: (i) => [...store.keys()][i] ?? null,
-      get length() { return store.size; },
-    };
-
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
-    Object.defineProperty(globalThis, 'document', { configurable: true, value: { title: '', body: {} } });
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: {
-        localStorage: storage,
-        location: { href: 'http://localhost:3080/', search: '' },
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => true,
-        __dshThoughtDagHost: {
-          researchMaterials: {
-            getWorkspacesState: () => ({ items: workspaces, activeWorkspaceId: workspaces[0]?.workspaceId ?? '' }),
-            subscribeWorkspaces: () => () => {},
-          },
-        },
+    return withSsrBrowserMock(
+      {
+        workspaces,
+        workspacesState: { items: workspaces, activeWorkspaceId: workspaces[0]?.workspaceId ?? '' },
       },
-    });
-
-    try {
-      return fn(storage);
-    } finally {
-      if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
-      else Reflect.deleteProperty(globalThis, 'window');
-      if (origLocalStorage) Object.defineProperty(globalThis, 'localStorage', origLocalStorage);
-      else Reflect.deleteProperty(globalThis, 'localStorage');
-      if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
-      else Reflect.deleteProperty(globalThis, 'document');
-    }
+      fn,
+    );
   }
 
   function withWorkbenchSsrState(patch, fn) {
