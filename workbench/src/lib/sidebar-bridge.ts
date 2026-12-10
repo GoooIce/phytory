@@ -21,10 +21,15 @@ import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
-import { resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import { rememberCanvasWorkspace, resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
+import { getDomainExtensions, subscribeDomainExtensions } from './domain-extensions.ts';
 import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
+import {
+  readSharedDesktopPacksState,
+  subscribeSharedDesktopPacksHealth,
+} from './settings-slices/desktop-packs-slice.ts';
 import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
-import type { WorkbenchRoute } from './ui-slice.ts';
+import type { SettingsCategory, WorkbenchRoute } from './ui-slice.ts';
 
 /** The host sidebar reads only this projection; it never touches the graph. */
 export interface SidebarProject {
@@ -51,12 +56,26 @@ export interface SidebarProjectsSnapshot {
   projects: SidebarProject[];
 }
 
+export interface DomainPackHealthSummary {
+  hasDegradedOrMissingDatasets: boolean;
+  degradedCount: number;
+  missingDatasetCount: number;
+}
+
+export interface OpenWorkspaceInitDialogOptions {
+  mode?: 'onboarding' | 'bind';
+  reason?: string;
+}
+
 export interface WorkbenchModeSnapshot {
   route: WorkbenchRoute;
   sessionId: string | null;
   workspaceId: string | null;
   workspaceFilter: string;
   stagePresentation: boolean;
+  settingsCategory: SettingsCategory | null;
+  settingsSection: string | null;
+  domainPackHealth: DomainPackHealthSummary;
 }
 
 function projectRow(
@@ -163,14 +182,10 @@ export function createSessionInMode(workspaceId?: string | null): void {
   });
 }
 
-/** Synchronize the shared sidebar workspace filter and live Session Mode workspace. */
+/** Synchronize the shared sidebar Workspace Scope and live Session Mode workspace. */
 export function setSidebarWorkspaceFilter(workspaceId: string): void {
   const normalized = typeof workspaceId === 'string' ? workspaceId.trim() : '';
-  const state = useWorkbench.getState();
-  state.setSidebarWorkspaceFilter(normalized);
-  if (state.route === 'session') {
-    state.setSessionModeWorkspace(normalized || null);
-  }
+  useWorkbench.getState().setSidebarWorkspaceFilter(normalized);
 }
 
 function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getState>): boolean {
@@ -180,14 +195,147 @@ function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getSt
   });
 }
 
+function normalizeSlotNames(raw: readonly string[] | undefined): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim() !== '') {
+      out.push(item.trim());
+    }
+  }
+  return out;
+}
+
+function sameDomainPackHealth(a: DomainPackHealthSummary, b: DomainPackHealthSummary): boolean {
+  return (
+    a.hasDegradedOrMissingDatasets === b.hasDegradedOrMissingDatasets
+    && a.degradedCount === b.degradedCount
+    && a.missingDatasetCount === b.missingDatasetCount
+  );
+}
+
+/** Read current Domain Pack degraded/missing-dataset health across desktop bridge and host extensions. */
+export function readDomainPackHealth(): DomainPackHealthSummary {
+  const degradedPackIds = new Set<string>();
+  const missingSlots = new Set<string>();
+
+  const desktop = readSharedDesktopPacksState();
+  for (const pack of desktop.packs) {
+    const packId = typeof pack.packId === 'string' ? pack.packId.trim() : '';
+    if (!packId) continue;
+    if (
+      pack.status === 'incompatible_disabled'
+      || pack.status === 'data_mismatch'
+      || pack.status === 'circuit_open'
+      || pack.sidecarStatus === 'degraded'
+    ) {
+      degradedPackIds.add(packId);
+    }
+    if (pack.status === 'data_missing' || pack.enabled !== false) {
+      let addedPackSlot = false;
+      for (const req of pack.dataRequirements ?? []) {
+        if (!req || req.required === false || typeof req.id !== 'string' || req.id.trim() === '') continue;
+        const slotId = req.id.trim();
+        const dirPath = pack.bindings?.[slotId]?.directoryPath;
+        if (typeof dirPath !== 'string' || dirPath.trim() === '') {
+          missingSlots.add(`${packId}:${slotId}`);
+          addedPackSlot = true;
+        }
+      }
+      if (pack.status === 'data_missing' && !addedPackSlot) {
+        missingSlots.add(`${packId}:__missing__`);
+      }
+    }
+  }
+  for (const banner of desktop.banners) {
+    if (banner?.code === 'optional_data_mismatch' && typeof banner.packId === 'string' && banner.packId.trim() !== '') {
+      degradedPackIds.add(banner.packId.trim());
+    }
+  }
+
+  for (const ext of getDomainExtensions()) {
+    const packId = typeof ext.id === 'string' ? ext.id.trim() : '';
+    if (!packId) continue;
+    const boundSet = new Set(normalizeSlotNames(ext.boundDatasetSlots));
+    for (const slot of normalizeSlotNames(ext.missingDatasetSlots)) {
+      if (!boundSet.has(slot)) missingSlots.add(`${packId}:${slot}`);
+    }
+    if (Array.isArray(ext.boundDatasetSlots)) {
+      for (const slot of normalizeSlotNames(ext.requiredDatasetSlots)) {
+        if (!boundSet.has(slot)) missingSlots.add(`${packId}:${slot}`);
+      }
+    }
+    for (const ledgerRoute of ext.ledgerRoutes ?? []) {
+      for (const slot of normalizeSlotNames(ledgerRoute.missingDatasetSlots)) {
+        if (!boundSet.has(slot)) missingSlots.add(`${packId}:${slot}`);
+      }
+    }
+  }
+
+  const degradedCount = degradedPackIds.size;
+  const missingDatasetCount = missingSlots.size;
+  return {
+    hasDegradedOrMissingDatasets: degradedCount > 0 || missingDatasetCount > 0,
+    degradedCount,
+    missingDatasetCount,
+  };
+}
+
+export function subscribeDomainPackHealth(listener: () => void): () => void {
+  let last = readDomainPackHealth();
+  const check = () => {
+    const next = readDomainPackHealth();
+    if (!sameDomainPackHealth(last, next)) {
+      last = next;
+      listener();
+    }
+  };
+  const offExt = subscribeDomainExtensions(check);
+  const offDesktop = subscribeSharedDesktopPacksHealth(check);
+  return () => {
+    offExt();
+    offDesktop();
+  };
+}
+
+/** Open the dual-platform WorkspaceInitDialog from the sidebar switcher without touching the current route. */
+export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions): boolean {
+  const state = useWorkbench.getState();
+  if (state.readOnly || state.presentation || state.switchingProject) return false;
+  const mode = options?.mode ?? 'onboarding';
+  const defaultReason = state.locale === 'en'
+    ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and reports.'
+    : '新建一个本地工作区目录或选择已有本地目录，用于承载画布、会话与工作区报表。';
+  state.openWorkspaceInitPrompt({
+    mode,
+    command: 'workspace-onboarding',
+    reason: typeof options?.reason === 'string' && options.reason.trim() !== ''
+      ? options.reason.trim()
+      : defaultReason,
+  });
+  return useWorkbench.getState().workspaceInitPrompt !== null;
+}
+
+/** Navigate inside native-workbench to a specific Settings section (e.g. `'desktop-domain-packs'`). */
+export function openSettingsSection(section: string, category?: SettingsCategory): boolean {
+  const state = useWorkbench.getState();
+  if (state.readOnly) return false;
+  state.openSettingsSection(section, category);
+  return true;
+}
+
 export function readWorkbenchMode(): WorkbenchModeSnapshot {
   const state = useWorkbench.getState();
+  const onSettings = state.route === 'aux';
   return {
     route: state.route,
     sessionId: state.sessionModeSessionId ?? state.reading.session?.id ?? null,
     workspaceId: state.sessionModeWorkspaceId,
     workspaceFilter: state.sidebarWorkspaceFilter,
     stagePresentation: readStagePresentationActive(state),
+    settingsCategory: onSettings ? state.settingsCategory : null,
+    settingsSection: onSettings ? (state.settingsActiveSection ?? state.settingsFocusSection ?? null) : null,
+    domainPackHealth: readDomainPackHealth(),
   };
 }
 
@@ -195,12 +343,19 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
   let lastStagePresentation = readStagePresentationActive(useWorkbench.getState());
   const offWorkbench = useWorkbench.subscribe((state, previous) => {
     const nextStagePresentation = readStagePresentationActive(state);
+    const settingsChanged = (state.route === 'aux' || previous.route === 'aux')
+      && (
+        state.settingsCategory !== previous.settingsCategory
+        || state.settingsActiveSection !== previous.settingsActiveSection
+        || state.settingsFocusSection !== previous.settingsFocusSection
+      );
     if (
       state.route !== previous.route
       || state.sessionModeSessionId !== previous.sessionModeSessionId
       || state.sessionModeWorkspaceId !== previous.sessionModeWorkspaceId
       || state.sidebarWorkspaceFilter !== previous.sidebarWorkspaceFilter
       || state.reading.session?.id !== previous.reading.session?.id
+      || settingsChanged
       || nextStagePresentation !== lastStagePresentation
     ) {
       lastStagePresentation = nextStagePresentation;
@@ -214,25 +369,42 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
       listener();
     }
   });
+  const offHealth = subscribeDomainPackHealth(listener);
   return () => {
     offWorkbench();
     offPresentation();
+    offHealth();
   };
 }
 
 // Write verbs. The workbench panel may be unmounted while the sidebar is up,
 // so each one falls back to the storage layer and lets the next mount read it.
-export async function createSidebarCanvas(name?: string): Promise<string | null> {
+export async function createSidebarCanvas(
+  name?: string,
+  options?: { workspaceId?: string | null },
+): Promise<string | null> {
   const trimmed = typeof name === 'string' ? name.trim() : '';
   const isCustomName = trimmed !== '' && trimmed !== DEFAULT_CANVAS_TITLE;
-  const createOptions = isCustomName ? { source: 'user' as const, locked: true } : {};
   const state = useWorkbench.getState();
+  const hasExplicitWorkspace = options !== undefined && Object.prototype.hasOwnProperty.call(options, 'workspaceId');
+  const resolvedWorkspaceId = hasExplicitWorkspace
+    ? (typeof options?.workspaceId === 'string' && options.workspaceId.trim() ? options.workspaceId.trim() : null)
+    : (state.sidebarWorkspaceFilter.trim() || null);
+  const createOptions = {
+    ...(isCustomName ? { source: 'user' as const, locked: true } : {}),
+    ...(hasExplicitWorkspace
+      ? { workspaceId: resolvedWorkspaceId }
+      : (resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {})),
+  };
   if (state.ready) {
     const id = await state.createCanvas(name, createOptions);
     if (id !== null) openSidebarCanvas();
     return id;
   }
   const id = await createWorkbenchProject(name, createOptions);
+  if (resolvedWorkspaceId) {
+    rememberCanvasWorkspace(id, resolvedWorkspaceId);
+  }
   await setActiveProject(id);
   openSidebarCanvas();
   return id;
@@ -418,6 +590,10 @@ export const sidebarBridge = {
   openSessionMode: openSidebarSessionMode,
   createSessionInMode,
   setWorkspaceFilter: setSidebarWorkspaceFilter,
+  openWorkspaceInitDialog,
+  openSettingsSection,
+  readDomainPackHealth,
+  subscribeDomainPackHealth,
   focusSidebarSearch,
   subscribeSidebarSearchFocus,
   readWorkbenchMode,

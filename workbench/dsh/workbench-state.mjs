@@ -1,6 +1,6 @@
 /** Host-local persistence routes for ADR 0039 quasi-core workbench state. */
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
@@ -128,9 +128,72 @@ async function withLock(key, action) {
   return stateLock.withLock(key, action)
 }
 
+async function resolveStateBaseDir(baseDir) {
+  const resolvedInput = resolve(baseDir)
+  if (dirname(resolvedInput) === resolvedInput) {
+    fail(403, 'unsafe state path')
+  }
+  let existing = null
+  try {
+    existing = await lstat(resolvedInput)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') fail(403, 'unsafe state path')
+  }
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      fail(403, 'unsafe state path')
+    }
+    let realBase
+    try {
+      realBase = await realpath(resolvedInput)
+    } catch {
+      fail(403, 'unsafe state path')
+    }
+    if (dirname(realBase) === realBase) fail(403, 'unsafe state path')
+    return realBase
+  }
+
+  // `baseDir` is host-configured and does not exist yet (e.g. `--state-dir /tmp/phytory-verify-*-state`
+  // on macOS where `/tmp` -> `/private/tmp`). Canonicalize its nearest existing ancestor so hardened
+  // confined-path checks enforce `REJECT_ALL` strictly inside `baseDir` without rejecting OS-level
+  // symlinked roots like `/tmp` or `/var`.
+  const missingSegments = []
+  let probe = resolvedInput
+  let ancestorReal = null
+  while (probe && dirname(probe) !== probe) {
+    const parent = dirname(probe)
+    missingSegments.unshift(basename(probe))
+    let parentStat = null
+    try {
+      parentStat = await lstat(parent)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') fail(403, 'unsafe state path')
+    }
+    if (parentStat) {
+      try {
+        ancestorReal = await realpath(parent)
+      } catch {
+        fail(403, 'unsafe state path')
+      }
+      const targetStat = await stat(ancestorReal).catch(() => null)
+      if (!targetStat || !targetStat.isDirectory()) {
+        fail(403, 'unsafe state path')
+      }
+      break
+    }
+    probe = parent
+  }
+  const effectiveBase = ancestorReal ? resolve(ancestorReal, ...missingSegments) : resolvedInput
+  if (dirname(effectiveBase) === effectiveBase) {
+    fail(403, 'unsafe state path')
+  }
+  return effectiveBase
+}
+
 async function resolveStateFilePath(baseDir, relParts = []) {
+  const effectiveBaseDir = await resolveStateBaseDir(baseDir)
   const resolved = await resolveConfinedPath({
-    rootDir: baseDir,
+    rootDir: effectiveBaseDir,
     segments: relParts,
     symlinkPolicy: SYMLINK_POLICIES.REJECT_ALL,
     expect: 'file',
@@ -144,9 +207,10 @@ async function resolveStateFilePath(baseDir, relParts = []) {
 }
 
 async function atomicWriteStateBytes(baseDir, relParts, bytes) {
+  const effectiveBaseDir = await resolveStateBaseDir(baseDir)
   try {
     await atomicWriteFile({
-      rootDir: baseDir,
+      rootDir: effectiveBaseDir,
       segments: relParts,
       content: bytes,
       mode: 0o600,
@@ -473,8 +537,14 @@ export function registerWorkbenchState(ctx, config = {}) {
   if (!webServer || typeof webServer.register !== 'function') {
     return () => {}
   }
-  const prefix = workbenchStateBasePath(config.mountPrefix)
-  const handler = createWorkbenchStateHandler(config)
+  const bindHost = typeof webServer.host === 'string' && webServer.host.trim()
+    ? (webServer.host.includes(':') && !webServer.host.startsWith('[') ? `[${webServer.host.trim()}]` : webServer.host.trim())
+    : null
+  const mergedConfig = bindHost
+    ? { ...config, trustedHosts: [...(Array.isArray(config.trustedHosts) ? config.trustedHosts : []), bindHost] }
+    : config
+  const prefix = workbenchStateBasePath(mergedConfig.mountPrefix)
+  const handler = createWorkbenchStateHandler(mergedConfig)
   if (typeof ctx?.effect === 'function') {
     return ctx.effect(() => webServer.register({ kind: 'prefix', path: prefix, handler }), 'workbench state persistence')
   }

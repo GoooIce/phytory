@@ -126,11 +126,12 @@ export function WorkspaceInitDialog() {
     }
   };
 
-  const ensureCanvasForDefaultWorkspace = async (workspaceLabel: string): Promise<string | null> => {
+  const ensureCanvasForDefaultWorkspace = async (workspaceLabel: string, workspaceId: string): Promise<string | null> => {
     if (source === 'project' && projectId) return projectId;
-    if (source === 'corpus' && projects.length === 0) {
+    if (useWorkbench.getState().route === 'canvas' && source === 'corpus' && projects.length === 0) {
       const createdCanvasId = await createCanvas(workspaceLabel || '默认画布', {
         skipWorkspaceInitPrompt: true,
+        workspaceId,
       });
       return createdCanvasId;
     }
@@ -158,13 +159,11 @@ export function WorkspaceInitDialog() {
       await setDefaultWorkspaceId(workspaceId);
       await setWorkspaceOnboardingDismissed(true);
 
-      const targetProjectId = await ensureCanvasForDefaultWorkspace(created.title || title);
+      const targetProjectId = await ensureCanvasForDefaultWorkspace(created.title || title, workspaceId);
       if (targetProjectId) {
         rememberCanvasWorkspace(targetProjectId, workspaceId);
       }
-      if (live.route === 'session') {
-        live.setSessionModeWorkspace(workspaceId);
-      }
+      live.setSidebarWorkspaceFilter(workspaceId);
       if (live.route !== 'session' || !live.phytoryWorkspaceId) {
         setPhytoryWorkspaceId(workspaceId);
       }
