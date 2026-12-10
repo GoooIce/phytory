@@ -2,8 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CORPORA, corpusGraph } from './corpus.ts';
 import { autoLayout, graphBounds, placeNewNodes } from './layout.ts';
-import { nodeRect } from './graph.ts';
-import { isContentKind, isStructuralEdge, type WorkbenchEdge } from './model.ts';
+import { frameMembers, nodeRect } from './graph.ts';
+import { isContentKind, isStructuralEdge, type WorkbenchEdge, type WorkbenchNode } from './model.ts';
+import type { CardSize } from './layout.ts';
+import { rememberCanvasCardSize, resetWorkbenchStore, useWorkbench } from '../store.ts';
+import { emptyHistory } from './history.ts';
 
 function overlaps(a: { x: number; y: number; width: number; height: number }, b: typeof a): boolean {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
@@ -24,15 +27,27 @@ test('a chain lays out left-to-right without overlaps', () => {
   }
 });
 
-test('content and frames keep their hand-placed positions', () => {
+test('non-overlapping content and non-carry frames keep hand-placed positions while frameCarry free frames refit moved members', () => {
   const graph = corpusGraph('frames');
-  const before = new Map(graph.nodes.map((node) => [node.id, node.position]));
+  const before = new Map(graph.nodes.map((node) => [node.id, nodeRect(node)]));
   const laid = autoLayout(graph.nodes, graph.edges);
-  for (const node of laid) {
-    if (node.data.kind === 'frame' || node.data.kind === 'note') {
-      assert.deepEqual(node.position, before.get(node.id), `${node.id} must not move`);
-    }
-  }
+  const byId = new Map(laid.map((node) => [node.id, node]));
+
+  // Non-overlapping note and frameCarry=false frame must not move or resize.
+  assert.deepEqual(nodeRect(byId.get('n-note')!), before.get('n-note'));
+  assert.deepEqual(nodeRect(byId.get('f-right')!), before.get('f-right'));
+
+  // frameCarry=true free frame f-left encloses moved members n-left & n-middle and must refit around them with padding.
+  const fLeft = byId.get('f-left')!;
+  const fLeftRect = nodeRect(fLeft);
+  const leftRect = nodeRect(byId.get('n-left')!);
+  const middleRect = nodeRect(byId.get('n-middle')!);
+  assert.ok(fLeftRect.x <= leftRect.x - 24, 'refitted frame must pad left edge of members');
+  assert.ok(fLeftRect.y <= leftRect.y - 56, 'refitted frame must reserve top header clearance above members');
+  assert.ok(fLeftRect.x + fLeftRect.width >= middleRect.x + middleRect.width + 24, 'refitted frame must pad right edge of members');
+  assert.ok(fLeftRect.y + fLeftRect.height >= Math.max(leftRect.y + leftRect.height, middleRect.y + middleRect.height) + 24, 'refitted frame must pad bottom edge of members');
+  const postMembers = frameMembers(fLeft, laid).map((member) => member.id);
+  assert.ok(postMembers.includes('n-left') && postMembers.includes('n-middle'), 'refitted frame must continue to own its moved members');
 });
 
 test('a merge sits to the right of every structural parent', () => {
@@ -228,4 +243,441 @@ test('autoLayout untangles strictly overlapping file cards while keeping non-ove
   const outThought = laidWithThought.find((n) => n.id === 'thought-root')!;
   const outFileA = laidWithThought.find((n) => n.id === 'file-a')!;
   assert.equal(overlaps(nodeRect(outThought), nodeRect(outFileA)), false, 'thought root must clear material cards');
+});
+
+test('autoLayout keeps fixed content cards in place while all branching thought descendants avoid overlapping them', () => {
+  const [sample] = corpusGraph('three-node').nodes;
+  const thought = (id: string, x: number, y: number, height = 220) => ({
+    ...sample,
+    id,
+    position: { x, y },
+    width: 408,
+    height,
+    data: { ...sample.data, kind: 'thought' as const, question: `问题 ${id}`, response: `回答 ${id}` },
+  });
+  const root = thought('t-root', 0, 0, 220);
+  const childA = thought('t-a', 200, 100, 220);
+  const childB = thought('t-b', 200, 200, 220);
+  const grandB = thought('t-b1', 300, 300, 220);
+
+  // Hand-placed reference source directly in column 1 where childB lands, and note directly in column 2 where grandB lands.
+  const fixedFile = {
+    ...sample,
+    id: 'ref-col1',
+    position: { x: 504, y: 240 },
+    width: 408,
+    height: 360,
+    data: { ...sample.data, kind: 'file' as const, question: 'protocol.pdf' },
+  };
+  const fixedNote = {
+    ...sample,
+    id: 'note-col2',
+    position: { x: 1008, y: 600 },
+    width: 408,
+    height: 240,
+    data: { ...sample.data, kind: 'note' as const, question: '实验记录' },
+  };
+
+  const edges: WorkbenchEdge[] = [
+    { id: 'e-r-a', source: 't-root', target: 't-a', data: {} },
+    { id: 'e-r-b', source: 't-root', target: 't-b', data: { isBranchFromSelection: true } },
+    { id: 'e-b-b1', source: 't-b', target: 't-b1', data: {} },
+  ];
+
+  const laid = autoLayout([root, childA, childB, grandB, fixedFile, fixedNote], edges);
+  const byId = new Map(laid.map((node) => [node.id, node]));
+
+  // Non-overlapping content cards must stay at exact user positions.
+  assert.deepEqual(byId.get('ref-col1')!.position, { x: 504, y: 240 });
+  assert.deepEqual(byId.get('note-col2')!.position, { x: 1008, y: 600 });
+
+  // Left-to-right topological ordering holds for every structural edge.
+  for (const edge of edges) {
+    const src = byId.get(edge.source)!;
+    const dst = byId.get(edge.target)!;
+    assert.ok(dst.position.x >= src.position.x + nodeRect(src).width, `${edge.target} must sit right of ${edge.source}`);
+  }
+
+  // Zero pairwise overlaps across ALL non-frame cards (thoughts + fixed content).
+  for (let i = 0; i < laid.length; i += 1) {
+    for (let j = i + 1; j < laid.length; j += 1) {
+      assert.equal(
+        overlaps(nodeRect(laid[i]), nodeRect(laid[j])),
+        false,
+        `${laid[i].id} must not overlap ${laid[j].id}`,
+      );
+    }
+  }
+});
+
+test('autoLayout uses measured work-tier dimensions to prevent overlaps when persisted heights are absent', () => {
+  const [sample] = corpusGraph('three-node').nodes;
+  const root = {
+    ...sample,
+    id: 'm-root',
+    position: { x: 0, y: 0 },
+    width: undefined,
+    height: undefined,
+    data: { ...sample.data, kind: 'thought' as const, question: '短问题', response: '短答复' },
+  };
+  const branchA = {
+    ...sample,
+    id: 'm-a',
+    position: { x: 0, y: 0 },
+    width: undefined,
+    height: undefined,
+    data: { ...sample.data, kind: 'thought' as const, question: '分支 A', response: '短答复' },
+  };
+  const branchB = {
+    ...sample,
+    id: 'm-b',
+    position: { x: 0, y: 0 },
+    width: undefined,
+    height: undefined,
+    data: { ...sample.data, kind: 'thought' as const, question: '分支 B', response: '短答复' },
+  };
+  const fixedRef = {
+    ...sample,
+    id: 'm-ref',
+    position: { x: 504, y: 400 },
+    width: undefined,
+    height: undefined,
+    data: { ...sample.data, kind: 'file' as const, question: 'tall-table.csv' },
+  };
+
+  // Work-tier measured heights are much taller than the default 220px estimate.
+  const measurements = new WeakMap<WorkbenchNode['data'], CardSize>([
+    [root.data, { width: 408, height: 420 }],
+    [branchA.data, { width: 408, height: 460 }],
+    [branchB.data, { width: 408, height: 340 }],
+    [fixedRef.data, { width: 408, height: 520 }],
+  ]);
+
+  const edges: WorkbenchEdge[] = [
+    { id: 'e-ma', source: 'm-root', target: 'm-a', data: {} },
+    { id: 'e-mb', source: 'm-root', target: 'm-b', data: { isBranchFromSelection: true } },
+  ];
+
+  const laid = autoLayout([root, branchA, branchB, fixedRef], edges, measurements);
+  const rectOf = (id: string) => {
+    const n = laid.find((item) => item.id === id)!;
+    const m = measurements.get(n.data)!;
+    return { x: n.position.x, y: n.position.y, width: m.width, height: m.height };
+  };
+
+  // Fixed ref stays fixed while both branchA (460px tall at y=0 -> overlaps y=400!) and branchB clear it cleanly.
+  assert.deepEqual(laid.find((item) => item.id === 'm-ref')!.position, { x: 504, y: 400 });
+  const ids = ['m-root', 'm-a', 'm-b', 'm-ref'];
+  for (let i = 0; i < ids.length; i += 1) {
+    for (let j = i + 1; j < ids.length; j += 1) {
+      assert.equal(
+        overlaps(rectOf(ids[i]), rectOf(ids[j])),
+        false,
+        `measured ${ids[i]} must not overlap measured ${ids[j]}`,
+      );
+    }
+  }
+});
+
+test('autoLayout refits nested frameCarry free frames using measured sizes while leaving truth-projected regions and empty frames untouched', () => {
+  const [sample] = corpusGraph('three-node').nodes;
+  const memberA = {
+    ...sample,
+    id: 'fm-a',
+    position: { x: 100, y: 120 },
+    width: undefined,
+    height: undefined,
+    data: { ...sample.data, kind: 'thought' as const, question: '节点 A', response: '简短回复' },
+  };
+  const memberB = {
+    ...sample,
+    id: 'fm-b',
+    position: { x: 120, y: 140 },
+    width: undefined,
+    height: undefined,
+    data: { ...sample.data, kind: 'thought' as const, question: '节点 B', response: '简短回复' },
+  };
+  const regionMember = {
+    ...sample,
+    id: 'reg-item',
+    position: { x: 1520, y: 120 },
+    width: 408,
+    height: 200,
+    data: { ...sample.data, kind: 'thought' as const, question: '工作项节点', response: '' },
+  };
+  const innerFreeFrame = {
+    ...sample,
+    id: 'frame-inner',
+    position: { x: 60, y: 60 },
+    width: 520,
+    height: 360,
+    data: { ...sample.data, kind: 'frame' as const, frameCarry: true, question: '子区域' },
+  };
+  const outerFreeFrame = {
+    ...sample,
+    id: 'frame-outer',
+    position: { x: 20, y: 10 },
+    width: 640,
+    height: 460,
+    data: { ...sample.data, kind: 'frame' as const, frameCarry: true, question: '外区域' },
+  };
+  const emptyFreeFrame = {
+    ...sample,
+    id: 'frame-empty',
+    position: { x: 2400, y: 80 },
+    width: 320,
+    height: 220,
+    data: { ...sample.data, kind: 'frame' as const, frameCarry: true, question: '空区域' },
+  };
+  const truthRegionFrame = {
+    ...sample,
+    id: 'frame-spec-region',
+    position: { x: 1460, y: 40 },
+    width: 540,
+    height: 380,
+    data: {
+      ...sample.data,
+      kind: 'frame' as const,
+      frameCarry: true,
+      question: '规格区域',
+      phytoryRegionId: 'region-spec-1',
+      phytoryRegion: {
+        regionId: 'region-spec-1',
+        kind: 'spec' as const,
+        slug: 'spec-1',
+        title: '规格区域',
+        totalCount: 1,
+        frontierCount: 1,
+        resolvedCount: 0,
+        fogItems: [],
+        outOfScopeItems: [],
+      },
+    },
+  };
+
+  const measurements = new WeakMap([
+    [memberA.data, { width: 408, height: 390 }],
+    [memberB.data, { width: 408, height: 420 }],
+  ]);
+  const edges: WorkbenchEdge[] = [
+    { id: 'e-ab', source: 'fm-a', target: 'fm-b', data: {} },
+  ];
+
+  const laid = autoLayout(
+    [outerFreeFrame, innerFreeFrame, emptyFreeFrame, truthRegionFrame, memberA, memberB, regionMember],
+    edges,
+    measurements,
+  );
+  const byId = new Map(laid.map((node) => [node.id, node]));
+
+  // Truth-projected region and empty frame must stay untouched.
+  assert.deepEqual(nodeRect(byId.get('frame-spec-region')!), { x: 1460, y: 40, width: 540, height: 380 });
+  assert.deepEqual(nodeRect(byId.get('frame-empty')!), { x: 2400, y: 80, width: 320, height: 220 });
+
+  // Inner free frame wraps measured memberA & memberB cleanly.
+  const innerRect = nodeRect(byId.get('frame-inner')!);
+  const aPos = byId.get('fm-a')!.position;
+  const bPos = byId.get('fm-b')!.position;
+  assert.ok(innerRect.width >= 280 && innerRect.height >= 180);
+  assert.ok(innerRect.x <= Math.min(aPos.x, bPos.x) - 24);
+  assert.ok(innerRect.y <= Math.min(aPos.y, bPos.y) - 56);
+  assert.ok(innerRect.x + innerRect.width >= Math.max(aPos.x + 408, bPos.x + 408) + 24);
+  assert.ok(innerRect.y + innerRect.height >= Math.max(aPos.y + 390, bPos.y + 420) + 24);
+
+  // Outer free frame wraps the refitted inner free frame cleanly.
+  const outerRect = nodeRect(byId.get('frame-outer')!);
+  assert.ok(outerRect.x <= innerRect.x - 24);
+  assert.ok(outerRect.y <= innerRect.y - 56);
+  assert.ok(outerRect.x + outerRect.width >= innerRect.x + innerRect.width + 24);
+  assert.ok(outerRect.y + outerRect.height >= innerRect.y + innerRect.height + 24);
+});
+
+test('autoLayoutGraph refits free frames and avoids fixed content in a single undoable history step', () => {
+  const [sample] = corpusGraph('three-node').nodes;
+  const root = {
+    ...sample,
+    id: 'u-root',
+    position: { x: 80, y: 120 },
+    width: undefined,
+    height: undefined,
+    data: { ...sample.data, kind: 'thought' as const, question: '根问题', response: '根答复' },
+  };
+  const branch = {
+    ...sample,
+    id: 'u-branch',
+    position: { x: 140, y: 160 },
+    width: undefined,
+    height: undefined,
+    data: { ...sample.data, kind: 'thought' as const, question: '分支追问', response: '分支答复' },
+  };
+  const fixedRef = {
+    ...sample,
+    id: 'u-ref',
+    position: { x: 504, y: 0 },
+    width: 408,
+    height: 360,
+    data: { ...sample.data, kind: 'file' as const, question: 'fixed-source.pdf' },
+  };
+  const freeFrame = {
+    ...sample,
+    id: 'u-frame',
+    position: { x: 40, y: 40 },
+    width: 560,
+    height: 380,
+    data: { ...sample.data, kind: 'frame' as const, frameCarry: true, question: '自由探索区' },
+  };
+
+  rememberCanvasCardSize(root.data, { width: 408, height: 340 });
+  rememberCanvasCardSize(branch.data, { width: 408, height: 340 });
+  rememberCanvasCardSize(fixedRef.data, { width: 408, height: 360 });
+
+  const edges: WorkbenchEdge[] = [{ id: 'e-ub', source: 'u-root', target: 'u-branch', data: {} }];
+  const initialNodes = [freeFrame, root, branch, fixedRef];
+
+  resetWorkbenchStore({
+    ready: true,
+    source: 'project',
+    readOnly: false,
+    presentation: false,
+    switchingProject: false,
+    projectId: 'proj-layout-undo',
+    nodes: initialNodes,
+    edges,
+    history: emptyHistory(),
+  });
+
+  try {
+    useWorkbench.getState().autoLayoutGraph();
+    const after = useWorkbench.getState();
+    assert.equal(after.history.undoStack.length, 1, 'autoLayoutGraph must record exactly one undo step');
+
+    const laidRoot = after.nodes.find((n) => n.id === 'u-root')!;
+    const laidBranch = after.nodes.find((n) => n.id === 'u-branch')!;
+    const laidRef = after.nodes.find((n) => n.id === 'u-ref')!;
+    const laidFrame = after.nodes.find((n) => n.id === 'u-frame')!;
+
+    assert.deepEqual(laidRef.position, { x: 504, y: 0 }, 'fixed ref must stay anchored');
+    assert.equal(
+      overlaps(
+        { x: laidBranch.position.x, y: laidBranch.position.y, width: 408, height: 340 },
+        { x: laidRef.position.x, y: laidRef.position.y, width: 408, height: 360 },
+      ),
+      false,
+      'branch must clear fixed ref using measured height',
+    );
+    assert.ok(
+      laidFrame.position.x <= Math.min(laidRoot.position.x, laidBranch.position.x) - 24
+      && laidFrame.position.x + (laidFrame.width ?? 0) >= Math.max(laidRoot.position.x, laidBranch.position.x) + 408 + 24
+      && laidFrame.position.y + (laidFrame.height ?? 0) >= Math.max(laidRoot.position.y, laidBranch.position.y) + 340 + 24,
+      'free frame must refit around both moved members',
+    );
+
+    // Single Cmd+Z restores exact pre-layout positions and frame dimensions.
+    useWorkbench.getState().undo();
+    const restored = useWorkbench.getState();
+    assert.equal(restored.history.undoStack.length, 0);
+    assert.deepEqual(
+      restored.nodes.map((n) => ({ id: n.id, position: n.position, width: n.width, height: n.height })),
+      initialNodes.map((n) => ({ id: n.id, position: n.position, width: n.width, height: n.height })),
+      'single undo must restore exact pre-layout positions and frame dimensions',
+    );
+  } finally {
+    resetWorkbenchStore();
+  }
+});
+
+test('autoLayout resolves stacked content blockers, cross-depth material-anchored roots, and tall unmoved members spilling past frame borders', () => {
+  const [sample] = corpusGraph('three-node').nodes;
+  const root1 = {
+    ...sample,
+    id: 'r1',
+    position: { x: 0, y: 0 },
+    width: 408,
+    height: undefined,
+    data: { ...sample.data, kind: 'thought' as const, question: '主线 1', response: '较长回复' },
+  };
+  const child1 = {
+    ...sample,
+    id: 'c1',
+    position: { x: 504, y: 0 },
+    width: 408,
+    height: 220,
+    data: { ...sample.data, kind: 'thought' as const, question: '主线 1 子卡', response: '' },
+  };
+  const leftFile = {
+    ...sample,
+    id: 'f-left-anchor',
+    position: { x: 0, y: 500 },
+    width: 408,
+    height: 240,
+    data: { ...sample.data, kind: 'file' as const, question: 'anchor.pdf' },
+  };
+  const root2 = {
+    ...sample,
+    id: 'r2',
+    position: { x: 504, y: 500 },
+    width: 408,
+    height: 220,
+    data: { ...sample.data, kind: 'thought' as const, question: '锚定根 2', response: '' },
+  };
+  const blockerTop = {
+    ...sample,
+    id: 'f-block-1',
+    position: { x: 504, y: 0 },
+    width: 408,
+    height: 240,
+    data: { ...sample.data, kind: 'file' as const, question: 'block1.pdf' },
+  };
+  const blockerMid = {
+    ...sample,
+    id: 'f-block-2',
+    position: { x: 504, y: 268 },
+    width: 408,
+    height: 240,
+    data: { ...sample.data, kind: 'file' as const, question: 'block2.pdf' },
+  };
+  // Free frame wraps root1 (which stays at x=0, y=0) but its height (240) is too short for root1's measured 420px work-tier height.
+  const tightFrame = {
+    ...sample,
+    id: 'frame-tight',
+    position: { x: -20, y: -40 },
+    width: 460,
+    height: 240,
+    data: { ...sample.data, kind: 'frame' as const, frameCarry: true, question: '紧贴区域' },
+  };
+
+  const measurements = new WeakMap<WorkbenchNode['data'], CardSize>([[root1.data, { width: 408, height: 420 }]]);
+  const edges: WorkbenchEdge[] = [
+    { id: 'e-r1-c1', source: 'r1', target: 'c1', data: {} },
+    { id: 'e-f-r2', source: 'f-left-anchor', target: 'r2', data: { isCrossLink: true } },
+  ];
+
+  const laid = autoLayout([tightFrame, root1, child1, leftFile, root2, blockerTop, blockerMid], edges, measurements);
+  const nonFrames = laid.filter((n) => n.data.kind !== 'frame');
+  const rectOf = (n: WorkbenchNode) => {
+    const m = measurements.get(n.data);
+    return {
+      x: n.position.x,
+      y: n.position.y,
+      width: m?.width ?? nodeRect(n).width,
+      height: m?.height ?? nodeRect(n).height,
+    };
+  };
+
+  for (let i = 0; i < nonFrames.length; i += 1) {
+    for (let j = i + 1; j < nonFrames.length; j += 1) {
+      assert.equal(
+        overlaps(rectOf(nonFrames[i]), rectOf(nonFrames[j])),
+        false,
+        `${nonFrames[i].id} must not overlap ${nonFrames[j].id}`,
+      );
+    }
+  }
+
+  const outFrame = laid.find((n) => n.id === 'frame-tight')!;
+  const outRoot1 = laid.find((n) => n.id === 'r1')!;
+  assert.ok(
+    outFrame.position.y + (outFrame.height ?? 0) >= outRoot1.position.y + 420 + 24,
+    'frameCarry free frame must refit when an enclosed movable node spills past its border at measured height',
+  );
 });

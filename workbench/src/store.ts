@@ -2424,7 +2424,7 @@ export function createWorkbenchStore() {
     if (state.readOnly || state.presentation || state.switchingProject) return;
     set({
       history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: autoLayout(state.nodes, state.edges),
+      nodes: autoLayout(state.nodes, state.edges, cardSizes),
       fitRequest: state.fitRequest + 1,
       revision: state.revision + 1,
       dirty: true,

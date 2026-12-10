@@ -37,6 +37,132 @@ const COLUMN_STEP = NODE_WIDTH + H_GAP;
 const PENDING_ANSWER_HEIGHT = 280;
 // The scrollable 300 px material body plus its header and outer padding.
 const UNMEASURED_MATERIAL_HEIGHT = 360;
+const FRAME_REFIT_PAD_X = 28;
+const FRAME_REFIT_PAD_TOP = 64;
+const FRAME_REFIT_PAD_BOTTOM = 28;
+const FRAME_MIN_WIDTH = 280;
+const FRAME_MIN_HEIGHT = 180;
+
+function isRefittableFreeFrame(node: WorkbenchNode): boolean {
+  return isFrameNode(node)
+    && node.data.frameCarry === true
+    && !node.data.phytoryRegion
+    && !node.data.phytoryRegionId;
+}
+
+/** Refit `frameCarry` free frames (never truth-projected regions) around their moved members. */
+function refitCarryFreeFrames(
+  preLayoutNodes: WorkbenchNode[],
+  postLayoutNodes: WorkbenchNode[],
+  measurements?: CardMeasurements,
+): WorkbenchNode[] {
+  const freeFrames = preLayoutNodes.filter(isRefittableFreeFrame);
+  if (freeFrames.length === 0) return postLayoutNodes;
+
+  const preById = new Map(preLayoutNodes.map((node) => [node.id, node]));
+  const postById = new Map(postLayoutNodes.map((node) => [node.id, node]));
+  const preMembers = new Map<string, string[]>(
+    freeFrames.map((frame) => [frame.id, frameMembers(frame, preLayoutNodes).map((member) => member.id)]),
+  );
+
+  // Refit smaller (inner) frames before larger (outer) frames so nested free frames stay enclosed.
+  const orderedFrames = [...freeFrames].sort((a, b) => {
+    const rectA = nodeRect(a);
+    const rectB = nodeRect(b);
+    return (rectA.width * rectA.height) - (rectB.width * rectB.height);
+  });
+
+  let changed = false;
+  for (const frame of orderedFrames) {
+    const memberIds = preMembers.get(frame.id) ?? [];
+    if (memberIds.length === 0) continue;
+    const frameRect = nodeRect(frame);
+    const anyMemberChangedOrSpills = memberIds.some((memberId) => {
+      const before = preById.get(memberId);
+      const after = postById.get(memberId);
+      if (before === undefined || after === undefined) return false;
+      if (
+        before.position.x !== after.position.x
+        || before.position.y !== after.position.y
+        || before.width !== after.width
+        || before.height !== after.height
+      ) {
+        return true;
+      }
+      if (isFrameNode(after) || isContent(after.data.kind)) return false;
+      const w = effectiveWidth(after, measurements);
+      const h = effectiveHeight(after, measurements);
+      return (
+        after.position.x < frameRect.x
+        || after.position.y < frameRect.y + 40
+        || after.position.x + w > frameRect.x + frameRect.width
+        || after.position.y + h > frameRect.y + frameRect.height
+      );
+    });
+    if (!anyMemberChangedOrSpills) continue;
+
+    const memberRects: Rect[] = [];
+    for (const memberId of memberIds) {
+      const after = postById.get(memberId);
+      if (after === undefined) continue;
+      memberRects.push({
+        x: after.position.x,
+        y: after.position.y,
+        width: effectiveWidth(after, measurements),
+        height: effectiveHeight(after, measurements),
+      });
+    }
+    if (memberRects.length === 0) continue;
+
+    const minX = Math.min(...memberRects.map((rect) => rect.x));
+    const minY = Math.min(...memberRects.map((rect) => rect.y));
+    const maxRight = Math.max(...memberRects.map((rect) => rect.x + rect.width));
+    const maxBottom = Math.max(...memberRects.map((rect) => rect.y + rect.height));
+    const nextX = Math.round(minX - FRAME_REFIT_PAD_X);
+    const nextY = Math.round(minY - FRAME_REFIT_PAD_TOP);
+    const nextWidth = Math.max(FRAME_MIN_WIDTH, Math.round(maxRight - minX + FRAME_REFIT_PAD_X * 2));
+    const nextHeight = Math.max(FRAME_MIN_HEIGHT, Math.round(maxBottom - minY + FRAME_REFIT_PAD_TOP + FRAME_REFIT_PAD_BOTTOM));
+
+    const current = postById.get(frame.id)!;
+    if (
+      current.position.x !== nextX
+      || current.position.y !== nextY
+      || current.width !== nextWidth
+      || current.height !== nextHeight
+    ) {
+      postById.set(frame.id, {
+        ...current,
+        position: { x: nextX, y: nextY },
+        width: nextWidth,
+        height: nextHeight,
+      });
+      changed = true;
+    }
+  }
+
+  return changed ? postLayoutNodes.map((node) => postById.get(node.id) ?? node) : postLayoutNodes;
+}
+
+export type CardSize = Pick<Rect, 'width' | 'height'>;
+type CardMeasurements = Pick<WeakMap<WorkbenchNode['data'], CardSize>, 'get'>;
+
+function effectiveWidth(node: WorkbenchNode, measurements?: CardMeasurements): number {
+  const measured = measurements?.get(node.data)?.width;
+  if (measured !== undefined && measured > 0) return measured;
+  return nodeWidth(node);
+}
+
+function effectiveHeight(node: WorkbenchNode, measurements?: CardMeasurements): number {
+  if (isFrameNode(node)) return nodeHeight(node);
+  const measured = measurements?.get(node.data)?.height;
+  if (measured !== undefined && measured > 0) return measured;
+  if (isContent(node.data.kind)) {
+    return node.height !== undefined && node.height > 0 ? node.height : UNMEASURED_MATERIAL_HEIGHT;
+  }
+  if (node.height !== undefined && node.height > 0) return node.height;
+  if (node.data.isCollapsed) return COLLAPSED_HEIGHT;
+  return Math.max(nodeHeight(node), estimateHeight(node));
+}
 
 function estimateHeight(node: WorkbenchNode): number {
   if (node.height !== undefined && node.height > 0) return node.height;
@@ -56,7 +182,10 @@ function rectsOverlapStrict(a: Rect, b: Rect): boolean {
 }
 
 /** Untangle only genuinely overlapping non-frame content cards with minimum downward shift. */
-function untangleOverlappingContent(nodes: WorkbenchNode[]): Map<string, { x: number; y: number }> {
+function untangleOverlappingContent(
+  nodes: WorkbenchNode[],
+  measurements?: CardMeasurements,
+): Map<string, { x: number; y: number }> {
   const moved = new Map<string, { x: number; y: number }>();
   const contentNodes = nodes.filter((node) => !isFrameNode(node) && isContent(node.data.kind));
   if (contentNodes.length < 2) return moved;
@@ -64,8 +193,8 @@ function untangleOverlappingContent(nodes: WorkbenchNode[]): Map<string, { x: nu
   const boxOf = (node: WorkbenchNode): Rect => ({
     x: node.position.x,
     y: node.position.y,
-    width: nodeWidth(node),
-    height: node.height !== undefined && node.height > 0 ? node.height : UNMEASURED_MATERIAL_HEIGHT,
+    width: effectiveWidth(node, measurements),
+    height: effectiveHeight(node, measurements),
   });
 
   // Identify nodes involved in at least one strict overlap; untouched cards stay fixed.
@@ -109,9 +238,13 @@ function untangleOverlappingContent(nodes: WorkbenchNode[]): Map<string, { x: nu
 }
 
 /** Content and frames keep their position unless non-frame content cards strictly overlap. */
-export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): WorkbenchNode[] {
+export function autoLayout(
+  nodes: WorkbenchNode[],
+  edges: WorkbenchEdge[],
+  measurements?: CardMeasurements,
+): WorkbenchNode[] {
   if (nodes.length === 0) return nodes;
-  const untangledContent = untangleOverlappingContent(nodes);
+  const untangledContent = untangleOverlappingContent(nodes, measurements);
   const effectiveNodes = untangledContent.size === 0
     ? nodes
     : nodes.map((node) => {
@@ -120,7 +253,7 @@ export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): Work
     });
   const frozenIds = new Set(effectiveNodes.filter((node) => isFrameNode(node) || isContent(node.data.kind)).map((node) => node.id));
   const movable = effectiveNodes.filter((node) => !frozenIds.has(node.id));
-  if (movable.length === 0) return effectiveNodes;
+  if (movable.length === 0) return refitCarryFreeFrames(nodes, effectiveNodes, measurements);
 
   const byId = new Map(effectiveNodes.map((node) => [node.id, node]));
   const liveEdges = edges.filter((edge) => !frozenIds.has(edge.source) && !frozenIds.has(edge.target));
@@ -201,8 +334,8 @@ export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): Work
     if (!depth.has(node.id)) depth.set(node.id, 0);
   }
 
-  const widths = new Map(movable.map((node) => [node.id, nodeWidth(node)]));
-  const heights = new Map(movable.map((node) => [node.id, estimateHeight(node)]));
+  const widths = new Map(movable.map((node) => [node.id, effectiveWidth(node, measurements)]));
+  const heights = new Map(movable.map((node) => [node.id, effectiveHeight(node, measurements)]));
 
   // Compute column X offsets using the widest card in each depth column so
   // even wider cards never overlap the next column.
@@ -227,7 +360,7 @@ export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): Work
       .map((edge) => byId.get(edge.source))
       .filter((node): node is WorkbenchNode => node !== undefined && node.data.kind !== 'frame');
     if (materials.length === 0) continue;
-    const rightmost = Math.max(...materials.map((item) => item.position.x + nodeWidth(item)));
+    const rightmost = Math.max(...materials.map((item) => item.position.x + effectiveWidth(item, measurements)));
     const topY = Math.min(...materials.map((item) => item.position.y));
     materialAnchors.set(root.id, { x: rightmost + H_GAP, y: topY });
   }
@@ -236,8 +369,8 @@ export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): Work
     .map((node) => ({
       x: node.position.x,
       y: node.position.y,
-      width: nodeWidth(node),
-      height: node.height !== undefined && node.height > 0 ? node.height : UNMEASURED_MATERIAL_HEIGHT,
+      width: effectiveWidth(node, measurements),
+      height: effectiveHeight(node, measurements),
     }));
 
   // Assign vertical rows (Y) via subtree layout: continuation keeps parent's Y,
@@ -278,9 +411,10 @@ export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): Work
     if (!anchor && contentBoxes.length > 0) {
       const rootW = widths.get(root.id) ?? NODE_WIDTH;
       const rootH = heights.get(root.id) ?? 180;
-      const overlappingContent = contentBoxes.filter((box) =>
-        rectsOverlapStrict({ x: baseX, y: startY, width: rootW, height: rootH }, box));
-      if (overlappingContent.length > 0) {
+      for (let guard = 0; guard < contentBoxes.length + 1; guard += 1) {
+        const overlappingContent = contentBoxes.filter((box) =>
+          rectsOverlapStrict({ x: baseX, y: startY, width: rootW, height: rootH }, box));
+        if (overlappingContent.length === 0) break;
         baseX = Math.max(...overlappingContent.map((box) => box.x + box.width)) + H_GAP;
       }
     }
@@ -328,10 +462,43 @@ export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): Work
     return out;
   };
 
-  // Ensure every node (especially merges) sits strictly to the right of all
-  // structural parents, shifting its subtree right if needed.
-  for (let pass = 0; pass < 5; pass += 1) {
+  const claimedDescendantsCache = new Map<string, string[]>();
+  const collectClaimed = (nodeId: string, seen = new Set<string>()): string[] => {
+    const cached = claimedDescendantsCache.get(nodeId);
+    if (cached !== undefined) return cached;
+    const out: string[] = [];
+    for (const child of children.get(nodeId) ?? []) {
+      if ((claimant.get(child) ?? nodeId) !== nodeId) continue;
+      if (seen.has(child)) continue;
+      seen.add(child);
+      out.push(child, ...collectClaimed(child, seen));
+    }
+    claimedDescendantsCache.set(nodeId, out);
+    return out;
+  };
+
+  const shiftSubtreeY = (nodeId: string, deltaY: number) => {
+    if (deltaY <= 0) return;
+    const pos = positioned.get(nodeId);
+    if (pos === undefined) return;
+    pos.y += deltaY;
+    for (const child of collectClaimed(nodeId)) {
+      const childPos = positioned.get(child);
+      if (childPos !== undefined) childPos.y += deltaY;
+    }
+  };
+
+  const placementOrder = new Map<string, number>();
+  [...positioned.keys()].forEach((id, index) => placementOrder.set(id, index));
+  const movableIds = movable.map((node) => node.id).filter((id) => positioned.has(id));
+  const maxPasses = Math.max(12, (movableIds.length + contentBoxes.length) * 3);
+
+  // Iteratively enforce left-to-right parent ordering, clear ALL movable nodes
+  // against fixed content cards, and resolve pairwise collisions across movable cards.
+  for (let pass = 0; pass < maxPasses; pass += 1) {
     let moved = false;
+
+    // 1. Ensure every node (especially merges) sits strictly to the right of all structural parents.
     for (const node of movable) {
       const pos = positioned.get(node.id);
       if (pos === undefined) continue;
@@ -351,50 +518,65 @@ export function autoLayout(nodes: WorkbenchNode[], edges: WorkbenchEdge[]): Work
         moved = true;
       }
     }
-    if (!moved) break;
-  }
 
-  // Resolve any vertical collisions within each horizontal depth column.
-  const byDepth = new Map<number, string[]>();
-  for (const node of movable) {
-    const col = depth.get(node.id) ?? 0;
-    const list = byDepth.get(col) ?? [];
-    list.push(node.id);
-    byDepth.set(col, list);
-  }
-  for (let pass = 0; pass < 5; pass += 1) {
-    let moved = false;
-    for (const list of byDepth.values()) {
-      list.sort((a, b) => (positioned.get(a)?.y ?? 0) - (positioned.get(b)?.y ?? 0));
-      for (let index = 1; index < list.length; index += 1) {
-        const prevPos = positioned.get(list[index - 1])!;
-        const currPos = positioned.get(list[index])!;
-        const prevWidth = widths.get(list[index - 1]) ?? NODE_WIDTH;
-        const currWidth = widths.get(list[index]) ?? NODE_WIDTH;
+    // 2. Ensure ALL movable nodes (roots, continuations, branches, descendants, merges) clear fixed content cards.
+    if (contentBoxes.length > 0) {
+      const byReadingOrder = [...movableIds].sort((a, b) => {
+        const posA = positioned.get(a)!;
+        const posB = positioned.get(b)!;
+        return (posA.x - posB.x) || (posA.y - posB.y) || ((placementOrder.get(a) ?? 0) - (placementOrder.get(b) ?? 0));
+      });
+      for (const id of byReadingOrder) {
+        const pos = positioned.get(id)!;
+        const w = widths.get(id) ?? NODE_WIDTH;
+        const h = heights.get(id) ?? 180;
+        let guard = 0;
+        while (guard < contentBoxes.length + 2) {
+          guard += 1;
+          const rect: Rect = { x: pos.x, y: pos.y, width: w, height: h };
+          const colliding = contentBoxes.filter((box) => rectsOverlapStrict(rect, box));
+          if (colliding.length === 0) break;
+          const minY = Math.round(Math.max(...colliding.map((box) => box.y + box.height)) + V_PAD);
+          if (minY <= pos.y) break;
+          shiftSubtreeY(id, minY - pos.y);
+          moved = true;
+        }
+      }
+    }
+
+    // 3. Resolve pairwise vertical collisions across ALL horizontally overlapping movable cards.
+    const byVerticalOrder = [...movableIds].sort((a, b) => {
+      const posA = positioned.get(a)!;
+      const posB = positioned.get(b)!;
+      return (posA.y - posB.y) || (posA.x - posB.x) || ((placementOrder.get(a) ?? 0) - (placementOrder.get(b) ?? 0));
+    });
+    for (let i = 0; i < byVerticalOrder.length; i += 1) {
+      const prevId = byVerticalOrder[i];
+      const prevPos = positioned.get(prevId)!;
+      const prevWidth = widths.get(prevId) ?? NODE_WIDTH;
+      const prevHeight = heights.get(prevId) ?? 180;
+      for (let j = i + 1; j < byVerticalOrder.length; j += 1) {
+        const currId = byVerticalOrder[j];
+        const currPos = positioned.get(currId)!;
+        const currWidth = widths.get(currId) ?? NODE_WIDTH;
         const xOverlaps = currPos.x < prevPos.x + prevWidth + V_PAD && currPos.x + currWidth + V_PAD > prevPos.x;
         if (!xOverlaps) continue;
-        const minY = prevPos.y + (heights.get(list[index - 1]) ?? 180) + V_PAD;
+        const minY = prevPos.y + prevHeight + V_PAD;
         if (currPos.y >= minY) continue;
-        const delta = minY - currPos.y;
-        currPos.y = minY;
-        for (const child of collect(list[index])) {
-          const childPos = positioned.get(child);
-          if (childPos !== undefined) childPos.y += delta;
-        }
+        shiftSubtreeY(currId, minY - currPos.y);
         moved = true;
       }
     }
+
     if (!moved) break;
   }
 
-  return effectiveNodes.map((node) => {
+  const laidOut = effectiveNodes.map((node) => {
     const pos = positioned.get(node.id);
     return pos === undefined ? node : { ...node, position: pos };
   });
+  return refitCarryFreeFrames(nodes, laidOut, measurements);
 }
-
-export type CardSize = Pick<Rect, 'width' | 'height'>;
-type CardMeasurements = Pick<WeakMap<WorkbenchNode['data'], CardSize>, 'get'>;
 
 function placementRect(node: WorkbenchNode, measurements?: CardMeasurements): Rect {
   const bounds = nodeRect(node);

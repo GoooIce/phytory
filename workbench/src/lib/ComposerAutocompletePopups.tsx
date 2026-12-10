@@ -6,7 +6,7 @@
  * research-action, collapsible global), invocationPolicy badges, unready dataset
  * Settings deep-links, retry affordances, and hover/click behavior 100% unified.
  */
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import type {
   CanvasMentionCandidate,
   MentionAutocompleteOption,
@@ -23,6 +23,8 @@ export interface ComposerSlashSkillPopupProps {
   ownerId: string;
   menuId: string;
   locale?: WorkbenchLocale;
+  floating?: boolean;
+  maxHeightPx?: number;
   groupedSkills: GroupedSlashSkills;
   skillsCount: number;
   skillsStatus: HostSkillsFetchStatus;
@@ -41,6 +43,8 @@ export function ComposerSlashSkillPopup({
   ownerId,
   menuId,
   locale = 'zh',
+  floating = false,
+  maxHeightPx,
   groupedSkills,
   skillsCount,
   skillsStatus,
@@ -57,11 +61,27 @@ export function ComposerSlashSkillPopup({
   const isSession = scope === 'session';
   const methodologyCount = groupedSkills.methodologyGroup.items.length;
   const researchCount = groupedSkills.researchActionGroup.items.length;
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (safeActiveSkillIndex < 0 || !menuRef.current) return;
+    const targetId = `${menuId}-opt-${safeActiveSkillIndex}`.replace(/["\\]/g, '\\$&');
+    const activeEl = menuRef.current.querySelector<HTMLElement>(`[id="${targetId}"]`);
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [menuId, safeActiveSkillIndex]);
+
+  const className = isSession
+    ? 'wb-skill-menu wb-skill-menu--session'
+    : `wb-skill-menu${floating ? ' wb-skill-menu--floating' : ''} nodrag nopan nowheel`;
 
   return (
     <div
+      ref={menuRef}
       id={menuId}
-      className={isSession ? 'wb-skill-menu wb-skill-menu--session' : 'wb-skill-menu nodrag nopan'}
+      className={className}
+      style={floating && maxHeightPx !== undefined ? { maxHeight: `${maxHeightPx}px` } : undefined}
       role="listbox"
       aria-label={isEn ? 'Select slash skill' : '选择斜杠技能'}
       data-slash-skill-menu={ownerId}
@@ -291,6 +311,8 @@ export interface ComposerMentionPopupProps {
   ownerId: string;
   menuId: string;
   locale?: WorkbenchLocale;
+  floating?: boolean;
+  maxHeightPx?: number;
   workspaceId?: string | null;
   mentionQuery: string;
   extraMentionOptions: readonly CanvasMentionCandidate[];
@@ -307,6 +329,8 @@ export function ComposerMentionPopup({
   ownerId,
   menuId,
   locale = 'zh',
+  floating = false,
+  maxHeightPx,
   workspaceId,
   mentionQuery,
   extraMentionOptions,
@@ -320,11 +344,27 @@ export function ComposerMentionPopup({
   const isEn = locale === 'en';
   const isSession = scope === 'session';
   const hasWorkspace = Boolean(typeof workspaceId === 'string' && workspaceId.trim());
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (safeActiveMentionIndex < 0 || !menuRef.current) return;
+    const targetId = `${menuId}-opt-${safeActiveMentionIndex}`.replace(/["\\]/g, '\\$&');
+    const activeEl = menuRef.current.querySelector<HTMLElement>(`[id="${targetId}"]`);
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [menuId, safeActiveMentionIndex]);
+
+  const className = isSession
+    ? 'wb-mention-menu wb-mention-menu--session'
+    : `wb-mention-menu${floating ? ' wb-mention-menu--floating' : ''} nodrag nopan nowheel`;
 
   return (
     <div
+      ref={menuRef}
       id={menuId}
-      className={isSession ? 'wb-mention-menu wb-mention-menu--session' : 'wb-mention-menu nodrag nopan'}
+      className={className}
+      style={floating && maxHeightPx !== undefined ? { maxHeight: `${maxHeightPx}px` } : undefined}
       role="listbox"
       aria-label={isSession
         ? (isEn ? 'Select workspace file reference' : '选择工作区文件引用')

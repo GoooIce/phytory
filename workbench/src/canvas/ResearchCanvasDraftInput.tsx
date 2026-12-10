@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useWorkbench } from '../store.ts';
+import { Icon } from './icons.tsx';
+import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
 import {
   inspectCanvasDraft,
   isInlineThoughtDraft,
@@ -79,7 +81,23 @@ import {
   ComposerMentionPopup,
   ComposerSlashSkillPopup,
 } from '../lib/ComposerAutocompletePopups.tsx';
+import {
+  DEFAULT_AUTOCOMPLETE_MAX_HEIGHT,
+  measureDraftAutocompletePlacement,
+  type DraftAutocompletePlacement,
+} from '../lib/draft-autocomplete-placement.ts';
 import { useDualModeComposer } from '../lib/useDualModeComposer.ts';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function compactParentLabel(parent: WorkbenchNode | undefined): string {
+  if (!parent) return '';
+  const raw = (nodeDisplayTitle(parent.data) || parent.data.topic || parent.data.question || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return '';
+  return raw.length > 20 ? `${raw.slice(0, 19)}…` : raw;
+}
 
 interface PendingCanvasRedactionMeta {
   forceOutputCitation: boolean;
@@ -128,6 +146,11 @@ export function ResearchCanvasDraftInput({
   const readOnly = storeReadOnly || Boolean(node?.data.archived);
   const view = useBranchSendState(state => projectId ? state.views[executionKey(projectId, nodeId)] : undefined);
   const input = useRef<HTMLTextAreaElement>(null);
+  const autocompleteAnchorRef = useRef<HTMLDivElement>(null);
+  const [popoverPlacement, setPopoverPlacement] = useState<DraftAutocompletePlacement>({
+    placement: 'bottom',
+    maxHeightPx: DEFAULT_AUTOCOMPLETE_MAX_HEIGHT,
+  });
   const flight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [convertingLive, setConvertingLive] = useState(false);
@@ -248,6 +271,52 @@ export function ResearchCanvasDraftInput({
   const activeDomainMode = composer.view.activeDomainMode;
   const activeQuickTasks = composer.view.activeQuickTasks;
   const pendingRedactionGate = composer.redaction.pending;
+  const autocompleteOpen = composer.view.slashMenuOpen || composer.view.mentionMenuOpen;
+
+  useIsomorphicLayoutEffect(() => {
+    if (!eligible || !autocompleteOpen) return undefined;
+    const anchorEl = autocompleteAnchorRef.current;
+    if (!anchorEl) return undefined;
+
+    const updatePlacement = () => {
+      const next = measureDraftAutocompletePlacement(anchorEl, DEFAULT_AUTOCOMPLETE_MAX_HEIGHT);
+      setPopoverPlacement((prev) => (
+        prev.placement === next.placement && prev.maxHeightPx === next.maxHeightPx ? prev : next
+      ));
+    };
+
+    updatePlacement();
+    window.addEventListener('resize', updatePlacement);
+    window.addEventListener('scroll', updatePlacement, { capture: true, passive: true });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(updatePlacement);
+      resizeObserver.observe(anchorEl);
+    }
+
+    let viewportObserver: MutationObserver | null = null;
+    const viewportEl = anchorEl.closest('.react-flow__viewport');
+    if (viewportEl && typeof MutationObserver !== 'undefined') {
+      viewportObserver = new MutationObserver(updatePlacement);
+      viewportObserver.observe(viewportEl, { attributes: true, attributeFilter: ['style'] });
+    }
+
+    return () => {
+      window.removeEventListener('resize', updatePlacement);
+      window.removeEventListener('scroll', updatePlacement, true);
+      resizeObserver?.disconnect();
+      viewportObserver?.disconnect();
+    };
+  }, [
+    eligible,
+    autocompleteOpen,
+    composer.view.slashMenuOpen,
+    composer.view.mentionMenuOpen,
+    composer.view.groupedSkills.totalCount,
+    composer.view.extraMentionOptions.length,
+    composer.view.workspaceMentionOptions.length,
+  ]);
 
   useEffect(() => {
     if (!eligible || !selected || locked || !input.current) return;
@@ -357,21 +426,40 @@ export function ResearchCanvasDraftInput({
     && computeSmartZoneStatus(parentTokenCount) === 'over',
   );
 
+  const parentLabel = compactParentLabel(parent);
+  const extraSuffix = (strategy.kind === 'continue' || strategy.kind === 'fork') && strategy.extraSourceIds.length > 0
+    ? ` · 附加 ${strategy.extraSourceIds.length} 项`
+    : '';
   const strategyLabel = strategy.kind === 'continue'
-    ? (strategy.extraSourceIds.length > 0
-      ? `会话延续 · 续接主线会话（增量注入 ${strategy.extraSourceIds.length} 项附加来源）`
-      : '会话延续 · 续接主线会话')
+    ? (parentLabel
+      ? `续接「${parentLabel}」主线${extraSuffix}`
+      : `续接主线会话${extraSuffix}`)
     : strategy.kind === 'fork'
-      ? (strategy.extraSourceIds.length > 0
-        ? `会话延续 · 原生分叉父会话（增量注入 ${strategy.extraSourceIds.length} 项附加来源）`
-        : '会话延续 · 原生分叉父会话')
+      ? (parentLabel
+        ? `从「${parentLabel}」分叉分支${extraSuffix}`
+        : `原生分叉父会话${extraSuffix}`)
       : strategy.kind === 'blocked'
         ? (parentWaiting && strategy.reasonCode === 'parent-session-missing'
-          ? '会话延续 · 等待父轮完成后续接'
-          : `会话延续已阻断 · ${strategy.reasonCode === 'preset-mismatch' ? '执行模式不兼容' : '父会话不可延续'}`)
+          ? '等待父轮完成后续接'
+          : `当前无法续接 · ${strategy.reasonCode === 'preset-mismatch' ? '执行模式不兼容' : '父会话不可延续'}`)
         : sourceNodeIds.length > 0
-          ? `输出引用 · 仅带入 ${sourceNodeIds.length} 项单节点输出（不继承祖先会话）`
+          ? (parentLabel && sourceNodeIds.length === 1
+            ? `输出引用 · 仅带入「${parentLabel}」单节点输出`
+            : `输出引用 · 仅带入 ${sourceNodeIds.length} 项单节点输出（不继承祖先会话）`)
           : '新建独立会话';
+
+  const isEmptyDropTarget = canToggleContextPassMode
+    ? nextSummary.total === 0
+    : (nextSummary.total === 0 && !hasHistory);
+  const dropCaption = canToggleContextPassMode
+    ? (nextSummary.total === 0
+      ? (locale === 'en' ? 'Drop reference sources to attach' : '可拖入附加引用资料')
+      : effectivePassMode === 'session-carry'
+        ? (locale === 'en' ? `Attached: ${nextSummary.description}` : `已附加 ${nextSummary.description}`)
+        : (locale === 'en' ? `Cited: ${nextSummary.description}` : `已引用 ${nextSummary.description}`))
+    : (isEmptyDropTarget
+      ? (locale === 'en' ? 'Drop reference sources here' : '可拖入引用资料')
+      : nextSummary.caption);
 
   const confirmedExampleLiveVersion = example?.native
     && draft.composition.datasetVersion
@@ -672,80 +760,103 @@ export function ResearchCanvasDraftInput({
         </div>
       ) : null}
       <ResearchCanvasSourceReturns nodeId={nodeId} />
-      <label className="wb-draft-input-field">
-        <textarea
-          ref={input}
-          data-research-canvas-draft-input={nodeId}
-          aria-label="提问内容"
-          {...composer.comboboxAria}
-          aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
-          rows={3}
-          value={text}
-          disabled={locked}
-          maxLength={24000}
-          placeholder="输入问题，输入 / 调用禾络与本地技能（/ask-phytory）或 @ 引用资料（Enter 发送，Shift+Enter 换行）"
-          {...composer.textareaHandlers}
-          onKeyDown={(event) => composer.handleTextareaKeyDown(event, submit)}
-        />
-      </label>
+      <div
+        ref={autocompleteAnchorRef}
+        className="wb-draft-input-anchor"
+        data-draft-autocomplete-anchor={nodeId}
+        data-draft-autocomplete-open={autocompleteOpen ? 'true' : 'false'}
+      >
+        <label className="wb-draft-input-field">
+          <textarea
+            ref={input}
+            data-research-canvas-draft-input={nodeId}
+            aria-label="提问内容"
+            {...composer.comboboxAria}
+            aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
+            rows={3}
+            value={text}
+            disabled={locked}
+            maxLength={24000}
+            placeholder="输入问题，输入 / 调用禾络与本地技能（/ask-phytory）或 @ 引用资料（Enter 发送，Shift+Enter 换行）"
+            {...composer.textareaHandlers}
+            onKeyDown={(event) => composer.handleTextareaKeyDown(event, submit)}
+          />
+        </label>
 
-      {composer.view.slashMenuOpen ? (
-        <ComposerSlashSkillPopup
-          scope="canvas"
-          ownerId={nodeId}
-          menuId={composer.slashMenuId}
-          locale={locale}
-          groupedSkills={composer.view.groupedSkills}
-          skillsCount={composer.view.skills.length}
-          skillsStatus={composer.view.skillsStatus}
-          slashQuery={composer.view.slashMatch?.query ?? ''}
-          globalExpanded={composer.view.globalExpanded}
-          safeActiveSkillIndex={composer.view.safeActiveSkillIndex}
-          onHoverIndex={composer.hoverSlashSkill}
-          onSelectSkill={composer.selectSlashSkill}
-          onToggleGlobal={composer.toggleGlobalSkills}
-          onRetryLoad={composer.retryLoadSkills}
-          onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
-        />
-      ) : null}
+        {composer.view.slashMenuOpen ? (
+          <div
+            className={`wb-draft-autocomplete-popover wb-draft-autocomplete-popover--${popoverPlacement.placement} nodrag nopan nowheel`}
+            data-draft-autocomplete-popover="slash"
+            data-draft-autocomplete-placement={popoverPlacement.placement}
+          >
+            <ComposerSlashSkillPopup
+              scope="canvas"
+              ownerId={nodeId}
+              menuId={composer.slashMenuId}
+              locale={locale}
+              floating
+              maxHeightPx={popoverPlacement.maxHeightPx}
+              groupedSkills={composer.view.groupedSkills}
+              skillsCount={composer.view.skills.length}
+              skillsStatus={composer.view.skillsStatus}
+              slashQuery={composer.view.slashMatch?.query ?? ''}
+              globalExpanded={composer.view.globalExpanded}
+              safeActiveSkillIndex={composer.view.safeActiveSkillIndex}
+              onHoverIndex={composer.hoverSlashSkill}
+              onSelectSkill={composer.selectSlashSkill}
+              onToggleGlobal={composer.toggleGlobalSkills}
+              onRetryLoad={composer.retryLoadSkills}
+              onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
+            />
+          </div>
+        ) : null}
 
-      {composer.view.mentionMenuOpen ? (
-        <ComposerMentionPopup
-          scope="canvas"
-          ownerId={nodeId}
-          menuId={composer.mentionMenuId}
-          locale={locale}
-          workspaceId={skillWorkspaceId}
-          mentionQuery={composer.view.mentionMatch?.query ?? ''}
-          extraMentionOptions={composer.view.extraMentionOptions}
-          workspaceMentionOptions={composer.view.workspaceMentionOptions}
-          workspaceLoading={composer.view.workspaceMentionLoading}
-          safeActiveMentionIndex={composer.view.safeActiveMentionIndex}
-          onHoverIndex={composer.hoverMentionOption}
-          onSelectOption={composer.selectMentionOption}
-          renderWorkspaceItemAccessory={(item) => (
-            item.mountedNodeId ? (
-              <span className="wb-mention-mounted-tag">已在画布</span>
-            ) : !readOnly && projectId ? (
-              <button
-                type="button"
-                className="wb-mention-pin-btn"
-                disabled={pinningPath === item.path}
-                data-mention-pin-card={item.path}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => void handlePinWorkspacePath({
-                  path: item.path,
-                  kind: item.kind,
-                  size: item.size,
-                  name: item.name,
-                })}
-              >
-                {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
-              </button>
-            ) : null
-          )}
-        />
-      ) : null}
+        {composer.view.mentionMenuOpen ? (
+          <div
+            className={`wb-draft-autocomplete-popover wb-draft-autocomplete-popover--${popoverPlacement.placement} nodrag nopan nowheel`}
+            data-draft-autocomplete-popover="mention"
+            data-draft-autocomplete-placement={popoverPlacement.placement}
+          >
+            <ComposerMentionPopup
+              scope="canvas"
+              ownerId={nodeId}
+              menuId={composer.mentionMenuId}
+              locale={locale}
+              floating
+              maxHeightPx={popoverPlacement.maxHeightPx}
+              workspaceId={skillWorkspaceId}
+              mentionQuery={composer.view.mentionMatch?.query ?? ''}
+              extraMentionOptions={composer.view.extraMentionOptions}
+              workspaceMentionOptions={composer.view.workspaceMentionOptions}
+              workspaceLoading={composer.view.workspaceMentionLoading}
+              safeActiveMentionIndex={composer.view.safeActiveMentionIndex}
+              onHoverIndex={composer.hoverMentionOption}
+              onSelectOption={composer.selectMentionOption}
+              renderWorkspaceItemAccessory={(item) => (
+                item.mountedNodeId ? (
+                  <span className="wb-mention-mounted-tag">已在画布</span>
+                ) : !readOnly && projectId ? (
+                  <button
+                    type="button"
+                    className="wb-mention-pin-btn"
+                    disabled={pinningPath === item.path}
+                    data-mention-pin-card={item.path}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => void handlePinWorkspacePath({
+                      path: item.path,
+                      kind: item.kind,
+                      size: item.size,
+                      name: item.name,
+                    })}
+                  >
+                    {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
+                  </button>
+                ) : null
+              )}
+            />
+          </div>
+        ) : null}
+      </div>
 
       {unmountedWorkspaceMentions.length > 0 ? (
         <div
@@ -773,7 +884,14 @@ export function ResearchCanvasDraftInput({
         </div>
       ) : null}
 
-      <p className="wb-context-caption contextCaption refDrop" data-context-anchor="next">{nextSummary.caption}</p>
+      <p
+        className={`wb-context-caption contextCaption refDrop${isEmptyDropTarget ? ' wb-context-caption--drop-empty' : ''}`}
+        data-context-anchor="next"
+        data-context-drop-empty={isEmptyDropTarget ? 'true' : undefined}
+      >
+        {isEmptyDropTarget ? <Icon name="link" size={12} className="wb-context-drop-icon" /> : null}
+        <span>{dropCaption}</span>
+      </p>
 
       {pendingRefIds.map(sourceId => {
         const source = nodes.find(item => item.id === sourceId);
@@ -1063,7 +1181,7 @@ export function ResearchCanvasDraftInput({
               title="延续父节点完整会话历史（额外资料与跨分支引用增量注入）"
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'session-carry'))}
             >
-              延续会话
+              会话延续
             </button>
             <button
               type="button"
