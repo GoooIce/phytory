@@ -1359,8 +1359,11 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(boundNeutralGridHtml, /在画布查看/);
   assert.doesNotMatch(boundNeutralGridHtml, /data-report-stage-tab="pack:/);
 
-  // 3. Unbound workspace shows bind prompt + recent session artifact still visible
+  // 3. All workspaces scope banner shows canonical scope guidance + recent session artifact still visible
   assert.match(unboundWorkspaceHtml, /data-session-unbound-banner=""/);
+  assert.match(unboundWorkspaceHtml, /data-session-scope-banner="all"/);
+  assert.match(unboundWorkspaceHtml, /当前为全部工作区视角/);
+  assert.doesNotMatch(unboundWorkspaceHtml, /当前会话模式未绑定工作区/);
   assert.match(unboundWorkspaceHtml, /data-session-bind-workspace=""/);
   assert.match(unboundWorkspaceHtml, /data-report-stage-card="artifact:recent-chart-1"/);
   assert.match(unboundWorkspaceHtml, /data-report-chart-block="chart-primary"/);
@@ -1416,7 +1419,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(isolatedPanelUnsafeUrlHtml, /无效或非同源的领域扩展面板地址/);
 
   // 7. Zero-domain-pack 12-col linked stage, Stage View Switcher, Analysis Index, Shared Filter Bar, KPI band, controlled blocks, extended Flint charts, and compact card overflow
-  assert.match(linkedNeutral12ColHtml, /data-session-header-index-pill=""/);
+  assert.doesNotMatch(linkedNeutral12ColHtml, /data-session-header-index-pill=""/, 'duplicate header index pill must be removed; stage owns authoritative badge');
   assert.match(linkedNeutral12ColHtml, /data-stage-grid-columns="12"/);
   assert.match(linkedNeutral12ColHtml, /data-report-stage-view-tab="cohort-overview"/);
   assert.match(linkedNeutral12ColHtml, /data-analysis-index-badge=""[^>]*data-analysis-index-state="ready"/);

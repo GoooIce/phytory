@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   readHostWorkspacesState,
   type HostWorkspaceSummary,
@@ -9,12 +8,14 @@ import {
   useDomainReportPresets,
 } from '../lib/domain-extensions.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
-import {
-  EMPTY_WORKSPACE_STAGE_SLICE,
-  stageWorkspaceKey,
-  useSessionStageStore,
-} from '../lib/session-stage-store.ts';
 import { useWorkbench } from '../store.ts';
+import {
+  WorkspaceListPopover,
+  computeWorkspacePopoverPosition,
+  resolvePortalContainer,
+  restorePopoverTriggerFocus,
+  type WorkspacePopoverCoords,
+} from '../components/WorkspaceListPopover.tsx';
 
 function readInitialWorkspaces(): HostWorkspaceSummary[] {
   if (typeof window === 'undefined') return [];
@@ -22,31 +23,22 @@ function readInitialWorkspaces(): HostWorkspaceSummary[] {
   return state?.items ?? [];
 }
 
-function resolvePortalContainer(node: Node | null | undefined): ShadowRoot | HTMLElement | null {
-  if (!node) return null;
-  const root = node.getRootNode();
-  if (root instanceof ShadowRoot) return root;
-  if (root instanceof Document) return root.body;
-  return null;
-}
-
-export function SessionHeaderIdentity() {
+export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const setSessionModeWorkspace = useWorkbench((state) => state.setSessionModeWorkspace);
+  const sidebarCollapsed = useWorkbench((state) => state.sidebarCollapsed);
   const readOnly = useWorkbench((state) => state.readOnly);
   const locale = useWorkbench((state) => state.locale);
   const domainExtensions = useDomainExtensions();
   const domainReportPresets = useDomainReportPresets();
-  const wsKey = stageWorkspaceKey(sessionModeWorkspaceId);
-  const stageSlice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
 
-  const [open, setOpen] = useState(false);
-  const [anchorRect, setAnchorRect] = useState<{ left: number; top: number } | null>(null);
+  const [open, setOpen] = useState(defaultOpen);
+  const [anchorCoords, setAnchorCoords] = useState<WorkspacePopoverCoords | null>(null);
   const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const [workspaces, setWorkspaces] = useState<HostWorkspaceSummary[]>(readInitialWorkspaces);
 
+  const popoverId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
 
   const refreshWorkspaces = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -59,9 +51,10 @@ export function SessionHeaderIdentity() {
   }, []);
 
   useLayoutEffect(() => {
+    if (!sidebarCollapsed) return;
     const resolved = resolvePortalContainer(triggerRef.current);
     if (resolved) setPortalTarget(resolved);
-  }, []);
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -73,33 +66,21 @@ export function SessionHeaderIdentity() {
   }, [refreshWorkspaces]);
 
   useEffect(() => {
-    if (!open) return undefined;
-    const onMouseDown = (event: MouseEvent) => {
-      const path = event.composedPath();
-      if (panelRef.current && path.includes(panelRef.current)) return;
-      if (triggerRef.current && path.includes(triggerRef.current)) return;
+    if (!sidebarCollapsed) {
       setOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
-        event.preventDefault();
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onMouseDown, true);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onMouseDown, true);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
+    }
+  }, [sidebarCollapsed]);
+
+  const handleClose = useCallback(() => {
+    setOpen(false);
+  }, []);
 
   const activeWorkspaceId = sessionModeWorkspaceId ?? '';
   const activeWorkspace = workspaces.find((item) => item.workspaceId === activeWorkspaceId) ?? null;
   const activeTitle = activeWorkspace?.title?.trim() || activeWorkspaceId;
   const isEn = locale === 'en';
 
-  const packSummaryLabel = useMemo(() => {
+  const packSummaryLabel = useMemo<string | null>(() => {
     const presetCount = domainReportPresets.length;
     if (presetCount > 0) {
       const packNames: string[] = [];
@@ -125,173 +106,152 @@ export function SessionHeaderIdentity() {
         ? (domainExtensions.length === 1 ? name : `${domainExtensions.length} domain packs`)
         : (domainExtensions.length === 1 ? name : `${domainExtensions.length} 个领域包`);
     }
-    return isEn ? 'General Workbench' : '通用工作台';
+    return null;
   }, [domainExtensions, domainReportPresets, isEn]);
+
+  // Expanded sidebar owns Workspace Scope (ADR-0025 / ADR-0026); emit nothing when 0 domain packs are active.
+  if (!sidebarCollapsed && !packSummaryLabel) {
+    return null;
+  }
 
   const workspaceLabel = activeWorkspaceId
     ? (isEn ? `Workspace: ${activeTitle}` : `工作区：${activeTitle}`)
-    : (isEn ? 'Unbound workspace' : '未绑定工作区');
+    : (isEn ? 'All workspaces' : '全部工作区');
 
   const tooltipText = activeWorkspaceId
     ? (isEn
-      ? `Session Mode workspace: ${activeTitle} (click to switch)`
-      : `会话模式当前工作区「${activeTitle}」（点击切换）`)
+      ? `Workspace scope: ${activeTitle} (click to switch)`
+      : `当前工作区视角「${activeTitle}」（点击切换）`)
     : (isEn
-      ? 'No workspace selected for Session Mode (click to choose)'
-      : '会话模式当前未绑定工作区（点击选择工作区）');
+      ? 'Workspace scope: All workspaces (click to switch)'
+      : '当前为全部工作区视角（点击切换）');
+
+  const popoverOpen = open && sidebarCollapsed && !readOnly;
+
+  const openPopoverFromTrigger = () => {
+    if (readOnly) return;
+    refreshWorkspaces();
+    if (triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      setAnchorCoords(
+        computeWorkspacePopoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }),
+      );
+      const resolved = resolvePortalContainer(triggerRef.current);
+      if (resolved) setPortalTarget(resolved);
+    }
+    setOpen(true);
+  };
 
   const togglePopover = () => {
     if (readOnly) return;
-    if (!open) {
-      refreshWorkspaces();
-      if (triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
-        setAnchorRect({
-          left: Math.max(12, Math.min(rect.left, window.innerWidth - 340)),
-          top: rect.bottom + 6,
-        });
-        const resolved = resolvePortalContainer(triggerRef.current);
-        if (resolved) setPortalTarget(resolved);
-      }
+    if (!popoverOpen) {
+      openPopoverFromTrigger();
+    } else {
+      restorePopoverTriggerFocus(triggerRef.current);
+      setOpen(false);
     }
-    setOpen((prev) => !prev);
   };
-
-  const hasCurrentInList = !activeWorkspaceId || workspaces.some((item) => item.workspaceId === activeWorkspaceId);
 
   return (
     <div className="wb-session-identity" data-session-header-identity="">
-      <div className="wb-workspace-chip-wrap">
-        <button
-          ref={triggerRef}
-          type="button"
-          className={`wb-workspace-chip wb-session-workspace-chip${activeWorkspaceId ? '' : ' is-unbound'}`}
-          data-session-header-workspace-chip=""
-          data-session-workspace-state={activeWorkspaceId ? 'bound' : 'unbound'}
-          data-tooltip={open ? undefined : tooltipText}
-          aria-label={tooltipText}
-          aria-expanded={open}
-          aria-haspopup="dialog"
-          disabled={readOnly}
-          onClick={togglePopover}
-        >
-          <svg
-            className="wb-workspace-chip-icon"
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+      {sidebarCollapsed ? (
+        <div className="wb-workspace-chip-wrap">
+          <button
+            ref={triggerRef}
+            type="button"
+            className={`wb-workspace-chip wb-session-workspace-chip${activeWorkspaceId ? '' : ' is-all-scope'}`}
+            data-session-header-workspace-chip=""
+            data-session-workspace-state={activeWorkspaceId ? 'bound' : 'all'}
+            data-tooltip={popoverOpen ? undefined : tooltipText}
+            aria-label={tooltipText}
+            aria-expanded={popoverOpen}
+            aria-haspopup="menu"
+            aria-controls={popoverOpen ? popoverId : undefined}
+            disabled={readOnly}
+            onClick={togglePopover}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowDown' && !popoverOpen) {
+                event.preventDefault();
+                openPopoverFromTrigger();
+              }
+            }}
           >
-            <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.35 1.5h4.65a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" />
-          </svg>
-          <span className="wb-workspace-chip-label">{workspaceLabel}</span>
-          <svg
-            className="wb-workspace-chip-chevron"
-            width="12"
-            height="12"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
-          </svg>
-        </button>
-
-        {open && anchorRect && portalTarget ? createPortal(
-          <div
-            ref={panelRef}
-            className="wb-portal-popover wb-portal-popover--workspace"
-            role="dialog"
-            aria-label={isEn ? 'Session Mode workspace' : '会话模式工作区'}
-            data-session-workspace-popover=""
-            style={{ left: anchorRect.left, top: anchorRect.top }}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="wb-portal-popover-head">
-              <span>{isEn ? 'Session Mode workspace' : '会话模式工作区'}</span>
-              <button type="button" className="wb-toolbar-btn" onClick={() => setOpen(false)}>
-                {isEn ? 'Close' : '关闭'}
-              </button>
-            </div>
-            <p className="wb-workspace-popover-desc">
-              {isEn
-                ? 'Determines which preset reports, local datasets, and session working directory are active in Session Mode.'
-                : '决定会话模式报表台加载的预设报表、本地只读数据集与新建会话目录；不会改写画布自身的工作区绑定。'}
-            </p>
-            <label className="wb-workspace-popover-field">
-              <span>{isEn ? 'Active workspace' : '当前工作区'}</span>
-              <select
-                aria-label={isEn ? 'Active workspace' : '当前工作区'}
-                data-session-header-workspace-select=""
-                value={activeWorkspaceId}
-                onChange={(event) => {
-                  const next = event.currentTarget.value;
-                  setSessionModeWorkspace(next || null);
-                  setOpen(false);
-                }}
-              >
-                <option value="">{isEn ? 'Unbound workspace' : '未绑定工作区'}</option>
-                {workspaces.map((ws) => (
-                  <option key={ws.workspaceId} value={ws.workspaceId}>
-                    {ws.title || ws.workspaceId}
-                  </option>
-                ))}
-                {!hasCurrentInList ? (
-                  <option value={activeWorkspaceId}>{activeTitle}</option>
-                ) : null}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="wb-toolbar-btn wb-workspace-popover-create"
-              data-session-workspace-create=""
-              onClick={() => {
-                setOpen(false);
-                useWorkbench.getState().openWorkspaceInitPrompt({
-                  mode: 'onboarding',
-                  command: 'workspace-onboarding',
-                  reason: '新建一个本地工作区目录或选择已有本地目录，并在会话模式加载其预设报表。',
-                });
-              }}
+            <svg
+              className="wb-workspace-chip-icon"
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
             >
-              {isEn ? '+ Create or select local workspace' : '+ 建立或选择本地工作区'}
-            </button>
-          </div>,
-          portalTarget,
-        ) : null}
-      </div>
+              <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.35 1.5h4.65a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" />
+            </svg>
+            <span className="wb-workspace-chip-label">{workspaceLabel}</span>
+            <svg
+              className="wb-workspace-chip-chevron"
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
+            </svg>
+          </button>
 
-      <span
-        className="wb-session-pack-pill"
-        data-session-header-pack-pill=""
-        data-session-preset-count={domainReportPresets.length}
-      >
-        {packSummaryLabel}
-      </span>
+          <WorkspaceListPopover
+            open={popoverOpen}
+            locale={locale}
+            triggerRef={triggerRef}
+            portalTarget={portalTarget}
+            coords={anchorCoords}
+            id={popoverId}
+            popoverDataAttr="session"
+            title={isEn ? 'Workspace scope' : '工作区视角'}
+            description={isEn
+              ? 'Determines which preset reports, local datasets, and session working directory are active in Session Mode; does not alter individual canvas bindings.'
+              : '决定会话模式报表台加载的预设报表、本地只读数据集与新建会话目录；不会改写画布自身的工作区绑定。'}
+            listAriaLabel={isEn ? 'Workspace scope options' : '工作区视角列表'}
+            emptyOptionLabel={isEn ? 'All workspaces' : '全部工作区'}
+            activeValue={activeWorkspaceId}
+            workspaces={workspaces}
+            fallbackActiveLabel={activeTitle}
+            createLabel={isEn ? '+ Create or select local workspace' : '+ 建立或选择本地工作区'}
+            createDataAttr="session"
+            onSelect={(next) => {
+              setSessionModeWorkspace(next || null);
+            }}
+            onCreate={() => {
+              useWorkbench.getState().openWorkspaceInitPrompt({
+                mode: 'onboarding',
+                command: 'workspace-onboarding',
+                reason: isEn
+                  ? 'Create a local workspace directory or select an existing one to load its preset reports in Session Mode.'
+                  : '新建一个本地工作区目录或选择已有本地目录，并在会话模式加载其预设报表。',
+              });
+            }}
+            onClose={handleClose}
+          />
+        </div>
+      ) : null}
 
-      {stageSlice.analysisIndexes.length > 0 ? (() => {
-        const staleCount = stageSlice.analysisIndexes.filter((idx) => idx.stale || !idx.available).length;
-        return (
-          <span
-            className={`wb-session-index-pill${staleCount > 0 ? ' is-stale' : ''}`}
-            data-session-header-index-pill=""
-            data-session-index-stale={staleCount > 0 ? 'true' : 'false'}
-          >
-            {staleCount > 0
-              ? (isEn ? 'Index stale' : '索引待更新')
-              : (isEn ? `${stageSlice.analysisIndexes.length} index` : `分析索引 (${stageSlice.analysisIndexes.length})`)}
-          </span>
-        );
-      })() : null}
+      {packSummaryLabel ? (
+        <span
+          className="wb-session-pack-pill"
+          data-session-header-pack-pill=""
+          data-session-preset-count={domainReportPresets.length}
+        >
+          {packSummaryLabel}
+        </span>
+      ) : null}
     </div>
   );
 }
