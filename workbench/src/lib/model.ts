@@ -1030,7 +1030,11 @@ function isMarkdownTableSeparatorLine(line: string): boolean {
 }
 
 /** Concise plain-text summary for a Markdown table in compact card previews. */
-export function summarizeMarkdownTable(headers: readonly string[], rowCount: number): string {
+export function summarizeMarkdownTable(
+  headers: readonly string[],
+  rowCount: number,
+  locale: 'zh' | 'en' = 'zh',
+): string {
   const cleanHeaders = headers
     .map(cell => stripInlineMarkdown(cell))
     .filter(Boolean);
@@ -1038,13 +1042,20 @@ export function summarizeMarkdownTable(headers: readonly string[], rowCount: num
   const headerPreview = cleanHeaders.length > maxCols
     ? `${cleanHeaders.slice(0, maxCols).join(' / ')} …`
     : cleanHeaders.join(' / ');
+  if (locale === 'en') {
+    const rowsText = rowCount === 1 ? '1 row' : `${rowCount} rows`;
+    if (headerPreview && rowCount > 0) return `Table (${headerPreview}, ${rowsText})`;
+    if (headerPreview) return `Table (${headerPreview})`;
+    if (rowCount > 0) return `Table (${rowsText})`;
+    return 'Table';
+  }
   if (headerPreview && rowCount > 0) return `表格（${headerPreview}，共 ${rowCount} 行）`;
   if (headerPreview) return `表格（${headerPreview}）`;
   if (rowCount > 0) return `表格（共 ${rowCount} 行）`;
   return '表格';
 }
 
-function replaceMarkdownTablesWithSummaries(value: string): string {
+function replaceMarkdownTablesWithSummaries(value: string, locale: 'zh' | 'en' = 'zh'): string {
   if (!value.includes('|')) return value;
   const lines = value.split(/\r?\n/);
   const out: string[] = [];
@@ -1078,7 +1089,7 @@ function replaceMarkdownTablesWithSummaries(value: string): string {
         if (!isMarkdownTableSeparatorLine(bodyLine)) rowCount += 1;
         j += 1;
       }
-      out.push(summarizeMarkdownTable(headers, rowCount));
+      out.push(summarizeMarkdownTable(headers, rowCount, locale));
       i = j;
       continue;
     }
@@ -1095,8 +1106,8 @@ function replaceMarkdownTablesWithSummaries(value: string): string {
   return out.join('\n');
 }
 
-export function stripMarkdown(value: string): string {
-  return replaceMarkdownTablesWithSummaries(value)
+export function stripMarkdown(value: string, locale: 'zh' | 'en' = 'zh'): string {
+  return replaceMarkdownTablesWithSummaries(value, locale)
     .replace(/^[ \t]*(?:`{3,}|~{3,})[^\r\n]*$/gm, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')

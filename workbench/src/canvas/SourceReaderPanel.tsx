@@ -10,6 +10,8 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
+import { shouldDismissInspectorOnEscape } from '../lib/a11y.ts';
+import { getCanvasCopy, localizeMaterialKindLabel, localizeSourceOrigin } from '../lib/canvas-i18n.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import type { MaterialsHost } from '../lib/materials/host.ts';
 import {
@@ -80,11 +82,9 @@ export function computeSourceVersionDrift(input: {
 export function resolveSourceOriginLabel(
   origin: MaterialSourceOrigin | undefined,
   workspacePathStatus?: WorkbenchNode['data']['workspacePathStatus'],
+  locale: 'zh' | 'en' = 'zh',
 ): string {
-  if (workspacePathStatus === 'missing') return '路径失效';
-  if (origin === 'workspace-ref') return '工作区引用';
-  if (origin === 'imported-copy') return '导入副本';
-  return '仅本地预览';
+  return localizeSourceOrigin(origin, workspacePathStatus, locale);
 }
 
 interface ErrorBoundaryProps {
@@ -127,6 +127,7 @@ export interface SourceReaderPanelProps {
   mode: SourceReaderMode;
   highlight: SourceHighlightTarget | null;
   width?: number;
+  overlay?: boolean;
   projectId?: string | null;
   readOnly?: boolean;
   workspaceId?: string | null;
@@ -144,6 +145,7 @@ export function SourceReaderPanel({
   mode,
   highlight,
   width = 480,
+  overlay = false,
   projectId: projectIdProp,
   readOnly: readOnlyProp,
   workspaceId,
@@ -156,6 +158,8 @@ export function SourceReaderPanel({
   onClearHighlight,
 }: SourceReaderPanelProps) {
   const theme = useWorkbench((state) => state.theme);
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale).sourceReader;
   const storeReadOnly = useWorkbench((state) => state.readOnly);
   const presentation = useWorkbench((state) => state.presentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
@@ -328,22 +332,18 @@ export function SourceReaderPanel({
     return undefined;
   }, [mode, root]);
 
-  // Esc in drawer mode closes reader cleanly when not typing in an input.
+  // Esc in drawer mode closes reader cleanly when not typing in an input or nested dialog.
   useEffect(() => {
     if (mode !== 'drawer') return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing) return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
-        return;
-      }
+      if (!shouldDismissInspectorOnEscape(event, root ?? null)) return;
       event.preventDefault();
       event.stopPropagation();
       onClose();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [mode, onClose]);
+  }, [mode, onClose, root]);
 
   // Live workspace disk probe & refresh when opening a workspace-ref or disk-backed imported-copy.
   useEffect(() => {
@@ -549,7 +549,8 @@ export function SourceReaderPanel({
   }, [highlight]);
 
   const viewMode: MaterialViewMode = mode === 'fullscreen' ? 'fullscreen' : 'expanded';
-  const originLabel = resolveSourceOriginLabel(targetDescriptor.sourceOrigin, node.data.workspacePathStatus);
+  const originLabel = resolveSourceOriginLabel(targetDescriptor.sourceOrigin, node.data.workspacePathStatus, locale);
+  const pluginBadgeLabel = localizeMaterialKindLabel(resolvedPlugin.kind, resolvedPlugin.label, locale);
 
   const renderChildEntry = (entry: MaterialEntry, options?: { viewMode?: MaterialViewMode; paused?: boolean }) => {
     const childKind = defaultMaterialRegistry.classify({
@@ -584,10 +585,10 @@ export function SourceReaderPanel({
         anchor: highlight.anchor,
       });
       return (
-        <section className="wb-reader-snapshot-panel" data-reader-snapshot-panel="" aria-label="原摘录冻结快照">
+        <section className="wb-reader-snapshot-panel" data-reader-snapshot-panel="" aria-label={copy.snapshotTitle}>
           <div className="wb-reader-snapshot-head">
             <div>
-              <strong>原摘录冻结快照</strong>
+              <strong>{copy.snapshotTitle}</strong>
               <span className="wb-source-chip wb-tabular">
                 {highlight.filename ?? targetDescriptor.name} · {anchorText}
               </span>
@@ -598,25 +599,27 @@ export function SourceReaderPanel({
               data-reader-exit-snapshot=""
               onClick={() => setShowingSnapshot(false)}
             >
-              返回当前原文
+              {copy.backToLive}
             </button>
           </div>
           {highlight.fileVersion ? (
             <div className="wb-reader-snapshot-version wb-tabular">
-              创建时原件指纹：{highlight.fileVersion.slice(0, 16)}
+              {copy.snapshotFingerprint(highlight.fileVersion.slice(0, 16))}
             </div>
           ) : null}
           {highlight.image ? (
             <div className="wb-excerpt-image-frame">
               <img
                 src={highlight.image}
-                alt={`摘自 ${highlight.filename ?? targetDescriptor.name} ${anchorText}`}
+                alt={locale === 'en'
+                  ? `Excerpt from ${highlight.filename ?? targetDescriptor.name} ${anchorText}`
+                  : `摘自 ${highlight.filename ?? targetDescriptor.name} ${anchorText}`}
                 className="wb-material-img"
               />
             </div>
           ) : (
             <blockquote className="wb-reader-snapshot-quote">
-              {highlight.snapshotText || highlight.anchor.quote || '（无冻结文本快照）'}
+              {highlight.snapshotText || highlight.anchor.quote || copy.snapshotEmpty}
             </blockquote>
           )}
         </section>
@@ -742,7 +745,7 @@ export function SourceReaderPanel({
     <>
       <header className="wb-source-reader-head">
         <div className="wb-source-reader-title-group">
-          <span className="wb-source-badge">{resolvedPlugin.label}</span>
+          <span className="wb-source-badge">{pluginBadgeLabel}</span>
           <strong className="wb-source-reader-title" title={activeEntry ? activeEntry.path : targetDescriptor.name}>
             {activeEntry ? activeEntry.path : targetDescriptor.name}
           </strong>
@@ -755,7 +758,7 @@ export function SourceReaderPanel({
           {typeof targetDescriptor.size === 'number' ? (
             <span className="wb-source-meta-inline wb-tabular">{formatByteSize(targetDescriptor.size)}</span>
           ) : null}
-          {refreshing ? <span className="wb-source-meta-inline">同步中…</span> : null}
+          {refreshing ? <span className="wb-source-meta-inline">{copy.syncing}</span> : null}
         </div>
         <div className="wb-source-reader-actions">
           {isFolder && activeEntry ? (
@@ -766,7 +769,7 @@ export function SourceReaderPanel({
                 data-reader-folder-back=""
                 onClick={() => handleSelectEntry(null)}
               >
-                返回目录
+                {copy.backToFolder}
               </button>
               {capabilities.canDetachFolderEntry ? (
                 <button
@@ -775,7 +778,7 @@ export function SourceReaderPanel({
                   data-reader-detach-entry=""
                   onClick={() => handleDetachFolderEntry(activeEntry)}
                 >
-                  拆出为独立引用资料卡
+                  {copy.detachEntry}
                 </button>
               ) : null}
             </>
@@ -784,13 +787,13 @@ export function SourceReaderPanel({
             <label
               className="wb-toolbar-btn wb-reader-file-label"
               data-reader-replace-file=""
-              aria-label="替换为新版文件"
+              aria-label={copy.replaceFile}
             >
-              {replacing ? '替换中…' : '替换为新版文件'}
+              {replacing ? copy.replacing : copy.replaceFile}
               <input
                 type="file"
                 disabled={replacing}
-                aria-label="替换为新版文件"
+                aria-label={copy.replaceFile}
                 className="wb-sr-file-input"
                 onChange={(event) => {
                   const nextFile = event.currentTarget.files?.[0];
@@ -807,7 +810,7 @@ export function SourceReaderPanel({
               data-reader-open-system=""
               onClick={() => { void handleOpenSystemApp(); }}
             >
-              用系统默认应用打开
+              {copy.openSystemApp}
             </button>
           ) : null}
           {mode === 'drawer' && onToggleExpand ? (
@@ -818,7 +821,7 @@ export function SourceReaderPanel({
               aria-expanded={expanded}
               onClick={onToggleExpand}
             >
-              {expanded ? '收窄' : '加宽'}
+              {expanded ? copy.narrow : copy.widen}
             </button>
           ) : null}
           <button
@@ -826,19 +829,19 @@ export function SourceReaderPanel({
             type="button"
             className="wb-toolbar-btn"
             data-reader-toggle-fullscreen=""
-            aria-label={mode === 'fullscreen' ? '退出全屏回到抽屉' : '全屏阅读'}
+            aria-label={mode === 'fullscreen' ? copy.fullscreenAriaExit : copy.fullscreenAriaOpen}
             onClick={() => onSetMode(mode === 'fullscreen' ? 'drawer' : 'fullscreen')}
           >
-            {mode === 'fullscreen' ? '退出全屏' : '全屏'}
+            {mode === 'fullscreen' ? copy.exitFullscreen : copy.fullscreen}
           </button>
           <button
             type="button"
             className="wb-toolbar-btn"
             data-reader-close=""
-            aria-label="关闭资料阅读器"
+            aria-label={copy.closeAria}
             onClick={onClose}
           >
-            关闭
+            {copy.close}
           </button>
         </div>
       </header>
@@ -855,17 +858,17 @@ export function SourceReaderPanel({
                 onClick={() => {
                   setDegradation({
                     code: 'missing',
-                    message: '工作区原文件已移动、重命名或删除，路径已失效。',
+                    message: copy.missingMessage,
                   });
                   setRelocatingPath(true);
                 }}
               >
-                重新定位路径
+                {copy.relocatePath}
               </button>
             ) : null}
             {effectiveLiveVersion ? (
               <span className="wb-source-meta-inline wb-tabular" title={effectiveLiveVersion}>
-                指纹 {effectiveLiveVersion.slice(0, 10)}
+                {copy.hashPrefix} {effectiveLiveVersion.slice(0, 10)}
               </span>
             ) : null}
           </div>
@@ -874,7 +877,7 @@ export function SourceReaderPanel({
 
       {driftState.drifted && highlight ? (
         <div className="wb-reader-drift-banner" role="status" data-reader-version-drift="">
-          <span className="wb-reader-drift-text">原文件已更新，定位可能偏移</span>
+          <span className="wb-reader-drift-text">{copy.driftBanner}</span>
           <div className="wb-reader-drift-actions">
             <button
               type="button"
@@ -882,21 +885,21 @@ export function SourceReaderPanel({
               data-reader-view-snapshot=""
               onClick={() => setShowingSnapshot((prev) => !prev)}
             >
-              {showingSnapshot ? '返回当前原文' : '回看原摘录快照'}
+              {showingSnapshot ? copy.backToLive : copy.viewSnapshot}
             </button>
             <button
               type="button"
               className="wb-toolbar-btn"
               onClick={onClearHighlight}
             >
-              忽略提示
+              {copy.dismiss}
             </button>
           </div>
         </div>
       ) : highlight ? (
         <div className="wb-reader-highlight-bar" data-reader-highlight-bar="">
           <span>
-            已定位回跳：{formatSourceExcerptAnchorLabel({
+            {copy.locatedPrefix}{formatSourceExcerptAnchorLabel({
               kind: highlight.image ? 'pdf-image' : 'source-text',
               sourceKind: highlight.sourceKind,
               filename: highlight.filename,
@@ -905,7 +908,7 @@ export function SourceReaderPanel({
             })}
           </span>
           <button type="button" className="wb-toolbar-btn" onClick={onClearHighlight}>
-            清除定位
+            {copy.clearHighlight}
           </button>
         </div>
       ) : null}
@@ -932,7 +935,7 @@ export function SourceReaderPanel({
         data-reader-node={node.id}
         data-card-fullscreen-dialog=""
         data-theme={theme}
-        aria-label={`资料阅读器全屏：${targetDescriptor.name}`}
+        aria-label={copy.fullscreenAria(targetDescriptor.name)}
         {...({ closedby: 'any' } as Record<string, string>)}
         onCancel={(event) => {
           event.preventDefault();
@@ -971,25 +974,26 @@ export function SourceReaderPanel({
 
   return (
     <aside
-      className={`wb-right-drawer wb-source-reader nodrag nopan${expanded ? ' is-expanded' : ''}${resizing ? ' is-resizing' : ''}`}
+      className={`wb-right-drawer wb-source-reader nodrag nopan${expanded ? ' is-expanded' : ''}${resizing ? ' is-resizing' : ''}${overlay ? ' is-overlay' : ''}`}
       data-source-reader=""
       data-source-reader-mode="drawer"
+      data-reader-overlay={overlay ? 'true' : 'false'}
       data-reader-node={node.id}
-      style={{ flexBasis: width, width }}
-      aria-label={`资料阅读器：${targetDescriptor.name}`}
+      style={overlay ? undefined : { flexBasis: width, width }}
+      aria-label={copy.aria(targetDescriptor.name)}
     >
       {onWidthChange ? (
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖拽调整资料阅读器宽度"
+          aria-label={copy.resizerAria}
           aria-valuemin={360}
           aria-valuemax={960}
           aria-valuenow={Math.round(width)}
           tabIndex={0}
           className="wb-right-drawer-resizer"
           data-drawer-resizer=""
-          title="左右拖拽调宽，双击快速切换加宽/标准"
+          title={copy.resizerTitle}
           onDoubleClick={() => onToggleExpand?.()}
           onKeyDown={(event) => {
             if (event.key === 'ArrowLeft') {

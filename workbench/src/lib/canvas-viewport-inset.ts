@@ -39,6 +39,14 @@ export interface ComputeCanvasSafeRectInput {
 const DEFAULT_EDGE_PAD = 24;
 const DRAWER_RIGHT_GUTTER = 16;
 
+/** Narrow canvas body threshold (ADR-0027 F9): below 760px, drawers float as right-edge overlays. */
+export const INSPECTOR_OVERLAY_BREAKPOINT_PX = 760;
+
+/** True once `.wb-canvas-body` has been measured and is narrower than `760px`. */
+export function isInspectorOverlayWidth(surfaceWidth: number): boolean {
+  return Number.isFinite(surfaceWidth) && surfaceWidth > 0 && surfaceWidth < INSPECTOR_OVERLAY_BREAKPOINT_PX;
+}
+
 export function computeCanvasSafeRect(input: ComputeCanvasSafeRectInput): CanvasSafeRect {
   const pad = DEFAULT_EDGE_PAD;
   const topPad = input.tutorialActive ? 156 : pad;

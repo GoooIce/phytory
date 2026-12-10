@@ -3,13 +3,7 @@ import { updateCanvasProject, useWorkbench } from '../store.ts';
 import { canvasViewEditMatches, canvasViewOrder, editCanvasView, savedCanvasView, uniqueCanvasViewNode, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
-
-const componentLabels: Record<string, string> = {
-  summary: '摘要', table: '表格', chart: '图表', checklist: '清单', source: '引用出处', delivery_brief: '交付证据摘要',
-  kpi_strip: '指标带', ranked_candidates: '候选排序', variable_dictionary: '变量字典', extension: '扩展块',
-  criterion: '判据', quote: '原文', reading: '读数', answer: '回答',
-  figure: '图形', status: '状态', preset: '研究组件',
-};
+import { getCanvasCopy, localizeComposedBlockKind } from '../lib/canvas-i18n.ts';
 
 export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: string; view: SavedCanvasView; node?: WorkbenchNode }) {
   const storeNode = useWorkbench(state => uniqueCanvasViewNode(state.nodes, nodeId));
@@ -17,6 +11,8 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
   const presentation = useWorkbench(state => state.presentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const projectId = useWorkbench(state => state.projectId);
+  const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale);
   const targetNode = node ?? storeNode;
   const writable = targetNode
     ? resolveNodeActionCapabilities(targetNode, {
@@ -47,7 +43,7 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
     if (busy.current) return;
     if (before.source !== 'project' || before.projectId !== view.projectId || !beforeCanEdit
       || !current || !canvasViewEditMatches(current, expected, Boolean(change.move))) {
-      setError('视图已变化，请重新选择。'); return;
+      setError(copy.composed.changedError); return;
     }
     busy.current = true;
     setError('');
@@ -74,28 +70,28 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
         [order[from], order[to]] = [order[to], order[from]];
         return editCanvasView(graph, nodeId, { order }, expected);
       });
-      if (!written) setError('视图已变化，请重新选择。');
+      if (!written) setError(copy.composed.changedError);
       else if (change.hide && useWorkbench.getState().projectId === view.projectId) useWorkbench.getState().focusNode(view.ownerNodeId);
     } catch {
-      setError('无法保存组合视图的布局。');
+      setError(copy.composed.saveError);
     } finally {
       busy.current = false;
       setSaving(false);
     }
   }
-  return <section className="wb-drawer-composed-controls nodrag nopan" data-drawer-composed-controls="" aria-label="组合视图区块顺序" onClick={event => event.stopPropagation()}>
-    <h4 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 600 }}>组合视图布局与区块顺序</h4>
-    <ol aria-label="组件顺序" style={{ display: 'grid', gap: 6, paddingLeft: 18, margin: '0 0 10px' }}>
+  return <section className="wb-drawer-composed-controls nodrag nopan" data-drawer-composed-controls="" aria-label={copy.composed.controlsAria} onClick={event => event.stopPropagation()}>
+    <h4 style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 600 }}>{copy.composed.controlsHeading}</h4>
+    <ol aria-label={copy.composed.controlsListAria} style={{ display: 'grid', gap: 6, paddingLeft: 18, margin: '0 0 10px' }}>
       {items.map((item, index) => <li key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <span style={{ flex: 1 }}>{item.title || componentLabels[item.kind] || item.kind} {index + 1}</span>
+        <span style={{ flex: 1 }}>{item.title || localizeComposedBlockKind(item.kind, locale)} {index + 1}</span>
         <button type="button" className="wb-toolbar-btn" disabled={saving || index === 0}
-          data-view-move-up={item.id} onClick={() => void save({ move: { id: item.id, offset: -1 } })}>前移</button>
+          data-view-move-up={item.id} onClick={() => void save({ move: { id: item.id, offset: -1 } })}>{copy.composed.moveUp}</button>
         <button type="button" className="wb-toolbar-btn" disabled={saving || index === items.length - 1}
-          data-view-move-down={item.id} onClick={() => void save({ move: { id: item.id, offset: 1 } })}>后移</button>
+          data-view-move-down={item.id} onClick={() => void save({ move: { id: item.id, offset: 1 } })}>{copy.composed.moveDown}</button>
       </li>)}
     </ol>
     <button type="button" className="wb-toolbar-btn" data-hide-composed-view="" disabled={saving}
-      onClick={() => void save({ hide: true })}>撤下视图</button>
+      onClick={() => void save({ hide: true })}>{copy.composed.hideView}</button>
     {error && <p role="alert">{error}</p>}
   </section>;
 }

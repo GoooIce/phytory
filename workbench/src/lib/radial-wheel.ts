@@ -21,6 +21,17 @@ export const RADIAL_WHEEL_ACTIONS: ReadonlyArray<RadialWheelAction> = [
   { id: 'import', label: '引用资料', icon: 'paperclip', tone: 'research' },
 ];
 
+export const RADIAL_WHEEL_ACTIONS_EN: ReadonlyArray<RadialWheelAction> = [
+  { id: 'root', label: 'Thought', icon: 'spark', tone: 'research' },
+  { id: 'note', label: 'Note', icon: 'sticky', tone: 'note' },
+  { id: 'frame', label: 'Frame', icon: 'frame', tone: 'frame' },
+  { id: 'import', label: 'Sources', icon: 'paperclip', tone: 'research' },
+];
+
+export function getRadialWheelActions(locale: 'zh' | 'en' = 'zh'): ReadonlyArray<RadialWheelAction> {
+  return locale === 'en' ? RADIAL_WHEEL_ACTIONS_EN : RADIAL_WHEEL_ACTIONS;
+}
+
 export interface RadialWheelAnchor {
   x: number;
   y: number;

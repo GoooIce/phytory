@@ -13,6 +13,7 @@ import {
 import { buildSourceHighlightFromExcerpt, readSourceExcerptProvenance } from '../lib/research-excerpt.ts';
 import type { ResearchMaterialSnapshot } from '../lib/research-material-snapshot.ts';
 import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { useWorkbench } from '../store.ts';
 
 /** Focus and select an upstream canvas node from the provenance panel. */
@@ -123,20 +124,28 @@ function formatMaterialRangeNote(material: Extract<ResearchMaterialSnapshot, { k
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-function strategyBadgeLabel(strategyKind: 'continue' | 'fork' | 'create', hasInputs: boolean): { text: string; tone: 'carry' | 'citation' | 'neutral' } {
-  if (strategyKind === 'continue') return { text: '会话延续 · 续聊', tone: 'carry' };
-  if (strategyKind === 'fork') return { text: '会话延续 · 分叉', tone: 'carry' };
-  if (hasInputs) return { text: '输出引用', tone: 'citation' };
-  return { text: '独立提问', tone: 'neutral' };
+function strategyBadgeLabel(
+  strategyKind: 'continue' | 'fork' | 'create',
+  hasInputs: boolean,
+  locale: 'zh' | 'en',
+): { text: string; tone: 'carry' | 'citation' | 'neutral' } {
+  const p = getCanvasCopy(locale).provenance;
+  if (strategyKind === 'continue') return { text: p.strategyContinue, tone: 'carry' };
+  if (strategyKind === 'fork') return { text: p.strategyFork, tone: 'carry' };
+  if (hasInputs) return { text: p.strategyCitation, tone: 'citation' };
+  return { text: p.strategyStandalone, tone: 'neutral' };
 }
 
 /**
  * Independent, always-visible deterministic provenance section in CanvasRightDrawer (ADR-0012 §3 / Ticket #111).
  * Strictly separates Layer 1 (frozen deterministic input snapshot) from Layer 2 (host JSONL tool-read receipts),
  * completely decoupled from model-authored inline citations.
+ * When both layers are empty (standalone / legacy turns), collapses into a single compact status line (ADR-0027 F12).
  */
 export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
   const nodes = useWorkbench(state => state.nodes);
+  const locale = useWorkbench(state => state.locale);
+  const p = getCanvasCopy(locale).provenance;
   const requestAnchor = useMemo(
     () => (node.data.canvasAnswer?.requestNodeId
       ? nodes.find(item => item.id === node.data.canvasAnswer?.requestNodeId)
@@ -231,8 +240,8 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
   );
 
   const modeBadge = provenance
-    ? strategyBadgeLabel(provenance.strategyKind, hasAnyInputs)
-    : (legacySendSnapshot ? { text: '历史快照', tone: 'neutral' as const } : null);
+    ? strategyBadgeLabel(provenance.strategyKind, hasAnyInputs, locale)
+    : (legacySendSnapshot ? { text: p.strategyLegacy, tone: 'neutral' as const } : null);
 
   const receiptEntries = useMemo(() => receipt?.entries ?? [], [receipt]);
   const receiptGroups = useMemo(() => {
@@ -263,15 +272,41 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
   const isRunning = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
   const convention = legacySendSnapshot?.convention ?? null;
+  const bothEmpty = !hasAnyInputs && !convention && receiptEntries.length === 0;
+
+  if (bothEmpty) {
+    const compactText = isRunning && !receipt
+      ? p.compactRunning
+      : !provenance
+        ? p.compactNoRecord
+        : p.compactEmpty;
+    return (
+      <section
+        className="wb-drawer-section wb-provenance-panel is-compact-empty"
+        data-drawer-provenance-panel=""
+        data-provenance-compact-empty="true"
+        aria-label={p.aria}
+      >
+        <div className="wb-provenance-compact-line" data-provenance-no-tool-reads="">
+          <span>{compactText}</span>
+          {modeBadge ? (
+            <span className={`wb-provenance-mode-badge is-${modeBadge.tone}`} data-provenance-mode={modeBadge.tone}>
+              {modeBadge.text}
+            </span>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section
       className="wb-drawer-section wb-provenance-panel"
       data-drawer-provenance-panel=""
-      aria-label="来源与实读回执"
+      aria-label={p.aria}
     >
       <div className="wb-drawer-section-head">
-        <div className="wb-drawer-section-title wb-provenance-heading">来源与实读回执</div>
+        <div className="wb-drawer-section-title wb-provenance-heading">{p.title}</div>
         {modeBadge ? (
           <span className={`wb-provenance-mode-badge is-${modeBadge.tone}`} data-provenance-mode={modeBadge.tone}>
             {modeBadge.text}
@@ -282,21 +317,21 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
       {/* Layer 1: Deterministic Frozen Input Snapshot */}
       <div className="wb-provenance-block" data-provenance-input-snapshot="">
         <div className="wb-provenance-subhead">
-          <span>本轮输入快照</span>
+          <span>{p.inputSnapshot}</span>
           {provenance?.capturedAt ? (
-            <span className="wb-provenance-meta-mono wb-tabular">冻结于发送前</span>
+            <span className="wb-provenance-meta-mono wb-tabular">{p.frozenBeforeSend}</span>
           ) : null}
         </div>
 
         {!provenance && !hasAnyInputs ? (
-          <div className="wb-provenance-empty">未记录本轮输入快照（历史节点或独立提问）</div>
+          <div className="wb-provenance-empty">{p.noInputRecorded}</div>
         ) : !hasAnyInputs ? (
-          <div className="wb-provenance-empty">本轮无上游节点或引用资料输入</div>
+          <div className="wb-provenance-empty">{p.noUpstreamInput}</div>
         ) : (
           <div className="wb-provenance-groups">
             {carryParent ? (
               <div className="wb-provenance-group" data-provenance-carry-parent="">
-                <div className="wb-provenance-group-label">延续的父会话</div>
+                <div className="wb-provenance-group-label">{p.carryParentGroup}</div>
                 <div className="wb-provenance-row">
                   {activeNodeById.has(carryParent.nodeId) ? (
                     <button
@@ -311,7 +346,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                         </code>
                       ) : null}
                       <span className="wb-provenance-row-title">{carryParent.title}</span>
-                      <span className="wb-provenance-action-hint">定位节点</span>
+                      <span className="wb-provenance-action-hint">{p.locateNode}</span>
                     </button>
                   ) : (
                     <span className="wb-provenance-row-title is-muted">
@@ -320,12 +355,12 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                           [{carryParent.shortCode}]
                         </code>
                       ) : null}
-                      {carryParent.title}（已移出画布）
+                      {carryParent.title}{p.removedFromCanvas}
                     </span>
                   )}
                   {carryParent.sessionId ? (
                     <div className="wb-provenance-meta-line">
-                      <code className="wb-provenance-code wb-tabular">会话 {carryParent.sessionId}</code>
+                      <code className="wb-provenance-code wb-tabular">{locale === 'en' ? `Session ${carryParent.sessionId}` : `会话 ${carryParent.sessionId}`}</code>
                     </div>
                   ) : null}
                 </div>
@@ -334,7 +369,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
             {citedNodes.length > 0 ? (
               <div className="wb-provenance-group" data-provenance-cited-nodes="">
-                <div className="wb-provenance-group-label">输出引用节点（{citedNodes.length}）</div>
+                <div className="wb-provenance-group-label">{p.citedNodesGroup(citedNodes.length)}</div>
                 <ul className="wb-provenance-list">
                   {citedNodes.map(item => {
                     const liveExists = activeNodeById.has(item.nodeId);
@@ -354,7 +389,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                               </code>
                             ) : null}
                             <span className="wb-provenance-row-title">{item.title}</span>
-                            <span className="wb-provenance-action-hint">定位节点</span>
+                            <span className="wb-provenance-action-hint">{p.locateNode}</span>
                           </button>
                         ) : (
                           <span className="wb-provenance-row-title is-muted">
@@ -363,7 +398,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                                 [{code}]
                               </code>
                             ) : null}
-                            {item.title}（已移出画布）
+                            {item.title}{p.removedFromCanvas}
                           </span>
                         )}
                         {item.artifactPaths && item.artifactPaths.length > 0 ? (
@@ -384,7 +419,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
             {fileMaterials.length > 0 ? (
               <div className="wb-provenance-group" data-provenance-materials="">
-                <div className="wb-provenance-group-label">引用资料（{fileMaterials.length}）</div>
+                <div className="wb-provenance-group-label">{p.materialsGroup(fileMaterials.length)}</div>
                 <ul className="wb-provenance-list">
                   {fileMaterials.map(mat => {
                     const liveFile = activeNodeById.get(mat.nodeId);
@@ -415,7 +450,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                               </code>
                             ) : null}
                             <span className="wb-provenance-row-title">{mat.name}</span>
-                            <span className="wb-provenance-action-hint">阅读器打开</span>
+                            <span className="wb-provenance-action-hint">{p.openInReader}</span>
                           </button>
                         ) : (
                           <span className="wb-provenance-row-title is-muted">
@@ -424,7 +459,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                                 [{code}]
                               </code>
                             ) : null}
-                            {mat.name}（未挂载）
+                            {mat.name}{p.unmounted}
                           </span>
                         )}
                         <div className="wb-provenance-meta-line">
@@ -449,7 +484,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
             {excerptMaterials.length > 0 ? (
               <div className="wb-provenance-group" data-provenance-excerpts="">
-                <div className="wb-provenance-group-label">资料摘录（{excerptMaterials.length}）</div>
+                <div className="wb-provenance-group-label">{p.excerptsGroup(excerptMaterials.length)}</div>
                 <ul className="wb-provenance-list">
                   {excerptMaterials.map(mat => {
                     const parsedExc = readSourceExcerptProvenance(mat.provenance);
@@ -474,9 +509,9 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                                 [{code}]
                               </code>
                             ) : null}
-                            <span className="wb-provenance-row-title">{snippet || '资料摘录'}</span>
+                            <span className="wb-provenance-row-title">{snippet || (locale === 'en' ? 'Source excerpt' : '资料摘录')}</span>
                             <span className="wb-provenance-action-hint">
-                              {canOpenReader ? '阅读器定位' : '定位摘录'}
+                              {canOpenReader ? p.locateInReader : p.locateExcerpt}
                             </span>
                           </button>
                         ) : (
@@ -486,7 +521,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                                 [{code}]
                               </code>
                             ) : null}
-                            {snippet || '资料摘录'}
+                            {snippet || (locale === 'en' ? 'Source excerpt' : '资料摘录')}
                           </span>
                         )}
                         <div className="wb-provenance-meta-text">{anchorNote}</div>
@@ -504,7 +539,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
             {inlineMentions.length > 0 ? (
               <div className="wb-provenance-group" data-provenance-inline-mentions="">
-                <div className="wb-provenance-group-label">正文行内 @path（{inlineMentions.length}）</div>
+                <div className="wb-provenance-group-label">{p.inlineMentionsGroup(inlineMentions.length)}</div>
                 <ul className="wb-provenance-list">
                   {inlineMentions.map(item => {
                     const liveMounted = (item.mountedNodeId ? activeNodeById.get(item.mountedNodeId) : undefined)
@@ -527,7 +562,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                               </code>
                             ) : null}
                             <code className="wb-provenance-code wb-tabular">{displayPath}</code>
-                            <span className="wb-provenance-action-hint">阅读器打开</span>
+                            <span className="wb-provenance-action-hint">{p.openInReader}</span>
                           </button>
                         ) : (
                           <div className="wb-provenance-meta-line">
@@ -537,7 +572,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                               </code>
                             ) : null}
                             <code className="wb-provenance-code wb-tabular">{displayPath}</code>
-                            <span className="wb-provenance-meta-text">未挂载画布</span>
+                            <span className="wb-provenance-meta-text">{p.unmountedCanvas}</span>
                           </div>
                         )}
                         {shortVer ? (
@@ -556,7 +591,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
         {convention ? (
           <details className="wb-provenance-convention" data-provenance-convention="">
-            <summary>工作区约定 · 第 {convention.version} 版</summary>
+            <summary>{p.conventionSummary(convention.version)}</summary>
             <pre className="wb-provenance-convention-text">{convention.text}</pre>
           </details>
         ) : null}
@@ -565,16 +600,16 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
       {/* Layer 2: Deterministic Host JSONL Tool-Read Receipts */}
       <div className="wb-provenance-block" data-provenance-tool-receipts="">
         <div className="wb-provenance-subhead">
-          <span>工具实读回执</span>
+          <span>{p.toolReceipts}</span>
           {receiptEntries.length > 0 ? (
             <span className="wb-provenance-meta-mono wb-tabular">
               {[
-                receiptGroups.okFileReads > 0 ? `已实读 ${receiptGroups.okFileReads}` : '',
-                receiptGroups.commands.length > 0 ? `命令 ${receiptGroups.commands.length}` : '',
-                receiptGroups.writes.length > 0 ? `写入 ${receiptGroups.writes.length}` : '',
-                receiptGroups.evidences.length > 0 ? `证据 ${receiptGroups.evidences.length}` : '',
-                receiptGroups.mcpReads.length > 0 ? `外部查库 ${receiptGroups.mcpReads.length}` : '',
-                receiptGroups.errorCount > 0 ? `失败 ${receiptGroups.errorCount}` : '',
+                receiptGroups.okFileReads > 0 ? (locale === 'en' ? `Read ${receiptGroups.okFileReads}` : `已实读 ${receiptGroups.okFileReads}`) : '',
+                receiptGroups.commands.length > 0 ? (locale === 'en' ? `Cmd ${receiptGroups.commands.length}` : `命令 ${receiptGroups.commands.length}`) : '',
+                receiptGroups.writes.length > 0 ? (locale === 'en' ? `Write ${receiptGroups.writes.length}` : `写入 ${receiptGroups.writes.length}`) : '',
+                receiptGroups.evidences.length > 0 ? (locale === 'en' ? `Evidence ${receiptGroups.evidences.length}` : `证据 ${receiptGroups.evidences.length}`) : '',
+                receiptGroups.mcpReads.length > 0 ? (locale === 'en' ? `Lookup ${receiptGroups.mcpReads.length}` : `外部查库 ${receiptGroups.mcpReads.length}`) : '',
+                receiptGroups.errorCount > 0 ? (locale === 'en' ? `Err ${receiptGroups.errorCount}` : `失败 ${receiptGroups.errorCount}`) : '',
               ].filter(Boolean).join(' · ')}
             </span>
           ) : null}
@@ -582,15 +617,13 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
         {receiptEntries.length === 0 ? (
           <div className="wb-provenance-empty" data-provenance-no-tool-reads="">
-            {isRunning && !receipt
-              ? '回合执行中，完成后写入宿主工具实读回执'
-              : '本回合未执行工具实读'}
+            {isRunning && !receipt ? p.noToolReadsRunning : p.noToolReads}
           </div>
         ) : (
           <div className="wb-provenance-groups">
             {receiptGroups.fileReads.length > 0 ? (
               <div className="wb-provenance-group" data-receipt-group="file-read">
-                <div className="wb-provenance-group-label">实际读取文件（{receiptGroups.fileReads.length}）</div>
+                <div className="wb-provenance-group-label">{p.fileReadsGroup(receiptGroups.fileReads.length)}</div>
                 <ul className="wb-provenance-list">
                   {receiptGroups.fileReads.map(entry => {
                     const lineBadge = formatRangeBadge('L', entry.lineRange);
@@ -602,7 +635,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                         <div className="wb-provenance-receipt-head">
                           <code className="wb-provenance-tool-tag">{entry.tool}</code>
                           <span className={`wb-provenance-status-pill is-${entry.status}`}>
-                            {entry.status === 'ok' ? '已实读' : '失败'}
+                            {entry.status === 'ok' ? p.statusRead : p.statusError}
                           </span>
                           {lineBadge ? <code className="wb-provenance-range wb-tabular">{lineBadge}</code> : null}
                           {pageBadge ? <code className="wb-provenance-range wb-tabular">{pageBadge}</code> : null}
@@ -616,7 +649,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                               onClick={() => { navigateProvenanceReceiptFile(entry); }}
                             >
                               <code className="wb-provenance-code wb-tabular">{entry.path}</code>
-                              <span className="wb-provenance-action-hint">阅读器打开</span>
+                              <span className="wb-provenance-action-hint">{p.openInReader}</span>
                             </button>
                           ) : (
                             <code className="wb-provenance-code wb-tabular">{entry.path}</code>
@@ -634,14 +667,14 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
             {receiptGroups.commands.length > 0 ? (
               <div className="wb-provenance-group" data-receipt-group="command">
-                <div className="wb-provenance-group-label">执行脚本与命令（{receiptGroups.commands.length}）</div>
+                <div className="wb-provenance-group-label">{p.commandsGroup(receiptGroups.commands.length)}</div>
                 <ul className="wb-provenance-list">
                   {receiptGroups.commands.map(entry => (
                     <li key={entry.id} className="wb-provenance-receipt-row" data-receipt-status={entry.status}>
                       <div className="wb-provenance-receipt-head">
                         <code className="wb-provenance-tool-tag">{entry.tool}</code>
                         <span className={`wb-provenance-status-pill is-${entry.status}`}>
-                          {entry.status === 'ok' ? '成功' : '失败'}
+                          {entry.status === 'ok' ? p.statusOk : p.statusError}
                         </span>
                       </div>
                       {entry.summary ? (
@@ -658,7 +691,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
             {receiptGroups.writes.length > 0 ? (
               <div className="wb-provenance-group" data-receipt-group="artifact-write">
-                <div className="wb-provenance-group-label">写入工作区产物（{receiptGroups.writes.length}）</div>
+                <div className="wb-provenance-group-label">{p.writesGroup(receiptGroups.writes.length)}</div>
                 <ul className="wb-provenance-list">
                   {receiptGroups.writes.map(entry => {
                     const mounted = entry.path ? findMountedWorkspacePathNode(nodes, entry.path) : undefined;
@@ -668,7 +701,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                         <div className="wb-provenance-receipt-head">
                           <code className="wb-provenance-tool-tag">{entry.tool}</code>
                           <span className={`wb-provenance-status-pill is-${entry.status}`}>
-                            {entry.status === 'ok' ? '已写入' : '失败'}
+                            {entry.status === 'ok' ? p.statusWritten : p.statusError}
                           </span>
                         </div>
                         {entry.path ? (
@@ -680,7 +713,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                               onClick={() => { navigateProvenanceReceiptFile(entry); }}
                             >
                               <code className="wb-provenance-code wb-tabular">{entry.path}</code>
-                              <span className="wb-provenance-action-hint">阅读器打开</span>
+                              <span className="wb-provenance-action-hint">{p.openInReader}</span>
                             </button>
                           ) : (
                             <code className="wb-provenance-code wb-tabular">{entry.path}</code>
@@ -698,14 +731,14 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
             {receiptGroups.evidences.length > 0 ? (
               <div className="wb-provenance-group" data-receipt-group="evidence">
-                <div className="wb-provenance-group-label">结构化证据记录（{receiptGroups.evidences.length}）</div>
+                <div className="wb-provenance-group-label">{p.evidencesGroup(receiptGroups.evidences.length)}</div>
                 <ul className="wb-provenance-list">
                   {receiptGroups.evidences.map(entry => (
                     <li key={entry.id} className="wb-provenance-receipt-row" data-receipt-status={entry.status}>
                       <div className="wb-provenance-receipt-head">
                         <code className="wb-provenance-tool-tag">{entry.tool}</code>
                         <span className={`wb-provenance-status-pill is-${entry.status}`}>
-                          {entry.status === 'ok' ? '已提交' : '失败'}
+                          {entry.status === 'ok' ? p.statusSubmitted : p.statusError}
                         </span>
                         {entry.evidenceRecordId ? (
                           <code className="wb-provenance-range wb-tabular">{entry.evidenceRecordId}</code>
@@ -725,7 +758,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
 
             {receiptGroups.mcpReads.length > 0 ? (
               <div className="wb-provenance-group" data-receipt-group="mcp-read">
-                <div className="wb-provenance-group-label">外部查库（非存证 · {receiptGroups.mcpReads.length}）</div>
+                <div className="wb-provenance-group-label">{p.mcpReadsGroup(receiptGroups.mcpReads.length)}</div>
                 <ul className="wb-provenance-list">
                   {receiptGroups.mcpReads.map(entry => (
                     <li
@@ -737,7 +770,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                       <div className="wb-provenance-receipt-head">
                         <code className="wb-provenance-tool-tag">{entry.tool}</code>
                         <span className={`wb-provenance-status-pill is-${entry.status}`}>
-                          {entry.status === 'ok' ? '已查库' : '失败'}
+                          {entry.status === 'ok' ? p.statusLookedUp : p.statusError}
                         </span>
                         <code className="wb-provenance-range">external / not_evidence</code>
                       </div>

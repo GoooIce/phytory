@@ -36,8 +36,54 @@ export function pickZoomTier(zoom: number, current: unknown = 'work'): ZoomTier 
   return computeNextZoomTier(current, zoom);
 }
 
-export function tierLabel(tier: ZoomTier): string {
-  return normalizeLegacyZoomTier(tier) === 'work' ? '工作' : '概览';
+export function tierLabel(tier: ZoomTier, locale: 'zh' | 'en' = 'zh'): string {
+  const isWork = normalizeLegacyZoomTier(tier) === 'work';
+  if (locale === 'en') return isWork ? 'Work' : 'Overview';
+  return isWork ? '工作' : '概览';
+}
+
+export interface ZoomViewportState {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface PendingZoomTarget {
+  viewport: ZoomViewportState;
+  expiresAt: number;
+}
+
+/**
+ * Pick the base viewport for a stepped zoom-button click so rapid clicks during a
+ * React Flow animation accumulate cleanly instead of overwriting each other.
+ */
+export function resolveRapidZoomBase(
+  liveViewport: ZoomViewportState,
+  pendingTarget: PendingZoomTarget | null,
+  nowMs: number,
+): ZoomViewportState {
+  if (pendingTarget !== null && nowMs < pendingTarget.expiresAt) {
+    return pendingTarget.viewport;
+  }
+  return liveViewport;
+}
+
+/**
+ * Compute the next centered viewport for a discrete zoom step (`factor > 1` zoom in, `< 1` zoom out).
+ */
+export function computeSteppedZoomViewport(
+  current: ZoomViewportState,
+  factor: number,
+  center: { cx: number; cy: number },
+): ZoomViewportState {
+  const safeZoom = Number.isFinite(current.zoom) && current.zoom > 0 ? current.zoom : 1;
+  const nextZoom = clampZoom(Number((safeZoom * factor).toFixed(2)));
+  const scale = nextZoom / safeZoom;
+  return {
+    x: center.cx - (center.cx - current.x) * scale,
+    y: center.cy - (center.cy - current.y) * scale,
+    zoom: nextZoom,
+  };
 }
 
 export function projectZoomText(

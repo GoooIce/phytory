@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -24,11 +24,13 @@ import {
   computeDrawerRevealPan,
   computeFitAllViewport,
   computeFocusNodeViewport,
+  isInspectorOverlayWidth,
 } from '../lib/canvas-viewport-inset.ts';
 import { decodeGraph, edgeKind, isContentKind, type WorkbenchEdge, type WorkbenchNode } from '../lib/model.ts';
 import { buildCanvasContextTopology, type CanvasContextTopology } from '../lib/canvas-context-topology.ts';
 import {
   draftContextHighlightToSemanticLineage,
+  resolveLineageHudState,
   resolveSemanticEdgeRole,
   resolveSemanticNodeRole,
   type SemanticLineagePath,
@@ -45,10 +47,14 @@ import {
   clampZoom,
   collectResizedNodeIds,
   computeNextZoomTier,
+  computeSteppedZoomViewport,
+  resolveRapidZoomBase,
   shouldBlurCanvasEditorOnTierTransition,
   tierLabel,
+  type PendingZoomTarget,
   type ZoomTier,
 } from '../lib/zoom.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { rememberCanvasCardSize, useWorkbench } from '../store.ts';
 import { workbenchPerf } from '../lib/perf.ts';
 import { CanvasRelationReadingProvider, canvasRelationReadingOwner } from '../evidence/CurrentRelationReading.tsx';
@@ -172,20 +178,22 @@ function EdgeArrowDefs() {
 
 function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
   const tier = useZoomTier();
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale);
   return (
     <article
       className={`wb-node wb-node--folded wb-node--${tier}`}
       data-fold-chain={fold.count}
       data-node-tier={tier}
       role="group"
-      aria-label={`连续追问 ${fold.count} 轮`}
+      aria-label={copy.hud.foldLabel(fold.count)}
     >
       <Handle type="target" position={Position.Left} id="in" isConnectable={false} className="wb-handle wb-handle--anchor wb-handle--anchor-left" />
       {tier === 'overview' ? (
         <OverviewCardShell
           icon="layers"
           tone="fold"
-          title={`连续追问 ${fold.count} 轮`}
+          title={copy.hud.foldLabel(fold.count)}
           trailing={(
             <button
               type="button"
@@ -193,7 +201,7 @@ function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
               data-fold-expand=""
               onClick={event => { event.stopPropagation(); fold.expand(); }}
             >
-              展开
+              {copy.hud.foldExpandShort}
             </button>
           )}
         />
@@ -205,7 +213,7 @@ function FoldChainNodeCard({ fold }: { fold: FoldChainData }) {
           onClick={event => { event.stopPropagation(); fold.expand(); }}
         >
           <Icon name="layers" size={14} />
-          <span>展开 · 连续追问 {fold.count} 轮</span>
+          <span>{copy.hud.foldExpandFull(fold.count)}</span>
         </button>
       )}
       <Handle type="source" position={Position.Right} id="out" isConnectable={false} className="wb-handle wb-handle--anchor wb-handle--anchor-right" />
@@ -377,6 +385,8 @@ function CanvasSurface() {
   const selectedId = useWorkbench((state) => state.selectedId);
   const selectedEdgeId = useWorkbench((state) => state.selectedEdgeId);
   const theme = useWorkbench((state) => state.theme);
+  const locale = useWorkbench((state) => state.locale);
+  const copy = useMemo(() => getCanvasCopy(locale), [locale]);
   const viewport = useWorkbench((state) => state.viewport);
   const restoredViewport = useWorkbench((state) => state.restoredViewport);
   const fitRequest = useWorkbench((state) => state.fitRequest);
@@ -518,6 +528,11 @@ function CanvasSurface() {
   }, [ready, importPrompt, quickSearchOpen, sourceReader, stageBoundaryConfirm, relocateSourceNodeId, resolvePortalRoot]);
   const [fileDragOver, setFileDragOver] = useState(false);
   const [lineageActive, setLineageActive] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const legendControlRef = useRef<HTMLDivElement>(null);
+  const legendToggleRef = useRef<HTMLButtonElement>(null);
+  const legendPopoverId = useId();
+  const pendingZoomRef = useRef<PendingZoomTarget | null>(null);
   const [expandedFoldIds, setExpandedFoldIds] = useState<Set<string>>(() => new Set());
   const [wiring, setWiring] = useState(false);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
@@ -676,25 +691,62 @@ function CanvasSurface() {
       setDrawerState({ nodeId: focusRequest.id, tab: 'evidence' });
     }
   }, [focusRequest, focusHandledNonce, closeSourceReader]);
+  useEffect(() => {
+    setLegendOpen(false);
+  }, [projectId, source]);
+  useEffect(() => {
+    if (nodes.length === 0 && legendOpen) setLegendOpen(false);
+  }, [nodes.length, legendOpen]);
+  useEffect(() => {
+    if (!legendOpen) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      const container = legendControlRef.current;
+      if (container && event.composedPath().includes(container)) return;
+      setLegendOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setLegendOpen(false);
+      legendToggleRef.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [legendOpen]);
   const drawerOpen = drawerNode !== undefined && !sourceReaderOpen && !presentation;
-  const inspectorMode: 'docked' = 'docked';
-  const inspectorWidth = (drawerOpen || (sourceReaderOpen && sourceReader?.mode === 'drawer')) ? drawerWidth : 0;
+  const inspectorOverlay = isInspectorOverlayWidth(surfaceWidth);
+  const inspectorMode: 'docked' | 'overlay' = inspectorOverlay ? 'overlay' : 'docked';
+  const inspectorWidth = !inspectorOverlay && (drawerOpen || (sourceReaderOpen && sourceReader?.mode === 'drawer'))
+    ? drawerWidth
+    : 0;
   const inspectorWidthRef = useRef(inspectorWidth);
+  const inspectorOverlayRef = useRef(inspectorOverlay);
   useLayoutEffect(() => {
     inspectorWidthRef.current = inspectorWidth;
-  }, [inspectorWidth]);
+    inspectorOverlayRef.current = inspectorOverlay;
+  }, [inspectorWidth, inspectorOverlay]);
 
   const safeRect = useCallback((executionPanelLeft?: number | null) => {
     const wrapperRect = wrapperRef.current?.getBoundingClientRect();
     if (wrapperRect === undefined) return null;
     const bodyRect = bodyRef.current?.getBoundingClientRect() ?? null;
-    const drawerEl = bodyRef.current?.querySelector<HTMLElement>('[data-canvas-right-drawer], [data-source-reader-drawer]');
+    const isOverlay = inspectorOverlayRef.current;
+    const drawerEl = isOverlay
+      ? null
+      : bodyRef.current?.querySelector<HTMLElement>('[data-canvas-right-drawer], [data-source-reader-drawer]');
     const drawerDomRect = drawerEl?.getBoundingClientRect() ?? null;
-    const domInspectorWidth = Number(bodyRef.current?.dataset.workbenchInspectorWidth ?? 0);
-    const effectiveInspectorWidth = Math.max(
-      inspectorWidthRef.current,
-      Number.isFinite(domInspectorWidth) ? domInspectorWidth : 0,
-    );
+    const domInspectorWidth = isOverlay ? 0 : Number(bodyRef.current?.dataset.workbenchInspectorWidth ?? 0);
+    const effectiveInspectorWidth = isOverlay
+      ? 0
+      : Math.max(
+          inspectorWidthRef.current,
+          Number.isFinite(domInspectorWidth) ? domInspectorWidth : 0,
+        );
     const state = useWorkbench.getState();
     return computeCanvasSafeRect({
       wrapperRect,
@@ -717,18 +769,22 @@ function CanvasSurface() {
     () => (lineageActive && selectedId ? topology.getSemanticLineagePath(selectedId) : null),
     [lineageActive, selectedId, topology],
   );
+  const lineageHud = useMemo(
+    () => resolveLineageHudState({ lineageActive, selectedId, lineage, nodes }),
+    [lineageActive, selectedId, lineage, nodes],
+  );
   // Highlight actual upstream context whenever an unsent draft node is selected (respecting Output Citation single-node cuts).
   const activeContextHighlight = useMemo(
     () => topology.getDraftContextHighlight(selectedNode),
     [selectedNode, topology],
   );
   const effectiveSemanticLineage = useMemo<SemanticLineagePath | null>(() => {
-    if (lineage !== null) return lineage;
+    if (lineage !== null && lineageHud.shouldDimGraph) return lineage;
     if (activeContextHighlight !== null) {
       return draftContextHighlightToSemanticLineage(activeContextHighlight);
     }
     return null;
-  }, [lineage, activeContextHighlight]);
+  }, [lineage, lineageHud.shouldDimGraph, activeContextHighlight]);
   const premiseDriftMap = useMemo(
     () => computePremiseDriftMap(nodes, edges, topology),
     [nodes, edges, topology],
@@ -1032,6 +1088,7 @@ function CanvasSurface() {
       maxZoom: 1,
       paddingFactor: 0.9,
     });
+    pendingZoomRef.current = null;
     await instance.setViewport(next, { duration: 0 });
     syncCssZoom(next.zoom);
     setViewport(next);
@@ -1073,6 +1130,7 @@ function CanvasSurface() {
       isFrame,
       targetZoom,
     });
+    pendingZoomRef.current = null;
     await instance.setViewport(next, { duration: 250 });
     syncCssZoom(next.zoom);
     setViewport(next);
@@ -1396,7 +1454,7 @@ function CanvasSurface() {
           id: noteId,
           position: pos,
           width: NODE_WIDTH,
-          data: { kind: 'note', question: '# 新建便签\n记录观察、口径或待核对线索。' },
+          data: { kind: 'note', question: getCanvasCopy(state.locale).hud.defaultNoteTemplate },
         }],
       })?.nodes[0];
       if (!created) return;
@@ -1523,7 +1581,8 @@ function CanvasSurface() {
     try {
       const batches = await extractDropMaterialBatches(captured);
       if (batches.length === 0) {
-        useWorkbench.getState().notify('info', '没有读到文件。空文件夹可以直接拖到这里。');
+        const dropCopy = getCanvasCopy(useWorkbench.getState().locale);
+        useWorkbench.getState().notify('info', dropCopy.hud.dropNoFiles);
         return;
       }
       const result = await importBatchToCanvas(batches, targetProjectId, flowPos, {
@@ -1538,7 +1597,8 @@ function CanvasSurface() {
       }
       state = useWorkbench.getState();
       if (result.firstId) state.focusNode(result.firstId);
-      state.notify('success', result.count === 1 ? `已添加引用资料 · ${result.label}` : `已添加引用资料 · ${result.count} 个项目`);
+      const dropCopy = getCanvasCopy(state.locale);
+      state.notify('success', result.count === 1 ? dropCopy.hud.addedSourceSingle(result.label) : dropCopy.hud.addedSourceMulti(result.count));
     } catch (error) {
       useWorkbench.getState().notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -1549,24 +1609,24 @@ function CanvasSurface() {
   const adjustZoom = useCallback((factor: number) => {
     const instance = instanceRef.current;
     if (!instance) return;
-    const current = instance.getViewport();
-    const nextZoom = clampZoom(Number((current.zoom * factor).toFixed(2)));
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const base = resolveRapidZoomBase(instance.getViewport(), pendingZoomRef.current, now);
     const rect = wrapperRef.current?.getBoundingClientRect();
-    const cx = rect ? rect.width / 2 : 0;
-    const cy = rect ? rect.height / 2 : 0;
-    const scale = nextZoom / current.zoom;
-    const next = {
-      x: cx - (cx - current.x) * scale,
-      y: cy - (cy - current.y) * scale,
-      zoom: nextZoom,
-    };
+    const next = computeSteppedZoomViewport(base, factor, {
+      cx: rect ? rect.width / 2 : 0,
+      cy: rect ? rect.height / 2 : 0,
+    });
     void instance.setViewport(next, { duration: 150 });
+    pendingZoomRef.current = { viewport: next, expiresAt: now + 240 };
+    syncCssZoom(next.zoom);
     setViewport(next);
-  }, [setViewport]);
+  }, [setViewport, syncCssZoom]);
 
   if (!ready) {
-    return <div className="wb-loading" data-workbench-loading="">读取本地画布…</div>;
+    return <div className="wb-loading" data-workbench-loading="">{copy.hud.loading}</div>;
   }
+
+  const staleWikiCount = phytorySnapshot?.wikiPages?.filter((page) => page.derivedStale).length ?? 0;
 
   return (
     <CanvasDraftActions.Provider value={openResearchComposer}>
@@ -1606,6 +1666,7 @@ function CanvasSurface() {
         className="wb-canvas-body"
         data-workbench-inspector={drawerOpen ? 'open' : 'closed'}
         data-workbench-inspector-mode={inspectorMode}
+        data-workbench-inspector-overlay={inspectorOverlay ? 'on' : 'off'}
         data-workbench-inspector-width={inspectorWidth}
         data-workbench-readonly={readOnly ? 'on' : 'off'}
         style={{ '--wb-inspector-width': `${inspectorWidth}px` } as CSSProperties}
@@ -1706,6 +1767,9 @@ function CanvasSurface() {
             if (pre) void handleNodeDragDrop(node.id, pre);
           }}
           onSelectionDragStart={record}
+          onMoveStart={(event) => {
+            if (event !== null) pendingZoomRef.current = null;
+          }}
           onMove={onMove}
           onMoveEnd={onMoveEnd}
           onInit={onInit}
@@ -1902,7 +1966,7 @@ function CanvasSurface() {
           elementsSelectable={!presentation}
           selectionOnDrag={false}
           proOptions={{ hideAttribution: true }}
-          aria-label="工作台画布"
+          aria-label={copy.hud.canvasAria}
         >
           <Background
             variant={BackgroundVariant.Dots}
@@ -1914,45 +1978,73 @@ function CanvasSurface() {
         </ReactFlow>
         </ReconnectingEdge.Provider>
         <div className="wb-canvas-bottom-hud nodrag nopan" data-canvas-bottom-hud="">
-          <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label="画布缩放">
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip="缩小" aria-label="缩小" onClick={() => adjustZoom(1 / 1.2)}>−</button>
+          <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label={copy.hud.zoomGroupAria}>
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip={copy.hud.zoomOut} aria-label={copy.hud.zoomOut} onClick={() => adjustZoom(1 / 1.2)}>−</button>
             <span className="wb-zoom-pill-value" data-workbench-zoom-pct="">{Math.round(viewport.zoom * 100)}%</span>
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-in" data-tooltip="放大" aria-label="放大" onClick={() => adjustZoom(1.2)}>+</button>
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="fit" data-tooltip="适应视图（F）" aria-label="适应视图" onClick={requestFit}>
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-in" data-tooltip={copy.hud.zoomIn} aria-label={copy.hud.zoomIn} onClick={() => adjustZoom(1.2)}>+</button>
+            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="fit" data-tooltip={copy.hud.fitViewTooltip} aria-label={copy.hud.fitView} onClick={requestFit}>
               <Icon name="fit" size={14} />
             </button>
             <span className="wb-zoom-pill-sep" aria-hidden="true" />
             <span
               className="wb-zoom-pill-tier"
               data-workbench-tier={tier}
-              data-tooltip={tier === 'work' ? '当前为工作档（完整正文与编辑）' : '当前为概览档（结构浏览与区域地标）'}
+              data-tooltip={tier === 'work' ? copy.hud.tierWorkTooltip : copy.hud.tierOverviewTooltip}
             >
-              {tierLabel(tier)}
+              {tierLabel(tier, locale)}
             </span>
           </div>
           {nodes.length > 0 ? (
-            <div className="wb-canvas-legend nodrag nopan" data-canvas-legend="" aria-label="双层画布图例">
-              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />思维节点</span>
-              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />前沿 Frontier</span>
-              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />阻塞依赖</span>
-              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />溯源引用</span>
-              {phytorySnapshot?.wikiPages?.some(page => page.derivedStale) ? (
+            <div ref={legendControlRef} className="wb-canvas-legend-control nodrag nopan" data-canvas-legend="">
+              <button
+                ref={legendToggleRef}
+                type="button"
+                className={`wb-canvas-legend-toggle${legendOpen ? ' is-active' : ''}`}
+                data-canvas-legend-toggle=""
+                aria-expanded={legendOpen}
+                aria-controls={legendPopoverId}
+                aria-label={copy.hud.legendToggleAria}
+                data-tooltip={copy.hud.legendToggleAria}
+                onClick={() => setLegendOpen((prev) => !prev)}
+              >
+                <Icon name="info" size={14} />
+              </button>
+              {legendOpen ? (
+                <div
+                  id={legendPopoverId}
+                  className="wb-canvas-legend-popover"
+                  data-canvas-legend-popover=""
+                  role="region"
+                  aria-label={copy.hud.legendAria}
+                >
+                  <div className="wb-canvas-legend-popover-title">{copy.hud.legendTitle}</div>
+                  <div className="wb-canvas-legend-popover-list">
+                    <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />{copy.hud.legendThought}</span>
+                    <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />{copy.hud.legendFrontier}</span>
+                    <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />{copy.hud.legendDependency}</span>
+                    <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />{copy.hud.legendProvenance}</span>
+                  </div>
+                </div>
+              ) : null}
+              {staleWikiCount > 0 ? (
                 <span className="wb-legend-stale" data-wiki-stale-badge="">
-                  百科待复核（{phytorySnapshot.wikiPages.filter(page => page.derivedStale).length}）
+                  {copy.hud.wikiStale(staleWikiCount)}
                 </span>
               ) : null}
             </div>
           ) : null}
           {lineageActive ? (
-            <div className="wb-semantic-lineage-legend nodrag nopan" data-semantic-lineage-legend="" aria-label="语义来源路径图例">
-              {lineage ? (
+            <div className="wb-semantic-lineage-legend nodrag nopan" data-semantic-lineage-legend="" aria-label={copy.hud.lineageAria}>
+              {lineageHud.mode === 'linked' && lineage ? (
                 <>
-                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--carry" />会话延续链（{lineage.sessionCarryNodeIds.size}）</span>
-                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--cited" />直接引用输入（{lineage.citedInputNodeIds.size}）</span>
-                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--drift" />下游漂移波及（{lineage.driftImpactNodeIds.size}）</span>
+                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--carry" />{copy.hud.lineageCarry(lineage.sessionCarryNodeIds.size)}</span>
+                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--cited" />{copy.hud.lineageCited(lineage.citedInputNodeIds.size)}</span>
+                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--drift" />{copy.hud.lineageDrift(lineage.driftImpactNodeIds.size)}</span>
                 </>
+              ) : lineageHud.mode === 'no-links' ? (
+                <span className="wb-legend-item" data-lineage-empty-notice="no-links">{copy.hud.lineageNoLinksHint}</span>
               ) : (
-                <span className="wb-legend-item">请选择节点以查看语义来源路径</span>
+                <span className="wb-legend-item" data-lineage-empty-notice="no-selection">{copy.hud.lineageSelectHint}</span>
               )}
             </div>
           ) : null}
@@ -1978,7 +2070,7 @@ function CanvasSurface() {
         ) : null}
         {presentation ? (
           <button type="button" className="wb-presentation-exit" onClick={() => setPresentation(false)} data-presentation-exit="">
-            退出演示
+            {copy.hud.presentationExit}
           </button>
         ) : null}
         {!presentation && !readOnly && !switchingProject ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
@@ -2019,6 +2111,7 @@ function CanvasSurface() {
           mode={sourceReader.mode}
           highlight={sourceReader.highlight}
           width={Math.max(440, drawerWidth)}
+          overlay={inspectorOverlay}
           projectId={source === 'project' && !readOnly && !presentation && !switchingProject ? projectId : null}
           readOnly={readOnly || presentation || switchingProject}
           workspaceId={phytoryWorkspaceId}
@@ -2042,6 +2135,7 @@ function CanvasSurface() {
           focusAnchorId={drawerState?.anchorId}
           focusAnchorNonce={drawerState?.anchorNonce}
           width={drawerWidth}
+          overlay={inspectorOverlay}
           onWidthChange={next => setDrawerWidth(clampDrawerWidth(next))}
           onToggleExpand={() => setDrawerWidth(current => (current >= 560 ? 380 : clampDrawerWidth(760)))}
           onReturnRequest={id => {

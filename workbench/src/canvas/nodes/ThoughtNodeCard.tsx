@@ -85,12 +85,18 @@ import {
   type CardViewMode,
 } from '../../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import { CardInteractiveSurface } from '../CardInteractiveSurface.tsx';
+import {
+  classifyTurnError,
+  getCanvasCopy,
+  localizeStepKind,
+  localizeTypeBadgeLabel,
+} from '../../lib/canvas-i18n.ts';
 import type { ResearchQuestionAnswer } from '../../lib/canvas-turn/index.ts';
 
-function cardViewDriverLabel(driver: CardViewDriver): string {
-  if (driver === 'decisions' || driver === 'systemone') return '原生决策';
-  if (driver === 'llm') return '轻量决策';
-  return '确定性预览';
+function cardViewDriverLabel(driver: CardViewDriver, copy: ReturnType<typeof getCanvasCopy>['thought']): string {
+  if (driver === 'decisions' || driver === 'systemone') return copy.driverNative;
+  if (driver === 'llm') return copy.driverLight;
+  return copy.driverDeterministic;
 }
 
 function ValidationBadge({ state }: { state: WorkbenchNodeData['validation'] }) {
@@ -125,11 +131,14 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       .map(edge => edge.source),
     [topology, id],
   );
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale).thought;
   const usedSummary = summarizeMaterialContext({
     scope: 'used',
     sourceIds: usedSourceIds,
     nodes,
     snapshot: submissionSnapshot?.version === 1 ? submissionSnapshot.materials : undefined,
+    locale,
   });
   const sessionId = data.researchSessionId;
   const probe = useWorkbench((state) => (sessionId === undefined ? null : state.sessionProbe[sessionId] ?? null));
@@ -219,7 +228,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
-  const locale = useWorkbench((state) => state.locale);
   const { isOverridden, label: overrideLabel } = getNodeChannelOverride(
     data,
     agentPreset,
@@ -255,7 +263,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   }), [effectiveProvenance, effectiveToolReadReceipt, carriedAncestors, data.dshTurnState, nodes, notify]);
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
-  const response = stripMarkdown(data.response);
+  const response = stripMarkdown(data.response, locale);
   const allowCardInteractiveView = useMemo(() => isCardInteractiveViewAllowedForNode(data), [data]);
   const isStreamingResponse = data.dshTurnState === 'running';
   const slicedCardMarkdown = useMemo(
@@ -327,7 +335,9 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const rejected = data.rejectedExploration;
   const premiseDrift = useNodePremiseDrift(id);
   const lineageState = useNodeLineageState(id);
-  const title = example ? '示例演练 · 预设回复，不是科学证据' : statusTitle(validation, evidence?.fixture ?? false, evidence?.staleness);
+  const title = example
+    ? (locale === 'en' ? 'Guided example · preset reply, not scientific evidence' : '示例演练 · 预设回复，不是科学证据')
+    : statusTitle(validation, evidence?.fixture ?? false, evidence?.staleness, locale);
   // A pending request may only claim it is waiting when a session accepted it;
   // a draft that never left the browser says so instead.
   const turnsAhead = probe !== null && probe.turns > probe.imported;
@@ -336,14 +346,18 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     ? null
     : data.researchDelivery === 'sent'
       ? (turnsAhead
-        ? '会话有新回合，未导入'
-        : (answerImported ? '已导入回答' : (data.replayOf ? '重跑待回答' : '待回答')))
-      : data.researchDelivery === 'pending' ? '正在等待送达回执'
-      : data.researchDelivery === 'unknown' ? '送达未知；先核对会话'
-      : data.researchDelivery === 'manual' ? '待在会话中手动发送'
+        ? (locale === 'en' ? 'New session turns not imported' : '会话有新回合，未导入')
+        : (answerImported
+          ? (locale === 'en' ? 'Answer imported' : '已导入回答')
+          : (data.replayOf
+            ? (locale === 'en' ? 'Replay pending answer' : '重跑待回答')
+            : (locale === 'en' ? 'Awaiting answer' : '待回答'))))
+      : data.researchDelivery === 'pending' ? (locale === 'en' ? 'Waiting for delivery receipt' : '正在等待送达回执')
+      : data.researchDelivery === 'unknown' ? (locale === 'en' ? 'Delivery unknown; check session first' : '送达未知；先核对会话')
+      : data.researchDelivery === 'manual' ? (locale === 'en' ? 'Send manually in session' : '待在会话中手动发送')
       : data.researchDelivery === 'failed'
-        ? '引擎拒绝了请求'
-        : '草稿未发送';
+        ? (locale === 'en' ? 'Engine rejected request' : '引擎拒绝了请求')
+        : (locale === 'en' ? 'Draft not sent' : '草稿未发送');
 
   const retrySend = async () => {
     if (retryLock.current || !canMutate || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || question.trim() === '') return;
@@ -385,7 +399,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const handles = <NodePorts />;
   const layout = sessionCardLayoutState({ tier, selected, collapsed });
   const expanded = layout.expanded;
-  const resolvedTitle = resolveThoughtNodeSemanticTitle(data, KIND_LABEL.thought);
+  const thoughtKindLabel = localizeStepKind('thought', locale);
+  const resolvedTitle = resolveThoughtNodeSemanticTitle(data, locale === 'en' ? thoughtKindLabel : KIND_LABEL.thought);
   const semanticTitle = resolvedTitle.title;
   const fallbackTitle = resolvedTitle.fallbackTitle;
 
@@ -475,6 +490,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     example: Boolean(example),
     response: data.response,
     summary: data.summary,
+    locale,
   });
 
   const rootClass = [
@@ -528,21 +544,21 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     const parts: string[] = [];
     let tone: 'running' | 'waiting' | 'error' | 'warn' | 'muted' | null = null;
     if (data.dshTurnState === 'error' || validation === 'failed') {
-      parts.push(data.dshTurnState === 'error' ? '出错' : VALIDATION_LABEL.failed);
+      parts.push(data.dshTurnState === 'error' ? copy.error : VALIDATION_LABEL.failed);
       tone = 'error';
     } else if (data.dshTurnState === 'waiting') {
-      parts.push('待你确认');
+      parts.push(copy.waiting);
       tone = 'waiting';
     } else if (data.dshTurnState === 'running' || data.canvasAnswerLive) {
-      parts.push('运行中');
+      parts.push(copy.running);
       tone = 'running';
     }
     if (data.dshTurnState === 'cancelled') {
-      parts.push('已取消');
+      parts.push(copy.cancelled);
       tone ??= 'muted';
     }
     if (rejected) {
-      parts.push('探索否定');
+      parts.push(copy.rejectedBadge);
       tone ??= 'error';
     }
     if (stale) {
@@ -550,19 +566,19 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       tone ??= 'warn';
     }
     if (hasSmartZoneBadge) {
-      parts.push('上下文临近上限');
+      parts.push(copy.contextNearLimit);
       tone ??= 'warn';
     }
     if (data.replayOf) {
-      parts.push('对照重跑');
+      parts.push(copy.replayShort);
       tone ??= 'muted';
     }
     if (archived) {
-      parts.push('已归档');
+      parts.push(copy.archived);
       tone ??= 'muted';
     }
     if (isOverridden && overrideLabel) {
-      parts.push(`通道覆盖：${overrideLabel}`);
+      parts.push(copy.channelOverridePrefix(overrideLabel));
       tone ??= 'muted';
     }
     if (pendingLabel !== null) {
@@ -580,15 +596,15 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           className="wb-premise-drift-dot nodrag nopan"
           data-premise-drift-pill={id}
           data-premise-drift-count={premiseDrift.sources.length}
-          title={premiseDriftTitle || `前提漂移 · ${premiseDrift.sources.length} 项上游变更`}
-          aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+          title={premiseDriftTitle || copy.premiseDriftedMany(premiseDrift.sources.length)}
+          aria-label={copy.premiseDriftAria(premiseDrift.sources.length)}
           onPointerDown={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={openPremiseDriftDrawer}
         />
       ) : null}
       {rejected ? (
-        <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">探索否定</span>
+        <span className="wb-pill wb-pill--rejected" data-rejected-exploration-badge="">{copy.rejectedBadge}</span>
       ) : null}
     </span>
   ) : undefined;
@@ -623,7 +639,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-hypothesis={data.hypothesisId}
       role="group"
       tabIndex={0}
-      aria-label={`${KIND_LABEL.thought}：${semanticTitle}`}
+      aria-label={locale === 'en' ? `${thoughtKindLabel}: ${semanticTitle}` : `${KIND_LABEL.thought}：${semanticTitle}`}
       aria-current={selected ? 'true' : undefined}
       onKeyDown={onKeyDown}
       onDoubleClick={(event) => {
@@ -655,7 +671,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 type="text"
                 className="wb-node-title-input nodrag nopan"
                 data-node-title-input={id}
-                aria-label="编辑节点语义标题"
+                aria-label={copy.renameTitleAria}
                 placeholder={fallbackTitle}
                 value={titleDraft}
                 onChange={(event) => setTitleDraft(event.currentTarget.value)}
@@ -685,7 +701,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   data-thought-semantic-title={id}
                   data-title-source={data.titleSource ?? 'fallback'}
                   data-title-locked={data.titleLocked === true ? 'true' : 'false'}
-                  title={capabilities.canEditThoughtTitle ? `${semanticTitle}（双击原地重命名）` : semanticTitle}
+                  title={capabilities.canEditThoughtTitle ? copy.doubleClickRename(semanticTitle) : semanticTitle}
                   onDoubleClick={(event) => {
                     if (!capabilities.canEditThoughtTitle) return;
                     event.stopPropagation();
@@ -698,8 +714,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   <span
                     className="wb-node-title-lock"
                     data-node-title-lock={id}
-                    title="标题已锁定（手动命名，不会被自动覆盖）"
-                    aria-label="标题已锁定"
+                    title={copy.titleLockedTitle}
+                    aria-label={copy.titleLockedAria}
                   >
                     <Icon name="lock" size={11} />
                   </span>
@@ -714,8 +730,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     className="wb-premise-drift-dot nodrag nopan"
                     data-premise-drift-pill={id}
                     data-premise-drift-count={premiseDrift.sources.length}
-                    title={premiseDriftTitle || `前提漂移 · ${premiseDrift.sources.length} 项上游变更`}
-                    aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+                    title={premiseDriftTitle || copy.premiseDriftedMany(premiseDrift.sources.length)}
+                    aria-label={copy.premiseDriftAria(premiseDrift.sources.length)}
                     onPointerDown={(event) => event.stopPropagation()}
                     onMouseDown={(event) => event.stopPropagation()}
                     onClick={openPremiseDriftDrawer}
@@ -736,36 +752,36 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 type="button"
                 className="wb-toolbar-btn nodrag nopan"
                 data-card-open-drawer={id}
-                aria-label="在右侧查看详情"
+                aria-label={copy.detailsAria}
                 onClick={event => {
                   event.stopPropagation();
                   useWorkbench.getState().select(id);
                   emitOpenDrawer({ nodeId: id, tab: data.record ? 'evidence' : 'content' });
                 }}
               >
-                详情
+                {copy.details}
               </button>
               <button
                 ref={fullscreenTriggerRef}
                 type="button"
                 className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
                 data-card-fullscreen=""
-                aria-label="全屏查看"
+                aria-label={copy.fullscreenAria}
                 onClick={event => {
                   event.stopPropagation();
                   setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
                   setFullscreen(true);
                 }}
               >
-                全屏
+                {copy.fullscreen}
               </button>
               {capabilities.canToggleCollapse ? (
                 <button
                   type="button"
                   className="wb-icon-btn nodrag"
                   aria-expanded={!collapsed}
-                  aria-label={collapsed ? '展开节点' : '折叠节点'}
-                  title={collapsed ? '展开节点' : '折叠节点'}
+                  aria-label={collapsed ? copy.expand : copy.collapse}
+                  title={collapsed ? copy.expand : copy.collapse}
                   onClick={(event) => {
                     event.stopPropagation();
                     if (!capabilities.canToggleCollapse) return;
@@ -780,11 +796,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           {!collapsed && hasMetaBadges ? (
             <div className="wb-node-meta-strip" data-node-meta-strip={id}>
               {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
-              {data.dshTurnState === 'running' ? <span className="wb-dsh-status-pill is-running">运行中</span> : null}
-              {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">待你确认</span> : null}
-              {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">已取消</span> : null}
-              {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">出错</span> : null}
-              {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑分支</span> : null}
+              {data.dshTurnState === 'running' ? <span className="wb-dsh-status-pill is-running">{copy.running}</span> : null}
+              {data.dshTurnState === 'waiting' ? <span className="wb-dsh-status-pill is-waiting">{copy.waiting}</span> : null}
+              {data.dshTurnState === 'cancelled' ? <span className="wb-dsh-status-pill is-cancelled" data-dsh-cancelled-badge="">{copy.cancelled}</span> : null}
+              {data.dshTurnState === 'error' ? <span className="wb-dsh-status-pill is-error">{copy.error}</span> : null}
+              {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>{copy.replayBranch}</span> : null}
               {premiseDrift.drifted ? (
                 <button
                   type="button"
@@ -792,12 +808,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   data-premise-drift-pill={id}
                   data-premise-drift-count={premiseDrift.sources.length}
                   title={premiseDriftTitle}
-                  aria-label={`前提漂移：${premiseDrift.sources.length} 项上游变更，点击查看详情`}
+                  aria-label={copy.premiseDriftAria(premiseDrift.sources.length)}
                   onPointerDown={(event) => event.stopPropagation()}
                   onMouseDown={(event) => event.stopPropagation()}
                   onClick={openPremiseDriftDrawer}
                 >
-                  {premiseDrift.sources.length > 1 ? `前提漂移 · ${premiseDrift.sources.length}` : '前提已变更'}
+                  {premiseDrift.sources.length > 1 ? copy.premiseDriftedMany(premiseDrift.sources.length) : copy.premiseDriftedOne}
                 </button>
               ) : null}
               <SmartZoneBadge tokens={data.tokenCount} />
@@ -809,19 +825,19 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     if (!state.projectId || !data.importSessionId) return;
                     beginSessionCopyVisit({ projectId: state.projectId, sessionId: data.importSessionId, turn: data.importTurn });
                     state.enterSessionMode({ sessionId: data.importSessionId });
-                  }}>查看原会话 · 第 {data.importTurn ?? (data.importTurnIndex ?? 0) + 1} 轮</button>
+                  }}>{copy.viewOriginSession(data.importTurn ?? (data.importTurnIndex ?? 0) + 1)}</button>
                   <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-remove="" disabled={!canMutate} onClick={event => {
                     event.stopPropagation();
                     if (!canMutate) return;
                     removeSessionCopyTurn(id);
-                  }}>从当前副本移除</button>
+                  }}>{copy.removeFromCopy}</button>
                 </>
               ) : null}
               <ValidationBadge state={validation} />
-              {data.canvasAnswerLive && data.dshTurnState !== 'running' ? <span className="wb-pill wb-pill--pending">回答生成中</span> : null}
+              {data.canvasAnswerLive && data.dshTurnState !== 'running' ? <span className="wb-pill wb-pill--pending">{copy.generating}</span> : null}
               {stale ? <span className="wb-pill wb-pill--stale" data-stale-badge="">stale</span> : null}
-              {evidence?.fixture ? <span className="wb-pill wb-pill--fixture" data-research-canvas-example-answer={example ? '' : undefined}>{example ? '示例' : 'fixture'}</span> : null}
-              {archived ? <span className="wb-pill wb-pill--archived">已归档</span> : null}
+              {evidence?.fixture ? <span className="wb-pill wb-pill--fixture" data-research-canvas-example-answer={example ? '' : undefined}>{example ? copy.example : 'fixture'}</span> : null}
+              {archived ? <span className="wb-pill wb-pill--archived">{copy.archived}</span> : null}
               {pendingLabel === null ? null : (
                 <span
                   className={`wb-pill wb-pill--pending${data.researchDelivery === 'sent' ? '' : ' is-undelivered'}`}
@@ -831,15 +847,19 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   {pendingLabel}
                 </span>
               )}
-              {badge !== undefined ? <span className={`wb-type-chip ${badge.className}`}><Icon name={badge.icon} size={12} /> {badge.label}</span> : null}
+              {badge !== undefined ? (
+                <span className={`wb-type-chip ${badge.className}`}>
+                  <Icon name={badge.icon} size={12} /> {localizeTypeBadgeLabel(data.summaryType ?? '', locale)}
+                </span>
+              ) : null}
             </div>
           ) : null}
           {collapsed ? null : (
             <div className="wb-node-body">
               {rejected ? (
                 <div className="wb-rejected-reason" data-rejected-exploration-reason="">
-                  <strong>探索否定</strong>
-                  {rejected.reason ? <span>：{rejected.reason}</span> : <span>：已标记为负结果排雷记录，仅保留在画布思维层</span>}
+                  <strong>{copy.rejectedBadge}</strong>
+                  {rejected.reason ? <span>{locale === 'en' ? `: ${rejected.reason}` : `：${rejected.reason}`}</span> : <span>{copy.rejectedDefaultReason}</span>}
                 </div>
               ) : null}
               {data.revisionInvarianceCheck ? (
@@ -858,7 +878,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   onPointerDown={(event) => event.stopPropagation()}
                   onMouseDown={(event) => event.stopPropagation()}
                 >
-                  <div className="wb-card-view-segmented" role="group" aria-label="卡面视图模式">
+                  <div className="wb-card-view-segmented" role="group" aria-label={copy.cardViewGroupAria}>
                     <button
                       type="button"
                       className={`wb-card-view-mode-btn nodrag nopan${effectiveCardViewMode === 'interactive' ? ' is-active' : ''}`}
@@ -869,7 +889,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         setCardViewMode('interactive');
                       }}
                     >
-                      交互视图
+                      {copy.cardViewInteractive}
                     </button>
                     <button
                       type="button"
@@ -881,11 +901,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         setCardViewMode('compact_text');
                       }}
                     >
-                      精简原文
+                      {copy.cardViewCompact}
                     </button>
                   </div>
                   <span className="wb-card-view-bar-caption">
-                    已选 {activeCardView.selectedBlocks.length} 块 · 完整内容见右侧
+                    {copy.cardViewCaption(activeCardView.selectedBlocks.length)}
                   </span>
                 </div>
               ) : null}
@@ -918,6 +938,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     markdown={data.response}
                     context={answerCitationContext}
                     onSelect={answerCitationContext.onSelectCitation}
+                    locale={locale}
                   />
                 ) : (
                   <MentionText text={response} />
@@ -954,6 +975,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                                   markdown={slicedCardMarkdown.leadText}
                                   context={answerCitationContext}
                                   onSelect={answerCitationContext.onSelectCitation}
+                                  locale={locale}
                                 />
                               ) : (
                                 <MentionText text={slicedCardMarkdown.leadText} />
@@ -981,8 +1003,11 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       />
                       <div className="wb-card-view-footer nodrag nopan" data-card-view-footer={id}>
                         <span className="wb-card-view-meta">
-                          {cardViewDriverLabel(activeCardView.driver)} · {activeCardView.selectedBlocks.length} 块
-                          {usedSourceIds.length > 0 ? ` · 引用 ${usedSourceIds.length} 份来源` : ''}
+                          {copy.cardViewMeta(
+                            cardViewDriverLabel(activeCardView.driver, copy),
+                            activeCardView.selectedBlocks.length,
+                            usedSourceIds.length,
+                          )}
                         </span>
                         <button
                           type="button"
@@ -995,7 +1020,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                             openFullContentDrawer();
                           }}
                         >
-                          查看完整内容 →
+                          {copy.viewFullContent}
                         </button>
                       </div>
                     </div>
@@ -1023,7 +1048,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                             openFullContentDrawer();
                           }}
                         >
-                          查看完整内容 →
+                          {copy.viewFullContent}
                         </button>
                       </div>
                     </div>
@@ -1275,7 +1300,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   className="wb-dsh-running-hint nodrag nopan"
                   data-dsh-running-hint=""
                 >
-                  <span className="wb-dsh-running-hint-text">{data.summary || '正在调用模型与工具，请稍候…'}</span>
+                  <span className="wb-dsh-running-hint-text">{data.summary || copy.runningFallback}</span>
                   {capabilities.canCancelDshTurn && data.dshSessionId ? (
                     <button
                       type="button"
@@ -1285,19 +1310,19 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         event.stopPropagation();
                         if (!capabilities.canCancelDshTurn) return;
                         void cancelDshTurn(id).then(res => {
-                          if (res.ok) notify('info', '已发送停止生成请求');
-                          else notify('error', res.error || '停止生成失败');
+                          if (res.ok) notify('info', locale === 'en' ? 'Stop request sent' : '已发送停止生成请求');
+                          else notify('error', res.error || (locale === 'en' ? 'Failed to stop generation' : '停止生成失败'));
                         });
                       }}
                     >
-                      停止
+                      {copy.stop}
                     </button>
                   ) : null}
                 </div>
               ) : null}
               {data.dshTurnState === 'waiting' ? (
                 <div className="wb-turn-inline-status is-waiting nodrag nopan">
-                  <span>Agent 正在等待你确认或补充</span>
+                  <span>{copy.waitingPrompt}</span>
                   <button
                     type="button"
                     className="wb-toolbar-btn wb-toolbar-btn--primary"
@@ -1308,76 +1333,100 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       else emitOpenDrawer({ nodeId: id, tab: 'execution' });
                     }}
                   >
-                    立即处理
+                    {copy.respondNow}
                   </button>
                 </div>
               ) : null}
-              {data.dshTurnState === 'error' ? (
-                <div className="wb-dsh-error-panel nodrag nopan" data-dsh-error-panel="" style={{ margin: '6px 0', padding: '8px 10px', borderRadius: 8, background: 'var(--color-status-danger-tint)', border: '1px solid color-mix(in oklab, var(--color-status-danger) 38%, transparent)' }}>
-                  <p role="alert" style={{ margin: '0 0 6px', color: 'var(--color-status-danger)', fontSize: 12, lineHeight: 1.45, wordBreak: 'break-word' }}>
-                    {data.dshTurnError || '执行异常结束'}
-                  </p>
-                  {canMutate ? (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {data.dshSessionId ? (
-                        <button
-                          type="button"
-                          className="wb-toolbar-btn wb-toolbar-btn--primary"
-                          data-dsh-resume-btn=""
-                          title="沿用当前会话已完成的工具调用与中间产物继续生成结论"
-                          onClick={event => {
-                            event.stopPropagation();
-                            if (!canMutate) return;
-                            void sendDshTurn(
-                              id,
-                              '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。',
-                              {
+              {data.dshTurnState === 'error' ? (() => {
+                const classified = classifyTurnError(data.dshTurnError, {
+                  locale,
+                  hasSessionId: Boolean(data.dshSessionId),
+                });
+                return (
+                  <div
+                    className="wb-dsh-error-panel nodrag nopan"
+                    data-dsh-error-panel=""
+                    data-dsh-error-category={classified.category}
+                  >
+                    <p role="alert" className="wb-dsh-error-headline">
+                      {classified.headline}
+                    </p>
+                    <p className="wb-dsh-error-guidance">
+                      {classified.guidance}
+                    </p>
+                    {classified.rawDetail ? (
+                      <details
+                        className="wb-dsh-error-details nodrag nopan"
+                        data-dsh-error-details=""
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                      >
+                        <summary>{classified.detailsSummary}</summary>
+                        <pre className="wb-dsh-error-raw">{classified.rawDetail}</pre>
+                      </details>
+                    ) : null}
+                    {canMutate ? (
+                      <div className="wb-dsh-error-actions">
+                        {data.dshSessionId ? (
+                          <button
+                            type="button"
+                            className="wb-toolbar-btn wb-toolbar-btn--primary"
+                            data-dsh-resume-btn=""
+                            title={copy.resumeSessionTitle}
+                            onClick={event => {
+                              event.stopPropagation();
+                              if (!canMutate) return;
+                              void sendDshTurn(
+                                id,
+                                '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。',
+                                {
+                                  preset: data.dshPreset,
+                                  model: data.dshModel,
+                                  reasoningEffort: data.dshReasoningEffort,
+                                  resumeSessionId: data.dshSessionId,
+                                  preserveQuestion: true,
+                                },
+                              ).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                            }}
+                          >
+                            {copy.resumeSession}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="wb-toolbar-btn wb-toolbar-btn--primary"
+                            data-dsh-retry-btn=""
+                            onClick={event => {
+                              event.stopPropagation();
+                              if (!canMutate) return;
+                              void sendDshTurn(id, data.question, {
                                 preset: data.dshPreset,
                                 model: data.dshModel,
                                 reasoningEffort: data.dshReasoningEffort,
-                                resumeSessionId: data.dshSessionId,
-                                preserveQuestion: true,
-                              },
-                            ).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
-                          }}
-                        >
-                          继续会话
-                        </button>
-                      ) : (
+                              })
+                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                            }}
+                          >
+                            {copy.retry}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="wb-toolbar-btn wb-toolbar-btn--primary"
-                          data-dsh-retry-btn=""
+                          className="wb-toolbar-btn"
+                          data-dsh-edit-retry-btn=""
                           onClick={event => {
                             event.stopPropagation();
                             if (!canMutate) return;
-                            void sendDshTurn(id, data.question, {
-                              preset: data.dshPreset,
-                              model: data.dshModel,
-                              reasoningEffort: data.dshReasoningEffort,
-                            })
-                              .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                            reopenFailedDshDraft(id, { openChannelOverride: true });
                           }}
                         >
-                          重试
+                          {copy.editRetry}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className="wb-toolbar-btn"
-                        data-dsh-edit-retry-btn=""
-                        onClick={event => {
-                          event.stopPropagation();
-                          if (!canMutate) return;
-                          reopenFailedDshDraft(id, { openChannelOverride: true });
-                        }}
-                      >
-                        修改重试
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
               {data.dshTurnState === 'cancelled' && canMutate ? (
                 <div className="wb-dsh-cancelled-panel nodrag nopan" data-dsh-cancelled-panel="">
                   <button
@@ -1390,7 +1439,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       reopenFailedDshDraft(id, { openChannelOverride: true });
                     }}
                   >
-                    修改重试
+                    {copy.editRetry}
                   </button>
                 </div>
               ) : null}
@@ -1416,14 +1465,14 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
                     }}
                   >
-                    {data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? '排队追问…' : '继续追问…'}
+                    {data.dshTurnState === 'running' || data.dshTurnState === 'waiting' ? copy.queueFollowUp : copy.followUp}
                   </button>
                   {capabilities.canComparativeReplay ? (
                     <button
                       type="button"
                       className="wb-toolbar-btn wb-card-replay-btn nodrag nopan"
                       data-comparative-replay-btn={id}
-                      title="派生独立对照重跑草稿，原基线节点保持不可变"
+                      title={copy.replayBtnTitle}
                       onClick={event => {
                         event.stopPropagation();
                         if (!capabilities.canComparativeReplay) return;
@@ -1431,7 +1480,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         catch (error) { notify('error', error instanceof Error ? error.message : String(error)); }
                       }}
                     >
-                      对照重跑
+                      {copy.replayShort}
                     </button>
                   ) : null}
                 </div>
@@ -1440,7 +1489,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 <div className="wb-request-handoff nodrag" data-request-handoff="">
                   {repairable && identityIssues.length > 0 ? <>
                     <p role="alert" className="wb-index-warning" data-request-identity-error="">{identityIssues.join(' ')}</p>
-                    {canMutate ? <button type="button" className="wb-toolbar-btn" data-request-reselect="" onClick={() => compose({})}>重新选择实体，另存草稿</button> : null}
+                    {canMutate ? <button type="button" className="wb-toolbar-btn" data-request-reselect="" onClick={() => compose({})}>{locale === 'en' ? 'Reselect entity & save draft' : '重新选择实体，另存草稿'}</button> : null}
                   </> : null}
                   {data.researchDelivery === 'sent' && data.researchSessionId !== undefined ? (
                     <>
@@ -1449,12 +1498,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         className="wb-toolbar-btn"
                         onClick={() => {
                           if (!openDshSession(data.researchSessionId as string)) {
-                            notify('error', '没有找到该会话；它可能已关闭。');
+                            notify('error', locale === 'en' ? 'Session not found; it may have been closed.' : '没有找到该会话；它可能已关闭。');
                           }
                         }}
                         data-request-open-session=""
                       >
-                        <Icon name="book" />打开对话会话
+                        <Icon name="book" />{copy.openSession}
                       </button>
                       {canMutate && turnsAhead ? (
                         <button
@@ -1467,19 +1516,23 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                             void importSessionById(data.researchSessionId as string)
                               .then((result) => {
                                 if (result === null) {
-                                  notify('error', '读取会话日志失败；回答仍在原会话中。');
+                                  notify('error', locale === 'en' ? 'Failed to read session log; the answer remains in the session.' : '读取会话日志失败；回答仍在原会话中。');
                                   return;
                                 }
                                 if (result.latestNodeId !== null) linkRequestAnswer(id, result.latestNodeId);
                                 notify('success', result.evidence > 0
-                                  ? `已导入 ${result.added} 个回合、${result.evidence} 条证据记录。`
-                                  : `已导入 ${result.added} 个回合；其中没有证据记录，只是会话文本。`);
+                                  ? (locale === 'en'
+                                    ? `Imported ${result.added} turn(s) and ${result.evidence} evidence record(s).`
+                                    : `已导入 ${result.added} 个回合、${result.evidence} 条证据记录。`)
+                                  : (locale === 'en'
+                                    ? `Imported ${result.added} turn(s) (session text only, no evidence records).`
+                                    : `已导入 ${result.added} 个回合；其中没有证据记录，只是会话文本。`));
                               })
                               .finally(() => setImporting(false));
                           }}
                           data-request-import=""
                         >
-                          <Icon name="file" />{importing ? '导入中…' : '导入回合'}
+                          <Icon name="file" />{importing ? copy.importing : copy.importTurns}
                         </button>
                       ) : null}
                       {answerImported ? (
@@ -1489,7 +1542,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                           onClick={() => focusNode(data.answeredByNodeId as string)}
                           data-request-answer-node=""
                         >
-                          <Icon name="fit" />查看回答节点
+                          <Icon name="fit" />{copy.viewAnswerNode}
                         </button>
                       ) : null}
                     </>
@@ -1501,28 +1554,34 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       disabled={!canMutate || retrying || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || identityIssues.length > 0}
                       data-request-retry=""
                     >
-                      <Icon name="refresh" />{retrying ? '发送中…' : '重试发送'}
+                      <Icon name="refresh" />{retrying ? copy.sending : copy.retrySend}
                     </button>
                   )}
-                  {data.researchDelivery === 'unknown' && sessionId ? <button type="button" className="wb-toolbar-btn" data-request-check-target="" onClick={() => openDshSession(sessionId)}>打开原目标会话核对</button> : null}
+                  {data.researchDelivery === 'unknown' && sessionId ? <button type="button" className="wb-toolbar-btn" data-request-check-target="" onClick={() => openDshSession(sessionId)}>{locale === 'en' ? 'Open target session to verify' : '打开原目标会话核对'}</button> : null}
                   <button
                     type="button"
                     className="wb-toolbar-btn"
                     onClick={() => {
                       void writeClipboardText(question)
-                        .then(() => notify('success', '问题已复制。'))
-                        .catch(() => notify('error', '复制失败；请手动选择问题文本。'));
+                        .then(() => notify('success', locale === 'en' ? 'Prompt copied.' : '问题已复制。'))
+                        .catch(() => notify('error', locale === 'en' ? 'Copy failed; select the prompt manually.' : '复制失败；请手动选择问题文本。'));
                     }}
                     data-request-copy=""
                   >
-                    <Icon name="copy-clipboard" />复制问题
+                    <Icon name="copy-clipboard" />{copy.copyQuestion}
                   </button>
                   <span className="wb-request-note">
                     {data.researchDelivery !== 'sent'
-                      ? data.researchDelivery === 'unknown' ? '可能已执行；请先打开原目标会话核对，禁止自动重试。' : data.researchDelivery === 'pending' ? '正在等待回执；请勿重复发送。' : '尚未收到引擎接收回执。'
+                      ? data.researchDelivery === 'unknown'
+                        ? (locale === 'en' ? 'May have executed; check the original target session first—auto-retry disabled.' : '可能已执行；请先打开原目标会话核对，禁止自动重试。')
+                        : data.researchDelivery === 'pending'
+                          ? (locale === 'en' ? 'Waiting for receipt; do not resend.' : '正在等待回执；请勿重复发送。')
+                          : (locale === 'en' ? 'No engine delivery receipt received yet.' : '尚未收到引擎接收回执。')
                       : turnsAhead
-                        ? '会话中已有未导入的回合；导入后才会出现证据节点。'
-                        : (answerImported ? '回答已导入画布。' : '证据要等模型回答并校验后才出现。')}
+                        ? (locale === 'en' ? 'Unimported turns are available in the session; import to create evidence nodes.' : '会话中已有未导入的回合；导入后才会出现证据节点。')
+                        : (answerImported
+                          ? (locale === 'en' ? 'Answer imported to canvas.' : '回答已导入画布。')
+                          : (locale === 'en' ? 'Evidence appears after the model responds and validates.' : '证据要等模型回答并校验后才出现。'))}
                   </span>
                 </div>
               ) : null}
@@ -1530,14 +1589,14 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
               <div className="wb-node-foot">
                 {!example && evidence !== null ? <EvidenceChip evidence={evidence} onOpen={openEvidence} /> : null}
                 {data.topic !== '' ? <span className="wb-topic">{data.topic}</span> : null}
-                {data.highlightCount > 0 ? <span className="wb-highlights">{data.highlightCount} 高亮</span> : null}
-                {data.importSource ? <span className="wb-imported">导入</span> : null}
+                {data.highlightCount > 0 ? <span className="wb-highlights">{copy.highlights(data.highlightCount)}</span> : null}
+                {data.importSource ? <span className="wb-imported">{copy.imported}</span> : null}
                 {data.hypothesisId === undefined ? null : (
                   <span
                     className="wb-topic"
                     data-node-hypothesis-link={data.hypothesisId}
                   >
-                    来自 {data.hypothesisId}
+                    {copy.fromHypothesis(data.hypothesisId)}
                   </span>
                 )}
               </div>
