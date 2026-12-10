@@ -26,10 +26,13 @@ import {
   type ReadingHistorySnapshot,
 } from './lib/reading-history.ts';
 import {
+  FRAME_DEFAULT_HEIGHT,
+  FRAME_DEFAULT_WIDTH,
   canConnect,
   frameMembers,
   isFrameNode,
   nodeHeight,
+  nodeRect,
   reconnectedEdge,
 } from './lib/graph.ts';
 import { autoLayout, placeNewNodes, placeNodeCopies, type CardSize } from './lib/layout.ts';
@@ -520,6 +523,11 @@ export interface WorkbenchState {
   reconnect: (edgeId: string, connection: { source: string | null; target: string | null }) => boolean;
   duplicateNodes: (ids: string[]) => void;
   alignNodes: (ids: string[]) => void;
+  createFrame: (
+    position?: { x: number; y: number },
+    bounds?: { width?: number; height?: number; title?: string },
+  ) => string | null;
+  wrapNodesInFrame: (ids: string[]) => string | null;
   autoLayoutGraph: () => void;
   undo: () => void;
   redo: () => void;
@@ -2418,6 +2426,65 @@ export function createWorkbenchStore() {
       revision: state.revision + 1,
       dirty: true,
     });
+  },
+  createFrame: (position, bounds) => {
+    const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return null;
+    const pos = position ?? {
+      x: 140 + state.nodes.length * 36,
+      y: 100 + state.nodes.length * 24,
+    };
+    const width = Math.max(280, Math.round(bounds?.width ?? FRAME_DEFAULT_WIDTH));
+    const height = Math.max(180, Math.round(bounds?.height ?? FRAME_DEFAULT_HEIGHT));
+    const frameId = `frame-${crypto.randomUUID()}`;
+    const created = decodeGraph({
+      nodes: [{
+        id: frameId,
+        position: { x: Math.round(pos.x), y: Math.round(pos.y) },
+        width,
+        height,
+        data: {
+          kind: 'frame',
+          question: bounds?.title ?? '未命名区域',
+          frameColor: 'gray',
+          frameCarry: true,
+        },
+      }],
+    })?.nodes[0];
+    if (!created) return null;
+    set({
+      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
+      nodes: [created, ...state.nodes],
+      selectedId: frameId,
+      selectedIds: [frameId],
+      selectedEdgeId: null,
+      menu: null,
+      revision: state.revision + 1,
+      dirty: true,
+    });
+    return frameId;
+  },
+  wrapNodesInFrame: (ids) => {
+    const state = get();
+    if (state.readOnly || state.presentation || state.switchingProject) return null;
+    const memberSet = new Set(uniqueIds(state.nodes, ids));
+    const targets = state.nodes.filter((node) => memberSet.has(node.id) && !isFrameNode(node));
+    if (targets.length < 2) return null;
+    const rects = targets.map(nodeRect);
+    const minX = Math.min(...rects.map((rect) => rect.x));
+    const minY = Math.min(...rects.map((rect) => rect.y));
+    const maxX = Math.max(...rects.map((rect) => rect.x + rect.width));
+    const maxY = Math.max(...rects.map((rect) => rect.y + rect.height));
+    const padX = 28;
+    const padTop = 64;
+    const padBottom = 28;
+    return state.createFrame(
+      { x: minX - padX, y: minY - padTop },
+      {
+        width: maxX - minX + padX * 2,
+        height: maxY - minY + padTop + padBottom,
+      },
+    );
   },
   autoLayoutGraph: () => {
     const state = get();

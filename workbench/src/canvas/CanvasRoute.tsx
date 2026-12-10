@@ -1372,12 +1372,24 @@ function CanvasSurface() {
     }
   }, [presentation, readOnly, switchingProject]);
 
+  const resolveViewportCenterPosition = useCallback((offsetX = 0, offsetY = 0): { x: number; y: number } | undefined => {
+    const rect = wrapperRef.current?.getBoundingClientRect();
+    if (!rect || !instanceRef.current) return undefined;
+    const center = instanceRef.current.screenToFlowPosition({
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    });
+    return { x: Math.round(center.x + offsetX), y: Math.round(center.y + offsetY) };
+  }, []);
+
   const createNoteAt = useCallback((position?: { x: number; y: number }) => {
     if (readOnly || presentation || switchingProject) return;
     const addNote = () => {
       const state = useWorkbench.getState();
       if (state.source !== 'project') return;
-      const pos = position ?? { x: 160 + state.nodes.length * 36, y: 120 + state.nodes.length * 24 };
+      const pos = position
+        ?? resolveViewportCenterPosition(-NODE_WIDTH / 2, -110)
+        ?? { x: 160 + state.nodes.length * 36, y: 120 + state.nodes.length * 24 };
       const noteId = `note-${crypto.randomUUID()}`;
       const created = decodeGraph({
         nodes: [{
@@ -1405,7 +1417,25 @@ function CanvasSurface() {
       return;
     }
     addNote();
-  }, [presentation, readOnly, switchingProject]);
+  }, [presentation, readOnly, resolveViewportCenterPosition, switchingProject]);
+
+  const createFrameAt = useCallback((position?: { x: number; y: number }) => {
+    if (readOnly || presentation || switchingProject) return;
+    const addFrame = () => {
+      const state = useWorkbench.getState();
+      if (state.source !== 'project') return;
+      const pos = position ?? resolveViewportCenterPosition(-FRAME_DEFAULT_WIDTH / 2, -FRAME_DEFAULT_HEIGHT / 2);
+      state.createFrame(pos);
+    };
+    const state = useWorkbench.getState();
+    if (state.source !== 'project' || !state.projectId) {
+      void state.createCanvas().then(createdId => {
+        if (createdId) addFrame();
+      });
+      return;
+    }
+    addFrame();
+  }, [presentation, readOnly, resolveViewportCenterPosition, switchingProject]);
 
   const executeRadialAction = useCallback((action: RadialWheelAction['id'], position: { x: number; y: number }) => {
     closeRadialWheel();
@@ -1414,10 +1444,12 @@ function CanvasSurface() {
       launchInlineNode({ position });
     } else if (action === 'note') {
       createNoteAt(position);
+    } else if (action === 'frame') {
+      createFrameAt(position);
     } else {
       setImportPrompt({ position });
     }
-  }, [closeRadialWheel, createNoteAt, launchInlineNode, presentation, readOnly, switchingProject]);
+  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, presentation, readOnly, switchingProject]);
 
   const radialWheelOpen = radialWheel !== null;
   useEffect(() => {
@@ -2054,6 +2086,8 @@ function CanvasSurface() {
         root={canvasRoot}
         onClose={() => setQuickSearchOpen(false)}
         onNewNode={() => { if (!readOnly && !presentation && !switchingProject) launchInlineNode(); }}
+        onNewNote={() => { if (!readOnly && !presentation && !switchingProject) createNoteAt(); }}
+        onNewFrame={() => { if (!readOnly && !presentation && !switchingProject) createFrameAt(); }}
         onImport={() => { if (!readOnly && !presentation && !switchingProject) setImportPrompt({ position: { x: 160, y: 120 } }); }}
       />
       <WorkItemPromotionDialog />

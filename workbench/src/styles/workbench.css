@@ -3456,7 +3456,7 @@
 
   .wb-menu button,
   .wb-context-menu button {
-    @apply flex w-full shrink-0 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-ink hover:bg-wash disabled:cursor-not-allowed disabled:opacity-45;
+    @apply flex w-full shrink-0 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border-0 bg-transparent px-2.5 py-1.5 text-left text-[12.5px] text-ink hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-botanical disabled:cursor-not-allowed disabled:opacity-45;
   }
 
   .wb-menu button.wb-menu-item--secondary,
@@ -3465,8 +3465,66 @@
   }
 
   .wb-menu button.is-danger,
-  .wb-context-menu button.is-danger {
+  .wb-menu button.wb-menu-item--danger,
+  .wb-context-menu button.is-danger,
+  .wb-context-menu button.wb-menu-item--danger {
     @apply text-status-danger hover:bg-status-danger-tint;
+  }
+
+  .wb-menu-section-wrap {
+    @apply flex flex-col;
+  }
+
+  .wb-menu-section {
+    @apply flex flex-col gap-0.5;
+  }
+
+  .wb-menu-submenu-anchor {
+    @apply relative flex flex-col;
+  }
+
+  .wb-menu button.wb-menu-submenu-trigger[aria-expanded="true"] {
+    @apply bg-wash text-ink;
+  }
+
+  .wb-menu-submenu-caret {
+    @apply ml-auto flex shrink-0 items-center text-ink-faint;
+  }
+
+  .wb-menu-submenu {
+    z-index: 60;
+    min-width: 196px;
+    max-width: 268px;
+    overflow: visible;
+    max-height: none;
+  }
+
+  .wb-menu-submenu-scroll {
+    max-height: min(76vh, 460px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    @apply flex flex-col gap-0.5;
+  }
+
+  .wb-menu-submenu[hidden] {
+    display: none;
+  }
+
+  .wb-menu-submenu[data-submenu-side="right"]::before,
+  .wb-menu-submenu[data-submenu-side="left"]::before {
+    content: "";
+    position: absolute;
+    top: -6px;
+    bottom: -6px;
+    width: 10px;
+  }
+
+  .wb-menu-submenu[data-submenu-side="right"]::before {
+    left: -10px;
+  }
+
+  .wb-menu-submenu[data-submenu-side="left"]::before {
+    right: -10px;
   }
 
   /* ── Canvas Blank-Pane V2 Radial Wheel ──────────────────────────────────── */

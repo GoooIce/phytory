@@ -33,6 +33,7 @@ const PETAL_COLORS = {
   idle: { fill: 'var(--color-surface, #ffffff)', stroke: 'var(--color-line, #e4e2da)' },
   research: { fill: 'var(--color-botanical, #1f5e4b)', stroke: 'var(--color-botanical-hover, #17493a)' },
   note: { fill: 'var(--color-status-warn, #9a5b13)', stroke: 'var(--color-status-warn-hover, #78440c)' },
+  frame: { fill: 'var(--color-ink-muted, #52525b)', stroke: 'var(--color-ink, #18181b)' },
 } as const;
 
 export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheelRef }: RadialWheelProps) {
@@ -45,6 +46,7 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
   const itemRefs = useRef<Record<RadialWheelAction['id'], HTMLButtonElement | null>>({
     root: null,
     note: null,
+    frame: null,
     import: null,
   });
   const cancelRef = useRef<HTMLButtonElement | null>(null);
