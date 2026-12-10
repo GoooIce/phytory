@@ -176,6 +176,7 @@ export function createFloatingPopover({
   const h = React.createElement
   const useIsoLayoutEffect = React.useLayoutEffect ?? React.useEffect
   const nativePopoverSupported = supportsNativePopover(win ?? globalThis)
+  const activeStack = []
 
   const readViewport = () => ({
     width: (typeof win?.innerWidth === 'number' && win.innerWidth > 0)
@@ -202,6 +203,7 @@ export function createFloatingPopover({
     estimatedWidth = 224,
     estimatedHeight = 160,
     scrollBehavior = 'reposition',
+    closeOnTab = undefined,
     role = undefined,
     className = '',
     ariaLabel = undefined,
@@ -285,6 +287,28 @@ export function createFloatingPopover({
       let active = true
       let dismissed = false
       let rafId = null
+      const stackEntry = { popoverRef, anchorRef }
+      activeStack.push(stackEntry)
+      const shouldCloseOnTab = typeof closeOnTab === 'boolean' ? closeOnTab : role === 'menu'
+      const isTopmost = () => activeStack[activeStack.length - 1] === stackEntry
+      const isInsideUpperPopover = (target) => {
+        const idx = activeStack.indexOf(stackEntry)
+        if (idx < 0) return false
+        for (let i = idx + 1; i < activeStack.length; i += 1) {
+          const upper = activeStack[i]
+          if (elementContains(upper.popoverRef.current, target) || elementContains(upper.anchorRef?.current, target)) {
+            return true
+          }
+        }
+        return false
+      }
+      const isInsideModalDialog = (target) => {
+        if (!target || typeof target.closest !== 'function') return false
+        try { return target.closest('dialog') !== null } catch { return false }
+      }
+      const hasOpenModalDialog = () => {
+        try { return Boolean(doc?.querySelector?.('dialog[open]')) } catch { return false }
+      }
       const closeOnce = (reason) => {
         if (!active || dismissed) return
         dismissed = true
@@ -307,7 +331,12 @@ export function createFloatingPopover({
 
       const onPointerDown = (event) => {
         const target = event?.target ?? null
-        if (elementContains(popoverRef.current, target) || elementContains(anchorRef?.current, target)) {
+        if (
+          elementContains(popoverRef.current, target)
+          || elementContains(anchorRef?.current, target)
+          || isInsideUpperPopover(target)
+          || isInsideModalDialog(target)
+        ) {
           return
         }
         closeOnce('outside')
@@ -316,6 +345,12 @@ export function createFloatingPopover({
       const onKeyDown = (event) => {
         if (!event) return
         if (event.key === 'Escape') {
+          if (hasOpenModalDialog() || !isTopmost()) return
+          const target = event.target ?? null
+          const targetTag = String(target?.tagName ?? target?.tag ?? '').toUpperCase()
+          if ((targetTag === 'INPUT' || targetTag === 'TEXTAREA') && elementContains(popoverRef.current, target)) {
+            return
+          }
           event.preventDefault?.()
           event.stopPropagation?.()
           closeOnce('escape')
@@ -323,10 +358,12 @@ export function createFloatingPopover({
           return
         }
         if (event.key === 'Tab') {
-          closeOnce('tab')
+          if (shouldCloseOnTab && isTopmost()) {
+            closeOnce('tab')
+          }
           return
         }
-        if (role === 'menu' && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        if (role === 'menu' && isTopmost() && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
           const popEl = popoverRef.current
           if (!popEl || typeof popEl.querySelectorAll !== 'function') return
           const items = [...popEl.querySelectorAll('[role="menuitem"], button')]
@@ -352,7 +389,7 @@ export function createFloatingPopover({
 
       const onScroll = (event) => {
         const target = event?.target ?? null
-        if (target && elementContains(popoverRef.current, target)) return
+        if (target && (elementContains(popoverRef.current, target) || isInsideUpperPopover(target))) return
         if (scrollBehavior === 'close') {
           closeOnce('scroll')
           return
@@ -368,12 +405,14 @@ export function createFloatingPopover({
 
       return () => {
         active = false
+        const idx = activeStack.indexOf(stackEntry)
+        if (idx >= 0) activeStack.splice(idx, 1)
         doc?.removeEventListener?.('pointerdown', onPointerDown, true)
         doc?.removeEventListener?.('keydown', onKeyDown, true)
         win?.removeEventListener?.('resize', onResize)
         scrollHost?.removeEventListener?.('scroll', onScroll, true)
       }
-    }, [open, role, scrollBehavior, placement, offset, margin, matchAnchorWidth, minWidth, estimatedWidth, estimatedHeight])
+    }, [open, role, closeOnTab, scrollBehavior, placement, offset, margin, matchAnchorWidth, minWidth, estimatedWidth, estimatedHeight])
 
     if (!open) return null
 
