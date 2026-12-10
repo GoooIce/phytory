@@ -14,7 +14,7 @@ export const GUIDED_TUTORIAL_STEPS: readonly GuidedTutorialStep[] = [
     id: 'step-1',
     title: '思维提问与分支',
     landmarkNodeId: 'tut-frame-1',
-    description: '在空白处右键或点击「新建对话」开始提问；顶栏切换全局默认模型，右键单卡可按需覆盖模型以做分支对比。',
+    description: '退出教程回到你的画布后，在空白处右键或使用画布工具栏「新建对话」开始提问；可在工具栏切换全局默认执行通道，或右键单卡按需覆盖模型以做分支对比。',
   },
   {
     id: 'step-2',

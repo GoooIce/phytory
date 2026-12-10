@@ -429,10 +429,14 @@ test('WorkspaceInitDialog mounts in App shell across Canvas and Session routes w
   assert.equal(out.sessionDialogHasConfirm, true, 'WorkspaceInitDialog must render active prompt controls in Session Mode');
   assert.equal(out.sessionDialogHasReason, true);
 
-  // Header theme switcher retains SSR contract + adds aria-label and .wb-theme-label for narrow desktop collapse
+  // Header theme switcher uses compact single-button popover trigger (ADR-0026 T2) without 3-button strip or native title
   assert.match(out.themeSwitcherHtml, /data-workbench-theme-switcher=""/);
-  assert.match(out.themeSwitcherHtml, /data-workbench-theme-option="archival-light"[^>]*aria-pressed="true"[^>]*aria-label="档案浅屏（默认）"/);
-  assert.match(out.themeSwitcherHtml, /class="wb-theme-label"/);
+  assert.match(out.themeSwitcherHtml, /data-workbench-theme-trigger=""/);
+  assert.match(out.themeSwitcherHtml, /data-workbench-active-theme="archival-light"/);
+  assert.match(out.themeSwitcherHtml, /aria-haspopup="menu"/);
+  assert.match(out.themeSwitcherHtml, /aria-expanded="false"/);
+  assert.match(out.themeSwitcherHtml, /data-tooltip="[^"]*档案浅屏/);
+  assert.doesNotMatch(out.themeSwitcherHtml, /class="wb-theme-label"/);
 
   // Extension Panel stage-send-canvas first send, dedup jump, and read-only error
   assert.equal(out.sendCanvasFirst.handled, true);

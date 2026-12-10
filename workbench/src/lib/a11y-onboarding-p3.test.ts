@@ -53,12 +53,15 @@ interface P3Harness {
   };
   renderAppA11yStates: () => {
     canvasHtml: string;
+    canvasEnHtml: string;
     sessionHtml: string;
     auxHtml: string;
     ledgerHtml: string;
     singleLedgerHtml: string;
     staleSingleLedgerHtml: string;
     tutorialHtml: string;
+    tutorialEnHtml: string;
+    readOnlyShareHtml: string;
   };
   renderStepperStep: (step: number) => string;
   renderEmptyAndPopulatedCanvas: () => {
@@ -340,6 +343,9 @@ const harnessPromise = loadTsxHarness<P3Harness>({
           const canvasHtml = withWorkbenchSsrState({ ...base, route: 'canvas' }, () =>
             renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
+          const canvasEnHtml = withWorkbenchSsrState({ ...base, route: 'canvas', locale: 'en' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
           const sessionHtml = withWorkbenchSsrState({ ...base, route: 'session' }, () =>
             renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
@@ -353,7 +359,15 @@ const harnessPromise = loadTsxHarness<P3Harness>({
             { ...base, route: 'canvas', source: 'corpus', corpusId: 'guided-tutorial', projectName: null, tutorialActive: true, readOnly: true },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
+          const tutorialEnHtml = withWorkbenchSsrState(
+            { ...base, route: 'canvas', source: 'corpus', corpusId: 'guided-tutorial', projectName: null, tutorialActive: true, readOnly: true, locale: 'en' },
+            () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
           clearDomainExtensions();
+          const readOnlyShareHtml = withWorkbenchSsrState(
+            { ...base, route: 'canvas', source: 'share', projectName: null, tutorialActive: false, readOnly: true },
+            () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
           registerDomainExtension({
             id: 'single-pack',
             name: 'Single Pack',
@@ -367,7 +381,18 @@ const harnessPromise = loadTsxHarness<P3Harness>({
           const staleSingleLedgerHtml = withWorkbenchSsrState({ ...base, route: 'single-pack:missing' }, () =>
             renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
-          return { canvasHtml, sessionHtml, auxHtml, ledgerHtml, singleLedgerHtml, staleSingleLedgerHtml, tutorialHtml };
+          return {
+            canvasHtml,
+            canvasEnHtml,
+            sessionHtml,
+            auxHtml,
+            ledgerHtml,
+            singleLedgerHtml,
+            staleSingleLedgerHtml,
+            tutorialHtml,
+            tutorialEnHtml,
+            readOnlyShareHtml,
+          };
         } finally {
           clearDomainExtensions();
           resetWorkbenchStore();
@@ -646,9 +671,19 @@ test('#F12: route-scoped Cmd/Ctrl+K and input/modal-guarded Cmd/Ctrl+1/2', async
   assert.equal(res.cmd1BlockedByModalDialog, true);
 });
 
-test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including ledger, and roving tablist semantics', async () => {
+test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including ledger, tutorial, and single-tab read-only', async () => {
   const harness = await harnessPromise;
-  const { canvasHtml, sessionHtml, auxHtml, ledgerHtml, singleLedgerHtml, staleSingleLedgerHtml } = harness.renderAppA11yStates();
+  const {
+    canvasHtml,
+    sessionHtml,
+    auxHtml,
+    ledgerHtml,
+    singleLedgerHtml,
+    staleSingleLedgerHtml,
+    tutorialHtml,
+    tutorialEnHtml,
+    readOnlyShareHtml,
+  } = harness.renderAppA11yStates();
 
   for (const [name, html] of [
     ['canvas', canvasHtml],
@@ -657,6 +692,9 @@ test('#F12: <main tabIndex=-1>, valid aria-labelledby on every route including l
     ['ledger', ledgerHtml],
     ['singleLedger', singleLedgerHtml],
     ['staleSingleLedger', staleSingleLedgerHtml],
+    ['tutorialZh', tutorialHtml],
+    ['tutorialEn', tutorialEnHtml],
+    ['readOnlyShare', readOnlyShareHtml],
   ] as const) {
     const mainTag = html.match(/<main\b[^>]*>/)?.[0] ?? '';
     assert.ok(mainTag.length > 0, `${name}: expected <main> tag`);
@@ -787,9 +825,40 @@ test('#F13: guided tutorial removes raw harness model path, avoids mid-word titl
   assert.equal(serialized.includes('失效边界与"'), false);
 
   const harness = await harnessPromise;
-  const { tutorialHtml } = harness.renderAppA11yStates();
-  assert.doesNotMatch(tutorialHtml, /data-header-tutorial-trigger=""/, 'Hide redundant top-right 教程 trigger during active tutorial');
+  const { canvasHtml, canvasEnHtml, tutorialHtml, tutorialEnHtml, readOnlyShareHtml } = harness.renderAppA11yStates();
+
+  // Normal mode uses compact 28x28 ? icon button with unified data-tooltip & localized aria-label (no text label / native title)
+  for (const [localeLabel, html, expectedAria, expectedTip] of [
+    ['zh', canvasHtml, '打开教程导览', '教程导览'],
+    ['en', canvasEnHtml, 'Open guided tutorial', 'Guided tutorial'],
+  ] as const) {
+    const helpBtnMatch = html.match(/<button\b[^>]*data-header-tutorial-trigger=""[^>]*>[\s\S]*?<\/button>/);
+    assert.ok(helpBtnMatch, `${localeLabel}: expected compact ? tutorial icon button`);
+    const helpBtn = helpBtnMatch[0];
+    assert.match(helpBtn, /class="[^"]*\bwb-toolbar-icon-btn\b[^"]*\bwb-header-tutorial-btn\b[^"]*"/);
+    assert.match(helpBtn, new RegExp(`aria-label="${expectedAria}"`));
+    assert.match(helpBtn, new RegExp(`data-tooltip="${expectedTip}"`));
+    assert.doesNotMatch(helpBtn, /\btitle=/, `${localeLabel}: ? button must not use native title`);
+    assert.match(helpBtn, /<svg\b/, `${localeLabel}: ? button must render help SVG icon`);
+    assert.doesNotMatch(helpBtn, />(?:教程|Tutorial)</, `${localeLabel}: ? button must not render wide text label`);
+  }
+
+  // Active tutorial hides single-tab segmented switch & ? trigger, and shows explicit top-bar right exit button
+  assert.doesNotMatch(tutorialHtml, /data-header-tutorial-trigger=""/, 'Hide redundant top-right ? trigger during active tutorial');
+  assert.doesNotMatch(tutorialHtml, /data-workbench-mode-switch=""/, 'Hide degenerate single-tab mode switch during active tutorial');
+  assert.doesNotMatch(tutorialHtml, /class="wb-tabs"/, 'Hide single-tab nav container during active tutorial');
+  assert.match(tutorialHtml, /data-header-tutorial-exit=""[^>]*>退出教程<\/button>/);
   assert.match(tutorialHtml, /教程导览/);
+
+  assert.doesNotMatch(tutorialEnHtml, /data-header-tutorial-trigger=""/);
+  assert.doesNotMatch(tutorialEnHtml, /data-workbench-mode-switch=""/);
+  assert.match(tutorialEnHtml, /data-header-tutorial-exit=""[^>]*>Exit tutorial<\/button>/);
+
+  // Single-tab read-only shared snapshot hides degenerate single-tab segmented switch without rendering tutorial exit button
+  assert.doesNotMatch(readOnlyShareHtml, /data-workbench-mode-switch=""/);
+  assert.doesNotMatch(readOnlyShareHtml, /class="wb-tabs"/);
+  assert.doesNotMatch(readOnlyShareHtml, /data-header-tutorial-exit=""/);
+  assert.match(readOnlyShareHtml, /data-header-tutorial-trigger=""/);
 
   // Non-final step has primary 下一步 and secondary 退出并开始使用
   const step0Html = harness.renderStepperStep(0);

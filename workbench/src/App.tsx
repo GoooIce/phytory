@@ -5,6 +5,7 @@ import { Icon } from './canvas/icons.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
 import { WorkspaceInitDialog } from './canvas/WorkspaceInitDialog.tsx';
 import { StagePresentationBar } from './components/StagePresentationBar.tsx';
+import { ThemeSwitcherPopover } from './components/ThemeSwitcherPopover.tsx';
 import { SessionHeaderIdentity } from './session/SessionHeaderIdentity.tsx';
 import { SessionModeRoute } from './session/SessionModeRoute.tsx';
 import { SettingsRoute } from './evidence/SettingsRoute.tsx';
@@ -40,7 +41,7 @@ import {
 } from './lib/isolated-panel-coordinator.ts';
 import { workbenchPanelCoordinator } from './lib/workbench-panel-coordinator.ts';
 import { IsolatedDomainPanel } from './evidence/IsolatedDomainPanel.tsx';
-import { THEME_KEY, normalizeWorkbenchTheme, type WorkbenchTheme } from './lib/settings.ts';
+import { THEME_KEY, normalizeWorkbenchTheme } from './lib/settings.ts';
 import { isLedgerWorkbenchRoute, type WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
 import { WorkbenchCopilotProvider } from './lib/copilotkit-bridge.tsx';
@@ -249,18 +250,6 @@ function renderLedgerDescriptor(
   return null;
 }
 
-const WORKBENCH_THEME_OPTIONS: ReadonlyArray<{
-  id: WorkbenchTheme;
-  shortZh: string;
-  shortEn: string;
-  titleZh: string;
-  titleEn: string;
-}> = [
-  { id: 'archival-light', shortZh: '浅屏', shortEn: 'Light', titleZh: '档案浅屏（默认）', titleEn: 'Archival Light (Default)' },
-  { id: 'precision-dark', shortZh: '精密', shortEn: 'Precision', titleZh: '精密暗屏', titleEn: 'Precision Dark' },
-  { id: 'command-dark', shortZh: '指挥', shortEn: 'Command', titleZh: '指挥暗屏', titleEn: 'Command Dark' },
-];
-
 const LABELS = {
   zh: {
     viewLabel: '工作台主视图',
@@ -273,8 +262,6 @@ const LABELS = {
     share: '只读快照',
     corpus: '默认画布',
     loading: '读取中',
-    nodes: '节点',
-    edges: '边',
   },
   en: {
     viewLabel: 'Workbench views',
@@ -287,8 +274,6 @@ const LABELS = {
     share: 'Read-only snapshot',
     corpus: 'Default canvas',
     loading: 'Loading',
-    nodes: 'nodes',
-    edges: 'edges',
   },
 } as const;
 
@@ -337,6 +322,9 @@ export function WorkbenchApp() {
   const paper = useWorkbench((state) => state.paper);
   const theme = useWorkbench((state) => state.theme);
   const readOnly = useWorkbench((state) => state.readOnly);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
+  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
+  const exitGuidedTutorial = useWorkbench((state) => state.exitGuidedTutorial);
   const locale = useWorkbench((state) => state.locale);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setRoute = useWorkbench((state) => state.setRoute);
@@ -387,8 +375,8 @@ export function WorkbenchApp() {
   }, [isStagePresenting]);
   const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(domainExtensions), [domainExtensions]);
   const visibleLedgerRoutes = useMemo(
-    () => domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true),
-    [domainLedgerRoutes, readOnly],
+    () => (tutorialActive ? [] : domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true)),
+    [domainLedgerRoutes, readOnly, tutorialActive],
   );
   const activePrimary = primaryOfRoute(route);
   const [lastLedgerRoute, setLastLedgerRoute] = useState<string>('');
@@ -526,8 +514,6 @@ export function WorkbenchApp() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
-  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
   const corpusLabel = getCorpora().find((entry) => entry.id === corpusId)?.label ?? corpusId;
   const currentTitle = tutorialActive
     ? (locale === 'zh' ? '教程导览' : 'Guided Tutorial')
@@ -544,19 +530,22 @@ export function WorkbenchApp() {
   const activeLedgerIdx = activePrimary === 'ledger'
     ? visibleLedgerRoutes.findIndex((item) => item.id === route)
     : -1;
+  const showPrimaryTabs = visiblePrimaryTabs.length > 1;
   const showLedgerRouteIdentity = activePrimary === 'ledger' && visibleLedgerRoutes.length > 1;
   const mainAriaLabelledBy = activePrimary === 'ledger'
     ? (activeLedgerIdx >= 0
       ? `wb-route-ledger-tab-${activeLedgerIdx}`
       : (showLedgerRouteIdentity
         ? 'wb-route-identity-ledger'
-        : (visiblePrimaryTabs.includes('ledger') ? 'wb-route-ledger' : undefined)))
-    : (visiblePrimaryTabs.includes(activePrimary) ? `wb-route-${activePrimary}` : undefined);
+        : (showPrimaryTabs && visiblePrimaryTabs.includes('ledger') ? 'wb-route-ledger' : undefined)))
+    : (showPrimaryTabs && visiblePrimaryTabs.includes(activePrimary) ? `wb-route-${activePrimary}` : undefined);
   const mainAriaLabel = mainAriaLabelledBy
     ? undefined
-    : (activeLedgerDescriptor
-      ? (locale === 'zh' ? activeLedgerDescriptor.labelZh : activeLedgerDescriptor.labelEn)
-      : labels.primary[activePrimary]);
+    : (tutorialActive
+      ? (locale === 'zh' ? '教程导览' : 'Guided Tutorial')
+      : activeLedgerDescriptor
+        ? (locale === 'zh' ? activeLedgerDescriptor.labelZh : activeLedgerDescriptor.labelEn)
+        : labels.primary[activePrimary]);
 
   return (
     <WorkbenchCopilotProvider>
@@ -611,12 +600,39 @@ export function WorkbenchApp() {
               </>
             )}
           </div>
-          <nav className="wb-tabs" role="tablist" aria-label={labels.viewLabel} onKeyDown={navigatePrimaryTabs}>
-            <div className="wb-mode-segment" data-workbench-mode-switch="">
-              {modeTabs.map((item) => {
+          {showPrimaryTabs ? (
+            <nav className="wb-tabs" role="tablist" aria-label={labels.viewLabel} onKeyDown={navigatePrimaryTabs}>
+              <div className="wb-mode-segment" data-workbench-mode-switch="">
+                {modeTabs.map((item) => {
+                  const active = activePrimary === item;
+                  const targetRoute: WorkbenchRoute = item === 'canvas' ? 'canvas' : 'session';
+                  const shortcut = item === 'canvas' ? '⌘1' : '⌘2';
+                  return (
+                    <button
+                      key={item}
+                      id={`wb-route-${item}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-controls="wb-route-panel"
+                      tabIndex={active ? 0 : -1}
+                      className={`wb-tab wb-mode-tab${active ? ' is-active' : ''}`}
+                      data-workbench-primary-tab={item}
+                      data-workbench-route-tab={targetRoute}
+                      onClick={() => (item === 'session' ? enterSessionMode() : enterCanvasMode())}
+                    >
+                      <span>{labels.primary[item]}</span>
+                      <kbd className="wb-tab-kbd" aria-hidden="true">{shortcut}</kbd>
+                    </button>
+                  );
+                })}
+              </div>
+              {secondaryTabs.length > 0 ? <span className="wb-tabs-divider" aria-hidden="true" /> : null}
+              {secondaryTabs.map((item) => {
                 const active = activePrimary === item;
-                const targetRoute: WorkbenchRoute = item === 'canvas' ? 'canvas' : 'session';
-                const shortcut = item === 'canvas' ? '⌘1' : '⌘2';
+                const targetRoute: WorkbenchRoute = item === 'aux'
+                  ? 'aux'
+                  : (targetLedgerRoute as WorkbenchRoute);
                 return (
                   <button
                     key={item}
@@ -626,43 +642,23 @@ export function WorkbenchApp() {
                     aria-selected={active}
                     aria-controls="wb-route-panel"
                     tabIndex={active ? 0 : -1}
-                    className={`wb-tab wb-mode-tab${active ? ' is-active' : ''}`}
+                    className={`wb-tab${active ? ' is-active' : ''}`}
                     data-workbench-primary-tab={item}
                     data-workbench-route-tab={targetRoute}
-                    onClick={() => (item === 'session' ? enterSessionMode() : enterCanvasMode())}
+                    onClick={() => setRoute(targetRoute)}
                   >
-                    <span>{labels.primary[item]}</span>
-                    <kbd className="wb-tab-kbd" aria-hidden="true">{shortcut}</kbd>
+                    {labels.primary[item]}
                   </button>
                 );
               })}
-            </div>
-            {secondaryTabs.length > 0 ? <span className="wb-tabs-divider" aria-hidden="true" /> : null}
-            {secondaryTabs.map((item) => {
-              const active = activePrimary === item;
-              const targetRoute: WorkbenchRoute = item === 'aux'
-                ? 'aux'
-                : (targetLedgerRoute as WorkbenchRoute);
-              return (
-                <button
-                  key={item}
-                  id={`wb-route-${item}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-controls="wb-route-panel"
-                  tabIndex={active ? 0 : -1}
-                  className={`wb-tab${active ? ' is-active' : ''}`}
-                  data-workbench-primary-tab={item}
-                  data-workbench-route-tab={targetRoute}
-                  onClick={() => setRoute(targetRoute)}
-                >
-                  {labels.primary[item]}
-                </button>
-              );
-            })}
-          </nav>
+            </nav>
+          ) : null}
           <div className="wb-header-right" data-workbench-header-right="">
+            {route === 'canvas' && sharedCanvasActive() && source === 'project' && !readOnly ? (
+              <span className="wb-shared-canvas-badge" data-shared-canvas-status="">
+                {locale === 'zh' ? '共享画布' : 'Shared'}
+              </span>
+            ) : null}
             {agentActivity.attentionCount > 0 || agentActivity.runningCount > 0 ? (
               <button
                 type="button"
@@ -680,53 +676,40 @@ export function WorkbenchApp() {
                 }}
               >
                 <span className="wb-agent-activity-dot" aria-hidden="true" />
-                <span>
+                <span className="wb-agent-activity-label">
                   {agentActivity.attentionCount > 0
                     ? `${agentActivity.attentionCount} 项待你确认${agentActivity.runningCount > 0 ? ` · ${agentActivity.runningCount} 运行中` : ''}`
                     : `${agentActivity.runningCount} 个 Agent 运行中`}
                 </span>
               </button>
-            ) : route !== 'canvas' ? null : (
-              <div className="wb-status wb-status--on-canvas" data-workbench-status="">
-                {sharedCanvasActive() && source === 'project' && !readOnly ? <span data-shared-canvas-status="">{locale === 'zh' ? '共享画布' : 'Shared'}</span> : null}
-                <span>{nodes.length} {labels.nodes} · {edges.length} {labels.edges}</span>
-              </div>
-            )}
+            ) : null}
             {!presentation ? (
-              <div
-                className="wb-theme-switcher"
-                role="group"
-                aria-label={locale === 'zh' ? '工作台主题' : 'Workbench theme'}
-                data-workbench-theme-switcher=""
-              >
-                {WORKBENCH_THEME_OPTIONS.map((option) => {
-                  const active = theme === option.id;
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      className={`wb-theme-btn${active ? ' is-active' : ''}`}
-                      data-workbench-theme-option={option.id}
-                      aria-pressed={active}
-                      aria-label={locale === 'zh' ? option.titleZh : option.titleEn}
-                      title={locale === 'zh' ? option.titleZh : option.titleEn}
-                      onClick={() => setTheme(option.id)}
-                    >
-                      <span className={`wb-theme-swatch wb-theme-swatch--${option.id}`} aria-hidden="true" />
-                      <span className="wb-theme-label">{locale === 'zh' ? option.shortZh : option.shortEn}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <ThemeSwitcherPopover
+                theme={theme}
+                locale={locale}
+                onSelectTheme={setTheme}
+              />
             ) : null}
             {!presentation && !tutorialActive ? (
               <button
                 type="button"
-                className="wb-toolbar-btn wb-header-tutorial-btn"
+                className="wb-toolbar-icon-btn wb-header-tutorial-btn"
                 data-header-tutorial-trigger=""
+                aria-label={locale === 'zh' ? '打开教程导览' : 'Open guided tutorial'}
+                data-tooltip={locale === 'zh' ? '教程导览' : 'Guided tutorial'}
                 onClick={() => openGuidedTutorial()}
               >
-                {locale === 'zh' ? '教程' : 'Tutorial'}
+                <Icon name="help" size={14} />
+              </button>
+            ) : null}
+            {!presentation && tutorialActive ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn wb-header-tutorial-exit-btn"
+                data-header-tutorial-exit=""
+                onClick={() => exitGuidedTutorial()}
+              >
+                {locale === 'zh' ? '退出教程' : 'Exit tutorial'}
               </button>
             ) : null}
           </div>
