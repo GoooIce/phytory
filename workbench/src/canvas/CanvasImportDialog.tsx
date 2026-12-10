@@ -19,7 +19,7 @@ import {
 } from '../lib/materials/workspace-reference.ts';
 import { useWorkbench } from '../store.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
-import { isClickOutsideDialog } from './CardFullscreenModal.tsx';
+import { resolveDialogPortalTarget, useShadowModalDialog } from '../lib/use-shadow-modal-dialog.ts';
 
 export { importBatchToCanvas } from '../lib/materials/import-batch.ts';
 
@@ -111,57 +111,30 @@ export function ImportBoundaryConfirmDialog({
   const theme = useWorkbench(state => state.theme);
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).importDialog;
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const closingProgrammaticallyRef = useRef(false);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!need || !dialog) return;
-    closingProgrammaticallyRef.current = false;
-    if (!dialog.open) {
-      try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
-    }
-    return () => {
-      if (dialog.open) {
-        closingProgrammaticallyRef.current = true;
-        dialog.close();
-      }
-    };
-  }, [need, root]);
+  const { dialogProps } = useShadowModalDialog({
+    open: Boolean(need),
+    theme,
+    onClose: () => onDecision(false),
+    closedBy: 'any',
+    reopenDep: root,
+  });
 
   if (!need) return null;
 
   const dialogNode = (
     <dialog
-      ref={dialogRef}
+      {...dialogProps}
       open={!root}
       className="wb-root wb-confirm nodrag nopan nowheel"
-      data-theme={theme}
       aria-label={copy.boundaryAria}
-      {...({ closedby: 'any' } as Record<string, string>)}
-      onCancel={(event) => {
-        event.preventDefault();
-        onDecision(false);
-      }}
-      onClose={() => {
-        if (closingProgrammaticallyRef.current) {
-          closingProgrammaticallyRef.current = false;
-          return;
-        }
-        onDecision(false);
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget && isClickOutsideDialog(event, event.currentTarget.getBoundingClientRect())) {
-          onDecision(false);
-        }
-      }}
     >
       <ImportBoundaryConfirmView need={need} workspaceBound={workspaceBound} onDecision={onDecision} />
     </dialog>
   );
 
-  if (!root) return dialogNode;
-  const target = root instanceof Document ? root.body : root;
+  const target = resolveDialogPortalTarget(root);
+  if (!target) return dialogNode;
   return createPortal(dialogNode, target);
 }
 
@@ -471,8 +444,6 @@ export function CanvasImportDialog({
   const theme = useWorkbench(state => state.theme);
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).importDialog;
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const closingProgrammaticallyRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
   const storeWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
@@ -507,20 +478,27 @@ export function CanvasImportDialog({
     setPendingBoundary(null);
   }, [open, workspaceId]);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!open || !dialog) return;
-    closingProgrammaticallyRef.current = false;
-    if (!dialog.open) {
-      try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); }
-    }
-    return () => {
-      if (dialog.open) {
-        closingProgrammaticallyRef.current = true;
-        dialog.close();
+  const handleBoundaryDecision = useCallback((confirmed: boolean) => {
+    setPendingBoundary((current) => {
+      current?.resolve(confirmed);
+      return null;
+    });
+  }, []);
+
+  const { dialogProps } = useShadowModalDialog({
+    open: open && !readOnly,
+    theme,
+    onClose,
+    closedBy: busy || pendingBoundary ? 'none' : 'any',
+    allowLightDismiss: !busy && !pendingBoundary,
+    onCancelRequest: () => {
+      if (pendingBoundary) {
+        handleBoundaryDecision(false);
+        return;
       }
-    };
-  }, [open]);
+      if (!busy) onClose();
+    },
+  });
 
   // Load workspace directory tree or search results without requiring any active dsh session.
   useEffect(() => {
@@ -549,7 +527,7 @@ export function CanvasImportDialog({
         if (!res.ok) {
           setTreeEntries([]);
           setTreeTruncated(false);
-          setError(res.error ?? '读取工作区目录失败');
+          setError(res.error ?? getCanvasCopy(useWorkbench.getState().locale).importDialog.readTreeFailed);
           return;
         }
         setTreeEntries(res.entries);
@@ -569,25 +547,18 @@ export function CanvasImportDialog({
     })
   ), []);
 
-  const handleBoundaryDecision = useCallback((confirmed: boolean) => {
-    setPendingBoundary((current) => {
-      current?.resolve(confirmed);
-      return null;
-    });
-  }, []);
-
-  if (!open || !root || readOnly) return null;
-  const target = root instanceof Document ? root.body : root;
+  const target = open && !readOnly ? resolveDialogPortalTarget(root) : null;
+  if (!open || !target || readOnly) return null;
 
   const runImport = async (batches: DropMaterialBatch[]) => {
     if (busy || readOnly) return;
     if (batches.length === 0) {
-      setError('没有读到可导入文件（已自动跳过 .git、node_modules、.venv 与 .DS_Store）。空文件夹可直接拖入。');
+      setError(copy.noImportableFiles);
       setDragOver(false);
       return;
     }
     if (!projectId) {
-      setError('请先打开或新建一个画布，再添加引用资料。');
+      setError(copy.openCanvasFirst);
       setDragOver(false);
       return;
     }
@@ -604,7 +575,7 @@ export function CanvasImportDialog({
       }
       const state = useWorkbench.getState();
       if (result.firstId) state.focusNode(result.firstId);
-      const label = result.count === 1 ? `已添加引用资料 · ${result.label}` : `已添加引用资料 · ${result.count} 个项目`;
+      const label = result.count === 1 ? copy.addedSourceSingle(result.label) : copy.addedSourceMulti(result.count);
       state.notify('success', label);
       onClose();
     } catch (caught) {
@@ -619,7 +590,7 @@ export function CanvasImportDialog({
   const handleFiles = async (fileList: FileList | null) => {
     const files = fileList ? Array.from(fileList) : [];
     if (files.length === 0) {
-      setError('没有读到文件。空文件夹可以直接拖到这里。');
+      setError(copy.noFilesRead);
       return;
     }
     await runImport(normalizeImportBatches(files));
@@ -645,7 +616,7 @@ export function CanvasImportDialog({
   const handleSubmitWorkspaceRefs = async () => {
     if (busy || readOnly || !workspaceId || selectedMap.size === 0) return;
     if (!projectId) {
-      setError('请先打开或新建一个画布，再添加引用资料。');
+      setError(copy.openCanvasFirst);
       return;
     }
     setBusy(true);
@@ -662,7 +633,7 @@ export function CanvasImportDialog({
       if (result.firstId) state.focusNode(result.firstId);
       state.notify(
         'success',
-        result.count === 1 ? `已引用工作区资料 · ${result.label}` : `已引用工作区资料 · ${result.count} 个项目`,
+        result.count === 1 ? copy.mountedWorkspaceSingle(result.label) : copy.mountedWorkspaceMulti(result.count),
       );
       onClose();
     } catch (caught) {
@@ -678,47 +649,16 @@ export function CanvasImportDialog({
     useWorkbench.getState().openWorkspaceInitPrompt({
       mode: 'onboarding',
       command: 'workspace-onboarding',
-      reason: '绑定本地工作区后，可直接零拷贝引用目录内文件或文件夹。',
+      reason: copy.bindWorkspaceReason,
     });
   };
 
   return createPortal(
     <dialog
-      ref={dialogRef}
+      {...dialogProps}
       className="wb-root wb-import-dialog nodrag nopan nowheel"
       data-canvas-import-dialog=""
-      data-theme={theme}
       aria-label={copy.title}
-      {...({ closedby: busy || pendingBoundary ? 'none' : 'any' } as Record<string, string>)}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (pendingBoundary) {
-          handleBoundaryDecision(false);
-          return;
-        }
-        if (!busy) onClose();
-      }}
-      onClose={() => {
-        if (closingProgrammaticallyRef.current) {
-          closingProgrammaticallyRef.current = false;
-          return;
-        }
-        if (pendingBoundary) {
-          handleBoundaryDecision(false);
-          return;
-        }
-        if (!busy && open) onClose();
-      }}
-      onClick={(event) => {
-        if (
-          event.target === event.currentTarget
-          && !busy
-          && !pendingBoundary
-          && isClickOutsideDialog(event, event.currentTarget.getBoundingClientRect())
-        ) {
-          onClose();
-        }
-      }}
     >
       <CanvasImportDialogContent
         activeTab={activeTab}

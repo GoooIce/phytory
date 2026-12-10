@@ -141,9 +141,21 @@ export function formatPageRangesCompact(ranges: readonly MaterialPageRange[] | u
 }
 
 /**
- * Format ranges as a human-readable Chinese label (e.g. `"第 1、3–5 页"`).
+ * Format ranges as a human-readable label (`"第 1、3–5 页"` in `zh`, `"pp. 1, 3–5"` / `"p. 3"` in `en`).
  */
-export function formatPageRangesSummary(ranges: readonly MaterialPageRange[] | undefined): string | null {
+export function formatPageRangesSummary(
+  ranges: readonly MaterialPageRange[] | undefined,
+  locale: 'zh' | 'en' = 'zh',
+): string | null {
+  if (locale === 'en') {
+    const normalized = normalizePageRanges(ranges);
+    if (normalized.length === 0) return null;
+    const isSinglePage = normalized.length === 1 && normalized[0].start === normalized[0].end;
+    const body = normalized
+      .map(r => (r.end > r.start ? `${r.start}–${r.end}` : `${r.start}`))
+      .join(', ');
+    return isSinglePage ? `p. ${body}` : `pp. ${body}`;
+  }
   const compact = formatPageRangesCompact(ranges);
   return compact ? `第 ${compact} 页` : null;
 }

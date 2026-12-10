@@ -1,5 +1,4 @@
 import { writeClipboardText } from '../lib/browser-compat.ts';
-import { isImeComposing } from '../lib/a11y.ts';
 import {
   useCallback,
   useEffect,
@@ -13,6 +12,11 @@ import {
 import { useWorkbench, updateCanvasProject } from '../store.ts';
 import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { Icon } from './icons.tsx';
+import {
+  ContextMenuChannelOverridePanel,
+  ContextMenuInlineTitlePanel,
+  ContextSubmenu,
+} from './NodeContextMenuPanels.tsx';
 import {
   canvasViewOrder,
   editCanvasView,
@@ -29,14 +33,6 @@ import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node
 import { continueNodeInSessionMode, replayNodeViewInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
-import {
-  localizePresetLabel,
-  localizeReasoningEffortLabel,
-  localizeReasoningEffortOption,
-  reconcileReasoningEffort,
-  resolveModelCatalogEntry,
-  shortModelDisplayName,
-} from '../lib/execution-channel.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
   MENU_HEIGHT,
@@ -102,7 +98,6 @@ export function NodeContextMenu({
   const [overridePickerOpen, setOverridePickerOpen] = useState(false);
   const [titleEditorMode, setTitleEditorMode] = useState<'thought' | 'alias' | 'frame' | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
-  const titleComposingRef = useRef(false);
 
   const readOnly = useWorkbench((state) => state.readOnly);
   const presentation = useWorkbench((state) => state.presentation);
@@ -398,14 +393,14 @@ export function NodeContextMenu({
     if (titleEditorMode === 'thought') {
       if (trimmed === '') {
         setNodeDisplayTitle(node.id, null, { record: true });
-        notify('info', locale === 'en' ? 'Restored default title and unlocked auto-titling' : '已恢复节点默认占位标题并解锁自动命名');
+        notify('info', copy.toastTitleRestored);
       } else {
         setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
       }
     } else if (titleEditorMode === 'alias') {
       if (trimmed === '') {
         setNodeDisplayTitle(node.id, null, { record: true });
-        notify('info', locale === 'en' ? 'Cleared display alias' : '已清除节点显示别名');
+        notify('info', copy.toastAliasCleared);
       } else {
         setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
       }
@@ -420,17 +415,12 @@ export function NodeContextMenu({
     focusCard(node.id);
   };
 
-  const resolvedOverrideModel = resolveModelCatalogEntry(overrideModelDraft, catalog);
-  const reconciledOverrideEffort = reconcileReasoningEffort(overrideEffortDraft, resolvedOverrideModel);
-  const localizedOverrideEfforts = resolvedOverrideModel.efforts.map((effort) =>
-    localizeReasoningEffortOption(effort, locale),
-  );
-  const hostDefaultResolved = resolveModelCatalogEntry('harness/agent', catalog);
-  const hostDefaultLabel = hostDefaultResolved.model
-    ? shortModelDisplayName(hostDefaultResolved.model, locale)
-    : ((catalog.defaultSelection ?? catalog.default)?.model
-      ? shortModelDisplayName((catalog.defaultSelection ?? catalog.default)?.model, locale)
-      : '');
+  const cancelTitlePanel = (focusSelector: string) => {
+    setTitleEditorMode(null);
+    window.requestAnimationFrame(() => {
+      ref.current?.querySelector<HTMLButtonElement>(focusSelector)?.focus({ preventScroll: true });
+    });
+  };
 
   const onHoverPlainTopItem = () => {
     if (openSubmenu !== null && !hasSubmenuInlinePanel) {
@@ -564,61 +554,23 @@ export function NodeContextMenu({
     );
     if (titleEditorMode === 'thought') {
       moreSubmenuItems.push(
-        <div
+        <ContextMenuInlineTitlePanel
           key="rename-thought-panel"
-          className="wb-menu-sub wb-menu-title-panel"
-          data-node-title-menu-panel=""
-          onClick={(event) => event.stopPropagation()}
-        >
-          <input
-            type="text"
-            className="wb-menu-title-input"
-            data-node-title-menu-input=""
-            aria-label={copy.editTitleAria}
-            placeholder={thoughtResolvedTitle?.fallbackTitle ?? copy.titlePlaceholder}
-            autoFocus
-            value={titleDraft}
-            onChange={(event) => setTitleDraft(event.currentTarget.value)}
-            onCompositionStart={() => { titleComposingRef.current = true; }}
-            onCompositionEnd={() => { titleComposingRef.current = false; }}
-            onKeyDown={(event) => {
-              event.stopPropagation();
-              if (isImeComposing(event, titleComposingRef.current)) return;
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                commitTitlePanel();
-              } else if (event.key === 'Escape') {
-                event.preventDefault();
-                setTitleEditorMode(null);
-                window.requestAnimationFrame(() => {
-                  ref.current?.querySelector<HTMLButtonElement>('[data-workbench-menu-rename-title]')?.focus({ preventScroll: true });
-                });
-              }
-            }}
-          />
-          <div className="wb-menu-title-hint">{copy.titleResetHint}</div>
-          <div className="wb-menu-title-actions">
-            <button
-              type="button"
-              className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
-              data-node-title-menu-save=""
-              onClick={commitTitlePanel}
-            >
-              {copy.saveTitle}
-            </button>
-            <button
-              type="button"
-              className="wb-toolbar-btn wb-menu-override-btn"
-              data-node-title-menu-reset=""
-              onClick={run(() => {
-                setNodeDisplayTitle(node.id, null, { record: true });
-                notify('info', locale === 'en' ? 'Restored default title and unlocked auto-titling' : '已恢复节点默认占位标题并解锁自动命名');
-              })}
-            >
-              {copy.resetDefault}
-            </button>
-          </div>
-        </div>,
+          variant="thought"
+          value={titleDraft}
+          onChange={setTitleDraft}
+          ariaLabel={copy.editTitleAria}
+          placeholder={thoughtResolvedTitle?.fallbackTitle ?? copy.titlePlaceholder}
+          hint={copy.titleResetHint}
+          saveLabel={copy.saveTitle}
+          secondaryLabel={copy.resetDefault}
+          onSave={commitTitlePanel}
+          onSecondary={run(() => {
+            setNodeDisplayTitle(node.id, null, { record: true });
+            notify('info', copy.toastTitleRestored);
+          })}
+          onCancel={() => cancelTitlePanel('[data-workbench-menu-rename-title]')}
+        />,
       );
     }
     if (capabilities.canRegenerateNodeTitle) {
@@ -647,7 +599,7 @@ export function NodeContextMenu({
           data-workbench-menu-unlock-title=""
           onClick={run(() => {
             setNodeTitleLocked(node.id, false);
-            notify('info', locale === 'en' ? 'Auto-titling unlocked' : '已解锁节点自动命名');
+            notify('info', copy.toastTitleUnlocked);
           })}
         >
           <Icon name="unlock" /><span>{copy.unlockTitle}</span>
@@ -675,63 +627,25 @@ export function NodeContextMenu({
     );
     if (titleEditorMode === 'alias') {
       moreSubmenuItems.push(
-        <div
+        <ContextMenuInlineTitlePanel
           key="edit-alias-panel"
-          className="wb-menu-sub wb-menu-title-panel"
-          data-node-alias-menu-panel=""
-          onClick={(event) => event.stopPropagation()}
-        >
-          <input
-            type="text"
-            className="wb-menu-title-input"
-            data-node-alias-menu-input=""
-            aria-label={copy.editAliasAria}
-            placeholder={copy.aliasPlaceholder}
-            autoFocus
-            value={titleDraft}
-            onChange={(event) => setTitleDraft(event.currentTarget.value)}
-            onCompositionStart={() => { titleComposingRef.current = true; }}
-            onCompositionEnd={() => { titleComposingRef.current = false; }}
-            onKeyDown={(event) => {
-              event.stopPropagation();
-              if (isImeComposing(event, titleComposingRef.current)) return;
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                commitTitlePanel();
-              } else if (event.key === 'Escape') {
-                event.preventDefault();
-                setTitleEditorMode(null);
-                window.requestAnimationFrame(() => {
-                  ref.current?.querySelector<HTMLButtonElement>('[data-workbench-menu-edit-alias]')?.focus({ preventScroll: true });
-                });
-              }
-            }}
-          />
-          <div className="wb-menu-title-hint">{copy.aliasHint}</div>
-          <div className="wb-menu-title-actions">
-            <button
-              type="button"
-              className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
-              data-node-alias-menu-save=""
-              onClick={commitTitlePanel}
-            >
-              {copy.saveAlias}
-            </button>
-            {existingDisplayTitle ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn wb-menu-override-btn"
-                data-node-alias-menu-clear=""
-                onClick={run(() => {
-                  setNodeDisplayTitle(node.id, null, { record: true });
-                  notify('info', locale === 'en' ? 'Cleared display alias' : '已清除节点显示别名');
-                })}
-              >
-                {copy.clearAliasShort}
-              </button>
-            ) : null}
-          </div>
-        </div>,
+          variant="alias"
+          value={titleDraft}
+          onChange={setTitleDraft}
+          ariaLabel={copy.editAliasAria}
+          placeholder={copy.aliasPlaceholder}
+          hint={copy.aliasHint}
+          saveLabel={copy.saveAlias}
+          secondaryLabel={existingDisplayTitle ? copy.clearAliasShort : undefined}
+          onSave={commitTitlePanel}
+          onSecondary={existingDisplayTitle
+            ? run(() => {
+                setNodeDisplayTitle(node.id, null, { record: true });
+                notify('info', copy.toastAliasCleared);
+              })
+            : undefined}
+          onCancel={() => cancelTitlePanel('[data-workbench-menu-edit-alias]')}
+        />,
       );
     }
     if (existingDisplayTitle) {
@@ -744,7 +658,7 @@ export function NodeContextMenu({
           data-workbench-menu-clear-alias=""
           onClick={run(() => {
             setNodeDisplayTitle(node.id, null, { record: true });
-            notify('info', locale === 'en' ? 'Cleared display alias' : '已清除节点显示别名');
+            notify('info', copy.toastAliasCleared);
           })}
         >
           <Icon name="close" /><span>{copy.clearAlias}</span>
@@ -862,128 +776,44 @@ export function NodeContextMenu({
     );
     if (overridePickerOpen) {
       moreSubmenuItems.push(
-        <div
+        <ContextMenuChannelOverridePanel
           key="override-channel-panel"
-          className="wb-menu-sub wb-menu-override-panel"
-          data-node-override-panel=""
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="wb-menu-override-title">{copy.overrideChannelTitle}</div>
-          <div className="wb-menu-override-fields">
-            {presets.length >= 2 ? (
-              <label className="wb-menu-override-field">
-                <span>{copy.overrideMode}</span>
-                <select
-                  aria-label={copy.overrideModeAria}
-                  className="wb-menu-override-select"
-                  data-node-override-preset-select=""
-                  value={overridePresetDraft}
-                  onChange={(event) => setOverridePresetDraft(event.target.value)}
-                >
-                  {presets.map((item) => (
-                    <option key={item.id} value={item.id}>{item.name}</option>
-                  ))}
-                  {!presets.some((item) => item.id === overridePresetDraft) ? (
-                    <option value={overridePresetDraft}>{localizePresetLabel(overridePresetDraft, undefined, locale)}</option>
-                  ) : null}
-                </select>
-              </label>
-            ) : null}
-            <label className="wb-menu-override-field">
-              <span>{copy.overrideModel}</span>
-              <select
-                aria-label={copy.overrideModelAria}
-                className="wb-menu-override-select"
-                data-node-override-model-select=""
-                value={overrideModelDraft}
-                onChange={(event) => {
-                  const nextModel = event.target.value;
-                  setOverrideModelDraft(nextModel);
-                  const nextResolved = resolveModelCatalogEntry(nextModel, catalog);
-                  setOverrideEffortDraft((prev) => reconcileReasoningEffort(prev, nextResolved));
-                }}
-              >
-                {catalog.models.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.id === 'harness/agent' && hostDefaultLabel
-                      ? copy.hostDefaultModel(hostDefaultLabel)
-                      : (item.name || item.id)}
-                  </option>
-                ))}
-                {!catalog.models.some((item) => item.id === overrideModelDraft) ? (
-                  <option value={overrideModelDraft}>
-                    {overrideModelDraft === 'harness/agent'
-                      ? copy.hostDefaultModel(hostDefaultLabel || undefined)
-                      : overrideModelDraft}
-                  </option>
-                ) : null}
-              </select>
-            </label>
-            {resolvedOverrideModel.supportsReasoning ? (
-              <label className="wb-menu-override-field">
-                <span>{copy.overrideEffort}</span>
-                <select
-                  aria-label={copy.overrideEffortAria}
-                  className="wb-menu-override-select"
-                  data-node-override-effort-select=""
-                  value={reconciledOverrideEffort}
-                  onChange={(event) => setOverrideEffortDraft(event.target.value)}
-                >
-                  <option value="">
-                    {resolvedOverrideModel.defaultEffort
-                      ? copy.followDefaultEffort(localizeReasoningEffortLabel(
-                        resolvedOverrideModel.defaultEffort,
-                        resolvedOverrideModel.efforts.find((item) => item.id === resolvedOverrideModel.defaultEffort)?.name,
-                        locale,
-                      ))
-                      : copy.followDefaultEffort()}
-                  </option>
-                  {localizedOverrideEfforts.map((effort) => (
-                    <option key={effort.id} value={effort.id}>{effort.name || effort.id}</option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-            <div className="wb-menu-override-actions">
-              <button
-                type="button"
-                className="wb-toolbar-btn wb-menu-override-btn"
-                data-node-override-apply=""
-                onClick={run(() => {
-                  const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
-                  const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
-                  const catalogLoaded = catalog.models.length > 0 || catalog.defaultSelection !== null;
-                  const normalizedGlobalEffort = agentReasoningEffort.trim();
-                  const effectiveEffort = !catalogLoaded
-                    ? overrideEffortDraft.trim()
-                    : (resolvedOverrideModel.supportsReasoning ? reconciledOverrideEffort : '');
-                  const nextEffort = effectiveEffort !== normalizedGlobalEffort ? effectiveEffort : undefined;
-                  updateNodeData(node.id, {
-                    dshPreset: nextPreset,
-                    dshModel: nextModel,
-                    dshReasoningEffort: nextEffort,
-                  }, true);
-                })}
-              >
-                {copy.applyOverride}
-              </button>
-              <button
-                type="button"
-                className="wb-toolbar-btn wb-menu-override-btn"
-                data-node-override-reset=""
-                onClick={run(() => {
-                  updateNodeData(node.id, {
-                    dshPreset: undefined,
-                    dshModel: undefined,
-                    dshReasoningEffort: undefined,
-                  }, true);
-                })}
-              >
-                {copy.resetCanvasDefault}
-              </button>
-            </div>
-          </div>
-        </div>,
+          locale={locale}
+          copy={copy}
+          presets={presets}
+          catalog={catalog}
+          presetDraft={overridePresetDraft}
+          modelDraft={overrideModelDraft}
+          effortDraft={overrideEffortDraft}
+          onPresetChange={setOverridePresetDraft}
+          onModelChange={(nextModel, nextEffort) => {
+            setOverrideModelDraft(nextModel);
+            setOverrideEffortDraft(nextEffort);
+          }}
+          onEffortChange={setOverrideEffortDraft}
+          onApply={(resolvedSupportsReasoning, reconciledEffort) => run(() => {
+            const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
+            const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
+            const catalogLoaded = catalog.models.length > 0 || catalog.defaultSelection !== null;
+            const normalizedGlobalEffort = agentReasoningEffort.trim();
+            const effectiveEffort = !catalogLoaded
+              ? overrideEffortDraft.trim()
+              : (resolvedSupportsReasoning ? reconciledEffort : '');
+            const nextEffort = effectiveEffort !== normalizedGlobalEffort ? effectiveEffort : undefined;
+            updateNodeData(node.id, {
+              dshPreset: nextPreset,
+              dshModel: nextModel,
+              dshReasoningEffort: nextEffort,
+            }, true);
+          })()}
+          onReset={run(() => {
+            updateNodeData(node.id, {
+              dshPreset: undefined,
+              dshModel: undefined,
+              dshReasoningEffort: undefined,
+            }, true);
+          })}
+        />,
       );
     }
   }
@@ -1073,10 +903,10 @@ export function NodeContextMenu({
         if (text !== '') {
           void writeClipboardText(text)
             .then(() => {
-              notify('info', locale === 'en' ? 'Copied to clipboard' : '已复制到剪贴板');
+              notify('info', copy.toastCopied);
             })
             .catch(() => {
-              notify('error', locale === 'en' ? 'Copy failed' : '复制失败');
+              notify('error', copy.toastCopyFailed);
             });
         }
       })}
@@ -1109,49 +939,17 @@ export function NodeContextMenu({
     );
     if (titleEditorMode === 'frame') {
       organizeItems.push(
-        <div
+        <ContextMenuInlineTitlePanel
           key="rename-frame-panel"
-          className="wb-menu-sub wb-menu-title-panel"
-          data-frame-title-menu-panel=""
-          onClick={(event) => event.stopPropagation()}
-        >
-          <input
-            type="text"
-            className="wb-menu-title-input"
-            data-frame-title-menu-input=""
-            aria-label={copy.editFrameTitleAria}
-            placeholder={copy.frameTitlePlaceholder}
-            autoFocus
-            value={titleDraft}
-            onChange={(event) => setTitleDraft(event.currentTarget.value)}
-            onCompositionStart={() => { titleComposingRef.current = true; }}
-            onCompositionEnd={() => { titleComposingRef.current = false; }}
-            onKeyDown={(event) => {
-              event.stopPropagation();
-              if (isImeComposing(event, titleComposingRef.current)) return;
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                commitTitlePanel();
-              } else if (event.key === 'Escape') {
-                event.preventDefault();
-                setTitleEditorMode(null);
-                window.requestAnimationFrame(() => {
-                  ref.current?.querySelector<HTMLButtonElement>('[data-workbench-menu-rename-frame]')?.focus({ preventScroll: true });
-                });
-              }
-            }}
-          />
-          <div className="wb-menu-title-actions">
-            <button
-              type="button"
-              className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
-              data-frame-title-menu-save=""
-              onClick={commitTitlePanel}
-            >
-              {copy.saveFrameTitle}
-            </button>
-          </div>
-        </div>,
+          variant="frame"
+          value={titleDraft}
+          onChange={setTitleDraft}
+          ariaLabel={copy.editFrameTitleAria}
+          placeholder={copy.frameTitlePlaceholder}
+          saveLabel={copy.saveFrameTitle}
+          onSave={commitTitlePanel}
+          onCancel={() => cancelTitlePanel('[data-workbench-menu-rename-frame]')}
+        />,
       );
     }
     if (capabilities.canSuggestFrameTitle) {
@@ -1263,67 +1061,43 @@ export function NodeContextMenu({
   if (capabilities.canDuplicate) {
     const copyOpen = openSubmenu === 'copy';
     organizeItems.push(
-      <div
+      <ContextSubmenu
         key="copy-submenu-wrap"
-        className="wb-menu-submenu-anchor"
+        submenuId="copy"
+        panelId={copySubmenuId}
+        icon="copy"
+        label={copy.copy}
+        submenuAriaLabel={copy.copySubmenuAria}
+        open={copyOpen}
+        position={submenuPosition}
+        triggerRef={(el) => { submenuTriggerRefs.current.copy = el; }}
+        panelRef={(el) => { submenuPanelRefs.current.copy = el; }}
+        onTriggerMouseEnter={() => {
+          if (!hasSubmenuInlinePanel) openSubmenuNow('copy');
+        }}
+        onTriggerClick={(event) => {
+          event.stopPropagation();
+          if (copyOpen) {
+            cancelPendingSubmenuClose();
+            setOpenSubmenu(null);
+          } else {
+            openSubmenuNow('copy');
+          }
+        }}
+        onPanelMouseEnter={cancelPendingSubmenuClose}
         onMouseLeave={scheduleSubmenuClose}
       >
         <button
-          ref={(el) => { submenuTriggerRefs.current.copy = el; }}
           type="button"
           role="menuitem"
-          aria-haspopup="menu"
-          aria-expanded={copyOpen}
-          aria-controls={copySubmenuId}
-          className="wb-menu-item wb-menu-submenu-trigger"
-          data-menu-top-item=""
-          data-menu-submenu-trigger="copy"
-          onMouseEnter={() => {
-            if (!hasSubmenuInlinePanel) openSubmenuNow('copy');
-          }}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (copyOpen) {
-              cancelPendingSubmenuClose();
-              setOpenSubmenu(null);
-            } else {
-              openSubmenuNow('copy');
-            }
-          }}
+          className="wb-menu-item"
+          data-workbench-menu-duplicate=""
+          onClick={run(() => duplicateNodes([node.id]))}
         >
-          <Icon name="copy" />
-          <span>{copy.copy}</span>
-          <span className="wb-menu-submenu-caret" aria-hidden="true">
-            <Icon name="chevron-right" size={12} />
-          </span>
+          <Icon name="copy" /><span>{copy.duplicateNode}</span>
         </button>
-        <div
-          id={copySubmenuId}
-          ref={(el) => { submenuPanelRefs.current.copy = el; }}
-          className="wb-menu wb-menu-submenu"
-          role="menu"
-          aria-label={copy.copySubmenuAria}
-          data-menu-submenu="copy"
-          data-submenu-side={copyOpen ? submenuPosition.side : undefined}
-          hidden={!copyOpen}
-          style={copyOpen ? { left: submenuPosition.left, top: submenuPosition.top } : undefined}
-          onMouseEnter={cancelPendingSubmenuClose}
-          onMouseLeave={scheduleSubmenuClose}
-        >
-          <div className="wb-menu-submenu-scroll">
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-workbench-menu-duplicate=""
-              onClick={run(() => duplicateNodes([node.id]))}
-            >
-              <Icon name="copy" /><span>{copy.duplicateNode}</span>
-            </button>
-            {copyContentButton(false)}
-          </div>
-        </div>
-      </div>,
+        {copyContentButton(false)}
+      </ContextSubmenu>,
     );
   } else {
     organizeItems.push(copyContentButton(true));
@@ -1333,56 +1107,32 @@ export function NodeContextMenu({
   if (foldMoreIntoSubmenu) {
     const moreOpen = openSubmenu === 'more';
     organizeItems.push(
-      <div
+      <ContextSubmenu
         key="more-submenu-wrap"
-        className="wb-menu-submenu-anchor"
+        submenuId="more"
+        panelId={moreSubmenuId}
+        icon="more"
+        label={copy.more}
+        submenuAriaLabel={copy.moreSubmenuAria}
+        open={moreOpen}
+        position={submenuPosition}
+        triggerRef={(el) => { submenuTriggerRefs.current.more = el; }}
+        panelRef={(el) => { submenuPanelRefs.current.more = el; }}
+        onTriggerMouseEnter={() => openSubmenuNow('more')}
+        onTriggerClick={(event) => {
+          event.stopPropagation();
+          if (moreOpen && !hasSubmenuInlinePanel) {
+            cancelPendingSubmenuClose();
+            setOpenSubmenu(null);
+          } else {
+            openSubmenuNow('more');
+          }
+        }}
+        onPanelMouseEnter={cancelPendingSubmenuClose}
         onMouseLeave={scheduleSubmenuClose}
       >
-        <button
-          ref={(el) => { submenuTriggerRefs.current.more = el; }}
-          type="button"
-          role="menuitem"
-          aria-haspopup="menu"
-          aria-expanded={moreOpen}
-          aria-controls={moreSubmenuId}
-          className="wb-menu-item wb-menu-submenu-trigger"
-          data-menu-top-item=""
-          data-menu-submenu-trigger="more"
-          onMouseEnter={() => openSubmenuNow('more')}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (moreOpen && !hasSubmenuInlinePanel) {
-              cancelPendingSubmenuClose();
-              setOpenSubmenu(null);
-            } else {
-              openSubmenuNow('more');
-            }
-          }}
-        >
-          <Icon name="more" />
-          <span>{copy.more}</span>
-          <span className="wb-menu-submenu-caret" aria-hidden="true">
-            <Icon name="chevron-right" size={12} />
-          </span>
-        </button>
-        <div
-          id={moreSubmenuId}
-          ref={(el) => { submenuPanelRefs.current.more = el; }}
-          className="wb-menu wb-menu-submenu"
-          role="menu"
-          aria-label={copy.moreSubmenuAria}
-          data-menu-submenu="more"
-          data-submenu-side={moreOpen ? submenuPosition.side : undefined}
-          hidden={!moreOpen}
-          style={moreOpen ? { left: submenuPosition.left, top: submenuPosition.top } : undefined}
-          onMouseEnter={cancelPendingSubmenuClose}
-          onMouseLeave={scheduleSubmenuClose}
-        >
-          <div className="wb-menu-submenu-scroll">
-            {moreSubmenuItems}
-          </div>
-        </div>
-      </div>,
+        {moreSubmenuItems}
+      </ContextSubmenu>,
     );
   } else {
     organizeItems.push(focusButton(true));

@@ -29,10 +29,10 @@ import {
   FRAME_DEFAULT_HEIGHT,
   FRAME_DEFAULT_WIDTH,
   canConnect,
+  computeEnclosingFrameBounds,
   frameMembers,
   isFrameNode,
   nodeHeight,
-  nodeRect,
   reconnectedEdge,
 } from './lib/graph.ts';
 import { autoLayout, placeNewNodes, placeNodeCopies, type CardSize } from './lib/layout.ts';
@@ -2470,20 +2470,11 @@ export function createWorkbenchStore() {
     const memberSet = new Set(uniqueIds(state.nodes, ids));
     const targets = state.nodes.filter((node) => memberSet.has(node.id) && !isFrameNode(node));
     if (targets.length < 2) return null;
-    const rects = targets.map(nodeRect);
-    const minX = Math.min(...rects.map((rect) => rect.x));
-    const minY = Math.min(...rects.map((rect) => rect.y));
-    const maxX = Math.max(...rects.map((rect) => rect.x + rect.width));
-    const maxY = Math.max(...rects.map((rect) => rect.y + rect.height));
-    const padX = 28;
-    const padTop = 64;
-    const padBottom = 28;
+    const bounds = computeEnclosingFrameBounds(targets, cardSizes);
+    if (bounds === null) return null;
     return state.createFrame(
-      { x: minX - padX, y: minY - padTop },
-      {
-        width: maxX - minX + padX * 2,
-        height: maxY - minY + padTop + padBottom,
-      },
+      { x: bounds.x, y: bounds.y },
+      { width: bounds.width, height: bounds.height },
     );
   },
   autoLayoutGraph: () => {

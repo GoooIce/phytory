@@ -102,24 +102,30 @@ function formatShortHash(value?: string): string | null {
   return clean.length > 10 ? clean.slice(0, 10) : clean;
 }
 
-function formatMaterialRangeNote(material: Extract<ResearchMaterialSnapshot, { kind: 'file-ref' }>): string | null {
+function formatMaterialRangeNote(
+  material: Extract<ResearchMaterialSnapshot, { kind: 'file-ref' }>,
+  locale: 'zh' | 'en' = 'zh',
+): string | null {
+  const en = locale === 'en';
   const parts: string[] = [];
-  const pageLabel = formatPageRangesSummary(material.structuralRange?.pageRanges);
+  const pageLabel = formatPageRangesSummary(material.structuralRange?.pageRanges, locale);
   if (pageLabel) parts.push(pageLabel);
   if (material.structuralRange?.activeSheet) {
-    parts.push(`工作表 ${material.structuralRange.activeSheet}`);
+    parts.push(en ? `Sheet ${material.structuralRange.activeSheet}` : `工作表 ${material.structuralRange.activeSheet}`);
   }
   const ftList: FrozenTableCitation[] = Array.isArray(material.frozenTables) && material.frozenTables.length > 0
     ? material.frozenTables
     : (material.frozenTable ? [material.frozenTable] : []);
   const colLabels = ftList.length > 0
-    ? ftList.flatMap(ft => formatFrozenColumnLabels(ft))
+    ? ftList.flatMap(ft => formatFrozenColumnLabels(ft, locale))
     : material.selectedColumns;
   if (colLabels.length > 0) {
     const preview = colLabels.length > 4
-      ? `${colLabels.slice(0, 4).join('、')} 等 ${colLabels.length} 列`
-      : colLabels.join('、');
-    parts.push(`选列：${preview}`);
+      ? (en
+        ? `${colLabels.slice(0, 4).join(', ')} (+${colLabels.length - 4} more)`
+        : `${colLabels.slice(0, 4).join('、')} 等 ${colLabels.length} 列`)
+      : colLabels.join(en ? ', ' : '、');
+    parts.push(en ? `Columns: ${preview}` : `选列：${preview}`);
   }
   return parts.length > 0 ? parts.join(' · ') : null;
 }
@@ -432,7 +438,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                         </li>
                       );
                     }
-                    const rangeNote = formatMaterialRangeNote(mat);
+                    const rangeNote = formatMaterialRangeNote(mat, locale);
                     const shortVer = formatShortHash(mat.version);
                     const code = shortCodeByNodeId.get(mat.nodeId);
                     return (
@@ -492,7 +498,7 @@ export function TurnProvenancePanel({ node }: { node: WorkbenchNode }) {
                     const canOpenReader = originFile?.data.kind === 'file';
                     const canFocusCard = activeNodeById.has(mat.nodeId);
                     const canNavigate = canOpenReader || canFocusCard;
-                    const anchorNote = formatExcerptProvenance(mat.provenance);
+                    const anchorNote = formatExcerptProvenance(mat.provenance, locale);
                     const snippet = mat.text.length > 100 ? `${mat.text.slice(0, 100)}…` : mat.text;
                     const code = shortCodeByNodeId.get(mat.nodeId);
                     return (

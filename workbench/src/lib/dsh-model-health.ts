@@ -1,5 +1,13 @@
 import { toCanvasModelId } from './dsh-model-id.ts';
 import type { WorkbenchNode } from './model.ts';
+import {
+  AUTH_ERROR_RE,
+  GEO_REGION_ERROR_RE,
+  NETWORK_ERROR_RE,
+  RATE_LIMIT_ERROR_RE,
+  TIMEOUT_ERROR_RE,
+  TRANSPORT_ERROR_RE,
+} from './turn-error-patterns.ts';
 
 export type ModelHealthStatus = 'ok' | 'rate_limited' | 'error';
 
@@ -68,17 +76,16 @@ function notify(): void {
 
 export function classifyModelError(rawError: string): { status: 'rate_limited' | 'error'; reason: string } {
   const clean = rawError.replace(/\s+/g, ' ').trim();
-  const lower = clean.toLowerCase();
-  if (/\b429\b|rate[_ -]?limit|rpm|tpm|quota|too many requests|限流/.test(lower)) {
+  if (RATE_LIMIT_ERROR_RE.test(clean)) {
     return { status: 'rate_limited', reason: '近期触发限流（HTTP 429）' };
   }
-  if (/outside europe|region|geo|unavailable in your|hosted outside/.test(lower)) {
+  if (GEO_REGION_ERROR_RE.test(clean)) {
     return { status: 'error', reason: '近期受地域/路由策略拒绝' };
   }
-  if (/transport|econn|network|fetch failed|socket|timeout|502|503|504/.test(lower)) {
+  if (TIMEOUT_ERROR_RE.test(clean) || NETWORK_ERROR_RE.test(clean) || TRANSPORT_ERROR_RE.test(clean)) {
     return { status: 'error', reason: '近期通道传输异常' };
   }
-  if (/\b401\b|\b403\b|unauthorized|forbidden|auth|credential/.test(lower)) {
+  if (AUTH_ERROR_RE.test(clean)) {
     return { status: 'error', reason: '近期鉴权失败' };
   }
   return { status: 'error', reason: clean ? `近期调用失败（${clean.slice(0, 32)}${clean.length > 32 ? '…' : ''}）` : '近期调用失败' };

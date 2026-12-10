@@ -235,8 +235,8 @@ export function ResearchCanvasDraftInput({
   }, [nodeId]);
 
   const getCanvasExtraMentions = useCallback(
-    (query: string) => collectCanvasMentionItems(nodes, query, { excludeNodeId: nodeId, limit: 12 }),
-    [nodes, nodeId],
+    (query: string) => collectCanvasMentionItems(nodes, query, { excludeNodeId: nodeId, limit: 12, locale }),
+    [nodes, nodeId, locale],
   );
 
   const buildCanvasWorkspaceMentions = useCallback(
@@ -267,6 +267,7 @@ export function ResearchCanvasDraftInput({
     onPendingQuickTaskIdChange: handlePendingQuickTaskChange,
     onSelectMentionOption: handleSelectCanvasMention,
     focusPreventScroll: true,
+    locale,
   });
 
   const { syncCursor: syncComposerCursor } = composer;

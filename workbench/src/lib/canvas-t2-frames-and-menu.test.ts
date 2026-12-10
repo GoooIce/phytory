@@ -7,7 +7,7 @@ import { frameMembers, nodeRect } from './graph.ts';
 import { decodeGraph, type WorkbenchNode } from './model.ts';
 import { resolveNodeActionCapabilities } from './node-action-policy.ts';
 import { emptyHistory } from './history.ts';
-import { resetWorkbenchStore, useWorkbench } from '../store.ts';
+import { rememberCanvasCardSize, resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -186,6 +186,37 @@ test('F2 store.wrapNodesInFrame encloses >= 2 non-frame nodes with balanced padd
     useWorkbench.setState(mode);
     assert.equal(useWorkbench.getState().wrapNodesInFrame(['n-1', 'n-2']), null);
   }
+});
+
+test('F2 store.wrapNodesInFrame respects measured cardSizes so tall work-tier cards are never clipped at the bottom', () => {
+  // Tall work-tier cards typically do not persist `node.height`; their real height lives in `cardSizes`.
+  const tallA = makeNode('tall-a', { kind: 'thought', question: '长回答节点 A', response: '详尽分析结果' }, {
+    position: { x: 120, y: 140 },
+  });
+  const tallB = makeNode('tall-b', { kind: 'thought', question: '长回答节点 B', response: '对照实验结论' }, {
+    position: { x: 600, y: 200 },
+  });
+  rememberCanvasCardSize(tallA.data, { width: 408, height: 520 });
+  rememberCanvasCardSize(tallB.data, { width: 440, height: 480 });
+  seedEditableStore([tallA, tallB], ['tall-a', 'tall-b']);
+
+  const frameId = useWorkbench.getState().wrapNodesInFrame(['tall-a', 'tall-b']);
+  assert.ok(typeof frameId === 'string' && frameId.length > 0);
+  const frame = useWorkbench.getState().nodes.find((n) => n.id === frameId);
+  assert.ok(frame);
+
+  const frameBox = nodeRect(frame);
+  const expectedRight = Math.max(120 + 408, 600 + 440); // 1040
+  const expectedBottom = Math.max(140 + 520, 200 + 480); // 680
+
+  assert.equal(frameBox.x, 120 - 28, 'left edge uses FRAME_ENCLOSE_PAD_X = 28');
+  assert.equal(frameBox.y, 140 - 64, 'top edge uses FRAME_ENCLOSE_PAD_TOP = 64');
+  assert.equal(frameBox.x + frameBox.width, expectedRight + 28, 'right edge encloses wider measured card + 28px padding');
+  assert.equal(
+    frameBox.y + frameBox.height,
+    expectedBottom + 28,
+    'bottom edge encloses tall 520px/480px cards + 28px bottom padding with zero clipping',
+  );
 });
 
 test('F2 CanvasQuickSearch exposes 新建便签 and 新建区域框 only when editable, and SelectionToolbar exposes 框选为区域 for >= 2 non-frame nodes', async () => {

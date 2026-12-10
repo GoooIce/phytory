@@ -35,6 +35,7 @@ import {
   type GroupedSlashSkills,
   type SlashQueryMatch,
 } from './canvas-slash-skills.ts';
+import type { WorkbenchLocale } from './settings.ts';
 import type { DomainModeSummary } from './domain-extensions.ts';
 import { isBuiltinPresetId, reconcilePendingQuickTask } from './domain-mode-mounting.ts';
 import type {
@@ -179,6 +180,8 @@ export interface ComposerContextInput {
   onPendingQuickTaskIdChange?: (nextId: string | null) => void;
   /** Include base metadata catalog defaults in slash skill grouping (defaults to `true`). */
   includeCatalogDefaults?: boolean;
+  /** UI locale for slash skill group labels (`zh` default, `en` English). */
+  locale?: WorkbenchLocale;
 }
 
 export interface ComposerEngineState {
@@ -394,6 +397,7 @@ export function deriveComposerView(
     workspaceSignals: state.workspaceSignals,
     includeCatalogDefaults: context.includeCatalogDefaults ?? true,
     agentPreset: context.activePreset,
+    locale: context.locale,
   });
   const globalExpanded = state.globalExpandedOverride !== null
     ? state.globalExpandedOverride
