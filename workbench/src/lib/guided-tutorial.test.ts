@@ -20,7 +20,7 @@ type TutorialHarness = Record<string, unknown> & {
     exitedRoute: string;
     exitedProjectsCount: number;
   };
-  renderStepper: (step: number) => string;
+  renderStepper: (step: number, locale?: 'zh' | 'en') => string;
 };
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -79,11 +79,12 @@ const harnessPromise = loadTsxHarness<TutorialHarness>({
       };
     }
 
-    export function renderStepper(step) {
+    export function renderStepper(step, locale) {
       return renderToStaticMarkup(
         React.createElement(GuidedTutorialStepper, {
           tutorialActive: true,
           tutorialStep: step,
+          locale,
           onSetStep: () => {},
           onExit: () => {},
         }),
@@ -168,4 +169,29 @@ test('GuidedTutorialStepper renders step controls and exit action', async () => 
   assert.match(html, /data-tutorial-next=""/);
   assert.match(html, /data-tutorial-exit=""/);
   assert.match(html, /退出并开始使用/);
+});
+
+test('GuidedTutorialStepper and GUIDED_TUTORIAL_STEPS render 100% English in en locale with zero CJK leakage and unified data-tooltip', async () => {
+  for (const step of GUIDED_TUTORIAL_STEPS) {
+    assert.ok(step.titleEn && step.titleEn.trim().length > 0, `${step.id} must define titleEn`);
+    assert.ok(step.descriptionEn && step.descriptionEn.trim().length > 0, `${step.id} must define descriptionEn`);
+    assert.doesNotMatch(step.titleEn, /[\u4e00-\u9fff]/, `${step.id}.titleEn must not contain CJK`);
+    assert.doesNotMatch(step.descriptionEn, /[\u4e00-\u9fff]/, `${step.id}.descriptionEn must not contain CJK`);
+  }
+  assert.match(GUIDED_TUTORIAL_STEPS[0].descriptionEn, /execution channel/i);
+
+  const harness = await harnessPromise;
+  for (let idx = 0; idx < GUIDED_TUTORIAL_STEPS.length; idx += 1) {
+    const enHtml = harness.renderStepper(idx, 'en');
+    assert.doesNotMatch(enHtml, /[\u4e00-\u9fff]/, `GuidedTutorialStepper step ${idx} in en locale must contain zero CJK`);
+    assert.doesNotMatch(enHtml, /\stitle=/, `GuidedTutorialStepper step ${idx} must use data-tooltip instead of native title=`);
+    assert.match(enHtml, /Guided Tutorial/);
+    assert.match(enHtml, /data-tutorial-prev=""[^>]*>Previous</);
+    if (idx < GUIDED_TUTORIAL_STEPS.length - 1) {
+      assert.match(enHtml, /data-tutorial-next=""[^>]*>Next</);
+      assert.match(enHtml, /data-tutorial-exit=""[^>]*>Exit &amp; start</);
+    } else {
+      assert.match(enHtml, /data-tutorial-exit=""[^>]*>Finish tutorial</);
+    }
+  }
 });

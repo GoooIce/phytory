@@ -17,7 +17,7 @@ import { startCanvasTitleOrchestrator } from './lib/canvas-title-orchestrator.ts
 import { startCardInteractiveViewOrchestrator } from './lib/card-interactive-view-orchestrator.ts';
 import { useCanvasExecutions } from './lib/canvas-turn/index.ts';
 import { emitOpenDrawer } from './lib/host-environment-port.ts';
-import { useDesktopPacksController } from './lib/settings-slices/desktop-packs-slice.ts';
+import { useDesktopPacksController, type DegradedDesktopPack } from './lib/settings-slices/desktop-packs-slice.ts';
 import { sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
 import {
@@ -41,15 +41,15 @@ import {
 } from './lib/isolated-panel-coordinator.ts';
 import { workbenchPanelCoordinator } from './lib/workbench-panel-coordinator.ts';
 import { IsolatedDomainPanel } from './evidence/IsolatedDomainPanel.tsx';
-import { THEME_KEY, normalizeWorkbenchTheme } from './lib/settings.ts';
+import { THEME_KEY, normalizeWorkbenchTheme, type WorkbenchLocale } from './lib/settings.ts';
 import { isLedgerWorkbenchRoute, type WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
 import { WorkbenchCopilotProvider } from './lib/copilotkit-bridge.tsx';
 import {
   getDeepActiveElement,
+  handleManualTablistKeyDown,
   hasOpenModalDialog,
   isEditableElement,
-  resolveTablistArrowTarget,
   type ModalDialogQueryRoot,
 } from './lib/a11y.ts';
 import { focusSidebarSearch } from './lib/sidebar-bridge.ts';
@@ -277,7 +277,15 @@ const LABELS = {
   },
 } as const;
 
-function DesktopStatusBanner() {
+export function DesktopStatusBanner({
+  locale: localeProp,
+  degradedPacksOverride,
+}: {
+  locale?: WorkbenchLocale;
+  degradedPacksOverride?: readonly DegradedDesktopPack[];
+} = {}) {
+  const storeLocale = useWorkbench((state) => state.locale);
+  const locale = localeProp ?? storeLocale;
   const onStatusChanged = useCallback(() => {
     void hydrateDomainExtensionsFromHost();
   }, []);
@@ -286,15 +294,18 @@ function DesktopStatusBanner() {
     onStatusChanged,
   });
 
-  if (!snapshot.hasBridge) return null;
+  const degradedPacks = degradedPacksOverride ?? (snapshot.hasBridge ? snapshot.degradedPacks : []);
+  if (degradedPacks.length === 0) return null;
+  const isEn = locale === 'en';
+  const packSummary = degradedPacks
+    .map((p) => `${p.packId} (${p.label})`)
+    .join(isEn ? ', ' : '、');
   return (
-    <>
-      {snapshot.degradedPacks.length > 0 ? (
-        <div className="wb-index-warning" role="status" data-desktop-pack-degraded="">
-          部分领域包已降级运行（通用画布不受影响）：{snapshot.degradedPacks.map((p) => `${p.packId} (${p.label})`).join('、')}
-        </div>
-      ) : null}
-    </>
+    <div className="wb-index-warning" role="status" data-desktop-pack-degraded="">
+      {isEn
+        ? `Some domain packs are running in degraded mode (general canvas unaffected): ${packSummary}`
+        : `部分领域包已降级运行（通用画布不受影响）：${packSummary}`}
+    </div>
   );
 }
 
@@ -427,28 +438,27 @@ export function WorkbenchApp() {
 
   const navigatePrimaryTabs = (event: KeyboardEvent<HTMLElement>) => {
     const index = visiblePrimaryTabs.indexOf((event.target as HTMLElement).dataset.workbenchPrimaryTab as PrimaryTab);
-    const next = resolveTablistArrowTarget(event.key, index, visiblePrimaryTabs.length);
-    if (next === null) return;
-    event.preventDefault();
-    event.currentTarget.querySelector<HTMLButtonElement>(`[data-workbench-primary-tab="${visiblePrimaryTabs[next]}"]`)?.focus();
+    handleManualTablistKeyDown(event, {
+      currentIndex: index,
+      keys: visiblePrimaryTabs,
+      selectorForKey: (tab) => `[data-workbench-primary-tab="${tab}"]`,
+    });
   };
 
   const navigateLedgerSubnavTabs = (event: KeyboardEvent<HTMLElement>) => {
     const currentId = (event.target as HTMLElement).dataset.workbenchRouteTab;
-    const index = visibleLedgerRoutes.findIndex((item) => item.id === currentId);
-    const next = resolveTablistArrowTarget(event.key, index, visibleLedgerRoutes.length);
-    if (next === null) return;
-    event.preventDefault();
-    const nextRoute = visibleLedgerRoutes[next].id as WorkbenchRoute;
-    setRoute(nextRoute);
-    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-      ? CSS.escape(nextRoute)
-      : nextRoute.replace(/["\\]/g, '\\$&');
-    const nextBtn = event.currentTarget.querySelector<HTMLButtonElement>(
-      `[data-workbench-route-tab="${escaped}"]`,
-    );
-    nextBtn?.focus();
-    nextBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    const keys = visibleLedgerRoutes.map((item) => item.id);
+    const index = keys.findIndex((id) => id === currentId);
+    handleManualTablistKeyDown(event, {
+      currentIndex: index,
+      keys,
+      selectorForKey: (routeId) => {
+        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(routeId)
+          : routeId.replace(/["\\]/g, '\\$&');
+        return `[data-workbench-route-tab="${escaped}"]`;
+      },
+    });
   };
 
   useEffect(() => {
@@ -659,30 +669,36 @@ export function WorkbenchApp() {
                 {locale === 'zh' ? '共享画布' : 'Shared'}
               </span>
             ) : null}
-            {agentActivity.attentionCount > 0 || agentActivity.runningCount > 0 ? (
-              <button
-                type="button"
-                className={`wb-agent-activity-pill${agentActivity.attentionCount > 0 ? ' is-attention' : ' is-running'}`}
-                data-agent-activity-pill=""
-                onClick={async () => {
-                  const target = agentActivity.firstTarget;
-                  if (!target) return;
-                  if (target.execution.projectId !== useWorkbench.getState().projectId) {
-                    await switchProject(target.execution.projectId);
-                  }
-                  setRoute('canvas');
-                  focusNode(target.execution.nodeId);
-                  emitOpenDrawer({ nodeId: target.execution.nodeId, tab: 'execution' });
-                }}
-              >
-                <span className="wb-agent-activity-dot" aria-hidden="true" />
-                <span className="wb-agent-activity-label">
-                  {agentActivity.attentionCount > 0
-                    ? `${agentActivity.attentionCount} 项待你确认${agentActivity.runningCount > 0 ? ` · ${agentActivity.runningCount} 运行中` : ''}`
-                    : `${agentActivity.runningCount} 个 Agent 运行中`}
-                </span>
-              </button>
-            ) : null}
+            {agentActivity.attentionCount > 0 || agentActivity.runningCount > 0 ? (() => {
+              const activityLabel = agentActivity.attentionCount > 0
+                ? (locale === 'en'
+                  ? `${agentActivity.attentionCount} awaiting approval${agentActivity.runningCount > 0 ? ` · ${agentActivity.runningCount} running` : ''}`
+                  : `${agentActivity.attentionCount} 项待你确认${agentActivity.runningCount > 0 ? ` · ${agentActivity.runningCount} 运行中` : ''}`)
+                : (locale === 'en'
+                  ? `${agentActivity.runningCount} ${agentActivity.runningCount === 1 ? 'agent' : 'agents'} running`
+                  : `${agentActivity.runningCount} 个 Agent 运行中`);
+              return (
+                <button
+                  type="button"
+                  className={`wb-agent-activity-pill${agentActivity.attentionCount > 0 ? ' is-attention' : ' is-running'}`}
+                  data-agent-activity-pill=""
+                  data-tooltip={activityLabel}
+                  onClick={async () => {
+                    const target = agentActivity.firstTarget;
+                    if (!target) return;
+                    if (target.execution.projectId !== useWorkbench.getState().projectId) {
+                      await switchProject(target.execution.projectId);
+                    }
+                    setRoute('canvas');
+                    focusNode(target.execution.nodeId);
+                    emitOpenDrawer({ nodeId: target.execution.nodeId, tab: 'execution' });
+                  }}
+                >
+                  <span className="wb-agent-activity-dot" aria-hidden="true" />
+                  <span className="wb-agent-activity-label">{activityLabel}</span>
+                </button>
+              );
+            })() : null}
             {!presentation ? (
               <ThemeSwitcherPopover
                 theme={theme}
@@ -747,20 +763,24 @@ export function WorkbenchApp() {
       ) : null}
       {error && projectRecovery === null ? (
         <div className="wb-error" role="alert" data-workbench-error="">
-          本地图恢复失败：{error}。原始数据未被修改。
+          {locale === 'en'
+            ? `Failed to recover local graph: ${error}. Original data was not modified.`
+            : `本地图恢复失败：${error}。原始数据未被修改。`}
         </div>
       ) : null}
       {saveError ? (
         <div className="wb-warning" role="alert" data-workbench-save-error="">
-          保存失败：{saveError}。画布仍可操作，改动尚未保存。
+          {locale === 'en'
+            ? `Save failed: ${saveError}. The canvas remains interactive, but changes are not saved yet.`
+            : `保存失败：${saveError}。画布仍可操作，改动尚未保存。`}
           {sharedCanvasActive() ? <button type="button" className="wb-toolbar-btn" data-shared-canvas-recover=""
             onClick={() => { void downloadDraftAndReadSharedCanvas().catch(error => useWorkbench.setState({ saveError: String(error) })); }}>
-            下载我的副本并读取共享版本
+            {locale === 'en' ? 'Download my copy & load shared version' : '下载我的副本并读取共享版本'}
           </button> : null}
         </div>
       ) : null}
       {syncError && !saveError ? <div className="wb-warning" role="status" data-shared-canvas-error="">{syncError}</div> : null}
-      <DesktopStatusBanner />
+      <DesktopStatusBanner locale={locale} />
       {activeLedgerDescriptor && (activeLedgerDescriptor.navigationScopeZh || activeLedgerDescriptor.navigationScopeEn) ? (
         <p className="wb-navigation-scope" data-navigation-scope="">
           {locale === 'zh' ? activeLedgerDescriptor.navigationScopeZh : activeLedgerDescriptor.navigationScopeEn}
@@ -776,7 +796,9 @@ export function WorkbenchApp() {
         tabIndex={-1}
       >
         {!ready ? (
-          <div className="wb-loading" data-workbench-loading="">读取本地画布…</div>
+          <div className="wb-loading" data-workbench-loading="">
+            {locale === 'en' ? 'Loading local canvas…' : '读取本地画布…'}
+          </div>
         ) : (
         <RouteBoundary routeKey={route}>
         {route === 'canvas' && projectRecovery !== null ? (

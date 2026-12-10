@@ -127,7 +127,7 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
         className="wb-canvas-title-pill"
         data-workbench-canvas-title=""
         data-canvas-title-editable="false"
-        title={currentTitle}
+        data-tooltip={currentTitle}
       >
         {currentTitle}
       </span>
@@ -312,9 +312,11 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
             type="button"
             className="wb-canvas-title-btn"
             data-canvas-title-edit-trigger=""
-            title={projectTitleLocked
-              ? `${currentTitle}（已锁定自动命名，点击重命名，右键打开菜单）`
-              : `${currentTitle}（点击重命名，右键打开菜单）`}
+            data-tooltip={menuOpen
+              ? undefined
+              : (projectTitleLocked
+                ? (isEn ? `${currentTitle} (locked · click to rename)` : `${currentTitle}（已锁定 · 点击重命名）`)
+                : (isEn ? `${currentTitle} (click to rename)` : `${currentTitle}（点击重命名）`))}
             aria-label={isEn ? `Canvas title: ${currentTitle}. Click to rename` : `画布标题：${currentTitle}，点击原地重命名`}
             onClick={startEdit}
             onDoubleClick={startEdit}
@@ -338,7 +340,7 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             aria-label={isEn ? 'Canvas title menu' : '画布标题菜单'}
-            title={isEn ? 'Canvas title options' : '画布标题选项'}
+            data-tooltip={menuOpen ? undefined : (isEn ? 'Canvas title options' : '画布标题选项')}
             onClick={(event) => {
               event.stopPropagation();
               openMenuAtTrigger(event.detail === 0);

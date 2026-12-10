@@ -151,7 +151,7 @@ export function DomainModePresetSelector({
           : '决定新对话节点与新会话的默认模式与工具作用域');
 
   const triggerTooltip = activeDescription
-    ? `${activeName}：${activeDescription}`
+    ? (isEn ? `${activeName}: ${activeDescription}` : `${activeName}：${activeDescription}`)
     : (isEn ? `Execution mode: ${activeName}` : `执行模式：${activeName}`);
 
   const handleToggle = (focusFirst = false) => {
@@ -280,7 +280,7 @@ export function DomainModePresetSelector({
               ) : null}
             </div>
             {item.description ? (
-              <div className="wb-dm-option-desc is-single-line" title={item.description}>
+              <div className="wb-dm-option-desc is-single-line" data-tooltip={item.description}>
                 {item.description}
               </div>
             ) : null}

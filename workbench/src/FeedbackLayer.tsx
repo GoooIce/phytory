@@ -29,12 +29,14 @@ function announceToast(toast: ToastItem, fallbackEl: HTMLDivElement | null): voi
 }
 
 function ToastNotice({ toast }: { toast: ToastItem }) {
+  const locale = useWorkbench((state) => state.locale);
   const dismissToast = useWorkbench((state) => state.dismissToast);
   const pauseToast = useWorkbench((state) => state.pauseToast);
   const resumeToast = useWorkbench((state) => state.resumeToast);
   const triggerToastUndo = useWorkbench((state) => state.triggerToastUndo);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
+  const isEn = locale === 'en';
 
   return (
     <div
@@ -78,7 +80,7 @@ function ToastNotice({ toast }: { toast: ToastItem }) {
           data-toast-undo=""
           onClick={() => triggerToastUndo(toast.id)}
         >
-          {toast.actionLabel ?? '撤销'}
+          {toast.actionLabel ?? (isEn ? 'Undo' : '撤销')}
         </button>
       ) : null}
       <button
@@ -86,9 +88,9 @@ function ToastNotice({ toast }: { toast: ToastItem }) {
         className="wb-link-btn wb-toast-close-btn"
         data-toast-dismiss=""
         onClick={() => dismissToast(toast.id)}
-        aria-label="关闭提示"
+        aria-label={isEn ? 'Dismiss notice' : '关闭提示'}
       >
-        关闭
+        {isEn ? 'Close' : '关闭'}
       </button>
     </div>
   );
@@ -100,6 +102,8 @@ function ToastNotice({ toast }: { toast: ToastItem }) {
  * workbench shadow root.
  */
 export function FeedbackLayer() {
+  const locale = useWorkbench((state) => state.locale);
+  const isEn = locale === 'en';
   const toasts = useWorkbench((state) => state.toasts);
   const confirmRequest = useWorkbench((state) => state.confirmRequest);
   const resolveConfirm = useWorkbench((state) => state.resolveConfirm);
@@ -278,7 +282,7 @@ export function FeedbackLayer() {
 
   return (
     <div ref={hostRef} className="wb-feedback">
-      <p className="wb-sr-only">画布通知播报</p>
+      <p className="wb-sr-only">{isEn ? 'Canvas notifications' : '画布通知播报'}</p>
       <div ref={liveRef} className="wb-sr-only" aria-live="polite" />
 
       {tip === null ? null : (
@@ -297,7 +301,7 @@ export function FeedbackLayer() {
         className={`wb-toasts${toasts.length === 0 ? ' is-empty' : ''}`}
         popover="manual"
         role="region"
-        aria-label="画布操作通知"
+        aria-label={isEn ? 'Canvas action notifications' : '画布操作通知'}
         data-wb-toasts-anchor="bottom-left"
       >
         {toasts.map((toast) => (

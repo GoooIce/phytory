@@ -119,12 +119,11 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
     : (isEn ? 'All workspaces' : '全部工作区');
 
   const tooltipText = activeWorkspaceId
-    ? (isEn
-      ? `Workspace scope: ${activeTitle} (click to switch)`
-      : `当前工作区视角「${activeTitle}」（点击切换）`)
-    : (isEn
-      ? 'Workspace scope: All workspaces (click to switch)'
-      : '当前为全部工作区视角（点击切换）');
+    ? (isEn ? `Scope: ${activeTitle}` : `工作区视角：${activeTitle}`)
+    : (isEn ? 'Scope: All workspaces' : '工作区视角：全部工作区');
+  const ariaLabel = activeWorkspaceId
+    ? (isEn ? `Workspace: ${activeTitle} — switch scope` : `工作区：${activeTitle}，切换工作区视角`)
+    : (isEn ? 'All workspaces — switch scope' : '全部工作区，切换工作区视角');
 
   const popoverOpen = open && sidebarCollapsed && !readOnly;
 
@@ -163,7 +162,7 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
             data-session-header-workspace-chip=""
             data-session-workspace-state={activeWorkspaceId ? 'bound' : 'all'}
             data-tooltip={popoverOpen ? undefined : tooltipText}
-            aria-label={tooltipText}
+            aria-label={ariaLabel}
             aria-expanded={popoverOpen}
             aria-haspopup="menu"
             aria-controls={popoverOpen ? popoverId : undefined}

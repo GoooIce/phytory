@@ -4,8 +4,10 @@ import type { SavedCanvasView } from './canvas-composed-view.ts';
 export interface GuidedTutorialStep {
   readonly id: string;
   readonly title: string;
+  readonly titleEn: string;
   readonly landmarkNodeId: string;
   readonly description: string;
+  readonly descriptionEn: string;
   readonly recommendedZoom?: number;
 }
 
@@ -13,27 +15,35 @@ export const GUIDED_TUTORIAL_STEPS: readonly GuidedTutorialStep[] = [
   {
     id: 'step-1',
     title: '思维提问与分支',
+    titleEn: 'Thought prompts & branching',
     landmarkNodeId: 'tut-frame-1',
     description: '退出教程回到你的画布后，在空白处右键或使用画布工具栏「新建对话」开始提问；可在工具栏切换全局默认执行通道，或右键单卡按需覆盖模型以做分支对比。',
+    descriptionEn: 'After exiting the tutorial to your canvas, right-click empty space or use “New chat” in the canvas toolbar to start; switch the default execution channel in the toolbar or right-click a card to override its model for branch comparisons.',
   },
   {
     id: 'step-2',
     title: '引用资料导入与连线引用',
+    titleEn: 'Reference sources & citation links',
     landmarkNodeId: 'tut-frame-2',
     description: '将本地便签、文档或表格拖入画布，连线即可作为对话上下文；点击引用资料卡底部「基于此引用资料提问」可快速发起关联追问。',
+    descriptionEn: 'Drop local notes, documents, or tables onto the canvas and connect them as conversation context; click “Ask from this reference” at the bottom of a reference card for a linked follow-up.',
   },
   {
     id: 'step-3',
     title: '区域框与语义缩放',
+    titleEn: 'Frames & semantic zoom',
     landmarkNodeId: 'tut-frame-3',
     description: '用区域框归纳主题并成组拖拽；缩放画布时自动在「工作档」与「概览档」之间平滑切换，全局结构一目了然。',
+    descriptionEn: 'Group related nodes inside a frame to move them together; zooming smoothly switches between Work and Overview tiers so global structure stays clear.',
     recommendedZoom: 0.55,
   },
   {
     id: 'step-4',
     title: '/技能、升格与组合视图',
+    titleEn: '/Skills, promotion & composed views',
     landmarkNodeId: 'tut-frame-4',
     description: '在输入框键入 / 调用技能，右键将好想法显式升格为工作项，或在组合视图节点中集中审阅多块结构化结论。',
+    descriptionEn: 'Type / in the input box to invoke skills, right-click promising ideas to promote them into work items, or review structured multi-block findings in a composed view node.',
   },
 ];
 
