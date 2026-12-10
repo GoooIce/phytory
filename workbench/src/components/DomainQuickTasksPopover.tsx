@@ -13,6 +13,14 @@ import type {
 } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import {
+  computePopoverPosition,
+  handlePopoverOutsidePointerDown,
+  isPopoverImeComposing,
+  resolvePortalContainer,
+  restorePopoverTriggerFocus,
+  type PopoverCoords,
+} from '../lib/popover-menu.ts';
+import {
   filterAndGroupQuickTasks,
   formatDomainModeCapabilityBadges,
 } from '../lib/domain-mode-mounting.ts';
@@ -69,28 +77,20 @@ export function stepQuickTaskKeyboardIndex(
 }
 
 const POPOVER_WIDTH = 388;
-
-interface PopoverCoords {
-  left: number;
-  top?: number;
-  bottom?: number;
-}
+const POPOVER_ESTIMATED_HEIGHT = 360;
 
 function computePopoverCoords(button: HTMLButtonElement, openUp: boolean): PopoverCoords {
-  const rect = button.getBoundingClientRect();
-  const maxLeft = Math.max(12, window.innerWidth - POPOVER_WIDTH - 12);
-  const left = Math.max(12, Math.min(rect.left, maxLeft));
-  const shouldFlipUp = openUp || (rect.bottom + 360 > window.innerHeight && rect.top > 280);
-  if (shouldFlipUp) {
-    return {
-      left,
-      bottom: Math.max(12, window.innerHeight - rect.top + 6),
-    };
-  }
-  return {
-    left,
-    top: rect.bottom + 6,
-  };
+  return computePopoverPosition(
+    button.getBoundingClientRect(),
+    { width: window.innerWidth, height: window.innerHeight },
+    {
+      panelWidth: POPOVER_WIDTH,
+      estimatedHeight: POPOVER_ESTIMATED_HEIGHT,
+      align: 'start',
+      flipMode: 'bottom',
+      forceOpenUp: openUp,
+    },
+  );
 }
 
 export function DomainQuickTasksPopover({
@@ -115,7 +115,7 @@ export function DomainQuickTasksPopover({
   const [selectedInputMode, setSelectedInputMode] = useState<QuickTaskInputModeFilter>(initialInputMode);
   const [activeIndex, setActiveIndex] = useState<number>(initialActiveIndex);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
-  const [portalRoot, setPortalRoot] = useState<ShadowRoot | Document | null>(null);
+  const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -180,17 +180,18 @@ export function DomainQuickTasksPopover({
       searchRef.current?.focus({ preventScroll: true });
     });
     const onPointerDown = (event: MouseEvent) => {
-      const path = event.composedPath();
-      if (popoverRef.current && path.includes(popoverRef.current)) return;
-      if (triggerRef.current && path.includes(triggerRef.current)) return;
-      setOpen(false);
+      handlePopoverOutsidePointerDown(event, {
+        panel: popoverRef.current,
+        trigger: triggerRef.current,
+        onClose: () => setOpen(false),
+      });
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || isPopoverImeComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
-      triggerRef.current?.focus();
+      restorePopoverTriggerFocus(triggerRef.current);
     };
     const onResize = () => {
       if (triggerRef.current) {
@@ -209,11 +210,16 @@ export function DomainQuickTasksPopover({
 
   if (quickTasks.length === 0) return null;
 
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    restorePopoverTriggerFocus(triggerRef.current);
+  };
+
   const handleToggle = () => {
     if (disabled) return;
     if (!open && triggerRef.current) {
       setCoords(computePopoverCoords(triggerRef.current, openUp));
-      setPortalRoot(triggerRef.current.getRootNode() as ShadowRoot | Document);
+      setPortalTarget(resolvePortalContainer(triggerRef.current));
       setQuery('');
       setSelectedGroup('all');
       setSelectedInputMode('all');
@@ -287,7 +293,7 @@ export function DomainQuickTasksPopover({
           type="button"
           className="wb-dm-pop-close"
           aria-label={isEn ? 'Close quick tasks' : '关闭快捷任务'}
-          onClick={() => setOpen(false)}
+          onClick={closeAndFocusTrigger}
         >
           ×
         </button>
@@ -431,7 +437,9 @@ export function DomainQuickTasksPopover({
     </div>
   );
 
-  const portalTarget = portalRoot instanceof Document ? portalRoot.body : portalRoot;
+  const triggerLabel = isEn
+    ? `${modeName} quick tasks (${quickTasks.length})`
+    : `${modeName} · 快捷任务（${quickTasks.length} 条）`;
 
   return (
     <div className="wb-dm-anchor nodrag nopan">
@@ -440,19 +448,19 @@ export function DomainQuickTasksPopover({
         type="button"
         className={`wb-qt-trigger${compact ? ' is-compact' : ''}${open ? ' is-open' : ''}`}
         data-quick-tasks-trigger={scope}
+        aria-label={triggerLabel}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? popoverId : undefined}
-        data-tooltip={open
-          ? undefined
-          : (isEn ? `${modeName} quick tasks (${quickTasks.length})` : `${modeName} · 快捷任务（${quickTasks.length} 条）`)}
+        data-tooltip={open ? undefined : triggerLabel}
         disabled={disabled}
         onClick={(event) => {
           event.stopPropagation();
           handleToggle();
         }}
       >
-        <span>{isEn ? 'Quick tasks' : '快捷任务'}</span>
+        <Icon name="spark" size={12} className="wb-qt-trigger-icon" />
+        <span className="wb-qt-trigger-label">{isEn ? 'Quick tasks' : '快捷任务'}</span>
         <span className="wb-dm-count-chip" data-quick-tasks-count={quickTasks.length}>
           {quickTasks.length}
         </span>

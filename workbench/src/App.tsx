@@ -18,7 +18,7 @@ import { startCardInteractiveViewOrchestrator } from './lib/card-interactive-vie
 import { useCanvasExecutions } from './lib/canvas-turn/index.ts';
 import { emitOpenDrawer } from './lib/host-environment-port.ts';
 import { useDesktopPacksController, type DegradedDesktopPack } from './lib/settings-slices/desktop-packs-slice.ts';
-import { sharedCanvasActive } from './lib/shared-canvas-client.ts';
+import { formatSharedCanvasError, sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
 import {
   getDomainLedgerRoutes,
@@ -771,15 +771,19 @@ export function WorkbenchApp() {
       {saveError ? (
         <div className="wb-warning" role="alert" data-workbench-save-error="">
           {locale === 'en'
-            ? `Save failed: ${saveError}. The canvas remains interactive, but changes are not saved yet.`
+            ? `Save failed: ${formatSharedCanvasError(saveError, 'en', 'save').replace(/\.+$/, '')}. The canvas remains interactive, but changes are not saved yet.`
             : `保存失败：${saveError}。画布仍可操作，改动尚未保存。`}
           {sharedCanvasActive() ? <button type="button" className="wb-toolbar-btn" data-shared-canvas-recover=""
-            onClick={() => { void downloadDraftAndReadSharedCanvas().catch(error => useWorkbench.setState({ saveError: String(error) })); }}>
+            onClick={() => { void downloadDraftAndReadSharedCanvas().catch(error => useWorkbench.setState({ saveError: error instanceof Error ? error.message : String(error) })); }}>
             {locale === 'en' ? 'Download my copy & load shared version' : '下载我的副本并读取共享版本'}
           </button> : null}
         </div>
       ) : null}
-      {syncError && !saveError ? <div className="wb-warning" role="status" data-shared-canvas-error="">{syncError}</div> : null}
+      {syncError && !saveError ? (
+        <div className="wb-warning" role="status" data-shared-canvas-error="">
+          {formatSharedCanvasError(syncError, locale, 'sync')}
+        </div>
+      ) : null}
       <DesktopStatusBanner locale={locale} />
       {activeLedgerDescriptor && (activeLedgerDescriptor.navigationScopeZh || activeLedgerDescriptor.navigationScopeEn) ? (
         <p className="wb-navigation-scope" data-navigation-scope="">

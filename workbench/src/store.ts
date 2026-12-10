@@ -3865,7 +3865,7 @@ function startSharedCanvasSynchronization(): void {
       if (!sharedReadCanApply()) return;
       void coordinateGraphWrite(async () => {
         if (sharedReadCanApply()) await adoptSharedGraph(useWorkbench.getState(), true);
-      }).catch(error => useWorkbench.setState({ syncError: String(error) }));
+      }).catch(error => useWorkbench.setState({ syncError: error instanceof Error ? error.message : String(error) }));
     });
     let polling = false;
     if (sharedSyncInterval !== null) clearInterval(sharedSyncInterval);

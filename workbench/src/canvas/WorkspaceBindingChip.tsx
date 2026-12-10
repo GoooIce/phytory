@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   readHostWorkspacesState,
   rememberCanvasWorkspace,
@@ -12,13 +12,9 @@ import {
 } from '../lib/materials/workspace-reference.ts';
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import { useWorkbench } from '../store.ts';
-import {
-  WorkspaceListPopover,
-  computeWorkspacePopoverPosition,
-  resolvePortalContainer,
-  restorePopoverTriggerFocus,
-  type WorkspacePopoverCoords,
-} from '../components/WorkspaceListPopover.tsx';
+import { WorkspaceListPopover } from '../components/WorkspaceListPopover.tsx';
+import { restorePopoverTriggerFocus } from '../lib/popover-menu.ts';
+import { Icon } from './icons.tsx';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
@@ -39,8 +35,6 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
 
   const [open, setOpen] = useState(defaultOpen);
   const [conventionDialogOpen, setConventionDialogOpen] = useState(false);
-  const [anchorCoords, setAnchorCoords] = useState<WorkspacePopoverCoords | null>(null);
-  const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const [workspaces, setWorkspaces] = useState<HostWorkspaceSummary[]>(readInitialWorkspaces);
   const [bindingTick, setBindingTick] = useState(0);
   const [conventionVersion, setConventionVersion] = useState<number | null>(null);
@@ -63,12 +57,6 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
       setError(caught instanceof Error ? caught.message : String(caught));
     }
   }, []);
-
-  // Capture ShadowRoot / body portal target once mounted (avoiding ref reads during render).
-  useLayoutEffect(() => {
-    const resolved = resolvePortalContainer(triggerRef.current);
-    if (resolved) setPortalTarget(resolved);
-  }, [editableProjectId]);
 
   // Subscribe immediately on mount so the workspace title populates without waiting for a click.
   useEffect(() => {
@@ -161,14 +149,6 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
 
   const openPopoverFromTrigger = () => {
     refreshWorkspaces();
-    if (triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      setAnchorCoords(
-        computeWorkspacePopoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }),
-      );
-      const resolved = resolvePortalContainer(triggerRef.current);
-      if (resolved) setPortalTarget(resolved);
-    }
     setOpen(true);
   };
 
@@ -231,43 +211,15 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
           }
         }}
       >
-        <svg
-          className="wb-workspace-chip-icon"
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.35 1.5h4.65a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" />
-        </svg>
+        <Icon name="folder" size={14} className="wb-workspace-chip-icon" />
         <span className="wb-workspace-chip-label">{chipLabel}</span>
-        <svg
-          className="wb-workspace-chip-chevron"
-          width="12"
-          height="12"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
-        </svg>
+        <Icon name="chevron-down" size={12} className="wb-workspace-chip-chevron" />
       </button>
 
       <WorkspaceListPopover
         open={open}
         locale={locale}
         triggerRef={triggerRef}
-        portalTarget={portalTarget}
-        coords={anchorCoords}
         id={popoverId}
         popoverDataAttr="binding"
         className="nodrag nopan nowheel"
@@ -329,7 +281,7 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
         workspaceId={workspaceId}
         workspaceTitle={activeTitle}
         projectId={editableProjectId}
-        portalTarget={portalTarget}
+        anchorRef={triggerRef}
         onClose={() => {
           setConventionDialogOpen(false);
           requestAnimationFrame(() => {

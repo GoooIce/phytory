@@ -9,6 +9,18 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '../canvas/icons.tsx';
+import {
+  computePopoverPosition,
+  handlePopoverOutsidePointerDown,
+  isPopoverImeComposing,
+  resolvePopoverMenuKeyAction,
+  resolvePortalContainer,
+  restorePopoverTriggerFocus,
+  type PopoverMenuKeyAction,
+  type PopoverRectLike,
+  type PopoverSizeLike,
+  type PopoverViewportLike,
+} from '../lib/popover-menu.ts';
 import type { WorkbenchLocale, WorkbenchTheme } from '../lib/settings.ts';
 
 export interface WorkbenchThemeOption {
@@ -43,22 +55,7 @@ export const WORKBENCH_THEME_OPTIONS: readonly WorkbenchThemeOption[] = [
   },
 ];
 
-export interface PopoverRectLike {
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly bottom: number;
-}
-
-export interface PopoverViewportLike {
-  readonly width: number;
-  readonly height: number;
-}
-
-export interface PopoverSizeLike {
-  readonly width: number;
-  readonly height: number;
-}
+export type { PopoverRectLike, PopoverSizeLike, PopoverViewportLike };
 
 export interface ThemePopoverPosition {
   readonly left: number;
@@ -66,24 +63,12 @@ export interface ThemePopoverPosition {
   readonly flippedUp: boolean;
 }
 
-export type ThemeMenuKeyAction =
-  | { readonly type: 'focus'; readonly index: number }
-  | { readonly type: 'close-focus-trigger' }
-  | { readonly type: 'close-tab-out' }
-  | { readonly type: 'none' };
+export type ThemeMenuKeyAction = PopoverMenuKeyAction;
 
 const MENU_ESTIMATED_WIDTH = 248;
 const MENU_ESTIMATED_HEIGHT = 184;
 const VIEWPORT_PADDING = 12;
 const TRIGGER_GAP = 6;
-
-function resolvePortalContainer(node: Node | null | undefined): ShadowRoot | HTMLElement | null {
-  if (!node) return null;
-  const root = node.getRootNode();
-  if (root instanceof ShadowRoot) return root;
-  if (root instanceof Document) return root.body;
-  return null;
-}
 
 /**
  * Compute viewport-clamped fixed coordinates for the theme popover menu.
@@ -95,19 +80,19 @@ export function computeThemePopoverPosition(
   viewport: PopoverViewportLike,
   menuSize: PopoverSizeLike = { width: MENU_ESTIMATED_WIDTH, height: MENU_ESTIMATED_HEIGHT },
 ): ThemePopoverPosition {
-  const maxLeft = Math.max(VIEWPORT_PADDING, viewport.width - menuSize.width - VIEWPORT_PADDING);
-  const preferredLeft = triggerRect.right - menuSize.width;
-  const left = Math.max(VIEWPORT_PADDING, Math.min(preferredLeft, maxLeft));
-
-  const belowTop = triggerRect.bottom + TRIGGER_GAP;
-  const spaceBelow = viewport.height - belowTop - VIEWPORT_PADDING;
-  const spaceAbove = triggerRect.top - TRIGGER_GAP - VIEWPORT_PADDING;
-  const flippedUp = spaceBelow < menuSize.height && spaceAbove > spaceBelow;
-  const top = flippedUp
-    ? Math.max(VIEWPORT_PADDING, triggerRect.top - menuSize.height - TRIGGER_GAP)
-    : Math.max(VIEWPORT_PADDING, Math.min(belowTop, Math.max(VIEWPORT_PADDING, viewport.height - menuSize.height - VIEWPORT_PADDING)));
-
-  return { left, top, flippedUp };
+  const pos = computePopoverPosition(triggerRect, viewport, {
+    panelWidth: menuSize.width,
+    estimatedHeight: menuSize.height,
+    align: 'end',
+    margin: VIEWPORT_PADDING,
+    gap: TRIGGER_GAP,
+    flipMode: 'top',
+  });
+  return {
+    left: pos.left,
+    top: pos.top ?? VIEWPORT_PADDING,
+    flippedUp: pos.flippedUp,
+  };
 }
 
 /** Resolve keyboard navigation commands inside the 3-theme radio menu. */
@@ -115,24 +100,9 @@ export function resolveThemeMenuKeyAction(
   key: string,
   currentIndex: number,
   count: number,
+  options?: { isComposing?: boolean; keyCode?: number },
 ): ThemeMenuKeyAction {
-  if (key === 'Escape') return { type: 'close-focus-trigger' };
-  if (key === 'Tab') return { type: 'close-tab-out' };
-  if (count <= 0) return { type: 'none' };
-  const safeIdx = currentIndex >= 0 && currentIndex < count ? currentIndex : 0;
-  if (key === 'ArrowDown') {
-    return { type: 'focus', index: (safeIdx + 1) % count };
-  }
-  if (key === 'ArrowUp') {
-    return { type: 'focus', index: (safeIdx - 1 + count) % count };
-  }
-  if (key === 'Home') {
-    return { type: 'focus', index: 0 };
-  }
-  if (key === 'End') {
-    return { type: 'focus', index: count - 1 };
-  }
-  return { type: 'none' };
+  return resolvePopoverMenuKeyAction(key, currentIndex, count, options);
 }
 
 export function ThemeSwitcherPopover({
@@ -202,17 +172,18 @@ export function ThemeSwitcherPopover({
     });
 
     const onPointerDown = (event: MouseEvent) => {
-      const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-      if (menuRef.current && path.includes(menuRef.current)) return;
-      if (triggerRef.current && path.includes(triggerRef.current)) return;
-      setOpen(false);
+      handlePopoverOutsidePointerDown(event, {
+        panel: menuRef.current,
+        trigger: triggerRef.current,
+        onClose: () => setOpen(false),
+      });
     };
     const onResize = () => updateAnchorPosition();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+      if (event.key === 'Escape' && !isPopoverImeComposing(event)) {
         event.preventDefault();
         setOpen(false);
-        requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
+        requestAnimationFrame(() => restorePopoverTriggerFocus(triggerRef.current));
       }
     };
 
@@ -238,11 +209,12 @@ export function ThemeSwitcherPopover({
   const closeAndFocusTrigger = () => {
     setOpen(false);
     requestAnimationFrame(() => {
-      triggerRef.current?.focus({ preventScroll: true });
+      restorePopoverTriggerFocus(triggerRef.current);
     });
   };
 
   const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (isPopoverImeComposing(event)) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!open) {
@@ -254,6 +226,7 @@ export function ThemeSwitcherPopover({
   };
 
   const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isPopoverImeComposing(event)) return;
     const items = itemRefs.current.filter((el): el is HTMLButtonElement => el !== null);
     const root = menuRef.current?.getRootNode() as ShadowRoot | Document | undefined;
     const focused = (root?.activeElement ?? null) as HTMLButtonElement | null;
@@ -262,6 +235,7 @@ export function ThemeSwitcherPopover({
 
     if (action.type === 'none') return;
     if (action.type === 'close-tab-out') {
+      restorePopoverTriggerFocus(triggerRef.current);
       setOpen(false);
       return;
     }

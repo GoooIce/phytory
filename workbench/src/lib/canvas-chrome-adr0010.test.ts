@@ -49,6 +49,7 @@ interface ChromeHarness {
     narrowActiveLensOpenHtml: string;
     narrowWithWorkspaceToolsOpenHtml: string;
     wideEnWithDriftHtml: string;
+    narrowEnClosedWithDriftHtml: string;
     narrowEnOpenAllToolsHtml: string;
   };
 }
@@ -455,6 +456,7 @@ const harnessPromise = loadPortalAwareTsxHarness(`
       );
 
       let wideEnWithDriftHtml = '';
+      let narrowEnClosedWithDriftHtml = '';
       let narrowEnOpenAllToolsHtml = '';
       try {
         reportHostRouteDrift('/thoughtdag/api/skills');
@@ -468,6 +470,18 @@ const harnessPromise = loadPortalAwareTsxHarness(`
           },
           () => renderToStaticMarkup(
             React.createElement(CanvasToolbar, { ...toolbarProps, initialToolbarWidth: 1184 }),
+          ),
+        );
+        narrowEnClosedWithDriftHtml = withWorkbenchSsrState(
+          {
+            ...baseState,
+            locale: 'en',
+            phytoryWorkspaceId: null,
+            phytorySnapshot: null,
+            hiddenWorkItemIds: [],
+          },
+          () => renderToStaticMarkup(
+            React.createElement(CanvasToolbar, { ...toolbarProps, initialToolbarWidth: 624 }),
           ),
         );
         narrowEnOpenAllToolsHtml = withWorkbenchSsrState(
@@ -501,6 +515,7 @@ const harnessPromise = loadPortalAwareTsxHarness(`
         narrowActiveLensOpenHtml,
         narrowWithWorkspaceToolsOpenHtml,
         wideEnWithDriftHtml,
+        narrowEnClosedWithDriftHtml,
         narrowEnOpenAllToolsHtml,
       };
     });
@@ -627,6 +642,7 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
     narrowActiveLensOpenHtml,
     narrowWithWorkspaceToolsOpenHtml,
     wideEnWithDriftHtml,
+    narrowEnClosedWithDriftHtml,
     narrowEnOpenAllToolsHtml,
   } = harness.renderToolbarNarrowOverflowStates();
 
@@ -700,6 +716,25 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   assert.match(narrowEnOpenAllToolsHtml, /Retro proposal/);
   assert.match(narrowEnOpenAllToolsHtml, /Human wizard/);
   assert.match(narrowEnOpenAllToolsHtml, /Restore hidden \(1\)/);
+  assert.doesNotMatch(narrowEnOpenAllToolsHtml, /class="wb-host-drift-pill"/, 'narrow toolbar must fold host drift into More menu instead of inline pill');
+  assert.match(narrowEnOpenAllToolsHtml, /data-toolbar-overflow-drift=""/, 'narrow More trigger must expose warning drift indicator');
+  assert.match(narrowEnOpenAllToolsHtml, /wb-toolbar-badge--warn/, 'narrow More trigger must style warning badge when host drift is folded');
+  assert.match(narrowEnOpenAllToolsHtml, /data-host-drift-action=""/, 'narrow More menu must expose host drift restart action');
+  assert.match(narrowEnOpenAllToolsHtml, /data-host-drift-dismiss=""/, 'narrow More menu must expose host drift dismiss action');
   assert.doesNotMatch(narrowEnOpenAllToolsHtml, /[\u4e00-\u9fff]/, 'en narrow CanvasToolbar + More menu must contain zero CJK');
   assert.doesNotMatch(narrowEnOpenAllToolsHtml, /\stitle=/, 'narrow CanvasToolbar + More menu must contain zero native title=');
+
+  // Closed narrow toolbar with host drift: zero inline pill, warning dot on More trigger, Quick Search still intact
+  assert.doesNotMatch(narrowEnClosedWithDriftHtml, /class="wb-host-drift-pill"/);
+  assert.match(narrowEnClosedWithDriftHtml, /data-toolbar-overflow-drift=""/);
+  assert.match(narrowEnClosedWithDriftHtml, /wb-toolbar-badge--dot wb-toolbar-badge--warn/);
+  assert.match(narrowEnClosedWithDriftHtml, /data-canvas-quick-search-trigger=""/);
+
+  // Narrow @container wb-canvas-toolbar (max-width: 780px) shrinks mode, quick-tasks, and channel triggers cleanly
+  const cq780Idx = css.indexOf('@container wb-canvas-toolbar (max-width: 780px)');
+  assert.ok(cq780Idx >= 0, 'expected @container wb-canvas-toolbar (max-width: 780px) rule');
+  const cq780Slice = css.slice(cq780Idx);
+  assert.match(cq780Slice, /\.wb-dm-trigger\s*\{[^}]*max-width:\s*116px;/);
+  assert.match(cq780Slice, /\.wb-qt-trigger\s*\{[^}]*min-width:\s*0;/);
+  assert.match(cq780Slice, /\.wb-channel-trigger\s*\{[^}]*max-width:\s*128px;/);
 });
