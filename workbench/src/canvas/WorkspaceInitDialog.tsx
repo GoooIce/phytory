@@ -18,6 +18,21 @@ interface RegisteredWorkspace {
 
 type SetupKind = 'create' | 'existing';
 
+export interface WorkspaceInitCreateInput {
+  setupKind: SetupKind;
+  parentDir: string;
+  folderName: string;
+  existingPath: string;
+  initPhytory: boolean;
+  preserveActiveCanvasBinding?: boolean;
+}
+
+export interface WorkspaceInitBindExistingInput {
+  selectedWorkspaceId: string;
+  initPhytory: boolean;
+  preserveActiveCanvasBinding?: boolean;
+}
+
 function joinDisplayPath(parentDir: string, folderName: string, sep: string): string {
   const cleanParent = parentDir.trim().replace(/[\\/]+$/, '');
   const cleanName = folderName.trim();
@@ -26,18 +41,112 @@ function joinDisplayPath(parentDir: string, folderName: string, sep: string): st
   return `${cleanParent}${sep}${cleanName}`;
 }
 
+export async function executeWorkspaceInitCreateOrAdopt(
+  input: WorkspaceInitCreateInput,
+): Promise<string | null> {
+  const live = useWorkbench.getState();
+  if (live.readOnly || live.presentation || live.switchingProject) return null;
+  if (!defaultMaterialsHost.canCreateWorkspace()) {
+    throw new Error('当前运行环境暂不支持直接创建工作区，请先在左侧工作区栏添加本地目录。');
+  }
+  const preserveCanvasBinding = input.preserveActiveCanvasBinding === true;
+  const dirResult = input.setupKind === 'create'
+    ? await ensureWorkspaceDirectory({ parentDir: input.parentDir.trim(), name: input.folderName.trim() })
+    : await ensureWorkspaceDirectory({ path: input.existingPath.trim() });
+
+  const title = input.setupKind === 'create' ? input.folderName.trim() || dirResult.name : dirResult.name;
+  const created = await defaultMaterialsHost.createWorkspace({ path: dirResult.path, title });
+  const workspaceId = created.workspaceId;
+
+  await setDefaultWorkspaceId(workspaceId);
+  await setWorkspaceOnboardingDismissed(true);
+
+  if (preserveCanvasBinding) {
+    live.setSidebarWorkspaceFilter(workspaceId);
+    if (input.initPhytory) {
+      const snapshot = await initPhytoryWorkspaceApi(workspaceId);
+      if (useWorkbench.getState().phytoryWorkspaceId === workspaceId) {
+        useWorkbench.getState().applyPhytorySnapshot(snapshot);
+      }
+    }
+  } else {
+    let targetProjectId = live.projectId;
+    if (live.source === 'project' && live.projectId) {
+      targetProjectId = live.projectId;
+    } else if (live.route === 'canvas' && live.source === 'corpus' && live.projects.length === 0) {
+      targetProjectId = await live.createCanvas(created.title || title || '默认画布', {
+        skipWorkspaceInitPrompt: true,
+        workspaceId,
+      });
+    }
+    if (targetProjectId) {
+      rememberCanvasWorkspace(targetProjectId, workspaceId);
+    }
+    live.setSidebarWorkspaceFilter(workspaceId);
+    if (live.route !== 'session' || !live.phytoryWorkspaceId) {
+      live.setPhytoryWorkspaceId(workspaceId);
+    }
+    if (input.initPhytory) {
+      const snapshot = await initPhytoryWorkspaceApi(workspaceId);
+      live.applyPhytorySnapshot(snapshot);
+    }
+  }
+
+  live.notify(
+    'success',
+    input.initPhytory
+      ? `已建立并加载默认工作区「${created.title || title}」，同时初始化 .phytory/ 目录`
+      : `已建立并加载默认工作区「${created.title || title}」`,
+  );
+  live.closeWorkspaceInitPrompt();
+  return workspaceId;
+}
+
+export async function executeWorkspaceInitBindExisting(
+  input: WorkspaceInitBindExistingInput,
+): Promise<boolean> {
+  const live = useWorkbench.getState();
+  if (!input.selectedWorkspaceId || live.readOnly || live.presentation || live.switchingProject) return false;
+  const preserveCanvasBinding = input.preserveActiveCanvasBinding === true;
+
+  if (preserveCanvasBinding) {
+    live.setSidebarWorkspaceFilter(input.selectedWorkspaceId);
+    if (input.initPhytory) {
+      const snapshot = await initPhytoryWorkspaceApi(input.selectedWorkspaceId);
+      if (useWorkbench.getState().phytoryWorkspaceId === input.selectedWorkspaceId) {
+        useWorkbench.getState().applyPhytorySnapshot(snapshot);
+      }
+      live.notify('success', '已切换工作区视角并初始化 .phytory/ 目录与 .gitignore');
+    } else {
+      live.notify('success', '已切换工作区视角');
+    }
+  } else {
+    if (live.route === 'session') {
+      live.setSessionModeWorkspace(input.selectedWorkspaceId);
+    }
+    if (live.route !== 'session' || !live.phytoryWorkspaceId) {
+      if (live.projectId) {
+        rememberCanvasWorkspace(live.projectId, input.selectedWorkspaceId);
+      }
+      live.setPhytoryWorkspaceId(input.selectedWorkspaceId);
+    }
+    if (input.initPhytory) {
+      const snapshot = await initPhytoryWorkspaceApi(input.selectedWorkspaceId);
+      live.applyPhytorySnapshot(snapshot);
+      live.notify('success', '已绑定本地工作区并初始化 .phytory/ 目录与 .gitignore');
+    } else {
+      live.notify('success', '已绑定本地工作区');
+    }
+  }
+  live.closeWorkspaceInitPrompt();
+  return true;
+}
+
 export function WorkspaceInitDialog() {
   const prompt = useWorkbench(state => state.workspaceInitPrompt);
-  const projectId = useWorkbench(state => state.projectId);
-  const source = useWorkbench(state => state.source);
-  const projects = useWorkbench(state => state.projects);
   const boundWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const canvasBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
   const closeWorkspaceInitPrompt = useWorkbench(state => state.closeWorkspaceInitPrompt);
-  const setPhytoryWorkspaceId = useWorkbench(state => state.setPhytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench(state => state.applyPhytorySnapshot);
-  const createCanvas = useWorkbench(state => state.createCanvas);
-  const notify = useWorkbench(state => state.notify);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -55,6 +164,7 @@ export function WorkspaceInitDialog() {
 
   const open = prompt !== null && !canvasBlocked;
   const isOnboarding = prompt?.mode === 'onboarding';
+  const preserveActiveCanvasBinding = prompt?.preserveActiveCanvasBinding === true;
   const canPickNativeDir = defaultMaterialsHost.canPickDirectory();
 
   useEffect(() => {
@@ -126,60 +236,20 @@ export function WorkspaceInitDialog() {
     }
   };
 
-  const ensureCanvasForDefaultWorkspace = async (workspaceLabel: string, workspaceId: string): Promise<string | null> => {
-    if (source === 'project' && projectId) return projectId;
-    if (useWorkbench.getState().route === 'canvas' && source === 'corpus' && projects.length === 0) {
-      const createdCanvasId = await createCanvas(workspaceLabel || '默认画布', {
-        skipWorkspaceInitPrompt: true,
-        workspaceId,
-      });
-      return createdCanvasId;
-    }
-    return projectId;
-  };
-
   const handleCreateOrAdoptWorkspace = async () => {
     const live = useWorkbench.getState();
     if (busy || live.readOnly || live.presentation || live.switchingProject) return;
-    if (!defaultMaterialsHost.canCreateWorkspace()) {
-      setError('当前运行环境暂不支持直接创建工作区，请先在左侧工作区栏添加本地目录。');
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
-      const dirResult = setupKind === 'create'
-        ? await ensureWorkspaceDirectory({ parentDir: parentDir.trim(), name: folderName.trim() })
-        : await ensureWorkspaceDirectory({ path: existingPath.trim() });
-
-      const title = setupKind === 'create' ? folderName.trim() || dirResult.name : dirResult.name;
-      const created = await defaultMaterialsHost.createWorkspace({ path: dirResult.path, title });
-      const workspaceId = created.workspaceId;
-
-      await setDefaultWorkspaceId(workspaceId);
-      await setWorkspaceOnboardingDismissed(true);
-
-      const targetProjectId = await ensureCanvasForDefaultWorkspace(created.title || title, workspaceId);
-      if (targetProjectId) {
-        rememberCanvasWorkspace(targetProjectId, workspaceId);
-      }
-      live.setSidebarWorkspaceFilter(workspaceId);
-      if (live.route !== 'session' || !live.phytoryWorkspaceId) {
-        setPhytoryWorkspaceId(workspaceId);
-      }
-
-      if (initPhytory) {
-        const snapshot = await initPhytoryWorkspaceApi(workspaceId);
-        applyPhytorySnapshot(snapshot);
-      }
-
-      notify(
-        'success',
-        initPhytory
-          ? `已建立并加载默认工作区「${created.title || title}」，同时初始化 .phytory/ 目录`
-          : `已建立并加载默认工作区「${created.title || title}」`,
-      );
-      closeWorkspaceInitPrompt();
+      await executeWorkspaceInitCreateOrAdopt({
+        setupKind,
+        parentDir,
+        folderName,
+        existingPath,
+        initPhytory,
+        preserveActiveCanvasBinding,
+      });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -193,23 +263,11 @@ export function WorkspaceInitDialog() {
     setBusy(true);
     setError(null);
     try {
-      if (live.route === 'session') {
-        live.setSessionModeWorkspace(selectedWs);
-      }
-      if (live.route !== 'session' || !live.phytoryWorkspaceId) {
-        if (projectId) {
-          rememberCanvasWorkspace(projectId, selectedWs);
-        }
-        setPhytoryWorkspaceId(selectedWs);
-      }
-      if (initPhytory) {
-        const snapshot = await initPhytoryWorkspaceApi(selectedWs);
-        applyPhytorySnapshot(snapshot);
-        notify('success', '已绑定本地工作区并初始化 .phytory/ 目录与 .gitignore');
-      } else {
-        notify('success', '已绑定本地工作区');
-      }
-      closeWorkspaceInitPrompt();
+      await executeWorkspaceInitBindExisting({
+        selectedWorkspaceId: selectedWs,
+        initPhytory,
+        preserveActiveCanvasBinding,
+      });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {

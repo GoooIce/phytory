@@ -222,3 +222,139 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
   assert.equal(workspaceListeners.size, 0);
 });
+
+test('hydrateWorkbench initializes sidebarWorkspaceFilter from available default workspace so Cmd+2 Session Mode matches sidebar on startup', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'workspace-hydrate-scope-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const file = join(root, 'store.json');
+  const handler = createSharedCanvasesHandler({ file });
+  const path = 'http://local/api/workbench/canvases';
+
+  const globals = ['window', 'document', 'localStorage', 'fetch'].map(
+    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+  );
+  t.after(() => {
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+
+  const storageEntries = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => storageEntries.get(key) ?? null,
+    setItem: (key: string, value: string) => { storageEntries.set(key, value); },
+    removeItem: (key: string) => { storageEntries.delete(key); },
+    key: (index: number) => [...storageEntries.keys()][index] ?? null,
+    get length() { return storageEntries.size; },
+  };
+
+  let hostWorkspaces: Array<{ workspaceId: string; title: string; sessionIds: string[] }> = [
+    { workspaceId: 'ws-startup', title: '默认研究工作区', sessionIds: [] },
+  ];
+  let hostPhase: 'ready' | 'loading' = 'ready';
+  let onboardingPayload: { defaultWorkspaceId: string | null; onboardingDismissed: boolean } = {
+    defaultWorkspaceId: 'ws-startup',
+    onboardingDismissed: true,
+  };
+  const workspaceListeners = new Set<() => void>();
+  const emitWorkspaceChange = () => {
+    for (const listener of [...workspaceListeners]) listener();
+  };
+
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null } });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      localStorage: storage,
+      location: { hash: '', origin: 'http://local' },
+      history: { state: null },
+      __dshThoughtDagHost: {
+        researchMaterials: {
+          getWorkspacesState: () => ({ phase: hostPhase, items: hostWorkspaces }),
+          listWorkspaces: () => hostWorkspaces,
+          subscribeWorkspaces: (listener: () => void) => {
+            workspaceListeners.add(listener);
+            return () => { workspaceListeners.delete(listener); };
+          },
+        },
+      },
+    },
+  });
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/workbench/canvases')) {
+        return handler(new Request(path, init));
+      }
+      if (url.includes('/workspace-onboarding')) {
+        return new Response(JSON.stringify(onboardingPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+
+  const { hydrateWorkbench, resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { resetWorkspaceOnboardingCache } = await import('./canvas-workspace-selection.ts');
+
+  t.after(() => {
+    resetWorkspaceOnboardingCache();
+    resetWorkbenchStore();
+  });
+
+  // 1. Ready host workspaces + hydrated defaultWorkspaceId -> initializes sidebarWorkspaceFilter & enters Session Mode bound to ws-startup
+  resetWorkspaceOnboardingCache();
+  resetWorkbenchStore();
+  await hydrateWorkbench();
+  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, 'ws-startup');
+  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-startup');
+  useWorkbench.getState().enterSessionMode();
+  assert.equal(useWorkbench.getState().route, 'session');
+  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-startup');
+
+  // 2. Stale defaultWorkspaceId with no available workspaces -> stays ''
+  hostWorkspaces = [];
+  onboardingPayload = { defaultWorkspaceId: 'ws-stale', onboardingDismissed: true };
+  storageEntries.clear();
+  resetWorkspaceOnboardingCache();
+  resetWorkbenchStore();
+  await hydrateWorkbench();
+  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, '');
+  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, null);
+
+  // 3. Loading workspaces -> initializes when ready, unless user explicitly cleared filter first
+  hostPhase = 'loading';
+  hostWorkspaces = [];
+  onboardingPayload = { defaultWorkspaceId: 'ws-late', onboardingDismissed: true };
+  storageEntries.clear();
+  resetWorkspaceOnboardingCache();
+  resetWorkbenchStore();
+  await hydrateWorkbench();
+  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, '');
+  hostWorkspaces = [{ workspaceId: 'ws-late', title: '延迟工作区', sessionIds: [] }];
+  hostPhase = 'ready';
+  emitWorkspaceChange();
+  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, 'ws-late');
+  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, 'ws-late');
+
+  // 4. User explicitly selects 全部工作区 before workspaces become ready -> stays ''
+  hostPhase = 'loading';
+  hostWorkspaces = [];
+  onboardingPayload = { defaultWorkspaceId: 'ws-late', onboardingDismissed: true };
+  storageEntries.clear();
+  resetWorkspaceOnboardingCache();
+  resetWorkbenchStore();
+  await hydrateWorkbench();
+  useWorkbench.getState().setSidebarWorkspaceFilter('');
+  hostWorkspaces = [{ workspaceId: 'ws-late', title: '延迟工作区', sessionIds: [] }];
+  hostPhase = 'ready';
+  emitWorkspaceChange();
+  assert.equal(useWorkbench.getState().sidebarWorkspaceFilter, '');
+  assert.equal(useWorkbench.getState().sessionModeWorkspaceId, null);
+});

@@ -417,9 +417,9 @@ export function createFloatingPopover({
     if (!open) return null
 
     const livePos = position ?? measureAndCompute()
-    const liveTheme = readHostThemeAttributes(doc)
-    const activeTheme = liveTheme.theme ?? themeAttrs.theme
-    const activeDark = liveTheme.isDark || themeAttrs.isDark
+    const liveTheme = doc ? readHostThemeAttributes(doc) : themeAttrs
+    const activeTheme = liveTheme.theme
+    const activeDark = liveTheme.isDark
 
     const mergedStyle = {
       ...(livePos ? {

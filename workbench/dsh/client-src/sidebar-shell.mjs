@@ -29,7 +29,7 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     navigation: '研究导航',
     expand: '展开侧边栏',
     collapse: '收起侧边栏',
-    home: '返回画布工作台',
+    home: '返回工作台',
     tools: '工具与管理',
     domainPacks: '领域包',
     domainPacksAlertBoth: '{degraded} 个领域包异常，{missing} 个数据集槽位缺失',
@@ -73,6 +73,16 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     expandAll: '展开全部',
     collapseList: '收起',
     loadMoreSessionsTemplate: '显示更多（剩余 {count} 条）',
+    confirmCancel: '取消',
+    confirmArchiveSessionTitle: '归档运行中的会话？',
+    confirmArchiveSessionBody: '「{title}」有 {count} 个任务正在运行，归档会先停止这些任务。',
+    confirmArchiveSessionConfirm: '停止任务并归档',
+    confirmRemoveWorkspaceTitle: '移除工作区登记？',
+    confirmRemoveWorkspaceBody: '仅将「{title}」从工作区列表移除，不会删除本地目录、文件或历史会话。',
+    confirmRemoveWorkspaceConfirm: '移除登记',
+    confirmDeleteCanvasTitle: '删除画布？',
+    confirmDeleteCanvasBody: '删除后，「{name}」中的节点与画布内容将无法恢复；底层已保存的对话会话与本地工作区文件不受影响。',
+    confirmDeleteCanvasConfirm: '删除画布',
     welcomeTitle: '禾络（Phytory）预览版说明',
     welcomeBody: '禾络（Phytory）目前仍处于预览阶段，空间思维画布、本地工作区真源与科研技能编排仍在持续打磨中，欢迎反馈问题与改进建议。\n\n本应用采用本地优先架构：工作区文档、思维画布与模型密钥均保存在本机隔离目录或系统凭证保险库中。随着版本迭代，部分界面与能力仍会持续演进并逐步趋于稳定。',
     welcomeContinue: '继续',
@@ -168,7 +178,7 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     navigation: 'Research navigation',
     expand: 'Expand sidebar',
     collapse: 'Collapse sidebar',
-    home: 'Back to canvas workbench',
+    home: 'Back to workbench',
     tools: 'Tools and management',
     domainPacks: 'Domain Packs',
     domainPacksAlertBoth: '{degraded} degraded pack(s), {missing} missing dataset binding(s)',
@@ -212,6 +222,16 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     expandAll: 'Show all',
     collapseList: 'Show less',
     loadMoreSessionsTemplate: 'Show more ({count} remaining)',
+    confirmCancel: 'Cancel',
+    confirmArchiveSessionTitle: 'Archive active session?',
+    confirmArchiveSessionBody: '"{title}" has {count} active task(s) running. Archiving will stop those tasks first.',
+    confirmArchiveSessionConfirm: 'Stop tasks and archive',
+    confirmRemoveWorkspaceTitle: 'Remove workspace?',
+    confirmRemoveWorkspaceBody: 'Removes "{title}" from your workspace list only. Local folders, files, and session history are preserved.',
+    confirmRemoveWorkspaceConfirm: 'Remove workspace',
+    confirmDeleteCanvasTitle: 'Delete canvas?',
+    confirmDeleteCanvasBody: 'Deleting "{name}" permanently removes its nodes and canvas layout. Saved conversation sessions and local workspace files are unaffected.',
+    confirmDeleteCanvasConfirm: 'Delete canvas',
     welcomeTitle: 'Phytory Preview Notice',
     welcomeBody: 'Phytory (禾络) is currently in preview. The spatial canvas, local workspace truth store, and research skill workflows are under active refinement, and feedback is welcome.\n\nPhytory is local-first: your workspaces, canvases, and model credentials remain on this machine in isolated directories or the OS credential vault. Features and interfaces will continue to evolve as releases stabilize.',
     welcomeContinue: 'Continue',
@@ -431,6 +451,28 @@ function formatLocalYmd(timestamp) {
   return `${year}-${month}-${day}`
 }
 
+function isTemporaryDirectoryPath(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') return false
+  const normalized = normalizeFsPath(rawPath)
+  const lower = normalized.toLowerCase()
+  if (
+    lower === '/tmp'
+    || lower.startsWith('/tmp/')
+    || lower === '/private/tmp'
+    || lower.startsWith('/private/tmp/')
+    || lower === '/var/folders'
+    || lower.startsWith('/var/folders/')
+    || lower === '/private/var/folders'
+    || lower.startsWith('/private/var/folders/')
+    || lower.includes('/temp/')
+    || lower.endsWith('/temp')
+  ) {
+    return true
+  }
+  const basename = normalized.split('/').filter(Boolean).at(-1) ?? ''
+  return /^phytory-verify-/i.test(basename) || /^tmp[-_]/i.test(basename)
+}
+
 export function formatSidebarUntitledSessionMeta(session, { workspaces = [] } = {}) {
   if (!session || typeof session !== 'object') return ''
   const timestamp = [session.updatedAt, session.createdAt, session.mtime].find(
@@ -446,7 +488,7 @@ export function formatSidebarUntitledSessionMeta(session, { workspaces = [] } = 
     )
   ))
   const workspaceTitle = typeof matchedWorkspace?.title === 'string' ? matchedWorkspace.title.trim() : ''
-  const cwdBasename = typeof session.cwd === 'string'
+  const cwdBasename = typeof session.cwd === 'string' && !isTemporaryDirectoryPath(session.cwd)
     ? (normalizeFsPath(session.cwd).split('/').filter(Boolean).at(-1) ?? '')
     : ''
   const contextPart = workspaceTitle || cwdBasename
@@ -693,6 +735,13 @@ export function createSidebarShellComponents({
 
   const setTimer = (fn, ms) => (typeof win?.setTimeout === 'function' ? win.setTimeout(fn, ms) : setTimeout(fn, ms))
   const clearTimer = (id) => (typeof win?.clearTimeout === 'function' ? win.clearTimeout(id) : clearTimeout(id))
+  const formatWorkbenchText = (key, params = {}) => {
+    let text = String(tWorkbench(key) ?? '')
+    for (const [name, value] of Object.entries(params)) {
+      text = text.split(`{${name}}`).join(String(value ?? ''))
+    }
+    return text
+  }
 
   const SidebarIcon = ({ name = 'canvas', size = 18 }) => {
     const paths = {
@@ -907,6 +956,39 @@ export function createSidebarShellComponents({
     }).catch(() => {})
   }
 
+  const createNewSessionInScope = async ({
+    workspace = null,
+    workspaceId = null,
+    bridge = null,
+    onError = null,
+  } = {}) => {
+    const resolvedWsId = typeof workspace?.workspaceId === 'string' && workspace.workspaceId.trim()
+      ? workspace.workspaceId.trim()
+      : (typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null)
+    const resolvedCwd = typeof workspace?.path === 'string' && workspace.path.trim()
+      ? workspace.path
+      : null
+    let newSessionId = null
+    if (typeof ctx.sessions?.create === 'function') {
+      const created = await Promise.resolve(ctx.sessions.create({
+        ...(resolvedWsId ? { workspaceId: resolvedWsId } : {}),
+        ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
+      }))
+      newSessionId = typeof created === 'string'
+        ? created
+        : (typeof created?.sessionId === 'string' ? created.sessionId : (typeof created?.id === 'string' ? created.id : null))
+    }
+    openSessionWorkbench(
+      newSessionId,
+      {
+        workspaceId: resolvedWsId,
+        createNew: !newSessionId,
+      },
+      { bridge, onError },
+    )
+    return newSessionId
+  }
+
   const CanvasSidebar = ({ collapsed, usePanelInfo, renderSlot }) => {
     const activePanel = usePanelInfo((info) => info.activePanelId)
     const toggleRef = React.useRef(null)
@@ -918,7 +1000,6 @@ export function createSidebarShellComponents({
     const pendingSearchFocusRef = React.useRef(false)
     const quickNewBusyRef = React.useRef(false)
     const [toolsOpen, setToolsOpen] = React.useState(false)
-    const [workspaceManagementOpen, setWorkspaceManagementOpen] = React.useState(false)
     const [homeError, setHomeError] = React.useState(null)
     const [railMode, setRailMode] = React.useState({
       route: 'canvas',
@@ -1112,6 +1193,10 @@ export function createSidebarShellComponents({
       setHomeError(null)
       openCanvasWorkbench({ onError: setHomeError })
     }
+    const returnToWorkbench = () => {
+      setHomeError(null)
+      selectWorkbenchPanel()
+    }
     const openDomainPacks = () => {
       setHomeError(null)
       selectWorkbenchPanel()
@@ -1128,6 +1213,7 @@ export function createSidebarShellComponents({
       })
     }
     const isWorkbenchActive = activePanel === workbenchPanelId
+    const showReturnBar = !isWorkbenchActive && !collapsed
     const isDomainPacksActive = isWorkbenchActive
       && railMode.route === 'aux'
       && (railMode.settingsSection === 'desktop-domain-packs' || railMode.settingsCategory === 'packs')
@@ -1136,13 +1222,14 @@ export function createSidebarShellComponents({
     const domainPackAlertLabel = !hasDomainPackAlert
       ? ''
       : (packHealth.degradedCount > 0 && packHealth.missingDatasetCount > 0
-        ? tWorkbench('domainPacksAlertBoth')
-          .replace('{degraded}', String(packHealth.degradedCount))
-          .replace('{missing}', String(packHealth.missingDatasetCount))
+        ? formatWorkbenchText('domainPacksAlertBoth', {
+          degraded: packHealth.degradedCount,
+          missing: packHealth.missingDatasetCount,
+        })
         : packHealth.degradedCount > 0
-          ? tWorkbench('domainPacksAlertDegraded').replace('{degraded}', String(packHealth.degradedCount))
+          ? formatWorkbenchText('domainPacksAlertDegraded', { degraded: packHealth.degradedCount })
           : packHealth.missingDatasetCount > 0
-            ? tWorkbench('domainPacksAlertMissing').replace('{missing}', String(packHealth.missingDatasetCount))
+            ? formatWorkbenchText('domainPacksAlertMissing', { missing: packHealth.missingDatasetCount })
             : tWorkbench('domainPacksAlertGeneric'))
     const quickNewMode = railMode.route === 'session' ? 'session' : 'canvas'
     const quickNewLabel = tWorkbench(quickNewMode === 'session' ? 'newSession' : 'newCanvas')
@@ -1159,25 +1246,12 @@ export function createSidebarShellComponents({
             || (typeof liveMode.workspaceId === 'string' && liveMode.workspaceId.trim())
             || ''
           const targetWs = rawWsId ? (wsItems.find((ws) => ws.workspaceId === rawWsId) ?? null) : null
-          const targetWsId = targetWs ? targetWs.workspaceId : (rawWsId || null)
-          let newSessionId = null
-          if (typeof ctx.sessions?.create === 'function') {
-            const created = await Promise.resolve(ctx.sessions.create({
-              ...(targetWsId ? { workspaceId: targetWsId } : {}),
-              ...(targetWs?.path ? { cwd: targetWs.path } : {}),
-            }))
-            newSessionId = typeof created === 'string'
-              ? created
-              : (typeof created?.sessionId === 'string' ? created.sessionId : (typeof created?.id === 'string' ? created.id : null))
-          }
-          openSessionWorkbench(
-            newSessionId,
-            {
-              ...(targetWsId ? { workspaceId: targetWsId } : {}),
-              createNew: !newSessionId,
-            },
-            { bridge, onError: setHomeError },
-          )
+          await createNewSessionInScope({
+            workspace: targetWs,
+            workspaceId: targetWs ? targetWs.workspaceId : (rawWsId || null),
+            bridge,
+            onError: setHomeError,
+          })
         } else {
           if (typeof bridge?.createProject !== 'function') {
             throw new Error('Workbench canvas bridge unavailable')
@@ -1197,6 +1271,19 @@ export function createSidebarShellComponents({
       }
     }
 
+    const brandContent = [
+      h(
+        'span',
+        { key: 'mark', className: 'dsh-td-sidebar-mark' },
+        renderSlot('sidebar.brand.mark', { size: 28, omitTitle: true }, { fallback: h(BrandMark, { size: 28, omitTitle: true }) }),
+      ),
+      h(
+        'span',
+        { key: 'wordmark', className: 'dsh-td-sidebar-wordmark', hidden: collapsed },
+        renderSlot('sidebar.brand.name', {}, { fallback: h(BrandName) }),
+      ),
+    ]
+
     return h(
       'aside',
       {
@@ -1208,27 +1295,27 @@ export function createSidebarShellComponents({
       h(
         'div',
         { className: 'dsh-td-sidebar-brand' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-td-sidebar-brand-btn',
-            'data-td-sidebar-brand-home': '',
-            'aria-label': tWorkbench('home'),
-            title: tWorkbench('home'),
-            onClick: returnToCanvas,
-          },
-          h(
-            'span',
-            { className: 'dsh-td-sidebar-mark' },
-            renderSlot('sidebar.brand.mark', { size: 28, omitTitle: true }, { fallback: h(BrandMark, { size: 28, omitTitle: true }) }),
+        showReturnBar
+          ? h(
+            'div',
+            {
+              className: 'dsh-td-sidebar-brand-identity',
+              'data-td-sidebar-brand-identity': '',
+            },
+            ...brandContent,
+          )
+          : h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-td-sidebar-brand-btn',
+              'data-td-sidebar-brand-home': '',
+              'aria-label': tWorkbench('home'),
+              title: tWorkbench('home'),
+              onClick: isWorkbenchActive ? returnToCanvas : returnToWorkbench,
+            },
+            ...brandContent,
           ),
-          h(
-            'span',
-            { className: 'dsh-td-sidebar-wordmark', hidden: collapsed },
-            renderSlot('sidebar.brand.name', {}, { fallback: h(BrandName) }),
-          ),
-        ),
         h(
           'button',
           {
@@ -1245,7 +1332,7 @@ export function createSidebarShellComponents({
           renderSlot('sidebar.toggle.badge', {}),
         ),
       ),
-      activePanel !== workbenchPanelId && !collapsed
+      showReturnBar
         ? h(
           'button',
           {
@@ -1253,7 +1340,7 @@ export function createSidebarShellComponents({
             className: 'dsh-td-sidebar-return',
             'data-td-sidebar-return': '',
             title: tWorkbench('home'),
-            onClick: returnToCanvas,
+            onClick: returnToWorkbench,
           },
           h(SidebarIcon, { name: 'arrowLeft', size: 15 }),
           h('span', {}, tWorkbench('home')),
@@ -1296,8 +1383,6 @@ export function createSidebarShellComponents({
           wide: true,
           expandSidebar: toggle,
           isWorkbenchActive,
-          workspaceManagementOpen,
-          onWorkspaceManagementOpenChange: setWorkspaceManagementOpen,
         }),
       ),
       h(
@@ -1387,7 +1472,7 @@ export function createSidebarShellComponents({
     body,
     items = [],
     confirmLabel,
-    cancelLabel = '取消',
+    cancelLabel = tWorkbench('confirmCancel'),
     confirmTone = 'danger',
     confirmAttr,
     cancelAttr,
@@ -1595,6 +1680,8 @@ export function createSidebarShellComponents({
     const [associationReload, setAssociationReload] = React.useState(0)
     const [projectState, setProjectState] = React.useState({ activeId: null, projects: [] })
     const [bridgeApi, setBridgeApi] = React.useState(null)
+    const bridgeApiRef = React.useRef(null)
+    bridgeApiRef.current = bridgeApi
     const [bridgeError, setBridgeError] = React.useState(null)
     const [canvasRenaming, setCanvasRenaming] = React.useState(null)
     const [canvasRenameBusy, setCanvasRenameBusy] = React.useState(false)
@@ -1648,6 +1735,9 @@ export function createSidebarShellComponents({
           const nextFilter = normalized ?? ''
           lastBridgeFilterRef.current = nextFilter
           setWorkspaceFilter(nextFilter)
+          if (bridgeApiRef.current) {
+            syncWorkspaceFilterToWorkbench(nextFilter, bridgeApiRef.current)
+          }
         }
       }
       if (typeof win?.addEventListener === 'function') {
@@ -1727,6 +1817,20 @@ export function createSidebarShellComponents({
         : () => {}
       return () => { offMode?.() }
     }, [bridgeApi])
+
+    const workspaceItemsForDefault = Array.isArray(workspaceState?.items) ? workspaceState.items : []
+    const resolvedDefaultWorkspaceId = defaultWorkspaceId
+      && workspaceItemsForDefault.some((ws) => ws?.workspaceId === defaultWorkspaceId)
+      ? defaultWorkspaceId
+      : ''
+
+    React.useEffect(() => {
+      if (!bridgeApi || userSelectedWorkspaceFilterRef.current) return
+      if (!resolvedDefaultWorkspaceId) return
+      if (lastBridgeFilterRef.current === resolvedDefaultWorkspaceId) return
+      lastBridgeFilterRef.current = resolvedDefaultWorkspaceId
+      syncWorkspaceFilterToWorkbench(resolvedDefaultWorkspaceId, bridgeApi)
+    }, [bridgeApi, resolvedDefaultWorkspaceId])
 
     React.useEffect(() => {
       if (!bridgeApi) return undefined
@@ -1888,7 +1992,6 @@ export function createSidebarShellComponents({
 
     const {
       workspaceItems,
-      defaultWorkspace,
       effectiveWorkspaceFilter,
       selectedWorkspace,
       needle,
@@ -1964,27 +2067,12 @@ export function createSidebarShellComponents({
     const createSessionAndOpenInMode = async () => {
       setSessionError(null)
       setSessionFilter('')
-      const targetWs = selectedWorkspace ?? defaultWorkspace ?? null
-      const targetWsId = targetWs ? targetWs.workspaceId : null
       try {
-        let newSessionId = null
-        if (typeof ctx.sessions?.create === 'function') {
-          const created = await Promise.resolve(ctx.sessions.create({
-            ...(targetWsId ? { workspaceId: targetWsId } : {}),
-            ...(targetWs?.path ? { cwd: targetWs.path } : {}),
-          }))
-          newSessionId = typeof created === 'string'
-            ? created
-            : (typeof created?.sessionId === 'string' ? created.sessionId : (typeof created?.id === 'string' ? created.id : null))
-        }
-        openSessionWorkbench(
-          newSessionId,
-          {
-            ...(targetWsId ? { workspaceId: targetWsId } : {}),
-            createNew: !newSessionId,
-          },
-          { bridge: bridgeApi, onError: setSessionError },
-        )
+        await createNewSessionInScope({
+          workspace: selectedWorkspace,
+          bridge: bridgeApi,
+          onError: setSessionError,
+        })
       } catch (error) {
         setSessionError(describeError(error))
       }
@@ -2143,7 +2231,10 @@ export function createSidebarShellComponents({
           setWsNote({ kind: 'error', text: '当前工作台尚未就绪，暂时无法打开本地工作区创建窗口，请稍后重试。' })
           return
         }
-        const opened = await Promise.resolve(bridge.openWorkspaceInitDialog({ mode: 'onboarding' }))
+        const opened = await Promise.resolve(bridge.openWorkspaceInitDialog({
+          mode: 'onboarding',
+          preserveActiveCanvasBinding: true,
+        }))
         if (opened === false) {
           setWsNote({ kind: 'error', text: '当前处于只读或切换状态，暂时无法打开本地工作区创建窗口。' })
           return
@@ -3299,11 +3390,14 @@ export function createSidebarShellComponents({
           open: true,
           titleId: 'td-archive-dialog-title',
           bodyId: 'td-archive-dialog-body',
-          title: '归档运行中的会话？',
-          body: `「${archiveAsk.title}」有 ${archiveAsk.activity.length} 个任务正在运行，归档会先停止这些任务。`,
+          title: tWorkbench('confirmArchiveSessionTitle'),
+          body: formatWorkbenchText('confirmArchiveSessionBody', {
+            title: archiveAsk.title,
+            count: archiveAsk.activity.length,
+          }),
           items: archiveAsk.activity,
-          confirmLabel: '停止任务并归档',
-          cancelLabel: '取消',
+          confirmLabel: tWorkbench('confirmArchiveSessionConfirm'),
+          cancelLabel: tWorkbench('confirmCancel'),
           confirmTone: 'danger',
           confirmAttr: 'data-td-archive-stop',
           cancelAttr: 'data-td-archive-cancel',
@@ -3319,10 +3413,10 @@ export function createSidebarShellComponents({
           open: true,
           titleId: 'td-ws-delete-dialog-title',
           bodyId: 'td-ws-delete-dialog-body',
-          title: '移除工作区登记？',
-          body: `仅将「${wsAskDelete.title}」从工作区列表移除，不会删除本地目录、文件或历史会话。`,
-          confirmLabel: '移除登记',
-          cancelLabel: '取消',
+          title: tWorkbench('confirmRemoveWorkspaceTitle'),
+          body: formatWorkbenchText('confirmRemoveWorkspaceBody', { title: wsAskDelete.title }),
+          confirmLabel: tWorkbench('confirmRemoveWorkspaceConfirm'),
+          cancelLabel: tWorkbench('confirmCancel'),
           confirmTone: 'danger',
           confirmAttr: 'data-td-workspace-delete-confirm',
           cancelAttr: 'data-td-workspace-delete-cancel',
@@ -3338,10 +3432,10 @@ export function createSidebarShellComponents({
           open: true,
           titleId: 'td-canvas-delete-dialog-title',
           bodyId: 'td-canvas-delete-dialog-body',
-          title: '删除画布？',
-          body: `删除后，「${canvasAskDelete.name}」中的节点与画布内容将无法恢复；底层已保存的对话会话与本地工作区文件不受影响。`,
-          confirmLabel: '删除画布',
-          cancelLabel: '取消',
+          title: tWorkbench('confirmDeleteCanvasTitle'),
+          body: formatWorkbenchText('confirmDeleteCanvasBody', { name: canvasAskDelete.name }),
+          confirmLabel: tWorkbench('confirmDeleteCanvasConfirm'),
+          cancelLabel: tWorkbench('confirmCancel'),
           confirmTone: 'danger',
           confirmAttr: 'data-td-canvas-delete-confirm',
           cancelAttr: 'data-td-canvas-delete-cancel',

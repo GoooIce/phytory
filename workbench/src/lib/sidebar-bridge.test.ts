@@ -73,7 +73,7 @@ interface SidebarScopeHarness {
   }>;
   runBridgeExtensionsAndHealthScenario: () => Promise<{
     openedInCanvas: boolean;
-    promptInCanvas: { mode?: string; command: string; reason: string } | null;
+    promptInCanvas: { mode?: string; command: string; reason: string; preserveActiveCanvasBinding?: boolean } | null;
     openedInSession: boolean;
     dialogRenderedInSession: boolean;
     openedInReadOnly: boolean;
@@ -113,6 +113,11 @@ interface SidebarScopeHarness {
       degradedCount: number;
       missingDatasetCount: number;
     };
+    healthAfterOptionalBanner: {
+      hasDegradedOrMissingDatasets: boolean;
+      degradedCount: number;
+      missingDatasetCount: number;
+    };
     healthAfterRecovery: {
       hasDegradedOrMissingDatasets: boolean;
       degradedCount: number;
@@ -120,6 +125,34 @@ interface SidebarScopeHarness {
     };
     healthNotifications: number;
     modeNotificationsDeltaForHealth: number;
+  }>;
+  runSidebarWorkspaceInitPreserveBindingScenario: () => Promise<{
+    promptPreserveFlag: boolean | undefined;
+    afterSidebarCreate: {
+      createdWorkspaceId: string | null;
+      sidebarWorkspaceFilter: string;
+      sessionModeWorkspaceId: string | null;
+      canvasBinding: string | undefined;
+      phytoryWorkspaceId: string | null;
+      projectCount: number;
+    };
+    afterSidebarCreateOnEmptyCorpus: {
+      createdWorkspaceId: string | null;
+      sidebarWorkspaceFilter: string;
+      projectCount: number;
+      source: string | null;
+    };
+    afterSidebarBindExisting: {
+      sidebarWorkspaceFilter: string;
+      sessionModeWorkspaceId: string | null;
+      canvasBinding: string | undefined;
+      phytoryWorkspaceId: string | null;
+    };
+    afterHeaderCreate: {
+      createdWorkspaceId: string | null;
+      canvasBinding: string | undefined;
+      phytoryWorkspaceId: string | null;
+    };
   }>;
 }
 
@@ -136,6 +169,10 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { WorkbenchApp } from '../App.tsx';
+      import {
+        executeWorkspaceInitBindExisting,
+        executeWorkspaceInitCreateOrAdopt,
+      } from '../canvas/WorkspaceInitDialog.tsx';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { sidebarBridge } from './sidebar-bridge.ts';
       import {
@@ -591,6 +628,26 @@ const harnessPromise = (async () => {
           await new Promise((r) => setTimeout(r, 10));
           const healthAfterDesktopDegraded = { ...sidebarBridge.readDomainPackHealth() };
 
+          desktopPacksPayload = {
+            ok: true,
+            packs: [
+              {
+                packId: 'demo-pack',
+                enabled: true,
+                status: 'data_missing',
+                sidecarStatus: 'degraded',
+                dataRequirements: [{ id: 'cohort-index', required: true }],
+                bindings: {},
+              },
+            ],
+            banners: [
+              { packId: 'opt-pack', code: 'optional_data_mismatch', message: 'mismatch' },
+            ],
+          };
+          for (const fn of statusListeners) fn();
+          await new Promise((r) => setTimeout(r, 10));
+          const healthAfterOptionalBanner = { ...sidebarBridge.readDomainPackHealth() };
+
           // Recover everything
           clearDomainExtensions();
           desktopPacksPayload = {
@@ -630,12 +687,155 @@ const harnessPromise = (async () => {
             initialHealth,
             healthAfterMissingExtensionSlots,
             healthAfterDesktopDegraded,
+            healthAfterOptionalBanner,
             healthAfterRecovery,
             healthNotifications,
             modeNotificationsDeltaForHealth,
           };
         } finally {
           clearDomainExtensions();
+          mock.restore();
+        }
+      }
+
+      export async function runSidebarWorkspaceInitPreserveBindingScenario() {
+        const workspaces = [
+          { workspaceId: 'ws-existing', title: '已有画布工作区', path: '/Users/dev/ws-existing', sessionIds: [] },
+          { workspaceId: 'ws-other', title: '其他工作区', path: '/Users/dev/ws-other', sessionIds: [] },
+        ];
+        const mock = setupBrowserMock(workspaces);
+        let nextCreatedIdx = 0;
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = async (input, init) => {
+          const url = String(input);
+          if (url.includes('/workspace-directory')) {
+            const body = init?.body ? JSON.parse(String(init.body)) : {};
+            const name = body.name || 'new-ws';
+            return {
+              ok: true,
+              status: 200,
+              async json() { return { ok: true, path: '/Users/dev/' + name, existed: false, name }; },
+            };
+          }
+          return origFetch(input, init);
+        };
+        window.__dshThoughtDagHost.researchMaterials.createWorkspace = async ({ path, title }) => {
+          nextCreatedIdx += 1;
+          const ws = { workspaceId: 'ws-created-' + nextCreatedIdx, title, path, sessionIds: [] };
+          workspaces.push(ws);
+          return ws;
+        };
+
+        try {
+          resetWorkbenchStore({
+            ready: true,
+            source: 'project',
+            readOnly: false,
+            presentation: false,
+            switchingProject: false,
+            projectId: 'proj-open',
+            projectName: '正在研究的画布',
+            phytoryWorkspaceId: 'ws-existing',
+            route: 'canvas',
+            sidebarWorkspaceFilter: 'ws-existing',
+            sessionModeWorkspaceId: 'ws-existing',
+            projects: [
+              { id: 'proj-open', name: '正在研究的画布', archived: false, updatedAt: 100 },
+            ],
+            nodes: [],
+            edges: [],
+            history: emptyHistory(),
+          });
+          rememberCanvasWorkspace('proj-open', 'ws-existing');
+
+          sidebarBridge.openWorkspaceInitDialog();
+          const promptPreserveFlag = useWorkbench.getState().workspaceInitPrompt?.preserveActiveCanvasBinding;
+
+          // 1. Sidebar create must update Workspace Scope without rebinding the open canvas
+          const wsCreated1 = await executeWorkspaceInitCreateOrAdopt({
+            setupKind: 'create',
+            parentDir: '/Users/dev',
+            folderName: 'scope-ws',
+            existingPath: '',
+            initPhytory: false,
+            preserveActiveCanvasBinding: true,
+          });
+          const afterSidebarCreate = {
+            createdWorkspaceId: wsCreated1,
+            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
+            sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
+            canvasBinding: resolveCanvasWorkspaceBinding('proj-open', [], []).workspaceId,
+            phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
+            projectCount: useWorkbench.getState().projects.length,
+          };
+
+          // 2. Sidebar bind-existing must update Workspace Scope without rebinding the open canvas
+          await executeWorkspaceInitBindExisting({
+            selectedWorkspaceId: 'ws-other',
+            initPhytory: false,
+            preserveActiveCanvasBinding: true,
+          });
+          const afterSidebarBindExisting = {
+            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
+            sessionModeWorkspaceId: useWorkbench.getState().sessionModeWorkspaceId,
+            canvasBinding: resolveCanvasWorkspaceBinding('proj-open', [], []).workspaceId,
+            phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
+          };
+
+          // 3. Sidebar create on empty corpus must NOT auto-create a canvas
+          useWorkbench.setState({
+            source: 'corpus',
+            projectId: null,
+            projects: [],
+            phytoryWorkspaceId: null,
+            route: 'canvas',
+          });
+          const wsCreated2 = await executeWorkspaceInitCreateOrAdopt({
+            setupKind: 'create',
+            parentDir: '/Users/dev',
+            folderName: 'corpus-scope-ws',
+            existingPath: '',
+            initPhytory: false,
+            preserveActiveCanvasBinding: true,
+          });
+          const afterSidebarCreateOnEmptyCorpus = {
+            createdWorkspaceId: wsCreated2,
+            sidebarWorkspaceFilter: useWorkbench.getState().sidebarWorkspaceFilter,
+            projectCount: useWorkbench.getState().projects.length,
+            source: useWorkbench.getState().source,
+          };
+
+          // 4. Non-sidebar (top-header) onboarding preserves existing canvas-binding behavior
+          useWorkbench.setState({
+            source: 'project',
+            projectId: 'proj-open',
+            projects: [{ id: 'proj-open', name: '正在研究的画布', archived: false, updatedAt: 100 }],
+            phytoryWorkspaceId: 'ws-existing',
+            route: 'canvas',
+          });
+          const wsCreated3 = await executeWorkspaceInitCreateOrAdopt({
+            setupKind: 'create',
+            parentDir: '/Users/dev',
+            folderName: 'header-bind-ws',
+            existingPath: '',
+            initPhytory: false,
+            preserveActiveCanvasBinding: false,
+          });
+          const afterHeaderCreate = {
+            createdWorkspaceId: wsCreated3,
+            canvasBinding: resolveCanvasWorkspaceBinding('proj-open', [], []).workspaceId,
+            phytoryWorkspaceId: useWorkbench.getState().phytoryWorkspaceId,
+          };
+
+          resetWorkbenchStore();
+          return {
+            promptPreserveFlag,
+            afterSidebarCreate,
+            afterSidebarCreateOnEmptyCorpus,
+            afterSidebarBindExisting,
+            afterHeaderCreate,
+          };
+        } finally {
           mock.restore();
         }
       }
@@ -732,6 +932,7 @@ test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active
   assert.equal(res.openedInCanvas, true);
   assert.equal(res.promptInCanvas?.mode, 'onboarding');
   assert.equal(res.promptInCanvas?.command, 'workspace-onboarding');
+  assert.equal(res.promptInCanvas?.preserveActiveCanvasBinding, true);
   assert.equal(res.openedInSession, true);
   assert.equal(res.dialogRenderedInSession, true);
   assert.equal(res.openedInReadOnly, false);
@@ -773,6 +974,11 @@ test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active
     degradedCount: 1,
     missingDatasetCount: 1,
   });
+  assert.deepEqual(res.healthAfterOptionalBanner, {
+    hasDegradedOrMissingDatasets: true,
+    degradedCount: 2,
+    missingDatasetCount: 1,
+  });
   assert.deepEqual(res.healthAfterRecovery, {
     hasDegradedOrMissingDatasets: false,
     degradedCount: 0,
@@ -780,4 +986,36 @@ test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active
   });
   assert.ok(res.healthNotifications >= 3);
   assert.ok(res.modeNotificationsDeltaForHealth >= 3);
+});
+
+test('sidebar WorkspaceInitDialog preserves existing open canvas binding and does not auto-create a canvas (ADR-0025 §1-§2)', async () => {
+  const harness = await harnessPromise;
+  const res = await harness.runSidebarWorkspaceInitPreserveBindingScenario();
+
+  assert.equal(res.promptPreserveFlag, true);
+  assert.deepEqual(res.afterSidebarCreate, {
+    createdWorkspaceId: 'ws-created-1',
+    sidebarWorkspaceFilter: 'ws-created-1',
+    sessionModeWorkspaceId: 'ws-created-1',
+    canvasBinding: 'ws-existing',
+    phytoryWorkspaceId: 'ws-existing',
+    projectCount: 1,
+  });
+  assert.deepEqual(res.afterSidebarBindExisting, {
+    sidebarWorkspaceFilter: 'ws-other',
+    sessionModeWorkspaceId: 'ws-other',
+    canvasBinding: 'ws-existing',
+    phytoryWorkspaceId: 'ws-existing',
+  });
+  assert.deepEqual(res.afterSidebarCreateOnEmptyCorpus, {
+    createdWorkspaceId: 'ws-created-2',
+    sidebarWorkspaceFilter: 'ws-created-2',
+    projectCount: 0,
+    source: 'corpus',
+  });
+  assert.deepEqual(res.afterHeaderCreate, {
+    createdWorkspaceId: 'ws-created-3',
+    canvasBinding: 'ws-created-3',
+    phytoryWorkspaceId: 'ws-created-3',
+  });
 });
