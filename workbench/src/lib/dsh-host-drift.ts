@@ -24,6 +24,11 @@ function hydrateDismissed(): void {
 }
 
 const DRIFT_MESSAGE = '当前页面已热重载新版前端，但运行中的本地后端服务仍是旧实例；重启一次桌面端加载新版配置后即可同步。点击可重检或复制重启命令。';
+const DRIFT_MESSAGE_EN = 'Frontend hot-reloaded, while the local backend service is still on an older instance. Restart once to sync, or click to recheck or copy the restart command.';
+
+export function formatHostDriftMessage(locale: 'zh' | 'en'): string {
+  return locale === 'en' ? DRIFT_MESSAGE_EN : DRIFT_MESSAGE;
+}
 let cachedSnapshot: HostDriftState | null = null;
 
 function buildSnapshot(): HostDriftState {

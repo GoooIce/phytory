@@ -36,8 +36,10 @@ export function pickZoomTier(zoom: number, current: unknown = 'work'): ZoomTier 
   return computeNextZoomTier(current, zoom);
 }
 
-export function tierLabel(tier: ZoomTier): string {
-  return normalizeLegacyZoomTier(tier) === 'work' ? '工作' : '概览';
+export function tierLabel(tier: ZoomTier, locale: 'zh' | 'en' = 'zh'): string {
+  const isWork = normalizeLegacyZoomTier(tier) === 'work';
+  if (locale === 'en') return isWork ? 'Work' : 'Overview';
+  return isWork ? '工作' : '概览';
 }
 
 export function projectZoomText(

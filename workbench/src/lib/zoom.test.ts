@@ -74,6 +74,8 @@ test('pickZoomTier normalizes legacy tiers and preserves tier on non-finite zoom
 test('tierLabel and projectZoomText reflect only work and overview tiers', () => {
   assert.equal(tierLabel('work'), '工作');
   assert.equal(tierLabel('overview'), '概览');
+  assert.equal(tierLabel('work', 'en'), 'Work');
+  assert.equal(tierLabel('overview', 'en'), 'Overview');
   assert.deepEqual(projectZoomText('overview', { topic: '主题', summary: '核心结论', fallback: '完整正文' }), {
     level: 'takeaway',
     text: '核心结论',

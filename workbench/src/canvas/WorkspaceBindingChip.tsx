@@ -153,12 +153,11 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
     ? activeTitle
     : (isEn ? 'Unbound workspace' : '未绑定工作区');
   const tooltipText = workspaceId
-    ? (isEn
-      ? `Bound workspace: ${activeTitle} (click to switch or edit shared convention)`
-      : `当前画布绑定工作区「${activeTitle}」（点击切换或编辑共享约定）`)
-    : (isEn
-      ? 'Unbound workspace (click to bind a local workspace)'
-      : '当前画布未绑定工作区（点击绑定本地工作区）');
+    ? (isEn ? `Workspace: ${activeTitle}` : `画布工作区：${activeTitle}`)
+    : (isEn ? 'Bind local workspace' : '绑定本地工作区');
+  const ariaLabel = workspaceId
+    ? (isEn ? `${activeTitle} — switch canvas workspace` : `${activeTitle}，切换画布工作区`)
+    : (isEn ? 'Unbound workspace — bind local workspace' : '未绑定工作区，绑定本地工作区');
 
   const openPopoverFromTrigger = () => {
     refreshWorkspaces();
@@ -220,7 +219,7 @@ export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: bo
         data-header-workspace-chip=""
         data-workspace-binding-state={workspaceId ? 'bound' : 'unbound'}
         data-tooltip={open ? undefined : tooltipText}
-        aria-label={tooltipText}
+        aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="menu"
         aria-controls={open ? popoverId : undefined}

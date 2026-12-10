@@ -217,3 +217,37 @@ export function resolveTablistArrowTarget(
   if (key === 'ArrowLeft') return (currentIndex - 1 + count) % count;
   return null;
 }
+
+export interface ManualTablistKeyEventLike {
+  readonly key: string;
+  readonly preventDefault: () => void;
+  readonly currentTarget: {
+    readonly querySelector: (selector: string) => {
+      focus: () => void;
+      scrollIntoView?: (options?: ScrollIntoViewOptions) => void;
+    } | null;
+  };
+}
+
+/**
+ * Handle manual-activation ARIA tablist navigation (ArrowLeft/ArrowRight/Home/End).
+ * Moves focus without activating the target tab so arrowing across heavy panels
+ * (such as WebGL extension views) never force-mounts panels until Enter/Space/click.
+ */
+export function handleManualTablistKeyDown<T extends string>(
+  event: ManualTablistKeyEventLike,
+  options: {
+    readonly currentIndex: number;
+    readonly keys: readonly T[];
+    readonly selectorForKey: (key: T) => string;
+  },
+): T | null {
+  const next = resolveTablistArrowTarget(event.key, options.currentIndex, options.keys.length);
+  if (next === null) return null;
+  event.preventDefault();
+  const nextKey = options.keys[next];
+  const nextBtn = event.currentTarget.querySelector(options.selectorForKey(nextKey));
+  nextBtn?.focus();
+  nextBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  return nextKey;
+}
