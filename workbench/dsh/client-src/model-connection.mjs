@@ -6,6 +6,8 @@
  * state machine, and `createModelConnectionComponents(...)` for Cordis slots.
  */
 
+import { createFloatingPopover } from './floating-popover.mjs'
+
 export const MAGPIE_ROUTE_ID = 'magpie'
 export const MAGPIE_DEFAULT_KEY_REF = 'MAGPIE_API_KEY'
 export const MAGPIE_OWNED_KEY_REFS = new Set(['MAGPIE_API_KEY', 'MAGPIE_GATEWAY_KEY'])
@@ -774,6 +776,7 @@ export function createModelConnectionComponents({
   React,
   controller,
   BrandMark,
+  FloatingPopover: ProvidedFloatingPopover = null,
   tWorkbench = (k) => k,
   env = {},
 }) {
@@ -782,15 +785,20 @@ export function createModelConnectionComponents({
     win = null,
     doc = null,
     navigatorObj = null,
+    ReactDOM = null,
+    requestAnimationFrameFn = null,
     getColorScheme = () => 'light',
     openExternalWindow = (url, target, features) => win?.open?.(url, target, features) ?? null,
   } = env
+
+  const FloatingPopover = ProvidedFloatingPopover
+    ?? createFloatingPopover({ React, ReactDOM, doc, win, requestAnimationFrameFn }).FloatingPopover
 
   const authorizeUrlWithTheme = (rawUrl) => buildAuthorizeUrlWithTheme(rawUrl, getColorScheme())
 
   const McIcon = ({ name, size = 15 }) => {
     const paths = {
-      key: 'M15 7a4 4 0 1 1-7.75 1.38L3 12.63V16h3.37l1.25-1.25M15 7l4 4m-2-2l-2 2',
+      key: 'M3.5 16a4 4 0 1 0 8 0a4 4 0 1 0-8 0M10.33 13.17L19 4.5l2 2M16 7.5l2 2',
       user: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM5 20a7 7 0 0 1 14 0',
       sliders: 'M4 7h16M4 17h16M8 4v6M16 14v6',
       close: 'M6 18L18 6M6 6l12 12',
@@ -813,6 +821,7 @@ export function createModelConnectionComponents({
         strokeLinecap: 'round',
         strokeLinejoin: 'round',
         'aria-hidden': 'true',
+        'data-mc-icon': name,
       },
       h('path', { d: paths[name] ?? paths.key }),
       name === 'eye' ? h('circle', { cx: 12, cy: 12, r: 3 }) : null,
@@ -1573,24 +1582,7 @@ export function createModelConnectionComponents({
     const mc = useModelConnection()
     const [menuOpen, setMenuOpen] = React.useState(false)
     const rootRef = React.useRef(null)
-
-    React.useEffect(() => {
-      if (!menuOpen || !doc || typeof doc.addEventListener !== 'function') return undefined
-      const onPointerDown = (event) => {
-        if (rootRef.current && typeof rootRef.current.contains === 'function' && !rootRef.current.contains(event.target)) {
-          setMenuOpen(false)
-        }
-      }
-      const onKeyDown = (event) => {
-        if (event.key === 'Escape') setMenuOpen(false)
-      }
-      doc.addEventListener('pointerdown', onPointerDown)
-      doc.addEventListener('keydown', onKeyDown)
-      return () => {
-        doc.removeEventListener('pointerdown', onPointerDown)
-        doc.removeEventListener('keydown', onKeyDown)
-      }
-    }, [menuOpen])
+    const triggerRef = React.useRef(null)
 
     const anyConnected = mc.magpie.connected || mc.deepseek.signedIn
     const primaryLabel = mc.magpie.connected
@@ -1604,10 +1596,24 @@ export function createModelConnectionComponents({
     return h(
       'div',
       { ref: rootRef, className: 'dsh-td-mc-launcher', 'data-phytory-mc-launcher': '' },
-      anyConnected && menuOpen
+      anyConnected
         ? h(
-          'div',
-          { className: 'dsh-td-mc-menu', role: 'menu', 'data-phytory-mc-menu': '' },
+          FloatingPopover,
+          {
+            open: menuOpen,
+            anchorRef: triggerRef,
+            onClose: () => setMenuOpen(false),
+            placement: wide ? 'top-start' : 'right-end',
+            offset: wide ? 6 : 8,
+            minWidth: 224,
+            matchAnchorWidth: Boolean(wide),
+            estimatedWidth: 224,
+            estimatedHeight: 176,
+            role: 'menu',
+            className: 'dsh-td-mc-menu',
+            ariaLabel: translate('mcTriggerStatusLabel'),
+            'data-phytory-mc-menu': '',
+          },
           h('div', { className: 'dsh-td-mc-menu-head' }, translate('mcTriggerStatusLabel')),
           h(
             'button',
@@ -1698,6 +1704,7 @@ export function createModelConnectionComponents({
         : h(
           'button',
           {
+            ref: triggerRef,
             type: 'button',
             className: 'dsh-td-mc-status-btn' + (!wide ? ' is-rail' : ''),
             'aria-label': primaryLabel,

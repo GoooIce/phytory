@@ -1,11 +1,356 @@
 // GENERATED FILE — DO NOT EDIT DIRECTLY.
 // First-party native dsh client adapter, ported from dsh-thoughtdag 0.5.22.
 // Upstream 7d9ba5e3db2e5cf26bdb25c529e2c2f55b12d10f, MIT; see ../LICENSE and ../UPSTREAM.md.
-// Source: workbench/dsh/client-src/{entry.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}
+// Source: workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}
 // Rebuild: npm --prefix workbench run build:client
 (() => {
   // dsh/client-src/client.css
-  var client_default = '/* First-party Phytory host shell stylesheet (compiled into workbench/dsh/client.js).\n * Sections:\n *   1. Native workbench container\n *   2. Sidebar shell, workspace/session tree & 3-theme workbench palette\n *   3. Preview welcome notice dialog\n *   4. ADR-0014 Model Connection launcher, menu & dialog (light + dark cascade)\n */\n\n/* === Section 1: Native Workbench Container === */\n.dsh-td-native-workbench {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 100%;\n  box-sizing: border-box;\n  background: #faf9f6;\n}\n\nhtml[data-platform="darwin"] .dsh-td-native-workbench {\n  padding-top: var(--dsh-frame-top-clearance, 0px);\n}\n\n.dsh-td-native-workbench-error {\n  margin: 24px;\n  padding: 16px;\n  border: 1px solid rgba(166, 38, 38, 0.25);\n  border-radius: 10px;\n  background: #fdf2f2;\n  color: #a62626;\n  font: 13px/1.6 "Geist", "SF Pro Text", system-ui, "PingFang SC", sans-serif;\n}\n\n/* === Section 2: Sidebar Shell, Workspace/Session Tree & Theme Tokens === */\n.dsh-td-sidebar,\n.dsh-td-ws {\n  --td-surface: #faf9f6;\n  --td-card: #ffffff;\n  --td-hover: #f2f1ec;\n  --td-line: #e4e2da;\n  --td-border-strong: #cbc8bc;\n  --td-ink: #18181b;\n  --td-muted: #52525b;\n  --td-faint: #71717a;\n  --td-accent: #1f5e4b;\n  --td-accent-hover: #17493a;\n  --td-on-accent: #ffffff;\n  --td-selection: #eef5f2;\n  --td-badge-bg: #eef5f2;\n  --td-badge-ink: #17493a;\n  --td-badge-border: #c6ddd4;\n  --td-return-border: #c6ddd4;\n  --td-return-ink: #17493a;\n  --td-return-hover: #e2efe9;\n  --td-danger: #a62626;\n  --td-shadow: 0 12px 30px rgb(24 24 27 / 18%);\n}\n\n[data-ds-dark-theme] .dsh-td-sidebar,\n[data-ds-dark-theme] .dsh-td-ws {\n  --td-surface: var(--dsw-specific-sidebar-fill, #18181b);\n  --td-card: #202024;\n  --td-hover: #27272a;\n  --td-line: #2e2e32;\n  --td-border-strong: #46464c;\n  --td-ink: #f4f4f5;\n  --td-muted: #a1a1aa;\n  --td-faint: #8e8e96;\n  --td-accent: #7ec4ac;\n  --td-accent-hover: #9ad3bf;\n  --td-on-accent: #0f1f1a;\n  --td-selection: #1f2e29;\n  --td-badge-bg: #1f2e29;\n  --td-badge-ink: #7ec4ac;\n  --td-badge-border: #2d4a40;\n  --td-return-border: #2d4a40;\n  --td-return-ink: #7ec4ac;\n  --td-return-hover: #263b34;\n  --td-danger: #f87171;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 45%);\n}\n\nhtml[data-phytory-theme="archival-light"] {\n  color-scheme: light;\n  background-color: #faf9f6;\n}\n\nhtml[data-phytory-theme="precision-dark"] {\n  color-scheme: dark;\n  background-color: #0a0f14;\n}\n\nhtml[data-phytory-theme="command-dark"] {\n  color-scheme: dark;\n  background-color: #050c17;\n}\n\nbody[data-phytory-theme="archival-light"] {\n  --dsw-specific-sidebar-fill: #faf9f6;\n  --dsw-alias-bg-base: #faf9f6;\n  --dsw-alias-bg-layer-1: #ffffff;\n  --dsw-alias-border-l3: #e4e2da;\n  background-color: #faf9f6;\n  color: #18181b;\n}\n\nbody[data-phytory-theme="precision-dark"] {\n  --dsw-specific-sidebar-fill: #0a0f14;\n  --dsw-alias-bg-base: #0a0f14;\n  --dsw-alias-bg-layer-1: #101720;\n  --dsw-alias-border-l3: #233142;\n  background-color: #0a0f14;\n  color: #eef4f8;\n}\n\nbody[data-phytory-theme="command-dark"] {\n  --dsw-specific-sidebar-fill: #050c17;\n  --dsw-alias-bg-base: #050c17;\n  --dsw-alias-bg-layer-1: #091527;\n  --dsw-alias-border-l3: #1b3252;\n  background-color: #050c17;\n  color: #f1f6fb;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-sidebar,\n[data-phytory-theme="precision-dark"] .dsh-td-ws {\n  --td-surface: #0a0f14;\n  --td-card: #101720;\n  --td-hover: #16202c;\n  --td-line: #233142;\n  --td-border-strong: #33475e;\n  --td-ink: #eef4f8;\n  --td-muted: #9fb0c3;\n  --td-faint: #73879c;\n  --td-accent: #22c58b;\n  --td-accent-hover: #38d69d;\n  --td-on-accent: #04150f;\n  --td-selection: #122a24;\n  --td-badge-bg: #122a24;\n  --td-badge-ink: #38d69d;\n  --td-badge-border: #1f4f41;\n  --td-return-border: #1f4f41;\n  --td-return-ink: #38d69d;\n  --td-return-hover: #16372e;\n  --td-danger: #ef6b6b;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 55%);\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-sidebar,\n[data-phytory-theme="command-dark"] .dsh-td-ws {\n  --td-surface: #050c17;\n  --td-card: #091527;\n  --td-hover: #0f2038;\n  --td-line: #1b3252;\n  --td-border-strong: #2a4a73;\n  --td-ink: #f1f6fb;\n  --td-muted: #9eb4cc;\n  --td-faint: #718aa8;\n  --td-accent: #2ee68a;\n  --td-accent-hover: #56f0a2;\n  --td-on-accent: #03160f;\n  --td-selection: #0c2b26;\n  --td-badge-bg: #0c2b26;\n  --td-badge-ink: #56f0a2;\n  --td-badge-border: #1d5e4b;\n  --td-return-border: #1d5e4b;\n  --td-return-ink: #56f0a2;\n  --td-return-hover: #123b33;\n  --td-danger: #f87171;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 65%);\n}\n\n.dsh-td-sidebar {\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  min-width: 0;\n  color: var(--td-ink);\n  background: var(--td-surface);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n  padding: 0 12px;\n  border-right: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar *,\n.dsh-td-ws * {\n  box-sizing: border-box;\n}\n\n.dsh-td-sidebar [hidden],\n.dsh-td-ws [hidden] {\n  display: none !important;\n}\n\n.dsh-td-sidebar button,\n.dsh-td-sidebar input {\n  font: inherit;\n}\n\n.dsh-td-sidebar button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-sidebar button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-sidebar :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-sidebar svg {\n  flex: none;\n}\n\n.dsh-td-sidebar-brand {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 56px;\n}\n\n.dsh-td-sidebar-brand-btn {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex: 1;\n  min-width: 0;\n  padding: 4px 6px;\n  margin-left: -6px;\n  border: 0;\n  border-radius: 7px;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-brand-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-wordmark {\n  display: flex;\n  align-items: baseline;\n  gap: 7px;\n  font-size: 18px;\n  font-weight: 650;\n  letter-spacing: -0.6px;\n  flex: 1;\n  white-space: nowrap;\n}\n\n.dsh-td-sidebar-wordmark small {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: 0.08em;\n  color: var(--td-muted);\n}\n\n.dsh-td-sidebar-mark {\n  display: grid;\n  place-items: center;\n  width: 28px;\n  height: 28px;\n  color: var(--td-accent);\n}\n\n.dsh-td-sidebar-mark img {\n  display: block;\n  object-fit: contain;\n}\n\n.dsh-td-sidebar-icon {\n  display: grid;\n  place-items: center;\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-icon:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-return {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  margin: 2px 0 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--td-return-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-return-ink);\n  font-size: 12.5px;\n  font-weight: 500;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-return:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-sidebar-browser {\n  flex: 1;\n  min-height: 0;\n  margin-top: 12px;\n}\n\n.dsh-td-sidebar-foot {\n  flex: none;\n  padding: 10px 0 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar-disclosure {\n  max-height: 35vh;\n  overflow: auto;\n}\n\n.dsh-td-sidebar-disclosure > summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  list-style: none;\n  min-height: 36px;\n  padding: 6px 8px;\n  border-radius: 6px;\n  color: var(--td-muted);\n  cursor: pointer;\n}\n\n.dsh-td-sidebar-disclosure > summary:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-disclosure > summary::-webkit-details-marker {\n  display: none;\n}\n\n.dsh-td-sidebar-disclosure > summary .dsh-td-chevron {\n  margin-left: auto;\n  display: flex;\n  transition: transform 140ms ease;\n}\n\n.dsh-td-sidebar-disclosure[open] > summary .dsh-td-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-sidebar-panel {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n  min-height: 36px;\n  padding: 6px 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  text-align: left;\n}\n\n.dsh-td-sidebar-panel:hover,\n.dsh-td-sidebar-panel[aria-current=page] {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-account {\n  margin-top: 6px;\n}\n\n.dsh-td-sidebar.is-collapsed {\n  padding: 0 8px;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand {\n  flex-direction: column;\n  gap: 6px;\n  padding: 14px 0;\n  min-height: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn {\n  flex: none;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  padding: 4px;\n  margin-left: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot {\n  margin-top: auto;\n  width: 100%;\n  border: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon {\n  margin: 4px auto;\n}\n\n.dsh-td-ws {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  height: 100%;\n  min-height: 0;\n  color: var(--td-ink, inherit);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n.dsh-td-ws-switcher {\n  flex: none;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.dsh-td-ws-switcher-bar {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n}\n\n.dsh-td-ws-select-wrap {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 34px;\n  padding: 0 8px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-select-wrap:hover {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n}\n\n.dsh-td-ws-select-wrap > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-switcher[data-has-default="true"] .dsh-td-ws-select-wrap > svg {\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-select {\n  flex: 1;\n  min-width: 0;\n  height: 32px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--td-ink);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  cursor: pointer;\n  text-overflow: ellipsis;\n}\n\n.dsh-td-ws-select:focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-ws-switcher-actions {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex: none;\n}\n\n.dsh-td-ws-action-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 34px;\n  padding: 0 7px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  white-space: nowrap;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-action-btn:hover,\n.dsh-td-ws-action-btn[aria-expanded="true"] {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-manage {\n  flex: none;\n  max-height: 36vh;\n  overflow-y: auto;\n  scrollbar-width: thin;\n  border: 1px solid var(--td-line);\n  border-radius: 8px;\n  background: var(--td-card);\n}\n\n.dsh-td-ws-manage-body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding: 6px;\n}\n\n.dsh-td-ws-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0 4px;\n}\n\n.dsh-td-ws-title {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.dsh-td-ws-search-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  color: var(--td-muted);\n  flex: none;\n}\n\n.dsh-td-ws-search-wrap > svg {\n  position: absolute;\n  left: 10px;\n  pointer-events: none;\n}\n\n.dsh-td-ws-search {\n  width: 100%;\n  height: 34px;\n  padding: 0 10px 0 32px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font: inherit;\n  font-size: 12.5px;\n}\n\n.dsh-td-ws-search:focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 1px;\n  border-color: var(--td-border-strong);\n}\n\n.dsh-td-ws-filter-chip {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  margin: 2px 2px 6px;\n  padding: 4px 8px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 11px;\n}\n\n.dsh-td-ws-filter-chip button {\n  padding: 1px 6px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-badge-ink);\n  font-size: 10.5px;\n}\n\n.dsh-td-association-source {\n  grid-column: 1 / -1;\n  padding: 0 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  overflow-wrap: anywhere;\n}\n\n.dsh-td-ws-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow: auto;\n  padding: 2px 2px 14px;\n  scrollbar-width: thin;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.dsh-td-ws-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-section {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 30px;\n  padding: 0 4px;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.03em;\n}\n\n.dsh-td-ws-section-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 4px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  letter-spacing: inherit;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-section-chevron {\n  display: inline-flex;\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle[aria-expanded="true"] .dsh-td-ws-section-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add {\n  margin-left: auto;\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  min-height: 26px;\n  padding: 2px 7px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  letter-spacing: 0;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add:hover {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-item {\n  position: relative;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 28px;\n  align-items: center;\n  gap: 2px;\n  margin-bottom: 2px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n}\n\n.dsh-td-ws-item:has(.is-active) {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n}\n\n.dsh-td-ws-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 36px;\n  min-width: 0;\n  padding: 7px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-row > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-row:hover {\n  background: var(--td-hover);\n}\n\n/* The active row carries weight and aria-current as well as a fill, so the state\n   survives a dark palette and a colour-blind reader. */\n.dsh-td-ws-row.is-active {\n  font-weight: 600;\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-row.is-active > svg {\n  color: inherit;\n}\n\n.dsh-td-ws-default-tag {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--td-badge-bg);\n  color: var(--td-badge-ink);\n  border: 1px solid var(--td-badge-border);\n  font-size: 10.5px;\n  font-weight: 600;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-unbound-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-hover);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-linked-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-dot {\n  flex: none;\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--td-border-strong);\n}\n\n.dsh-td-ws-row.is-active .dsh-td-ws-dot {\n  background: var(--td-accent);\n}\n\n.dsh-td-ws-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  overflow-wrap: anywhere;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label {\n  white-space: normal;\n  overflow-wrap: anywhere;\n  overflow: visible;\n  -webkit-line-clamp: unset;\n  display: block;\n  font-size: 12px;\n}\n\n.dsh-td-ws-session-meta {\n  display: block;\n  margin-top: 2px;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 400;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-badge {\n  flex: none;\n  padding: 0 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 999px;\n  color: var(--td-faint);\n  font-size: 10px;\n  line-height: 15px;\n}\n\n.dsh-td-ws-lock {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  color: var(--td-faint);\n}\n\n.dsh-td-ws-menu-status {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-more {\n  width: 28px;\n  height: 30px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  font: inherit;\n  line-height: 1;\n  cursor: pointer;\n}\n\n.dsh-td-ws-more:hover,\n.dsh-td-ws-more[aria-expanded="true"] {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-menu {\n  grid-column: 1 / -1;\n  min-width: 0;\n  margin: 0 2px 6px;\n  padding: 4px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n}\n\n.dsh-td-ws-menu button {\n  display: flex;\n  width: 100%;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-xs, 5px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.dsh-td-ws-menu button:hover:not(:disabled) {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-menu button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-ws-sep {\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line);\n}\n\n.dsh-td-ws-note {\n  grid-column: 1 / -1;\n  padding: 6px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.5;\n  word-break: break-word;\n}\n\n.dsh-td-ws-note.is-error {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-empty {\n  padding: 10px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n}\n\n.dsh-td-ws-rename {\n  min-width: 0;\n  width: 100%;\n  height: 34px;\n  padding: 0 6px;\n  border: 1px solid var(--td-accent);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: inherit;\n  font: inherit;\n}\n\n.dsh-td-canvas-rename-form {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 4px;\n}\n\n.dsh-td-canvas-rename-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.dsh-td-canvas-rename-actions button {\n  min-height: 30px;\n  padding: 4px 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-canvas-rename-actions button:first-child {\n  border-color: var(--td-accent);\n  color: var(--td-accent);\n}\n\n.dsh-td-canvas-rename-form small {\n  font-size: 11px;\n  line-height: 1.5;\n  color: var(--td-muted);\n}\n\n.dsh-td-canvas-rename-form [role="alert"] {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-watermark {\n  padding: 8px 8px 2px;\n  color: var(--td-faint);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n}\n\n.dsh-td-ws-add {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  width: 100%;\n  padding: 5px 8px;\n  border: 1px dashed var(--td-border-strong);\n  border-radius: var(--dsw-radius-sm, 7px);\n  background: transparent;\n  color: var(--td-muted);\n  font: inherit;\n  font-size: 11.5px;\n  cursor: pointer;\n}\n\n.dsh-td-ws-add:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-hit {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  width: 100%;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-sm, 7px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.dsh-td-ws-hit:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-hit-title {\n  font-size: 11.5px;\n}\n\n.dsh-td-ws-hit-snippet {\n  color: var(--td-faint);\n  font-size: 10.5px;\n  line-height: 1.5;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n\n.dsh-td-ws-rail {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  margin: 6px auto;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-ws-rail:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-dialog {\n  position: absolute;\n  left: 8px;\n  right: 8px;\n  top: 8px;\n  z-index: 30;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  max-height: calc(100% - 16px);\n  overflow: auto;\n  padding: 12px;\n  border: 1px solid var(--td-line);\n  border-radius: var(--dsw-radius-lg, 10px);\n  background: var(--td-card);\n  box-shadow: var(--td-shadow);\n}\n\n.dsh-td-ws-dialog h2 {\n  margin: 0;\n  font-size: 12px;\n}\n\n.dsh-td-ws-dialog p {\n  margin: 0;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-dialog ul {\n  margin: 0;\n  padding-left: 16px;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-dialog-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.dsh-td-ws-dialog-actions button {\n  padding: 4px 8px;\n  border: 1px solid var(--td-line);\n  border-radius: var(--dsw-radius-sm, 6px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-ws-dialog-actions button.is-primary {\n  border-color: var(--td-accent);\n  background: var(--td-accent);\n  color: var(--td-on-accent);\n}\n\n.dsh-td-ws-dialog-actions button.is-primary:hover {\n  border-color: var(--td-accent-hover);\n  background: var(--td-accent-hover);\n}\n\n.dsh-td-ws-dialog-actions button.is-danger {\n  border-color: var(--td-danger);\n  color: var(--td-danger);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-chevron,\n  .dsh-td-sidebar-brand-btn,\n  .dsh-td-sidebar-icon,\n  .dsh-td-sidebar-return,\n  .dsh-td-ws-select-wrap,\n  .dsh-td-ws-action-btn,\n  .dsh-td-ws-section-toggle,\n  .dsh-td-ws-section-chevron,\n  .dsh-td-ws-section .dsh-td-ws-section-add,\n  .dsh-td-ws-row {\n    transition: none !important;\n  }\n}\n\n/* === Section 3: Welcome Notice Dialog === */\ndialog.dsh-td-welcome-dialog {\n  width: min(580px, calc(100vw - 40px));\n  max-height: calc(100vh - 40px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 28px;\n  border-radius: 16px;\n  border: 1px solid var(--dsw-alias-border-l2, #e5e2dc);\n  background: var(--dsw-alias-bg-elevated, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;\n}\n\ndialog.dsh-td-welcome-dialog::backdrop {\n  background: rgba(15, 23, 42, 0.42);\n  backdrop-filter: blur(3px);\n}\n\n.dsh-td-welcome-head {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n\n.dsh-td-welcome-head img {\n  border-radius: 9px;\n  flex: 0 0 auto;\n}\n\n.dsh-td-welcome-title {\n  margin: 0;\n  font-size: 20px;\n  font-weight: 600;\n  line-height: 28px;\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  outline: none;\n}\n\n.dsh-td-welcome-copy {\n  margin-top: 18px;\n  font-size: 14px;\n  line-height: 24px;\n  color: var(--dsw-alias-label-secondary, #52525b);\n}\n\n.dsh-td-welcome-copy p {\n  margin: 0;\n}\n\n.dsh-td-welcome-copy p + p {\n  margin-top: 12px;\n}\n\n.dsh-td-welcome-error {\n  margin: 14px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-state-error-primary, #dc2626);\n}\n\n.dsh-td-welcome-actions {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 24px;\n}\n\n.dsh-td-welcome-primary {\n  min-width: 120px;\n  height: 38px;\n  padding: 0 20px;\n  border: 0;\n  border-radius: 10px;\n  background: #1f5e4b;\n  color: #ffffff;\n  font-size: 14px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, opacity 140ms ease;\n}\n\n.dsh-td-welcome-primary:hover:not(:disabled) {\n  background: #17493a;\n}\n\n.dsh-td-welcome-primary:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n@media (max-width: 560px) {\n  dialog.dsh-td-welcome-dialog {\n    padding: 22px;\n  }\n\n  .dsh-td-welcome-primary {\n    width: 100%;\n  }\n}\n\n/* === Section 4: ADR-0014 Model Connection Launcher, Menu & Dialog === */\n.dsh-td-mc-launcher {\n  position: relative;\n  width: 100%;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  background: var(--td-accent, #1f5e4b);\n  color: var(--td-on-accent, #ffffff);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta:hover {\n  background: var(--td-accent-hover, #17493a);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  margin: 0 auto;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-border-strong, #cbc8bc);\n  border-radius: 6px;\n  background: var(--td-card, #ffffff);\n  color: var(--td-ink, #18181b);\n  font-size: 12.5px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  justify-content: center;\n  margin: 0 auto;\n  position: relative;\n}\n\n.dsh-td-mc-status-main {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n  flex: 1;\n}\n\n.dsh-td-mc-status-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-mc-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: var(--td-accent, #1f6e50);\n  flex: none;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail .dsh-td-mc-dot {\n  position: absolute;\n  top: 6px;\n  right: 6px;\n  width: 6px;\n  height: 6px;\n}\n\n.dsh-td-mc-micro {\n  flex: none;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n  font: 600 10px/14px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-mc-menu {\n  position: absolute;\n  left: 0;\n  bottom: calc(100% + 6px);\n  min-width: 224px;\n  width: 100%;\n  z-index: 40;\n  padding: 4px;\n  border: 1px solid var(--td-line, #e4e2da);\n  border-radius: 8px;\n  background: var(--td-card, #ffffff);\n  color: var(--td-ink, #18181b);\n  box-shadow: 0 12px 32px rgba(24, 24, 27, 0.14);\n}\n\n.dsh-td-mc-menu-head {\n  padding: 6px 8px;\n  border-bottom: 1px solid var(--td-line, #e4e2da);\n  margin-bottom: 4px;\n  color: var(--td-faint, #71717a);\n  font: 600 11px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-menu-left {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.dsh-td-mc-menu-sep {\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line, #e4e2da);\n}\n\n.dsh-td-mc-pill {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 4px;\n  font-size: 11px;\n  font-weight: 500;\n  background: var(--td-hover, #f2f1ec);\n  color: var(--td-faint, #71717a);\n}\n\n.dsh-td-mc-pill.is-ok {\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n}\n\n.dsh-td-mc-shortcut {\n  color: var(--td-faint, #71717a);\n  font: 500 11px/1 "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\ndialog.dsh-td-mc-dialog {\n  --mc-bg: #ffffff;\n  --mc-paper: #f6f5f0;\n  --mc-wash: #f2f1ec;\n  --mc-control: #ffffff;\n  --mc-control-hover: #f2f1ec;\n  --mc-line: #e4e2da;\n  --mc-line-strong: #cbc8bc;\n  --mc-ink: #18181b;\n  --mc-ink-muted: #52525b;\n  --mc-ink-faint: #71717a;\n  --mc-accent: #1f5e4b;\n  --mc-accent-hover: #17493a;\n  --mc-on-accent: #ffffff;\n  --mc-accent-tint: #eef5f2;\n  --mc-accent-line: #c6ddd4;\n  --mc-accent-text: #17493a;\n  --mc-ok: #1f6e50;\n  --mc-danger: #a62626;\n  --mc-danger-bg: #a62626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #fdf2f2;\n  --mc-danger-line: #e5b4b4;\n  --mc-danger-text: #7f1d1d;\n  --mc-danger-outline-bg: #ffffff;\n  --mc-danger-outline-hover: #fdf2f2;\n  --mc-track: #e9e7e0;\n  color-scheme: light;\n  width: min(504px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 24px;\n  border-radius: 12px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-bg);\n  color: var(--mc-ink);\n  box-shadow: 0 24px 64px rgba(24, 24, 27, 0.18);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(24, 24, 27, 0.30);\n  backdrop-filter: blur(2px);\n}\n\ndialog.dsh-td-mc-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-mc-dialog :is(button, input, select):focus-visible {\n  outline: 2px solid var(--mc-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-head {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.dsh-td-mc-head-brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\n.dsh-td-mc-head-brand img {\n  border-radius: 6px;\n  flex: none;\n}\n\n.dsh-td-mc-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 600;\n  line-height: 24px;\n  letter-spacing: -0.015em;\n  outline: none;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-sub {\n  margin: 6px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--mc-ink-muted);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover {\n  background: var(--mc-wash);\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-tabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  margin: 18px 0 16px;\n  padding: 4px;\n  border-radius: 8px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-wash);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  height: 32px;\n  padding: 0 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font: 500 13px/1 inherit;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"] {\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-weight: 600;\n  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);\n}\n\n.dsh-td-mc-tab-badge {\n  padding: 1px 5px;\n  border-radius: 4px;\n  border: 1px solid var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.dsh-td-mc-field {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-field-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-label {\n  display: block;\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-stored {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  font-weight: 500;\n  color: var(--mc-ok);\n}\n\n.dsh-td-mc-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n}\n\n.dsh-td-mc-input,\n.dsh-td-mc-select {\n  width: 100%;\n  height: 36px;\n  padding: 0 11px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font: 400 13px/20px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-mc-select {\n  font-family: inherit;\n}\n\n.dsh-td-mc-input.has-eye {\n  padding-right: 36px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye {\n  position: absolute;\n  right: 4px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye:hover {\n  color: var(--mc-ink);\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-help {\n  display: flex;\n  align-items: flex-start;\n  gap: 6px;\n  margin: 6px 0 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-help svg {\n  margin-top: 2px;\n  flex: none;\n  color: var(--mc-ink-faint);\n}\n\n.dsh-td-mc-adv {\n  margin-bottom: 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 6px;\n  background: var(--mc-paper);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  padding: 9px 11px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover {\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-adv-left {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.dsh-td-mc-adv-chevron {\n  transition: transform 140ms ease;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-chevron.is-open {\n  transform: rotate(90deg);\n}\n\n.dsh-td-mc-adv-summary {\n  font: 500 11.5px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-body {\n  padding: 11px;\n  border-top: 1px solid var(--mc-line);\n  background: var(--mc-control);\n  border-radius: 0 0 6px 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.dsh-td-mc-adv-label {\n  display: block;\n  margin-bottom: 4px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-note {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-paper);\n  color: var(--mc-ink-muted);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-note.is-ok {\n  border-color: var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n}\n\n.dsh-td-mc-note-left {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n}\n\n.dsh-td-mc-alert {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-confirm {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-progress {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-progress-text {\n  font-size: 12px;\n  color: var(--mc-ink-muted);\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-progress-track {\n  height: 3px;\n  width: 100%;\n  border-radius: 999px;\n  background: var(--mc-track);\n  overflow: hidden;\n}\n\n.dsh-td-mc-progress-bar {\n  height: 100%;\n  width: 42%;\n  border-radius: 999px;\n  background: var(--mc-accent);\n  animation: dshTdMcSlide 1.3s cubic-bezier(0.2, 0, 0, 1) infinite;\n}\n\n@keyframes dshTdMcSlide {\n  0% {\n    transform: translateX(-100%);\n  }\n  100% {\n    transform: translateX(260%);\n  }\n}\n\n.dsh-td-mc-card {\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-paper);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-card-title {\n  font-size: 13px;\n  font-weight: 600;\n  margin: 0 0 4px;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-card-copy {\n  font-size: 12px;\n  line-height: 19px;\n  color: var(--mc-ink-muted);\n  margin: 0;\n}\n\n.dsh-td-mc-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-control);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-link-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.dsh-td-mc-link-row .dsh-td-mc-input {\n  height: 32px;\n  font-size: 11.5px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  border-color: var(--mc-line-strong);\n}\n\n.dsh-td-mc-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 18px;\n  padding-top: 4px;\n}\n\n.dsh-td-mc-foot-left,\n.dsh-td-mc-foot-right {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  min-height: 36px;\n  padding: 0 14px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, border-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:hover:not(:disabled) {\n  background: var(--mc-control-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-sm {\n  min-height: 30px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary {\n  border-color: var(--mc-accent);\n  background: var(--mc-accent);\n  color: var(--mc-on-accent);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary:hover:not(:disabled) {\n  border-color: var(--mc-accent-hover);\n  background: var(--mc-accent-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger {\n  border-color: var(--mc-danger-bg);\n  background: var(--mc-danger-bg);\n  color: var(--mc-on-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline {\n  border-color: var(--mc-danger-line);\n  background: var(--mc-danger-outline-bg);\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline:hover:not(:disabled) {\n  border-color: var(--mc-danger);\n  background: var(--mc-danger-outline-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost {\n  padding: 6px 4px;\n  border: 0;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger {\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger:hover {\n  text-decoration: underline;\n}\n\n/* Dark theme modal token overrides MUST stay AFTER base rules in CSS cascade. */\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog {\n  --mc-bg: #202024;\n  --mc-paper: #18181b;\n  --mc-wash: #27272a;\n  --mc-control: #18181b;\n  --mc-control-hover: #27272a;\n  --mc-line: #2e2e32;\n  --mc-line-strong: #46464c;\n  --mc-ink: #f4f4f5;\n  --mc-ink-muted: #a1a1aa;\n  --mc-ink-faint: #a1a1aa;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #2e2e32;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #101720;\n  --mc-paper: #0a0f14;\n  --mc-wash: #16202c;\n  --mc-control: #16202c;\n  --mc-control-hover: #1e2b3b;\n  --mc-line: #233142;\n  --mc-line-strong: #33475e;\n  --mc-ink: #eef4f8;\n  --mc-ink-muted: #9fb0c3;\n  --mc-ink-faint: #73879c;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #233142;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #091527;\n  --mc-paper: #050c17;\n  --mc-wash: #0f2038;\n  --mc-control: #0f2038;\n  --mc-control-hover: #162b4a;\n  --mc-line: #1b3252;\n  --mc-line-strong: #2a4a73;\n  --mc-ink: #f1f6fb;\n  --mc-ink-muted: #9eb4cc;\n  --mc-ink-faint: #718aa8;\n  --mc-accent: #2ee68a;\n  --mc-accent-hover: #56f0a2;\n  --mc-on-accent: #03160f;\n  --mc-accent-tint: #0c2b26;\n  --mc-accent-line: #1d5e4b;\n  --mc-accent-text: #56f0a2;\n  --mc-ok: #2ee68a;\n  --mc-danger: #f87171;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2e1419;\n  --mc-danger-line: #632630;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2e1419;\n  --mc-danger-outline-hover: #3f1b22;\n  --mc-track: #1b3252;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-mc-cta,\n  .dsh-td-mc-status-btn,\n  .dsh-td-mc-menu-item,\n  .dsh-td-mc-close,\n  .dsh-td-mc-tab,\n  .dsh-td-mc-adv-chevron,\n  .dsh-td-mc-btn {\n    transition: none !important;\n  }\n\n  .dsh-td-mc-progress-bar {\n    animation: none !important;\n    width: 100%;\n    transform: none;\n    opacity: 0.5;\n  }\n}\n';
+  var client_default = '/* First-party Phytory host shell stylesheet (compiled into workbench/dsh/client.js).\n * Sections:\n *   1. Native workbench container\n *   2. Sidebar shell, workspace/session tree & 3-theme workbench palette\n *   3. Preview welcome notice dialog\n *   4. ADR-0014 Model Connection launcher, menu & dialog (light + dark cascade)\n */\n\n/* === Section 1: Native Workbench Container === */\n.dsh-td-native-workbench {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 100%;\n  box-sizing: border-box;\n  background: #faf9f6;\n}\n\nhtml[data-platform="darwin"] .dsh-td-native-workbench {\n  padding-top: var(--dsh-frame-top-clearance, 0px);\n}\n\n.dsh-td-native-workbench-error {\n  margin: 24px;\n  padding: 16px;\n  border: 1px solid rgba(166, 38, 38, 0.25);\n  border-radius: 10px;\n  background: #fdf2f2;\n  color: #a62626;\n  font: 13px/1.6 "Geist", "SF Pro Text", system-ui, "PingFang SC", sans-serif;\n}\n\n/* === Section 2: Sidebar Shell, Workspace/Session Tree & Theme Tokens === */\n.dsh-td-sidebar,\n.dsh-td-ws {\n  --td-surface: #faf9f6;\n  --td-card: #ffffff;\n  --td-hover: #f2f1ec;\n  --td-line: #e4e2da;\n  --td-border-strong: #cbc8bc;\n  --td-ink: #18181b;\n  --td-muted: #52525b;\n  --td-faint: #71717a;\n  --td-accent: #1f5e4b;\n  --td-accent-hover: #17493a;\n  --td-on-accent: #ffffff;\n  --td-selection: #eef5f2;\n  --td-badge-bg: #eef5f2;\n  --td-badge-ink: #17493a;\n  --td-badge-border: #c6ddd4;\n  --td-return-border: #c6ddd4;\n  --td-return-ink: #17493a;\n  --td-return-hover: #e2efe9;\n  --td-danger: #a62626;\n  --td-shadow: 0 12px 30px rgb(24 24 27 / 18%);\n}\n\n[data-ds-dark-theme] .dsh-td-sidebar,\n[data-ds-dark-theme] .dsh-td-ws {\n  --td-surface: var(--dsw-specific-sidebar-fill, #18181b);\n  --td-card: #202024;\n  --td-hover: #27272a;\n  --td-line: #2e2e32;\n  --td-border-strong: #46464c;\n  --td-ink: #f4f4f5;\n  --td-muted: #a1a1aa;\n  --td-faint: #8e8e96;\n  --td-accent: #7ec4ac;\n  --td-accent-hover: #9ad3bf;\n  --td-on-accent: #0f1f1a;\n  --td-selection: #1f2e29;\n  --td-badge-bg: #1f2e29;\n  --td-badge-ink: #7ec4ac;\n  --td-badge-border: #2d4a40;\n  --td-return-border: #2d4a40;\n  --td-return-ink: #7ec4ac;\n  --td-return-hover: #263b34;\n  --td-danger: #f87171;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 45%);\n}\n\nhtml[data-phytory-theme="archival-light"] {\n  color-scheme: light;\n  background-color: #faf9f6;\n}\n\nhtml[data-phytory-theme="precision-dark"] {\n  color-scheme: dark;\n  background-color: #0a0f14;\n}\n\nhtml[data-phytory-theme="command-dark"] {\n  color-scheme: dark;\n  background-color: #050c17;\n}\n\nbody[data-phytory-theme="archival-light"] {\n  --dsw-specific-sidebar-fill: #faf9f6;\n  --dsw-alias-bg-base: #faf9f6;\n  --dsw-alias-bg-layer-1: #ffffff;\n  --dsw-alias-border-l3: #e4e2da;\n  background-color: #faf9f6;\n  color: #18181b;\n}\n\nbody[data-phytory-theme="precision-dark"] {\n  --dsw-specific-sidebar-fill: #0a0f14;\n  --dsw-alias-bg-base: #0a0f14;\n  --dsw-alias-bg-layer-1: #101720;\n  --dsw-alias-border-l3: #233142;\n  background-color: #0a0f14;\n  color: #eef4f8;\n}\n\nbody[data-phytory-theme="command-dark"] {\n  --dsw-specific-sidebar-fill: #050c17;\n  --dsw-alias-bg-base: #050c17;\n  --dsw-alias-bg-layer-1: #091527;\n  --dsw-alias-border-l3: #1b3252;\n  background-color: #050c17;\n  color: #f1f6fb;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-sidebar,\n[data-phytory-theme="precision-dark"] .dsh-td-ws {\n  --td-surface: #0a0f14;\n  --td-card: #101720;\n  --td-hover: #16202c;\n  --td-line: #233142;\n  --td-border-strong: #33475e;\n  --td-ink: #eef4f8;\n  --td-muted: #9fb0c3;\n  --td-faint: #73879c;\n  --td-accent: #22c58b;\n  --td-accent-hover: #38d69d;\n  --td-on-accent: #04150f;\n  --td-selection: #122a24;\n  --td-badge-bg: #122a24;\n  --td-badge-ink: #38d69d;\n  --td-badge-border: #1f4f41;\n  --td-return-border: #1f4f41;\n  --td-return-ink: #38d69d;\n  --td-return-hover: #16372e;\n  --td-danger: #ef6b6b;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 55%);\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-sidebar,\n[data-phytory-theme="command-dark"] .dsh-td-ws {\n  --td-surface: #050c17;\n  --td-card: #091527;\n  --td-hover: #0f2038;\n  --td-line: #1b3252;\n  --td-border-strong: #2a4a73;\n  --td-ink: #f1f6fb;\n  --td-muted: #9eb4cc;\n  --td-faint: #718aa8;\n  --td-accent: #2ee68a;\n  --td-accent-hover: #56f0a2;\n  --td-on-accent: #03160f;\n  --td-selection: #0c2b26;\n  --td-badge-bg: #0c2b26;\n  --td-badge-ink: #56f0a2;\n  --td-badge-border: #1d5e4b;\n  --td-return-border: #1d5e4b;\n  --td-return-ink: #56f0a2;\n  --td-return-hover: #123b33;\n  --td-danger: #f87171;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 65%);\n}\n\n.dsh-td-sidebar {\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  min-width: 0;\n  color: var(--td-ink);\n  background: var(--td-surface);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n  padding: 0 12px;\n  border-right: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar *,\n.dsh-td-ws * {\n  box-sizing: border-box;\n}\n\n.dsh-td-sidebar [hidden],\n.dsh-td-ws [hidden] {\n  display: none !important;\n}\n\n.dsh-td-sidebar button,\n.dsh-td-sidebar input {\n  font: inherit;\n}\n\n.dsh-td-sidebar button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-sidebar button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-sidebar :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-sidebar svg {\n  flex: none;\n}\n\n.dsh-td-sidebar-brand {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 56px;\n}\n\n.dsh-td-sidebar-brand-btn {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex: 1;\n  min-width: 0;\n  padding: 4px 6px;\n  margin-left: -6px;\n  border: 0;\n  border-radius: 7px;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-brand-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-wordmark {\n  display: flex;\n  align-items: baseline;\n  gap: 7px;\n  font-size: 18px;\n  font-weight: 650;\n  letter-spacing: -0.6px;\n  flex: 1;\n  white-space: nowrap;\n}\n\n.dsh-td-sidebar-wordmark small {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: 0.08em;\n  color: var(--td-muted);\n}\n\n.dsh-td-sidebar-mark {\n  display: grid;\n  place-items: center;\n  width: 28px;\n  height: 28px;\n  color: var(--td-accent);\n}\n\n.dsh-td-sidebar-mark img {\n  display: block;\n  object-fit: contain;\n}\n\n.dsh-td-brand-mark {\n  --td-mark-bg: #faf9f6;\n  --td-mark-border: #e4e2da;\n  --td-mark-ink: #1f5e4b;\n  display: inline-grid;\n  place-items: center;\n  flex: none;\n}\n\n.dsh-td-brand-mark-light {\n  display: block;\n  object-fit: contain;\n}\n\n.dsh-td-brand-mark-dark {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark {\n  --td-mark-bg: #1f2e29;\n  --td-mark-border: #2d4a40;\n  --td-mark-ink: #7ec4ac;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #122a24;\n  --td-mark-border: #1f4f41;\n  --td-mark-ink: #22c58b;\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #0c2b26;\n  --td-mark-border: #1d5e4b;\n  --td-mark-ink: #2ee68a;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-light,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-light,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-light {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-dark,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-dark,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-dark {\n  display: block;\n}\n\n.dsh-td-brand-mark-frame {\n  fill: var(--td-mark-bg);\n  stroke: var(--td-mark-border);\n  stroke-width: 1.2;\n}\n\n.dsh-td-brand-mark-glyph {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 2.5;\n  stroke-linecap: square;\n  stroke-linejoin: miter;\n}\n\n.dsh-td-brand-mark-twig {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 1.3;\n  stroke-linecap: round;\n}\n\n.dsh-td-brand-mark-leaf {\n  fill: var(--td-mark-ink);\n}\n\n.dsh-td-sidebar-icon {\n  display: grid;\n  place-items: center;\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-icon:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-return {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  margin: 2px 0 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--td-return-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-return-ink);\n  font-size: 12.5px;\n  font-weight: 500;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-return:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-sidebar-browser {\n  flex: 1;\n  min-height: 0;\n  margin-top: 12px;\n}\n\n.dsh-td-sidebar-foot {\n  flex: none;\n  padding: 10px 0 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar-disclosure {\n  max-height: 35vh;\n  overflow: auto;\n}\n\n.dsh-td-sidebar-disclosure > summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  list-style: none;\n  min-height: 36px;\n  padding: 6px 8px;\n  border-radius: 6px;\n  color: var(--td-muted);\n  cursor: pointer;\n}\n\n.dsh-td-sidebar-disclosure > summary:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-disclosure > summary::-webkit-details-marker {\n  display: none;\n}\n\n.dsh-td-sidebar-disclosure > summary .dsh-td-chevron {\n  margin-left: auto;\n  display: flex;\n  transition: transform 140ms ease;\n}\n\n.dsh-td-sidebar-disclosure[open] > summary .dsh-td-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-sidebar-panel {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n  min-height: 36px;\n  padding: 6px 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  text-align: left;\n}\n\n.dsh-td-sidebar-panel:hover,\n.dsh-td-sidebar-panel[aria-current=page] {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-account {\n  margin-top: 6px;\n}\n\n.dsh-td-sidebar.is-collapsed {\n  padding: 0 8px;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand {\n  flex-direction: column;\n  gap: 6px;\n  padding: 14px 0;\n  min-height: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn {\n  flex: none;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  padding: 4px;\n  margin-left: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot {\n  margin-top: auto;\n  width: 100%;\n  border: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon {\n  margin: 4px auto;\n}\n\n.dsh-td-sidebar-rail-actions {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 2px;\n  width: 100%;\n  padding-top: 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  height: 100%;\n  min-height: 0;\n  color: var(--td-ink, inherit);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n.dsh-td-ws-switcher {\n  flex: none;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.dsh-td-ws-switcher-bar {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n}\n\n.dsh-td-ws-select-wrap {\n  position: relative;\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 34px;\n  padding: 0 8px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-select-wrap:hover {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n}\n\n.dsh-td-ws-select-wrap > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-switcher[data-has-default="true"] .dsh-td-ws-select-wrap > svg {\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-select {\n  flex: 1;\n  min-width: 0;\n  height: 32px;\n  padding: 0;\n  border: 0;\n  background: transparent;\n  color: var(--td-ink);\n  font: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  cursor: pointer;\n  text-overflow: ellipsis;\n}\n\n.dsh-td-ws-select:focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-ws-switcher-actions {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  flex: none;\n}\n\n.dsh-td-ws-action-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 3px;\n  height: 34px;\n  padding: 0 7px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  white-space: nowrap;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-action-btn:hover,\n.dsh-td-ws-action-btn[aria-expanded="true"] {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-manage {\n  flex: none;\n  max-height: 36vh;\n  overflow-y: auto;\n  scrollbar-width: thin;\n  border: 1px solid var(--td-line);\n  border-radius: 8px;\n  background: var(--td-card);\n}\n\n.dsh-td-ws-manage-body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  padding: 6px;\n}\n\n.dsh-td-ws-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0 4px;\n}\n\n.dsh-td-ws-title {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.dsh-td-ws-search-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  color: var(--td-muted);\n  flex: none;\n}\n\n.dsh-td-ws-search-wrap > svg {\n  position: absolute;\n  left: 10px;\n  pointer-events: none;\n}\n\n.dsh-td-ws-search {\n  width: 100%;\n  height: 34px;\n  padding: 0 10px 0 32px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font: inherit;\n  font-size: 12.5px;\n}\n\n.dsh-td-ws-search:focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 1px;\n  border-color: var(--td-border-strong);\n}\n\n.dsh-td-ws-filter-chip {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  margin: 2px 2px 6px;\n  padding: 4px 8px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 11px;\n}\n\n.dsh-td-ws-filter-chip button {\n  padding: 1px 6px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-badge-ink);\n  font-size: 10.5px;\n}\n\n.dsh-td-association-source {\n  grid-column: 1 / -1;\n  padding: 0 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  overflow-wrap: anywhere;\n}\n\n.dsh-td-ws-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow: auto;\n  padding: 2px 2px 14px;\n  scrollbar-width: thin;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.dsh-td-ws-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-section {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 30px;\n  padding: 0 4px;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.03em;\n}\n\n.dsh-td-ws-section-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  padding: 2px 4px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  letter-spacing: inherit;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-section-chevron {\n  display: inline-flex;\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle[aria-expanded="true"] .dsh-td-ws-section-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add {\n  margin-left: auto;\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  min-height: 26px;\n  padding: 2px 7px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  letter-spacing: 0;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add:hover {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-item {\n  position: relative;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 28px;\n  align-items: center;\n  gap: 2px;\n  margin-bottom: 2px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n}\n\n.dsh-td-ws-item:has(.is-active) {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n}\n\n.dsh-td-ws-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 36px;\n  min-width: 0;\n  padding: 7px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-row > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-row:hover {\n  background: var(--td-hover);\n}\n\n/* The active row carries weight and aria-current as well as a fill, so the state\n   survives a dark palette and a colour-blind reader. */\n.dsh-td-ws-row.is-active {\n  font-weight: 600;\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-row.is-active > svg {\n  color: inherit;\n}\n\n.dsh-td-ws-default-tag {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--td-badge-bg);\n  color: var(--td-badge-ink);\n  border: 1px solid var(--td-badge-border);\n  font-size: 10.5px;\n  font-weight: 600;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-unbound-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-hover);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-linked-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-dot {\n  flex: none;\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--td-border-strong);\n}\n\n.dsh-td-ws-row.is-active .dsh-td-ws-dot {\n  background: var(--td-accent);\n}\n\n.dsh-td-ws-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  overflow-wrap: anywhere;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label {\n  white-space: normal;\n  overflow-wrap: anywhere;\n  overflow: visible;\n  -webkit-line-clamp: unset;\n  display: block;\n  font-size: 12px;\n}\n\n.dsh-td-ws-session-meta {\n  display: block;\n  margin-top: 2px;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 400;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-badge {\n  flex: none;\n  padding: 0 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 999px;\n  color: var(--td-faint);\n  font-size: 10px;\n  line-height: 15px;\n}\n\n.dsh-td-ws-lock {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  color: var(--td-faint);\n}\n\n.dsh-td-ws-menu-status {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-more {\n  width: 28px;\n  height: 30px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  font: inherit;\n  line-height: 1;\n  cursor: pointer;\n}\n\n.dsh-td-ws-more:hover,\n.dsh-td-ws-more[aria-expanded="true"] {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-menu {\n  grid-column: 1 / -1;\n  min-width: 0;\n  margin: 0 2px 6px;\n  padding: 4px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n}\n\n.dsh-td-ws-menu button {\n  display: flex;\n  width: 100%;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-xs, 5px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.dsh-td-ws-menu button:hover:not(:disabled) {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-menu button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-ws-sep {\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line);\n}\n\n.dsh-td-ws-note {\n  grid-column: 1 / -1;\n  padding: 6px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.5;\n  word-break: break-word;\n}\n\n.dsh-td-ws-note.is-error {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-empty {\n  padding: 10px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n}\n\n.dsh-td-ws-rename {\n  min-width: 0;\n  width: 100%;\n  height: 34px;\n  padding: 0 6px;\n  border: 1px solid var(--td-accent);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: inherit;\n  font: inherit;\n}\n\n.dsh-td-canvas-rename-form {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 4px;\n}\n\n.dsh-td-canvas-rename-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.dsh-td-canvas-rename-actions button {\n  min-height: 30px;\n  padding: 4px 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-canvas-rename-actions button:first-child {\n  border-color: var(--td-accent);\n  color: var(--td-accent);\n}\n\n.dsh-td-canvas-rename-form small {\n  font-size: 11px;\n  line-height: 1.5;\n  color: var(--td-muted);\n}\n\n.dsh-td-canvas-rename-form [role="alert"] {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-watermark {\n  padding: 8px 8px 2px;\n  color: var(--td-faint);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n}\n\n.dsh-td-ws-add {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  width: 100%;\n  padding: 5px 8px;\n  border: 1px dashed var(--td-border-strong);\n  border-radius: var(--dsw-radius-sm, 7px);\n  background: transparent;\n  color: var(--td-muted);\n  font: inherit;\n  font-size: 11.5px;\n  cursor: pointer;\n}\n\n.dsh-td-ws-add:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-hit {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  width: 100%;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-sm, 7px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.dsh-td-ws-hit:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-hit-title {\n  font-size: 11.5px;\n}\n\n.dsh-td-ws-hit-snippet {\n  color: var(--td-faint);\n  font-size: 10.5px;\n  line-height: 1.5;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n\n.dsh-td-ws-rail {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  margin: 6px auto;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-ws-rail:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-dialog {\n  position: absolute;\n  left: 8px;\n  right: 8px;\n  top: 8px;\n  z-index: 30;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  max-height: calc(100% - 16px);\n  overflow: auto;\n  padding: 12px;\n  border: 1px solid var(--td-line);\n  border-radius: var(--dsw-radius-lg, 10px);\n  background: var(--td-card);\n  box-shadow: var(--td-shadow);\n}\n\n.dsh-td-ws-dialog h2 {\n  margin: 0;\n  font-size: 12px;\n}\n\n.dsh-td-ws-dialog p {\n  margin: 0;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-dialog ul {\n  margin: 0;\n  padding-left: 16px;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-dialog-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.dsh-td-ws-dialog-actions button {\n  padding: 4px 8px;\n  border: 1px solid var(--td-line);\n  border-radius: var(--dsw-radius-sm, 6px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-ws-dialog-actions button.is-primary {\n  border-color: var(--td-accent);\n  background: var(--td-accent);\n  color: var(--td-on-accent);\n}\n\n.dsh-td-ws-dialog-actions button.is-primary:hover {\n  border-color: var(--td-accent-hover);\n  background: var(--td-accent-hover);\n}\n\n.dsh-td-ws-dialog-actions button.is-danger {\n  border-color: var(--td-danger);\n  color: var(--td-danger);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-chevron,\n  .dsh-td-sidebar-brand-btn,\n  .dsh-td-sidebar-icon,\n  .dsh-td-sidebar-return,\n  .dsh-td-ws-select-wrap,\n  .dsh-td-ws-action-btn,\n  .dsh-td-ws-section-toggle,\n  .dsh-td-ws-section-chevron,\n  .dsh-td-ws-section .dsh-td-ws-section-add,\n  .dsh-td-ws-row {\n    transition: none !important;\n  }\n}\n\n/* === Section 3: Welcome Notice Dialog === */\ndialog.dsh-td-welcome-dialog {\n  width: min(580px, calc(100vw - 40px));\n  max-height: calc(100vh - 40px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 28px;\n  border-radius: 16px;\n  border: 1px solid var(--dsw-alias-border-l2, #e5e2dc);\n  background: var(--dsw-alias-bg-elevated, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;\n}\n\ndialog.dsh-td-welcome-dialog::backdrop {\n  background: rgba(15, 23, 42, 0.42);\n  backdrop-filter: blur(3px);\n}\n\n.dsh-td-welcome-head {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n\n.dsh-td-welcome-head img {\n  border-radius: 9px;\n  flex: 0 0 auto;\n}\n\n.dsh-td-welcome-title {\n  margin: 0;\n  font-size: 20px;\n  font-weight: 600;\n  line-height: 28px;\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  outline: none;\n}\n\n.dsh-td-welcome-copy {\n  margin-top: 18px;\n  font-size: 14px;\n  line-height: 24px;\n  color: var(--dsw-alias-label-secondary, #52525b);\n}\n\n.dsh-td-welcome-copy p {\n  margin: 0;\n}\n\n.dsh-td-welcome-copy p + p {\n  margin-top: 12px;\n}\n\n.dsh-td-welcome-error {\n  margin: 14px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-state-error-primary, #dc2626);\n}\n\n.dsh-td-welcome-actions {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 24px;\n}\n\n.dsh-td-welcome-primary {\n  min-width: 120px;\n  height: 38px;\n  padding: 0 20px;\n  border: 0;\n  border-radius: 10px;\n  background: #1f5e4b;\n  color: #ffffff;\n  font-size: 14px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, opacity 140ms ease;\n}\n\n.dsh-td-welcome-primary:hover:not(:disabled) {\n  background: #17493a;\n}\n\n.dsh-td-welcome-primary:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n@media (max-width: 560px) {\n  dialog.dsh-td-welcome-dialog {\n    padding: 22px;\n  }\n\n  .dsh-td-welcome-primary {\n    width: 100%;\n  }\n}\n\n/* === Section 4: ADR-0014 Model Connection Launcher, Menu & Dialog === */\n.dsh-td-mc-launcher {\n  position: relative;\n  width: 100%;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  background: var(--td-accent, #1f5e4b);\n  color: var(--td-on-accent, #ffffff);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta:hover {\n  background: var(--td-accent-hover, #17493a);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  margin: 0 auto;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-border-strong, #cbc8bc);\n  border-radius: 6px;\n  background: var(--td-card, #ffffff);\n  color: var(--td-ink, #18181b);\n  font-size: 12.5px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  justify-content: center;\n  margin: 0 auto;\n  position: relative;\n}\n\n.dsh-td-mc-status-main {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n  flex: 1;\n}\n\n.dsh-td-mc-status-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-mc-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: var(--td-accent, #1f6e50);\n  flex: none;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail .dsh-td-mc-dot {\n  position: absolute;\n  top: 6px;\n  right: 6px;\n  width: 6px;\n  height: 6px;\n}\n\n.dsh-td-mc-micro {\n  flex: none;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n  font: 600 10px/14px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n/* Shared viewport-aware floating popover surface (portaled outside sidebar clipping columns) */\n.dsh-td-floating-popover {\n  --td-surface: #faf9f6;\n  --td-card: #ffffff;\n  --td-hover: #f2f1ec;\n  --td-line: #e4e2da;\n  --td-border-strong: #cbc8bc;\n  --td-ink: #18181b;\n  --td-muted: #52525b;\n  --td-faint: #71717a;\n  --td-accent: #1f5e4b;\n  --td-accent-hover: #17493a;\n  --td-on-accent: #ffffff;\n  --td-selection: #eef5f2;\n  --td-badge-bg: #eef5f2;\n  --td-badge-ink: #17493a;\n  --td-badge-border: #c6ddd4;\n  --td-danger: #a62626;\n  --td-shadow: 0 12px 32px rgba(24, 24, 27, 0.14);\n  position: fixed;\n  inset: auto;\n  margin: 0;\n  z-index: 1000;\n  box-sizing: border-box;\n  overflow: auto;\n  color: var(--td-ink);\n  background: var(--td-card);\n  border: 1px solid var(--td-line);\n  border-radius: 8px;\n  box-shadow: var(--td-shadow);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n}\n\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover {\n  --td-surface: #18181b;\n  --td-card: #202024;\n  --td-hover: #27272a;\n  --td-line: #2e2e32;\n  --td-border-strong: #46464c;\n  --td-ink: #f4f4f5;\n  --td-muted: #a1a1aa;\n  --td-faint: #8e8e96;\n  --td-accent: #7ec4ac;\n  --td-accent-hover: #9ad3bf;\n  --td-on-accent: #0f1f1a;\n  --td-selection: #1f2e29;\n  --td-badge-bg: #1f2e29;\n  --td-badge-ink: #7ec4ac;\n  --td-badge-border: #2d4a40;\n  --td-danger: #f87171;\n  --td-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);\n  color-scheme: dark;\n}\n\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover {\n  --td-surface: #0a0f14;\n  --td-card: #101720;\n  --td-hover: #16202c;\n  --td-line: #233142;\n  --td-border-strong: #33475e;\n  --td-ink: #eef4f8;\n  --td-muted: #9fb0c3;\n  --td-faint: #73879c;\n  --td-accent: #22c58b;\n  --td-accent-hover: #38d69d;\n  --td-on-accent: #04150f;\n  --td-selection: #122a24;\n  --td-badge-bg: #122a24;\n  --td-badge-ink: #38d69d;\n  --td-badge-border: #1f4f41;\n  --td-danger: #ef6b6b;\n  --td-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);\n  color-scheme: dark;\n}\n\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  --td-surface: #050c17;\n  --td-card: #091527;\n  --td-hover: #0f2038;\n  --td-line: #1b3252;\n  --td-border-strong: #2a4a73;\n  --td-ink: #f1f6fb;\n  --td-muted: #9eb4cc;\n  --td-faint: #718aa8;\n  --td-accent: #2ee68a;\n  --td-accent-hover: #56f0a2;\n  --td-on-accent: #03160f;\n  --td-selection: #0c2b26;\n  --td-badge-bg: #0c2b26;\n  --td-badge-ink: #56f0a2;\n  --td-badge-border: #1d5e4b;\n  --td-danger: #f87171;\n  --td-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);\n  color-scheme: dark;\n}\n\n.dsh-td-floating-popover * {\n  box-sizing: border-box;\n}\n\n.dsh-td-floating-popover button,\n.dsh-td-floating-popover input {\n  font: inherit;\n}\n\n.dsh-td-floating-popover button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-floating-popover :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-menu {\n  min-width: 224px;\n  max-width: min(280px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-mc-menu-head {\n  padding: 6px 8px;\n  border-bottom: 1px solid var(--td-line, #e4e2da);\n  margin-bottom: 4px;\n  color: var(--td-faint, #71717a);\n  font: 600 11px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-menu-left {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.dsh-td-mc-menu-sep {\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line, #e4e2da);\n}\n\n.dsh-td-mc-pill {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 4px;\n  font-size: 11px;\n  font-weight: 500;\n  background: var(--td-hover, #f2f1ec);\n  color: var(--td-faint, #71717a);\n}\n\n.dsh-td-mc-pill.is-ok {\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n}\n\n.dsh-td-mc-shortcut {\n  color: var(--td-faint, #71717a);\n  font: 500 11px/1 "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\ndialog.dsh-td-mc-dialog {\n  --mc-bg: #ffffff;\n  --mc-paper: #f6f5f0;\n  --mc-wash: #f2f1ec;\n  --mc-control: #ffffff;\n  --mc-control-hover: #f2f1ec;\n  --mc-line: #e4e2da;\n  --mc-line-strong: #cbc8bc;\n  --mc-ink: #18181b;\n  --mc-ink-muted: #52525b;\n  --mc-ink-faint: #71717a;\n  --mc-accent: #1f5e4b;\n  --mc-accent-hover: #17493a;\n  --mc-on-accent: #ffffff;\n  --mc-accent-tint: #eef5f2;\n  --mc-accent-line: #c6ddd4;\n  --mc-accent-text: #17493a;\n  --mc-ok: #1f6e50;\n  --mc-danger: #a62626;\n  --mc-danger-bg: #a62626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #fdf2f2;\n  --mc-danger-line: #e5b4b4;\n  --mc-danger-text: #7f1d1d;\n  --mc-danger-outline-bg: #ffffff;\n  --mc-danger-outline-hover: #fdf2f2;\n  --mc-track: #e9e7e0;\n  color-scheme: light;\n  width: min(504px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 24px;\n  border-radius: 12px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-bg);\n  color: var(--mc-ink);\n  box-shadow: 0 24px 64px rgba(24, 24, 27, 0.18);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(24, 24, 27, 0.30);\n  backdrop-filter: blur(2px);\n}\n\ndialog.dsh-td-mc-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-mc-dialog :is(button, input, select):focus-visible {\n  outline: 2px solid var(--mc-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-head {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.dsh-td-mc-head-brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\n.dsh-td-mc-head-brand img {\n  border-radius: 6px;\n  flex: none;\n}\n\n.dsh-td-mc-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 600;\n  line-height: 24px;\n  letter-spacing: -0.015em;\n  outline: none;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-sub {\n  margin: 6px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--mc-ink-muted);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover {\n  background: var(--mc-wash);\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-tabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  margin: 18px 0 16px;\n  padding: 4px;\n  border-radius: 8px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-wash);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  height: 32px;\n  padding: 0 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font: 500 13px/1 inherit;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"] {\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-weight: 600;\n  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);\n}\n\n.dsh-td-mc-tab-badge {\n  padding: 1px 5px;\n  border-radius: 4px;\n  border: 1px solid var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.dsh-td-mc-field {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-field-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-label {\n  display: block;\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-stored {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  font-weight: 500;\n  color: var(--mc-ok);\n}\n\n.dsh-td-mc-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n}\n\n.dsh-td-mc-input,\n.dsh-td-mc-select {\n  width: 100%;\n  height: 36px;\n  padding: 0 11px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font: 400 13px/20px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-mc-select {\n  font-family: inherit;\n}\n\n.dsh-td-mc-input.has-eye {\n  padding-right: 36px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye {\n  position: absolute;\n  right: 4px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye:hover {\n  color: var(--mc-ink);\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-help {\n  display: flex;\n  align-items: flex-start;\n  gap: 6px;\n  margin: 6px 0 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-help svg {\n  margin-top: 2px;\n  flex: none;\n  color: var(--mc-ink-faint);\n}\n\n.dsh-td-mc-adv {\n  margin-bottom: 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 6px;\n  background: var(--mc-paper);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  padding: 9px 11px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover {\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-adv-left {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.dsh-td-mc-adv-chevron {\n  transition: transform 140ms ease;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-chevron.is-open {\n  transform: rotate(90deg);\n}\n\n.dsh-td-mc-adv-summary {\n  font: 500 11.5px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-body {\n  padding: 11px;\n  border-top: 1px solid var(--mc-line);\n  background: var(--mc-control);\n  border-radius: 0 0 6px 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.dsh-td-mc-adv-label {\n  display: block;\n  margin-bottom: 4px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-note {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-paper);\n  color: var(--mc-ink-muted);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-note.is-ok {\n  border-color: var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n}\n\n.dsh-td-mc-note-left {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n}\n\n.dsh-td-mc-alert {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-confirm {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-progress {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-progress-text {\n  font-size: 12px;\n  color: var(--mc-ink-muted);\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-progress-track {\n  height: 3px;\n  width: 100%;\n  border-radius: 999px;\n  background: var(--mc-track);\n  overflow: hidden;\n}\n\n.dsh-td-mc-progress-bar {\n  height: 100%;\n  width: 42%;\n  border-radius: 999px;\n  background: var(--mc-accent);\n  animation: dshTdMcSlide 1.3s cubic-bezier(0.2, 0, 0, 1) infinite;\n}\n\n@keyframes dshTdMcSlide {\n  0% {\n    transform: translateX(-100%);\n  }\n  100% {\n    transform: translateX(260%);\n  }\n}\n\n.dsh-td-mc-card {\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-paper);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-card-title {\n  font-size: 13px;\n  font-weight: 600;\n  margin: 0 0 4px;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-card-copy {\n  font-size: 12px;\n  line-height: 19px;\n  color: var(--mc-ink-muted);\n  margin: 0;\n}\n\n.dsh-td-mc-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-control);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-link-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.dsh-td-mc-link-row .dsh-td-mc-input {\n  height: 32px;\n  font-size: 11.5px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  border-color: var(--mc-line-strong);\n}\n\n.dsh-td-mc-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 18px;\n  padding-top: 4px;\n}\n\n.dsh-td-mc-foot-left,\n.dsh-td-mc-foot-right {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  min-height: 36px;\n  padding: 0 14px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, border-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:hover:not(:disabled) {\n  background: var(--mc-control-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-sm {\n  min-height: 30px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary {\n  border-color: var(--mc-accent);\n  background: var(--mc-accent);\n  color: var(--mc-on-accent);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary:hover:not(:disabled) {\n  border-color: var(--mc-accent-hover);\n  background: var(--mc-accent-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger {\n  border-color: var(--mc-danger-bg);\n  background: var(--mc-danger-bg);\n  color: var(--mc-on-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline {\n  border-color: var(--mc-danger-line);\n  background: var(--mc-danger-outline-bg);\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline:hover:not(:disabled) {\n  border-color: var(--mc-danger);\n  background: var(--mc-danger-outline-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost {\n  padding: 6px 4px;\n  border: 0;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger {\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger:hover {\n  text-decoration: underline;\n}\n\n/* Dark theme modal token overrides MUST stay AFTER base rules in CSS cascade. */\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog {\n  --mc-bg: #202024;\n  --mc-paper: #18181b;\n  --mc-wash: #27272a;\n  --mc-control: #18181b;\n  --mc-control-hover: #27272a;\n  --mc-line: #2e2e32;\n  --mc-line-strong: #46464c;\n  --mc-ink: #f4f4f5;\n  --mc-ink-muted: #a1a1aa;\n  --mc-ink-faint: #a1a1aa;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #2e2e32;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #101720;\n  --mc-paper: #0a0f14;\n  --mc-wash: #16202c;\n  --mc-control: #16202c;\n  --mc-control-hover: #1e2b3b;\n  --mc-line: #233142;\n  --mc-line-strong: #33475e;\n  --mc-ink: #eef4f8;\n  --mc-ink-muted: #9fb0c3;\n  --mc-ink-faint: #73879c;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #233142;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #091527;\n  --mc-paper: #050c17;\n  --mc-wash: #0f2038;\n  --mc-control: #0f2038;\n  --mc-control-hover: #162b4a;\n  --mc-line: #1b3252;\n  --mc-line-strong: #2a4a73;\n  --mc-ink: #f1f6fb;\n  --mc-ink-muted: #9eb4cc;\n  --mc-ink-faint: #718aa8;\n  --mc-accent: #2ee68a;\n  --mc-accent-hover: #56f0a2;\n  --mc-on-accent: #03160f;\n  --mc-accent-tint: #0c2b26;\n  --mc-accent-line: #1d5e4b;\n  --mc-accent-text: #56f0a2;\n  --mc-ok: #2ee68a;\n  --mc-danger: #f87171;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2e1419;\n  --mc-danger-line: #632630;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2e1419;\n  --mc-danger-outline-hover: #3f1b22;\n  --mc-track: #1b3252;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-mc-cta,\n  .dsh-td-mc-status-btn,\n  .dsh-td-mc-menu-item,\n  .dsh-td-mc-close,\n  .dsh-td-mc-tab,\n  .dsh-td-mc-adv-chevron,\n  .dsh-td-mc-btn {\n    transition: none !important;\n  }\n\n  .dsh-td-mc-progress-bar {\n    animation: none !important;\n    width: 100%;\n    transform: none;\n    opacity: 0.5;\n  }\n}\n';
+
+  // dsh/client-src/floating-popover.mjs
+  var DEFAULT_POPOVER_OFFSET = 6;
+  var DEFAULT_POPOVER_MARGIN = 8;
+  var VALID_SIDES = /* @__PURE__ */ new Set(["top", "bottom", "left", "right"]);
+  var VALID_ALIGNS = /* @__PURE__ */ new Set(["start", "end"]);
+  function clamp(value, min, max) {
+    if (max < min) return min;
+    if (value < min) return min;
+    if (value > max) return max;
+    return value;
+  }
+  function parsePlacement(raw) {
+    const text = typeof raw === "string" ? raw.trim() : "";
+    const [rawSide, rawAlign] = text.split("-");
+    const side = VALID_SIDES.has(rawSide) ? rawSide : "bottom";
+    const align = VALID_ALIGNS.has(rawAlign) ? rawAlign : "start";
+    return { side, align };
+  }
+  function normalizeRect(rect) {
+    const left = Number.isFinite(rect?.left) ? rect.left : 0;
+    const top = Number.isFinite(rect?.top) ? rect.top : 0;
+    const width = Number.isFinite(rect?.width) ? rect.width : Number.isFinite(rect?.right) ? Math.max(0, rect.right - left) : 0;
+    const height = Number.isFinite(rect?.height) ? rect.height : Number.isFinite(rect?.bottom) ? Math.max(0, rect.bottom - top) : 0;
+    const right = Number.isFinite(rect?.right) ? rect.right : left + width;
+    const bottom = Number.isFinite(rect?.bottom) ? rect.bottom : top + height;
+    return { left, top, right, bottom, width, height };
+  }
+  function computeFloatingPopoverPosition({
+    anchorRect,
+    menuSize,
+    viewport,
+    placement = "bottom-start",
+    offset = DEFAULT_POPOVER_OFFSET,
+    margin = DEFAULT_POPOVER_MARGIN
+  } = {}) {
+    const anchor = normalizeRect(anchorRect);
+    const menuW = Number.isFinite(menuSize?.width) && menuSize.width > 0 ? menuSize.width : 224;
+    const menuH = Number.isFinite(menuSize?.height) && menuSize.height > 0 ? menuSize.height : 160;
+    const vw = Number.isFinite(viewport?.width) && viewport.width > 0 ? viewport.width : 1280;
+    const vh = Number.isFinite(viewport?.height) && viewport.height > 0 ? viewport.height : 800;
+    const gap = Number.isFinite(offset) ? offset : DEFAULT_POPOVER_OFFSET;
+    const pad = Number.isFinite(margin) ? margin : DEFAULT_POPOVER_MARGIN;
+    const parsed = parsePlacement(placement);
+    let side = parsed.side;
+    const align = parsed.align;
+    let flipped = false;
+    if (side === "bottom") {
+      const bottomSpace = vh - pad - anchor.bottom - gap;
+      const topSpace = anchor.top - pad - gap;
+      if (bottomSpace < menuH && (topSpace >= menuH || topSpace > bottomSpace)) {
+        side = "top";
+        flipped = true;
+      }
+    } else if (side === "top") {
+      const topSpace = anchor.top - pad - gap;
+      const bottomSpace = vh - pad - anchor.bottom - gap;
+      if (topSpace < menuH && (bottomSpace >= menuH || bottomSpace > topSpace)) {
+        side = "bottom";
+        flipped = true;
+      }
+    } else if (side === "right") {
+      const rightSpace = vw - pad - anchor.right - gap;
+      const leftSpace = anchor.left - pad - gap;
+      if (rightSpace < menuW && (leftSpace >= menuW || leftSpace > rightSpace)) {
+        side = "left";
+        flipped = true;
+      }
+    } else if (side === "left") {
+      const leftSpace = anchor.left - pad - gap;
+      const rightSpace = vw - pad - anchor.right - gap;
+      if (leftSpace < menuW && (rightSpace >= menuW || rightSpace > leftSpace)) {
+        side = "right";
+        flipped = true;
+      }
+    }
+    let rawLeft = pad;
+    let rawTop = pad;
+    if (side === "bottom" || side === "top") {
+      rawTop = side === "bottom" ? anchor.bottom + gap : anchor.top - gap - menuH;
+      rawLeft = align === "end" ? anchor.right - menuW : anchor.left;
+    } else {
+      rawLeft = side === "right" ? anchor.right + gap : anchor.left - gap - menuW;
+      rawTop = align === "end" ? anchor.bottom - menuH : anchor.top;
+    }
+    const maxWidth = Math.max(120, Math.floor(vw - pad * 2));
+    const maxHeight = Math.max(120, Math.floor(vh - pad * 2));
+    const effectiveW = Math.min(menuW, maxWidth);
+    const effectiveH = Math.min(menuH, maxHeight);
+    const left = Math.round(clamp(rawLeft, pad, vw - pad - effectiveW));
+    const top = Math.round(clamp(rawTop, pad, vh - pad - effectiveH));
+    return {
+      top,
+      left,
+      placement: `${side}-${align}`,
+      flipped,
+      maxWidth,
+      maxHeight
+    };
+  }
+  function readHostThemeAttributes(doc) {
+    const rawBody = doc?.body?.getAttribute?.("data-phytory-theme");
+    const rawHtml = doc?.documentElement?.getAttribute?.("data-phytory-theme");
+    const raw = rawBody || rawHtml || "archival-light";
+    const theme = raw === "precision-dark" || raw === "command-dark" || raw === "archival-light" ? raw : "archival-light";
+    const hasDarkAttr = Boolean(
+      doc?.body?.hasAttribute?.("data-ds-dark-theme") || doc?.documentElement?.hasAttribute?.("data-ds-dark-theme")
+    );
+    return {
+      theme,
+      isDark: theme !== "archival-light" || hasDarkAttr
+    };
+  }
+  function supportsNativePopover(globalObj = globalThis) {
+    try {
+      const ctor = globalObj?.HTMLElement;
+      return typeof ctor === "function" && Object.prototype.hasOwnProperty.call(ctor.prototype, "popover");
+    } catch {
+      return false;
+    }
+  }
+  function elementContains(container, target) {
+    if (!container || !target) return false;
+    if (container === target) return true;
+    if (typeof container.contains === "function") {
+      try {
+        return Boolean(container.contains(target));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+  function createFloatingPopover({
+    React,
+    ReactDOM = null,
+    doc = null,
+    win = null,
+    requestAnimationFrameFn = null
+  } = {}) {
+    const h = React.createElement;
+    const useIsoLayoutEffect = React.useLayoutEffect ?? React.useEffect;
+    const nativePopoverSupported = supportsNativePopover(win ?? globalThis);
+    const readViewport = () => ({
+      width: typeof win?.innerWidth === "number" && win.innerWidth > 0 ? win.innerWidth : typeof doc?.documentElement?.clientWidth === "number" && doc.documentElement.clientWidth > 0 ? doc.documentElement.clientWidth : 1280,
+      height: typeof win?.innerHeight === "number" && win.innerHeight > 0 ? win.innerHeight : typeof doc?.documentElement?.clientHeight === "number" && doc.documentElement.clientHeight > 0 ? doc.documentElement.clientHeight : 800
+    });
+    const FloatingPopover = ({
+      open,
+      anchorRef,
+      onClose,
+      placement = "bottom-start",
+      offset = DEFAULT_POPOVER_OFFSET,
+      margin = DEFAULT_POPOVER_MARGIN,
+      matchAnchorWidth = false,
+      minWidth = null,
+      estimatedWidth = 224,
+      estimatedHeight = 160,
+      scrollBehavior = "reposition",
+      role = void 0,
+      className = "",
+      ariaLabel = void 0,
+      ariaLabelledBy = void 0,
+      portalContainer = void 0,
+      style = void 0,
+      children,
+      ...rest
+    }) => {
+      const popoverRef = React.useRef(null);
+      const onCloseRef = React.useRef(onClose);
+      onCloseRef.current = onClose;
+      const measureAndCompute = () => {
+        const anchorEl = anchorRef?.current ?? null;
+        const anchorRect = typeof anchorEl?.getBoundingClientRect === "function" ? anchorEl.getBoundingClientRect() : null;
+        if (!anchorRect) return null;
+        const popEl = popoverRef.current;
+        const popRect = typeof popEl?.getBoundingClientRect === "function" ? popEl.getBoundingClientRect() : null;
+        const resolvedMinWidth = Math.max(
+          Number.isFinite(minWidth) ? minWidth : 0,
+          matchAnchorWidth && Number.isFinite(anchorRect.width) ? Math.round(anchorRect.width) : 0
+        );
+        const measuredW = popRect && popRect.width > 0 ? popRect.width : typeof popEl?.offsetWidth === "number" && popEl.offsetWidth > 0 ? popEl.offsetWidth : Math.max(estimatedWidth, resolvedMinWidth);
+        const measuredH = popRect && popRect.height > 0 ? popRect.height : typeof popEl?.offsetHeight === "number" && popEl.offsetHeight > 0 ? popEl.offsetHeight : estimatedHeight;
+        const pos = computeFloatingPopoverPosition({
+          anchorRect,
+          menuSize: { width: measuredW, height: measuredH },
+          viewport: readViewport(),
+          placement,
+          offset,
+          margin
+        });
+        return { ...pos, anchorWidth: Math.round(anchorRect.width || 0), minWidth: resolvedMinWidth };
+      };
+      const [position, setPosition] = React.useState(null);
+      const [themeAttrs, setThemeAttrs] = React.useState(() => readHostThemeAttributes(doc));
+      useIsoLayoutEffect(() => {
+        if (!open) return void 0;
+        setThemeAttrs(readHostThemeAttributes(doc));
+        const popEl = popoverRef.current;
+        if (nativePopoverSupported && popEl && typeof popEl.showPopover === "function") {
+          try {
+            if (typeof popEl.matches !== "function" || !popEl.matches(":popover-open")) {
+              popEl.showPopover();
+            }
+          } catch {
+          }
+        }
+        const nextPos = measureAndCompute();
+        if (nextPos) setPosition(nextPos);
+        return () => {
+          if (nativePopoverSupported && popEl && typeof popEl.hidePopover === "function") {
+            try {
+              if (typeof popEl.matches !== "function" || popEl.matches(":popover-open")) {
+                popEl.hidePopover();
+              }
+            } catch {
+            }
+          }
+        };
+      }, [open, placement, offset, margin, matchAnchorWidth, minWidth, estimatedWidth, estimatedHeight]);
+      React.useEffect(() => {
+        if (!open) return void 0;
+        let active = true;
+        let dismissed = false;
+        let rafId = null;
+        const closeOnce = (reason) => {
+          if (!active || dismissed) return;
+          dismissed = true;
+          onCloseRef.current?.(reason);
+        };
+        const scheduleReposition = () => {
+          const apply = () => {
+            rafId = null;
+            if (!active || dismissed) return;
+            const next = measureAndCompute();
+            if (next) setPosition(next);
+          };
+          if (typeof requestAnimationFrameFn === "function") {
+            if (rafId !== null) return;
+            rafId = requestAnimationFrameFn(apply);
+          } else {
+            apply();
+          }
+        };
+        const onPointerDown = (event) => {
+          const target = event?.target ?? null;
+          if (elementContains(popoverRef.current, target) || elementContains(anchorRef?.current, target)) {
+            return;
+          }
+          closeOnce("outside");
+        };
+        const onKeyDown = (event) => {
+          if (!event) return;
+          if (event.key === "Escape") {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            closeOnce("escape");
+            anchorRef?.current?.focus?.();
+            return;
+          }
+          if (event.key === "Tab") {
+            closeOnce("tab");
+            return;
+          }
+          if (role === "menu" && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+            const popEl = popoverRef.current;
+            if (!popEl || typeof popEl.querySelectorAll !== "function") return;
+            const items = [...popEl.querySelectorAll('[role="menuitem"], button')].filter((el) => !el.disabled && el.getAttribute?.("aria-disabled") !== "true");
+            if (items.length === 0) return;
+            event.preventDefault?.();
+            const activeEl = doc?.activeElement ?? null;
+            const currentIdx = items.indexOf(activeEl);
+            let nextIdx = 0;
+            if (event.key === "Home") nextIdx = 0;
+            else if (event.key === "End") nextIdx = items.length - 1;
+            else if (event.key === "ArrowDown") nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
+            else if (event.key === "ArrowUp") nextIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+            items[nextIdx]?.focus?.();
+          }
+        };
+        const onResize = () => {
+          if (!active || dismissed) return;
+          setThemeAttrs(readHostThemeAttributes(doc));
+          scheduleReposition();
+        };
+        const onScroll = (event) => {
+          const target = event?.target ?? null;
+          if (target && elementContains(popoverRef.current, target)) return;
+          if (scrollBehavior === "close") {
+            closeOnce("scroll");
+            return;
+          }
+          scheduleReposition();
+        };
+        doc?.addEventListener?.("pointerdown", onPointerDown, true);
+        doc?.addEventListener?.("keydown", onKeyDown, true);
+        win?.addEventListener?.("resize", onResize);
+        const scrollHost = typeof win?.addEventListener === "function" ? win : doc;
+        scrollHost?.addEventListener?.("scroll", onScroll, true);
+        return () => {
+          active = false;
+          doc?.removeEventListener?.("pointerdown", onPointerDown, true);
+          doc?.removeEventListener?.("keydown", onKeyDown, true);
+          win?.removeEventListener?.("resize", onResize);
+          scrollHost?.removeEventListener?.("scroll", onScroll, true);
+        };
+      }, [open, role, scrollBehavior, placement, offset, margin, matchAnchorWidth, minWidth, estimatedWidth, estimatedHeight]);
+      if (!open) return null;
+      const livePos = position ?? measureAndCompute();
+      const liveTheme = readHostThemeAttributes(doc);
+      const activeTheme = liveTheme.theme ?? themeAttrs.theme;
+      const activeDark = liveTheme.isDark || themeAttrs.isDark;
+      const mergedStyle = {
+        ...livePos ? {
+          top: `${livePos.top}px`,
+          left: `${livePos.left}px`,
+          maxWidth: `${livePos.maxWidth}px`,
+          maxHeight: `${livePos.maxHeight}px`,
+          ...livePos.minWidth > 0 ? { minWidth: `${livePos.minWidth}px` } : {}
+        } : {},
+        ...style && typeof style === "object" ? style : {}
+      };
+      const popoverProps = {
+        ...rest,
+        ref: popoverRef,
+        role,
+        className: ["dsh-td-floating-popover", className].filter(Boolean).join(" "),
+        style: mergedStyle,
+        "aria-label": ariaLabel,
+        "aria-labelledby": ariaLabelledBy,
+        "data-td-floating-popover": "",
+        "data-placement": livePos?.placement ?? placement,
+        "data-phytory-theme": activeTheme,
+        ...activeDark ? { "data-ds-dark-theme": "" } : {},
+        ...nativePopoverSupported ? { popover: "manual" } : {}
+      };
+      const element = h("div", popoverProps, children);
+      const targetContainer = portalContainer !== void 0 ? portalContainer : doc?.body && typeof doc.body.appendChild === "function" ? doc.body : null;
+      if (targetContainer && typeof ReactDOM?.createPortal === "function") {
+        return ReactDOM.createPortal(element, targetContainer);
+      }
+      return element;
+    };
+    return { FloatingPopover };
+  }
 
   // dsh/client-src/host-bridge.mjs
   var WORKBENCH_PANEL_ID = "native-workbench";
@@ -1715,6 +2060,7 @@
     React,
     controller,
     BrandMark,
+    FloatingPopover: ProvidedFloatingPopover = null,
     tWorkbench = (k) => k,
     env = {}
   }) {
@@ -1723,13 +2069,16 @@
       win = null,
       doc = null,
       navigatorObj = null,
+      ReactDOM = null,
+      requestAnimationFrameFn = null,
       getColorScheme = () => "light",
       openExternalWindow = (url, target, features) => win?.open?.(url, target, features) ?? null
     } = env;
+    const FloatingPopover = ProvidedFloatingPopover ?? createFloatingPopover({ React, ReactDOM, doc, win, requestAnimationFrameFn }).FloatingPopover;
     const authorizeUrlWithTheme = (rawUrl) => buildAuthorizeUrlWithTheme(rawUrl, getColorScheme());
     const McIcon = ({ name, size = 15 }) => {
       const paths = {
-        key: "M15 7a4 4 0 1 1-7.75 1.38L3 12.63V16h3.37l1.25-1.25M15 7l4 4m-2-2l-2 2",
+        key: "M3.5 16a4 4 0 1 0 8 0a4 4 0 1 0-8 0M10.33 13.17L19 4.5l2 2M16 7.5l2 2",
         user: "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM5 20a7 7 0 0 1 14 0",
         sliders: "M4 7h16M4 17h16M8 4v6M16 14v6",
         close: "M6 18L18 6M6 6l12 12",
@@ -1751,7 +2100,8 @@
           strokeWidth: 1.7,
           strokeLinecap: "round",
           strokeLinejoin: "round",
-          "aria-hidden": "true"
+          "aria-hidden": "true",
+          "data-mc-icon": name
         },
         h("path", { d: paths[name] ?? paths.key }),
         name === "eye" ? h("circle", { cx: 12, cy: 12, r: 3 }) : null
@@ -2453,23 +2803,7 @@
       const mc = useModelConnection();
       const [menuOpen, setMenuOpen] = React.useState(false);
       const rootRef = React.useRef(null);
-      React.useEffect(() => {
-        if (!menuOpen || !doc || typeof doc.addEventListener !== "function") return void 0;
-        const onPointerDown = (event) => {
-          if (rootRef.current && typeof rootRef.current.contains === "function" && !rootRef.current.contains(event.target)) {
-            setMenuOpen(false);
-          }
-        };
-        const onKeyDown = (event) => {
-          if (event.key === "Escape") setMenuOpen(false);
-        };
-        doc.addEventListener("pointerdown", onPointerDown);
-        doc.addEventListener("keydown", onKeyDown);
-        return () => {
-          doc.removeEventListener("pointerdown", onPointerDown);
-          doc.removeEventListener("keydown", onKeyDown);
-        };
-      }, [menuOpen]);
+      const triggerRef = React.useRef(null);
       const anyConnected = mc.magpie.connected || mc.deepseek.signedIn;
       const primaryLabel = mc.magpie.connected ? translate("mcTriggerMagpie") : mc.deepseek.profileLabel || translate("mcTriggerDeepSeek");
       const secondaryMicro = mc.magpie.connected && mc.deepseek.signedIn ? "+DS" : null;
@@ -2477,9 +2811,23 @@
       return h(
         "div",
         { ref: rootRef, className: "dsh-td-mc-launcher", "data-phytory-mc-launcher": "" },
-        anyConnected && menuOpen ? h(
-          "div",
-          { className: "dsh-td-mc-menu", role: "menu", "data-phytory-mc-menu": "" },
+        anyConnected ? h(
+          FloatingPopover,
+          {
+            open: menuOpen,
+            anchorRef: triggerRef,
+            onClose: () => setMenuOpen(false),
+            placement: wide ? "top-start" : "right-end",
+            offset: wide ? 6 : 8,
+            minWidth: 224,
+            matchAnchorWidth: Boolean(wide),
+            estimatedWidth: 224,
+            estimatedHeight: 176,
+            role: "menu",
+            className: "dsh-td-mc-menu",
+            ariaLabel: translate("mcTriggerStatusLabel"),
+            "data-phytory-mc-menu": ""
+          },
           h("div", { className: "dsh-td-mc-menu-head" }, translate("mcTriggerStatusLabel")),
           h(
             "button",
@@ -2566,6 +2914,7 @@
         ) : h(
           "button",
           {
+            ref: triggerRef,
             type: "button",
             className: "dsh-td-mc-status-btn" + (!wide ? " is-rail" : ""),
             "aria-label": primaryLabel,
@@ -2692,7 +3041,7 @@
       mcMenuMagpie: "管理 Magpie 网关",
       mcMenuDeepSeek: "DeepSeek 账号",
       mcMenuDeepSeekLogin: "登录 DeepSeek 账号",
-      mcMenuHostSettings: "打开宿主高级设置",
+      mcMenuHostSettings: "宿主高级设置",
       mcBadgeConnected: "已连接",
       mcBadgeNotConnected: "未接入",
       mcBadgeSignedIn: "已登录",
@@ -3132,6 +3481,7 @@
         search: "M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
         plus: "M12 5v14M5 12h14",
         collapse: "M9 4v16M4 4h16v16H4zM16 9l-3 3 3 3",
+        expand: "M9 4v16M4 4h16v16H4zM13 9l3 3-3 3",
         folder: "M3 6h7l2 3h9v11H3z",
         tools: "M4 7h16M4 17h16M8 4v6M16 14v6",
         chevron: "M9 5l7 7-7 7",
@@ -3149,7 +3499,8 @@
           strokeWidth: 1.5,
           strokeLinecap: "round",
           strokeLinejoin: "round",
-          "aria-hidden": "true"
+          "aria-hidden": "true",
+          "data-td-icon": name
         },
         h("path", { d: paths[name] ?? paths.canvas })
       );
@@ -3189,6 +3540,7 @@
       const brand = useBrand();
       if (!brand) return h(SidebarIcon, { size });
       const imgProps = {
+        className: "dsh-td-brand-mark-light",
         src: brand.assets.mark,
         alt: brand.displayName,
         width: size,
@@ -3197,7 +3549,45 @@
         "data-phytory-mark": ""
       };
       if (!omitTitle) imgProps.title = brand.displayName;
-      return h("img", imgProps);
+      return h(
+        "span",
+        { className: "dsh-td-brand-mark", style: { width: `${size}px`, height: `${size}px` } },
+        h("img", imgProps),
+        h(
+          "svg",
+          {
+            className: "dsh-td-brand-mark-dark",
+            width: size,
+            height: size,
+            viewBox: "0 0 32 32",
+            fill: "none",
+            role: "img",
+            "aria-label": brand.displayName,
+            "data-phytory-mark-dark": ""
+          },
+          !omitTitle ? h("title", null, brand.displayName) : null,
+          h("rect", {
+            x: 1,
+            y: 1,
+            width: 30,
+            height: 30,
+            rx: 7.5,
+            className: "dsh-td-brand-mark-frame"
+          }),
+          h("path", {
+            d: "M10.5 24.5V7.5H17a5.5 5.5 0 0 1 0 11H10.5",
+            className: "dsh-td-brand-mark-glyph"
+          }),
+          h("path", {
+            d: "M11.6 17.4L17.6 11.4",
+            className: "dsh-td-brand-mark-twig"
+          }),
+          h("path", {
+            d: "M14.2 14.8C12.7 13.5 12.8 11.2 14.3 10.1C15.7 11.3 15.6 13.5 14.2 14.8ZM15.8 13.2C16 11.3 17.5 10 19.3 10.1C19.2 11.9 17.7 13.2 15.8 13.2ZM14.8 15.4C16.3 14.3 18.4 14.4 19.5 15.8C18.1 17 16.1 16.8 14.8 15.4Z",
+            className: "dsh-td-brand-mark-leaf"
+          })
+        )
+      );
     };
     const BrandName = () => {
       const brand = useBrand();
@@ -3309,9 +3699,11 @@
       const collapsedBeforePresentationRef = React.useRef(null);
       const suppressCollapsedFocusRef = React.useRef(false);
       const pendingSearchFocusRef = React.useRef(false);
+      const quickNewBusyRef = React.useRef(false);
       const [toolsOpen, setToolsOpen] = React.useState(false);
       const [workspaceManagementOpen, setWorkspaceManagementOpen] = React.useState(false);
       const [homeError, setHomeError] = React.useState(null);
+      const [railMode, setRailMode] = React.useState({ route: "canvas", workspaceId: null, workspaceFilter: "" });
       const readPanels = () => ctx.slots.entriesOfSlot("sidebar.panellist").map(({ options }) => ({
         id: options.id,
         order: options.order ?? 0,
@@ -3384,6 +3776,13 @@
             if (!alive) return;
             try {
               const mode = bridge.readWorkbenchMode();
+              if (mode && typeof mode === "object") {
+                setRailMode({
+                  route: typeof mode.route === "string" && mode.route ? mode.route : "canvas",
+                  workspaceId: typeof mode.workspaceId === "string" ? mode.workspaceId : null,
+                  workspaceFilter: typeof mode.workspaceFilter === "string" ? mode.workspaceFilter : ""
+                });
+              }
               const nextPresenting = shouldAutoCollapseForPresentation(mode);
               const transition = computePresentationCollapseTransition({
                 wasPresenting: stagePresentingRef.current,
@@ -3469,6 +3868,51 @@
         setHomeError(null);
         openCanvasWorkbench({ onError: setHomeError });
       };
+      const quickNewMode = railMode.route === "session" ? "session" : "canvas";
+      const quickNewLabel = tWorkbench(quickNewMode === "session" ? "newSession" : "newCanvas");
+      const handleRailQuickNew = async () => {
+        if (quickNewBusyRef.current) return;
+        quickNewBusyRef.current = true;
+        setHomeError(null);
+        try {
+          const bridge = await bridgeReady;
+          const liveMode = typeof bridge?.readWorkbenchMode === "function" ? bridge.readWorkbenchMode() : railMode;
+          if (liveMode?.route === "session") {
+            const wsItems = ctx.workspaces?.list?.getSnapshot?.()?.items ?? [];
+            const rawWsId = typeof liveMode.workspaceFilter === "string" && liveMode.workspaceFilter.trim() || typeof liveMode.workspaceId === "string" && liveMode.workspaceId.trim() || "";
+            const targetWs = rawWsId ? wsItems.find((ws) => ws.workspaceId === rawWsId) ?? null : null;
+            const targetWsId = targetWs ? targetWs.workspaceId : rawWsId || null;
+            let newSessionId = null;
+            if (typeof ctx.sessions?.create === "function") {
+              const created = await Promise.resolve(ctx.sessions.create({
+                ...targetWsId ? { workspaceId: targetWsId } : {},
+                ...targetWs?.path ? { cwd: targetWs.path } : {}
+              }));
+              newSessionId = typeof created === "string" ? created : typeof created?.sessionId === "string" ? created.sessionId : typeof created?.id === "string" ? created.id : null;
+            }
+            openSessionWorkbench(
+              newSessionId,
+              {
+                ...targetWsId ? { workspaceId: targetWsId } : {},
+                createNew: !newSessionId
+              },
+              { bridge, onError: setHomeError }
+            );
+          } else {
+            if (typeof bridge?.createProject !== "function") {
+              throw new Error("Workbench canvas bridge unavailable");
+            }
+            const createdId = await Promise.resolve(bridge.createProject());
+            if (typeof createdId === "string" && createdId !== "") {
+              selectWorkbenchPanel();
+            }
+          }
+        } catch (error) {
+          setHomeError(describeError(error));
+        } finally {
+          quickNewBusyRef.current = false;
+        }
+      };
       return h(
         "aside",
         {
@@ -3514,7 +3958,7 @@
               "data-td-sidebar-toggle": "",
               onClick: toggle
             },
-            h(SidebarIcon, { name: "collapse" }),
+            h(SidebarIcon, { name: collapsed ? "expand" : "collapse" }),
             renderSlot("sidebar.toggle.badge", {})
           )
         ),
@@ -3531,20 +3975,35 @@
           h("span", {}, tWorkbench("home"))
         ) : null,
         h(
-          "button",
-          {
-            type: "button",
-            className: "dsh-td-sidebar-icon",
-            hidden: !collapsed,
-            "aria-label": tWorkbench("manage"),
-            title: tWorkbench("manage"),
-            "data-td-sidebar-workspaces-toggle": "",
-            onClick: () => {
-              setWorkspaceManagementOpen(true);
-              toggle();
-            }
-          },
-          h(SidebarIcon, { name: "folder" })
+          "div",
+          { className: "dsh-td-sidebar-rail-actions", hidden: !collapsed },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "dsh-td-sidebar-icon",
+              "aria-label": `${tWorkbench("search")} (⌘K)`,
+              title: `${tWorkbench("search")} (⌘K)`,
+              "data-td-sidebar-rail-search": "",
+              onClick: focusSidebarSearchInput
+            },
+            h(SidebarIcon, { name: "search", size: 17 })
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "dsh-td-sidebar-icon",
+              "aria-label": quickNewLabel,
+              title: quickNewLabel,
+              "data-td-sidebar-quick-new": "",
+              "data-td-quick-new-mode": quickNewMode,
+              onClick: () => {
+                void handleRailQuickNew();
+              }
+            },
+            h(SidebarIcon, { name: "plus", size: 18 })
+          )
         ),
         homeError ? h("p", { role: "alert", className: "dsh-td-ws-note is-error" }, homeError) : null,
         h(
@@ -3568,6 +4027,7 @@
               hidden: !collapsed,
               "aria-label": tWorkbench("tools"),
               title: tWorkbench("tools"),
+              "data-td-sidebar-rail-tools": "",
               onClick: () => {
                 setToolsOpen(true);
                 toggle();
@@ -5337,6 +5797,14 @@
     } catch {
       React = null;
     }
+    let ReactDOM = runtime.ReactDOM ?? null;
+    if (!ReactDOM) {
+      try {
+        ReactDOM = requireFn("react-dom");
+      } catch {
+        ReactDOM = null;
+      }
+    }
     pluginExports.inject = [...DSH_THOUGHTDAG_INJECT];
     pluginExports.apply = (ctx) => {
       const win = runtime.win ?? globalThis.window ?? globalThis;
@@ -5531,6 +5999,13 @@
       }
       ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), "dsh-thoughtdag: workbench dictionaries");
       const tWorkbench = ctx.locale.bind(WB_NS);
+      const { FloatingPopover } = createFloatingPopover({
+        React,
+        ReactDOM,
+        doc,
+        win,
+        requestAnimationFrameFn
+      });
       const shellComponents = createSidebarShellComponents({
         React,
         ctx,
@@ -5538,6 +6013,7 @@
         loadWorkbench,
         bridgeReady,
         tWorkbench,
+        FloatingPopover,
         workbenchPanelId: WORKBENCH_PANEL_ID,
         workbenchDevOrigin,
         env: {
@@ -5568,11 +6044,13 @@
         React,
         controller: modelConnection,
         BrandMark,
+        FloatingPopover,
         tWorkbench,
         env: {
           win,
           doc,
           navigatorObj,
+          requestAnimationFrameFn,
           getColorScheme,
           openExternalWindow: (url, target, features) => win?.open?.(url, target, features) ?? null
         }

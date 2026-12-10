@@ -2,7 +2,7 @@
 /**
  * Deterministic compiler for `workbench/dsh/client.js`.
  *
- * Bundles `workbench/dsh/client-src/{entry.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}`
+ * Bundles `workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}`
  * into the checked-in single-file classic host script loaded by `dsh` via `window.__ModuleLoader__.load`.
  *
  * Usage:
@@ -22,7 +22,7 @@ const GENERATED_BANNER = [
   '// GENERATED FILE — DO NOT EDIT DIRECTLY.',
   '// First-party native dsh client adapter, ported from dsh-thoughtdag 0.5.22.',
   '// Upstream 7d9ba5e3db2e5cf26bdb25c529e2c2f55b12d10f, MIT; see ../LICENSE and ../UPSTREAM.md.',
-  '// Source: workbench/dsh/client-src/{entry.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}',
+  '// Source: workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}',
   '// Rebuild: npm --prefix workbench run build:client',
 ].join('\n')
 

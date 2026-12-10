@@ -6,6 +6,7 @@
  * `window.__ModuleLoader__.load({ id: 'dsh-thoughtdag', factory })`.
  */
 
+import { createFloatingPopover } from './floating-popover.mjs'
 import {
   WORKBENCH_PANEL_ID,
   createHostBridge,
@@ -56,6 +57,10 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
 
   let React = null
   try { React = requireFn('react') } catch { React = null }
+  let ReactDOM = runtime.ReactDOM ?? null
+  if (!ReactDOM) {
+    try { ReactDOM = requireFn('react-dom') } catch { ReactDOM = null }
+  }
 
   pluginExports.inject = [...DSH_THOUGHTDAG_INJECT]
   pluginExports.apply = (ctx) => {
@@ -259,6 +264,14 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
     ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), 'dsh-thoughtdag: workbench dictionaries')
     const tWorkbench = ctx.locale.bind(WB_NS)
 
+    const { FloatingPopover } = createFloatingPopover({
+      React,
+      ReactDOM,
+      doc,
+      win,
+      requestAnimationFrameFn,
+    })
+
     const shellComponents = createSidebarShellComponents({
       React,
       ctx,
@@ -266,6 +279,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       loadWorkbench,
       bridgeReady,
       tWorkbench,
+      FloatingPopover,
       workbenchPanelId: WORKBENCH_PANEL_ID,
       workbenchDevOrigin,
       env: {
@@ -298,11 +312,13 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       React,
       controller: modelConnection,
       BrandMark,
+      FloatingPopover,
       tWorkbench,
       env: {
         win,
         doc,
         navigatorObj,
+        requestAnimationFrameFn,
         getColorScheme,
         openExternalWindow: (url, target, features) => win?.open?.(url, target, features) ?? null,
       },

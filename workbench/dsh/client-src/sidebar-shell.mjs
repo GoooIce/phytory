@@ -60,7 +60,7 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     mcMenuMagpie: '管理 Magpie 网关',
     mcMenuDeepSeek: 'DeepSeek 账号',
     mcMenuDeepSeekLogin: '登录 DeepSeek 账号',
-    mcMenuHostSettings: '打开宿主高级设置',
+    mcMenuHostSettings: '宿主高级设置',
     mcBadgeConnected: '已连接',
     mcBadgeNotConnected: '未接入',
     mcBadgeSignedIn: '已登录',
@@ -554,6 +554,7 @@ export function createSidebarShellComponents({
       search: 'M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
       plus: 'M12 5v14M5 12h14',
       collapse: 'M9 4v16M4 4h16v16H4zM16 9l-3 3 3 3',
+      expand: 'M9 4v16M4 4h16v16H4zM13 9l3 3-3 3',
       folder: 'M3 6h7l2 3h9v11H3z',
       tools: 'M4 7h16M4 17h16M8 4v6M16 14v6',
       chevron: 'M9 5l7 7-7 7',
@@ -572,6 +573,7 @@ export function createSidebarShellComponents({
         strokeLinecap: 'round',
         strokeLinejoin: 'round',
         'aria-hidden': 'true',
+        'data-td-icon': name,
       },
       h('path', { d: paths[name] ?? paths.canvas }),
     )
@@ -609,6 +611,7 @@ export function createSidebarShellComponents({
     const brand = useBrand()
     if (!brand) return h(SidebarIcon, { size })
     const imgProps = {
+      className: 'dsh-td-brand-mark-light',
       src: brand.assets.mark,
       alt: brand.displayName,
       width: size,
@@ -617,7 +620,45 @@ export function createSidebarShellComponents({
       'data-phytory-mark': '',
     }
     if (!omitTitle) imgProps.title = brand.displayName
-    return h('img', imgProps)
+    return h(
+      'span',
+      { className: 'dsh-td-brand-mark', style: { width: `${size}px`, height: `${size}px` } },
+      h('img', imgProps),
+      h(
+        'svg',
+        {
+          className: 'dsh-td-brand-mark-dark',
+          width: size,
+          height: size,
+          viewBox: '0 0 32 32',
+          fill: 'none',
+          role: 'img',
+          'aria-label': brand.displayName,
+          'data-phytory-mark-dark': '',
+        },
+        !omitTitle ? h('title', null, brand.displayName) : null,
+        h('rect', {
+          x: 1,
+          y: 1,
+          width: 30,
+          height: 30,
+          rx: 7.5,
+          className: 'dsh-td-brand-mark-frame',
+        }),
+        h('path', {
+          d: 'M10.5 24.5V7.5H17a5.5 5.5 0 0 1 0 11H10.5',
+          className: 'dsh-td-brand-mark-glyph',
+        }),
+        h('path', {
+          d: 'M11.6 17.4L17.6 11.4',
+          className: 'dsh-td-brand-mark-twig',
+        }),
+        h('path', {
+          d: 'M14.2 14.8C12.7 13.5 12.8 11.2 14.3 10.1C15.7 11.3 15.6 13.5 14.2 14.8ZM15.8 13.2C16 11.3 17.5 10 19.3 10.1C19.2 11.9 17.7 13.2 15.8 13.2ZM14.8 15.4C16.3 14.3 18.4 14.4 19.5 15.8C18.1 17 16.1 16.8 14.8 15.4Z',
+          className: 'dsh-td-brand-mark-leaf',
+        }),
+      ),
+    )
   }
 
   const BrandName = () => {
@@ -726,9 +767,11 @@ export function createSidebarShellComponents({
     const collapsedBeforePresentationRef = React.useRef(null)
     const suppressCollapsedFocusRef = React.useRef(false)
     const pendingSearchFocusRef = React.useRef(false)
+    const quickNewBusyRef = React.useRef(false)
     const [toolsOpen, setToolsOpen] = React.useState(false)
     const [workspaceManagementOpen, setWorkspaceManagementOpen] = React.useState(false)
     const [homeError, setHomeError] = React.useState(null)
+    const [railMode, setRailMode] = React.useState({ route: 'canvas', workspaceId: null, workspaceFilter: '' })
 
     const readPanels = () => ctx.slots.entriesOfSlot('sidebar.panellist')
       .map(({ options }) => ({
@@ -807,6 +850,13 @@ export function createSidebarShellComponents({
           if (!alive) return
           try {
             const mode = bridge.readWorkbenchMode()
+            if (mode && typeof mode === 'object') {
+              setRailMode({
+                route: typeof mode.route === 'string' && mode.route ? mode.route : 'canvas',
+                workspaceId: typeof mode.workspaceId === 'string' ? mode.workspaceId : null,
+                workspaceFilter: typeof mode.workspaceFilter === 'string' ? mode.workspaceFilter : '',
+              })
+            }
             const nextPresenting = shouldAutoCollapseForPresentation(mode)
             const transition = computePresentationCollapseTransition({
               wasPresenting: stagePresentingRef.current,
@@ -886,6 +936,55 @@ export function createSidebarShellComponents({
       setHomeError(null)
       openCanvasWorkbench({ onError: setHomeError })
     }
+    const quickNewMode = railMode.route === 'session' ? 'session' : 'canvas'
+    const quickNewLabel = tWorkbench(quickNewMode === 'session' ? 'newSession' : 'newCanvas')
+    const handleRailQuickNew = async () => {
+      if (quickNewBusyRef.current) return
+      quickNewBusyRef.current = true
+      setHomeError(null)
+      try {
+        const bridge = await bridgeReady
+        const liveMode = typeof bridge?.readWorkbenchMode === 'function' ? bridge.readWorkbenchMode() : railMode
+        if (liveMode?.route === 'session') {
+          const wsItems = ctx.workspaces?.list?.getSnapshot?.()?.items ?? []
+          const rawWsId = (typeof liveMode.workspaceFilter === 'string' && liveMode.workspaceFilter.trim())
+            || (typeof liveMode.workspaceId === 'string' && liveMode.workspaceId.trim())
+            || ''
+          const targetWs = rawWsId ? (wsItems.find((ws) => ws.workspaceId === rawWsId) ?? null) : null
+          const targetWsId = targetWs ? targetWs.workspaceId : (rawWsId || null)
+          let newSessionId = null
+          if (typeof ctx.sessions?.create === 'function') {
+            const created = await Promise.resolve(ctx.sessions.create({
+              ...(targetWsId ? { workspaceId: targetWsId } : {}),
+              ...(targetWs?.path ? { cwd: targetWs.path } : {}),
+            }))
+            newSessionId = typeof created === 'string'
+              ? created
+              : (typeof created?.sessionId === 'string' ? created.sessionId : (typeof created?.id === 'string' ? created.id : null))
+          }
+          openSessionWorkbench(
+            newSessionId,
+            {
+              ...(targetWsId ? { workspaceId: targetWsId } : {}),
+              createNew: !newSessionId,
+            },
+            { bridge, onError: setHomeError },
+          )
+        } else {
+          if (typeof bridge?.createProject !== 'function') {
+            throw new Error('Workbench canvas bridge unavailable')
+          }
+          const createdId = await Promise.resolve(bridge.createProject())
+          if (typeof createdId === 'string' && createdId !== '') {
+            selectWorkbenchPanel()
+          }
+        }
+      } catch (error) {
+        setHomeError(describeError(error))
+      } finally {
+        quickNewBusyRef.current = false
+      }
+    }
 
     return h(
       'aside',
@@ -932,7 +1031,7 @@ export function createSidebarShellComponents({
             'data-td-sidebar-toggle': '',
             onClick: toggle,
           },
-          h(SidebarIcon, { name: 'collapse' }),
+          h(SidebarIcon, { name: collapsed ? 'expand' : 'collapse' }),
           renderSlot('sidebar.toggle.badge', {}),
         ),
       ),
@@ -951,17 +1050,33 @@ export function createSidebarShellComponents({
         )
         : null,
       h(
-        'button',
-        {
-          type: 'button',
-          className: 'dsh-td-sidebar-icon',
-          hidden: !collapsed,
-          'aria-label': tWorkbench('manage'),
-          title: tWorkbench('manage'),
-          'data-td-sidebar-workspaces-toggle': '',
-          onClick: () => { setWorkspaceManagementOpen(true); toggle() },
-        },
-        h(SidebarIcon, { name: 'folder' }),
+        'div',
+        { className: 'dsh-td-sidebar-rail-actions', hidden: !collapsed },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dsh-td-sidebar-icon',
+            'aria-label': `${tWorkbench('search')} (⌘K)`,
+            title: `${tWorkbench('search')} (⌘K)`,
+            'data-td-sidebar-rail-search': '',
+            onClick: focusSidebarSearchInput,
+          },
+          h(SidebarIcon, { name: 'search', size: 17 }),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dsh-td-sidebar-icon',
+            'aria-label': quickNewLabel,
+            title: quickNewLabel,
+            'data-td-sidebar-quick-new': '',
+            'data-td-quick-new-mode': quickNewMode,
+            onClick: () => { void handleRailQuickNew() },
+          },
+          h(SidebarIcon, { name: 'plus', size: 18 }),
+        ),
       ),
       homeError ? h('p', { role: 'alert', className: 'dsh-td-ws-note is-error' }, homeError) : null,
       h(
@@ -985,6 +1100,7 @@ export function createSidebarShellComponents({
             hidden: !collapsed,
             'aria-label': tWorkbench('tools'),
             title: tWorkbench('tools'),
+            'data-td-sidebar-rail-tools': '',
             onClick: () => { setToolsOpen(true); toggle() },
           },
           h(SidebarIcon, { name: 'tools' }),
