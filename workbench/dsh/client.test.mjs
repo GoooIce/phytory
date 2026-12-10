@@ -2064,14 +2064,24 @@ async function mountSidebarDirect(t, options = {}) {
   const projectSource = options.source ?? 'project'
   const sessionSnapshot = options.sessions ?? { ids: [], byId: {} }
   const sessionAssociationsList = options.associations ?? []
-  const pinnedSessionIds = options.pinnedSessionIds ?? []
-  const archivedSessionIds = options.archivedSessionIds ?? []
+  const pinnedSessionIds = [...(options.pinnedSessionIds ?? [])]
+  const archivedSessionIds = [...(options.archivedSessionIds ?? [])]
+  const domainPackHealth = {
+    hasDegradedOrMissingDatasets: Boolean(options.domainPackHealth?.hasDegradedOrMissingDatasets),
+    degradedCount: options.domainPackHealth?.degradedCount ?? 0,
+    missingDatasetCount: options.domainPackHealth?.missingDatasetCount ?? 0,
+  }
+  const healthListeners = new Set()
+  const notifyHealth = () => { for (const fn of healthListeners) fn() }
   const workbenchMode = {
     route: options.initialMode?.route ?? 'canvas',
     sessionId: options.initialMode?.sessionId ?? null,
     workspaceId: options.initialMode?.workspaceId ?? null,
     workspaceFilter: options.initialMode?.workspaceFilter ?? '',
     stagePresentation: options.initialMode?.stagePresentation ?? false,
+    settingsCategory: options.initialMode?.settingsCategory ?? null,
+    settingsSection: options.initialMode?.settingsSection ?? null,
+    domainPackHealth,
   }
   const modeListeners = new Set()
   const notifyMode = () => { for (const fn of modeListeners) fn() }
@@ -2138,8 +2148,19 @@ async function mountSidebarDirect(t, options = {}) {
       if (workbenchMode.route === 'session') workbenchMode.workspaceId = normalized || null
       notifyMode()
     },
-    readWorkbenchMode() { return { ...workbenchMode } },
+    readWorkbenchMode() { return { ...workbenchMode, domainPackHealth: { ...domainPackHealth } } },
     subscribeWorkbenchMode(fn) { modeListeners.add(fn); return () => modeListeners.delete(fn) },
+    readDomainPackHealth() { return { ...domainPackHealth } },
+    subscribeDomainPackHealth(fn) { healthListeners.add(fn); return () => healthListeners.delete(fn) },
+    openSettingsSection(section, category) {
+      calls.push({ kind: 'openSettingsSection', section, category: category ?? null })
+      if (options.openSettingsSectionResult === false) return false
+      workbenchMode.route = 'aux'
+      workbenchMode.settingsSection = section
+      workbenchMode.settingsCategory = category ?? (section === 'desktop-domain-packs' ? 'packs' : 'general')
+      notifyMode()
+      return true
+    },
     async snapshot() {
       const activeRow = projectRows.find(p => p.id === activeProjectId) ?? projectRows[0] ?? null
       return {
@@ -2157,7 +2178,10 @@ async function mountSidebarDirect(t, options = {}) {
     subscribe(fn) { bridgeListeners.add(fn); return () => bridgeListeners.delete(fn) },
     async sessionAssociations() { return sessionAssociationsList },
     subscribeSessionAssociations() { return () => {} },
-    sessionLabel(session) { return session.title || session.id },
+    sessionLabel(session) {
+      if (typeof options.sessionLabel === 'function') return options.sessionLabel(session)
+      return session.title || session.id
+    },
     async createProject(name, createOpts) {
       const nextId = `proj-new-${++createdCanvasSeq}`
       const nextName = (typeof name === 'string' && name.trim()) ? name.trim() : '未命名画布'
@@ -2240,6 +2264,17 @@ async function mountSidebarDirect(t, options = {}) {
       openSession: (id) => { calls.push({ kind: 'openHostSession', id }) },
       pickDirectory: async () => { calls.push({ kind: 'pickDirectory' }); return '/tmp/picked' },
       startSession: async () => { calls.push({ kind: 'startSession' }) },
+      pinSession: async (id) => {
+        calls.push({ kind: 'pinSession', id })
+        if (!pinnedSessionIds.includes(id)) pinnedSessionIds.unshift(id)
+        mounted?.rerender()
+      },
+      unpinSession: async (id) => {
+        calls.push({ kind: 'unpinSession', id })
+        const idx = pinnedSessionIds.indexOf(id)
+        if (idx >= 0) pinnedSessionIds.splice(idx, 1)
+        mounted?.rerender()
+      },
       archiveSession: async (id, archiveOpts) => {
         calls.push({ kind: 'archiveSession', id, options: archiveOpts ?? null })
         if (options.activeArchiveSessions?.has?.(id) && !archiveOpts?.stopActivity) {
@@ -2301,11 +2336,20 @@ async function mountSidebarDirect(t, options = {}) {
     },
   }
 
+  let virtualNow = 0
+  let nextTimerId = 1
+  const pendingTimers = new Map()
   const win = {
     innerWidth: options.viewport?.width ?? 1440,
     innerHeight: options.viewport?.height ?? 800,
-    setTimeout() { return 1 },
-    clearTimeout() {},
+    setTimeout(fn, ms = 0) {
+      const id = nextTimerId++
+      pendingTimers.set(id, { id, fn, delay: Number(ms) || 0, due: virtualNow + (Number(ms) || 0) })
+      return id
+    },
+    clearTimeout(id) {
+      pendingTimers.delete(id)
+    },
     addEventListener(type, fn) {
       const set = windowListeners.get(type) ?? new Set()
       set.add(fn)
@@ -2385,7 +2429,7 @@ async function mountSidebarDirect(t, options = {}) {
     },
   }
 
-  const storage = new Map()
+  const storage = new Map(Object.entries(options.initialStorage ?? {}))
   const plugin = createDshThoughtDagPlugin((name) => {
     assert.equal(name, 'react')
     return React
@@ -2491,7 +2535,34 @@ async function mountSidebarDirect(t, options = {}) {
     setCollapsed(next) { collapsed = next; return mounted.rerender() },
     setLocale(next) { currentLocale = next; for (const fn of localeListeners) fn(); return mounted.rerender() },
     setWorkspaces(next) { workspaceItems = next; return mounted.rerender() },
-    setWorkbenchMode(patch) { Object.assign(workbenchMode, patch); notifyMode(); return mounted.rerender() },
+    setWorkbenchMode(patch) {
+      if (patch && typeof patch === 'object' && patch.domainPackHealth) {
+        Object.assign(domainPackHealth, patch.domainPackHealth)
+      }
+      Object.assign(workbenchMode, patch)
+      notifyMode()
+      return mounted.rerender()
+    },
+    setDomainPackHealth(patch) {
+      Object.assign(domainPackHealth, patch)
+      notifyHealth()
+      notifyMode()
+      return mounted.rerender()
+    },
+    storage,
+    async advanceTimers(ms) {
+      await mounted.flush()
+      virtualNow += ms
+      const due = [...pendingTimers.values()]
+        .filter((entry) => entry.due <= virtualNow)
+        .sort((a, b) => a.due - b.due || a.id - b.id)
+      for (const entry of due) {
+        if (!pendingTimers.has(entry.id)) continue
+        pendingTimers.delete(entry.id)
+        entry.fn()
+      }
+      await mounted.flush()
+    },
     dispatchWindowEvent(type, detail) {
       for (const fn of windowListeners.get(type) ?? []) fn({ type, detail })
       return mounted.rerender()
@@ -2568,7 +2639,7 @@ test('brand mark and wordmark act as sibling home button across expanded/collaps
     s.calls.filter(c => c.kind === 'openCanvas' || c.kind === 'selectPanel'),
     [{ kind: 'openCanvas' }, { kind: 'selectPanel', panelId: WORKBENCH_PANEL_ID }],
   )
-  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props).props['aria-current'], 'page')
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props).props['aria-current'], undefined, 'brand home button must not carry conflicting aria-current="page"')
 
   s.focusLog.length = 0
   findOne(s.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
@@ -3234,6 +3305,415 @@ test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary
   assert.match(clientCssText, /dialog\.dsh-td-confirm-dialog\[open\]\s*\{[^}]*display:\s*flex/)
   assert.match(clientCssText, /dialog\.dsh-td-confirm-dialog:modal\s*\{[^}]*overscroll-behavior:\s*contain/)
   assert.match(clientCssText, /dialog\.dsh-td-confirm-dialog::backdrop\s*\{[^}]*overflow:\s*hidden[\s\S]*?overscroll-behavior:\s*contain/)
+})
+
+test('row density, 2-line untitled sessions, non-wrapping filter chip, and graceful disabled full-text search degradation (T4 F7/F8)', async t => {
+  const d1 = new Date(2026, 10, 5, 14, 30, 0).getTime()
+  const d2 = new Date(2026, 10, 6, 9, 15, 0).getTime()
+  const uuid1 = 'session-12345678-1234-4123-8123-123456789abc'
+  const uuid2 = 'session-abcdef12-3456-4789-abcd-ef1234567890'
+  const fullLabel = (sess) => sess.title?.trim()
+    ? sess.title
+    : `未命名会话 · ${sess.id} · 更新 2026-11-05 UTC · ${sess.cwd?.split('/').at(-1) ?? ''}`
+
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [
+      { workspaceId: 'ws-bio', title: '玉米抗旱课题', path: '/private/var/folders/xx/tmp-bio', sessionIds: [uuid1] },
+    ],
+    projects: [
+      {
+        id: 'cv-locked',
+        name: '抗旱性状定位｜GWAS 与转录组联合分析主线很长很长标题',
+        archived: false,
+        titleLocked: true,
+        titleSource: 'user',
+        workspaceId: 'ws-bio',
+      },
+    ],
+    sessions: {
+      ids: [uuid1, uuid2],
+      byId: {
+        [uuid1]: { id: uuid1, title: null, updatedAt: d1, cwd: '/private/var/folders/xx/tmp-bio/nested-run' },
+        [uuid2]: { id: uuid2, title: '   ', updatedAt: d2, cwd: '/var/folders/abc/T/scratch-lab' },
+      },
+    },
+    sessionLabel: fullLabel,
+    sessionSearch: async () => {
+      const err = new Error('SessionQueryError: session search is disabled (openAt "never")')
+      err.name = 'SessionQueryError'
+      throw err
+    },
+  })
+
+  // 1. Canvas row omits persistent lock icon while keeping lock metadata in tooltip and canvas ⋯ menu
+  const lockedItem = findOne(s.tree(), n => n.props?.['data-td-canvas-item'] === 'cv-locked')
+  assert.ok(lockedItem && lockedItem.props['data-td-canvas-locked'] === 'true')
+  assert.equal(findOne(s.tree(), n => 'data-td-canvas-lock-indicator' in n.props), null, 'canvas row must not render persistent lock icon')
+  const lockedBtn = findOne(lockedItem, n => n.props?.['data-td-project'] === 'cv-locked')
+  assert.match(lockedBtn.props.title, /已锁定自动命名/)
+  findOne(lockedItem, n => n.props?.['data-td-canvas-more'] === 'cv-locked').props.onClick()
+  await s.flush()
+  const lockedMenu = findOne(s.tree(), n => n.props?.['data-td-canvas-menu'] === 'cv-locked')
+  assert.ok(findOne(lockedMenu, n => n.props?.['data-td-canvas-lock-status'] === 'cv-locked'), 'canvas menu must retain lock status header')
+  assert.ok(findOne(lockedMenu, n => n.props?.['data-td-action'] === 'canvas-unlock-title'))
+  // Close menu
+  findOne(lockedItem, n => n.props?.['data-td-canvas-more'] === 'cv-locked').props.onClick()
+  await s.flush()
+
+  // 2. Untitled sessions render in compact 2 lines (local date · workspace/basename), hiding 36-char UUIDs while preserving full tooltip
+  const row1 = findOne(s.tree(), n => n.props?.['data-td-session'] === uuid1)
+  assert.ok(row1 && row1.props['data-td-session-untitled'] === 'true')
+  assert.equal(row1.props.title, fullLabel({ id: uuid1, title: null, cwd: '/private/var/folders/xx/tmp-bio/nested-run' }), 'full sessionLabel must remain in tooltip title')
+  const row1Title = findOne(row1, n => hasClass(n, 'dsh-td-ws-session-title'))
+  const row1Meta = findOne(row1, n => hasClass(n, 'dsh-td-ws-session-meta'))
+  assert.equal(textOf(row1Title), '未命名会话')
+  assert.equal(textOf(row1Meta), '2026-11-05 · 玉米抗旱课题')
+  assert.equal(textOf(row1).includes(uuid1), false, 'visible untitled session row must not leak raw 36-char UUID')
+  assert.equal(textOf(row1).includes('tmp-bio'), false, 'matched workspace title must replace raw temp directory path')
+
+  const row2 = findOne(s.tree(), n => n.props?.['data-td-session'] === uuid2)
+  const row2Meta = findOne(row2, n => hasClass(n, 'dsh-td-ws-session-meta'))
+  assert.equal(textOf(row2Meta), '2026-11-06 · scratch-lab', 'unmatched untitled session falls back to cwd basename')
+  assert.equal(textOf(row2).includes(uuid2), false)
+
+  // English locale untitled line 1
+  s.setLocale('en')
+  assert.equal(textOf(findOne(findOne(s.tree(), n => n.props?.['data-td-session'] === uuid1), n => hasClass(n, 'dsh-td-ws-session-title'))), 'Untitled session')
+  s.setLocale('zh')
+
+  // 3. Disabled full-text search degrades calmly without raw English SessionQueryError alert and still renders empty-match UI
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '完全不存在的词' } })
+  await s.advanceTimers(300)
+  assert.equal(findOne(s.tree(), n => 'data-td-content-error' in n.props), null, 'disabled search must not render error alert')
+  assert.equal(textOf(s.tree()).includes('SessionQueryError'), false, 'raw English SessionQueryError must never surface')
+  assert.equal(textOf(s.tree()).includes('openAt'), false)
+  const disabledNote = findOne(s.tree(), n => 'data-td-content-disabled' in n.props)
+  assert.ok(disabledNote && textOf(disabledNote).includes('当前仅按标题搜索'))
+  assert.notEqual(disabledNote.props.role, 'alert')
+  const noMatch = findOne(s.tree(), n => 'data-td-no-match' in n.props)
+  assert.ok(noMatch, 'no-match empty state must still render when full-text search is disabled')
+
+  // Real unexpected search failure still renders as alert
+  const errSearch = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    sessionSearch: async () => { throw new Error('IPC channel reset') },
+  })
+  findOne(errSearch.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: 'something' } })
+  await errSearch.advanceTimers(300)
+  const realErr = findOne(errSearch.tree(), n => 'data-td-content-error' in n.props)
+  assert.ok(realErr && realErr.props.role === 'alert' && textOf(realErr).includes('IPC channel reset'))
+
+  // 4. CSS contracts for hover/focus-within ⋯ reveal, touch fallback, 2-line untitled clamp, and single-line filter chip 清除
+  assert.match(clientCssText, /\.dsh-td-ws-more\s*\{[^}]*opacity:\s*0/)
+  assert.match(clientCssText, /\.dsh-td-ws-item:hover\s+\.dsh-td-ws-more[\s\S]*?\.dsh-td-ws-item:focus-within\s+\.dsh-td-ws-more[\s\S]*?\.dsh-td-ws-more\[aria-expanded="true"\][\s\S]*?opacity:\s*1/)
+  assert.match(clientCssText, /@media\s*\(\s*hover:\s*none\s*\)\s*\{[\s\S]*?\.dsh-td-ws-more\s*\{[^}]*opacity:\s*1/)
+  assert.equal(/\.dsh-td-ws-row\[data-td-session-untitled="true"\]\s+\.dsh-td-ws-label\s*\{[^}]*-webkit-line-clamp:\s*unset/i.test(clientCssText), false, 'old multi-line untitled override must be removed')
+  assert.match(clientCssText, /\.dsh-td-ws-session-meta\s*\{[^}]*white-space:\s*nowrap[\s\S]*?text-overflow:\s*ellipsis/)
+  assert.match(clientCssText, /\.dsh-td-ws-filter-chip\s+button\s*\{[^}]*white-space:\s*nowrap[\s\S]*?flex-shrink:\s*0/)
+})
+
+test('persisted section collapse, 6-canvas fold, 40-session incremental pagination, and 3.5s auto-dismissing feedback toasts (T4 F8)', async t => {
+  const now = Date.now()
+  const manyProjects = Array.from({ length: 9 }, (_, i) => ({
+    id: `cv-${i + 1}`,
+    name: `实验画布-${i + 1}`,
+    archived: false,
+    workspaceId: 'ws-1',
+  }))
+  const sessionIds = Array.from({ length: 95 }, (_, i) => `sess-${i + 1}`)
+  const sessionsById = Object.fromEntries(
+    sessionIds.map((id, i) => [id, { id, title: `分析会话 ${i + 1}`, updatedAt: now - i * 1000, cwd: '/tmp/ws-1' }]),
+  )
+
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [
+      { workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds },
+      { workspaceId: 'ws-2', title: '工作区二', path: '/tmp/ws-2', sessionIds: [] },
+    ],
+    defaultWorkspaceId: 'ws-1',
+    projects: manyProjects,
+    activeProjectId: 'cv-1',
+    sessions: { ids: sessionIds, byId: sessionsById },
+  })
+
+  // 1. Canvas 6-item fold shows first 6, expands to all 9, folds back, keeps active canvas beyond index 5 visible
+  const initialCanvases = findAll(s.tree(), n => 'data-td-project' in n.props)
+  assert.equal(initialCanvases.length, 6, 'more than 6 canvases must fold to first 6 by default')
+  const foldToggle = findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props)
+  assert.ok(foldToggle && foldToggle.props['aria-expanded'] === 'false')
+  assert.match(textOf(foldToggle), /展开全部 \(9\)/)
+
+  foldToggle.props.onClick()
+  await s.flush()
+  assert.equal(findAll(s.tree(), n => 'data-td-project' in n.props).length, 9)
+  assert.equal(findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props).props['aria-expanded'], 'true')
+  assert.equal(textOf(findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props)), '收起')
+
+  // Collapse fold again, then activate cv-8 (index 7) -> cv-8 must stay visible even while folded
+  findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props).props.onClick()
+  await s.flush()
+  s.setActiveProject('cv-8')
+  await s.flush()
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'cv-8'), 'active canvas beyond index 5 must remain visible when folded')
+
+  // Search reveals cv-9 directly without fold toggle
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '实验画布-9' } })
+  await s.flush()
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'cv-9'))
+  assert.equal(findOne(s.tree(), n => 'data-td-canvases-expand-toggle' in n.props), null)
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '' } })
+  await s.flush()
+
+  // 2. Session incremental pagination loads batches of 40 and resets on filter change
+  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 40)
+  assert.equal(textOf(s.tree()).includes('用搜索缩小范围'), false, 'static dead-end truncation note must be replaced')
+  const loadMore1 = findOne(s.tree(), n => 'data-td-sessions-load-more' in n.props)
+  assert.ok(loadMore1 && textOf(loadMore1) === '显示更多（剩余 55 条）')
+
+  loadMore1.props.onClick()
+  await s.flush()
+  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 80)
+  const loadMore2 = findOne(s.tree(), n => 'data-td-sessions-load-more' in n.props)
+  assert.ok(loadMore2 && textOf(loadMore2) === '显示更多（剩余 15 条）')
+
+  loadMore2.props.onClick()
+  await s.flush()
+  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 95)
+  assert.equal(findOne(s.tree(), n => 'data-td-sessions-load-more' in n.props), null)
+
+  // Filter change resets batch count back to 40
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '分析会话' } })
+  await s.flush()
+  assert.equal(findAll(s.tree(), n => 'data-td-session' in n.props).length, 40)
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '' } })
+  await s.flush()
+
+  // 3. Auto-dismissing 3.5s toasts for rowNote (pin), canvasNote, and wsNote ok; errors remain persistent
+  findOne(s.tree(), n => n.props?.['data-td-session-more'] === 'sess-1').props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-action'] === 'pin').props.onClick()
+  await s.flush()
+  const pinNote = findOne(s.tree(), n => n.props?.['data-td-session-note'] === 'sess-1')
+  assert.ok(pinNote && pinNote.props.role === 'status' && textOf(pinNote).includes('已置顶'))
+  await s.advanceTimers(3000)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-session-note'] === 'sess-1'), 'rowNote should still show before 3.5s')
+  await s.advanceTimers(600)
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-session-note'] === 'sess-1'), null, 'rowNote success feedback must auto-dismiss at 3.5s')
+
+  // wsNote success auto-dismisses at 3.5s
+  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2').props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
+  await s.flush()
+  assert.ok(findOne(s.tree(), n => 'data-td-workspace-note' in n.props))
+  await s.advanceTimers(3600)
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-note' in n.props), null, 'wsNote success banner must auto-dismiss at 3.5s')
+
+  // wsNote error stays persistent past 10s
+  const errWs = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    workspaces: [{ workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: [] }],
+    failOnboardingPutStatus: 403,
+  })
+  findOne(errWs.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
+  await errWs.flush()
+  findOne(errWs.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-1').props.onClick()
+  await errWs.flush()
+  findOne(errWs.tree(), n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
+  await errWs.flush()
+  await errWs.advanceTimers(10000)
+  assert.ok(findOne(errWs.tree(), n => 'data-td-workspace-note' in n.props && n.props.role === 'alert'), 'error banners must remain persistent')
+
+  // 4. Persisted section collapse state survives remount & handles corrupt storage gracefully
+  findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases').props.onClick()
+  await s.flush()
+  const rawStored = s.storage.get('thoughtdag.sidebar.sections.v1')
+  assert.ok(rawStored, 'section toggle must persist to thoughtdag.sidebar.sections.v1')
+  assert.deepEqual(JSON.parse(rawStored), { canvasesOpen: false, sessionsOpen: true })
+
+  const remounted = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    initialStorage: { 'thoughtdag.sidebar.sections.v1': rawStored },
+  })
+  assert.equal(findOne(remounted.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases').props['aria-expanded'], 'false')
+  assert.equal(findOne(remounted.tree(), n => n.props?.['data-td-section-body'] === 'canvases').props.hidden, true)
+  assert.equal(findOne(remounted.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions').props['aria-expanded'], 'true')
+
+  const corrupt = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    initialStorage: { 'thoughtdag.sidebar.sections.v1': '{invalid-json' },
+  })
+  assert.equal(findOne(corrupt.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases').props['aria-expanded'], 'true')
+  assert.equal(findOne(corrupt.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions').props['aria-expanded'], 'true')
+})
+
+test('bottom Tools & Management Domain Packs entry, reactive health dot, and mutually exclusive active highlight (T4 F9)', async t => {
+  const now = Date.now()
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    extraPanels: [
+      { id: 'host-plugins', order: 10, label: '插件' },
+      { id: 'host-schedules', order: 20, label: '自动化任务' },
+    ],
+    projects: [{ id: 'cv-1', name: '干旱实验｜主线', archived: false }],
+    activeProjectId: 'cv-1',
+    sessions: {
+      ids: ['sess-1'],
+      byId: { 'sess-1': { id: 'sess-1', title: '指标回归会话', updatedAt: now - 1000 } },
+    },
+    domainPackHealth: { hasDegradedOrMissingDatasets: false, degradedCount: 0, missingDatasetCount: 0 },
+  })
+
+  const assertExclusiveCurrent = (predicate, label) => {
+    const allCurrent = findAll(s.tree(), n => n.props?.['aria-current'] !== undefined && !('data-td-workspace-option' in n.props))
+    assert.equal(allCurrent.length, 1, `expected exactly one active nav item for ${label}, got ${allCurrent.length}`)
+    assert.ok(predicate(allCurrent[0]), `active nav item mismatch for ${label}`)
+    const activeRows = findAll(s.tree(), n => hasClass(n, 'dsh-td-ws-row') && hasClass(n, 'is-active') && !('data-td-workspace-option' in n.props))
+    const expectsRow = 'data-td-project' in allCurrent[0].props || 'data-td-session' in allCurrent[0].props
+    assert.equal(activeRows.length, expectsRow ? 1 : 0, `expected ${expectsRow ? 1 : 0} active list rows for ${label}`)
+  }
+
+  // 1. Domain Packs button sits inside <details data-td-tools> alongside host panels, with localized copy
+  const tools = findOne(s.tree(), n => 'data-td-tools' in n.props)
+  const domainPacksBtn = findOne(tools, n => 'data-td-tools-domain-packs' in n.props)
+  assert.ok(domainPacksBtn, '工具与管理 must include Domain Packs entry')
+  assert.match(textOf(domainPacksBtn), /领域包/)
+  assert.equal(findOne(domainPacksBtn, n => 'data-td-domain-packs-alert' in n.props), null, 'healthy packs must not show alert dot')
+
+  s.setLocale('en')
+  assert.match(textOf(findOne(s.tree(), n => 'data-td-tools-domain-packs' in n.props)), /Domain Packs/)
+  s.setLocale('zh')
+
+  // 2. Canvas mode: ONLY cv-1 is active; brand button never gets aria-current
+  assertExclusiveCurrent(n => n.props?.['data-td-project'] === 'cv-1', 'canvas mode')
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props).props['aria-current'], undefined)
+
+  // 3. Reactive Domain Pack health indicator appears when degraded or missing datasets
+  s.setDomainPackHealth({ hasDegradedOrMissingDatasets: true, degradedCount: 1, missingDatasetCount: 2 })
+  await s.flush()
+  const alertDot = findOne(s.tree(), n => 'data-td-domain-packs-alert' in n.props)
+  assert.ok(alertDot, 'degraded/missing Domain Pack health must render status alert dot')
+  assert.match(alertDot.props['aria-label'] ?? '', /异常|降级|数据集/)
+  assert.ok(alertDot.props.title, 'status dot should include descriptive tooltip')
+
+  // 4. Switching to host 插件 clears canvas/session active highlights and shows single return bar without brand aria-current
+  findOne(s.tree(), n => n.props?.['data-td-host-panel'] === 'host-plugins').props.onClick()
+  await s.flush()
+  assertExclusiveCurrent(n => n.props?.['data-td-host-panel'] === 'host-plugins', 'host plugins panel')
+  assert.ok(findOne(s.tree(), n => 'data-td-sidebar-return' in n.props), 'single return bar must appear in host panel')
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props).props['aria-current'], undefined)
+
+  // 5. Clicking 领域包 returns to native-workbench and opens desktop-domain-packs with exclusive active highlight
+  s.calls.length = 0
+  findOne(s.tree(), n => 'data-td-tools-domain-packs' in n.props).props.onClick()
+  await s.flush()
+  assert.ok(s.calls.some(c => c.kind === 'selectPanel' && c.panelId === WORKBENCH_PANEL_ID))
+  assert.ok(s.calls.some(c => c.kind === 'openSettingsSection' && c.section === 'desktop-domain-packs'))
+  assertExclusiveCurrent(n => 'data-td-tools-domain-packs' in n.props, 'domain packs settings section')
+  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-return' in n.props), null)
+
+  // 6. Session mode highlights ONLY active session; switching to host 自动化任务 immediately clears session active state
+  s.setWorkbenchMode({ route: 'session', sessionId: 'sess-1', settingsCategory: null, settingsSection: null })
+  await s.flush()
+  assertExclusiveCurrent(n => n.props?.['data-td-session'] === 'sess-1', 'session mode')
+
+  findOne(s.tree(), n => n.props?.['data-td-host-panel'] === 'host-schedules').props.onClick()
+  await s.flush()
+  assertExclusiveCurrent(n => n.props?.['data-td-host-panel'] === 'host-schedules', 'host schedules panel from session mode')
+})
+
+test('WCAG >=28px section toggles, unified SVG chevrons, themed search clear + ⌘K hint, single-ring focus, and 2-axis alignment (T4 F11/F12)', async t => {
+  const now = Date.now()
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [{ workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: ['s-1', 's-arch'] }],
+    defaultWorkspaceId: 'ws-1',
+    projects: [
+      { id: 'cv-1', name: '主线画布', archived: false, workspaceId: 'ws-1' },
+      { id: 'cv-unbound', name: '草稿画布', archived: false, workspaceId: null },
+      { id: 'cv-arch', name: '归档画布', archived: true, workspaceId: 'ws-1' },
+    ],
+    sessions: {
+      ids: ['s-1', 's-arch'],
+      byId: {
+        's-1': { id: 's-1', title: '活跃会话', updatedAt: now - 1000, cwd: '/tmp/ws-1' },
+        's-arch': { id: 's-arch', title: '已归档会话', updatedAt: now - 2000, cwd: '/tmp/ws-1' },
+      },
+    },
+    archivedSessionIds: ['s-arch'],
+  })
+
+  // 1. All 5 section/subgroup/archived toggles use unified SVG chevron inside .dsh-td-ws-section-chevron with zero raw ▸/▾ glyphs
+  const togglePredicates = [
+    ['canvases', n => n.props?.['data-td-section-toggle'] === 'canvases'],
+    ['unbound', n => 'data-td-unbound-canvases-toggle' in n.props],
+    ['archived-canvases', n => 'data-td-canvas-archived-toggle' in n.props],
+    ['sessions', n => n.props?.['data-td-section-toggle'] === 'sessions'],
+    ['archived-sessions', n => 'data-td-archived-toggle' in n.props],
+  ]
+  for (const [name, pred] of togglePredicates) {
+    const btn = findOne(s.tree(), pred)
+    assert.ok(btn, `section toggle "${name}" must render`)
+    assert.equal(/[▸▾]/.test(textOf(btn)), false, `section toggle "${name}" must not use raw text triangle glyphs`)
+    const chevronWrap = findOne(btn, n => hasClass(n, 'dsh-td-ws-section-chevron'))
+    assert.ok(chevronWrap, `section toggle "${name}" must render .dsh-td-ws-section-chevron`)
+    const chevronSvg = findOne(chevronWrap, n => n.tag === 'svg' && n.props?.['data-td-icon'] === 'chevron')
+    assert.ok(chevronSvg, `section toggle "${name}" must use <SidebarIcon name="chevron" /> SVG`)
+  }
+
+  // 2. Search input shows subtle ⌘K hint when empty, switches to themed clear × button when non-empty, and restores focus on clear
+  const searchKbd = findOne(s.tree(), n => n.tag === 'kbd' && hasClass(n, 'dsh-td-ws-search-kbd'))
+  assert.ok(searchKbd && textOf(searchKbd) === '⌘K')
+  assert.equal(findOne(s.tree(), n => 'data-td-search-clear' in n.props), null)
+
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '主线' } })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => n.tag === 'kbd' && hasClass(n, 'dsh-td-ws-search-kbd')), null)
+  const clearBtn = findOne(s.tree(), n => 'data-td-search-clear' in n.props)
+  assert.ok(clearBtn && clearBtn.props['aria-label'] === '清除搜索')
+
+  s.setLocale('en')
+  assert.equal(findOne(s.tree(), n => 'data-td-search-clear' in n.props).props['aria-label'], 'Clear search')
+  s.setLocale('zh')
+
+  s.focusLog.length = 0
+  findOne(s.tree(), n => 'data-td-search-clear' in n.props).props.onClick()
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.value, '')
+  assert.equal(findOne(s.tree(), n => 'data-td-search-clear' in n.props), null)
+  assert.ok(findOne(s.tree(), n => n.tag === 'kbd' && hasClass(n, 'dsh-td-ws-search-kbd')))
+  assert.ok(s.focusLog.some(el => el.props?.id === 'td-sidebar-search'), 'clicking search clear must return focus to #td-sidebar-search')
+
+  // Escape on non-empty search input clears it cleanly
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '主线' } })
+  await s.flush()
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onKeyDown({ key: 'Escape', preventDefault() {} })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.value, '')
+
+  // 3. CSS contracts for 2-axis alignment, WCAG >=28px toggle height, WebKit cancel hide, and single-ring input focus
+  assert.match(clientCssText, /\.dsh-td-sidebar:not\(\.is-collapsed\)\s+\.dsh-td-sidebar-account\s*>\s*\*\s*\{[^}]*margin-left:\s*0\s*!important[\s\S]*?margin-right:\s*0\s*!important/)
+  assert.match(clientCssText, /\.dsh-td-ws-scroll\s*\{[^}]*scrollbar-gutter:\s*stable/)
+  assert.match(clientCssText, /\.dsh-td-ws-section-toggle\s*\{[^}]*min-height:\s*28px/)
+  assert.match(clientCssText, /input\[type="search"\]\.dsh-td-ws-search::-webkit-search-cancel-button[\s\S]*?-webkit-appearance:\s*none[\s\S]*?appearance:\s*none/)
+  assert.match(clientCssText, /input\.dsh-td-ws-search:focus-visible[\s\S]*?input\.dsh-td-ws-rename:focus-visible[\s\S]*?outline-offset:\s*-1px/)
 })
 
 // ---------------------------------------------------------------------------
