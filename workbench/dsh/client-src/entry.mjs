@@ -18,6 +18,7 @@ import {
   resolveAccountCallbackOrigin,
 } from './model-connection.mjs'
 import {
+  BRAND_DOC_TITLE,
   WB_NS,
   WORKBENCH_LOCALE_DICTS,
   createSidebarShellComponents,
@@ -191,6 +192,9 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       } catch { /* optional */ }
     }
 
+    ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), 'dsh-thoughtdag: workbench dictionaries')
+    const tWorkbench = ctx.locale.bind(WB_NS)
+
     const hostBridge = createHostBridge({
       sessions: ctx.sessions,
       uiSession: ctx.uiSession,
@@ -202,6 +206,7 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       getRemoteSkills: () => remoteSkillsSvc,
       getRemoteFileRefs: () => remoteFileRefsSvc,
       fetchImpl,
+      tWorkbench,
       workbenchPanelId: WORKBENCH_PANEL_ID,
     })
 
@@ -260,9 +265,6 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
     }
 
     try { win.__dshThoughtDagHost = hostBridge.hostApi } catch { /* frozen window */ }
-
-    ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), 'dsh-thoughtdag: workbench dictionaries')
-    const tWorkbench = ctx.locale.bind(WB_NS)
 
     const { FloatingPopover } = createFloatingPopover({
       React,
@@ -330,8 +332,8 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       if (doc) {
         const prevTitle = doc.title
         if (!prevTitle || /^\s*DeepSeek Harness\s*$/i.test(prevTitle)) {
-          doc.title = 'Phytory 禾络'
-          restore.push(() => { if (doc.title === 'Phytory 禾络') doc.title = prevTitle })
+          doc.title = BRAND_DOC_TITLE
+          restore.push(() => { if (doc.title === BRAND_DOC_TITLE) doc.title = prevTitle })
         }
       }
       loadWorkbench().then(({ BRAND }) => {

@@ -1,11 +1,11 @@
 // GENERATED FILE — DO NOT EDIT DIRECTLY.
 // First-party native dsh client adapter, ported from dsh-thoughtdag 0.5.22.
 // Upstream 7d9ba5e3db2e5cf26bdb25c529e2c2f55b12d10f, MIT; see ../LICENSE and ../UPSTREAM.md.
-// Source: workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}
+// Source: workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-locale.mjs,sidebar-primitives.mjs,sidebar-pure.mjs,sidebar-shell.mjs,client.css}
 // Rebuild: npm --prefix workbench run build:client
 (() => {
   // dsh/client-src/client.css
-  var client_default = '/* First-party Phytory host shell stylesheet (compiled into workbench/dsh/client.js).\n * Sections:\n *   1. Native workbench container\n *   2. Sidebar shell, workspace/session tree & 3-theme workbench palette\n *   3. Preview welcome notice dialog\n *   4. ADR-0014 Model Connection launcher, menu & dialog (light + dark cascade)\n */\n\n/* === Section 1: Native Workbench Container === */\n.dsh-td-native-workbench {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 100%;\n  box-sizing: border-box;\n  background: #faf9f6;\n}\n\nhtml[data-platform="darwin"] .dsh-td-native-workbench {\n  padding-top: var(--dsh-frame-top-clearance, 0px);\n}\n\n.dsh-td-native-workbench-error {\n  margin: 24px;\n  padding: 16px;\n  border: 1px solid rgba(166, 38, 38, 0.25);\n  border-radius: 10px;\n  background: #fdf2f2;\n  color: #a62626;\n  font: 13px/1.6 "Geist", "SF Pro Text", system-ui, "PingFang SC", sans-serif;\n}\n\n/* === Section 2: Sidebar Shell, Workspace/Session Tree & Theme Tokens === */\n.dsh-td-sidebar,\n.dsh-td-ws,\n.dsh-td-floating-popover {\n  --td-surface: #faf9f6;\n  --td-card: #ffffff;\n  --td-hover: #f2f1ec;\n  --td-line: #e4e2da;\n  --td-border-strong: #cbc8bc;\n  --td-ink: #18181b;\n  --td-muted: #52525b;\n  --td-faint: #71717a;\n  --td-accent: #1f5e4b;\n  --td-accent-hover: #17493a;\n  --td-on-accent: #ffffff;\n  --td-selection: #eef5f2;\n  --td-badge-bg: #eef5f2;\n  --td-badge-ink: #17493a;\n  --td-badge-border: #c6ddd4;\n  --td-return-border: #c6ddd4;\n  --td-return-ink: #17493a;\n  --td-return-hover: #e2efe9;\n  --td-warn: #9a5b13;\n  --td-danger: #a62626;\n  --td-danger-bg: #a62626;\n  --td-on-danger: #ffffff;\n  --td-danger-tint: #fdf2f2;\n  --td-danger-line: #e5b4b4;\n  --td-danger-text: #7f1d1d;\n  --td-shadow: 0 12px 30px rgb(24 24 27 / 18%);\n}\n\n[data-ds-dark-theme] .dsh-td-sidebar,\n[data-ds-dark-theme] .dsh-td-ws,\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover {\n  --td-surface: var(--dsw-specific-sidebar-fill, #18181b);\n  --td-card: #202024;\n  --td-hover: #27272a;\n  --td-line: #2e2e32;\n  --td-border-strong: #46464c;\n  --td-ink: #f4f4f5;\n  --td-muted: #a1a1aa;\n  --td-faint: #8e8e96;\n  --td-accent: #7ec4ac;\n  --td-accent-hover: #9ad3bf;\n  --td-on-accent: #0f1f1a;\n  --td-selection: #1f2e29;\n  --td-badge-bg: #1f2e29;\n  --td-badge-ink: #7ec4ac;\n  --td-badge-border: #2d4a40;\n  --td-return-border: #2d4a40;\n  --td-return-ink: #7ec4ac;\n  --td-return-hover: #263b34;\n  --td-warn: #e5a93c;\n  --td-danger: #f87171;\n  --td-danger-bg: #ef6b6b;\n  --td-on-danger: #081016;\n  --td-danger-tint: #2b1518;\n  --td-danger-line: #5c262c;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 45%);\n}\n\nhtml[data-phytory-theme="archival-light"] {\n  color-scheme: light;\n  background-color: #faf9f6;\n}\n\nhtml[data-phytory-theme="precision-dark"] {\n  color-scheme: dark;\n  background-color: #0a0f14;\n}\n\nhtml[data-phytory-theme="command-dark"] {\n  color-scheme: dark;\n  background-color: #050c17;\n}\n\nbody[data-phytory-theme="archival-light"] {\n  --dsw-specific-sidebar-fill: #faf9f6;\n  --dsw-alias-bg-base: #faf9f6;\n  --dsw-alias-bg-layer-1: #ffffff;\n  --dsw-alias-border-l3: #e4e2da;\n  background-color: #faf9f6;\n  color: #18181b;\n}\n\nbody[data-phytory-theme="precision-dark"] {\n  --dsw-specific-sidebar-fill: #0a0f14;\n  --dsw-alias-bg-base: #0a0f14;\n  --dsw-alias-bg-layer-1: #101720;\n  --dsw-alias-border-l3: #233142;\n  background-color: #0a0f14;\n  color: #eef4f8;\n}\n\nbody[data-phytory-theme="command-dark"] {\n  --dsw-specific-sidebar-fill: #050c17;\n  --dsw-alias-bg-base: #050c17;\n  --dsw-alias-bg-layer-1: #091527;\n  --dsw-alias-border-l3: #1b3252;\n  background-color: #050c17;\n  color: #f1f6fb;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-sidebar,\n[data-phytory-theme="precision-dark"] .dsh-td-ws,\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover {\n  --td-surface: #0a0f14;\n  --td-card: #101720;\n  --td-hover: #16202c;\n  --td-line: #233142;\n  --td-border-strong: #33475e;\n  --td-ink: #eef4f8;\n  --td-muted: #9fb0c3;\n  --td-faint: #73879c;\n  --td-accent: #22c58b;\n  --td-accent-hover: #38d69d;\n  --td-on-accent: #04150f;\n  --td-selection: #122a24;\n  --td-badge-bg: #122a24;\n  --td-badge-ink: #38d69d;\n  --td-badge-border: #1f4f41;\n  --td-return-border: #1f4f41;\n  --td-return-ink: #38d69d;\n  --td-return-hover: #16372e;\n  --td-warn: #e5a93c;\n  --td-danger: #ef6b6b;\n  --td-danger-bg: #e55353;\n  --td-on-danger: #081016;\n  --td-danger-tint: #2b1518;\n  --td-danger-line: #5c262c;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 55%);\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-sidebar,\n[data-phytory-theme="command-dark"] .dsh-td-ws,\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  --td-surface: #050c17;\n  --td-card: #091527;\n  --td-hover: #0f2038;\n  --td-line: #1b3252;\n  --td-border-strong: #2a4a73;\n  --td-ink: #f1f6fb;\n  --td-muted: #9eb4cc;\n  --td-faint: #718aa8;\n  --td-accent: #2ee68a;\n  --td-accent-hover: #56f0a2;\n  --td-on-accent: #03160f;\n  --td-selection: #0c2b26;\n  --td-badge-bg: #0c2b26;\n  --td-badge-ink: #56f0a2;\n  --td-badge-border: #1d5e4b;\n  --td-return-border: #1d5e4b;\n  --td-return-ink: #56f0a2;\n  --td-return-hover: #123b33;\n  --td-warn: #f5b82e;\n  --td-danger: #f87171;\n  --td-danger-bg: #ef6b6b;\n  --td-on-danger: #050c17;\n  --td-danger-tint: #2e1419;\n  --td-danger-line: #632630;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 65%);\n}\n\n.dsh-td-sidebar {\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  min-width: 0;\n  color: var(--td-ink);\n  background: var(--td-surface);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n  padding: 0 12px;\n  border-right: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar *,\n.dsh-td-ws * {\n  box-sizing: border-box;\n}\n\n.dsh-td-sidebar [hidden],\n.dsh-td-ws [hidden] {\n  display: none !important;\n}\n\n.dsh-td-sidebar button,\n.dsh-td-sidebar input {\n  font: inherit;\n}\n\n.dsh-td-sidebar button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-sidebar button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-sidebar :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-sidebar svg {\n  flex: none;\n}\n\n.dsh-td-sidebar-brand {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 56px;\n}\n\n.dsh-td-sidebar-brand-btn,\n.dsh-td-sidebar-brand-identity {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex: 1;\n  min-width: 0;\n  padding: 4px 6px;\n  margin-left: -6px;\n  border: 0;\n  border-radius: 7px;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n}\n\n.dsh-td-sidebar-brand-btn {\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-brand-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-wordmark {\n  display: flex;\n  align-items: baseline;\n  gap: 7px;\n  font-size: 18px;\n  font-weight: 650;\n  letter-spacing: -0.6px;\n  flex: 1;\n  white-space: nowrap;\n}\n\n.dsh-td-sidebar-wordmark small {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: 0.08em;\n  color: var(--td-muted);\n}\n\n.dsh-td-sidebar-mark {\n  display: grid;\n  place-items: center;\n  width: 28px;\n  height: 28px;\n  color: var(--td-accent);\n}\n\n.dsh-td-sidebar-mark img {\n  display: block;\n  object-fit: contain;\n}\n\n.dsh-td-brand-mark {\n  --td-mark-bg: #faf9f6;\n  --td-mark-border: #e4e2da;\n  --td-mark-ink: #1f5e4b;\n  position: relative;\n  display: inline-grid;\n  place-items: center;\n  flex: none;\n}\n\n.dsh-td-brand-mark-light {\n  position: absolute;\n  inset: 0;\n  display: block;\n  object-fit: contain;\n  opacity: 0;\n}\n\n.dsh-td-brand-mark-dark {\n  display: block;\n}\n\n:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-light {\n  opacity: 1;\n}\n\n:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-dark {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark {\n  --td-mark-bg: #1f2e29;\n  --td-mark-border: #2d4a40;\n  --td-mark-ink: #7ec4ac;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #122a24;\n  --td-mark-border: #1f4f41;\n  --td-mark-ink: #22c58b;\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #0c2b26;\n  --td-mark-border: #1d5e4b;\n  --td-mark-ink: #2ee68a;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-light,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-light,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-light {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-dark,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-dark,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-dark {\n  display: block;\n}\n\n.dsh-td-brand-mark-frame {\n  fill: var(--td-mark-bg);\n  stroke: var(--td-mark-border);\n  stroke-width: 1.2;\n}\n\n.dsh-td-brand-mark-glyph {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 2.5;\n  stroke-linecap: square;\n  stroke-linejoin: miter;\n}\n\n.dsh-td-brand-mark-twig {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 1.3;\n  stroke-linecap: round;\n}\n\n.dsh-td-brand-mark-leaf {\n  fill: var(--td-mark-ink);\n}\n\n.dsh-td-sidebar-icon {\n  display: grid;\n  place-items: center;\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-icon:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-return {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  margin: 2px 0 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--td-return-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-return-ink);\n  font-size: 12.5px;\n  font-weight: 500;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-return:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-sidebar-browser {\n  flex: 1;\n  min-height: 0;\n  margin-top: 12px;\n}\n\n.dsh-td-sidebar-foot {\n  flex: none;\n  padding: 10px 0 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar-disclosure {\n  max-height: 35vh;\n  overflow: auto;\n}\n\n.dsh-td-sidebar-disclosure > summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  list-style: none;\n  min-height: 36px;\n  padding: 6px 8px;\n  border-radius: 6px;\n  color: var(--td-muted);\n  cursor: pointer;\n}\n\n.dsh-td-sidebar-disclosure > summary:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-disclosure > summary::-webkit-details-marker {\n  display: none;\n}\n\n.dsh-td-sidebar-disclosure > summary .dsh-td-chevron {\n  margin-left: auto;\n  display: flex;\n  transition: transform 140ms ease;\n}\n\n.dsh-td-sidebar-disclosure[open] > summary .dsh-td-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-sidebar-panel {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n  min-height: 36px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  text-align: left;\n}\n\n.dsh-td-sidebar-panel:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-panel[aria-current="page"] {\n  background: var(--td-selection);\n  color: var(--td-accent);\n  font-weight: 600;\n}\n\n.dsh-td-sidebar-panel-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-domain-packs-dot {\n  flex: none;\n  width: 7px;\n  height: 7px;\n  margin-left: auto;\n  border-radius: 50%;\n  background: var(--td-warn);\n}\n\n.dsh-td-sidebar-account {\n  margin-top: 6px;\n}\n\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * {\n  width: 100% !important;\n  margin-left: 0 !important;\n  margin-right: 0 !important;\n}\n\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * > *,\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account [class*="triggerRow"] {\n  width: 100% !important;\n  margin-left: 0 !important;\n  margin-right: 0 !important;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-account {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed {\n  padding: 0 8px;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand {\n  flex-direction: column;\n  gap: 6px;\n  padding: 14px 0;\n  min-height: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn {\n  flex: none;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  padding: 4px;\n  margin-left: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot {\n  margin-top: auto;\n  width: 100%;\n  border: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon {\n  margin: 4px auto;\n}\n\n.dsh-td-sidebar-rail-actions {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 2px;\n  width: 100%;\n  padding-top: 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  height: 100%;\n  min-height: 0;\n  color: var(--td-ink, inherit);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n.dsh-td-ws-switcher {\n  flex: none;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.dsh-td-ws-trigger {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-width: 0;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-trigger:hover,\n.dsh-td-ws-trigger[aria-expanded="true"] {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n}\n\n.dsh-td-ws-trigger > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-switcher[data-has-default="true"] .dsh-td-ws-trigger > svg {\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-trigger-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-trigger-chevron {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex: none;\n  color: var(--td-muted);\n  transform: rotate(90deg);\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-trigger[aria-expanded="true"] .dsh-td-ws-trigger-chevron {\n  transform: rotate(-90deg);\n}\n\n.dsh-td-floating-popover.dsh-td-ws-popover {\n  display: flex;\n  flex-direction: column;\n  overflow: hidden;\n  width: min(272px, calc(100vw - 16px));\n  max-width: min(320px, calc(100vw - 16px));\n  max-height: min(440px, calc(100vh - 24px));\n  padding: 0;\n}\n\n.dsh-td-ws-popover-banner {\n  flex: none;\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 8px 10px;\n  border-bottom: 1px solid var(--td-line);\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  line-height: 1.45;\n  word-break: break-word;\n}\n\n.dsh-td-ws-popover-banner.is-error {\n  border-bottom-color: var(--td-danger-line);\n  background: var(--td-danger-tint);\n  color: var(--td-danger-text);\n}\n\n.dsh-td-ws-popover-banner-text {\n  flex: 1;\n  min-width: 0;\n}\n\n.dsh-td-ws-popover-banner-close {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: inherit;\n  font-size: 14px;\n  line-height: 1;\n  opacity: 0.75;\n}\n\n.dsh-td-ws-popover-banner-close:hover {\n  background: var(--td-hover);\n  opacity: 1;\n}\n\n.dsh-td-ws-popover-list {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  scrollbar-width: thin;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-item.is-single {\n  grid-template-columns: minmax(0, 1fr);\n}\n\n.dsh-td-ws-popover-foot {\n  flex: none;\n  padding: 6px;\n  border-top: 1px solid var(--td-line);\n  background: var(--td-surface);\n}\n\n.dsh-td-ws-create-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  min-height: 34px;\n  padding: 0 10px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  font-weight: 500;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-create-cta:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0 4px;\n}\n\n.dsh-td-ws-title {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.dsh-td-ws-search-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  color: var(--td-muted);\n  flex: none;\n}\n\n.dsh-td-ws-search-wrap > svg {\n  position: absolute;\n  left: 10px;\n  pointer-events: none;\n}\n\n.dsh-td-ws-search {\n  width: 100%;\n  height: 34px;\n  padding: 0 38px 0 32px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font: inherit;\n  font-size: 12.5px;\n}\n\ninput[type="search"].dsh-td-ws-search::-webkit-search-cancel-button,\ninput[type="search"].dsh-td-ws-search::-webkit-search-decoration {\n  -webkit-appearance: none;\n  appearance: none;\n}\n\n.dsh-td-sidebar input.dsh-td-ws-search:focus,\n.dsh-td-sidebar input.dsh-td-ws-search:focus-visible,\n.dsh-td-sidebar input.dsh-td-ws-rename:focus,\n.dsh-td-sidebar input.dsh-td-ws-rename:focus-visible,\n.dsh-td-floating-popover input.dsh-td-ws-rename:focus,\n.dsh-td-floating-popover input.dsh-td-ws-rename:focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: -1px;\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-search-kbd {\n  position: absolute;\n  right: 8px;\n  pointer-events: none;\n  padding: 1px 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 4px;\n  background: var(--td-surface);\n  color: var(--td-faint);\n  font: 500 10.5px/15px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-ws-search-clear {\n  position: absolute;\n  right: 5px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-search-clear:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-filter-chip {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  margin: 2px 0 6px;\n  padding: 4px 8px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 11px;\n}\n\n.dsh-td-ws-filter-chip > span {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-filter-chip button {\n  white-space: nowrap;\n  flex-shrink: 0;\n  padding: 1px 6px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-badge-ink);\n  font-size: 10.5px;\n}\n\n.dsh-td-association-source {\n  grid-column: 1 / -1;\n  padding: 0 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  overflow-wrap: anywhere;\n}\n\n.dsh-td-ws-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n  margin: 0 -2px;\n  padding: 2px 2px 14px;\n  scrollbar-width: thin;\n  scrollbar-color: var(--td-border-strong) transparent;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n@supports not (scrollbar-color: auto) {\n  .dsh-td-ws-scroll,\n  .dsh-td-ws-popover-list {\n    scrollbar-width: auto;\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar,\n  .dsh-td-ws-popover-list::-webkit-scrollbar {\n    width: 6px;\n    height: 6px;\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar-thumb,\n  .dsh-td-ws-popover-list::-webkit-scrollbar-thumb {\n    border-radius: 999px;\n    background: var(--td-border-strong);\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar-track,\n  .dsh-td-ws-popover-list::-webkit-scrollbar-track {\n    background: transparent;\n  }\n}\n\n.dsh-td-ws-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-section {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 30px;\n  padding: 0;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.03em;\n}\n\n.dsh-td-ws-section-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  min-block-size: 28px;\n  padding: 4px 6px 4px 4px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  letter-spacing: inherit;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-section-chevron {\n  display: inline-flex;\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle[aria-expanded="true"] .dsh-td-ws-section-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add {\n  margin-left: auto;\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  min-height: 26px;\n  padding: 2px 7px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  letter-spacing: 0;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add:hover {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-item {\n  position: relative;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 28px;\n  align-items: center;\n  gap: 2px;\n  margin-bottom: 2px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n}\n\n.dsh-td-ws-item:has(.is-active) {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n}\n\n.dsh-td-ws-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 36px;\n  min-width: 0;\n  padding: 7px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-row > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-row:hover {\n  background: var(--td-hover);\n}\n\n/* The active row carries weight and aria-current as well as a fill, so the state\n   survives a dark palette and a colour-blind reader. */\n.dsh-td-ws-row.is-active {\n  font-weight: 600;\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-row.is-active > svg {\n  color: inherit;\n}\n\n.dsh-td-ws-default-tag {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--td-badge-bg);\n  color: var(--td-badge-ink);\n  border: 1px solid var(--td-badge-border);\n  font-size: 10.5px;\n  font-weight: 600;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-unbound-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-hover);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-linked-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-dot {\n  flex: none;\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--td-border-strong);\n}\n\n.dsh-td-ws-row.is-active .dsh-td-ws-dot {\n  background: var(--td-accent);\n}\n\n.dsh-td-ws-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  overflow-wrap: anywhere;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.dsh-td-ws-session-title {\n  display: block;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-session-meta {\n  display: block;\n  margin-top: 1px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 400;\n  line-height: 1.35;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-ws-badge {\n  flex: none;\n  padding: 0 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 999px;\n  color: var(--td-faint);\n  font-size: 10px;\n  line-height: 15px;\n}\n\n.dsh-td-ws-menu-status {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-more {\n  width: 28px;\n  height: 30px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  font: inherit;\n  line-height: 1;\n  cursor: pointer;\n  opacity: 0;\n  transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-item:hover .dsh-td-ws-more,\n.dsh-td-ws-item:focus-within .dsh-td-ws-more,\n.dsh-td-ws-more:focus-visible,\n.dsh-td-ws-more[aria-expanded="true"] {\n  opacity: 1;\n}\n\n@media (hover: none) {\n  .dsh-td-ws-more {\n    opacity: 1;\n  }\n}\n\n.dsh-td-ws-more:hover,\n.dsh-td-ws-more[aria-expanded="true"] {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-menu {\n  min-width: 176px;\n  max-width: min(260px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-ws-menu button {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 30px;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-xs, 5px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-menu button:hover:not(:disabled) {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-menu button.is-danger {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-menu button.is-danger:hover:not(:disabled) {\n  background: var(--td-danger-tint);\n}\n\n.dsh-td-ws-menu button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-ws-sep {\n  border: 0;\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line);\n}\n\n.dsh-td-ws-note {\n  grid-column: 1 / -1;\n  padding: 6px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.5;\n  word-break: break-word;\n}\n\n.dsh-td-ws-note.is-error {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-note.is-toast {\n  padding: 3px 8px;\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-load-more {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 100%;\n  min-height: 28px;\n  min-block-size: 28px;\n  margin-top: 2px;\n  padding: 4px 8px;\n  border: 1px dashed var(--td-line);\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-load-more:hover {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-search-degraded {\n  padding: 4px 8px;\n  color: var(--td-faint);\n  font-size: 11px;\n  line-height: 1.4;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.dsh-td-ws-empty {\n  padding: 10px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n}\n\n.dsh-td-ws-empty-card {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin: 4px 0 6px;\n  padding: 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n}\n\n.dsh-td-ws-empty-text {\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-empty-cta {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  min-height: 32px;\n  padding: 0 10px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  font-weight: 500;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-empty-cta:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-subgroup {\n  margin-top: 4px;\n  padding-top: 4px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws-subgroup-toggle {\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.dsh-td-ws-subgroup-body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  margin-top: 2px;\n}\n\n.dsh-td-ws-rename {\n  min-width: 0;\n  width: 100%;\n  height: 34px;\n  padding: 0 6px;\n  border: 1px solid var(--td-accent);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: inherit;\n  font: inherit;\n}\n\n.dsh-td-canvas-rename-form {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 4px;\n}\n\n.dsh-td-canvas-rename-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.dsh-td-canvas-rename-actions button {\n  min-height: 30px;\n  padding: 4px 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-canvas-rename-actions button:first-child {\n  border-color: var(--td-accent);\n  color: var(--td-accent);\n}\n\n.dsh-td-canvas-rename-form small {\n  font-size: 11px;\n  line-height: 1.5;\n  color: var(--td-muted);\n}\n\n.dsh-td-canvas-rename-form [role="alert"] {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-watermark {\n  padding: 8px 8px 2px;\n  color: var(--td-faint);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n}\n\n.dsh-td-ws-hit {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  width: 100%;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-sm, 7px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.dsh-td-ws-hit:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-hit-title {\n  font-size: 11.5px;\n}\n\n.dsh-td-ws-hit-snippet {\n  color: var(--td-faint);\n  font-size: 10.5px;\n  line-height: 1.5;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n\n.dsh-td-ws-rail {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  margin: 6px auto;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-ws-rail:hover {\n  background: var(--td-hover);\n}\n\n/* Native <dialog>.showModal() boundary confirmations (replaces legacy unmodal .dsh-td-ws-dialog) */\ndialog.dsh-td-confirm-dialog {\n  width: min(420px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 20px 22px;\n  border: 1px solid var(--td-line);\n  border-radius: 12px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  box-shadow: var(--td-shadow);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-confirm-dialog[open] {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\ndialog.dsh-td-confirm-dialog:modal {\n  overscroll-behavior: contain;\n}\n\ndialog.dsh-td-confirm-dialog::backdrop {\n  overflow: hidden;\n  overscroll-behavior: contain;\n  background: rgba(24, 24, 27, 0.34);\n  backdrop-filter: blur(2px);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\ndialog.dsh-td-confirm-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-confirm-dialog :is(button, input):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-confirm-title {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 600;\n  line-height: 1.35;\n  letter-spacing: -0.015em;\n  color: var(--td-ink);\n}\n\n.dsh-td-confirm-body {\n  margin: 0;\n  color: var(--td-muted);\n  font-size: 13px;\n  line-height: 1.55;\n  word-break: break-word;\n}\n\n.dsh-td-confirm-list {\n  margin: 0;\n  padding: 8px 12px 8px 26px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-surface);\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.55;\n}\n\n.dsh-td-confirm-actions {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 8px;\n  margin-top: 6px;\n}\n\n.dsh-td-confirm-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-height: 34px;\n  padding: 0 14px;\n  border: 1px solid var(--td-border-strong);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font-family: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-confirm-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-confirm-btn.is-primary {\n  border-color: var(--td-accent);\n  background: var(--td-accent);\n  color: var(--td-on-accent);\n}\n\n.dsh-td-confirm-btn.is-primary:hover {\n  border-color: var(--td-accent-hover);\n  background: var(--td-accent-hover);\n}\n\n.dsh-td-confirm-btn.is-danger {\n  border-color: var(--td-danger-bg);\n  background: var(--td-danger-bg);\n  color: var(--td-on-danger);\n}\n\n.dsh-td-confirm-btn.is-danger:hover {\n  border-color: var(--td-danger);\n  background: var(--td-danger);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-chevron,\n  .dsh-td-sidebar-brand-btn,\n  .dsh-td-sidebar-icon,\n  .dsh-td-sidebar-return,\n  .dsh-td-ws-trigger,\n  .dsh-td-ws-trigger-chevron,\n  .dsh-td-ws-create-cta,\n  .dsh-td-ws-empty-cta,\n  .dsh-td-ws-section-toggle,\n  .dsh-td-ws-section-chevron,\n  .dsh-td-ws-section .dsh-td-ws-section-add,\n  .dsh-td-ws-menu button,\n  .dsh-td-ws-more,\n  .dsh-td-ws-load-more,\n  .dsh-td-ws-search-clear,\n  .dsh-td-confirm-btn,\n  .dsh-td-ws-row {\n    transition: none !important;\n  }\n}\n\n/* === Section 3: Welcome Notice Dialog === */\ndialog.dsh-td-welcome-dialog {\n  width: min(580px, calc(100vw - 40px));\n  max-height: calc(100vh - 40px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 28px;\n  border-radius: 16px;\n  border: 1px solid var(--dsw-alias-border-l2, #e5e2dc);\n  background: var(--dsw-alias-bg-elevated, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;\n}\n\ndialog.dsh-td-welcome-dialog::backdrop {\n  background: rgba(15, 23, 42, 0.42);\n  backdrop-filter: blur(3px);\n}\n\n.dsh-td-welcome-head {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n\n.dsh-td-welcome-head img {\n  border-radius: 9px;\n  flex: 0 0 auto;\n}\n\n.dsh-td-welcome-title {\n  margin: 0;\n  font-size: 20px;\n  font-weight: 600;\n  line-height: 28px;\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  outline: none;\n}\n\n.dsh-td-welcome-copy {\n  margin-top: 18px;\n  font-size: 14px;\n  line-height: 24px;\n  color: var(--dsw-alias-label-secondary, #52525b);\n}\n\n.dsh-td-welcome-copy p {\n  margin: 0;\n}\n\n.dsh-td-welcome-copy p + p {\n  margin-top: 12px;\n}\n\n.dsh-td-welcome-error {\n  margin: 14px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-state-error-primary, #dc2626);\n}\n\n.dsh-td-welcome-actions {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 24px;\n}\n\n.dsh-td-welcome-primary {\n  min-width: 120px;\n  height: 38px;\n  padding: 0 20px;\n  border: 0;\n  border-radius: 10px;\n  background: #1f5e4b;\n  color: #ffffff;\n  font-size: 14px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, opacity 140ms ease;\n}\n\n.dsh-td-welcome-primary:hover:not(:disabled) {\n  background: #17493a;\n}\n\n.dsh-td-welcome-primary:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n@media (max-width: 560px) {\n  dialog.dsh-td-welcome-dialog {\n    padding: 22px;\n  }\n\n  .dsh-td-welcome-primary {\n    width: 100%;\n  }\n}\n\n/* === Section 4: ADR-0014 Model Connection Launcher, Menu & Dialog === */\n.dsh-td-mc-launcher {\n  position: relative;\n  width: 100%;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  background: var(--td-accent, #1f5e4b);\n  color: var(--td-on-accent, #ffffff);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta:hover {\n  background: var(--td-accent-hover, #17493a);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  margin: 0 auto;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-border-strong, #cbc8bc);\n  border-radius: 6px;\n  background: var(--td-card, #ffffff);\n  color: var(--td-ink, #18181b);\n  font-size: 12.5px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  justify-content: center;\n  margin: 0 auto;\n  position: relative;\n}\n\n.dsh-td-mc-status-main {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n  flex: 1;\n}\n\n.dsh-td-mc-status-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-mc-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: var(--td-accent, #1f6e50);\n  flex: none;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail .dsh-td-mc-dot {\n  position: absolute;\n  top: 6px;\n  right: 6px;\n  width: 6px;\n  height: 6px;\n}\n\n.dsh-td-mc-micro {\n  flex: none;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n  font: 600 10px/14px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n/* Shared viewport-aware floating popover surface (portaled outside sidebar clipping columns;\n * theme --td-* tokens are shared via Section 2 blocks above) */\n.dsh-td-floating-popover {\n  position: fixed;\n  inset: auto;\n  margin: 0;\n  z-index: 1000;\n  box-sizing: border-box;\n  overflow: auto;\n  color: var(--td-ink);\n  background: var(--td-card);\n  border: 1px solid var(--td-line);\n  border-radius: 8px;\n  box-shadow: var(--td-shadow);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n}\n\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover,\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  color-scheme: dark;\n}\n\n.dsh-td-floating-popover * {\n  box-sizing: border-box;\n}\n\n.dsh-td-floating-popover button,\n.dsh-td-floating-popover input {\n  font: inherit;\n}\n\n.dsh-td-floating-popover button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-floating-popover :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-menu {\n  min-width: 224px;\n  max-width: min(280px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-mc-menu-head {\n  padding: 6px 8px;\n  border-bottom: 1px solid var(--td-line, #e4e2da);\n  margin-bottom: 4px;\n  color: var(--td-faint, #71717a);\n  font: 600 11px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-menu-left {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.dsh-td-mc-menu-sep {\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line, #e4e2da);\n}\n\n.dsh-td-mc-pill {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 4px;\n  font-size: 11px;\n  font-weight: 500;\n  background: var(--td-hover, #f2f1ec);\n  color: var(--td-faint, #71717a);\n}\n\n.dsh-td-mc-pill.is-ok {\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n}\n\n.dsh-td-mc-shortcut {\n  color: var(--td-faint, #71717a);\n  font: 500 11px/1 "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\ndialog.dsh-td-mc-dialog {\n  --mc-bg: #ffffff;\n  --mc-paper: #f6f5f0;\n  --mc-wash: #f2f1ec;\n  --mc-control: #ffffff;\n  --mc-control-hover: #f2f1ec;\n  --mc-line: #e4e2da;\n  --mc-line-strong: #cbc8bc;\n  --mc-ink: #18181b;\n  --mc-ink-muted: #52525b;\n  --mc-ink-faint: #71717a;\n  --mc-accent: #1f5e4b;\n  --mc-accent-hover: #17493a;\n  --mc-on-accent: #ffffff;\n  --mc-accent-tint: #eef5f2;\n  --mc-accent-line: #c6ddd4;\n  --mc-accent-text: #17493a;\n  --mc-ok: #1f6e50;\n  --mc-danger: #a62626;\n  --mc-danger-bg: #a62626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #fdf2f2;\n  --mc-danger-line: #e5b4b4;\n  --mc-danger-text: #7f1d1d;\n  --mc-danger-outline-bg: #ffffff;\n  --mc-danger-outline-hover: #fdf2f2;\n  --mc-track: #e9e7e0;\n  color-scheme: light;\n  width: min(504px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 24px;\n  border-radius: 12px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-bg);\n  color: var(--mc-ink);\n  box-shadow: 0 24px 64px rgba(24, 24, 27, 0.18);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(24, 24, 27, 0.30);\n  backdrop-filter: blur(2px);\n}\n\ndialog.dsh-td-mc-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-mc-dialog :is(button, input, select):focus-visible {\n  outline: 2px solid var(--mc-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-head {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.dsh-td-mc-head-brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\n.dsh-td-mc-head-brand img {\n  border-radius: 6px;\n  flex: none;\n}\n\n.dsh-td-mc-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 600;\n  line-height: 24px;\n  letter-spacing: -0.015em;\n  outline: none;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-sub {\n  margin: 6px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--mc-ink-muted);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover {\n  background: var(--mc-wash);\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-tabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  margin: 18px 0 16px;\n  padding: 4px;\n  border-radius: 8px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-wash);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  height: 32px;\n  padding: 0 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font: 500 13px/1 inherit;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"] {\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-weight: 600;\n  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);\n}\n\n.dsh-td-mc-tab-badge {\n  padding: 1px 5px;\n  border-radius: 4px;\n  border: 1px solid var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.dsh-td-mc-field {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-field-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-label {\n  display: block;\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-stored {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  font-weight: 500;\n  color: var(--mc-ok);\n}\n\n.dsh-td-mc-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n}\n\n.dsh-td-mc-input,\n.dsh-td-mc-select {\n  width: 100%;\n  height: 36px;\n  padding: 0 11px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font: 400 13px/20px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-mc-select {\n  font-family: inherit;\n}\n\n.dsh-td-mc-input.has-eye {\n  padding-right: 36px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye {\n  position: absolute;\n  right: 4px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye:hover {\n  color: var(--mc-ink);\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-help {\n  display: flex;\n  align-items: flex-start;\n  gap: 6px;\n  margin: 6px 0 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-help svg {\n  margin-top: 2px;\n  flex: none;\n  color: var(--mc-ink-faint);\n}\n\n.dsh-td-mc-adv {\n  margin-bottom: 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 6px;\n  background: var(--mc-paper);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  padding: 9px 11px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover {\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-adv-left {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.dsh-td-mc-adv-chevron {\n  transition: transform 140ms ease;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-chevron.is-open {\n  transform: rotate(90deg);\n}\n\n.dsh-td-mc-adv-summary {\n  font: 500 11.5px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-body {\n  padding: 11px;\n  border-top: 1px solid var(--mc-line);\n  background: var(--mc-control);\n  border-radius: 0 0 6px 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.dsh-td-mc-adv-label {\n  display: block;\n  margin-bottom: 4px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-note {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-paper);\n  color: var(--mc-ink-muted);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-note.is-ok {\n  border-color: var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n}\n\n.dsh-td-mc-note-left {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n}\n\n.dsh-td-mc-alert {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-confirm {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-progress {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-progress-text {\n  font-size: 12px;\n  color: var(--mc-ink-muted);\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-progress-track {\n  height: 3px;\n  width: 100%;\n  border-radius: 999px;\n  background: var(--mc-track);\n  overflow: hidden;\n}\n\n.dsh-td-mc-progress-bar {\n  height: 100%;\n  width: 42%;\n  border-radius: 999px;\n  background: var(--mc-accent);\n  animation: dshTdMcSlide 1.3s cubic-bezier(0.2, 0, 0, 1) infinite;\n}\n\n@keyframes dshTdMcSlide {\n  0% {\n    transform: translateX(-100%);\n  }\n  100% {\n    transform: translateX(260%);\n  }\n}\n\n.dsh-td-mc-card {\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-paper);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-card-title {\n  font-size: 13px;\n  font-weight: 600;\n  margin: 0 0 4px;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-card-copy {\n  font-size: 12px;\n  line-height: 19px;\n  color: var(--mc-ink-muted);\n  margin: 0;\n}\n\n.dsh-td-mc-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-control);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-link-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.dsh-td-mc-link-row .dsh-td-mc-input {\n  height: 32px;\n  font-size: 11.5px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  border-color: var(--mc-line-strong);\n}\n\n.dsh-td-mc-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 18px;\n  padding-top: 4px;\n}\n\n.dsh-td-mc-foot-left,\n.dsh-td-mc-foot-right {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  min-height: 36px;\n  padding: 0 14px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, border-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:hover:not(:disabled) {\n  background: var(--mc-control-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-sm {\n  min-height: 30px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary {\n  border-color: var(--mc-accent);\n  background: var(--mc-accent);\n  color: var(--mc-on-accent);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary:hover:not(:disabled) {\n  border-color: var(--mc-accent-hover);\n  background: var(--mc-accent-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger {\n  border-color: var(--mc-danger-bg);\n  background: var(--mc-danger-bg);\n  color: var(--mc-on-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline {\n  border-color: var(--mc-danger-line);\n  background: var(--mc-danger-outline-bg);\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline:hover:not(:disabled) {\n  border-color: var(--mc-danger);\n  background: var(--mc-danger-outline-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost {\n  padding: 6px 4px;\n  border: 0;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger {\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger:hover {\n  text-decoration: underline;\n}\n\n/* Dark theme modal token overrides MUST stay AFTER base rules in CSS cascade. */\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog {\n  --mc-bg: #202024;\n  --mc-paper: #18181b;\n  --mc-wash: #27272a;\n  --mc-control: #18181b;\n  --mc-control-hover: #27272a;\n  --mc-line: #2e2e32;\n  --mc-line-strong: #46464c;\n  --mc-ink: #f4f4f5;\n  --mc-ink-muted: #a1a1aa;\n  --mc-ink-faint: #a1a1aa;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #2e2e32;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #101720;\n  --mc-paper: #0a0f14;\n  --mc-wash: #16202c;\n  --mc-control: #16202c;\n  --mc-control-hover: #1e2b3b;\n  --mc-line: #233142;\n  --mc-line-strong: #33475e;\n  --mc-ink: #eef4f8;\n  --mc-ink-muted: #9fb0c3;\n  --mc-ink-faint: #73879c;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #233142;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #091527;\n  --mc-paper: #050c17;\n  --mc-wash: #0f2038;\n  --mc-control: #0f2038;\n  --mc-control-hover: #162b4a;\n  --mc-line: #1b3252;\n  --mc-line-strong: #2a4a73;\n  --mc-ink: #f1f6fb;\n  --mc-ink-muted: #9eb4cc;\n  --mc-ink-faint: #718aa8;\n  --mc-accent: #2ee68a;\n  --mc-accent-hover: #56f0a2;\n  --mc-on-accent: #03160f;\n  --mc-accent-tint: #0c2b26;\n  --mc-accent-line: #1d5e4b;\n  --mc-accent-text: #56f0a2;\n  --mc-ok: #2ee68a;\n  --mc-danger: #f87171;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2e1419;\n  --mc-danger-line: #632630;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2e1419;\n  --mc-danger-outline-hover: #3f1b22;\n  --mc-track: #1b3252;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-mc-cta,\n  .dsh-td-mc-status-btn,\n  .dsh-td-mc-menu-item,\n  .dsh-td-mc-close,\n  .dsh-td-mc-tab,\n  .dsh-td-mc-adv-chevron,\n  .dsh-td-mc-btn {\n    transition: none !important;\n  }\n\n  .dsh-td-mc-progress-bar {\n    animation: none !important;\n    width: 100%;\n    transform: none;\n    opacity: 0.5;\n  }\n}\n';
+  var client_default = '/* First-party Phytory host shell stylesheet (compiled into workbench/dsh/client.js).\n * Sections:\n *   1. Native workbench container\n *   2. Sidebar shell, workspace/session tree & 3-theme workbench palette\n *   3. Preview welcome notice dialog\n *   4. ADR-0014 Model Connection launcher, menu & dialog (light + dark cascade)\n */\n\n/* === Section 1: Native Workbench Container === */\n.dsh-td-native-workbench {\n  display: block;\n  width: 100%;\n  height: 100%;\n  min-height: 100%;\n  box-sizing: border-box;\n  background: #faf9f6;\n}\n\nhtml[data-platform="darwin"] .dsh-td-native-workbench {\n  padding-top: var(--dsh-frame-top-clearance, 0px);\n}\n\n.dsh-td-native-workbench-error {\n  margin: 24px;\n  padding: 16px;\n  border: 1px solid rgba(166, 38, 38, 0.25);\n  border-radius: 10px;\n  background: #fdf2f2;\n  color: #a62626;\n  font: 13px/1.6 "Geist", "SF Pro Text", system-ui, "PingFang SC", sans-serif;\n}\n\n/* === Section 2: Sidebar Shell, Workspace/Session Tree & Theme Tokens === */\n.dsh-td-sidebar,\n.dsh-td-ws,\n.dsh-td-floating-popover {\n  --td-surface: #faf9f6;\n  --td-card: #ffffff;\n  --td-hover: #f2f1ec;\n  --td-line: #e4e2da;\n  --td-border-strong: #cbc8bc;\n  --td-ink: #18181b;\n  --td-muted: #52525b;\n  --td-faint: #71717a;\n  --td-accent: #1f5e4b;\n  --td-accent-hover: #17493a;\n  --td-on-accent: #ffffff;\n  --td-selection: #eef5f2;\n  --td-badge-bg: #eef5f2;\n  --td-badge-ink: #17493a;\n  --td-badge-border: #c6ddd4;\n  --td-return-border: #c6ddd4;\n  --td-return-ink: #17493a;\n  --td-return-hover: #e2efe9;\n  --td-warn: #9a5b13;\n  --td-danger: #a62626;\n  --td-danger-bg: #a62626;\n  --td-on-danger: #ffffff;\n  --td-danger-tint: #fdf2f2;\n  --td-danger-line: #e5b4b4;\n  --td-danger-text: #7f1d1d;\n  --td-shadow: 0 12px 30px rgb(24 24 27 / 18%);\n}\n\n[data-ds-dark-theme] .dsh-td-sidebar,\n[data-ds-dark-theme] .dsh-td-ws,\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover {\n  --td-surface: var(--dsw-specific-sidebar-fill, #18181b);\n  --td-card: #202024;\n  --td-hover: #27272a;\n  --td-line: #2e2e32;\n  --td-border-strong: #46464c;\n  --td-ink: #f4f4f5;\n  --td-muted: #a1a1aa;\n  --td-faint: #8e8e96;\n  --td-accent: #7ec4ac;\n  --td-accent-hover: #9ad3bf;\n  --td-on-accent: #0f1f1a;\n  --td-selection: #1f2e29;\n  --td-badge-bg: #1f2e29;\n  --td-badge-ink: #7ec4ac;\n  --td-badge-border: #2d4a40;\n  --td-return-border: #2d4a40;\n  --td-return-ink: #7ec4ac;\n  --td-return-hover: #263b34;\n  --td-warn: #e5a93c;\n  --td-danger: #f87171;\n  --td-danger-bg: #ef6b6b;\n  --td-on-danger: #081016;\n  --td-danger-tint: #2b1518;\n  --td-danger-line: #5c262c;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 45%);\n}\n\nhtml[data-phytory-theme="archival-light"] {\n  color-scheme: light;\n  background-color: #faf9f6;\n}\n\nhtml[data-phytory-theme="precision-dark"] {\n  color-scheme: dark;\n  background-color: #0a0f14;\n}\n\nhtml[data-phytory-theme="command-dark"] {\n  color-scheme: dark;\n  background-color: #050c17;\n}\n\nbody[data-phytory-theme="archival-light"] {\n  --dsw-specific-sidebar-fill: #faf9f6;\n  --dsw-alias-bg-base: #faf9f6;\n  --dsw-alias-bg-layer-1: #ffffff;\n  --dsw-alias-border-l3: #e4e2da;\n  background-color: #faf9f6;\n  color: #18181b;\n}\n\nbody[data-phytory-theme="precision-dark"] {\n  --dsw-specific-sidebar-fill: #0a0f14;\n  --dsw-alias-bg-base: #0a0f14;\n  --dsw-alias-bg-layer-1: #101720;\n  --dsw-alias-border-l3: #233142;\n  background-color: #0a0f14;\n  color: #eef4f8;\n}\n\nbody[data-phytory-theme="command-dark"] {\n  --dsw-specific-sidebar-fill: #050c17;\n  --dsw-alias-bg-base: #050c17;\n  --dsw-alias-bg-layer-1: #091527;\n  --dsw-alias-border-l3: #1b3252;\n  background-color: #050c17;\n  color: #f1f6fb;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-sidebar,\n[data-phytory-theme="precision-dark"] .dsh-td-ws,\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover {\n  --td-surface: #0a0f14;\n  --td-card: #101720;\n  --td-hover: #16202c;\n  --td-line: #233142;\n  --td-border-strong: #33475e;\n  --td-ink: #eef4f8;\n  --td-muted: #9fb0c3;\n  --td-faint: #73879c;\n  --td-accent: #22c58b;\n  --td-accent-hover: #38d69d;\n  --td-on-accent: #04150f;\n  --td-selection: #122a24;\n  --td-badge-bg: #122a24;\n  --td-badge-ink: #38d69d;\n  --td-badge-border: #1f4f41;\n  --td-return-border: #1f4f41;\n  --td-return-ink: #38d69d;\n  --td-return-hover: #16372e;\n  --td-warn: #e5a93c;\n  --td-danger: #ef6b6b;\n  --td-danger-bg: #e55353;\n  --td-on-danger: #081016;\n  --td-danger-tint: #2b1518;\n  --td-danger-line: #5c262c;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 55%);\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-sidebar,\n[data-phytory-theme="command-dark"] .dsh-td-ws,\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  --td-surface: #050c17;\n  --td-card: #091527;\n  --td-hover: #0f2038;\n  --td-line: #1b3252;\n  --td-border-strong: #2a4a73;\n  --td-ink: #f1f6fb;\n  --td-muted: #9eb4cc;\n  --td-faint: #718aa8;\n  --td-accent: #2ee68a;\n  --td-accent-hover: #56f0a2;\n  --td-on-accent: #03160f;\n  --td-selection: #0c2b26;\n  --td-badge-bg: #0c2b26;\n  --td-badge-ink: #56f0a2;\n  --td-badge-border: #1d5e4b;\n  --td-return-border: #1d5e4b;\n  --td-return-ink: #56f0a2;\n  --td-return-hover: #123b33;\n  --td-warn: #f5b82e;\n  --td-danger: #f87171;\n  --td-danger-bg: #ef6b6b;\n  --td-on-danger: #050c17;\n  --td-danger-tint: #2e1419;\n  --td-danger-line: #632630;\n  --td-danger-text: #fca5a5;\n  --td-shadow: 0 12px 30px rgb(0 0 0 / 65%);\n}\n\n.dsh-td-sidebar {\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  min-width: 0;\n  color: var(--td-ink);\n  background: var(--td-surface);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n  padding: 0 12px;\n  border-right: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar *,\n.dsh-td-ws * {\n  box-sizing: border-box;\n}\n\n.dsh-td-sidebar [hidden],\n.dsh-td-ws [hidden] {\n  display: none !important;\n}\n\n.dsh-td-sidebar button,\n.dsh-td-sidebar input {\n  font: inherit;\n}\n\n.dsh-td-sidebar button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-sidebar button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-sidebar :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-sidebar svg {\n  flex: none;\n}\n\n.dsh-td-sidebar-brand {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 56px;\n}\n\n.dsh-td-sidebar-brand-btn,\n.dsh-td-sidebar-brand-identity {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  flex: 1;\n  min-width: 0;\n  padding: 4px 6px;\n  margin-left: -6px;\n  border: 0;\n  border-radius: 7px;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n}\n\n.dsh-td-sidebar-brand-btn {\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-brand-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-wordmark {\n  display: flex;\n  align-items: baseline;\n  gap: 7px;\n  font-size: 18px;\n  font-weight: 650;\n  letter-spacing: -0.6px;\n  flex: 1;\n  white-space: nowrap;\n}\n\n.dsh-td-sidebar-wordmark small {\n  font-size: 12px;\n  font-weight: 500;\n  letter-spacing: 0.08em;\n  color: var(--td-muted);\n}\n\n.dsh-td-sidebar-mark {\n  display: grid;\n  place-items: center;\n  width: 28px;\n  height: 28px;\n  color: var(--td-accent);\n}\n\n.dsh-td-sidebar-mark img {\n  display: block;\n  object-fit: contain;\n}\n\n.dsh-td-brand-mark {\n  --td-mark-bg: #faf9f6;\n  --td-mark-border: #e4e2da;\n  --td-mark-ink: #1f5e4b;\n  position: relative;\n  display: inline-grid;\n  place-items: center;\n  flex: none;\n}\n\n.dsh-td-brand-mark-light {\n  position: absolute;\n  inset: 0;\n  display: block;\n  object-fit: contain;\n  opacity: 0;\n}\n\n.dsh-td-brand-mark-dark {\n  display: block;\n}\n\n:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-light {\n  opacity: 1;\n}\n\n:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-dark {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark {\n  --td-mark-bg: #1f2e29;\n  --td-mark-border: #2d4a40;\n  --td-mark-ink: #7ec4ac;\n}\n\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #122a24;\n  --td-mark-border: #1f4f41;\n  --td-mark-ink: #22c58b;\n}\n\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark {\n  --td-mark-bg: #0c2b26;\n  --td-mark-border: #1d5e4b;\n  --td-mark-ink: #2ee68a;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-light,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-light,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-light {\n  display: none;\n}\n\n[data-ds-dark-theme] .dsh-td-brand-mark-dark,\n[data-phytory-theme="precision-dark"] .dsh-td-brand-mark-dark,\n[data-phytory-theme="command-dark"] .dsh-td-brand-mark-dark {\n  display: block;\n}\n\n.dsh-td-brand-mark-frame {\n  fill: var(--td-mark-bg);\n  stroke: var(--td-mark-border);\n  stroke-width: 1.2;\n}\n\n.dsh-td-brand-mark-glyph {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 2.5;\n  stroke-linecap: square;\n  stroke-linejoin: miter;\n}\n\n.dsh-td-brand-mark-twig {\n  fill: none;\n  stroke: var(--td-mark-ink);\n  stroke-width: 1.3;\n  stroke-linecap: round;\n}\n\n.dsh-td-brand-mark-leaf {\n  fill: var(--td-mark-ink);\n}\n\n.dsh-td-sidebar-icon {\n  display: grid;\n  place-items: center;\n  width: 32px;\n  height: 32px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-icon:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-return {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  margin: 2px 0 6px;\n  padding: 5px 10px;\n  border: 1px solid var(--td-return-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-return-ink);\n  font-size: 12.5px;\n  font-weight: 500;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-sidebar-return:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-sidebar-browser {\n  flex: 1;\n  min-height: 0;\n  margin-top: 12px;\n}\n\n.dsh-td-sidebar-foot {\n  flex: none;\n  padding: 10px 0 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-sidebar-disclosure {\n  max-height: 35vh;\n  overflow: auto;\n}\n\n.dsh-td-sidebar-disclosure > summary {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  list-style: none;\n  min-height: 36px;\n  padding: 6px 8px;\n  border-radius: 6px;\n  color: var(--td-muted);\n  cursor: pointer;\n}\n\n.dsh-td-sidebar-disclosure > summary:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-sidebar-disclosure > summary::-webkit-details-marker {\n  display: none;\n}\n\n.dsh-td-sidebar-disclosure > summary .dsh-td-chevron {\n  margin-left: auto;\n  display: flex;\n  transition: transform 140ms ease;\n}\n\n.dsh-td-sidebar-disclosure[open] > summary .dsh-td-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-sidebar-panel {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  width: 100%;\n  min-height: 36px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  text-align: left;\n}\n\n.dsh-td-sidebar-panel:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-sidebar-panel[aria-current="page"] {\n  background: var(--td-selection);\n  color: var(--td-accent);\n  font-weight: 600;\n}\n\n.dsh-td-sidebar-panel-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-domain-packs-dot {\n  flex: none;\n  width: 7px;\n  height: 7px;\n  margin-left: auto;\n  border-radius: 50%;\n  background: var(--td-warn);\n}\n\n.dsh-td-sidebar-account {\n  margin-top: 6px;\n}\n\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * {\n  width: 100% !important;\n  margin-left: 0 !important;\n  margin-right: 0 !important;\n}\n\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * > *,\n.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account [class*="triggerRow"] {\n  width: 100% !important;\n  margin-left: 0 !important;\n  margin-right: 0 !important;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-account {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed {\n  padding: 0 8px;\n  align-items: center;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand {\n  flex-direction: column;\n  gap: 6px;\n  padding: 14px 0;\n  min-height: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-brand-btn {\n  flex: none;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  padding: 4px;\n  margin-left: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-foot {\n  margin-top: auto;\n  width: 100%;\n  border: 0;\n}\n\n.dsh-td-sidebar.is-collapsed .dsh-td-sidebar-icon {\n  margin: 4px auto;\n}\n\n.dsh-td-sidebar-rail-actions {\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 2px;\n  width: 100%;\n  padding-top: 8px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  height: 100%;\n  min-height: 0;\n  color: var(--td-ink, inherit);\n  font-size: 13px;\n  line-height: 1.5;\n}\n\n.dsh-td-ws-switcher {\n  flex: none;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n}\n\n.dsh-td-ws-trigger {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  min-width: 0;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-trigger:hover,\n.dsh-td-ws-trigger[aria-expanded="true"] {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n}\n\n.dsh-td-ws-trigger > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-switcher[data-has-default="true"] .dsh-td-ws-trigger > svg {\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-trigger-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-trigger-chevron {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex: none;\n  color: var(--td-muted);\n  transform: rotate(90deg);\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-trigger[aria-expanded="true"] .dsh-td-ws-trigger-chevron {\n  transform: rotate(-90deg);\n}\n\n.dsh-td-floating-popover.dsh-td-ws-popover {\n  display: flex;\n  flex-direction: column;\n  overflow: hidden;\n  width: min(272px, calc(100vw - 16px));\n  max-width: min(320px, calc(100vw - 16px));\n  max-height: min(440px, calc(100vh - 24px));\n  padding: 0;\n}\n\n.dsh-td-ws-popover-banner {\n  flex: none;\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 8px 10px;\n  border-bottom: 1px solid var(--td-line);\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  line-height: 1.45;\n  word-break: break-word;\n}\n\n.dsh-td-ws-popover-banner.is-error {\n  border-bottom-color: var(--td-danger-line);\n  background: var(--td-danger-tint);\n  color: var(--td-danger-text);\n}\n\n.dsh-td-ws-popover-banner-text {\n  flex: 1;\n  min-width: 0;\n}\n\n.dsh-td-ws-popover-banner-close {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  color: inherit;\n  font-size: 14px;\n  line-height: 1;\n  opacity: 0.75;\n}\n\n.dsh-td-ws-popover-banner-close:hover {\n  background: var(--td-hover);\n  opacity: 1;\n}\n\n.dsh-td-ws-popover-list {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  scrollbar-width: thin;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-item.is-single {\n  grid-template-columns: minmax(0, 1fr);\n}\n\n.dsh-td-ws-popover-foot {\n  flex: none;\n  padding: 6px;\n  border-top: 1px solid var(--td-line);\n  background: var(--td-surface);\n}\n\n.dsh-td-ws-create-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  min-height: 34px;\n  padding: 0 10px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  font-weight: 500;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-create-cta:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0 4px;\n}\n\n.dsh-td-ws-title {\n  font-size: 12px;\n  font-weight: 600;\n}\n\n.dsh-td-ws-search-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n  color: var(--td-muted);\n  flex: none;\n}\n\n.dsh-td-ws-search-wrap > svg {\n  position: absolute;\n  left: 10px;\n  pointer-events: none;\n}\n\n.dsh-td-ws-search {\n  width: 100%;\n  height: 34px;\n  padding: 0 38px 0 32px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font: inherit;\n  font-size: 12.5px;\n}\n\ninput[type="search"].dsh-td-ws-search::-webkit-search-cancel-button,\ninput[type="search"].dsh-td-ws-search::-webkit-search-decoration {\n  -webkit-appearance: none;\n  appearance: none;\n}\n\n.dsh-td-sidebar input.dsh-td-ws-search:focus,\n.dsh-td-sidebar input.dsh-td-ws-search:focus-visible,\n.dsh-td-sidebar input.dsh-td-ws-rename:focus,\n.dsh-td-sidebar input.dsh-td-ws-rename:focus-visible,\n.dsh-td-floating-popover input.dsh-td-ws-rename:focus,\n.dsh-td-floating-popover input.dsh-td-ws-rename:focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: -1px;\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-search-kbd {\n  position: absolute;\n  right: 8px;\n  pointer-events: none;\n  padding: 1px 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 4px;\n  background: var(--td-surface);\n  color: var(--td-faint);\n  font: 500 10.5px/15px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-ws-search-clear {\n  position: absolute;\n  right: 5px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 24px;\n  height: 24px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-search-clear:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-filter-chip {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 6px;\n  margin: 2px 0 6px;\n  padding: 4px 8px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 11px;\n}\n\n.dsh-td-ws-filter-chip > span {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-ws-filter-chip button {\n  white-space: nowrap;\n  flex-shrink: 0;\n  padding: 1px 6px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-badge-ink);\n  font-size: 10.5px;\n}\n\n.dsh-td-association-source {\n  grid-column: 1 / -1;\n  padding: 0 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  overflow-wrap: anywhere;\n}\n\n.dsh-td-ws-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n  scrollbar-gutter: stable;\n  margin: 0 -2px;\n  padding: 2px 2px 14px;\n  scrollbar-width: thin;\n  scrollbar-color: var(--td-border-strong) transparent;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n@supports not (scrollbar-color: auto) {\n  .dsh-td-ws-scroll,\n  .dsh-td-ws-popover-list {\n    scrollbar-width: auto;\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar,\n  .dsh-td-ws-popover-list::-webkit-scrollbar {\n    width: 6px;\n    height: 6px;\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar-thumb,\n  .dsh-td-ws-popover-list::-webkit-scrollbar-thumb {\n    border-radius: 999px;\n    background: var(--td-border-strong);\n  }\n\n  .dsh-td-ws-scroll::-webkit-scrollbar-track,\n  .dsh-td-ws-popover-list::-webkit-scrollbar-track {\n    background: transparent;\n  }\n}\n\n.dsh-td-ws-group {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.dsh-td-ws-section {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-height: 30px;\n  padding: 0;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n  letter-spacing: 0.03em;\n}\n\n.dsh-td-ws-section-toggle {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 28px;\n  min-block-size: 28px;\n  padding: 4px 6px 4px 4px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  letter-spacing: inherit;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle:hover {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-section-chevron {\n  display: inline-flex;\n  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section-toggle[aria-expanded="true"] .dsh-td-ws-section-chevron {\n  transform: rotate(90deg);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add {\n  margin-left: auto;\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  min-height: 26px;\n  padding: 2px 7px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  letter-spacing: 0;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-section .dsh-td-ws-section-add:hover {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n  color: var(--td-badge-ink);\n}\n\n.dsh-td-ws-item {\n  position: relative;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 28px;\n  align-items: center;\n  gap: 2px;\n  margin-bottom: 2px;\n  border-radius: 7px;\n  border: 1px solid transparent;\n}\n\n.dsh-td-ws-item:has(.is-active) {\n  background: var(--td-selection);\n  border-color: var(--td-badge-border);\n}\n\n.dsh-td-ws-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 36px;\n  min-width: 0;\n  padding: 7px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-row > svg {\n  flex: none;\n  color: var(--td-muted);\n}\n\n.dsh-td-ws-row:hover {\n  background: var(--td-hover);\n}\n\n/* The active row carries weight and aria-current as well as a fill, so the state\n   survives a dark palette and a colour-blind reader. */\n.dsh-td-ws-row.is-active {\n  font-weight: 600;\n  color: var(--td-accent);\n}\n\n.dsh-td-ws-row.is-active > svg {\n  color: inherit;\n}\n\n.dsh-td-ws-default-tag {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--td-badge-bg);\n  color: var(--td-badge-ink);\n  border: 1px solid var(--td-badge-border);\n  font-size: 10.5px;\n  font-weight: 600;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-unbound-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-hover);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-linked-tag {\n  flex: none;\n  padding: 0 5px;\n  border-radius: 4px;\n  background: var(--td-card);\n  color: var(--td-muted);\n  border: 1px solid var(--td-line);\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.6;\n}\n\n.dsh-td-ws-dot {\n  flex: none;\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--td-border-strong);\n}\n\n.dsh-td-ws-row.is-active .dsh-td-ws-dot {\n  background: var(--td-accent);\n}\n\n.dsh-td-ws-label {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  overflow-wrap: anywhere;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-row[data-td-session-untitled="true"] .dsh-td-ws-label {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.dsh-td-ws-session-title {\n  display: block;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-session-meta {\n  display: block;\n  margin-top: 1px;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 400;\n  line-height: 1.35;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-ws-badge {\n  flex: none;\n  padding: 0 5px;\n  border: 1px solid var(--td-line);\n  border-radius: 999px;\n  color: var(--td-faint);\n  font-size: 10px;\n  line-height: 15px;\n}\n\n.dsh-td-ws-menu-status {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding: 4px 8px 5px;\n  color: var(--td-muted);\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-more {\n  width: 28px;\n  height: 30px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--td-muted);\n  font: inherit;\n  line-height: 1;\n  cursor: pointer;\n  opacity: 0;\n  transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-item:hover .dsh-td-ws-more,\n.dsh-td-ws-item:focus-within .dsh-td-ws-more,\n.dsh-td-ws-more:focus-visible,\n.dsh-td-ws-more[aria-expanded="true"] {\n  opacity: 1;\n}\n\n@media (hover: none) {\n  .dsh-td-ws-more {\n    opacity: 1;\n  }\n}\n\n.dsh-td-ws-more:hover,\n.dsh-td-ws-more[aria-expanded="true"] {\n  background: var(--td-hover);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-menu {\n  min-width: 176px;\n  max-width: min(260px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-ws-menu button {\n  display: flex;\n  align-items: center;\n  width: 100%;\n  min-height: 30px;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-xs, 5px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-menu button:hover:not(:disabled) {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-menu button.is-danger {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-menu button.is-danger:hover:not(:disabled) {\n  background: var(--td-danger-tint);\n}\n\n.dsh-td-ws-menu button:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.dsh-td-ws-sep {\n  border: 0;\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line);\n}\n\n.dsh-td-ws-note {\n  grid-column: 1 / -1;\n  padding: 6px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.5;\n  word-break: break-word;\n}\n\n.dsh-td-ws-note.is-error {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-note.is-toast {\n  padding: 3px 8px;\n  font-size: 11px;\n  line-height: 1.4;\n}\n\n.dsh-td-ws-load-more {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 100%;\n  min-height: 28px;\n  min-block-size: 28px;\n  margin-top: 2px;\n  padding: 4px 8px;\n  border: 1px dashed var(--td-line);\n  border-radius: 6px;\n  background: transparent;\n  color: var(--td-muted);\n  font-size: 11.5px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-load-more:hover {\n  background: var(--td-hover);\n  border-color: var(--td-border-strong);\n  color: var(--td-ink);\n}\n\n.dsh-td-ws-search-degraded {\n  padding: 4px 8px;\n  color: var(--td-faint);\n  font-size: 11px;\n  line-height: 1.4;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.dsh-td-ws-empty {\n  padding: 10px 8px;\n  color: var(--td-muted);\n  font-size: 12px;\n}\n\n.dsh-td-ws-empty-card {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  margin: 4px 0 6px;\n  padding: 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 7px;\n  background: var(--td-card);\n}\n\n.dsh-td-ws-empty-text {\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.45;\n}\n\n.dsh-td-ws-empty-cta {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  width: 100%;\n  min-height: 32px;\n  padding: 0 10px;\n  border: 1px solid var(--td-badge-border);\n  border-radius: 6px;\n  background: var(--td-selection);\n  color: var(--td-badge-ink);\n  font-size: 12px;\n  font-weight: 500;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-ws-empty-cta:hover {\n  background: var(--td-return-hover);\n  border-color: var(--td-accent);\n}\n\n.dsh-td-ws-subgroup {\n  margin-top: 4px;\n  padding-top: 4px;\n  border-top: 1px solid var(--td-line);\n}\n\n.dsh-td-ws-subgroup-toggle {\n  color: var(--td-muted);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.dsh-td-ws-subgroup-body {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  margin-top: 2px;\n}\n\n.dsh-td-ws-rename {\n  min-width: 0;\n  width: 100%;\n  height: 34px;\n  padding: 0 6px;\n  border: 1px solid var(--td-accent);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: inherit;\n  font: inherit;\n}\n\n.dsh-td-canvas-rename-form {\n  grid-column: 1 / -1;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n  padding: 4px;\n}\n\n.dsh-td-canvas-rename-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.dsh-td-canvas-rename-actions button {\n  min-height: 30px;\n  padding: 4px 10px;\n  border: 1px solid var(--td-line);\n  border-radius: 5px;\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-canvas-rename-actions button:first-child {\n  border-color: var(--td-accent);\n  color: var(--td-accent);\n}\n\n.dsh-td-canvas-rename-form small {\n  font-size: 11px;\n  line-height: 1.5;\n  color: var(--td-muted);\n}\n\n.dsh-td-canvas-rename-form [role="alert"] {\n  color: var(--td-danger);\n}\n\n.dsh-td-ws-watermark {\n  padding: 8px 8px 2px;\n  color: var(--td-faint);\n  font-size: 10.5px;\n  font-weight: 600;\n  letter-spacing: 0.04em;\n}\n\n.dsh-td-ws-hit {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  width: 100%;\n  padding: 5px 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-sm, 7px);\n  background: transparent;\n  color: inherit;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.dsh-td-ws-hit:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-ws-hit-title {\n  font-size: 11.5px;\n}\n\n.dsh-td-ws-hit-snippet {\n  color: var(--td-faint);\n  font-size: 10.5px;\n  line-height: 1.5;\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n\n.dsh-td-ws-rail {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  width: 36px;\n  height: 36px;\n  margin: 6px auto;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-ws-rail:hover {\n  background: var(--td-hover);\n}\n\n/* Native <dialog>.showModal() boundary confirmations (replaces legacy unmodal .dsh-td-ws-dialog) */\ndialog.dsh-td-confirm-dialog {\n  width: min(420px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 20px 22px;\n  border: 1px solid var(--td-line);\n  border-radius: 12px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  box-shadow: var(--td-shadow);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-confirm-dialog[open] {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\ndialog.dsh-td-confirm-dialog:modal {\n  overscroll-behavior: contain;\n}\n\ndialog.dsh-td-confirm-dialog::backdrop {\n  overflow: hidden;\n  overscroll-behavior: contain;\n  background: rgba(24, 24, 27, 0.34);\n  backdrop-filter: blur(2px);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-confirm-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\ndialog.dsh-td-confirm-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-confirm-dialog :is(button, input):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-confirm-title {\n  margin: 0;\n  font-size: 16px;\n  font-weight: 600;\n  line-height: 1.35;\n  letter-spacing: -0.015em;\n  color: var(--td-ink);\n}\n\n.dsh-td-confirm-body {\n  margin: 0;\n  color: var(--td-muted);\n  font-size: 13px;\n  line-height: 1.55;\n  word-break: break-word;\n}\n\n.dsh-td-confirm-list {\n  margin: 0;\n  padding: 8px 12px 8px 26px;\n  border: 1px solid var(--td-line);\n  border-radius: 6px;\n  background: var(--td-surface);\n  color: var(--td-muted);\n  font-size: 12px;\n  line-height: 1.55;\n}\n\n.dsh-td-confirm-actions {\n  display: flex;\n  flex-wrap: wrap;\n  justify-content: flex-end;\n  gap: 8px;\n  margin-top: 6px;\n}\n\n.dsh-td-confirm-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-height: 34px;\n  padding: 0 14px;\n  border: 1px solid var(--td-border-strong);\n  border-radius: 6px;\n  background: var(--td-card);\n  color: var(--td-ink);\n  font-family: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-confirm-btn:hover {\n  background: var(--td-hover);\n}\n\n.dsh-td-confirm-btn.is-primary {\n  border-color: var(--td-accent);\n  background: var(--td-accent);\n  color: var(--td-on-accent);\n}\n\n.dsh-td-confirm-btn.is-primary:hover {\n  border-color: var(--td-accent-hover);\n  background: var(--td-accent-hover);\n}\n\n.dsh-td-confirm-btn.is-danger {\n  border-color: var(--td-danger-bg);\n  background: var(--td-danger-bg);\n  color: var(--td-on-danger);\n}\n\n.dsh-td-confirm-btn.is-danger:hover {\n  border-color: var(--td-danger);\n  background: var(--td-danger);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-chevron,\n  .dsh-td-sidebar-brand-btn,\n  .dsh-td-sidebar-icon,\n  .dsh-td-sidebar-return,\n  .dsh-td-ws-trigger,\n  .dsh-td-ws-trigger-chevron,\n  .dsh-td-ws-create-cta,\n  .dsh-td-ws-empty-cta,\n  .dsh-td-ws-section-toggle,\n  .dsh-td-ws-section-chevron,\n  .dsh-td-ws-section .dsh-td-ws-section-add,\n  .dsh-td-ws-menu button,\n  .dsh-td-ws-more,\n  .dsh-td-ws-load-more,\n  .dsh-td-ws-search-clear,\n  .dsh-td-confirm-btn,\n  .dsh-td-ws-row {\n    transition: none !important;\n  }\n}\n\n/* === Section 3: Welcome Notice Dialog === */\ndialog.dsh-td-welcome-dialog {\n  width: min(580px, calc(100vw - 40px));\n  max-height: calc(100vh - 40px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 28px;\n  border-radius: 16px;\n  border: 1px solid var(--dsw-alias-border-l2, #e5e2dc);\n  background: var(--dsw-alias-bg-elevated, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);\n  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;\n}\n\ndialog.dsh-td-welcome-dialog::backdrop {\n  background: rgba(15, 23, 42, 0.42);\n  backdrop-filter: blur(3px);\n}\n\n.dsh-td-welcome-head {\n  display: flex;\n  align-items: center;\n  gap: 12px;\n}\n\n.dsh-td-welcome-head img {\n  border-radius: 9px;\n  flex: 0 0 auto;\n}\n\n.dsh-td-welcome-title {\n  margin: 0;\n  font-size: 20px;\n  font-weight: 600;\n  line-height: 28px;\n  color: var(--dsw-alias-label-primary, #1f1f24);\n  outline: none;\n}\n\n.dsh-td-welcome-copy {\n  margin-top: 18px;\n  font-size: 14px;\n  line-height: 24px;\n  color: var(--dsw-alias-label-secondary, #52525b);\n}\n\n.dsh-td-welcome-copy p {\n  margin: 0;\n}\n\n.dsh-td-welcome-copy p + p {\n  margin-top: 12px;\n}\n\n.dsh-td-welcome-error {\n  margin: 14px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-state-error-primary, #dc2626);\n}\n\n.dsh-td-welcome-actions {\n  display: flex;\n  justify-content: flex-end;\n  margin-top: 24px;\n}\n\n.dsh-td-welcome-primary {\n  min-width: 120px;\n  height: 38px;\n  padding: 0 20px;\n  border: 0;\n  border-radius: 10px;\n  background: #1f5e4b;\n  color: #ffffff;\n  font-size: 14px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, opacity 140ms ease;\n}\n\n.dsh-td-welcome-primary:hover:not(:disabled) {\n  background: #17493a;\n}\n\n.dsh-td-welcome-primary:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n@media (max-width: 560px) {\n  dialog.dsh-td-welcome-dialog {\n    padding: 22px;\n  }\n\n  .dsh-td-welcome-primary {\n    width: 100%;\n  }\n}\n\n/* === Section 4: ADR-0014 Model Connection Launcher, Menu & Dialog === */\n.dsh-td-mc-launcher {\n  position: relative;\n  width: 100%;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta {\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  background: var(--td-accent, #1f5e4b);\n  color: var(--td-on-accent, #ffffff);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta:hover {\n  background: var(--td-accent-hover, #17493a);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-cta.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  margin: 0 auto;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 36px;\n  padding: 0 10px;\n  border: 1px solid var(--td-border-strong, #cbc8bc);\n  border-radius: 6px;\n  background: var(--td-card, #ffffff);\n  color: var(--td-ink, #18181b);\n  font-size: 12.5px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail {\n  width: 36px;\n  height: 36px;\n  padding: 0;\n  justify-content: center;\n  margin: 0 auto;\n  position: relative;\n}\n\n.dsh-td-mc-status-main {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n  flex: 1;\n}\n\n.dsh-td-mc-status-label {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dsh-td-mc-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 50%;\n  background: var(--td-accent, #1f6e50);\n  flex: none;\n}\n\n.dsh-td-mc-launcher button.dsh-td-mc-status-btn.is-rail .dsh-td-mc-dot {\n  position: absolute;\n  top: 6px;\n  right: 6px;\n  width: 6px;\n  height: 6px;\n}\n\n.dsh-td-mc-micro {\n  flex: none;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n  font: 600 10px/14px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n/* Shared viewport-aware floating popover surface (portaled outside sidebar clipping columns;\n * theme --td-* tokens are shared via Section 2 blocks above) */\n.dsh-td-floating-popover {\n  position: fixed;\n  inset: auto;\n  margin: 0;\n  z-index: 1000;\n  box-sizing: border-box;\n  overflow: auto;\n  color: var(--td-ink);\n  background: var(--td-card);\n  border: 1px solid var(--td-line);\n  border-radius: 8px;\n  box-shadow: var(--td-shadow);\n  font: 13px/1.5 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;\n}\n\n[data-ds-dark-theme].dsh-td-floating-popover,\n[data-ds-dark-theme] .dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"].dsh-td-floating-popover,\n[data-phytory-theme="precision-dark"] .dsh-td-floating-popover,\n[data-phytory-theme="command-dark"].dsh-td-floating-popover,\n[data-phytory-theme="command-dark"] .dsh-td-floating-popover {\n  color-scheme: dark;\n}\n\n.dsh-td-floating-popover * {\n  box-sizing: border-box;\n}\n\n.dsh-td-floating-popover button,\n.dsh-td-floating-popover input {\n  font: inherit;\n}\n\n.dsh-td-floating-popover button {\n  color: inherit;\n  cursor: pointer;\n}\n\n.dsh-td-floating-popover :is(button, input, summary):focus-visible {\n  outline: 2px solid var(--td-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-menu {\n  min-width: 224px;\n  max-width: min(280px, calc(100vw - 16px));\n  padding: 4px;\n}\n\n.dsh-td-mc-menu-head {\n  padding: 6px 8px;\n  border-bottom: 1px solid var(--td-line, #e4e2da);\n  margin-bottom: 4px;\n  color: var(--td-faint, #71717a);\n  font: 600 11px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  min-height: 32px;\n  padding: 6px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  text-align: left;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\n.dsh-td-mc-menu button.dsh-td-mc-menu-item:hover {\n  background: var(--td-hover, #f2f1ec);\n}\n\n.dsh-td-mc-menu-left {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.dsh-td-mc-menu-sep {\n  height: 1px;\n  margin: 4px 2px;\n  background: var(--td-line, #e4e2da);\n}\n\n.dsh-td-mc-pill {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 4px;\n  font-size: 11px;\n  font-weight: 500;\n  background: var(--td-hover, #f2f1ec);\n  color: var(--td-faint, #71717a);\n}\n\n.dsh-td-mc-pill.is-ok {\n  background: var(--td-badge-bg, #eef5f2);\n  color: var(--td-badge-ink, #17493a);\n}\n\n.dsh-td-mc-shortcut {\n  color: var(--td-faint, #71717a);\n  font: 500 11px/1 "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n}\n\ndialog.dsh-td-mc-dialog {\n  --mc-bg: #ffffff;\n  --mc-paper: #f6f5f0;\n  --mc-wash: #f2f1ec;\n  --mc-control: #ffffff;\n  --mc-control-hover: #f2f1ec;\n  --mc-line: #e4e2da;\n  --mc-line-strong: #cbc8bc;\n  --mc-ink: #18181b;\n  --mc-ink-muted: #52525b;\n  --mc-ink-faint: #71717a;\n  --mc-accent: #1f5e4b;\n  --mc-accent-hover: #17493a;\n  --mc-on-accent: #ffffff;\n  --mc-accent-tint: #eef5f2;\n  --mc-accent-line: #c6ddd4;\n  --mc-accent-text: #17493a;\n  --mc-ok: #1f6e50;\n  --mc-danger: #a62626;\n  --mc-danger-bg: #a62626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #fdf2f2;\n  --mc-danger-line: #e5b4b4;\n  --mc-danger-text: #7f1d1d;\n  --mc-danger-outline-bg: #ffffff;\n  --mc-danger-outline-hover: #fdf2f2;\n  --mc-track: #e9e7e0;\n  color-scheme: light;\n  width: min(504px, calc(100vw - 32px));\n  max-height: calc(100vh - 32px);\n  overflow-y: auto;\n  box-sizing: border-box;\n  margin: auto;\n  padding: 24px;\n  border-radius: 12px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-bg);\n  color: var(--mc-ink);\n  box-shadow: 0 24px 64px rgba(24, 24, 27, 0.18);\n  font: 13px/1.55 "Geist", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;\n}\n\ndialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(24, 24, 27, 0.30);\n  backdrop-filter: blur(2px);\n}\n\ndialog.dsh-td-mc-dialog * {\n  box-sizing: border-box;\n}\n\ndialog.dsh-td-mc-dialog :is(button, input, select):focus-visible {\n  outline: 2px solid var(--mc-accent);\n  outline-offset: 2px;\n}\n\n.dsh-td-mc-head {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n}\n\n.dsh-td-mc-head-brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\n.dsh-td-mc-head-brand img {\n  border-radius: 6px;\n  flex: none;\n}\n\n.dsh-td-mc-title {\n  margin: 0;\n  font-size: 18px;\n  font-weight: 600;\n  line-height: 24px;\n  letter-spacing: -0.015em;\n  outline: none;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-sub {\n  margin: 6px 0 0;\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--mc-ink-muted);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n  flex: none;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-close:hover {\n  background: var(--mc-wash);\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-tabs {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n  margin: 18px 0 16px;\n  padding: 4px;\n  border-radius: 8px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-wash);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  height: 32px;\n  padding: 0 10px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-family: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 1;\n  cursor: pointer;\n  transition: background-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-tab[aria-selected="true"] {\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-weight: 600;\n  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);\n}\n\n.dsh-td-mc-tab-badge {\n  padding: 1px 5px;\n  border-radius: 4px;\n  border: 1px solid var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n  font-size: 10.5px;\n  font-weight: 600;\n}\n\n.dsh-td-mc-field {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-field-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-label {\n  display: block;\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-stored {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  font-size: 11.5px;\n  font-weight: 500;\n  color: var(--mc-ok);\n}\n\n.dsh-td-mc-input-wrap {\n  position: relative;\n  display: flex;\n  align-items: center;\n}\n\n.dsh-td-mc-input,\n.dsh-td-mc-select {\n  width: 100%;\n  height: 36px;\n  padding: 0 11px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font: 400 13px/20px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  font-variant-numeric: tabular-nums;\n}\n\n.dsh-td-mc-select {\n  font-family: inherit;\n}\n\n.dsh-td-mc-input.has-eye {\n  padding-right: 36px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye {\n  position: absolute;\n  right: 4px;\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 28px;\n  height: 28px;\n  padding: 0;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--mc-ink-faint);\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-eye:hover {\n  color: var(--mc-ink);\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-help {\n  display: flex;\n  align-items: flex-start;\n  gap: 6px;\n  margin: 6px 0 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-help svg {\n  margin-top: 2px;\n  flex: none;\n  color: var(--mc-ink-faint);\n}\n\n.dsh-td-mc-adv {\n  margin-bottom: 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 6px;\n  background: var(--mc-paper);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  width: 100%;\n  padding: 9px 11px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  font-size: 12.5px;\n  font-weight: 600;\n  text-align: left;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-adv-toggle:hover {\n  background: var(--mc-wash);\n}\n\n.dsh-td-mc-adv-left {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.dsh-td-mc-adv-chevron {\n  transition: transform 140ms ease;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-chevron.is-open {\n  transform: rotate(90deg);\n}\n\n.dsh-td-mc-adv-summary {\n  font: 500 11.5px/16px "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-adv-body {\n  padding: 11px;\n  border-top: 1px solid var(--mc-line);\n  background: var(--mc-control);\n  border-radius: 0 0 6px 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.dsh-td-mc-adv-label {\n  display: block;\n  margin-bottom: 4px;\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--mc-ink-muted);\n}\n\n.dsh-td-mc-note {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-line);\n  background: var(--mc-paper);\n  color: var(--mc-ink-muted);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-note.is-ok {\n  border-color: var(--mc-accent-line);\n  background: var(--mc-accent-tint);\n  color: var(--mc-accent-text);\n}\n\n.dsh-td-mc-note-left {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n}\n\n.dsh-td-mc-alert {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-confirm {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 14px;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--mc-danger-line);\n  background: var(--mc-danger-tint);\n  color: var(--mc-danger-text);\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.dsh-td-mc-progress {\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-progress-text {\n  font-size: 12px;\n  color: var(--mc-ink-muted);\n  margin-bottom: 6px;\n}\n\n.dsh-td-mc-progress-track {\n  height: 3px;\n  width: 100%;\n  border-radius: 999px;\n  background: var(--mc-track);\n  overflow: hidden;\n}\n\n.dsh-td-mc-progress-bar {\n  height: 100%;\n  width: 42%;\n  border-radius: 999px;\n  background: var(--mc-accent);\n  animation: dshTdMcSlide 1.3s cubic-bezier(0.2, 0, 0, 1) infinite;\n}\n\n@keyframes dshTdMcSlide {\n  0% {\n    transform: translateX(-100%);\n  }\n  100% {\n    transform: translateX(260%);\n  }\n}\n\n.dsh-td-mc-card {\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-paper);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-card-title {\n  font-size: 13px;\n  font-weight: 600;\n  margin: 0 0 4px;\n  color: var(--mc-ink);\n}\n\n.dsh-td-mc-card-copy {\n  font-size: 12px;\n  line-height: 19px;\n  color: var(--mc-ink-muted);\n  margin: 0;\n}\n\n.dsh-td-mc-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 12px 14px;\n  border: 1px solid var(--mc-line);\n  border-radius: 8px;\n  background: var(--mc-control);\n  margin-bottom: 14px;\n}\n\n.dsh-td-mc-link-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 10px;\n}\n\n.dsh-td-mc-link-row .dsh-td-mc-input {\n  height: 32px;\n  font-size: 11.5px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  border-color: var(--mc-line-strong);\n}\n\n.dsh-td-mc-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  margin-top: 18px;\n  padding-top: 4px;\n}\n\n.dsh-td-mc-foot-left,\n.dsh-td-mc-foot-right {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  min-height: 36px;\n  padding: 0 14px;\n  border: 1px solid var(--mc-line-strong);\n  border-radius: 6px;\n  background: var(--mc-control);\n  color: var(--mc-ink);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background-color 140ms ease, border-color 140ms ease;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:hover:not(:disabled) {\n  background: var(--mc-control-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-sm {\n  min-height: 30px;\n  padding: 0 10px;\n  font-size: 12px;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary {\n  border-color: var(--mc-accent);\n  background: var(--mc-accent);\n  color: var(--mc-on-accent);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-primary:hover:not(:disabled) {\n  border-color: var(--mc-accent-hover);\n  background: var(--mc-accent-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger {\n  border-color: var(--mc-danger-bg);\n  background: var(--mc-danger-bg);\n  color: var(--mc-on-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline {\n  border-color: var(--mc-danger-line);\n  background: var(--mc-danger-outline-bg);\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-btn.is-danger-outline:hover:not(:disabled) {\n  border-color: var(--mc-danger);\n  background: var(--mc-danger-outline-hover);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost {\n  padding: 6px 4px;\n  border: 0;\n  background: transparent;\n  color: var(--mc-ink-muted);\n  font-size: 13px;\n  font-weight: 500;\n  cursor: pointer;\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost:hover {\n  color: var(--mc-ink);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger {\n  color: var(--mc-danger);\n}\n\ndialog.dsh-td-mc-dialog button.dsh-td-mc-ghost.is-danger:hover {\n  text-decoration: underline;\n}\n\n/* Dark theme modal token overrides MUST stay AFTER base rules in CSS cascade. */\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog {\n  --mc-bg: #202024;\n  --mc-paper: #18181b;\n  --mc-wash: #27272a;\n  --mc-control: #18181b;\n  --mc-control-hover: #27272a;\n  --mc-line: #2e2e32;\n  --mc-line-strong: #46464c;\n  --mc-ink: #f4f4f5;\n  --mc-ink-muted: #a1a1aa;\n  --mc-ink-faint: #a1a1aa;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #2e2e32;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);\n}\n\n[data-ds-dark-theme] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #101720;\n  --mc-paper: #0a0f14;\n  --mc-wash: #16202c;\n  --mc-control: #16202c;\n  --mc-control-hover: #1e2b3b;\n  --mc-line: #233142;\n  --mc-line-strong: #33475e;\n  --mc-ink: #eef4f8;\n  --mc-ink-muted: #9fb0c3;\n  --mc-ink-faint: #73879c;\n  --mc-accent: #22c58b;\n  --mc-accent-hover: #38d69d;\n  --mc-on-accent: #04150f;\n  --mc-accent-tint: #122a24;\n  --mc-accent-line: #1f4f41;\n  --mc-accent-text: #38d69d;\n  --mc-ok: #22c58b;\n  --mc-danger: #ef6b6b;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2b1518;\n  --mc-danger-line: #5c262c;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2b1518;\n  --mc-danger-outline-hover: #3a1c20;\n  --mc-track: #233142;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);\n}\n\n[data-phytory-theme="precision-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(4, 8, 14, 0.62);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog {\n  --mc-bg: #091527;\n  --mc-paper: #050c17;\n  --mc-wash: #0f2038;\n  --mc-control: #0f2038;\n  --mc-control-hover: #162b4a;\n  --mc-line: #1b3252;\n  --mc-line-strong: #2a4a73;\n  --mc-ink: #f1f6fb;\n  --mc-ink-muted: #9eb4cc;\n  --mc-ink-faint: #718aa8;\n  --mc-accent: #2ee68a;\n  --mc-accent-hover: #56f0a2;\n  --mc-on-accent: #03160f;\n  --mc-accent-tint: #0c2b26;\n  --mc-accent-line: #1d5e4b;\n  --mc-accent-text: #56f0a2;\n  --mc-ok: #2ee68a;\n  --mc-danger: #f87171;\n  --mc-danger-bg: #dc2626;\n  --mc-on-danger: #ffffff;\n  --mc-danger-tint: #2e1419;\n  --mc-danger-line: #632630;\n  --mc-danger-text: #fca5a5;\n  --mc-danger-outline-bg: #2e1419;\n  --mc-danger-outline-hover: #3f1b22;\n  --mc-track: #1b3252;\n  color-scheme: dark;\n  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);\n}\n\n[data-phytory-theme="command-dark"] dialog.dsh-td-mc-dialog::backdrop {\n  background: rgba(2, 6, 14, 0.68);\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dsh-td-mc-cta,\n  .dsh-td-mc-status-btn,\n  .dsh-td-mc-menu-item,\n  .dsh-td-mc-close,\n  .dsh-td-mc-tab,\n  .dsh-td-mc-adv-chevron,\n  .dsh-td-mc-btn {\n    transition: none !important;\n  }\n\n  .dsh-td-mc-progress-bar {\n    animation: none !important;\n    width: 100%;\n    transform: none;\n    opacity: 0.5;\n  }\n}\n';
 
   // dsh/client-src/floating-popover.mjs
   var DEFAULT_POPOVER_OFFSET = 6;
@@ -394,8 +394,20 @@
     return { FloatingPopover };
   }
 
-  // dsh/client-src/host-bridge.mjs
-  var WORKBENCH_PANEL_ID = "native-workbench";
+  // dsh/client-src/sidebar-locale.mjs
+  var WB_NS = "dsh-thoughtdag-workbench";
+  var PHYTORY_THEME_KEY = "thoughtdag.workbench.theme";
+  var SIDEBAR_SECTIONS_KEY = "thoughtdag.sidebar.sections.v1";
+  var CANVAS_FOLD_LIMIT = 6;
+  var SESSION_PAGE_SIZE = 40;
+  var SIDEBAR_NOTE_DISMISS_MS = 3500;
+  var WELCOME_NOTICE_SETTINGS_NS = "ui-settings-general";
+  var WELCOME_NOTICE_ACK_FIELD = "welcomeNoticeVersion";
+  var WELCOME_NOTICE_VERSION = "2026-09-28.1";
+  var BRAND_DOC_TITLE = "Phytory 禾络";
+  var REBRAND_NAME_ZH = "禾络（Phytory）";
+  var REBRAND_NAME_EN = "Phytory";
+  var UPSTREAM_GENERIC_PRESET_NAME = "dsh 通用模式";
   var BUILTIN_PRESET_ZH = Object.freeze({
     standard: Object.freeze({
       name: "标准模式",
@@ -414,6 +426,673 @@
       description: "用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。"
     })
   });
+  var WORKBENCH_LOCALE_DICTS = Object.freeze({
+    zh: Object.freeze({
+      panel: "工作台",
+      workspaces: "工作区",
+      search: "搜索画布或会话",
+      clearSearch: "清除搜索",
+      navigation: "研究导航",
+      expand: "展开侧边栏",
+      collapse: "收起侧边栏",
+      home: "返回工作台",
+      tools: "工具与管理",
+      domainPacks: "领域包",
+      domainPacksAlertBoth: "{degraded} 个领域包异常，{missing} 个数据集槽位缺失",
+      domainPacksAlertDegraded: "{degraded} 个领域包降级或异常",
+      domainPacksAlertMissing: "{missing} 个领域包缺少数据集绑定",
+      domainPacksAlertGeneric: "领域包存在异常或缺失数据集",
+      domainPacksReadOnly: "当前处于只读状态，暂时无法打开领域包设置。",
+      manage: "工作区管理",
+      manageShort: "管理",
+      defaultBadge: "默认",
+      allWorkspaces: "全部工作区",
+      workspaceScope: "工作区视角",
+      workspaceFilter: "按工作区筛选",
+      createOrSelectWorkspace: "建立或选择本地工作区",
+      noWorkspacesYet: "尚未登记本地工作区，点击下方按钮建立或选择。",
+      closeNotice: "关闭提示",
+      unboundBadge: "未绑定",
+      unboundCanvases: "未绑定画布",
+      noWorkspaceCanvases: "当前工作区还没有画布",
+      createFirstCanvas: "新建第一张画布",
+      canvasLinkedBadge: "关联画布",
+      objects: "研究对象",
+      canvasTab: "画布",
+      sessionTab: "会话记录",
+      canvasSearch: "查找画布",
+      sessionSearch: "搜索会话标题或内容",
+      newCanvas: "新建画布",
+      newSession: "新会话",
+      newSessionAria: "新建会话",
+      noCanvasMatch: "没有匹配的画布",
+      saved: "已保存",
+      openInHostSession: "在宿主原会话中打开",
+      canvases: "画布",
+      corpus: "默认画布",
+      tutorialCanvas: "教程导览",
+      sessions: "会话",
+      noCanvases: "还没有画布",
+      noSessions: "没有可读会话",
+      untitledSession: "未命名会话",
+      titleSearchOnly: "当前仅按标题搜索",
+      noTitleMatch: "标题没有匹配。",
+      noTitleOrContentMatch: "标题与内容都没有匹配。",
+      expandAll: "展开全部",
+      collapseList: "收起",
+      loadMoreSessionsTemplate: "显示更多（剩余 {count} 条）",
+      timeBucketToday: "今天",
+      timeBucketYesterday: "昨天",
+      timeBucketEarlier: "更早",
+      activityFallback: "任务",
+      nativeWorkbenchLoadFailed: "工作台加载失败：{error}。确认 workbench/dist/workbench.mjs 已构建（cd workbench && npm run build）。",
+      contentSearchUnavailable: "宿主没有会话内容搜索接口",
+      contentSearchFailed: "会话内容搜索失败",
+      contentSearchHeading: "会话内容",
+      contentSearchHeadingCount: "会话内容 · {count}",
+      contentSearchHeadingCountMore: "会话内容 · {count}（宿主仅返回前几条）",
+      contentSearchErrorBanner: "内容搜索失败：{error}；这不代表没有匹配。",
+      contentSearchLoading: "搜索会话内容…",
+      contentSearchEmptyFilteredMore: "宿主返回的这批结果中没有关联会话；可换用更具体的关键词。",
+      contentSearchEmpty: "会话内容没有匹配。",
+      lifecycleArchivedCanvas: "已归档画布",
+      lifecycleDeletedCanvas: "原画布已删除",
+      lifecycleUnknownCanvas: "原画布不可确认",
+      hostMissingMethod: "宿主没有 {name}",
+      hostMissingSessionRename: "宿主没有会话重命名接口",
+      renameFailed: "重命名失败",
+      canvasBridgeUnavailable: "画布桥不可用",
+      canvasBridgeNotReady: "画布桥尚不可用",
+      operationIncomplete: "操作未完成；请查看工作台错误并重试。",
+      sessionPinnedOk: "已置顶。",
+      sessionUnpinnedOk: "已取消置顶。",
+      sessionArchivedOk: "已归档；从“已归档”里可以取消归档。",
+      sessionStoppedAndArchivedOk: "已中断 {count} 个任务并归档。",
+      sessionUnarchivedOk: "已取消归档。",
+      sessionForkedOk: "已分叉，并打开子会话。",
+      sessionIdCopiedOk: "已复制会话 ID：{prefix}…",
+      sessionIdCopyFailed: "复制失败；可手动选择会话 ID：{id}",
+      sessionLinkedOk: "已关联到画布；原会话和历史保留，未导入回合。",
+      sessionRenamedOk: "已重命名为「{title}」。",
+      associationSourceReference: " · 引用",
+      associationPendingStatus: " · 关联待修复；原会话保留，未重发。",
+      associationRepairing: "修复中…",
+      associationRepair: "修复关联",
+      sessionActionsAria: "{label} 的操作",
+      sessionMoreActionsAria: "{label} 的更多操作",
+      actionUnarchive: "取消归档",
+      actionPin: "置顶",
+      actionUnpin: "取消置顶",
+      actionRename: "重命名",
+      actionFork: "分叉",
+      actionLinkToCanvas: "关联到“{name}”",
+      currentCanvasFallback: "当前画布",
+      actionOpenEditableCanvasToLink: "打开可编辑画布后关联",
+      actionArchive: "归档",
+      actionCopySessionId: "复制会话 ID",
+      renameSessionAria: "重命名会话",
+      archivedBadge: "已归档",
+      archivedSectionCount: "已归档 ({count})",
+      pinnedSectionHeading: "置顶",
+      filterChipCanvasOnly: "仅看画布：{label}",
+      clearAction: "清除",
+      associationsLoadFailed: "关联记录无法读取：{error}。",
+      reloadAction: "重新读取",
+      associationsLoading: "读取关联会话…",
+      associationsEmpty: "此画布还没有关联会话。新研究执行会在这里出现；旧会话可在会话菜单中明确关联。",
+      deletedCanvasSessionsRetained: "原画布已删除；会话保留。停止运行中的任务仍需单独操作。",
+      sessionUnavailableInHost: "会话 {id} 未在宿主列表中，可能已不可用。",
+      canvasCreateFailed: "新建画布失败：{error}",
+      canvasNameEmptyError: "名称不能为空，请输入画布名称。",
+      canvasCreatedOk: "画布已创建。",
+      canvasRenamedOk: "画布名称已更新。",
+      canvasRenameSaveFailed: "名称未保存：{error}",
+      canvasTitleUnlockedOk: "已解锁自动命名，后续将随画布演进按需更新标题。",
+      canvasTitleUnlockFailed: "解锁自动命名失败：{error}",
+      canvasTitleRegeneratedOk: "已重新生成画布标题。",
+      canvasTitleRegenerateNoContent: "当前画布尚无实质节点内容，保持当前标题。",
+      canvasTitleRegenerateFailed: "重新生成画布标题失败：{error}",
+      canvasArchivedOk: "已归档画布；从“已归档”里可以取消归档。",
+      canvasUnarchivedOk: "已取消归档。",
+      canvasArchiveFailed: "归档画布失败：{error}",
+      canvasUnarchiveFailed: "取消归档画布失败：{error}",
+      canvasDeletedOk: "已删除画布「{name}」；已保存的对话会话与本地工作区文件不受影响。",
+      canvasDeleteFailed: "删除画布失败：{error}",
+      canvasSwitchFailed: "切换画布失败：{error}",
+      renameCanvasAria: "重命名画布",
+      savingName: "保存中…",
+      saveName: "保存名称",
+      cancelRename: "取消命名",
+      canvasCreatedKeepDefaultHint: "画布已创建；取消命名会保留默认名称。",
+      canvasTitleLockedTooltip: "{name}（已锁定自动命名，双击重命名）",
+      canvasMoreActionsAria: "{name} 的更多操作",
+      canvasActionsAria: "{name} 的操作",
+      canvasTitleLockedStatus: "标题已锁定 · 手动命名",
+      actionCanvasSessions: "关联会话",
+      actionRenameCanvas: "重命名画布",
+      actionRegenerateTitle: "重新生成标题",
+      actionUnlockTitle: "解锁自动命名",
+      actionDeleteEllipsis: "删除…",
+      archivedCanvasesCount: "已归档画布 ({count})",
+      workspaceOpenFailed: "打开工作区失败：{error}",
+      workspaceCreateNotReady: "当前工作台尚未就绪，暂时无法打开本地工作区创建窗口，请稍后重试。",
+      workspaceCreateReadOnly: "当前处于只读或切换状态，暂时无法打开本地工作区创建窗口。",
+      workspaceCreateFailed: "无法打开本地工作区创建窗口：{error}。请确认工作台已加载后重试。",
+      workspaceRenamedOk: "工作区已重命名为「{title}」。",
+      workspaceRenameFailed: "重命名工作区失败：{error}",
+      workspaceRemovedOk: "已移除工作区登记；本地目录、文件与历史会话均已保留。",
+      workspaceRemoveFailed: "移除工作区失败：{error}",
+      workspaceSetDefaultOk: "已将「{title}」设为默认工作区。",
+      workspaceSetDefaultFailed: "设置默认工作区失败：{error}。请确认本地服务正常后重试。",
+      renameWorkspaceAria: "重命名工作区",
+      workspaceMoreActionsAria: "{title} 的更多操作",
+      workspaceActionsAria: "{title} 的操作",
+      workspaceIsDefault: "已是默认工作区",
+      workspaceSetDefault: "设为默认工作区",
+      workspaceRemoveMenu: "移除工作区…",
+      confirmCancel: "取消",
+      confirmArchiveSessionTitle: "归档运行中的会话？",
+      confirmArchiveSessionBody: "「{title}」有 {count} 个任务正在运行，归档会先停止这些任务。",
+      confirmArchiveSessionConfirm: "停止任务并归档",
+      confirmRemoveWorkspaceTitle: "移除工作区登记？",
+      confirmRemoveWorkspaceBody: "仅将「{title}」从工作区列表移除，不会删除本地目录、文件或历史会话。",
+      confirmRemoveWorkspaceConfirm: "移除登记",
+      confirmDeleteCanvasTitle: "删除画布？",
+      confirmDeleteCanvasBody: "删除后，「{name}」中的节点与画布内容将无法恢复；底层已保存的对话会话与本地工作区文件不受影响。",
+      confirmDeleteCanvasConfirm: "删除画布",
+      welcomeTitle: "禾络（Phytory）预览版说明",
+      welcomeBody: "禾络（Phytory）目前仍处于预览阶段，空间思维画布、本地工作区真源与科研技能编排仍在持续打磨中，欢迎反馈问题与改进建议。\n\n本应用采用本地优先架构：工作区文档、思维画布与模型密钥均保存在本机隔离目录或系统凭证保险库中。随着版本迭代，部分界面与能力仍会持续演进并逐步趋于稳定。",
+      welcomeContinue: "继续",
+      welcomeError: "暂时无法保存确认状态，请重试。",
+      hbErrMissingSessionOrPreset: "缺少会话 ID 或目标 Agent preset",
+      hbErrPresetSwitchUnsupported: "当前宿主不支持切换空白会话 preset",
+      hbErrPresetSwitchFailed: "切换 Agent preset 失败",
+      hbErrForkUnsupported: "当前宿主不支持原生会话分叉",
+      hbErrStreamEventsHttp: "读取增量会话事件失败：HTTP {status}",
+      hbErrSubagentsListHttp: "读取子代理列表失败：HTTP {status}",
+      hbErrSubagentsDispatchHttp: "派发子代理失败：HTTP {status}",
+      hbErrSubagentsStatusHttp: "读取子代理状态失败：HTTP {status}",
+      hbErrSubagentsCancelHttp: "取消子代理失败：HTTP {status}",
+      hbErrMissingSessionId: "缺少会话 ID",
+      hbErrCancelSessionFailed: "取消会话失败",
+      hbErrCancelSessionUnsupported: "当前宿主会话不支持取消操作",
+      hbErrStopGenerationFailed: "停止生成失败",
+      hbErrStopGenerationUnsupported: "当前宿主不支持画布停止生成",
+      hbErrObserverReleased: "执行观察已释放",
+      hbErrPresetUnconfirmed: "无法确认目标 Agent preset（期望 {expected}）；问题未发送",
+      hbErrModelSwitchFailed: "切换模型失败（{provider}/{modelId}）：{error}",
+      hbErrUnknownError: "未知错误",
+      hbErrNoAttachments: "画布引用资料统一通过 @path 引用发送，不支持文件上传或 base64 图片附件",
+      hbErrResearchAdmitHttp: "研究任务未获执行接收：HTTP {status}",
+      hbErrApprovalObserverReleased: "审批观察已释放",
+      hbErrApprovalDecisionUnsupported: "不支持的审批决定",
+      hbErrApprovalExpired: "该审批已失效；请重新读取宿主记录",
+      hbErrQuestionObserverReleased: "提问观察已释放",
+      hbErrQuestionAnswerExpired: "该提问已过期或已提交；请重新读取宿主记录",
+      hbErrQuestionCancelExpired: "该提问已过期或已取消；请重新读取宿主记录",
+      hbErrWorkspacesUnavailable: "工作区列表不可用",
+      hbErrWorkspacePathRequired: "需要有效的工作区路径",
+      hbErrWorkspaceCreateUnsupported: "当前宿主不支持创建工作区",
+      hbErrWorkspaceCreateNoId: "工作区已创建，但宿主没有返回标识",
+      mcTriggerConnect: "登录 / 接入模型",
+      mcTriggerMagpie: "Magpie 已连接",
+      mcTriggerDeepSeek: "DeepSeek 已登录",
+      mcTriggerStatusLabel: "模型接入状态",
+      mcMenuMagpie: "管理 Magpie 网关",
+      mcMenuDeepSeek: "DeepSeek 账号",
+      mcMenuDeepSeekLogin: "登录 DeepSeek 账号",
+      mcMenuHostSettings: "宿主高级设置",
+      mcBadgeConnected: "已连接",
+      mcBadgeNotConnected: "未接入",
+      mcBadgeSignedIn: "已登录",
+      mcBadgeSignedOut: "未登录",
+      mcBadgeDefault: "默认",
+      mcTitle: "接入模型",
+      mcTitleManage: "管理模型接入",
+      mcSubtitle: "配置模型网关或登录账号即可在画布发起对话，密钥仅保存在本机凭证库。",
+      mcTabMagpie: "Magpie 网关",
+      mcTabDeepSeek: "DeepSeek 账号",
+      mcClose: "关闭",
+      mcApiUrlLabel: "API 地址",
+      mcApiUrlPlaceholder: "http://127.0.0.1:3425/v1 或 https://api.example.com/v1",
+      mcApiUrlHint: "支持本机 Magpie 网关或远端兼容接口地址",
+      mcApiKeyLabel: "Magpie 密钥",
+      mcApiKeyPlaceholder: "输入 Magpie API Key",
+      mcApiKeyStoredPlaceholder: "留空保持当前已保存密钥不变",
+      mcApiKeyStoredBadge: "已保存在本机凭证库",
+      mcApiKeyHint: "密钥经只写通道存入本机加密凭证库，不落浏览器存储、不回读明文。",
+      mcShowSecret: "显示密钥",
+      mcHideSecret: "隐藏密钥",
+      mcAdvancedTitle: "高级选项",
+      mcProtocolLabel: "接口协议",
+      mcProtoOpenAICompletions: "OpenAI 兼容（默认）",
+      mcProtoOpenAIResponses: "OpenAI Responses",
+      mcProtoAnthropic: "Anthropic Messages",
+      mcProtoShortOpenAICompletions: "OpenAI 兼容",
+      mcProtoShortOpenAIResponses: "OpenAI Responses",
+      mcProtoShortAnthropic: "Anthropic Messages",
+      mcAutoDiscoverShort: "自动拉取 /models",
+      mcManualModelsLabel: "手动模型 ID 兜底（逗号或换行分隔，自动拉取失败或需限定模型时填写）",
+      mcManualModelsPlaceholder: "例如：group/never-stuck, auto/glm-5.3",
+      mcInfoNote: "连接后将自动拉取可用模型列表，并保留已有模型调优参数。",
+      mcConnectedNote: "已同步模型列表，更新将按 ID 保留已有模型调优参数。",
+      mcRefreshModels: "重新拉取",
+      mcRefreshingModels: "拉取中…",
+      mcConnectingNote: "正在连接 Magpie 网关并拉取可用模型…",
+      mcLater: "稍后配置",
+      mcCancel: "取消",
+      mcConnectCta: "连接并拉取模型",
+      mcSaveCta: "保存并同步模型",
+      mcSavingCta: "连接中…",
+      mcDisconnect: "断开并清除",
+      mcDisconnectConfirm: "确认断开 Magpie 网关并移除对应凭证键？",
+      mcDisconnectProceed: "确认移除",
+      mcErrUrlRequired: "请输入有效的 http:// 或 https:// API 地址。",
+      mcErrKeyRequired: "首次接入请输入 Magpie API 密钥。",
+      mcErrKeyInvalid: "密钥格式无效：请勿包含空白字符、引号或 KEY=value 环境变量格式。",
+      mcErrSettingsUnavailable: "当前宿主未提供模型接入服务，请确认宿主已就绪。",
+      mcErrReadOnly: "当前部署配置为只读，无法保存模型网关配置。",
+      mcErrDiscoverPrefix: "自动拉取 /models 失败：",
+      mcErrDiscoverFallback: "可核对地址与密钥，或在「高级选项」中手动填入至少一个模型 ID 后保存。",
+      mcErrDiscoverEmpty: "网关未返回任何模型，请在「高级选项」中手动填入至少一个模型 ID 后保存。",
+      mcDsLoopbackTitle: "系统浏览器回环授权",
+      mcDsLoopbackBody: "将调用系统默认浏览器前往 DeepSeek 授权页；回调地址限定在本机回环端口，授权令牌加密存入本机凭证库，与 Magpie 网关共存互不覆盖。",
+      mcDsUnavailable: "当前宿主未启用 DeepSeek 账号登录服务。",
+      mcDsStatusLabel: "账号状态",
+      mcDsSignedInAs: "当前已登录：",
+      mcDsSignedOutText: "尚未登录 DeepSeek 账号",
+      mcDsStartCta: "前往浏览器登录 DeepSeek",
+      mcDsRetryCta: "重新登录 DeepSeek",
+      mcDsSignOutCta: "退出 DeepSeek 登录",
+      mcDsWaitingTitle: "正在等待浏览器完成授权…",
+      mcDsWaitingBody: "如系统浏览器未自动打开，可点击下方按钮或复制授权链接手动打开。",
+      mcDsOpenLink: "打开登录页",
+      mcDsCopyLink: "复制登录链接",
+      mcDsCopiedLink: "已复制",
+      mcDsCancelWait: "取消等待",
+      mcDsErrExpired: "登录授权已超时，请重新发起登录。",
+      mcDsErrNoResponse: "无法连接 DeepSeek 登录服务，请检查网络连接后重试。",
+      mcDsErrGeneric: "DeepSeek 登录失败，请重试。",
+      mcDsSignOutConfirm: "退出登录不会丢失本地画布与数据，随时可重新登录。确定退出？",
+      mcDsSignOutRunning: "当前仍有使用该账号运行的任务，退出可能会中断运行中的任务。确定退出？",
+      mcDsSignOutConfirmCta: "确认退出"
+    }),
+    en: Object.freeze({
+      panel: "Workbench",
+      workspaces: "Workspaces",
+      search: "Search canvases or sessions",
+      clearSearch: "Clear search",
+      navigation: "Research navigation",
+      expand: "Expand sidebar",
+      collapse: "Collapse sidebar",
+      home: "Back to workbench",
+      tools: "Tools and management",
+      domainPacks: "Domain Packs",
+      domainPacksAlertBoth: "{degraded} degraded pack(s), {missing} missing dataset binding(s)",
+      domainPacksAlertDegraded: "{degraded} degraded domain pack(s)",
+      domainPacksAlertMissing: "{missing} missing dataset binding(s)",
+      domainPacksAlertGeneric: "Domain packs have degraded items or missing datasets",
+      domainPacksReadOnly: "Cannot open Domain Packs settings while read-only.",
+      manage: "Workspace management",
+      manageShort: "Manage",
+      defaultBadge: "Default",
+      allWorkspaces: "All workspaces",
+      workspaceScope: "Workspace scope",
+      workspaceFilter: "Filter by workspace",
+      createOrSelectWorkspace: "Create or select local workspace",
+      noWorkspacesYet: "No local workspaces registered yet. Use the button below to add one.",
+      closeNotice: "Dismiss notice",
+      unboundBadge: "Unbound",
+      unboundCanvases: "Unbound canvases",
+      noWorkspaceCanvases: "No canvases in this workspace yet",
+      createFirstCanvas: "Create first canvas",
+      canvasLinkedBadge: "Canvas linked",
+      objects: "Research objects",
+      canvasTab: "Canvas",
+      sessionTab: "Session records",
+      canvasSearch: "Find a canvas",
+      sessionSearch: "Search session titles or content",
+      newCanvas: "New canvas",
+      newSession: "New session",
+      newSessionAria: "New session",
+      noCanvasMatch: "No matching canvas",
+      saved: "Saved",
+      openInHostSession: "Open in host chat",
+      canvases: "Canvases",
+      corpus: "Default canvas",
+      tutorialCanvas: "Guided tutorial",
+      sessions: "Sessions",
+      noCanvases: "No canvases yet",
+      noSessions: "No sessions",
+      untitledSession: "Untitled session",
+      titleSearchOnly: "Title search only",
+      noTitleMatch: "No matching titles.",
+      noTitleOrContentMatch: "No matching titles or content.",
+      expandAll: "Show all",
+      collapseList: "Show less",
+      loadMoreSessionsTemplate: "Show more ({count} remaining)",
+      timeBucketToday: "Today",
+      timeBucketYesterday: "Yesterday",
+      timeBucketEarlier: "Earlier",
+      activityFallback: "Task",
+      nativeWorkbenchLoadFailed: "Failed to load workbench: {error}. Verify workbench/dist/workbench.mjs is built (cd workbench && npm run build).",
+      contentSearchUnavailable: "Host session content search API is unavailable",
+      contentSearchFailed: "Session content search failed",
+      contentSearchHeading: "Session content",
+      contentSearchHeadingCount: "Session content · {count}",
+      contentSearchHeadingCountMore: "Session content · {count} (host returned top results only)",
+      contentSearchErrorBanner: "Content search failed: {error}. Matches may still exist.",
+      contentSearchLoading: "Searching session content…",
+      contentSearchEmptyFilteredMore: "No linked sessions in this result batch; try a more specific query.",
+      contentSearchEmpty: "No matching session content.",
+      lifecycleArchivedCanvas: "Archived canvas",
+      lifecycleDeletedCanvas: "Original canvas deleted",
+      lifecycleUnknownCanvas: "Original canvas unavailable",
+      hostMissingMethod: "Host does not expose {name}",
+      hostMissingSessionRename: "Host session rename API is unavailable",
+      renameFailed: "Rename failed",
+      canvasBridgeUnavailable: "Canvas bridge unavailable",
+      canvasBridgeNotReady: "Canvas bridge not ready yet",
+      operationIncomplete: "Operation did not complete; check workbench errors and retry.",
+      sessionPinnedOk: "Pinned.",
+      sessionUnpinnedOk: "Unpinned.",
+      sessionArchivedOk: "Archived. You can unarchive it under Archived.",
+      sessionStoppedAndArchivedOk: "Stopped {count} active task(s) and archived.",
+      sessionUnarchivedOk: "Unarchived.",
+      sessionForkedOk: "Forked and opened child session.",
+      sessionIdCopiedOk: "Copied session ID: {prefix}…",
+      sessionIdCopyFailed: "Copy failed; select session ID manually: {id}",
+      sessionLinkedOk: "Linked to canvas. The original session and its history remain unchanged.",
+      sessionRenamedOk: 'Renamed to "{title}".',
+      associationSourceReference: " · Reference",
+      associationPendingStatus: " · Link pending repair; original session preserved without resending.",
+      associationRepairing: "Repairing…",
+      associationRepair: "Repair link",
+      sessionActionsAria: "Actions for {label}",
+      sessionMoreActionsAria: "More actions for {label}",
+      actionUnarchive: "Unarchive",
+      actionPin: "Pin",
+      actionUnpin: "Unpin",
+      actionRename: "Rename",
+      actionFork: "Fork",
+      actionLinkToCanvas: 'Link to "{name}"',
+      currentCanvasFallback: "current canvas",
+      actionOpenEditableCanvasToLink: "Open an editable canvas to link",
+      actionArchive: "Archive",
+      actionCopySessionId: "Copy session ID",
+      renameSessionAria: "Rename session",
+      archivedBadge: "Archived",
+      archivedSectionCount: "Archived ({count})",
+      pinnedSectionHeading: "Pinned",
+      filterChipCanvasOnly: "Canvas only: {label}",
+      clearAction: "Clear",
+      associationsLoadFailed: "Unable to load linked sessions: {error}.",
+      reloadAction: "Retry",
+      associationsLoading: "Loading linked sessions…",
+      associationsEmpty: "No linked sessions for this canvas yet. New runs appear here automatically, or link existing sessions from the session menu.",
+      deletedCanvasSessionsRetained: "Original canvas was deleted; sessions remain intact. Stop any running tasks separately.",
+      sessionUnavailableInHost: "Session {id} is not in the host list and may no longer be available.",
+      canvasCreateFailed: "Failed to create canvas: {error}",
+      canvasNameEmptyError: "Name cannot be empty. Enter a canvas name.",
+      canvasCreatedOk: "Canvas created.",
+      canvasRenamedOk: "Canvas renamed.",
+      canvasRenameSaveFailed: "Failed to save name: {error}",
+      canvasTitleUnlockedOk: "Auto-naming unlocked; the title will update as the canvas evolves.",
+      canvasTitleUnlockFailed: "Failed to unlock auto-naming: {error}",
+      canvasTitleRegeneratedOk: "Canvas title regenerated.",
+      canvasTitleRegenerateNoContent: "Not enough node content yet; keeping the current title.",
+      canvasTitleRegenerateFailed: "Failed to regenerate canvas title: {error}",
+      canvasArchivedOk: "Canvas archived. You can unarchive it under Archived canvases.",
+      canvasUnarchivedOk: "Unarchived.",
+      canvasArchiveFailed: "Failed to archive canvas: {error}",
+      canvasUnarchiveFailed: "Failed to unarchive canvas: {error}",
+      canvasDeletedOk: 'Deleted canvas "{name}". Saved conversation sessions and local workspace files are unaffected.',
+      canvasDeleteFailed: "Failed to delete canvas: {error}",
+      canvasSwitchFailed: "Failed to switch canvas: {error}",
+      renameCanvasAria: "Rename canvas",
+      savingName: "Saving…",
+      saveName: "Save name",
+      cancelRename: "Cancel",
+      canvasCreatedKeepDefaultHint: "Canvas created; cancelling keeps the default name.",
+      canvasTitleLockedTooltip: "{name} (auto-naming locked; double-click to rename)",
+      canvasMoreActionsAria: "More actions for {name}",
+      canvasActionsAria: "Actions for {name}",
+      canvasTitleLockedStatus: "Title locked · Manual",
+      actionCanvasSessions: "Linked sessions",
+      actionRenameCanvas: "Rename canvas",
+      actionRegenerateTitle: "Regenerate title",
+      actionUnlockTitle: "Unlock auto-naming",
+      actionDeleteEllipsis: "Delete…",
+      archivedCanvasesCount: "Archived canvases ({count})",
+      workspaceOpenFailed: "Failed to open workspace: {error}",
+      workspaceCreateNotReady: "Workbench is not ready yet; unable to open workspace creation dialog. Please retry shortly.",
+      workspaceCreateReadOnly: "Cannot open workspace creation dialog while read-only or switching.",
+      workspaceCreateFailed: "Unable to open workspace creation dialog: {error}. Verify the workbench is loaded and retry.",
+      workspaceRenamedOk: 'Workspace renamed to "{title}".',
+      workspaceRenameFailed: "Failed to rename workspace: {error}",
+      workspaceRemovedOk: "Workspace removed from list. Local folders, files, and session history are preserved.",
+      workspaceRemoveFailed: "Failed to remove workspace: {error}",
+      workspaceSetDefaultOk: 'Set "{title}" as the default workspace.',
+      workspaceSetDefaultFailed: "Failed to set default workspace: {error}. Verify the local service is running and retry.",
+      renameWorkspaceAria: "Rename workspace",
+      workspaceMoreActionsAria: "More actions for {title}",
+      workspaceActionsAria: "Actions for {title}",
+      workspaceIsDefault: "Default workspace",
+      workspaceSetDefault: "Set as default workspace",
+      workspaceRemoveMenu: "Remove workspace…",
+      confirmCancel: "Cancel",
+      confirmArchiveSessionTitle: "Archive active session?",
+      confirmArchiveSessionBody: '"{title}" has {count} active task(s) running. Archiving will stop those tasks first.',
+      confirmArchiveSessionConfirm: "Stop tasks and archive",
+      confirmRemoveWorkspaceTitle: "Remove workspace?",
+      confirmRemoveWorkspaceBody: 'Removes "{title}" from your workspace list only. Local folders, files, and session history are preserved.',
+      confirmRemoveWorkspaceConfirm: "Remove workspace",
+      confirmDeleteCanvasTitle: "Delete canvas?",
+      confirmDeleteCanvasBody: 'Deleting "{name}" permanently removes its nodes and canvas layout. Saved conversation sessions and local workspace files are unaffected.',
+      confirmDeleteCanvasConfirm: "Delete canvas",
+      welcomeTitle: "Phytory Preview Notice",
+      welcomeBody: "Phytory (禾络) is currently in preview. The spatial canvas, local workspace truth store, and research skill workflows are under active refinement, and feedback is welcome.\n\nPhytory is local-first: your workspaces, canvases, and model credentials remain on this machine in isolated directories or the OS credential vault. Features and interfaces will continue to evolve as releases stabilize.",
+      welcomeContinue: "Continue",
+      welcomeError: "Unable to save acknowledgement right now. Please try again.",
+      hbErrMissingSessionOrPreset: "Missing session ID or target Agent preset",
+      hbErrPresetSwitchUnsupported: "Host does not support switching preset on an empty session",
+      hbErrPresetSwitchFailed: "Failed to switch Agent preset",
+      hbErrForkUnsupported: "Host does not support native session forking",
+      hbErrStreamEventsHttp: "Failed to fetch incremental session events: HTTP {status}",
+      hbErrSubagentsListHttp: "Failed to list subagents: HTTP {status}",
+      hbErrSubagentsDispatchHttp: "Failed to dispatch subagent: HTTP {status}",
+      hbErrSubagentsStatusHttp: "Failed to read subagent status: HTTP {status}",
+      hbErrSubagentsCancelHttp: "Failed to cancel subagent: HTTP {status}",
+      hbErrMissingSessionId: "Missing session ID",
+      hbErrCancelSessionFailed: "Failed to cancel session",
+      hbErrCancelSessionUnsupported: "Host session does not support cancellation",
+      hbErrStopGenerationFailed: "Failed to stop generation",
+      hbErrStopGenerationUnsupported: "Host does not support stopping canvas generation",
+      hbErrObserverReleased: "Execution observer has been released",
+      hbErrPresetUnconfirmed: "Unable to confirm target Agent preset (expected {expected}); prompt was not sent",
+      hbErrModelSwitchFailed: "Failed to switch model ({provider}/{modelId}): {error}",
+      hbErrUnknownError: "Unknown error",
+      hbErrNoAttachments: "Canvas references use @path syntax; file uploads and base64 image attachments are not supported",
+      hbErrResearchAdmitHttp: "Research task was not admitted for execution: HTTP {status}",
+      hbErrApprovalObserverReleased: "Approval observer has been released",
+      hbErrApprovalDecisionUnsupported: "Unsupported approval decision",
+      hbErrApprovalExpired: "Approval is no longer valid; reload host state",
+      hbErrQuestionObserverReleased: "Question observer has been released",
+      hbErrQuestionAnswerExpired: "Question has expired or was already submitted; reload host state",
+      hbErrQuestionCancelExpired: "Question has expired or was already cancelled; reload host state",
+      hbErrWorkspacesUnavailable: "Workspace list is unavailable",
+      hbErrWorkspacePathRequired: "A valid workspace path is required",
+      hbErrWorkspaceCreateUnsupported: "Host does not support creating workspaces",
+      hbErrWorkspaceCreateNoId: "Workspace was created, but the host did not return an ID",
+      mcTriggerConnect: "Sign in / Connect model",
+      mcTriggerMagpie: "Magpie connected",
+      mcTriggerDeepSeek: "DeepSeek signed in",
+      mcTriggerStatusLabel: "Model connection",
+      mcMenuMagpie: "Manage Magpie gateway",
+      mcMenuDeepSeek: "DeepSeek account",
+      mcMenuDeepSeekLogin: "Sign in with DeepSeek",
+      mcMenuHostSettings: "Host settings",
+      mcBadgeConnected: "Connected",
+      mcBadgeNotConnected: "Not set",
+      mcBadgeSignedIn: "Signed in",
+      mcBadgeSignedOut: "Signed out",
+      mcBadgeDefault: "Default",
+      mcTitle: "Connect Model",
+      mcTitleManage: "Manage Model Connection",
+      mcSubtitle: "Connect a model gateway or sign in to start canvas conversations. Secrets stay in the local vault.",
+      mcTabMagpie: "Magpie Gateway",
+      mcTabDeepSeek: "DeepSeek Account",
+      mcClose: "Close",
+      mcApiUrlLabel: "API Base URL",
+      mcApiUrlPlaceholder: "http://127.0.0.1:3425/v1 or https://api.example.com/v1",
+      mcApiUrlHint: "Supports local Magpie gateways and remote compatible endpoints",
+      mcApiKeyLabel: "Magpie API Key",
+      mcApiKeyPlaceholder: "Enter Magpie API Key",
+      mcApiKeyStoredPlaceholder: "Leave blank to keep stored key",
+      mcApiKeyStoredBadge: "Saved in local vault",
+      mcApiKeyHint: "Stored write-only in the local encrypted vault; never saved to browser storage or read back.",
+      mcShowSecret: "Show secret",
+      mcHideSecret: "Hide secret",
+      mcAdvancedTitle: "Advanced options",
+      mcProtocolLabel: "Wire protocol",
+      mcProtoOpenAICompletions: "OpenAI Compatible (default)",
+      mcProtoOpenAIResponses: "OpenAI Responses",
+      mcProtoAnthropic: "Anthropic Messages",
+      mcProtoShortOpenAICompletions: "OpenAI Compatible",
+      mcProtoShortOpenAIResponses: "OpenAI Responses",
+      mcProtoShortAnthropic: "Anthropic Messages",
+      mcAutoDiscoverShort: "Auto-fetch /models",
+      mcManualModelsLabel: "Manual model IDs fallback (comma or newline separated)",
+      mcManualModelsPlaceholder: "e.g. group/never-stuck, auto/glm-5.3",
+      mcInfoNote: "Available models are fetched automatically while preserving existing per-model tuning.",
+      mcConnectedNote: "Model list synced; updates merge by model ID to preserve existing overrides.",
+      mcRefreshModels: "Refresh models",
+      mcRefreshingModels: "Fetching…",
+      mcConnectingNote: "Connecting to Magpie gateway and discovering models…",
+      mcLater: "Configure later",
+      mcCancel: "Cancel",
+      mcConnectCta: "Connect & fetch models",
+      mcSaveCta: "Save & sync models",
+      mcSavingCta: "Connecting…",
+      mcDisconnect: "Disconnect & clear",
+      mcDisconnectConfirm: "Disconnect Magpie gateway and remove its stored credential?",
+      mcDisconnectProceed: "Remove",
+      mcErrUrlRequired: "Enter a valid http:// or https:// API base URL.",
+      mcErrKeyRequired: "Enter a Magpie API key for initial setup.",
+      mcErrKeyInvalid: "Invalid key format: avoid whitespace, quotes, or KEY=value syntax.",
+      mcErrSettingsUnavailable: "Host settings service is unavailable.",
+      mcErrReadOnly: "Host settings are read-only.",
+      mcErrDiscoverPrefix: "Failed to fetch /models: ",
+      mcErrDiscoverFallback: "Check the URL/key or enter at least one manual model ID under Advanced options.",
+      mcErrDiscoverEmpty: "No models returned by endpoint. Enter at least one manual model ID under Advanced options.",
+      mcDsLoopbackTitle: "System browser loopback OAuth",
+      mcDsLoopbackBody: "Opens your system browser to sign in with DeepSeek. Callback is restricted to loopback and the grant is stored in the local vault alongside Magpie.",
+      mcDsUnavailable: "DeepSeek account service is not enabled on this host.",
+      mcDsStatusLabel: "Account status",
+      mcDsSignedInAs: "Signed in as: ",
+      mcDsSignedOutText: "Not signed in to DeepSeek",
+      mcDsStartCta: "Sign in with DeepSeek in browser",
+      mcDsRetryCta: "Retry DeepSeek sign-in",
+      mcDsSignOutCta: "Sign out",
+      mcDsWaitingTitle: "Waiting for browser authorization…",
+      mcDsWaitingBody: "If your browser did not open automatically, open or copy the authorization link below.",
+      mcDsOpenLink: "Open sign-in page",
+      mcDsCopyLink: "Copy sign-in link",
+      mcDsCopiedLink: "Copied",
+      mcDsCancelWait: "Cancel",
+      mcDsErrExpired: "Sign-in timed out. Please try again.",
+      mcDsErrNoResponse: "Unable to reach DeepSeek sign-in service. Check your network and retry.",
+      mcDsErrGeneric: "DeepSeek sign-in failed. Please retry.",
+      mcDsSignOutConfirm: "Local canvases and data remain intact. Sign out of DeepSeek?",
+      mcDsSignOutRunning: "Active tasks using this account may be interrupted. Sign out now?",
+      mcDsSignOutConfirmCta: "Sign out"
+    })
+  });
+  function formatWorkbenchText(translate, key, params = {}) {
+    let text = String((typeof translate === "function" ? translate(key) : tWorkbench(key)) ?? "");
+    for (const [name, value] of Object.entries(params)) {
+      text = text.split(`{${name}}`).join(String(value ?? ""));
+    }
+    return text;
+  }
+  function tWorkbench(key, localeOrParams = "zh", params = null) {
+    const locale = typeof localeOrParams === "string" ? localeOrParams.toLowerCase().startsWith("en") ? "en" : "zh" : "zh";
+    const vars = typeof localeOrParams === "object" && localeOrParams !== null ? localeOrParams : params;
+    const raw = WORKBENCH_LOCALE_DICTS[locale]?.[key] ?? WORKBENCH_LOCALE_DICTS.zh[key] ?? key;
+    if (!vars) return raw;
+    return formatWorkbenchText(() => raw, key, vars);
+  }
+  function rebrandUpstreamLocaleDicts(localeService) {
+    const dicts = localeService?.dicts;
+    if (!dicts || typeof dicts.values !== "function") return false;
+    let changed = false;
+    for (const locales of dicts.values()) {
+      if (!locales || typeof locales.entries !== "function" || typeof locales.set !== "function") continue;
+      for (const [localeId, entries] of locales.entries()) {
+        if (!entries || typeof entries !== "object") continue;
+        const replacement = String(localeId).toLowerCase().startsWith("zh") ? REBRAND_NAME_ZH : REBRAND_NAME_EN;
+        let cloned = null;
+        for (const [key, val] of Object.entries(entries)) {
+          if (typeof val === "string" && /DeepSeek Harness/i.test(val)) {
+            if (!cloned) cloned = { ...entries };
+            cloned[key] = val.replace(/DeepSeek Harness/gi, replacement);
+          }
+        }
+        if (cloned) {
+          locales.set(localeId, cloned);
+          changed = true;
+        }
+      }
+    }
+    if (changed && typeof localeService?.publish === "function" && localeService?.snapshot?.active) {
+      localeService.publish(localeService.snapshot.active, false);
+    }
+    return changed;
+  }
+  function normalizeFsPath(value) {
+    return typeof value === "string" ? value.replaceAll("\\", "/").replace(/\/+$/, "") : "";
+  }
+  function cwdMatchesWorkspace(cwd, wsPath) {
+    const normCwd = normalizeFsPath(cwd);
+    const normWs = normalizeFsPath(wsPath);
+    if (!normCwd || !normWs) return false;
+    return normCwd === normWs || normCwd.startsWith(`${normWs}/`);
+  }
+  function formatLocalYmd(timestamp) {
+    if (typeof timestamp !== "number" || timestamp <= 0 || !Number.isFinite(timestamp)) return "";
+    const date = new Date(timestamp);
+    if (!Number.isFinite(date.getTime())) return "";
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+  function isSidebarSystemPath(rawPath) {
+    if (typeof rawPath !== "string" || rawPath.trim() === "") return false;
+    const normalized = normalizeFsPath(rawPath);
+    const lower = normalized.toLowerCase();
+    if (lower === "/tmp" || lower.startsWith("/tmp/") || lower === "/private/tmp" || lower.startsWith("/private/tmp/") || lower === "/var/folders" || lower.startsWith("/var/folders/") || lower === "/private/var/folders" || lower.startsWith("/private/var/folders/") || lower.includes("/temp/") || lower.endsWith("/temp")) {
+      return true;
+    }
+    const basename = normalized.split("/").filter(Boolean).at(-1) ?? "";
+    return /^phytory-verify-/i.test(basename) || /^tmp[-_]/i.test(basename);
+  }
+  function formatSidebarUntitledSessionMeta(session, { workspaces = [] } = {}) {
+    if (!session || typeof session !== "object") return "";
+    const timestamp = [session.updatedAt, session.createdAt, session.mtime].find(
+      (value) => typeof value === "number" && value > 0 && Number.isFinite(value)
+    );
+    const datePart = formatLocalYmd(timestamp);
+    const workspaceItems = Array.isArray(workspaces) ? workspaces : [];
+    const matchedWorkspace = workspaceItems.find((ws) => ws && (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(session.id) || session.cwd && cwdMatchesWorkspace(session.cwd, ws.path)));
+    const workspaceTitle = typeof matchedWorkspace?.title === "string" ? matchedWorkspace.title.trim() : "";
+    const cwdBasename = typeof session.cwd === "string" && !isSidebarSystemPath(session.cwd) ? normalizeFsPath(session.cwd).split("/").filter(Boolean).at(-1) ?? "" : "";
+    const contextPart = workspaceTitle || cwdBasename;
+    return [datePart, contextPart].filter(Boolean).join(" · ");
+  }
+
+  // dsh/client-src/host-bridge.mjs
+  var WORKBENCH_PANEL_ID = "native-workbench";
   var FALLBACK_PRESETS = Object.freeze([
     Object.freeze({
       id: "standard",
@@ -500,7 +1179,7 @@
     const builtin = BUILTIN_PRESET_ZH[id];
     const rawName = typeof item.name === "string" ? item.name.trim() : "";
     const rawDesc = typeof item.description === "string" ? item.description.trim() : "";
-    const useBuiltinName = Boolean(builtin) && (!rawName || rawName.toLowerCase() === id.toLowerCase() || rawName === "dsh 通用模式");
+    const useBuiltinName = Boolean(builtin) && (!rawName || rawName.toLowerCase() === id.toLowerCase() || rawName === UPSTREAM_GENERIC_PRESET_NAME);
     const useBuiltinDesc = Boolean(builtin) && !rawDesc;
     return {
       id,
@@ -688,8 +1367,14 @@
       getRemoteSkills = () => null,
       getRemoteFileRefs = () => null,
       fetchImpl = typeof fetch === "function" ? fetch : null,
+      tWorkbench: tWorkbench2 = null,
       workbenchPanelId = WORKBENCH_PANEL_ID
     } = adapter;
+    const translate = (key, params = {}) => {
+      const resolved = typeof tWorkbench2 === "function" ? tWorkbench2(key) : WORKBENCH_LOCALE_DICTS.zh[key];
+      const template = resolved && resolved !== key ? resolved : WORKBENCH_LOCALE_DICTS.zh[key] ?? key;
+      return formatWorkbenchText(() => template, key, params);
+    };
     let cachedDomainExtensions = null;
     let pendingDomainExtensions = null;
     const selectedPresetBySession = /* @__PURE__ */ new Map();
@@ -852,13 +1537,13 @@
       },
       selectPreset: async (sessionId, agentPreset) => {
         if (typeof sessionId !== "string" || !sessionId.trim() || typeof agentPreset !== "string" || !agentPreset.trim()) {
-          return { ok: false, error: "缺少会话 ID 或目标 Agent preset" };
+          return { ok: false, error: translate("hbErrMissingSessionOrPreset") };
         }
         const sid = sessionId.trim();
         const targetPreset = agentPreset.trim();
         const remotePresets = getRemotePresets();
         if (!remotePresets || typeof remotePresets.select !== "function") {
-          return { ok: false, error: "当前宿主不支持切换空白会话 preset" };
+          return { ok: false, error: translate("hbErrPresetSwitchUnsupported") };
         }
         try {
           const res = await remotePresets.select(sid, targetPreset);
@@ -868,14 +1553,14 @@
             return { ok: true, preset: resolved };
           }
           selectedPresetBySession.delete(sid);
-          return { ok: false, error: res?.error?.message ?? "切换 Agent preset 失败" };
+          return { ok: false, error: res?.error?.message ?? translate("hbErrPresetSwitchFailed") };
         } catch (error) {
           selectedPresetBySession.delete(sid);
           return { ok: false, error: error instanceof Error ? error.message : String(error) };
         }
       },
       fork: async (options) => {
-        if (typeof sessions?.fork !== "function") throw new Error("当前宿主不支持原生会话分叉");
+        if (typeof sessions?.fork !== "function") throw new Error(translate("hbErrForkUnsupported"));
         let createdId = null;
         const result = await sessions.fork({
           sessionId: options.sessionId,
@@ -916,7 +1601,7 @@
             nextSeq: since,
             totalTokens: 0,
             smartZone: "normal",
-            error: payload?.error ?? `读取增量会话事件失败：HTTP ${response.status}`
+            error: payload?.error ?? translate("hbErrStreamEventsHttp", { status: response.status })
           };
         }
         return { ok: true, ...payload };
@@ -925,7 +1610,7 @@
         list: async () => {
           const response = await fetchImpl("/thoughtdag/api/subagents", { method: "GET", credentials: "same-origin" });
           const payload = await response.json().catch(() => null);
-          if (!response.ok || !payload) throw new Error(payload?.error ?? `读取子代理列表失败：HTTP ${response.status}`);
+          if (!response.ok || !payload) throw new Error(payload?.error ?? translate("hbErrSubagentsListHttp", { status: response.status }));
           return payload;
         },
         dispatch: async (input) => {
@@ -937,7 +1622,7 @@
           });
           const payload = await response.json().catch(() => null);
           if (!response.ok || !payload) {
-            const err = new Error(payload?.error ?? `派发子代理失败：HTTP ${response.status}`);
+            const err = new Error(payload?.error ?? translate("hbErrSubagentsDispatchHttp", { status: response.status }));
             if (payload?.code) err.code = payload.code;
             throw err;
           }
@@ -949,7 +1634,7 @@
             credentials: "same-origin"
           });
           const payload = await response.json().catch(() => null);
-          if (!response.ok || !payload) throw new Error(payload?.error ?? `读取子代理状态失败：HTTP ${response.status}`);
+          if (!response.ok || !payload) throw new Error(payload?.error ?? translate("hbErrSubagentsStatusHttp", { status: response.status }));
           return payload;
         },
         cancel: async (jobId) => {
@@ -960,13 +1645,13 @@
             body: JSON.stringify({})
           });
           const payload = await response.json().catch(() => null);
-          if (!response.ok || !payload) return { ok: false, error: payload?.error ?? `取消子代理失败：HTTP ${response.status}` };
+          if (!response.ok || !payload) return { ok: false, error: payload?.error ?? translate("hbErrSubagentsCancelHttp", { status: response.status }) };
           return payload;
         }
       },
       cancel: async (sessionId) => {
         if (typeof sessionId !== "string" || !sessionId.trim()) {
-          return { ok: false, error: "缺少会话 ID" };
+          return { ok: false, error: translate("hbErrMissingSessionId") };
         }
         const sid = sessionId.trim();
         const remoteSession = getRemoteSession();
@@ -974,7 +1659,7 @@
           try {
             const res = await remoteSession.cancel({ sessionId: sid });
             if (res?.ok !== false) return { ok: true };
-            return { ok: false, error: res?.error?.message ?? "取消会话失败" };
+            return { ok: false, error: res?.error?.message ?? translate("hbErrCancelSessionFailed") };
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
@@ -984,11 +1669,11 @@
         try {
           const binding = await reference.ready;
           if (typeof binding.session?.cancel !== "function") {
-            return { ok: false, error: "当前宿主会话不支持取消操作" };
+            return { ok: false, error: translate("hbErrCancelSessionUnsupported") };
           }
           const res = await binding.session.cancel();
           if (res?.ok !== false) return { ok: true };
-          return { ok: false, error: res?.error?.message ?? "取消会话失败" };
+          return { ok: false, error: res?.error?.message ?? translate("hbErrCancelSessionFailed") };
         } catch (error) {
           return { ok: false, error: error instanceof Error ? error.message : String(error) };
         } finally {
@@ -1056,7 +1741,7 @@
                 try {
                   const res = await session.cancel();
                   if (res?.ok !== false) return { ok: true };
-                  return { ok: false, error: res?.error?.message ?? "停止生成失败" };
+                  return { ok: false, error: res?.error?.message ?? translate("hbErrStopGenerationFailed") };
                 } catch (error) {
                   return { ok: false, error: error instanceof Error ? error.message : String(error) };
                 }
@@ -1066,15 +1751,15 @@
                 try {
                   const res = await remoteSession.cancel({ sessionId });
                   if (res?.ok !== false) return { ok: true };
-                  return { ok: false, error: res?.error?.message ?? "停止生成失败" };
+                  return { ok: false, error: res?.error?.message ?? translate("hbErrStopGenerationFailed") };
                 } catch (error) {
                   return { ok: false, error: error instanceof Error ? error.message : String(error) };
                 }
               }
-              return { ok: false, error: "当前宿主不支持画布停止生成" };
+              return { ok: false, error: translate("hbErrStopGenerationUnsupported") };
             },
             submit: async (text, beforePrompt, task, materials = [], options = {}) => {
-              if (released) throw new Error("执行观察已释放");
+              if (released) throw new Error(translate("hbErrObserverReleased"));
               if (!options?.skipPresetCheck) {
                 const extState = cachedDomainExtensions ?? (task?.protocol ? await loadDomainExtensions() : null);
                 const expectedPreset = options?.agentPreset ?? resolvePresetForCreate({
@@ -1085,7 +1770,7 @@
                 const projectedPreset = session.projections.faceOf("agentPreset").getSnapshot();
                 const confirmedPreset = selectedPresetBySession.get(sessionId);
                 if (expectedPreset && projectedPreset !== expectedPreset && confirmedPreset !== expectedPreset) {
-                  throw new Error(`无法确认目标 Agent preset（期望 ${expectedPreset}）；问题未发送`);
+                  throw new Error(translate("hbErrPresetUnconfirmed", { expected: expectedPreset }));
                 }
                 if (confirmedPreset && projectedPreset === confirmedPreset) {
                   selectedPresetBySession.delete(sessionId);
@@ -1115,11 +1800,15 @@
                   ...requestedEffort ? { reasoningEffort: requestedEffort } : {}
                 });
                 if (!selected?.ok) {
-                  throw new Error(`切换模型失败（${provider}/${modelId}）：${selected?.error?.message ?? "未知错误"}`);
+                  throw new Error(translate("hbErrModelSwitchFailed", {
+                    provider,
+                    modelId,
+                    error: selected?.error?.message ?? translate("hbErrUnknownError")
+                  }));
                 }
               }
               if (Array.isArray(materials) && materials.length > 0) {
-                throw new Error("画布引用资料统一通过 @path 引用发送，不支持文件上传或 base64 图片附件");
+                throw new Error(translate("hbErrNoAttachments"));
               }
               const submission = session.beginSubmission({ text, mode: "queue", attachments: [] });
               try {
@@ -1136,7 +1825,7 @@
                     headers: { "content-type": "application/json" },
                     body: JSON.stringify({ ...admission, sessionId, requestId: submission.requestId })
                   });
-                  if (!response.ok) throw new Error(`研究任务未获执行接收：HTTP ${response.status}`);
+                  if (!response.ok) throw new Error(translate("hbErrResearchAdmitHttp", { status: response.status }));
                 } catch (error) {
                   submission.abandon();
                   throw error;
@@ -1151,20 +1840,20 @@
               return { accepted: false, rejected, error: result.error.message };
             },
             answerApproval: async (key, callId, decision) => {
-              if (released) throw new Error("审批观察已释放");
-              if (decision !== "allowed-once" && decision !== "rejected") throw new Error("不支持的审批决定");
+              if (released) throw new Error(translate("hbErrApprovalObserverReleased"));
+              if (decision !== "allowed-once" && decision !== "rejected") throw new Error(translate("hbErrApprovalDecisionUnsupported"));
               const interaction = pending();
               if (!interaction || interaction.kind !== "approval" || interaction.key !== key || interaction.callId !== callId || !interaction.answerable) {
-                throw new Error("该审批已失效；请重新读取宿主记录");
+                throw new Error(translate("hbErrApprovalExpired"));
               }
               await interaction.answer(decision);
             },
             answerQuestion: async (key, callId, answers) => {
-              if (released) throw new Error("提问观察已释放");
+              if (released) throw new Error(translate("hbErrQuestionObserverReleased"));
               const interaction = pending();
               const state = interaction?.getSnapshot?.();
               if (!interaction || interaction.kind !== "question" || interaction.sessionId !== sessionId || interaction.key !== key || interaction.callId !== callId || answeredQuestions.has(callId) || state?.closed || state?.state !== "open" || state?.channel !== "waterfall") {
-                throw new Error("该提问已过期或已提交；请重新读取宿主记录");
+                throw new Error(translate("hbErrQuestionAnswerExpired"));
               }
               answeredQuestions.add(callId);
               publish();
@@ -1177,11 +1866,11 @@
               }
             },
             cancelQuestion: async (key, callId) => {
-              if (released) throw new Error("提问观察已释放");
+              if (released) throw new Error(translate("hbErrQuestionObserverReleased"));
               const interaction = pending();
               const state = interaction?.getSnapshot?.();
               if (!interaction || interaction.kind !== "question" || interaction.sessionId !== sessionId || interaction.key !== key || interaction.callId !== callId || answeredQuestions.has(callId) || state?.closed || state?.state !== "open" || state?.channel !== "waterfall") {
-                throw new Error("该提问已过期或已取消；请重新读取宿主记录");
+                throw new Error(translate("hbErrQuestionCancelExpired"));
               }
               answeredQuestions.add(callId);
               publish();
@@ -1255,7 +1944,7 @@
     const researchMaterials = {
       listWorkspaces: () => {
         const snapshot = workspaces?.list?.getSnapshot?.();
-        if (!snapshot || snapshot.phase !== "ready" || snapshot.state === "error") throw new Error("工作区列表不可用");
+        if (!snapshot || snapshot.phase !== "ready" || snapshot.state === "error") throw new Error(translate("hbErrWorkspacesUnavailable"));
         return snapshot.items.map((item) => ({
           workspaceId: item.workspaceId,
           title: item.title,
@@ -1294,7 +1983,7 @@
       createWorkspace: async (input) => {
         const rawPath = typeof input === "string" ? input.trim() : typeof input?.path === "string" ? input.path.trim() : "";
         const rawTitle = typeof input === "object" && input && typeof input.title === "string" ? input.title.trim() : "";
-        if (!rawPath) throw new Error("需要有效的工作区路径");
+        if (!rawPath) throw new Error(translate("hbErrWorkspacePathRequired"));
         const snap = workspaces?.list?.getSnapshot?.();
         const existing = (snap?.items ?? []).find((item) => typeof item?.path === "string" && item.path === rawPath);
         if (existing?.workspaceId) {
@@ -1302,11 +1991,11 @@
           });
           return { workspaceId: existing.workspaceId, path: existing.path, title: existing.title, existed: true };
         }
-        if (typeof workspaces?.create !== "function") throw new Error("当前宿主不支持创建工作区");
+        if (typeof workspaces?.create !== "function") throw new Error(translate("hbErrWorkspaceCreateUnsupported"));
         const created = await Promise.resolve(workspaces.create({ path: rawPath }));
         const workspaceId = created?.workspaceId;
         if (typeof workspaceId !== "string" || !workspaceId) {
-          throw new Error("工作区已创建，但宿主没有返回标识");
+          throw new Error(translate("hbErrWorkspaceCreateNoId"));
         }
         if (rawTitle && typeof workspaces?.rename === "function" && created?.title !== rawTitle) {
           await Promise.resolve(workspaces.rename(workspaceId, rawTitle)).catch(() => {
@@ -2103,7 +2792,7 @@
     controller,
     BrandMark,
     FloatingPopover: ProvidedFloatingPopover = null,
-    tWorkbench = (k) => k,
+    tWorkbench: tWorkbench2 = (k) => k,
     env = {}
   }) {
     const h = React.createElement;
@@ -2165,7 +2854,7 @@
       onConnected,
       t
     }) => {
-      const translate = typeof t === "function" ? t : tWorkbench;
+      const translate = typeof t === "function" ? t : tWorkbench2;
       const mc = useModelConnection();
       const dialogRef = React.useRef(null);
       const titleRef = React.useRef(null);
@@ -2841,7 +3530,7 @@
       );
     };
     const PhytoryModelConnectionLauncher = ({ wide, settingsShortcut, openSettings, t }) => {
-      const translate = typeof t === "function" ? t : tWorkbench;
+      const translate = typeof t === "function" ? t : tWorkbench2;
       const mc = useModelConnection();
       const [menuOpen, setMenuOpen] = React.useState(false);
       const rootRef = React.useRef(null);
@@ -3032,316 +3721,7 @@
     };
   }
 
-  // dsh/client-src/sidebar-shell.mjs
-  var WB_NS = "dsh-thoughtdag-workbench";
-  var PHYTORY_THEME_KEY = "thoughtdag.workbench.theme";
-  var SIDEBAR_SECTIONS_KEY = "thoughtdag.sidebar.sections.v1";
-  var CANVAS_FOLD_LIMIT = 6;
-  var SESSION_PAGE_SIZE = 40;
-  var SIDEBAR_NOTE_DISMISS_MS = 3500;
-  var WELCOME_NOTICE_SETTINGS_NS = "ui-settings-general";
-  var WELCOME_NOTICE_ACK_FIELD = "welcomeNoticeVersion";
-  var WELCOME_NOTICE_VERSION = "2026-09-28.1";
-  var WORKBENCH_LOCALE_DICTS = Object.freeze({
-    zh: Object.freeze({
-      panel: "工作台",
-      workspaces: "工作区",
-      search: "搜索画布或会话",
-      clearSearch: "清除搜索",
-      navigation: "研究导航",
-      expand: "展开侧边栏",
-      collapse: "收起侧边栏",
-      home: "返回工作台",
-      tools: "工具与管理",
-      domainPacks: "领域包",
-      domainPacksAlertBoth: "{degraded} 个领域包异常，{missing} 个数据集槽位缺失",
-      domainPacksAlertDegraded: "{degraded} 个领域包降级或异常",
-      domainPacksAlertMissing: "{missing} 个领域包缺少数据集绑定",
-      domainPacksAlertGeneric: "领域包存在异常或缺失数据集",
-      domainPacksReadOnly: "当前处于只读状态，暂时无法打开领域包设置。",
-      manage: "工作区管理",
-      manageShort: "管理",
-      defaultBadge: "默认",
-      allWorkspaces: "全部工作区",
-      workspaceScope: "工作区视角",
-      workspaceFilter: "按工作区筛选",
-      createOrSelectWorkspace: "建立或选择本地工作区",
-      noWorkspacesYet: "尚未登记本地工作区，点击下方按钮建立或选择。",
-      closeNotice: "关闭提示",
-      unboundBadge: "未绑定",
-      unboundCanvases: "未绑定画布",
-      noWorkspaceCanvases: "当前工作区还没有画布",
-      createFirstCanvas: "新建第一张画布",
-      canvasLinkedBadge: "关联画布",
-      objects: "研究对象",
-      canvasTab: "画布",
-      sessionTab: "会话记录",
-      canvasSearch: "查找画布",
-      sessionSearch: "搜索会话标题或内容",
-      newCanvas: "新建画布",
-      newSession: "新会话",
-      noCanvasMatch: "没有匹配的画布",
-      saved: "已保存",
-      openInHostSession: "在宿主原会话中打开",
-      canvases: "画布",
-      corpus: "默认画布",
-      tutorialCanvas: "教程导览",
-      sessions: "会话",
-      noCanvases: "还没有画布",
-      noSessions: "没有可读会话",
-      untitledSession: "未命名会话",
-      titleSearchOnly: "当前仅按标题搜索",
-      noTitleMatch: "标题没有匹配。",
-      expandAll: "展开全部",
-      collapseList: "收起",
-      loadMoreSessionsTemplate: "显示更多（剩余 {count} 条）",
-      confirmCancel: "取消",
-      confirmArchiveSessionTitle: "归档运行中的会话？",
-      confirmArchiveSessionBody: "「{title}」有 {count} 个任务正在运行，归档会先停止这些任务。",
-      confirmArchiveSessionConfirm: "停止任务并归档",
-      confirmRemoveWorkspaceTitle: "移除工作区登记？",
-      confirmRemoveWorkspaceBody: "仅将「{title}」从工作区列表移除，不会删除本地目录、文件或历史会话。",
-      confirmRemoveWorkspaceConfirm: "移除登记",
-      confirmDeleteCanvasTitle: "删除画布？",
-      confirmDeleteCanvasBody: "删除后，「{name}」中的节点与画布内容将无法恢复；底层已保存的对话会话与本地工作区文件不受影响。",
-      confirmDeleteCanvasConfirm: "删除画布",
-      welcomeTitle: "禾络（Phytory）预览版说明",
-      welcomeBody: "禾络（Phytory）目前仍处于预览阶段，空间思维画布、本地工作区真源与科研技能编排仍在持续打磨中，欢迎反馈问题与改进建议。\n\n本应用采用本地优先架构：工作区文档、思维画布与模型密钥均保存在本机隔离目录或系统凭证保险库中。随着版本迭代，部分界面与能力仍会持续演进并逐步趋于稳定。",
-      welcomeContinue: "继续",
-      welcomeError: "暂时无法保存确认状态，请重试。",
-      mcTriggerConnect: "登录 / 接入模型",
-      mcTriggerMagpie: "Magpie 已连接",
-      mcTriggerDeepSeek: "DeepSeek 已登录",
-      mcTriggerStatusLabel: "模型接入状态",
-      mcMenuMagpie: "管理 Magpie 网关",
-      mcMenuDeepSeek: "DeepSeek 账号",
-      mcMenuDeepSeekLogin: "登录 DeepSeek 账号",
-      mcMenuHostSettings: "宿主高级设置",
-      mcBadgeConnected: "已连接",
-      mcBadgeNotConnected: "未接入",
-      mcBadgeSignedIn: "已登录",
-      mcBadgeSignedOut: "未登录",
-      mcBadgeDefault: "默认",
-      mcTitle: "接入模型",
-      mcTitleManage: "管理模型接入",
-      mcSubtitle: "配置模型网关或登录账号即可在画布发起对话，密钥仅保存在本机凭证库。",
-      mcTabMagpie: "Magpie 网关",
-      mcTabDeepSeek: "DeepSeek 账号",
-      mcClose: "关闭",
-      mcApiUrlLabel: "API 地址",
-      mcApiUrlPlaceholder: "http://127.0.0.1:3425/v1 或 https://api.example.com/v1",
-      mcApiUrlHint: "支持本机 Magpie 网关或远端兼容接口地址",
-      mcApiKeyLabel: "Magpie 密钥",
-      mcApiKeyPlaceholder: "输入 Magpie API Key",
-      mcApiKeyStoredPlaceholder: "留空保持当前已保存密钥不变",
-      mcApiKeyStoredBadge: "已保存在本机凭证库",
-      mcApiKeyHint: "密钥经只写通道存入本机加密凭证库，不落浏览器存储、不回读明文。",
-      mcShowSecret: "显示密钥",
-      mcHideSecret: "隐藏密钥",
-      mcAdvancedTitle: "高级选项",
-      mcProtocolLabel: "接口协议",
-      mcProtoOpenAICompletions: "OpenAI 兼容（默认）",
-      mcProtoOpenAIResponses: "OpenAI Responses",
-      mcProtoAnthropic: "Anthropic Messages",
-      mcProtoShortOpenAICompletions: "OpenAI 兼容",
-      mcProtoShortOpenAIResponses: "OpenAI Responses",
-      mcProtoShortAnthropic: "Anthropic Messages",
-      mcAutoDiscoverShort: "自动拉取 /models",
-      mcManualModelsLabel: "手动模型 ID 兜底（逗号或换行分隔，自动拉取失败或需限定模型时填写）",
-      mcManualModelsPlaceholder: "例如：group/never-stuck, auto/glm-5.3",
-      mcInfoNote: "连接后将自动拉取可用模型列表，并保留已有模型调优参数。",
-      mcConnectedNote: "已同步模型列表，更新将按 ID 保留已有模型调优参数。",
-      mcRefreshModels: "重新拉取",
-      mcRefreshingModels: "拉取中…",
-      mcConnectingNote: "正在连接 Magpie 网关并拉取可用模型…",
-      mcLater: "稍后配置",
-      mcCancel: "取消",
-      mcConnectCta: "连接并拉取模型",
-      mcSaveCta: "保存并同步模型",
-      mcSavingCta: "连接中…",
-      mcDisconnect: "断开并清除",
-      mcDisconnectConfirm: "确认断开 Magpie 网关并移除对应凭证键？",
-      mcDisconnectProceed: "确认移除",
-      mcErrUrlRequired: "请输入有效的 http:// 或 https:// API 地址。",
-      mcErrKeyRequired: "首次接入请输入 Magpie API 密钥。",
-      mcErrKeyInvalid: "密钥格式无效：请勿包含空白字符、引号或 KEY=value 环境变量格式。",
-      mcErrSettingsUnavailable: "当前宿主未提供模型接入服务，请确认宿主已就绪。",
-      mcErrReadOnly: "当前部署配置为只读，无法保存模型网关配置。",
-      mcErrDiscoverPrefix: "自动拉取 /models 失败：",
-      mcErrDiscoverFallback: "可核对地址与密钥，或在「高级选项」中手动填入至少一个模型 ID 后保存。",
-      mcErrDiscoverEmpty: "网关未返回任何模型，请在「高级选项」中手动填入至少一个模型 ID 后保存。",
-      mcDsLoopbackTitle: "系统浏览器回环授权",
-      mcDsLoopbackBody: "将调用系统默认浏览器前往 DeepSeek 授权页；回调地址限定在本机回环端口，授权令牌加密存入本机凭证库，与 Magpie 网关共存互不覆盖。",
-      mcDsUnavailable: "当前宿主未启用 DeepSeek 账号登录服务。",
-      mcDsStatusLabel: "账号状态",
-      mcDsSignedInAs: "当前已登录：",
-      mcDsSignedOutText: "尚未登录 DeepSeek 账号",
-      mcDsStartCta: "前往浏览器登录 DeepSeek",
-      mcDsRetryCta: "重新登录 DeepSeek",
-      mcDsSignOutCta: "退出 DeepSeek 登录",
-      mcDsWaitingTitle: "正在等待浏览器完成授权…",
-      mcDsWaitingBody: "如系统浏览器未自动打开，可点击下方按钮或复制授权链接手动打开。",
-      mcDsOpenLink: "打开登录页",
-      mcDsCopyLink: "复制登录链接",
-      mcDsCopiedLink: "已复制",
-      mcDsCancelWait: "取消等待",
-      mcDsErrExpired: "登录授权已超时，请重新发起登录。",
-      mcDsErrNoResponse: "无法连接 DeepSeek 登录服务，请检查网络连接后重试。",
-      mcDsErrGeneric: "DeepSeek 登录失败，请重试。",
-      mcDsSignOutConfirm: "退出登录不会丢失本地画布与数据，随时可重新登录。确定退出？",
-      mcDsSignOutRunning: "当前仍有使用该账号运行的任务，退出可能会中断运行中的任务。确定退出？",
-      mcDsSignOutConfirmCta: "确认退出"
-    }),
-    en: Object.freeze({
-      panel: "Workbench",
-      workspaces: "Workspaces",
-      search: "Search canvases or sessions",
-      clearSearch: "Clear search",
-      navigation: "Research navigation",
-      expand: "Expand sidebar",
-      collapse: "Collapse sidebar",
-      home: "Back to workbench",
-      tools: "Tools and management",
-      domainPacks: "Domain Packs",
-      domainPacksAlertBoth: "{degraded} degraded pack(s), {missing} missing dataset binding(s)",
-      domainPacksAlertDegraded: "{degraded} degraded domain pack(s)",
-      domainPacksAlertMissing: "{missing} missing dataset binding(s)",
-      domainPacksAlertGeneric: "Domain packs have degraded items or missing datasets",
-      domainPacksReadOnly: "Cannot open Domain Packs settings while read-only.",
-      manage: "Workspace management",
-      manageShort: "Manage",
-      defaultBadge: "Default",
-      allWorkspaces: "All workspaces",
-      workspaceScope: "Workspace scope",
-      workspaceFilter: "Filter by workspace",
-      createOrSelectWorkspace: "Create or select local workspace",
-      noWorkspacesYet: "No local workspaces registered yet. Use the button below to add one.",
-      closeNotice: "Dismiss notice",
-      unboundBadge: "Unbound",
-      unboundCanvases: "Unbound canvases",
-      noWorkspaceCanvases: "No canvases in this workspace yet",
-      createFirstCanvas: "Create first canvas",
-      canvasLinkedBadge: "Canvas linked",
-      objects: "Research objects",
-      canvasTab: "Canvas",
-      sessionTab: "Session records",
-      canvasSearch: "Find a canvas",
-      sessionSearch: "Search session titles or content",
-      newCanvas: "New canvas",
-      newSession: "New session",
-      noCanvasMatch: "No matching canvas",
-      saved: "Saved",
-      openInHostSession: "Open in host chat",
-      canvases: "Canvases",
-      corpus: "Default canvas",
-      tutorialCanvas: "Guided tutorial",
-      sessions: "Sessions",
-      noCanvases: "No canvases yet",
-      noSessions: "No sessions",
-      untitledSession: "Untitled session",
-      titleSearchOnly: "Title search only",
-      noTitleMatch: "No matching titles.",
-      expandAll: "Show all",
-      collapseList: "Show less",
-      loadMoreSessionsTemplate: "Show more ({count} remaining)",
-      confirmCancel: "Cancel",
-      confirmArchiveSessionTitle: "Archive active session?",
-      confirmArchiveSessionBody: '"{title}" has {count} active task(s) running. Archiving will stop those tasks first.',
-      confirmArchiveSessionConfirm: "Stop tasks and archive",
-      confirmRemoveWorkspaceTitle: "Remove workspace?",
-      confirmRemoveWorkspaceBody: 'Removes "{title}" from your workspace list only. Local folders, files, and session history are preserved.',
-      confirmRemoveWorkspaceConfirm: "Remove workspace",
-      confirmDeleteCanvasTitle: "Delete canvas?",
-      confirmDeleteCanvasBody: 'Deleting "{name}" permanently removes its nodes and canvas layout. Saved conversation sessions and local workspace files are unaffected.',
-      confirmDeleteCanvasConfirm: "Delete canvas",
-      welcomeTitle: "Phytory Preview Notice",
-      welcomeBody: "Phytory (禾络) is currently in preview. The spatial canvas, local workspace truth store, and research skill workflows are under active refinement, and feedback is welcome.\n\nPhytory is local-first: your workspaces, canvases, and model credentials remain on this machine in isolated directories or the OS credential vault. Features and interfaces will continue to evolve as releases stabilize.",
-      welcomeContinue: "Continue",
-      welcomeError: "Unable to save acknowledgement right now. Please try again.",
-      mcTriggerConnect: "Sign in / Connect model",
-      mcTriggerMagpie: "Magpie connected",
-      mcTriggerDeepSeek: "DeepSeek signed in",
-      mcTriggerStatusLabel: "Model connection",
-      mcMenuMagpie: "Manage Magpie gateway",
-      mcMenuDeepSeek: "DeepSeek account",
-      mcMenuDeepSeekLogin: "Sign in with DeepSeek",
-      mcMenuHostSettings: "Host settings",
-      mcBadgeConnected: "Connected",
-      mcBadgeNotConnected: "Not set",
-      mcBadgeSignedIn: "Signed in",
-      mcBadgeSignedOut: "Signed out",
-      mcBadgeDefault: "Default",
-      mcTitle: "Connect Model",
-      mcTitleManage: "Manage Model Connection",
-      mcSubtitle: "Connect a model gateway or sign in to start canvas conversations. Secrets stay in the local vault.",
-      mcTabMagpie: "Magpie Gateway",
-      mcTabDeepSeek: "DeepSeek Account",
-      mcClose: "Close",
-      mcApiUrlLabel: "API Base URL",
-      mcApiUrlPlaceholder: "http://127.0.0.1:3425/v1 or https://api.example.com/v1",
-      mcApiUrlHint: "Supports local Magpie gateways and remote compatible endpoints",
-      mcApiKeyLabel: "Magpie API Key",
-      mcApiKeyPlaceholder: "Enter Magpie API Key",
-      mcApiKeyStoredPlaceholder: "Leave blank to keep stored key",
-      mcApiKeyStoredBadge: "Saved in local vault",
-      mcApiKeyHint: "Stored write-only in the local encrypted vault; never saved to browser storage or read back.",
-      mcShowSecret: "Show secret",
-      mcHideSecret: "Hide secret",
-      mcAdvancedTitle: "Advanced options",
-      mcProtocolLabel: "Wire protocol",
-      mcProtoOpenAICompletions: "OpenAI Compatible (default)",
-      mcProtoOpenAIResponses: "OpenAI Responses",
-      mcProtoAnthropic: "Anthropic Messages",
-      mcProtoShortOpenAICompletions: "OpenAI Compatible",
-      mcProtoShortOpenAIResponses: "OpenAI Responses",
-      mcProtoShortAnthropic: "Anthropic Messages",
-      mcAutoDiscoverShort: "Auto-fetch /models",
-      mcManualModelsLabel: "Manual model IDs fallback (comma or newline separated)",
-      mcManualModelsPlaceholder: "e.g. group/never-stuck, auto/glm-5.3",
-      mcInfoNote: "Available models are fetched automatically while preserving existing per-model tuning.",
-      mcConnectedNote: "Model list synced; updates merge by model ID to preserve existing overrides.",
-      mcRefreshModels: "Refresh models",
-      mcRefreshingModels: "Fetching…",
-      mcConnectingNote: "Connecting to Magpie gateway and discovering models…",
-      mcLater: "Configure later",
-      mcCancel: "Cancel",
-      mcConnectCta: "Connect & fetch models",
-      mcSaveCta: "Save & sync models",
-      mcSavingCta: "Connecting…",
-      mcDisconnect: "Disconnect & clear",
-      mcDisconnectConfirm: "Disconnect Magpie gateway and remove its stored credential?",
-      mcDisconnectProceed: "Remove",
-      mcErrUrlRequired: "Enter a valid http:// or https:// API base URL.",
-      mcErrKeyRequired: "Enter a Magpie API key for initial setup.",
-      mcErrKeyInvalid: "Invalid key format: avoid whitespace, quotes, or KEY=value syntax.",
-      mcErrSettingsUnavailable: "Host settings service is unavailable.",
-      mcErrReadOnly: "Host settings are read-only.",
-      mcErrDiscoverPrefix: "Failed to fetch /models: ",
-      mcErrDiscoverFallback: "Check the URL/key or enter at least one manual model ID under Advanced options.",
-      mcErrDiscoverEmpty: "No models returned by endpoint. Enter at least one manual model ID under Advanced options.",
-      mcDsLoopbackTitle: "System browser loopback OAuth",
-      mcDsLoopbackBody: "Opens your system browser to sign in with DeepSeek. Callback is restricted to loopback and the grant is stored in the local vault alongside Magpie.",
-      mcDsUnavailable: "DeepSeek account service is not enabled on this host.",
-      mcDsStatusLabel: "Account status",
-      mcDsSignedInAs: "Signed in as: ",
-      mcDsSignedOutText: "Not signed in to DeepSeek",
-      mcDsStartCta: "Sign in with DeepSeek in browser",
-      mcDsRetryCta: "Retry DeepSeek sign-in",
-      mcDsSignOutCta: "Sign out",
-      mcDsWaitingTitle: "Waiting for browser authorization…",
-      mcDsWaitingBody: "If your browser did not open automatically, open or copy the authorization link below.",
-      mcDsOpenLink: "Open sign-in page",
-      mcDsCopyLink: "Copy sign-in link",
-      mcDsCopiedLink: "Copied",
-      mcDsCancelWait: "Cancel",
-      mcDsErrExpired: "Sign-in timed out. Please try again.",
-      mcDsErrNoResponse: "Unable to reach DeepSeek sign-in service. Check your network and retry.",
-      mcDsErrGeneric: "DeepSeek sign-in failed. Please retry.",
-      mcDsSignOutConfirm: "Local canvases and data remain intact. Sign out of DeepSeek?",
-      mcDsSignOutRunning: "Active tasks using this account may be interrupted. Sign out now?",
-      mcDsSignOutConfirmCta: "Sign out"
-    })
-  });
+  // dsh/client-src/sidebar-pure.mjs
   function normalizePhytoryTheme(raw) {
     return raw === "precision-dark" || raw === "command-dark" || raw === "archival-light" ? raw : "archival-light";
   }
@@ -3432,55 +3812,15 @@
       suppressFocus: false
     };
   }
-  function normalizeFsPath(value) {
-    return typeof value === "string" ? value.replaceAll("\\", "/").replace(/\/+$/, "") : "";
-  }
-  function cwdMatchesWorkspace(cwd, wsPath) {
-    const normCwd = normalizeFsPath(cwd);
-    const normWs = normalizeFsPath(wsPath);
-    if (!normCwd || !normWs) return false;
-    return normCwd === normWs || normCwd.startsWith(`${normWs}/`);
-  }
-  function resolveSessionTimeBucket(updatedAt, now = Date.now()) {
+  function resolveSessionTimeBucket(updatedAt, now = Date.now(), { t = null } = {}) {
+    const lookup = typeof t === "function" ? t : (key) => WORKBENCH_LOCALE_DICTS.zh[key];
     const day = 24 * 60 * 60 * 1e3;
     const at = updatedAt ?? 0;
-    if (at <= 0) return "更早";
+    if (at <= 0) return lookup("timeBucketEarlier");
     const age = now - at;
-    if (age < day) return "今天";
-    if (age < 2 * day) return "昨天";
-    return "更早";
-  }
-  function formatLocalYmd(timestamp) {
-    if (typeof timestamp !== "number" || timestamp <= 0 || !Number.isFinite(timestamp)) return "";
-    const date = new Date(timestamp);
-    if (!Number.isFinite(date.getTime())) return "";
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  }
-  function isTemporaryDirectoryPath(rawPath) {
-    if (typeof rawPath !== "string" || rawPath.trim() === "") return false;
-    const normalized = normalizeFsPath(rawPath);
-    const lower = normalized.toLowerCase();
-    if (lower === "/tmp" || lower.startsWith("/tmp/") || lower === "/private/tmp" || lower.startsWith("/private/tmp/") || lower === "/var/folders" || lower.startsWith("/var/folders/") || lower === "/private/var/folders" || lower.startsWith("/private/var/folders/") || lower.includes("/temp/") || lower.endsWith("/temp")) {
-      return true;
-    }
-    const basename = normalized.split("/").filter(Boolean).at(-1) ?? "";
-    return /^phytory-verify-/i.test(basename) || /^tmp[-_]/i.test(basename);
-  }
-  function formatSidebarUntitledSessionMeta(session, { workspaces = [] } = {}) {
-    if (!session || typeof session !== "object") return "";
-    const timestamp = [session.updatedAt, session.createdAt, session.mtime].find(
-      (value) => typeof value === "number" && value > 0 && Number.isFinite(value)
-    );
-    const datePart = formatLocalYmd(timestamp);
-    const workspaceItems = Array.isArray(workspaces) ? workspaces : [];
-    const matchedWorkspace = workspaceItems.find((ws) => ws && (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(session.id) || session.cwd && cwdMatchesWorkspace(session.cwd, ws.path)));
-    const workspaceTitle = typeof matchedWorkspace?.title === "string" ? matchedWorkspace.title.trim() : "";
-    const cwdBasename = typeof session.cwd === "string" && !isTemporaryDirectoryPath(session.cwd) ? normalizeFsPath(session.cwd).split("/").filter(Boolean).at(-1) ?? "" : "";
-    const contextPart = workspaceTitle || cwdBasename;
-    return [datePart, contextPart].filter(Boolean).join(" · ");
+    if (age < day) return lookup("timeBucketToday");
+    if (age < 2 * day) return lookup("timeBucketYesterday");
+    return lookup("timeBucketEarlier");
   }
   function isSessionContentSearchDisabledError(error) {
     if (error === null || error === void 0) return false;
@@ -3507,39 +3847,22 @@
     const activity = rpc.details?.activity;
     return Array.isArray(activity) ? activity : [];
   }
-  function formatActivityLabel(entry) {
+  function formatActivityLabel(entry, { fallback = WORKBENCH_LOCALE_DICTS.zh.activityFallback } = {}) {
     if (typeof entry === "string") return entry;
     if (entry !== null && typeof entry === "object") {
-      return String(entry.title ?? entry.label ?? entry.kind ?? entry.name ?? "任务");
+      return String(entry.title ?? entry.label ?? entry.kind ?? entry.name ?? fallback);
     }
-    return "任务";
+    return fallback;
   }
-  function rebrandUpstreamLocaleDicts(localeService) {
-    const dicts = localeService?.dicts;
-    if (!dicts || typeof dicts.values !== "function") return false;
-    let changed = false;
-    for (const locales of dicts.values()) {
-      if (!locales || typeof locales.entries !== "function" || typeof locales.set !== "function") continue;
-      for (const [localeId, entries] of locales.entries()) {
-        if (!entries || typeof entries !== "object") continue;
-        const replacement = String(localeId).toLowerCase().startsWith("zh") ? "禾络（Phytory）" : "Phytory";
-        let cloned = null;
-        for (const [key, val] of Object.entries(entries)) {
-          if (typeof val === "string" && /DeepSeek Harness/i.test(val)) {
-            if (!cloned) cloned = { ...entries };
-            cloned[key] = val.replace(/DeepSeek Harness/gi, replacement);
-          }
-        }
-        if (cloned) {
-          locales.set(localeId, cloned);
-          changed = true;
-        }
-      }
-    }
-    if (changed && typeof localeService?.publish === "function" && localeService?.snapshot?.active) {
-      localeService.publish(localeService.snapshot.active, false);
-    }
-    return changed;
+  function sessionRowActive({
+    isWorkbenchActive = false,
+    route = null,
+    activeSessionModeId = null,
+    sessionId = null
+  }) {
+    return Boolean(
+      isWorkbenchActive && route === "session" && activeSessionModeId !== null && sessionId === activeSessionModeId
+    );
   }
   function filterSidebarProjectsAndSessions({
     projects = [],
@@ -3636,40 +3959,14 @@
       inScope
     };
   }
-  function createSidebarShellComponents({
+
+  // dsh/client-src/sidebar-primitives.mjs
+  function createSidebarPrimitives({
     React,
-    ctx,
-    hostBridge,
-    loadWorkbench,
-    bridgeReady,
-    tWorkbench = (k) => k,
-    FloatingPopover: ProvidedFloatingPopover = null,
-    workbenchPanelId = WORKBENCH_PANEL_ID,
-    workbenchDevOrigin = null,
-    env = {}
+    win = null,
+    tWorkbench: tWorkbench2 = tWorkbench
   }) {
     const h = React.createElement;
-    const {
-      win = null,
-      doc = null,
-      storage = null,
-      ReactDOM = null,
-      fetchImpl = typeof fetch === "function" ? fetch : null,
-      CustomEventCtor = typeof CustomEvent === "function" ? CustomEvent : null,
-      AbortControllerCtor = typeof AbortController === "function" ? AbortController : null,
-      requestAnimationFrameFn = typeof globalThis.requestAnimationFrame === "function" ? globalThis.requestAnimationFrame.bind(globalThis) : null,
-      cssEscape = typeof globalThis.CSS?.escape === "function" ? globalThis.CSS.escape.bind(globalThis.CSS) : null
-    } = env;
-    const FloatingPopover = ProvidedFloatingPopover ?? createFloatingPopover({ React, ReactDOM, doc, win, requestAnimationFrameFn }).FloatingPopover;
-    const setTimer = (fn, ms) => typeof win?.setTimeout === "function" ? win.setTimeout(fn, ms) : setTimeout(fn, ms);
-    const clearTimer = (id) => typeof win?.clearTimeout === "function" ? win.clearTimeout(id) : clearTimeout(id);
-    const formatWorkbenchText = (key, params = {}) => {
-      let text = String(tWorkbench(key) ?? "");
-      for (const [name, value] of Object.entries(params)) {
-        text = text.split(`{${name}}`).join(String(value ?? ""));
-      }
-      return text;
-    };
     const SidebarIcon = ({ name = "canvas", size = 18 }) => {
       const paths = {
         canvas: "M5 4h4v4H5zM15 15h4v4h-4zM5 15h4v4H5zM7 8v7m2-9h8v9",
@@ -3720,20 +4017,6 @@
         strokeLinejoin: "round"
       })
     );
-    const useBrand = () => {
-      const [brand, setBrand] = React.useState(null);
-      React.useEffect(() => {
-        let active = true;
-        loadWorkbench().then((module) => {
-          if (active) setBrand(module.BRAND);
-        }).catch(() => {
-        });
-        return () => {
-          active = false;
-        };
-      }, []);
-      return brand;
-    };
     const renderBrandVectorSvg = ({ size, omitTitle, label }) => h(
       "svg",
       {
@@ -3768,6 +4051,221 @@
         className: "dsh-td-brand-mark-leaf"
       })
     );
+    const BoundaryConfirmDialog = ({
+      open,
+      titleId,
+      bodyId,
+      title,
+      body,
+      items = [],
+      confirmLabel,
+      cancelLabel = tWorkbench2("confirmCancel"),
+      confirmTone = "danger",
+      confirmAttr,
+      cancelAttr,
+      dialogAttr,
+      dialogAttrValue = "",
+      onConfirm,
+      onCancel,
+      returnFocusRef = null
+    }) => {
+      const dialogRef = React.useRef(null);
+      const cancelBtnRef = React.useRef(null);
+      const pressedOutsideRef = React.useRef(false);
+      const dismissedRef = React.useRef(false);
+      const onCancelRef = React.useRef(onCancel);
+      onCancelRef.current = onCancel;
+      const restoreFocus = () => {
+        const target = returnFocusRef?.current ?? null;
+        if (target && typeof target.focus === "function") {
+          target.focus();
+        }
+      };
+      const dismiss = () => {
+        if (dismissedRef.current) return;
+        dismissedRef.current = true;
+        const dialog = dialogRef.current;
+        if (dialog?.open && typeof dialog.close === "function") {
+          try {
+            dialog.close();
+          } catch {
+          }
+        }
+        onCancelRef.current?.();
+        restoreFocus();
+      };
+      const isPointerOutside = (event, dialog) => {
+        if (!dialog || typeof dialog.getBoundingClientRect !== "function") return false;
+        if (typeof event?.clientX !== "number" || typeof event?.clientY !== "number") return false;
+        const rect = dialog.getBoundingClientRect();
+        if (!rect || rect.width === 0 && rect.height === 0) return false;
+        return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+      };
+      const hasNativeClosedBy = () => {
+        try {
+          const ctor = (win ?? globalThis)?.HTMLDialogElement;
+          return typeof ctor === "function" && "closedBy" in ctor.prototype;
+        } catch {
+          return false;
+        }
+      };
+      React.useEffect(() => {
+        if (!open) return void 0;
+        dismissedRef.current = false;
+        pressedOutsideRef.current = false;
+        const dialog = dialogRef.current;
+        if (!dialog) return void 0;
+        if (!dialog.open && typeof dialog.showModal === "function") {
+          try {
+            dialog.showModal();
+          } catch {
+          }
+        }
+        cancelBtnRef.current?.focus?.();
+        return () => {
+          if (dialog.open && typeof dialog.close === "function") {
+            try {
+              dialog.close();
+            } catch {
+            }
+          }
+        };
+      }, [open]);
+      if (!open) return null;
+      const activityFallback = tWorkbench2("activityFallback");
+      return h(
+        "dialog",
+        {
+          ref: dialogRef,
+          className: "dsh-td-confirm-dialog",
+          closedby: "any",
+          "aria-labelledby": titleId,
+          "aria-describedby": bodyId,
+          ...dialogAttr ? { [dialogAttr]: dialogAttrValue } : {},
+          onCancel: (event) => {
+            event.preventDefault?.();
+            dismiss();
+          },
+          onClose: () => {
+            if (!dismissedRef.current) dismiss();
+          },
+          onPointerDown: (event) => {
+            if (hasNativeClosedBy()) return;
+            const dialog = dialogRef.current;
+            pressedOutsideRef.current = event.target === dialog && isPointerOutside(event, dialog);
+          },
+          onPointerUp: (event) => {
+            if (hasNativeClosedBy()) return;
+            const dialog = dialogRef.current;
+            const wasOutside = pressedOutsideRef.current;
+            pressedOutsideRef.current = false;
+            if (wasOutside && event.target === dialog && isPointerOutside(event, dialog)) {
+              dismiss();
+            }
+          }
+        },
+        h("h2", { id: titleId, className: "dsh-td-confirm-title" }, title),
+        h("p", { id: bodyId, className: "dsh-td-confirm-body" }, body),
+        items.length > 0 ? h(
+          "ul",
+          { className: "dsh-td-confirm-list" },
+          items.map((entry, index) => h("li", { key: index }, formatActivityLabel(entry, { fallback: activityFallback })))
+        ) : null,
+        h(
+          "div",
+          { className: "dsh-td-confirm-actions" },
+          h(
+            "button",
+            {
+              ref: cancelBtnRef,
+              type: "button",
+              autoFocus: true,
+              className: "dsh-td-confirm-btn",
+              ...cancelAttr ? { [cancelAttr]: "" } : {},
+              onClick: dismiss
+            },
+            cancelLabel
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "dsh-td-confirm-btn" + (confirmTone === "danger" ? " is-danger" : " is-primary"),
+              ...confirmAttr ? { [confirmAttr]: "" } : {},
+              onClick: () => {
+                dismissedRef.current = true;
+                const dialog = dialogRef.current;
+                if (dialog?.open && typeof dialog.close === "function") {
+                  try {
+                    dialog.close();
+                  } catch {
+                  }
+                }
+                onConfirm?.();
+              }
+            },
+            confirmLabel
+          )
+        )
+      );
+    };
+    return {
+      SidebarIcon,
+      WorkbenchIcon,
+      renderBrandVectorSvg,
+      BoundaryConfirmDialog
+    };
+  }
+
+  // dsh/client-src/sidebar-shell.mjs
+  function createSidebarShellComponents({
+    React,
+    ctx,
+    hostBridge,
+    loadWorkbench,
+    bridgeReady,
+    tWorkbench: tWorkbench2 = tWorkbench,
+    FloatingPopover: ProvidedFloatingPopover = null,
+    workbenchPanelId = WORKBENCH_PANEL_ID,
+    workbenchDevOrigin = null,
+    env = {}
+  }) {
+    const h = React.createElement;
+    const {
+      win = null,
+      doc = null,
+      storage = null,
+      ReactDOM = null,
+      fetchImpl = typeof fetch === "function" ? fetch : null,
+      CustomEventCtor = typeof CustomEvent === "function" ? CustomEvent : null,
+      AbortControllerCtor = typeof AbortController === "function" ? AbortController : null,
+      requestAnimationFrameFn = typeof globalThis.requestAnimationFrame === "function" ? globalThis.requestAnimationFrame.bind(globalThis) : null,
+      cssEscape = typeof globalThis.CSS?.escape === "function" ? globalThis.CSS.escape.bind(globalThis.CSS) : null
+    } = env;
+    const FloatingPopover = ProvidedFloatingPopover ?? createFloatingPopover({ React, ReactDOM, doc, win, requestAnimationFrameFn }).FloatingPopover;
+    const {
+      SidebarIcon,
+      WorkbenchIcon,
+      renderBrandVectorSvg,
+      BoundaryConfirmDialog
+    } = createSidebarPrimitives({ React, win, tWorkbench: tWorkbench2 });
+    const setTimer = (fn, ms) => typeof win?.setTimeout === "function" ? win.setTimeout(fn, ms) : setTimeout(fn, ms);
+    const clearTimer = (id) => typeof win?.clearTimeout === "function" ? win.clearTimeout(id) : clearTimeout(id);
+    const formatText = (key, params = {}) => formatWorkbenchText(tWorkbench2, key, params);
+    const useBrand = () => {
+      const [brand, setBrand] = React.useState(null);
+      React.useEffect(() => {
+        let active = true;
+        loadWorkbench().then((module) => {
+          if (active) setBrand(module.BRAND);
+        }).catch(() => {
+        });
+        return () => {
+          active = false;
+        };
+      }, []);
+      return brand;
+    };
     const BrandMark = ({ size = 28, omitTitle = false }) => {
       const brand = useBrand();
       const [lightImgLoaded, setLightImgLoaded] = React.useState(false);
@@ -3825,7 +4323,9 @@
           const failure = doc.createElement("div");
           failure.className = "dsh-td-native-workbench-error";
           failure.setAttribute("data-native-workbench-error", "");
-          failure.textContent = "工作台加载失败：" + (error instanceof Error ? error.message : String(error)) + "。确认 workbench/dist/workbench.mjs 已构建（cd workbench && npm run build）。";
+          failure.textContent = formatText("nativeWorkbenchLoadFailed", {
+            error: error instanceof Error ? error.message : String(error)
+          });
           ref.current.append(failure);
         });
         return () => {
@@ -4152,7 +4652,7 @@
           }
           const opened = bridge.openSettingsSection("desktop-domain-packs");
           if (opened === false) {
-            setHomeError(tWorkbench("domainPacksReadOnly"));
+            setHomeError(tWorkbench2("domainPacksReadOnly"));
           }
         }).catch((error) => {
           setHomeError(describeError(error));
@@ -4163,12 +4663,12 @@
       const isDomainPacksActive = isWorkbenchActive && railMode.route === "aux" && (railMode.settingsSection === "desktop-domain-packs" || railMode.settingsCategory === "packs");
       const packHealth = railMode.domainPackHealth ?? { hasDegradedOrMissingDatasets: false, degradedCount: 0, missingDatasetCount: 0 };
       const hasDomainPackAlert = Boolean(packHealth.hasDegradedOrMissingDatasets);
-      const domainPackAlertLabel = !hasDomainPackAlert ? "" : packHealth.degradedCount > 0 && packHealth.missingDatasetCount > 0 ? formatWorkbenchText("domainPacksAlertBoth", {
+      const domainPackAlertLabel = !hasDomainPackAlert ? "" : packHealth.degradedCount > 0 && packHealth.missingDatasetCount > 0 ? formatText("domainPacksAlertBoth", {
         degraded: packHealth.degradedCount,
         missing: packHealth.missingDatasetCount
-      }) : packHealth.degradedCount > 0 ? formatWorkbenchText("domainPacksAlertDegraded", { degraded: packHealth.degradedCount }) : packHealth.missingDatasetCount > 0 ? formatWorkbenchText("domainPacksAlertMissing", { missing: packHealth.missingDatasetCount }) : tWorkbench("domainPacksAlertGeneric");
+      }) : packHealth.degradedCount > 0 ? formatText("domainPacksAlertDegraded", { degraded: packHealth.degradedCount }) : packHealth.missingDatasetCount > 0 ? formatText("domainPacksAlertMissing", { missing: packHealth.missingDatasetCount }) : tWorkbench2("domainPacksAlertGeneric");
       const quickNewMode = railMode.route === "session" ? "session" : "canvas";
-      const quickNewLabel = tWorkbench(quickNewMode === "session" ? "newSession" : "newCanvas");
+      const quickNewLabel = tWorkbench2(quickNewMode === "session" ? "newSession" : "newCanvas");
       const handleRailQuickNew = async () => {
         if (quickNewBusyRef.current) return;
         quickNewBusyRef.current = true;
@@ -4220,7 +4720,7 @@
         "aside",
         {
           className: "dsh-td-sidebar" + (collapsed ? " is-collapsed" : ""),
-          "aria-label": tWorkbench("navigation"),
+          "aria-label": tWorkbench2("navigation"),
           "data-td-sidebar": "",
           "data-td-sidebar-collapsed": String(collapsed)
         },
@@ -4240,8 +4740,8 @@
               type: "button",
               className: "dsh-td-sidebar-brand-btn",
               "data-td-sidebar-brand-home": "",
-              "aria-label": tWorkbench("home"),
-              title: tWorkbench("home"),
+              "aria-label": tWorkbench2("home"),
+              title: tWorkbench2("home"),
               onClick: isWorkbenchActive ? returnToCanvas : returnToWorkbench
             },
             ...brandContent
@@ -4252,8 +4752,8 @@
               ref: toggleRef,
               type: "button",
               className: "dsh-td-sidebar-icon",
-              "aria-label": tWorkbench(collapsed ? "expand" : "collapse"),
-              title: tWorkbench(collapsed ? "expand" : "collapse"),
+              "aria-label": tWorkbench2(collapsed ? "expand" : "collapse"),
+              title: tWorkbench2(collapsed ? "expand" : "collapse"),
               "aria-expanded": !collapsed,
               "data-td-sidebar-toggle": "",
               onClick: toggle
@@ -4268,11 +4768,11 @@
             type: "button",
             className: "dsh-td-sidebar-return",
             "data-td-sidebar-return": "",
-            title: tWorkbench("home"),
+            title: tWorkbench2("home"),
             onClick: returnToWorkbench
           },
           h(SidebarIcon, { name: "arrowLeft", size: 15 }),
-          h("span", {}, tWorkbench("home"))
+          h("span", {}, tWorkbench2("home"))
         ) : null,
         h(
           "div",
@@ -4282,8 +4782,8 @@
             {
               type: "button",
               className: "dsh-td-sidebar-icon",
-              "aria-label": `${tWorkbench("search")} (⌘K)`,
-              title: `${tWorkbench("search")} (⌘K)`,
+              "aria-label": `${tWorkbench2("search")} (⌘K)`,
+              title: `${tWorkbench2("search")} (⌘K)`,
               "data-td-sidebar-rail-search": "",
               onClick: focusSidebarSearchInput
             },
@@ -4324,8 +4824,8 @@
               type: "button",
               className: "dsh-td-sidebar-icon",
               hidden: !collapsed,
-              "aria-label": tWorkbench("tools"),
-              title: tWorkbench("tools"),
+              "aria-label": tWorkbench2("tools"),
+              title: tWorkbench2("tools"),
               "data-td-sidebar-rail-tools": "",
               onClick: () => {
                 setToolsOpen(true);
@@ -4347,7 +4847,7 @@
               "summary",
               {},
               h(SidebarIcon, { name: "tools", size: 16 }),
-              tWorkbench("tools"),
+              tWorkbench2("tools"),
               h("span", { className: "dsh-td-chevron" }, h(SidebarIcon, { name: "chevron", size: 14 }))
             ),
             h(
@@ -4355,13 +4855,13 @@
               {
                 type: "button",
                 className: "dsh-td-sidebar-panel",
-                "aria-label": tWorkbench("domainPacks"),
+                "aria-label": tWorkbench2("domainPacks"),
                 "data-td-tools-domain-packs": "",
                 "aria-current": isDomainPacksActive ? "page" : void 0,
                 onClick: openDomainPacks
               },
               h(SidebarIcon, { name: "packs", size: 16 }),
-              h("span", { className: "dsh-td-sidebar-panel-label" }, tWorkbench("domainPacks")),
+              h("span", { className: "dsh-td-sidebar-panel-label" }, tWorkbench2("domainPacks")),
               hasDomainPackAlert ? h("span", {
                 className: "dsh-td-domain-packs-dot",
                 "data-td-domain-packs-alert": "",
@@ -4390,159 +4890,6 @@
             { className: "dsh-td-sidebar-account" },
             renderSlot("sidebar.settings", { wide: !collapsed }),
             renderSlot("sidebar.footer.action", { wide: !collapsed })
-          )
-        )
-      );
-    };
-    const BoundaryConfirmDialog = ({
-      open,
-      titleId,
-      bodyId,
-      title,
-      body,
-      items = [],
-      confirmLabel,
-      cancelLabel = tWorkbench("confirmCancel"),
-      confirmTone = "danger",
-      confirmAttr,
-      cancelAttr,
-      dialogAttr,
-      dialogAttrValue = "",
-      onConfirm,
-      onCancel,
-      returnFocusRef = null
-    }) => {
-      const dialogRef = React.useRef(null);
-      const cancelBtnRef = React.useRef(null);
-      const pressedOutsideRef = React.useRef(false);
-      const dismissedRef = React.useRef(false);
-      const onCancelRef = React.useRef(onCancel);
-      onCancelRef.current = onCancel;
-      const restoreFocus = () => {
-        const target = returnFocusRef?.current ?? null;
-        if (target && typeof target.focus === "function") {
-          target.focus();
-        }
-      };
-      const dismiss = () => {
-        if (dismissedRef.current) return;
-        dismissedRef.current = true;
-        const dialog = dialogRef.current;
-        if (dialog?.open && typeof dialog.close === "function") {
-          try {
-            dialog.close();
-          } catch {
-          }
-        }
-        onCancelRef.current?.();
-        restoreFocus();
-      };
-      const isPointerOutside = (event, dialog) => {
-        if (!dialog || typeof dialog.getBoundingClientRect !== "function") return false;
-        if (typeof event?.clientX !== "number" || typeof event?.clientY !== "number") return false;
-        const rect = dialog.getBoundingClientRect();
-        if (!rect || rect.width === 0 && rect.height === 0) return false;
-        return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
-      };
-      const hasNativeClosedBy = () => {
-        try {
-          const ctor = (win ?? globalThis)?.HTMLDialogElement;
-          return typeof ctor === "function" && "closedBy" in ctor.prototype;
-        } catch {
-          return false;
-        }
-      };
-      React.useEffect(() => {
-        if (!open) return void 0;
-        dismissedRef.current = false;
-        pressedOutsideRef.current = false;
-        const dialog = dialogRef.current;
-        if (!dialog) return void 0;
-        if (!dialog.open && typeof dialog.showModal === "function") {
-          try {
-            dialog.showModal();
-          } catch {
-          }
-        }
-        cancelBtnRef.current?.focus?.();
-        return () => {
-          if (dialog.open && typeof dialog.close === "function") {
-            try {
-              dialog.close();
-            } catch {
-            }
-          }
-        };
-      }, [open]);
-      if (!open) return null;
-      return h(
-        "dialog",
-        {
-          ref: dialogRef,
-          className: "dsh-td-confirm-dialog",
-          closedby: "any",
-          "aria-labelledby": titleId,
-          "aria-describedby": bodyId,
-          ...dialogAttr ? { [dialogAttr]: dialogAttrValue } : {},
-          onCancel: (event) => {
-            event.preventDefault?.();
-            dismiss();
-          },
-          onClose: () => {
-            if (!dismissedRef.current) dismiss();
-          },
-          onPointerDown: (event) => {
-            if (hasNativeClosedBy()) return;
-            const dialog = dialogRef.current;
-            pressedOutsideRef.current = event.target === dialog && isPointerOutside(event, dialog);
-          },
-          onPointerUp: (event) => {
-            if (hasNativeClosedBy()) return;
-            const dialog = dialogRef.current;
-            const wasOutside = pressedOutsideRef.current;
-            pressedOutsideRef.current = false;
-            if (wasOutside && event.target === dialog && isPointerOutside(event, dialog)) {
-              dismiss();
-            }
-          }
-        },
-        h("h2", { id: titleId, className: "dsh-td-confirm-title" }, title),
-        h("p", { id: bodyId, className: "dsh-td-confirm-body" }, body),
-        items.length > 0 ? h("ul", { className: "dsh-td-confirm-list" }, items.map((entry, index) => h("li", { key: index }, formatActivityLabel(entry)))) : null,
-        h(
-          "div",
-          { className: "dsh-td-confirm-actions" },
-          h(
-            "button",
-            {
-              ref: cancelBtnRef,
-              type: "button",
-              autoFocus: true,
-              className: "dsh-td-confirm-btn",
-              ...cancelAttr ? { [cancelAttr]: "" } : {},
-              onClick: dismiss
-            },
-            cancelLabel
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              className: "dsh-td-confirm-btn" + (confirmTone === "danger" ? " is-danger" : " is-primary"),
-              ...confirmAttr ? { [confirmAttr]: "" } : {},
-              onClick: () => {
-                dismissedRef.current = true;
-                const dialog = dialogRef.current;
-                if (dialog?.open && typeof dialog.close === "function") {
-                  try {
-                    dialog.close();
-                  } catch {
-                  }
-                }
-                onConfirm?.();
-              }
-            },
-            confirmLabel
           )
         )
       );
@@ -4828,7 +5175,7 @@
         const timer = setTimer(() => {
           const sessions = ctx.sessions;
           if (sessions === null || sessions === void 0 || typeof sessions.search !== "function") {
-            setContent({ status: "error", items: [], hasMore: false, error: "宿主没有会话内容搜索接口" });
+            setContent({ status: "error", items: [], hasMore: false, error: tWorkbench2("contentSearchUnavailable") });
             return;
           }
           Promise.resolve(sessions.search(trimmed, controller.signal)).then((result) => {
@@ -4838,7 +5185,7 @@
                 setContent({ status: "disabled", items: [], hasMore: false, error: null });
                 return;
               }
-              throw result.error instanceof Error ? result.error : new Error(result.error?.message ?? "会话内容搜索失败");
+              throw result.error instanceof Error ? result.error : new Error(result.error?.message ?? tWorkbench2("contentSearchFailed"));
             }
             const value = result !== null && result !== void 0 && result.ok === true ? result.value : result;
             setContent({
@@ -4873,8 +5220,8 @@
           {
             type: "button",
             className: "dsh-td-ws-rail",
-            title: tWorkbench("workspaces"),
-            "aria-label": tWorkbench("workspaces"),
+            title: tWorkbench2("workspaces"),
+            "aria-label": tWorkbench2("workspaces"),
             "data-td-workspaces-rail": "",
             onClick: () => {
               try {
@@ -4940,7 +5287,7 @@
           });
         }
       }
-      const lifecycleLabel = (lifecycle) => lifecycle === "archived" ? "已归档画布" : lifecycle === "deleted" ? "原画布已删除" : lifecycle === "unknown" ? "原画布不可确认" : "";
+      const lifecycleLabel = (lifecycle) => lifecycle === "archived" ? tWorkbench2("lifecycleArchivedCanvas") : lifecycle === "deleted" ? tWorkbench2("lifecycleDeletedCanvas") : lifecycle === "unknown" ? tWorkbench2("lifecycleUnknownCanvas") : "";
       const filterProject = filterProjects.get(sessionFilter);
       const contentItems = content.items.filter((item) => inScope(item?.sessionId));
       const canReference = bridgeError === null && projectState.source === "project" && projectState.readOnly === false && !projectState.switchingProject && projectState.projects?.some((project) => project.id === projectState.activeId && !project.archived);
@@ -4968,7 +5315,7 @@
         setWorkspaceFilter(normalized);
         syncWorkspaceFilterToWorkbench(normalized, bridgeApi);
         if (openHost && normalized) {
-          void hostBridge.openWorkspacePreservingPanel(normalized).catch((error) => setWsNote({ kind: "error", text: `打开工作区失败：${describeError(error)}` }));
+          void hostBridge.openWorkspacePreservingPanel(normalized).catch((error) => setWsNote({ kind: "error", text: formatText("workspaceOpenFailed", { error: describeError(error) }) }));
         }
       };
       const createSessionAndOpenInMode = async () => {
@@ -4987,19 +5334,19 @@
       const callWorkspace = (name, ...args) => {
         const service = ctx.uiWorkspace;
         const fn = service?.[name];
-        if (typeof fn !== "function") return Promise.reject(new Error(`宿主没有 ${name}`));
+        if (typeof fn !== "function") return Promise.reject(new Error(formatText("hostMissingMethod", { name })));
         return Promise.resolve(fn.apply(service, args));
       };
       const renameHostSession = async (sessionId, title) => {
         const sessions = ctx.sessions;
-        if (typeof sessions?.using !== "function") throw new Error("宿主没有会话重命名接口");
+        if (typeof sessions?.using !== "function") throw new Error(tWorkbench2("hostMissingSessionRename"));
         const result = await sessions.using(
           sessionId,
           { source: "workspaceOperation" },
           (reference) => reference.binding.session.rename(title)
         );
         if (result === null || result === void 0 || result.ok !== true) {
-          throw new Error(result?.error?.message ?? "重命名失败");
+          throw new Error(result?.error?.message ?? tWorkbench2("renameFailed"));
         }
       };
       const noteFor = (id, kind, text) => setRowNote({ id, kind, text });
@@ -5017,12 +5364,12 @@
       const togglePin = (session) => withBusy(session.id, async () => {
         const isPinned = pinned.has(session.id);
         await callWorkspace(isPinned ? "unpinSession" : "pinSession", session.id);
-        noteFor(session.id, "ok", isPinned ? "已取消置顶。" : "已置顶。");
+        noteFor(session.id, "ok", tWorkbench2(isPinned ? "sessionUnpinnedOk" : "sessionPinnedOk"));
       });
       const archiveSession = (session) => withBusy(session.id, async () => {
         try {
           await callWorkspace("archiveSession", session.id);
-          noteFor(session.id, "ok", "已归档；从“已归档”里可以取消归档。");
+          noteFor(session.id, "ok", tWorkbench2("sessionArchivedOk"));
         } catch (error) {
           const activity = extractArchiveActivity(error);
           if (activity === void 0) throw error;
@@ -5035,39 +5382,39 @@
         setArchiveAsk(null);
         await withBusy(ask.id, async () => {
           await callWorkspace("archiveSession", ask.id, { stopActivity: true });
-          noteFor(ask.id, "ok", `已中断 ${ask.activity.length} 个任务并归档。`);
+          noteFor(ask.id, "ok", formatText("sessionStoppedAndArchivedOk", { count: ask.activity.length }));
         });
       };
       const unarchiveSession = (session) => withBusy(session.id, async () => {
         await callWorkspace("unarchiveSession", session.id);
-        noteFor(session.id, "ok", "已取消归档。");
+        noteFor(session.id, "ok", tWorkbench2("sessionUnarchivedOk"));
       });
       const forkSession = (session) => withBusy(session.id, async () => {
         await callWorkspace("forkSession", session.id, (childId) => {
           openSessionInMode(childId);
         });
-        noteFor(session.id, "ok", "已分叉，并打开子会话。");
+        noteFor(session.id, "ok", tWorkbench2("sessionForkedOk"));
       });
       const copySessionId = (session) => withBusy(session.id, async () => {
         try {
           const { writeClipboardText } = await loadWorkbench();
           await writeClipboardText(session.id);
-          noteFor(session.id, "ok", `已复制会话 ID：${session.id.slice(0, 8)}…`);
+          noteFor(session.id, "ok", formatText("sessionIdCopiedOk", { prefix: session.id.slice(0, 8) }));
         } catch {
-          noteFor(session.id, "error", `复制失败；可手动选择会话 ID：${session.id}`);
+          noteFor(session.id, "error", formatText("sessionIdCopyFailed", { id: session.id }));
         }
       });
       const callBridge = (name, ...args) => {
         const fn = bridgeApi?.[name];
-        if (typeof fn !== "function") return Promise.reject(new Error("画布桥不可用"));
+        if (typeof fn !== "function") return Promise.reject(new Error(tWorkbench2("canvasBridgeUnavailable")));
         return Promise.resolve(fn.apply(bridgeApi, args)).then((result) => {
-          if (result === false || result === null) throw new Error("操作未完成；请查看工作台错误并重试。");
+          if (result === false || result === null) throw new Error(tWorkbench2("operationIncomplete"));
           return result;
         });
       };
       const referenceSession = (session, projectId) => withBusy(session.id, async () => {
         await callBridge("referenceSession", session.id, projectId);
-        noteFor(session.id, "ok", "已关联到画布；原会话和历史保留，未导入回合。");
+        noteFor(session.id, "ok", tWorkbench2("sessionLinkedOk"));
       });
       const retryAssociation = async (item) => {
         setBusyId(item.sessionId);
@@ -5094,8 +5441,8 @@
         },
         item.projectName,
         lifecycleLabel(item.lifecycle) ? ` · ${lifecycleLabel(item.lifecycle)}` : "",
-        item.source === "reference" ? " · 引用" : "",
-        item.associationState === "pending" ? h("span", { role: "status" }, " · 关联待修复；原会话保留，未重发。") : null,
+        item.source === "reference" ? tWorkbench2("associationSourceReference") : "",
+        item.associationState === "pending" ? h("span", { role: "status" }, tWorkbench2("associationPendingStatus")) : null,
         item.associationState === "pending" && item.repairIdentity ? h(
           "button",
           {
@@ -5106,7 +5453,7 @@
               void retryAssociation(item);
             }
           },
-          busyId === item.sessionId ? "修复中…" : "修复关联"
+          tWorkbench2(busyId === item.sessionId ? "associationRepairing" : "associationRepair")
         ) : null
       );
       const commitRename = async (session) => {
@@ -5115,13 +5462,13 @@
         if (draft === "" || draft === (session.title ?? "")) return;
         await withBusy(session.id, async () => {
           await renameHostSession(session.id, draft);
-          noteFor(session.id, "ok", `已重命名为「${draft}」。`);
+          noteFor(session.id, "ok", formatText("sessionRenamedOk", { title: draft }));
         });
       };
       const callWorkspaces = (name, ...args) => {
         const service = ctx.workspaces;
         const fn = service?.[name];
-        if (typeof fn !== "function") return Promise.reject(new Error(`宿主没有 ${name}`));
+        if (typeof fn !== "function") return Promise.reject(new Error(formatText("hostMissingMethod", { name })));
         return Promise.resolve(fn.apply(service, args));
       };
       const openWorkspaceCreateDialog = async () => {
@@ -5131,7 +5478,7 @@
         try {
           const bridge = typeof bridgeApi?.openWorkspaceInitDialog === "function" ? bridgeApi : (await loadWorkbench())?.sidebarBridge ?? null;
           if (typeof bridge?.openWorkspaceInitDialog !== "function") {
-            setWsNote({ kind: "error", text: "当前工作台尚未就绪，暂时无法打开本地工作区创建窗口，请稍后重试。" });
+            setWsNote({ kind: "error", text: tWorkbench2("workspaceCreateNotReady") });
             return;
           }
           const opened = await Promise.resolve(bridge.openWorkspaceInitDialog({
@@ -5139,12 +5486,12 @@
             preserveActiveCanvasBinding: true
           }));
           if (opened === false) {
-            setWsNote({ kind: "error", text: "当前处于只读或切换状态，暂时无法打开本地工作区创建窗口。" });
+            setWsNote({ kind: "error", text: tWorkbench2("workspaceCreateReadOnly") });
             return;
           }
           setWsSwitcherOpen(false);
         } catch (error) {
-          setWsNote({ kind: "error", text: `无法打开本地工作区创建窗口：${describeError(error)}。请确认工作台已加载后重试。` });
+          setWsNote({ kind: "error", text: formatText("workspaceCreateFailed", { error: describeError(error) }) });
         }
       };
       const commitWorkspaceRename = async () => {
@@ -5154,9 +5501,9 @@
         if (draft === null || title === "" || title === draft.title) return;
         try {
           await callWorkspaces("rename", draft.workspaceId, title);
-          setWsNote({ kind: "ok", text: `工作区已重命名为「${title}」。` });
+          setWsNote({ kind: "ok", text: formatText("workspaceRenamedOk", { title }) });
         } catch (error) {
-          setWsNote({ kind: "error", text: `重命名工作区失败：${describeError(error)}` });
+          setWsNote({ kind: "error", text: formatText("workspaceRenameFailed", { error: describeError(error) }) });
         }
       };
       const deleteWorkspace = async () => {
@@ -5171,9 +5518,9 @@
           if (target.workspaceId === effectiveWorkspaceFilter) {
             selectWorkspaceFilter("");
           }
-          setWsNote({ kind: "ok", text: "已移除工作区登记；本地目录、文件与历史会话均已保留。" });
+          setWsNote({ kind: "ok", text: tWorkbench2("workspaceRemovedOk") });
         } catch (error) {
-          setWsNote({ kind: "error", text: `移除工作区失败：${describeError(error)}` });
+          setWsNote({ kind: "error", text: formatText("workspaceRemoveFailed", { error: describeError(error) }) });
         }
       };
       const menuItem = (key, label, onClick, disabled, options = {}) => h(
@@ -5203,33 +5550,33 @@
           scrollBehavior: "close",
           role: "menu",
           className: "dsh-td-ws-menu",
-          ariaLabel: `${sessionLabel(session)} 的操作`,
+          ariaLabel: formatText("sessionActionsAria", { label: sessionLabel(session) }),
           "data-td-menu-root": "",
           "data-td-session-menu": session.id
         },
-        isArchived ? menuItem("unarchive", "取消归档", () => {
+        isArchived ? menuItem("unarchive", tWorkbench2("actionUnarchive"), () => {
           setMenuId(null);
           void unarchiveSession(session);
         }, busyId === session.id) : menuItem(
           pinned.has(session.id) ? "unpin" : "pin",
-          pinned.has(session.id) ? "取消置顶" : "置顶",
+          tWorkbench2(pinned.has(session.id) ? "actionUnpin" : "actionPin"),
           () => {
             setMenuId(null);
             void togglePin(session);
           },
           busyId === session.id
         ),
-        isArchived ? null : menuItem("rename", "重命名", () => {
+        isArchived ? null : menuItem("rename", tWorkbench2("actionRename"), () => {
           setMenuId(null);
           setRenaming({ id: session.id, draft: session.title ?? "" });
         }, busyId === session.id),
-        menuItem("fork", "分叉", () => {
+        menuItem("fork", tWorkbench2("actionFork"), () => {
           setMenuId(null);
           void forkSession(session);
         }, busyId === session.id),
         menuItem(
           "session-associate",
-          canReference ? `关联到“${projectState.activeName ?? "当前画布"}”` : "打开可编辑画布后关联",
+          canReference ? formatText("actionLinkToCanvas", { name: projectState.activeName ?? tWorkbench2("currentCanvasFallback") }) : tWorkbench2("actionOpenEditableCanvasToLink"),
           () => {
             const projectId = projectState.activeId;
             setMenuId(null);
@@ -5237,7 +5584,7 @@
           },
           !canReference || associations.status !== "ready" || busyId === session.id
         ),
-        menuItem("open-in-host", tWorkbench("openInHostSession"), () => {
+        menuItem("open-in-host", tWorkbench2("openInHostSession"), () => {
           setMenuId(null);
           try {
             openHostSession?.(session.id);
@@ -5246,11 +5593,11 @@
           }
         }, busyId === session.id),
         isArchived ? null : h("hr", { key: "sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
-        isArchived ? null : menuItem("archive", "归档", () => {
+        isArchived ? null : menuItem("archive", tWorkbench2("actionArchive"), () => {
           setMenuId(null);
           void archiveSession(session);
         }, busyId === session.id),
-        menuItem("copy", "复制会话 ID", () => {
+        menuItem("copy", tWorkbench2("actionCopySessionId"), () => {
           setMenuId(null);
           void copySessionId(session);
         }, false)
@@ -5266,7 +5613,7 @@
             setMenuId(null);
           }
         } catch (error) {
-          setCanvasNote({ kind: "error", text: `新建画布失败：${describeError(error)}` });
+          setCanvasNote({ kind: "error", text: formatText("canvasCreateFailed", { error: describeError(error) }) });
         }
       };
       const closeCanvasRename = (id) => {
@@ -5284,7 +5631,7 @@
         const draft = (canvasRenaming?.draft ?? "").trim();
         const created = canvasRenaming?.created === true;
         if (draft === "") {
-          setCanvasRenaming((current) => ({ ...current, error: "名称不能为空，请输入画布名称。" }));
+          setCanvasRenaming((current) => ({ ...current, error: tWorkbench2("canvasNameEmptyError") }));
           return;
         }
         if (draft === (canvas.name ?? "")) {
@@ -5297,9 +5644,9 @@
         try {
           await callBridge("renameProject", canvas.id, draft);
           closeCanvasRename(canvas.id);
-          setCanvasNote({ kind: "ok", text: created ? "画布已创建。" : "画布名称已更新。" });
+          setCanvasNote({ kind: "ok", text: tWorkbench2(created ? "canvasCreatedOk" : "canvasRenamedOk") });
         } catch (error) {
-          setCanvasRenaming((current) => current?.id === canvas.id ? { ...current, error: `名称未保存：${describeError(error)}` } : current);
+          setCanvasRenaming((current) => current?.id === canvas.id ? { ...current, error: formatText("canvasRenameSaveFailed", { error: describeError(error) }) } : current);
         } finally {
           canvasRenameLock.current = false;
           setCanvasRenameBusy(false);
@@ -5308,22 +5655,22 @@
       const unlockCanvasTitle = async (canvas) => {
         try {
           await callBridge("unlockProjectTitle", canvas.id);
-          setCanvasNote({ kind: "ok", text: "已解锁自动命名，后续将随画布演进按需更新标题。" });
+          setCanvasNote({ kind: "ok", text: tWorkbench2("canvasTitleUnlockedOk") });
         } catch (error) {
-          setCanvasNote({ kind: "error", text: `解锁自动命名失败：${describeError(error)}` });
+          setCanvasNote({ kind: "error", text: formatText("canvasTitleUnlockFailed", { error: describeError(error) }) });
         }
       };
       const regenerateCanvasTitle = async (canvas) => {
         try {
           const fn = bridgeApi?.regenerateProjectTitle;
-          if (typeof fn !== "function") throw new Error("画布桥不可用");
+          if (typeof fn !== "function") throw new Error(tWorkbench2("canvasBridgeUnavailable"));
           const updated = await Promise.resolve(fn.call(bridgeApi, canvas.id));
           setCanvasNote({
             kind: "ok",
-            text: updated === true ? "已重新生成画布标题。" : "当前画布尚无实质节点内容，保持当前标题。"
+            text: tWorkbench2(updated === true ? "canvasTitleRegeneratedOk" : "canvasTitleRegenerateNoContent")
           });
         } catch (error) {
-          setCanvasNote({ kind: "error", text: `重新生成画布标题失败：${describeError(error)}` });
+          setCanvasNote({ kind: "error", text: formatText("canvasTitleRegenerateFailed", { error: describeError(error) }) });
         }
       };
       const archiveCanvas = async (canvas, archived) => {
@@ -5331,10 +5678,13 @@
           await callBridge("archiveProject", canvas.id, archived);
           setCanvasNote({
             kind: "ok",
-            text: archived ? "已归档画布；从“已归档”里可以取消归档。" : "已取消归档。"
+            text: tWorkbench2(archived ? "canvasArchivedOk" : "canvasUnarchivedOk")
           });
         } catch (error) {
-          setCanvasNote({ kind: "error", text: `${archived ? "归档" : "取消归档"}画布失败：${describeError(error)}` });
+          setCanvasNote({
+            kind: "error",
+            text: formatText(archived ? "canvasArchiveFailed" : "canvasUnarchiveFailed", { error: describeError(error) })
+          });
         }
       };
       const deleteCanvas = async () => {
@@ -5343,9 +5693,9 @@
         if (target === null) return;
         try {
           await callBridge("deleteProject", target.id);
-          setCanvasNote({ kind: "ok", text: `已删除画布「${target.name}」；已保存的对话会话与本地工作区文件不受影响。` });
+          setCanvasNote({ kind: "ok", text: formatText("canvasDeletedOk", { name: target.name }) });
         } catch (error) {
-          setCanvasNote({ kind: "error", text: `删除画布失败：${describeError(error)}` });
+          setCanvasNote({ kind: "error", text: formatText("canvasDeleteFailed", { error: describeError(error) }) });
         }
       };
       const renderCanvas = (canvas, isArchived, { hideUnboundTag = false } = {}) => {
@@ -5356,7 +5706,7 @@
           setCanvasRenaming(null);
           selectWorkbenchPanel();
           void callBridge("switchProject", canvas.id).catch((error) => {
-            setCanvasNote({ kind: "error", text: `切换画布失败：${describeError(error)}` });
+            setCanvasNote({ kind: "error", text: formatText("canvasSwitchFailed", { error: describeError(error) }) });
           });
         };
         const isTitleLocked = canvas.titleLocked === true;
@@ -5379,7 +5729,7 @@
               className: "dsh-td-ws-rename",
               value: canvasRenaming.draft,
               autoFocus: true,
-              "aria-label": "重命名画布",
+              "aria-label": tWorkbench2("renameCanvasAria"),
               "data-td-canvas-rename": canvas.id,
               disabled: canvasRenameBusy,
               "aria-invalid": !!canvasRenaming.error,
@@ -5407,16 +5757,16 @@
               { className: "dsh-td-canvas-rename-actions" },
               h("button", { type: "button", disabled: canvasRenameBusy, "data-td-canvas-rename-save": "", onClick: () => {
                 void commitCanvasRename(canvas);
-              } }, canvasRenameBusy ? "保存中…" : "保存名称"),
-              h("button", { type: "button", disabled: canvasRenameBusy, "data-td-canvas-rename-cancel": "", onClick: () => closeCanvasRename(canvas.id) }, "取消命名")
+              } }, tWorkbench2(canvasRenameBusy ? "savingName" : "saveName")),
+              h("button", { type: "button", disabled: canvasRenameBusy, "data-td-canvas-rename-cancel": "", onClick: () => closeCanvasRename(canvas.id) }, tWorkbench2("cancelRename"))
             ),
-            canvasRenaming.created ? h("small", {}, "画布已创建；取消命名会保留默认名称。") : null
+            canvasRenaming.created ? h("small", {}, tWorkbench2("canvasCreatedKeepDefaultHint")) : null
           ) : h(
             "button",
             {
               type: "button",
               className: "dsh-td-ws-row" + (isCanvasActive ? " is-active" : ""),
-              title: isTitleLocked ? `${canvas.name}（已锁定自动命名，双击重命名）` : canvas.name,
+              title: isTitleLocked ? formatText("canvasTitleLockedTooltip", { name: canvas.name }) : canvas.name,
               "aria-current": isCanvasActive ? "true" : void 0,
               "data-td-project": isArchived ? void 0 : canvas.id,
               "data-td-canvas-archived": isArchived ? canvas.id : void 0,
@@ -5430,8 +5780,8 @@
             },
             h(SidebarIcon, { name: "canvas", size: 15 }),
             h("span", { className: "dsh-td-ws-label" }, canvas.name),
-            !isArchived && isUnbound && !hideUnboundTag ? h("span", { className: "dsh-td-ws-unbound-tag", "data-td-canvas-unbound": canvas.id }, tWorkbench("unboundBadge")) : null,
-            isArchived ? h("span", { className: "dsh-td-ws-badge", "data-td-canvas-archived-badge": "" }, "已归档") : null
+            !isArchived && isUnbound && !hideUnboundTag ? h("span", { className: "dsh-td-ws-unbound-tag", "data-td-canvas-unbound": canvas.id }, tWorkbench2("unboundBadge")) : null,
+            isArchived ? h("span", { className: "dsh-td-ws-badge", "data-td-canvas-archived-badge": "" }, tWorkbench2("archivedBadge")) : null
           ),
           h(
             "button",
@@ -5443,7 +5793,7 @@
               disabled: canvasRenameBusy,
               "aria-haspopup": "menu",
               "aria-expanded": menuId === menuKey ? "true" : "false",
-              "aria-label": `${canvas.name} 的更多操作`,
+              "aria-label": formatText("canvasMoreActionsAria", { name: canvas.name }),
               "data-td-canvas-more": canvas.id,
               onClick: () => setMenuId(menuId === menuKey ? null : menuKey)
             },
@@ -5463,7 +5813,7 @@
               scrollBehavior: "close",
               role: "menu",
               className: "dsh-td-ws-menu",
-              ariaLabel: `${canvas.name} 的操作`,
+              ariaLabel: formatText("canvasActionsAria", { name: canvas.name }),
               "data-td-menu-root": "",
               "data-td-canvas-menu": canvas.id
             },
@@ -5471,36 +5821,36 @@
               "div",
               { className: "dsh-td-ws-menu-status", "data-td-canvas-lock-status": canvas.id },
               h(SidebarIcon, { name: "lock", size: 12 }),
-              "标题已锁定 · 手动命名"
+              tWorkbench2("canvasTitleLockedStatus")
             ) : null,
-            menuItem("canvas-sessions", "关联会话", () => {
+            menuItem("canvas-sessions", tWorkbench2("actionCanvasSessions"), () => {
               setMenuId(null);
               setSessionFilter(canvas.id);
               updateSessionsOpen(true);
               setShowArchived(true);
             }),
-            isArchived ? null : menuItem("canvas-rename", "重命名画布", () => {
+            isArchived ? null : menuItem("canvas-rename", tWorkbench2("actionRenameCanvas"), () => {
               setMenuId(null);
               setCanvasNote(null);
               setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? "", created: false });
             }),
-            isArchived ? null : menuItem("canvas-regenerate-title", "重新生成标题", () => {
+            isArchived ? null : menuItem("canvas-regenerate-title", tWorkbench2("actionRegenerateTitle"), () => {
               setMenuId(null);
               void regenerateCanvasTitle(canvas);
             }),
-            !isArchived && isTitleLocked ? menuItem("canvas-unlock-title", "解锁自动命名", () => {
+            !isArchived && isTitleLocked ? menuItem("canvas-unlock-title", tWorkbench2("actionUnlockTitle"), () => {
               setMenuId(null);
               void unlockCanvasTitle(canvas);
             }) : null,
-            isArchived ? menuItem("canvas-unarchive", "取消归档", () => {
+            isArchived ? menuItem("canvas-unarchive", tWorkbench2("actionUnarchive"), () => {
               setMenuId(null);
               void archiveCanvas(canvas, false);
-            }) : menuItem("canvas-archive", "归档", () => {
+            }) : menuItem("canvas-archive", tWorkbench2("actionArchive"), () => {
               setMenuId(null);
               void archiveCanvas(canvas, true);
             }),
             h("hr", { key: "canvas-sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
-            menuItem("canvas-delete", "删除…", () => {
+            menuItem("canvas-delete", tWorkbench2("actionDeleteEllipsis"), () => {
               setMenuId(null);
               setCanvasAskDelete({ id: canvas.id, name: canvas.name ?? canvas.id });
             }, false, { danger: true })
@@ -5537,9 +5887,9 @@
           }
           await hostBridge.openWorkspacePreservingPanel(workspace.workspaceId).catch(() => {
           });
-          setWsNote({ kind: "ok", text: `已将「${workspace.title || workspace.workspaceId}」设为默认工作区。` });
+          setWsNote({ kind: "ok", text: formatText("workspaceSetDefaultOk", { title: workspace.title || workspace.workspaceId }) });
         } catch (error) {
-          setWsNote({ kind: "error", text: `设置默认工作区失败：${describeError(error)}。请确认本地服务正常后重试。` });
+          setWsNote({ kind: "error", text: formatText("workspaceSetDefaultFailed", { error: describeError(error) }) });
         }
       };
       const effectiveWsSwitcherOpen = typeof workspaceManagementOpen === "boolean" ? workspaceManagementOpen : wsManageOpen;
@@ -5568,7 +5918,7 @@
             className: "dsh-td-ws-rename",
             value: wsRenaming.draft,
             autoFocus: true,
-            "aria-label": "重命名工作区",
+            "aria-label": tWorkbench2("renameWorkspaceAria"),
             "data-td-workspace-rename": "",
             onChange: (event) => setWsRenaming({ ...wsRenaming, draft: event.target.value }),
             onKeyDown: (event) => {
@@ -5599,7 +5949,7 @@
             },
             h(SidebarIcon, { name: "folder", size: 15 }),
             h("span", { className: "dsh-td-ws-label" }, workspace.title),
-            isDefault ? h("span", { className: "dsh-td-ws-default-tag", "data-td-workspace-default": "" }, tWorkbench("defaultBadge")) : null,
+            isDefault ? h("span", { className: "dsh-td-ws-default-tag", "data-td-workspace-default": "" }, tWorkbench2("defaultBadge")) : null,
             h("span", { className: "dsh-td-ws-badge", "data-td-workspace-count": "" }, String((workspace.sessionIds ?? []).length))
           ),
           h(
@@ -5611,7 +5961,7 @@
               hidden: isRenaming,
               "aria-haspopup": "menu",
               "aria-expanded": menuId === menuKey ? "true" : "false",
-              "aria-label": `${workspace.title} 的更多操作`,
+              "aria-label": formatText("workspaceMoreActionsAria", { title: workspace.title }),
               "data-td-workspace-more": workspace.workspaceId,
               onClick: () => setMenuId(menuId === menuKey ? null : menuKey)
             },
@@ -5631,25 +5981,25 @@
               scrollBehavior: "close",
               role: "menu",
               className: "dsh-td-ws-menu",
-              ariaLabel: `${workspace.title} 的操作`,
+              ariaLabel: formatText("workspaceActionsAria", { title: workspace.title }),
               "data-td-menu-root": "",
               "data-td-workspace-menu": workspace.workspaceId
             },
             menuItem(
               "ws-set-default",
-              isDefault ? "已是默认工作区" : "设为默认工作区",
+              tWorkbench2(isDefault ? "workspaceIsDefault" : "workspaceSetDefault"),
               () => {
                 setMenuId(null);
                 void setAsDefaultWorkspace(workspace);
               },
               isDefault
             ),
-            menuItem("ws-rename", "重命名", () => {
+            menuItem("ws-rename", tWorkbench2("actionRename"), () => {
               setMenuId(null);
               setWsRenaming({ workspaceId: workspace.workspaceId, title: workspace.title, draft: workspace.title });
             }),
             h("hr", { key: "ws-sep", className: "dsh-td-ws-sep", "aria-hidden": "true" }),
-            menuItem("ws-delete", "移除工作区…", () => {
+            menuItem("ws-delete", tWorkbench2("workspaceRemoveMenu"), () => {
               setMenuId(null);
               setWsAskDelete({ workspaceId: workspace.workspaceId, title: workspace.title });
             }, false, { danger: true })
@@ -5662,7 +6012,7 @@
           return h(
             "div",
             { className: "dsh-td-ws-note dsh-td-ws-search-degraded", "data-td-content-disabled": "" },
-            tWorkbench("titleSearchOnly")
+            tWorkbench2("titleSearchOnly")
           );
         }
         const settled = content.status === "ready" || content.status === "error";
@@ -5672,12 +6022,15 @@
           h(
             "div",
             { className: "dsh-td-ws-section", "data-td-content-heading": "" },
-            content.status === "ready" ? `会话内容 · ${contentItems.length}${content.hasMore ? "（宿主仅返回前几条）" : ""}` : "会话内容"
+            content.status === "ready" ? formatText(
+              content.hasMore ? "contentSearchHeadingCountMore" : "contentSearchHeadingCount",
+              { count: contentItems.length }
+            ) : tWorkbench2("contentSearchHeading")
           ),
-          content.status === "error" ? h("div", { className: "dsh-td-ws-note is-error", role: "alert", "data-td-content-error": "" }, `内容搜索失败：${content.error ?? ""}；这不代表没有匹配。`) : content.status === "loading" ? h("div", { className: "dsh-td-ws-note", "data-td-content-loading": "" }, "搜索会话内容…") : contentItems.length === 0 ? settled ? h(
+          content.status === "error" ? h("div", { className: "dsh-td-ws-note is-error", role: "alert", "data-td-content-error": "" }, formatText("contentSearchErrorBanner", { error: content.error ?? "" })) : content.status === "loading" ? h("div", { className: "dsh-td-ws-note", "data-td-content-loading": "" }, tWorkbench2("contentSearchLoading")) : contentItems.length === 0 ? settled ? h(
             "div",
             { className: "dsh-td-ws-note", "data-td-content-empty": "" },
-            content.hasMore && sessionFilter !== "" ? "宿主返回的这批结果中没有关联会话；可换用更具体的关键词。" : "会话内容没有匹配。"
+            tWorkbench2(content.hasMore && sessionFilter !== "" ? "contentSearchEmptyFilteredMore" : "contentSearchEmpty")
           ) : null : contentItems.slice(0, 20).map((item, index) => {
             const sessionId = typeof item?.sessionId === "string" ? item.sessionId : "";
             const session = sessionState?.byId?.[sessionId];
@@ -5705,7 +6058,12 @@
         const untitledMeta = isUntitled ? formatSidebarUntitledSessionMeta(session, { workspaces: workspaceItems }) : "";
         const isRenaming = renaming !== null && renaming.id === session.id;
         const note = rowNote !== null && rowNote.id === session.id ? rowNote : null;
-        const isSessionActive = isWorkbenchActive && workbenchMode.route === "session" && activeSessionModeId !== null && session.id === activeSessionModeId;
+        const isSessionActive = sessionRowActive({
+          isWorkbenchActive,
+          route: workbenchMode.route,
+          activeSessionModeId,
+          sessionId: session.id
+        });
         const isCanvasLinked = allAssociatedIds.has(session.id);
         return h(
           "div",
@@ -5714,7 +6072,7 @@
             className: "dsh-td-ws-rename",
             value: renaming.draft,
             autoFocus: true,
-            "aria-label": "重命名会话",
+            "aria-label": tWorkbench2("renameSessionAria"),
             "data-td-rename-input": "",
             onChange: (event) => setRenaming({ id: session.id, draft: event.target.value }),
             onKeyDown: (event) => {
@@ -5748,12 +6106,12 @@
               "span",
               { className: "dsh-td-ws-label" },
               isUntitled ? [
-                h("span", { key: "title", className: "dsh-td-ws-session-title" }, tWorkbench("untitledSession")),
+                h("span", { key: "title", className: "dsh-td-ws-session-title" }, tWorkbench2("untitledSession")),
                 untitledMeta ? h("span", { key: "meta", className: "dsh-td-ws-session-meta" }, untitledMeta) : null
               ] : label
             ),
-            !isArchived && isCanvasLinked ? h("span", { className: "dsh-td-ws-linked-tag", "data-td-session-canvas-linked": session.id }, tWorkbench("canvasLinkedBadge")) : null,
-            isArchived ? h("span", { className: "dsh-td-ws-badge", "data-td-archived-badge": "" }, "已归档") : null
+            !isArchived && isCanvasLinked ? h("span", { className: "dsh-td-ws-linked-tag", "data-td-session-canvas-linked": session.id }, tWorkbench2("canvasLinkedBadge")) : null,
+            isArchived ? h("span", { className: "dsh-td-ws-badge", "data-td-archived-badge": "" }, tWorkbench2("archivedBadge")) : null
           ),
           h(
             "button",
@@ -5763,7 +6121,7 @@
               className: "dsh-td-ws-more",
               "aria-haspopup": "menu",
               "aria-expanded": menuId === menuKey ? "true" : "false",
-              "aria-label": `${label} 的更多操作`,
+              "aria-label": formatText("sessionMoreActionsAria", { label }),
               disabled: busyId === session.id,
               "data-td-session-more": session.id,
               onClick: () => setMenuId(menuId === menuKey ? null : menuKey)
@@ -5784,7 +6142,7 @@
         );
       };
       const selectedWorkspaceIsDefault = selectedWorkspace !== null && defaultWorkspaceId === selectedWorkspace.workspaceId;
-      const selectedWorkspaceDisplay = selectedWorkspace ? selectedWorkspace.title?.trim() || selectedWorkspace.workspaceId : tWorkbench("allWorkspaces");
+      const selectedWorkspaceDisplay = selectedWorkspace ? selectedWorkspace.title?.trim() || selectedWorkspace.workspaceId : tWorkbench2("allWorkspaces");
       return h(
         "section",
         {
@@ -5815,7 +6173,7 @@
             },
             h(SidebarIcon, { name: "folder", size: 15 }),
             h("span", { className: "dsh-td-ws-trigger-label" }, selectedWorkspaceDisplay),
-            selectedWorkspaceIsDefault ? h("span", { className: "dsh-td-ws-default-tag", "data-td-workspace-summary-default": "" }, tWorkbench("defaultBadge")) : null,
+            selectedWorkspaceIsDefault ? h("span", { className: "dsh-td-ws-default-tag", "data-td-workspace-summary-default": "" }, tWorkbench2("defaultBadge")) : null,
             h("span", { className: "dsh-td-ws-trigger-chevron", "aria-hidden": "true" }, h(SidebarIcon, { name: "chevron", size: 13 }))
           ),
           h(
@@ -5836,7 +6194,7 @@
               estimatedHeight: 280,
               scrollBehavior: "reposition",
               role: "dialog",
-              ariaLabel: tWorkbench("workspaceScope"),
+              ariaLabel: tWorkbench2("workspaceScope"),
               id: "td-ws-switcher-popover",
               className: "dsh-td-ws-popover",
               "data-td-workspace-popover": ""
@@ -5854,7 +6212,7 @@
                 {
                   type: "button",
                   className: "dsh-td-ws-popover-banner-close",
-                  "aria-label": tWorkbench("closeNotice"),
+                  "aria-label": tWorkbench2("closeNotice"),
                   onClick: () => setWsNote(null)
                 },
                 "×"
@@ -5879,11 +6237,11 @@
                     }
                   },
                   h(SidebarIcon, { name: "folder", size: 15 }),
-                  h("span", { className: "dsh-td-ws-label" }, tWorkbench("allWorkspaces"))
+                  h("span", { className: "dsh-td-ws-label" }, tWorkbench2("allWorkspaces"))
                 )
               ),
               workspaceItems.length > 0 ? h("hr", { className: "dsh-td-ws-sep", "aria-hidden": "true" }) : null,
-              workspaceItems.length === 0 ? h("div", { className: "dsh-td-ws-empty" }, tWorkbench("noWorkspacesYet")) : workspaceItems.map((workspace) => renderWorkspace(workspace))
+              workspaceItems.length === 0 ? h("div", { className: "dsh-td-ws-empty" }, tWorkbench2("noWorkspacesYet")) : workspaceItems.map((workspace) => renderWorkspace(workspace))
             ),
             h(
               "div",
@@ -5899,7 +6257,7 @@
                   }
                 },
                 h(SidebarIcon, { name: "plus", size: 14 }),
-                tWorkbench("createOrSelectWorkspace")
+                tWorkbench2("createOrSelectWorkspace")
               )
             )
           )
@@ -5914,8 +6272,8 @@
             className: "dsh-td-ws-search",
             type: "search",
             value: searchQuery,
-            placeholder: tWorkbench("search"),
-            "aria-label": tWorkbench("search"),
+            placeholder: tWorkbench2("search"),
+            "aria-label": tWorkbench2("search"),
             "data-td-workspaces-search": "",
             onChange: (event) => setSearchQuery(event.target.value),
             onKeyDown: (event) => {
@@ -5931,8 +6289,8 @@
               type: "button",
               className: "dsh-td-ws-search-clear",
               "data-td-search-clear": "",
-              "aria-label": tWorkbench("clearSearch"),
-              title: tWorkbench("clearSearch"),
+              "aria-label": tWorkbench2("clearSearch"),
+              title: tWorkbench2("clearSearch"),
               onClick: () => {
                 setSearchQuery("");
                 searchInputRef.current?.focus?.();
@@ -5960,7 +6318,7 @@
                   onClick: () => updateCanvasesOpen((open) => !open)
                 },
                 h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                `${tWorkbench("canvases")} (${projectRows.length})`
+                `${tWorkbench2("canvases")} (${projectRows.length})`
               ),
               h(
                 "button",
@@ -5968,25 +6326,25 @@
                   type: "button",
                   className: "dsh-td-ws-section-add",
                   "data-td-canvas-add": "",
-                  title: tWorkbench("newCanvas"),
+                  title: tWorkbench2("newCanvas"),
                   onClick: () => {
                     void addCanvas();
                   }
                 },
                 h(SidebarIcon, { name: "plus", size: 13 }),
-                tWorkbench("newCanvas")
+                tWorkbench2("newCanvas")
               )
             ),
             h(
               "div",
               { hidden: !canvasesOpen, "data-td-section-body": "canvases" },
-              projectRows.length === 0 ? needle !== "" ? unboundProjectRows.length === 0 ? h("div", { className: "dsh-td-ws-empty", "data-td-canvases-empty": "" }, tWorkbench("noCanvasMatch")) : null : h(
+              projectRows.length === 0 ? needle !== "" ? unboundProjectRows.length === 0 ? h("div", { className: "dsh-td-ws-empty", "data-td-canvases-empty": "" }, tWorkbench2("noCanvasMatch")) : null : h(
                 "div",
                 { className: "dsh-td-ws-empty-card", "data-td-canvases-empty": "" },
                 h(
                   "div",
                   { className: "dsh-td-ws-empty-text" },
-                  tWorkbench(selectedWorkspace ? "noWorkspaceCanvases" : "noCanvases")
+                  tWorkbench2(selectedWorkspace ? "noWorkspaceCanvases" : "noCanvases")
                 ),
                 h(
                   "button",
@@ -5999,7 +6357,7 @@
                     }
                   },
                   h(SidebarIcon, { name: "plus", size: 14 }),
-                  tWorkbench(!selectedWorkspace && unboundProjectRows.length === 0 ? "createFirstCanvas" : "newCanvas")
+                  tWorkbench2(!selectedWorkspace && unboundProjectRows.length === 0 ? "createFirstCanvas" : "newCanvas")
                 )
               ) : (() => {
                 const shouldFoldCanvases = needle === "" && projectRows.length > CANVAS_FOLD_LIMIT;
@@ -6020,7 +6378,7 @@
                       "data-td-canvases-expand-toggle": "",
                       onClick: () => setCanvasesExpanded((value) => !value)
                     },
-                    canvasesExpanded ? tWorkbench("collapseList") : `${tWorkbench("expandAll")} (${projectRows.length})`
+                    canvasesExpanded ? tWorkbench2("collapseList") : `${tWorkbench2("expandAll")} (${projectRows.length})`
                   ) : null
                 ];
               })(),
@@ -6043,7 +6401,7 @@
                         onClick: () => setUnboundCanvasesOpen((value) => !value)
                       },
                       h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                      `${tWorkbench("unboundCanvases")} (${unboundProjectRows.length})`
+                      `${tWorkbench2("unboundCanvases")} (${unboundProjectRows.length})`
                     )
                   ),
                   isUnboundExpanded ? h(
@@ -6070,7 +6428,7 @@
                     onClick: () => setShowArchivedCanvases((value) => !value)
                   },
                   h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                  `已归档画布 (${archivedCanvasRows.length})`
+                  formatText("archivedCanvasesCount", { count: archivedCanvasRows.length })
                 )
               ),
               showArchivedCanvases ? archivedCanvasRows.map((canvas) => renderCanvas(canvas, true)) : null,
@@ -6102,7 +6460,7 @@
                   onClick: () => updateSessionsOpen((open) => !open)
                 },
                 h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                `${tWorkbench("sessions")} (${restRows.length + pinnedRows.length})`
+                `${tWorkbench2("sessions")} (${restRows.length + pinnedRows.length})`
               ),
               h(
                 "button",
@@ -6110,20 +6468,21 @@
                   type: "button",
                   className: "dsh-td-ws-section-add",
                   "data-td-session-add": "",
-                  "aria-label": "新建会话",
+                  "aria-label": tWorkbench2("newSessionAria"),
                   onClick: () => {
                     void createSessionAndOpenInMode();
                   }
                 },
                 h(SidebarIcon, { name: "plus", size: 13 }),
-                tWorkbench("newSession")
+                tWorkbench2("newSession")
               )
             ),
             h(
               "div",
               { hidden: !sessionsOpen, "data-td-section-body": "sessions" },
               sessionFilter !== "" ? (() => {
-                const chipText = `仅看画布：${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ""}`;
+                const chipLabel = `${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ""}`;
+                const chipText = formatText("filterChipCanvasOnly", { label: chipLabel });
                 return h(
                   "div",
                   { className: "dsh-td-ws-filter-chip", "data-td-session-filter-chip": sessionFilter },
@@ -6135,19 +6494,19 @@
                       "data-td-session-filter-clear": "",
                       onClick: () => setSessionFilter("")
                     },
-                    "清除"
+                    tWorkbench2("clearAction")
                   )
                 );
               })() : null,
               associations.status === "error" ? h(
                 "div",
                 { className: "dsh-td-ws-note is-error", role: "alert", "data-td-association-error": "" },
-                `关联记录无法读取：${associations.error ?? "画布桥尚不可用"}。`,
-                h("button", { type: "button", onClick: () => setAssociationReload((value) => value + 1) }, "重新读取")
+                formatText("associationsLoadFailed", { error: associations.error ?? tWorkbench2("canvasBridgeNotReady") }),
+                h("button", { type: "button", onClick: () => setAssociationReload((value) => value + 1) }, tWorkbench2("reloadAction"))
               ) : null,
-              sessionFilter && associations.status === "loading" ? h("div", { className: "dsh-td-ws-note", role: "status" }, "读取关联会话…") : null,
-              sessionFilter && associations.status === "ready" && scopedAssociations.length === 0 ? h("div", { className: "dsh-td-ws-empty", "data-td-associations-empty": "" }, "此画布还没有关联会话。新研究执行会在这里出现；旧会话可在会话菜单中明确关联。") : null,
-              sessionFilter && filterProject?.lifecycle === "deleted" ? h("div", { className: "dsh-td-ws-note" }, "原画布已删除；会话保留。停止运行中的任务仍需单独操作。") : null,
+              sessionFilter && associations.status === "loading" ? h("div", { className: "dsh-td-ws-note", role: "status" }, tWorkbench2("associationsLoading")) : null,
+              sessionFilter && associations.status === "ready" && scopedAssociations.length === 0 ? h("div", { className: "dsh-td-ws-empty", "data-td-associations-empty": "" }, tWorkbench2("associationsEmpty")) : null,
+              sessionFilter && filterProject?.lifecycle === "deleted" ? h("div", { className: "dsh-td-ws-note" }, tWorkbench2("deletedCanvasSessionsRetained")) : null,
               unavailableAssociations.map((item) => h(
                 "div",
                 {
@@ -6156,7 +6515,7 @@
                   "data-td-association-unavailable": item.sessionId
                 },
                 renderAssociationSource(item),
-                `会话 ${item.sessionId} 未在宿主列表中，可能已不可用。`,
+                formatText("sessionUnavailableInHost", { id: item.sessionId }),
                 h(
                   "button",
                   {
@@ -6169,17 +6528,17 @@
                       }
                     }
                   },
-                  tWorkbench("openInHostSession")
+                  tWorkbench2("openInHostSession")
                 )
               )),
               sessionError === null ? null : h("div", { className: "dsh-td-ws-note is-error", role: "alert", "data-td-session-error": "" }, sessionError),
-              pinnedRows.length === 0 ? null : h("div", { className: "dsh-td-ws-watermark", "data-td-pinned-section": "" }, "置顶"),
+              pinnedRows.length === 0 ? null : h("div", { className: "dsh-td-ws-watermark", "data-td-pinned-section": "" }, tWorkbench2("pinnedSectionHeading")),
               pinnedRows.map((session) => renderSession(session, false)),
-              sessionFilter === "" && visibleRest.length === 0 && pinnedRows.length === 0 ? searchQuery.trim() === "" ? h("div", { className: "dsh-td-ws-empty", "data-td-sessions-empty": "" }, tWorkbench("noSessions")) : null : (() => {
+              sessionFilter === "" && visibleRest.length === 0 && pinnedRows.length === 0 ? searchQuery.trim() === "" ? h("div", { className: "dsh-td-ws-empty", "data-td-sessions-empty": "" }, tWorkbench2("noSessions")) : null : (() => {
                 const nodes = [];
                 let bucket = null;
                 for (const session of visibleRest) {
-                  const next = resolveSessionTimeBucket(session.updatedAt);
+                  const next = resolveSessionTimeBucket(session.updatedAt, void 0, { t: tWorkbench2 });
                   if (next !== bucket) {
                     nodes.push(h("div", { key: `wm-${next}`, className: "dsh-td-ws-watermark", "data-td-watermark": next }, next));
                     bucket = next;
@@ -6188,7 +6547,7 @@
                 }
                 return nodes;
               })(),
-              searchQuery.trim() === "" || visibleRest.length > 0 || pinnedRows.length > 0 || visibleArchived.length > 0 ? null : sessionFilter === "" || associations.status === "ready" ? content.status === "disabled" ? h("div", { className: "dsh-td-ws-empty", "data-td-no-match": "" }, tWorkbench("noTitleMatch")) : content.status === "ready" && contentItems.length === 0 && !content.hasMore ? h("div", { className: "dsh-td-ws-empty", "data-td-no-match": "" }, "标题与内容都没有匹配。") : null : null,
+              searchQuery.trim() === "" || visibleRest.length > 0 || pinnedRows.length > 0 || visibleArchived.length > 0 ? null : sessionFilter === "" || associations.status === "ready" ? content.status === "disabled" ? h("div", { className: "dsh-td-ws-empty", "data-td-no-match": "" }, tWorkbench2("noTitleMatch")) : content.status === "ready" && contentItems.length === 0 && !content.hasMore ? h("div", { className: "dsh-td-ws-empty", "data-td-no-match": "" }, tWorkbench2("noTitleOrContentMatch")) : null : null,
               renderContentHits(),
               visibleRest.length > 0 && restRows.length > visibleRest.length ? h(
                 "button",
@@ -6198,7 +6557,7 @@
                   "data-td-sessions-load-more": "",
                   onClick: () => setSessionLimit((count) => count + SESSION_PAGE_SIZE)
                 },
-                tWorkbench("loadMoreSessionsTemplate").replace("{count}", String(restRows.length - visibleRest.length))
+                formatText("loadMoreSessionsTemplate", { count: restRows.length - visibleRest.length })
               ) : null,
               archivedRows.length === 0 ? null : h(
                 "div",
@@ -6213,7 +6572,7 @@
                     onClick: () => setShowArchived((value) => !value)
                   },
                   h("span", { className: "dsh-td-ws-section-chevron" }, h(SidebarIcon, { name: "chevron", size: 12 })),
-                  `已归档 (${archivedRows.length})`
+                  formatText("archivedSectionCount", { count: archivedRows.length })
                 )
               ),
               showArchived ? visibleArchived.map((session) => renderSession(session, true)) : null
@@ -6224,14 +6583,14 @@
           open: true,
           titleId: "td-archive-dialog-title",
           bodyId: "td-archive-dialog-body",
-          title: tWorkbench("confirmArchiveSessionTitle"),
-          body: formatWorkbenchText("confirmArchiveSessionBody", {
+          title: tWorkbench2("confirmArchiveSessionTitle"),
+          body: formatText("confirmArchiveSessionBody", {
             title: archiveAsk.title,
             count: archiveAsk.activity.length
           }),
           items: archiveAsk.activity,
-          confirmLabel: tWorkbench("confirmArchiveSessionConfirm"),
-          cancelLabel: tWorkbench("confirmCancel"),
+          confirmLabel: tWorkbench2("confirmArchiveSessionConfirm"),
+          cancelLabel: tWorkbench2("confirmCancel"),
           confirmTone: "danger",
           confirmAttr: "data-td-archive-stop",
           cancelAttr: "data-td-archive-cancel",
@@ -6247,10 +6606,10 @@
           open: true,
           titleId: "td-ws-delete-dialog-title",
           bodyId: "td-ws-delete-dialog-body",
-          title: tWorkbench("confirmRemoveWorkspaceTitle"),
-          body: formatWorkbenchText("confirmRemoveWorkspaceBody", { title: wsAskDelete.title }),
-          confirmLabel: tWorkbench("confirmRemoveWorkspaceConfirm"),
-          cancelLabel: tWorkbench("confirmCancel"),
+          title: tWorkbench2("confirmRemoveWorkspaceTitle"),
+          body: formatText("confirmRemoveWorkspaceBody", { title: wsAskDelete.title }),
+          confirmLabel: tWorkbench2("confirmRemoveWorkspaceConfirm"),
+          cancelLabel: tWorkbench2("confirmCancel"),
           confirmTone: "danger",
           confirmAttr: "data-td-workspace-delete-confirm",
           cancelAttr: "data-td-workspace-delete-cancel",
@@ -6266,10 +6625,10 @@
           open: true,
           titleId: "td-canvas-delete-dialog-title",
           bodyId: "td-canvas-delete-dialog-body",
-          title: tWorkbench("confirmDeleteCanvasTitle"),
-          body: formatWorkbenchText("confirmDeleteCanvasBody", { name: canvasAskDelete.name }),
-          confirmLabel: tWorkbench("confirmDeleteCanvasConfirm"),
-          cancelLabel: tWorkbench("confirmCancel"),
+          title: tWorkbench2("confirmDeleteCanvasTitle"),
+          body: formatText("confirmDeleteCanvasBody", { name: canvasAskDelete.name }),
+          confirmLabel: tWorkbench2("confirmDeleteCanvasConfirm"),
+          cancelLabel: tWorkbench2("confirmCancel"),
           confirmTone: "danger",
           confirmAttr: "data-td-canvas-delete-confirm",
           cancelAttr: "data-td-canvas-delete-cancel",
@@ -6363,7 +6722,7 @@
           setSaving(false);
         }
       };
-      const translate = typeof t === "function" ? t : tWorkbench;
+      const translate = typeof t === "function" ? t : tWorkbench2;
       const paragraphs = String(translate("welcomeBody")).split("\n\n");
       return h(
         "dialog",
@@ -6596,6 +6955,8 @@
         } catch {
         }
       }
+      ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), "dsh-thoughtdag: workbench dictionaries");
+      const tWorkbench2 = ctx.locale.bind(WB_NS);
       const hostBridge = createHostBridge({
         sessions: ctx.sessions,
         uiSession: ctx.uiSession,
@@ -6607,6 +6968,7 @@
         getRemoteSkills: () => remoteSkillsSvc,
         getRemoteFileRefs: () => remoteFileRefsSvc,
         fetchImpl,
+        tWorkbench: tWorkbench2,
         workbenchPanelId: WORKBENCH_PANEL_ID
       });
       const getColorScheme = () => {
@@ -6665,8 +7027,6 @@
         win.__dshThoughtDagHost = hostBridge.hostApi;
       } catch {
       }
-      ctx.effect(() => ctx.locale.register(WB_NS, WORKBENCH_LOCALE_DICTS), "dsh-thoughtdag: workbench dictionaries");
-      const tWorkbench = ctx.locale.bind(WB_NS);
       const { FloatingPopover } = createFloatingPopover({
         React,
         ReactDOM,
@@ -6680,7 +7040,7 @@
         hostBridge,
         loadWorkbench,
         bridgeReady,
-        tWorkbench,
+        tWorkbench: tWorkbench2,
         FloatingPopover,
         workbenchPanelId: WORKBENCH_PANEL_ID,
         workbenchDevOrigin,
@@ -6713,7 +7073,7 @@
         controller: modelConnection,
         BrandMark,
         FloatingPopover,
-        tWorkbench,
+        tWorkbench: tWorkbench2,
         env: {
           win,
           doc,
@@ -6729,9 +7089,9 @@
         if (doc) {
           const prevTitle = doc.title;
           if (!prevTitle || /^\s*DeepSeek Harness\s*$/i.test(prevTitle)) {
-            doc.title = "Phytory 禾络";
+            doc.title = BRAND_DOC_TITLE;
             restore.push(() => {
-              if (doc.title === "Phytory 禾络") doc.title = prevTitle;
+              if (doc.title === BRAND_DOC_TITLE) doc.title = prevTitle;
             });
           }
         }
@@ -6773,7 +7133,7 @@
           id: WORKBENCH_PANEL_ID,
           order: 29,
           locale: WB_NS,
-          label: () => tWorkbench("panel")
+          label: () => tWorkbench2("panel")
         }, WorkbenchIcon);
         registered = true;
         return dispose;
