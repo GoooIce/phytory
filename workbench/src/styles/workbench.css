@@ -1854,26 +1854,6 @@
     @apply border-botanical-line bg-botanical-tint font-semibold text-botanical;
   }
 
-  .wb-status {
-    @apply flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-[11px] tabular-nums text-ink-faint;
-  }
-
-  .wb-theme-switcher {
-    @apply inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-control)] border border-line bg-wash p-0.5;
-  }
-
-  .wb-theme-btn {
-    @apply inline-flex h-6 min-h-[24px] min-w-[24px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[4px] border border-transparent bg-transparent px-2 text-[11.5px] font-medium text-ink-muted transition-colors duration-150 hover:bg-surface/70 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
-  }
-
-  .wb-theme-label {
-    @apply inline;
-  }
-
-  .wb-theme-btn.is-active {
-    @apply border-line-strong bg-surface font-semibold text-ink;
-  }
-
   .wb-theme-swatch {
     @apply inline-block h-2.5 w-2.5 shrink-0 rounded-full border;
   }
@@ -1926,7 +1906,7 @@
   }
 
   .wb-agent-activity-pill {
-    @apply inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-semibold text-botanical transition-colors hover:bg-botanical hover:text-on-botanical;
+    @apply inline-flex h-7 min-w-0 max-w-[220px] shrink cursor-pointer items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-semibold text-botanical transition-colors hover:bg-botanical hover:text-on-botanical;
   }
 
   .wb-agent-activity-pill.is-attention {
@@ -1934,7 +1914,11 @@
   }
 
   .wb-agent-activity-dot {
-    @apply h-1.5 w-1.5 rounded-full bg-current animate-pulse;
+    @apply h-1.5 w-1.5 shrink-0 rounded-full bg-current animate-pulse;
+  }
+
+  .wb-agent-activity-label {
+    @apply min-w-0 truncate;
   }
 
   .wb-main {
@@ -7130,6 +7114,72 @@
     @apply m-0 pl-6 text-[11.5px] leading-snug text-ink-muted;
   }
 
+  /* ── TopBar T2: Single-Button Theme Popover, Compact Help/Exit & Canvas HUD Stats (ADR-0026 T2) ─ */
+  .wb-theme-popover-wrap {
+    @apply relative inline-flex shrink-0 items-center;
+  }
+
+  .wb-theme-trigger {
+    @apply inline-flex h-7 min-h-[28px] min-w-[34px] shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-control)] border border-line bg-paper px-1.5 text-ink-muted transition-colors duration-150 hover:border-line-strong hover:bg-wash hover:text-ink active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-theme-trigger.is-open {
+    @apply border-botanical/60 bg-wash text-ink;
+  }
+
+  .wb-theme-trigger-chevron {
+    @apply h-2.5 w-2.5 shrink-0 text-ink-faint;
+  }
+
+  .wb-theme-menu {
+    @apply w-[248px] max-w-[calc(100vw-24px)] p-1.5;
+  }
+
+  .wb-theme-menu-group {
+    @apply flex flex-col gap-0.5;
+  }
+
+  .wb-theme-menu .wb-theme-menu-item {
+    @apply flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-control)] border border-transparent bg-transparent px-2.5 py-2 text-left text-ink transition-colors duration-150 hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-botanical;
+  }
+
+  .wb-theme-menu .wb-theme-menu-item.is-active {
+    @apply border-botanical-line bg-botanical-tint/75 text-ink;
+  }
+
+  .wb-theme-menu-copy {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+
+  .wb-theme-menu-title {
+    @apply truncate text-[12.5px] font-semibold leading-tight text-ink;
+  }
+
+  .wb-theme-menu-desc {
+    @apply truncate text-[11px] leading-tight text-ink-muted;
+  }
+
+  .wb-theme-menu-check {
+    @apply inline-flex h-4 w-4 shrink-0 items-center justify-center text-botanical;
+  }
+
+  .wb-header-tutorial-btn {
+    @apply border-line bg-paper text-ink-muted hover:border-line-strong hover:bg-wash hover:text-ink;
+  }
+
+  .wb-header-tutorial-exit-btn {
+    @apply h-7 shrink-0 whitespace-nowrap border-botanical-line bg-botanical-tint px-2.5 text-[12px] font-semibold text-botanical hover:border-botanical hover:bg-botanical hover:text-on-botanical;
+  }
+
+  .wb-shared-canvas-badge {
+    @apply inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 font-mono text-[11px] font-medium text-botanical;
+  }
+
+  .wb-canvas-stats-pill {
+    pointer-events: auto;
+    @apply inline-flex h-[30px] items-center whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-surface/95 px-2.5 font-mono text-[11px] tabular-nums text-ink-muted shadow-[0_2px_8px_rgba(24,24,27,0.05)];
+  }
+
   /* ── Container-Driven Responsive Header & Canvas Toolbar (ADR-0026 T1) ─── */
   @container wb-header (max-width: 1020px) {
     .wb-header-inner {
@@ -7140,21 +7190,6 @@
     .wb-header-left,
     .wb-header-right {
       gap: 6px;
-    }
-
-    .wb-status {
-      display: none;
-    }
-
-    .wb-theme-label {
-      display: none;
-    }
-
-    .wb-theme-btn {
-      min-width: 24px;
-      min-height: 24px;
-      padding: 0;
-      gap: 0;
     }
 
     .wb-tab,
@@ -7194,11 +7229,6 @@
 
     .wb-session-pack-pill {
       max-width: 136px;
-    }
-
-    .wb-header-tutorial-btn {
-      padding-left: 8px;
-      padding-right: 8px;
     }
   }
 
@@ -7245,6 +7275,10 @@
 
     .wb-session-pack-pill {
       max-width: 96px;
+    }
+
+    .wb-agent-activity-pill {
+      max-width: 148px;
     }
   }
 

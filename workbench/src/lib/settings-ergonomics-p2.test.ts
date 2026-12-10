@@ -714,10 +714,10 @@ test('#F10 / ADR-0026 T1 WorkbenchApp header uses 3-column anchor regions and om
     assert.ok(leftIdx >= 0 && tabsIdx > leftIdx && rightIdx > tabsIdx, `${label}: expected left < tabs < right 3-column regions`);
   }
 
-  // Canvas retains title pill, workspace chip, and node/edge count
+  // Canvas retains title pill and workspace chip, while static node/edge count moves out of header to Canvas bottom-left HUD (ADR-0026 T2)
   assert.match(out.canvasHeader, /data-workbench-canvas-title=""/);
   assert.match(out.canvasHeader, /data-header-workspace-chip=""/);
-  assert.match(out.canvasHeader, /wb-status--on-canvas/);
+  assert.doesNotMatch(out.canvasHeader, /wb-status--on-canvas|data-workbench-status=""/, 'static node/edge count must move out of top bar to Canvas bottom-left HUD');
 
   // Settings (aux) omits redundant left route-identity pill and hides canvas chrome
   assert.doesNotMatch(out.auxHeaderZh, /data-workbench-route-identity=/);
@@ -761,6 +761,10 @@ test('#F10 / ADR-0026 T1 WorkbenchApp header uses 3-column anchor regions and om
     /\.wb-header-inner\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+auto;/,
     'narrow <=780px container query must relax .wb-header-inner columns so primary tabs never clip',
   );
+  // ADR-0026 T2: bottom-left canvas HUD stats pill and narrow overflow guard for live Agent activity pill
+  assert.match(css, /\.wb-canvas-stats-pill\s*\{[^}]*tabular-nums/);
+  assert.match(css, /\.wb-agent-activity-pill\s*\{[^}]*max-w-\[/);
+  assert.match(css, /\.wb-agent-activity-label\s*\{[^}]*truncate/);
 });
 
 test('#F11 DomainModePresetSelector promotes installed domain modes above built-in modes and clamps built-in copy to 1 line', async () => {

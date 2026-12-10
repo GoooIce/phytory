@@ -377,6 +377,7 @@ function CanvasSurface() {
   const selectedId = useWorkbench((state) => state.selectedId);
   const selectedEdgeId = useWorkbench((state) => state.selectedEdgeId);
   const theme = useWorkbench((state) => state.theme);
+  const locale = useWorkbench((state) => state.locale);
   const viewport = useWorkbench((state) => state.viewport);
   const restoredViewport = useWorkbench((state) => state.restoredViewport);
   const fitRequest = useWorkbench((state) => state.fitRequest);
@@ -1896,6 +1897,17 @@ function CanvasSurface() {
               data-tooltip={tier === 'work' ? '当前为工作档（完整正文与编辑）' : '当前为概览档（结构浏览与区域地标）'}
             >
               {tierLabel(tier)}
+            </span>
+          </div>
+          <div
+            className="wb-canvas-stats-pill nodrag nopan"
+            data-workbench-status=""
+            data-canvas-stats-pill=""
+          >
+            <span>
+              {locale === 'en'
+                ? `${nodes.length} nodes · ${edges.length} edges`
+                : `${nodes.length} 节点 · ${edges.length} 边`}
             </span>
           </div>
           {nodes.length > 0 ? (

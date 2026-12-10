@@ -10,6 +10,7 @@ interface ChromeHarness {
   renderAppHeaderStates: () => {
     boundHtml: string;
     unboundHtml: string;
+    activeAgentHtml: string;
   };
   renderConventionDialogHtml: () => string;
   renderSettingsStates: () => {
@@ -18,6 +19,7 @@ interface ChromeHarness {
   };
   renderCanvasZoomPillStates: () => {
     workHtml: string;
+    workEnHtml: string;
     overviewTierFromZoom: string;
     overviewTierLabel: string;
   };
@@ -52,6 +54,7 @@ const harnessPromise = loadPortalAwareTsxHarness(`
   import { WorkspaceConventionDialog } from '../canvas/WorkspaceConventionDialog.tsx';
   import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
   import { useWorkbench } from '../store.ts';
+  import { executionKey, useCanvasExecutions } from './canvas-turn/index.ts';
   import { rememberCanvasWorkspace } from './canvas-workspace-selection.ts';
   import { emptyHistory } from './history.ts';
   import {
@@ -147,7 +150,28 @@ const harnessPromise = loadPortalAwareTsxHarness(`
       rememberCanvasWorkspace('proj-header-chip', '');
       const unboundHtml = renderToStaticMarkup(React.createElement(WorkbenchApp));
 
-      return { boundHtml, unboundHtml };
+      const execKey = executionKey('proj-header-chip', 'node-live-1');
+      const prevViews = useCanvasExecutions.getState().views;
+      const execInit = useCanvasExecutions.getInitialState();
+      const prevInitViews = execInit.views;
+      const liveViews = {
+        [execKey]: {
+          orphaned: false,
+          execution: { projectId: 'proj-header-chip', nodeId: 'node-live-1', observation: 'running', delivery: 'submitted' },
+          host: { running: true, interaction: { answerable: true } },
+        },
+      };
+      useCanvasExecutions.setState({ views: liveViews });
+      execInit.views = liveViews;
+      let activeAgentHtml = '';
+      try {
+        activeAgentHtml = renderToStaticMarkup(React.createElement(WorkbenchApp));
+      } finally {
+        execInit.views = prevInitViews;
+        useCanvasExecutions.setState({ views: prevViews });
+      }
+
+      return { boundHtml, unboundHtml, activeAgentHtml };
     }));
   }
 
@@ -221,9 +245,24 @@ const harnessPromise = loadPortalAwareTsxHarness(`
         history: emptyHistory(),
       }, () => renderToStaticMarkup(React.createElement(CanvasRoute)));
 
+      const workEnHtml = withWorkbenchSsrState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-zoom-pill',
+        projectName: 'Zoom pill test',
+        presentation: false,
+        readOnly: false,
+        locale: 'en',
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [],
+        edges: [],
+        history: emptyHistory(),
+      }, () => renderToStaticMarkup(React.createElement(CanvasRoute)));
+
       const overviewTierFromZoom = computeNextZoomTier('work', 0.35);
       return {
         workHtml,
+        workEnHtml,
         overviewTierFromZoom,
         overviewTierLabel: tierLabel(overviewTierFromZoom),
       };
@@ -277,7 +316,7 @@ const harnessPromise = loadPortalAwareTsxHarness(`
 
 test('WorkbenchApp header mounts WorkspaceBindingChip with distinct bound and explicit unbound states', async () => {
   const harness = await harnessPromise;
-  const { boundHtml, unboundHtml } = harness.renderAppHeaderStates();
+  const { boundHtml, unboundHtml, activeAgentHtml } = harness.renderAppHeaderStates();
 
   const boundHeader = boundHtml.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
   assert.ok(boundHeader.length > 0, 'WorkbenchApp must render .wb-header');
@@ -285,12 +324,18 @@ test('WorkbenchApp header mounts WorkspaceBindingChip with distinct bound and ex
   assert.match(boundHeader, /data-workspace-binding-state="bound"/);
   assert.match(boundHeader, /水稻耐盐工作区/);
   assert.doesNotMatch(boundHeader, /wb-workspace-chip is-unbound/);
+  assert.doesNotMatch(boundHeader, /data-workbench-status=""|wb-status--on-canvas/, 'static canvas node/edge count must live in bottom HUD, not top header');
 
   const unboundHeader = unboundHtml.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
   assert.match(unboundHeader, /data-header-workspace-chip=""/);
   assert.match(unboundHeader, /data-workspace-binding-state="unbound"/);
   assert.match(unboundHeader, /wb-workspace-chip is-unbound/);
   assert.match(unboundHeader, /未绑定工作区/);
+
+  const activeAgentHeader = activeAgentHtml.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
+  assert.match(activeAgentHeader, /data-agent-activity-pill=""/);
+  assert.match(activeAgentHeader, /class="wb-agent-activity-label">1 项待你确认 · 1 运行中<\/span>/);
+  assert.doesNotMatch(activeAgentHeader, /data-workbench-status=""|wb-status--on-canvas/);
 });
 
 test('WorkspaceConventionDialog renders cross-canvas shared scope header and editor controls', async () => {
@@ -323,9 +368,9 @@ test('SettingsRoute renders reasoning effort controls and workspace-conventions 
   assert.match(populatedWorkspacesHtml, /data-settings-convention-save=""/);
 });
 
-test('CanvasRoute bottom-left zoom pill renders semantic zoom tier indicator', async () => {
+test('CanvasRoute bottom-left HUD renders zoom pill with semantic zoom tier and localized static node/edge count pill', async () => {
   const harness = await harnessPromise;
-  const { workHtml, overviewTierFromZoom, overviewTierLabel } = harness.renderCanvasZoomPillStates();
+  const { workHtml, workEnHtml, overviewTierFromZoom, overviewTierLabel } = harness.renderCanvasZoomPillStates();
 
   const workZoomPill = workHtml.match(/<div class="wb-zoom-pill[^"]*"[^>]*data-workbench-zoom-pill=""[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? '';
   assert.ok(workZoomPill.length > 0, 'CanvasRoute must render .wb-zoom-pill');
@@ -333,6 +378,8 @@ test('CanvasRoute bottom-left zoom pill renders semantic zoom tier indicator', a
   assert.match(workZoomPill, /class="wb-zoom-pill-tier"[^>]*data-workbench-tier="work"/);
   assert.match(workZoomPill, />工作</);
   assert.doesNotMatch(workZoomPill, /\btitle=/, 'zoom pill tooltip buttons must not duplicate native title');
+  assert.match(workHtml, /class="wb-canvas-stats-pill[^"]*"[^>]*data-workbench-status=""[^>]*data-canvas-stats-pill=""[^>]*><span>0 节点 · 0 边<\/span><\/div>/);
+  assert.match(workEnHtml, /class="wb-canvas-stats-pill[^"]*"[^>]*data-workbench-status=""[^>]*data-canvas-stats-pill=""[^>]*><span>0 nodes · 0 edges<\/span><\/div>/);
 
   assert.equal(overviewTierFromZoom, 'overview');
   assert.equal(overviewTierLabel, '概览');
