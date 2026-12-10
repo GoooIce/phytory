@@ -242,6 +242,109 @@ test('workspace-onboarding persists defaultWorkspaceId and onboardingDismissed a
   assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', { onboardingDismissed: 'yes' }))).status, 400)
 })
 
+test('workspace-onboarding PUT succeeds when stateDir does not yet exist under a symlinked parent (e.g. macOS /tmp) while keeping symlink & CSRF fences', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'wb-state-symparent-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const realParent = join(root, 'real-parent')
+  const symParent = join(root, 'tmp-alias')
+  const { mkdir } = await import('node:fs/promises')
+  await mkdir(realParent, { recursive: true })
+  await symlink(realParent, symParent)
+
+  // Uncreated stateDir under a symlinked parent directory (reproduces `--state-dir /tmp/phytory-verify-*-state` on macOS)
+  const missingStateDir = join(symParent, 'phytory-verify-3089-state')
+  const handler = createWorkbenchStateHandler({ stateDir: missingStateDir })
+
+  const browserGet = await call(handler, makeReq('GET', '/workspace-onboarding', undefined, {
+    host: '127.0.0.1:3089',
+    'sec-fetch-site': 'same-origin',
+  }))
+  assert.equal(browserGet.status, 200)
+  assert.deepEqual(browserGet.body, {
+    schemaVersion: 1,
+    defaultWorkspaceId: null,
+    onboardingDismissed: false,
+  })
+
+  const browserPut = await call(handler, makeReq('PUT', '/workspace-onboarding', {
+    schemaVersion: 1,
+    defaultWorkspaceId: 'ws-alpha',
+    onboardingDismissed: true,
+  }, {
+    host: '127.0.0.1:3089',
+    origin: 'http://127.0.0.1:3089',
+    'sec-fetch-site': 'same-origin',
+  }))
+  assert.equal(browserPut.status, 200)
+  assert.deepEqual(browserPut.body, {
+    schemaVersion: 1,
+    defaultWorkspaceId: 'ws-alpha',
+    onboardingDismissed: true,
+  })
+
+  const persisted = JSON.parse(await readFile(join(realParent, 'phytory-verify-3089-state', 'workspace-onboarding.json'), 'utf8'))
+  assert.equal(persisted.defaultWorkspaceId, 'ws-alpha')
+  assert.equal(persisted.onboardingDismissed, true)
+
+  // Same-origin browser PUT with Sec-Fetch-Site: same-origin succeeds even if Origin is absent,
+  // while cross-site, same-site without Origin, or missing both Origin and Sec-Fetch-Site remain 403.
+  const sameOriginNoOrigin = await call(handler, makeReq('PUT', '/workspace-onboarding', {
+    schemaVersion: 1,
+    defaultWorkspaceId: 'ws-beta',
+    onboardingDismissed: true,
+  }, {
+    host: '127.0.0.1:3089',
+    origin: '',
+    'sec-fetch-site': 'same-origin',
+  }))
+  assert.equal(sameOriginNoOrigin.status, 200)
+  assert.equal(sameOriginNoOrigin.body.defaultWorkspaceId, 'ws-beta')
+
+  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', {
+    schemaVersion: 1,
+    defaultWorkspaceId: 'ws-evil',
+    onboardingDismissed: true,
+  }, {
+    host: '127.0.0.1:3089',
+    origin: '',
+    'sec-fetch-site': 'same-site',
+  }))).status, 403)
+
+  assert.equal((await call(handler, makeReq('PUT', '/workspace-onboarding', {
+    schemaVersion: 1,
+    defaultWorkspaceId: 'ws-evil',
+    onboardingDismissed: true,
+  }, {
+    host: '127.0.0.1:3089',
+    origin: 'http://evil.example',
+    'sec-fetch-site': 'cross-site',
+  }))).status, 403)
+
+  // Symlinked stateDir itself MUST still be rejected with 403
+  const symStateDir = join(root, 'sym-state-root')
+  await symlink(realParent, symStateDir)
+  const symRootHandler = createWorkbenchStateHandler({ stateDir: symStateDir })
+  assert.equal((await call(symRootHandler, makeReq('PUT', '/workspace-onboarding', {
+    schemaVersion: 1,
+    defaultWorkspaceId: 'ws-alpha',
+    onboardingDismissed: true,
+  }))).status, 403)
+
+  // Symlinked state file INSIDE stateDir MUST still be rejected with 403
+  const outsideFile = join(root, 'outside.json')
+  await writeFile(outsideFile, '{"schemaVersion":1,"defaultWorkspaceId":null,"onboardingDismissed":false}\n', 'utf8')
+  const innerSymDir = join(root, 'inner-sym-state')
+  await mkdir(innerSymDir, { recursive: true })
+  await symlink(outsideFile, join(innerSymDir, 'workspace-onboarding.json'))
+  const innerSymHandler = createWorkbenchStateHandler({ stateDir: innerSymDir })
+  assert.equal((await call(innerSymHandler, makeReq('PUT', '/workspace-onboarding', {
+    schemaVersion: 1,
+    defaultWorkspaceId: 'ws-alpha',
+    onboardingDismissed: true,
+  }))).status, 403)
+})
+
 test('workspace-directory suggests default path, creates or reuses directories safely, and rejects unsafe targets', async t => {
   const root = await mkdtemp(join(tmpdir(), 'wb-state-wsdir-'))
   t.after(() => rm(root, { recursive: true, force: true }))

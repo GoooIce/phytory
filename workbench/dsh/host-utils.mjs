@@ -280,7 +280,8 @@ export function fence(req, trusted, options = {}) {
     failHostRoute(405, 'method not allowed', { allow: allowedMethods.join(', ') })
   }
 
-  if (requireOriginForNonGet && !origin && req.method !== 'GET') {
+  const isSameOriginFetch = typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'same-origin'
+  if (requireOriginForNonGet && !origin && !isSameOriginFetch && req.method !== 'GET') {
     failHostRoute(403, 'Origin required')
   }
 }
