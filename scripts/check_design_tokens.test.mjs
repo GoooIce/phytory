@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { extractTransitionProperties, scanDesignTokens } from './check_design_tokens.mjs';
+import { computeContrastRatio, extractTransitionProperties, scanDesignTokens } from './check_design_tokens.mjs';
 
 function withFixture(files, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'phytory-design-tokens-test-'));
@@ -291,6 +291,259 @@ test('covers ADR-0020 report stage blocks and isolated domain panel surfaces aga
         'workbench/src/session/stage-blocks.tsx:1:design-sub-10px-font',
         'workbench/src/styles/workbench.css:1:design-transition-allowlist',
       ]);
+    },
+  );
+});
+
+test('flags unbalanced braces, unclosed block comments, and unclosed string quotes in CSS files', () => {
+  withFixture(
+    {
+      'workbench/src/styles/unclosed-brace.css': [
+        '.wb-card {',
+        '  color: #18181b;',
+        '  /* { ignored brace inside comment */',
+      ].join('\n'),
+      'workbench/src/styles/extra-close.css': [
+        '.wb-card { content: "}"; }',
+        '}',
+      ].join('\n'),
+      'workbench/src/styles/unclosed-comment.css': [
+        '.wb-ok { opacity: 1; }',
+        '/* forgotten comment close',
+        '.wb-after { opacity: 0; }',
+      ].join('\n'),
+      'workbench/src/styles/unclosed-quote.css': [
+        '.wb-quoted {',
+        '  content: "missing end quote;',
+        '  opacity: 1;',
+        '}',
+      ].join('\n'),
+      'workbench/src/styles/valid-syntax.css': [
+        '/* balanced { and " inside comment */',
+        '@media (prefers-reduced-motion: reduce) {',
+        '  .wb-ok {',
+        '    content: "escaped \\"quote\\" and } brace";',
+        "    font-family: 'Geist', sans-serif;",
+        '  }',
+        '}',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const syntaxViolations = res.violations
+        .filter((v) => v.rule === 'design-css-brace-syntax')
+        .map((v) => `${v.file}:${v.line}`)
+        .sort();
+      assert.deepEqual(syntaxViolations, [
+        'workbench/src/styles/extra-close.css:2',
+        'workbench/src/styles/unclosed-brace.css:1',
+        'workbench/src/styles/unclosed-comment.css:2',
+        'workbench/src/styles/unclosed-quote.css:2',
+      ]);
+    },
+  );
+});
+
+test('flags CSS-wide keywords combined with other tokens inside CSS shorthands while allowing standalone values', () => {
+  withFixture(
+    {
+      'workbench/dsh/client-src/client.css': [
+        '.dsh-ok {',
+        '  font: inherit;',
+        '  border: initial !important;',
+        '  margin: /* reset */ unset;',
+        '  background: revert;',
+        '  outline: revert-layer;',
+        '  font-family: inherit;',
+        '  --custom-font: 13px inherit;',
+        '  font: 13px/1.5 "Inherit", sans-serif;',
+        '  animation: wb-initial-fade 150ms ease;',
+        '  /* font: 500 13px/1 inherit; */',
+        '  font: 500 13px/1 inherit; /* design-token-ignore */',
+        '}',
+        '.dsh-bad {',
+        '  font: 500 13px/1 inherit;',
+        '  border: 1px solid initial;',
+        '  margin: 0 unset;',
+        '  padding: 4px 8px revert !important;',
+        '  background: #faf9f6 revert-layer;',
+        '  outline: 2px solid inherit;',
+        '  animation: fade-in 200ms initial;',
+        '  transition: opacity 140ms ease, inherit;',
+        '}',
+        '.dsh-multiline {',
+        '  font:',
+        '    600 12px/1.2',
+        '    inherit;',
+        '}',
+        '@media (prefers-reduced-motion: reduce) { .dsh-ok { transition: none; } }',
+      ].join('\n'),
+      'apps/desktop/shell/custom.css': '.shell-bad { margin: 4px initial }\n',
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const shorthandViolations = res.violations
+        .filter((v) => v.rule === 'design-css-shorthand-wide-keyword')
+        .map((v) => `${v.file}:${v.line}`)
+        .sort();
+      assert.deepEqual(shorthandViolations, [
+        'apps/desktop/shell/custom.css:1',
+        'workbench/dsh/client-src/client.css:15',
+        'workbench/dsh/client-src/client.css:16',
+        'workbench/dsh/client-src/client.css:17',
+        'workbench/dsh/client-src/client.css:18',
+        'workbench/dsh/client-src/client.css:19',
+        'workbench/dsh/client-src/client.css:20',
+        'workbench/dsh/client-src/client.css:21',
+        'workbench/dsh/client-src/client.css:22',
+        'workbench/dsh/client-src/client.css:25',
+      ]);
+    },
+  );
+});
+
+test('computeContrastRatio matches WCAG 2.1 reference luminance ratios', () => {
+  assert.equal(Number(computeContrastRatio('#000000', '#ffffff').toFixed(2)), 21);
+  assert.equal(Number(computeContrastRatio('#fff', '#000').toFixed(2)), 21);
+  assert.equal(Number(computeContrastRatio('#ffffff', '#ffffff').toFixed(2)), 1);
+  // WCAG 2.1 AA boundary reference grays on white: #767676 passes (~4.54), #777777 fails (~4.48)
+  assert.ok(computeContrastRatio('#767676', '#ffffff') >= 4.5);
+  assert.ok(computeContrastRatio('#777777', '#ffffff') < 4.5);
+  assert.equal(computeContrastRatio('var(--td-ink)', '#ffffff'), null);
+});
+
+test('enforces WCAG 2.1 AA (>= 4.5:1) contrast for paired tokens across themes in client.css and tailwind-tokens.css', () => {
+  withFixture(
+    {
+      'workbench/dsh/client-src/client.css': [
+        '.dsh-td-sidebar {',
+        '  --td-accent: #1f5e4b;',
+        '  --td-accent-hover: #17493a;',
+        '  --td-on-accent: #ffffff;',
+        '  --td-badge-bg: #eef5f2;',
+        '  --td-badge-ink: #17493a;',
+        '  --td-danger: #a62626;',
+        '  --td-danger-bg: #a62626;',
+        '  --td-on-danger: #ffffff;',
+        '}',
+        '[data-phytory-theme="precision-dark"] .dsh-td-sidebar {',
+        '  --td-accent: #22c58b;',
+        '  --td-accent-hover: #38d69d;',
+        '  --td-badge-bg: #122a24;',
+        '  --td-badge-ink: #1f4f41;',
+        '  --td-danger: #ef6b6b;',
+        '  --td-danger-bg: #e55353;',
+        '  --td-on-danger: #ffffff;',
+        '}',
+        '[data-phytory-theme="command-dark"] .dsh-td-sidebar {',
+        '  --td-danger: #f87171;',
+        '  --td-danger-bg: #ef6b6b;',
+        '  --td-on-danger: #ffffff; /* design-token-ignore */',
+        '}',
+        '@media (prefers-reduced-motion: reduce) { .dsh-td-sidebar { transition: none; } }',
+      ].join('\n'),
+      'workbench/src/styles/tailwind-tokens.css': [
+        '@theme {',
+        '  --color-paper: #faf9f6;',
+        '  --color-surface: #ffffff;',
+        '  --color-ink: #18181b;',
+        '  --color-ink-muted: #52525b;',
+        '  --color-ink-faint: #71717a;',
+        '  --color-botanical: #22c58b;',
+        '  --color-botanical-hover: #17493a;',
+        '  --color-botanical-tint: #eef5f2;',
+        '  --color-on-botanical: #ffffff;',
+        '  --color-status-ok: #1f6e50;',
+        '  --color-status-warn: #9a5b13;',
+        '  --color-status-warn-hover: #78440c;',
+        '  --color-status-warn-tint: #fdf6ec;',
+        '  --color-status-danger: #a62626;',
+        '  --color-status-danger-tint: #fdf2f2;',
+        '  --color-on-status: #ffffff;',
+        '}',
+      ].join('\n'),
+      'workbench/src/styles/workbench.css': [
+        '.wb-root[data-theme="precision-dark"] {',
+        '  --color-status-danger: #ef6b6b;',
+        '}',
+        '@media (prefers-reduced-motion: reduce) { .wb-root * { transition: none; } }',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const contrastViolations = res.violations
+        .filter((v) => v.rule === 'design-token-contrast')
+        .map((v) => {
+          const pair = /for (--[a-z-]+) \([^)]+\) on (--[a-z-]+)/.exec(v.message);
+          return `${v.file}:${v.line}:${pair ? `${pair[1]}/${pair[2]}` : v.snippet}`;
+        })
+        .sort();
+      assert.deepEqual(contrastViolations, [
+        'workbench/dsh/client-src/client.css:12:--td-on-accent/--td-accent',
+        'workbench/dsh/client-src/client.css:13:--td-on-accent/--td-accent-hover',
+        'workbench/dsh/client-src/client.css:15:--td-badge-ink/--td-badge-bg',
+        'workbench/dsh/client-src/client.css:18:--td-on-danger/--td-danger',
+        'workbench/dsh/client-src/client.css:18:--td-on-danger/--td-danger-bg',
+        'workbench/src/styles/tailwind-tokens.css:10:--color-on-botanical/--color-botanical',
+        'workbench/src/styles/tailwind-tokens.css:7:--color-botanical/--color-botanical-tint',
+        'workbench/src/styles/workbench.css:2:--color-on-status/--color-status-danger',
+        'workbench/src/styles/workbench.css:2:--color-status-danger/--color-status-danger-tint',
+      ]);
+    },
+  );
+
+  withFixture(
+    {
+      'workbench/dsh/client-src/client.css': [
+        '.dsh-td-sidebar {',
+        '  --td-accent: #1f5e4b;',
+        '  --td-accent-hover: #17493a;',
+        '  --td-on-accent: #ffffff;',
+        '  --td-badge-bg: #eef5f2;',
+        '  --td-badge-ink: #17493a;',
+        '  --td-danger: #a62626;',
+        '  --td-danger-bg: #a62626;',
+        '  --td-on-danger: #ffffff;',
+        '}',
+        '[data-phytory-theme="precision-dark"] .dsh-td-sidebar {',
+        '  --td-accent: #22c58b;',
+        '  --td-accent-hover: #38d69d;',
+        '  --td-on-accent: #04150f;',
+        '  --td-badge-bg: #122a24;',
+        '  --td-badge-ink: #38d69d;',
+        '  --td-danger: #ef6b6b;',
+        '  --td-danger-bg: #e55353;',
+        '  --td-on-danger: #081016;',
+        '}',
+        '@media (prefers-reduced-motion: reduce) { .dsh-td-sidebar { transition: none; } }',
+      ].join('\n'),
+      'workbench/src/styles/tailwind-tokens.css': [
+        '@theme {',
+        '  --color-paper: #faf9f6;',
+        '  --color-surface: #ffffff;',
+        '  --color-ink: #18181b;',
+        '  --color-ink-muted: #52525b;',
+        '  --color-ink-faint: #71717a;',
+        '  --color-botanical: #1f5e4b;',
+        '  --color-botanical-hover: #17493a;',
+        '  --color-botanical-tint: #eef5f2;',
+        '  --color-on-botanical: #ffffff;',
+        '  --color-status-ok: #1f6e50;',
+        '  --color-status-warn: #9a5b13;',
+        '  --color-status-warn-hover: #78440c;',
+        '  --color-status-warn-tint: #fdf6ec;',
+        '  --color-status-danger: #a62626;',
+        '  --color-status-danger-tint: #fdf2f2;',
+        '  --color-on-status: #ffffff;',
+        '}',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));
     },
   );
 });
