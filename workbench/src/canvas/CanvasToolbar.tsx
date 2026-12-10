@@ -31,7 +31,16 @@ import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { ExecutionChannelPicker } from './ExecutionChannelPicker.tsx';
-import { Icon } from './icons.tsx';
+import { Icon, type IconName } from './icons.tsx';
+import {
+  computePopoverPosition,
+  focusPopoverItemOnOpen,
+  handlePopoverMenuKeyDown,
+  handlePopoverOutsidePointerDown,
+  resolvePortalContainer,
+  restorePopoverTriggerFocus,
+  type PopoverCoords,
+} from '../lib/popover-menu.ts';
 
 export interface CanvasToolbarProps {
   lineageActive?: boolean;
@@ -63,15 +72,33 @@ export function shouldCollapseCanvasToolbarHelpers(
 }
 
 const MORE_MENU_WIDTH = 248;
-const MORE_MENU_ITEM_SELECTOR = '[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)';
+const MORE_MENU_ESTIMATED_HEIGHT = 280;
 
-function computeMoreMenuAnchor(button: HTMLButtonElement): { left: number; top: number } {
-  const rect = button.getBoundingClientRect();
-  const maxLeft = Math.max(12, window.innerWidth - MORE_MENU_WIDTH - 12);
-  return {
-    left: Math.max(12, Math.min(rect.right - MORE_MENU_WIDTH, maxLeft)),
-    top: rect.bottom + 6,
-  };
+interface CanvasViewHelperAction {
+  readonly id: 'layout' | 'lens' | 'lineage';
+  readonly icon: IconName;
+  readonly menuRole: 'menuitem' | 'menuitemcheckbox';
+  readonly checked?: boolean;
+  readonly active: boolean;
+  readonly disabled: boolean;
+  readonly title: string;
+  readonly menuDesc: string;
+  readonly inlineTooltip: string;
+  readonly dataAttrs: Readonly<Record<string, string>>;
+  readonly onTrigger: () => void;
+}
+
+function computeMoreMenuAnchor(button: HTMLButtonElement): PopoverCoords {
+  return computePopoverPosition(
+    button.getBoundingClientRect(),
+    { width: window.innerWidth, height: window.innerHeight },
+    {
+      panelWidth: MORE_MENU_WIDTH,
+      estimatedHeight: MORE_MENU_ESTIMATED_HEIGHT,
+      align: 'end',
+      flipMode: 'bottom',
+    },
+  );
 }
 
 export function CanvasToolbar({
@@ -118,8 +145,8 @@ export function CanvasToolbar({
   const [checkingDrift, setCheckingDrift] = useState(false);
 
   const [moreOpen, setMoreOpen] = useState(defaultMoreOpen);
-  const [moreAnchor, setMoreAnchor] = useState<{ left: number; top: number } | null>(null);
-  const [morePortalRoot, setMorePortalRoot] = useState<ShadowRoot | Document | null>(null);
+  const [moreAnchor, setMoreAnchor] = useState<PopoverCoords | null>(null);
+  const [morePortalTarget, setMorePortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const [toolbarWidth, setToolbarWidth] = useState<number | null>(initialToolbarWidth ?? null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
@@ -139,8 +166,9 @@ export function CanvasToolbar({
     hasQuickTasks,
     hasHostDrift: showHostDrift,
   });
+  const foldHostDrift = showHostDrift && overflowViewHelpers;
   const hasActiveOverflowHelper = overflowViewHelpers && ((hasNodes && canvasLens === 'all') || lineageActive);
-  const showMoreMenu = !canvasBlocked && (hasWorkspaceTools || hiddenWorkItemIds.length > 0 || overflowViewHelpers);
+  const showMoreMenu = !canvasBlocked && (hasWorkspaceTools || hiddenWorkItemIds.length > 0 || overflowViewHelpers || foldHostDrift);
 
   useEffect(() => {
     void probeHostDriftOnce();
@@ -179,20 +207,22 @@ export function CanvasToolbar({
   useEffect(() => {
     if (!moreOpen || !showMoreMenu) return;
     const rafId = requestAnimationFrame(() => {
-      moreMenuRef.current?.querySelector<HTMLButtonElement>(MORE_MENU_ITEM_SELECTOR)?.focus({ preventScroll: true });
+      focusPopoverItemOnOpen(moreMenuRef.current);
     });
     const onPointerDown = (event: MouseEvent) => {
-      const path = event.composedPath();
-      if (moreMenuRef.current && path.includes(moreMenuRef.current)) return;
-      if (moreTriggerRef.current && path.includes(moreTriggerRef.current)) return;
-      setMoreOpen(false);
+      handlePopoverOutsidePointerDown(event, {
+        panel: moreMenuRef.current,
+        trigger: moreTriggerRef.current,
+        onClose: () => setMoreOpen(false),
+      });
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      setMoreOpen(false);
-      moreTriggerRef.current?.focus({ preventScroll: true });
+      handlePopoverMenuKeyDown(event, {
+        container: moreMenuRef.current,
+        trigger: moreTriggerRef.current,
+        onClose: () => setMoreOpen(false),
+      });
     };
     const onResize = () => {
       if (moreTriggerRef.current) {
@@ -214,7 +244,7 @@ export function CanvasToolbar({
     if (canvasBlocked) return;
     if (moreTriggerRef.current) {
       setMoreAnchor(computeMoreMenuAnchor(moreTriggerRef.current));
-      setMorePortalRoot(moreTriggerRef.current.getRootNode() as ShadowRoot | Document);
+      setMorePortalTarget(resolvePortalContainer(moreTriggerRef.current));
     }
     setMoreOpen(true);
   };
@@ -224,6 +254,7 @@ export function CanvasToolbar({
     if (!moreOpen) {
       openMoreMenu();
     } else {
+      restorePopoverTriggerFocus(moreTriggerRef.current);
       setMoreOpen(false);
     }
   };
@@ -231,36 +262,20 @@ export function CanvasToolbar({
   const closeMoreAndFocusTrigger = () => {
     setMoreOpen(false);
     requestAnimationFrame(() => {
-      moreTriggerRef.current?.focus({ preventScroll: true });
+      restorePopoverTriggerFocus(moreTriggerRef.current);
     });
   };
 
   const handleMoreMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Tab') {
-      setMoreOpen(false);
-      return;
-    }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
-      return;
-    }
-    event.preventDefault();
-    const items = [...(moreMenuRef.current?.querySelectorAll<HTMLButtonElement>(MORE_MENU_ITEM_SELECTOR) ?? [])];
-    if (items.length === 0) return;
-    const root = moreMenuRef.current?.getRootNode();
-    const activeEl = (root instanceof ShadowRoot || root instanceof Document)
-      ? (root.activeElement as HTMLButtonElement | null)
-      : null;
-    const current = activeEl ? items.indexOf(activeEl) : -1;
-    let next = current;
-    if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = items.length - 1;
-    else if (event.key === 'ArrowDown') next = (current + 1) % items.length;
-    else next = (current - 1 + items.length) % items.length;
-    items[next]?.focus({ preventScroll: true });
+    handlePopoverMenuKeyDown(event, {
+      container: moreMenuRef.current,
+      trigger: moreTriggerRef.current,
+      onClose: () => setMoreOpen(false),
+    });
   };
 
   const handleOpenRetro = () => {
-    setMoreOpen(false);
+    closeMoreAndFocusTrigger();
     if (canvasBlocked || !phytoryWorkspaceId) return;
     void (async () => {
       try {
@@ -298,7 +313,7 @@ export function CanvasToolbar({
   };
 
   const handleRestoreHidden = () => {
-    setMoreOpen(false);
+    closeMoreAndFocusTrigger();
     if (canvasBlocked) return;
     restoreHiddenWorkItems();
   };
@@ -337,8 +352,6 @@ export function CanvasToolbar({
     }
   };
 
-  const morePortalTarget = morePortalRoot instanceof Document ? morePortalRoot.body : morePortalRoot;
-
   const handleSelectToolbarPreset = (nextPresetId: string) => {
     if (canvasBlocked) return;
     setAgentPreset(nextPresetId);
@@ -353,8 +366,69 @@ export function CanvasToolbar({
     }
   };
 
+  const viewHelperActions: CanvasViewHelperAction[] = [
+    {
+      id: 'layout',
+      icon: 'layout',
+      menuRole: 'menuitem',
+      active: false,
+      disabled: canvasBlocked,
+      title: isEn ? 'Auto-layout' : '整理布局',
+      menuDesc: isEn ? 'Arrange canvas nodes horizontally' : '自动横向排布画布节点',
+      inlineTooltip: isEn ? 'Auto-layout (horizontal arrange)' : '整理布局（自动横向排布）',
+      dataAttrs: { 'data-workbench-action': 'layout' },
+      onTrigger: () => {
+        if (!canvasBlocked) autoLayoutGraph();
+      },
+    },
+    {
+      id: 'lens',
+      icon: 'spotlight',
+      menuRole: 'menuitemcheckbox',
+      checked: canvasLens === 'all',
+      active: hasNodes && canvasLens === 'all',
+      disabled: !hasNodes,
+      title: canvasLens === 'frontier'
+        ? (isEn ? 'Frontier spotlight' : '前沿聚光')
+        : (isEn ? 'Show all' : '全量共存'),
+      menuDesc: !hasNodes
+        ? (isEn ? 'Add nodes to switch between frontier and all' : '添加节点后可切换前沿聚光与全量共存')
+        : (canvasLens === 'frontier'
+          ? (isEn ? 'Focusing frontier; click to show all' : '当前聚焦前沿，点击切换全量共存')
+          : (isEn ? 'Showing all nodes; click for frontier spotlight' : '当前全量共存，点击切回前沿聚光')),
+      inlineTooltip: !hasNodes
+        ? (isEn
+          ? 'Frontier spotlight (available after adding nodes; switches between frontier and all)'
+          : '前沿聚光（添加节点后可用，用于切换前沿聚光与全量共存）')
+        : (canvasLens === 'frontier'
+          ? (isEn ? 'Frontier spotlight (click to show all)' : '前沿聚光（点击切换全量共存）')
+          : (isEn ? 'Show all (click for frontier spotlight)' : '全量共存（点击切回前沿聚光）')),
+      dataAttrs: { 'data-canvas-lens-toggle': '', 'data-canvas-lens': canvasLens },
+      onTrigger: () => {
+        if (hasNodes) toggleCanvasLens();
+      },
+    },
+    ...(onToggleLineage ? [{
+      id: 'lineage' as const,
+      icon: 'lineage' as const,
+      menuRole: 'menuitemcheckbox' as const,
+      checked: lineageActive,
+      active: lineageActive,
+      disabled: !hasSelection,
+      title: isEn ? 'Lineage path' : '来源路径',
+      menuDesc: hasSelection
+        ? (isEn ? 'Highlight upstream & downstream provenance' : '高亮选中节点的上下游溯源')
+        : (isEn ? 'Select a node first' : '请先选中节点'),
+      inlineTooltip: hasSelection
+        ? (isEn ? 'Lineage path (highlight upstream & downstream)' : '来源路径（高亮上下游溯源）')
+        : (isEn ? 'Lineage path (select a node first)' : '来源路径（请先选中节点）'),
+      dataAttrs: { 'data-highlight-lineage': '' },
+      onTrigger: onToggleLineage,
+    }] : []),
+  ];
+
   const moreMenuLabel = overflowViewHelpers
-    ? (hasWorkspaceTools || hiddenWorkItemIds.length > 0
+    ? (hasWorkspaceTools || hiddenWorkItemIds.length > 0 || foldHostDrift
       ? (isEn ? 'More canvas & workspace tools' : '更多画布与工作区工具')
       : (isEn ? 'More view tools' : '更多视图工具'))
     : (isEn ? 'More workspace tools' : '更多工作区工具');
@@ -366,83 +440,37 @@ export function CanvasToolbar({
       data-toolbar-more-menu=""
       role="menu"
       aria-label={moreMenuLabel}
-      style={moreAnchor ? { left: moreAnchor.left, top: moreAnchor.top } : undefined}
+      style={moreAnchor ? {
+        left: moreAnchor.left,
+        ...(moreAnchor.top !== undefined ? { top: moreAnchor.top } : {}),
+        ...(moreAnchor.bottom !== undefined ? { bottom: moreAnchor.bottom } : {}),
+      } : undefined}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={handleMoreMenuKeyDown}
     >
       {overflowViewHelpers ? (
         <>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-toolbar-more-item"
-            data-workbench-action="layout"
-            disabled={canvasBlocked}
-            onClick={() => {
-              if (!canvasBlocked) autoLayoutGraph();
-              closeMoreAndFocusTrigger();
-            }}
-          >
-            <span className="wb-toolbar-more-item-head">
-              <span className="wb-toolbar-more-item-title">{isEn ? 'Auto-layout' : '整理布局'}</span>
-            </span>
-            <span className="wb-toolbar-more-item-desc">
-              {isEn ? 'Arrange canvas nodes horizontally' : '自动横向排布画布节点'}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={canvasLens === 'all'}
-            className={`wb-toolbar-more-item${hasNodes && canvasLens === 'all' ? ' is-active' : ''}`}
-            disabled={!hasNodes}
-            data-canvas-lens-toggle=""
-            data-canvas-lens={canvasLens}
-            onClick={() => {
-              if (hasNodes) toggleCanvasLens();
-              closeMoreAndFocusTrigger();
-            }}
-          >
-            <span className="wb-toolbar-more-item-head">
-              <span className="wb-toolbar-more-item-title">
-                {canvasLens === 'frontier'
-                  ? (isEn ? 'Frontier spotlight' : '前沿聚光')
-                  : (isEn ? 'Show all' : '全量共存')}
-              </span>
-              {hasNodes && canvasLens === 'all' ? <Icon name="check" size={13} /> : null}
-            </span>
-            <span className="wb-toolbar-more-item-desc">
-              {!hasNodes
-                ? (isEn ? 'Add nodes to switch between frontier and all' : '添加节点后可切换前沿聚光与全量共存')
-                : (canvasLens === 'frontier'
-                  ? (isEn ? 'Focusing frontier; click to show all' : '当前聚焦前沿，点击切换全量共存')
-                  : (isEn ? 'Showing all nodes; click for frontier spotlight' : '当前全量共存，点击切回前沿聚光'))}
-            </span>
-          </button>
-          {onToggleLineage ? (
+          {viewHelperActions.map((action) => (
             <button
+              key={action.id}
               type="button"
-              role="menuitemcheckbox"
-              aria-checked={lineageActive}
-              className={`wb-toolbar-more-item${lineageActive ? ' is-active' : ''}`}
-              disabled={!hasSelection}
-              data-highlight-lineage=""
+              role={action.menuRole}
+              aria-checked={action.menuRole === 'menuitemcheckbox' ? action.checked : undefined}
+              className={`wb-toolbar-more-item${action.active ? ' is-active' : ''}`}
+              disabled={action.disabled}
+              {...action.dataAttrs}
               onClick={() => {
-                onToggleLineage();
+                action.onTrigger();
                 closeMoreAndFocusTrigger();
               }}
             >
               <span className="wb-toolbar-more-item-head">
-                <span className="wb-toolbar-more-item-title">{isEn ? 'Lineage path' : '来源路径'}</span>
-                {lineageActive ? <Icon name="check" size={13} /> : null}
+                <span className="wb-toolbar-more-item-title">{action.title}</span>
+                {action.active ? <Icon name="check" size={13} /> : null}
               </span>
-              <span className="wb-toolbar-more-item-desc">
-                {hasSelection
-                  ? (isEn ? 'Highlight upstream & downstream provenance' : '高亮选中节点的上下游溯源')
-                  : (isEn ? 'Select a node first' : '请先选中节点')}
-              </span>
+              <span className="wb-toolbar-more-item-desc">{action.menuDesc}</span>
             </button>
-          ) : null}
+          ))}
           {hasWorkspaceTools || hiddenWorkItemIds.length > 0 ? (
             <div className="wb-toolbar-more-sep" role="separator" />
           ) : null}
@@ -496,6 +524,51 @@ export function CanvasToolbar({
             {isEn ? 'Restore hidden work-item views on this canvas' : '恢复当前画布中已隐藏的工作项视图'}
           </span>
         </button>
+      ) : null}
+      {foldHostDrift ? (
+        <>
+          {overflowViewHelpers || hasWorkspaceTools || hiddenWorkItemIds.length > 0 ? (
+            <div className="wb-toolbar-more-sep" role="separator" />
+          ) : null}
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-toolbar-more-item wb-toolbar-more-item--warn"
+            data-host-drift-notice=""
+            data-host-drift-action=""
+            disabled={checkingDrift}
+            onClick={() => {
+              void handleDriftAction();
+              closeMoreAndFocusTrigger();
+            }}
+          >
+            <span className="wb-toolbar-more-item-head">
+              <span className="wb-toolbar-more-item-title">
+                {checkingDrift
+                  ? (isEn ? 'Checking…' : '检测中…')
+                  : (isEn ? 'Restart local service' : '本地服务需重启同步')}
+              </span>
+              <Icon name="alert" size={13} />
+            </span>
+            <span className="wb-toolbar-more-item-desc">
+              {formatHostDriftMessage(locale)}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-toolbar-more-item"
+            data-host-drift-dismiss=""
+            onClick={() => {
+              dismissHostDrift();
+              closeMoreAndFocusTrigger();
+            }}
+          >
+            <span className="wb-toolbar-more-item-title">
+              {isEn ? 'Dismiss restart notice' : '忽略插件重启提示'}
+            </span>
+          </button>
+        </>
       ) : null}
     </div>
   ) : null;
@@ -634,58 +707,21 @@ export function CanvasToolbar({
       <span className="wb-spacer" />
       {!overflowViewHelpers ? (
         <>
-          <button
-            type="button"
-            className="wb-toolbar-icon-btn"
-            data-workbench-action="layout"
-            disabled={canvasBlocked}
-            data-tooltip={isEn ? 'Auto-layout (horizontal arrange)' : '整理布局（自动横向排布）'}
-            aria-label={isEn ? 'Auto-layout' : '整理布局'}
-            onClick={() => {
-              if (!canvasBlocked) autoLayoutGraph();
-            }}
-          >
-            <Icon name="layout" />
-          </button>
-          <button
-            type="button"
-            className={`wb-toolbar-icon-btn${hasNodes && canvasLens === 'all' ? ' is-pressed' : ''}`}
-            aria-pressed={canvasLens === 'all'}
-            disabled={!hasNodes}
-            data-canvas-lens-toggle=""
-            data-canvas-lens={canvasLens}
-            data-tooltip={!hasNodes
-              ? (isEn
-                ? 'Frontier spotlight (available after adding nodes; switches between frontier and all)'
-                : '前沿聚光（添加节点后可用，用于切换前沿聚光与全量共存）')
-              : (canvasLens === 'frontier'
-                ? (isEn ? 'Frontier spotlight (click to show all)' : '前沿聚光（点击切换全量共存）')
-                : (isEn ? 'Show all (click for frontier spotlight)' : '全量共存（点击切回前沿聚光）'))}
-            aria-label={canvasLens === 'frontier'
-              ? (isEn ? 'Frontier spotlight' : '前沿聚光')
-              : (isEn ? 'Show all' : '全量共存')}
-            onClick={() => {
-              if (hasNodes) toggleCanvasLens();
-            }}
-          >
-            <Icon name="spotlight" />
-          </button>
-          {onToggleLineage ? (
+          {viewHelperActions.map((action) => (
             <button
+              key={action.id}
               type="button"
-              className={`wb-toolbar-icon-btn${lineageActive ? ' is-pressed' : ''}`}
-              aria-pressed={lineageActive}
-              disabled={!hasSelection}
-              data-highlight-lineage=""
-              data-tooltip={hasSelection
-                ? (isEn ? 'Lineage path (highlight upstream & downstream)' : '来源路径（高亮上下游溯源）')
-                : (isEn ? 'Lineage path (select a node first)' : '来源路径（请先选中节点）')}
-              aria-label={isEn ? 'Lineage path' : '来源路径'}
-              onClick={onToggleLineage}
+              className={`wb-toolbar-icon-btn${action.active ? ' is-pressed' : ''}`}
+              aria-pressed={action.menuRole === 'menuitemcheckbox' ? action.checked : undefined}
+              disabled={action.disabled}
+              {...action.dataAttrs}
+              data-tooltip={action.inlineTooltip}
+              aria-label={action.title}
+              onClick={action.onTrigger}
             >
-              <Icon name="lineage" />
+              <Icon name={action.icon} />
             </button>
-          ) : null}
+          ))}
         </>
       ) : null}
       {showMoreMenu ? (
@@ -696,6 +732,7 @@ export function CanvasToolbar({
           aria-expanded={moreOpen}
           aria-haspopup="menu"
           data-toolbar-more-trigger=""
+          data-toolbar-overflow-drift={foldHostDrift ? '' : undefined}
           data-tooltip={moreOpen ? undefined : moreMenuLabel}
           aria-label={moreMenuLabel}
           onClick={handleToggleMoreMenu}
@@ -708,7 +745,9 @@ export function CanvasToolbar({
         >
           <Icon name="more" />
           {hiddenWorkItemIds.length > 0 ? (
-            <span className="wb-toolbar-badge">{hiddenWorkItemIds.length}</span>
+            <span className={`wb-toolbar-badge${foldHostDrift ? ' wb-toolbar-badge--warn' : ''}`}>{hiddenWorkItemIds.length}</span>
+          ) : foldHostDrift ? (
+            <span className="wb-toolbar-badge wb-toolbar-badge--dot wb-toolbar-badge--warn" aria-hidden="true" />
           ) : hasActiveOverflowHelper ? (
             <span className="wb-toolbar-badge wb-toolbar-badge--dot" data-toolbar-overflow-active="" aria-hidden="true" />
           ) : null}
@@ -719,7 +758,7 @@ export function CanvasToolbar({
           ? createPortal(moreMenuNode, morePortalTarget)
           : (defaultMoreOpen ? moreMenuNode : null))
         : null}
-      {showHostDrift ? (
+      {showHostDrift && !foldHostDrift ? (
         <span
           className="wb-host-drift-pill"
           role="status"

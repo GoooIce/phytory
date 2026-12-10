@@ -7,18 +7,21 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import {
+  computePopoverPosition,
+  focusPopoverItemOnOpen,
+  handlePopoverMenuKeyDown,
+  handlePopoverOutsidePointerDown,
+  isPopoverImeComposing,
+  resolvePortalContainer,
+  restorePopoverTriggerFocus,
+  type PopoverCoords,
+} from '../lib/popover-menu.ts';
 import { useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 
-function resolvePortalContainer(node: Node | null | undefined): ShadowRoot | HTMLElement | null {
-  if (!node) return null;
-  const root = node.getRootNode();
-  if (root instanceof ShadowRoot) return root;
-  if (root instanceof Document) return root.body;
-  return null;
-}
-
 const MENU_WIDTH = 228;
+const MENU_ESTIMATED_HEIGHT = 160;
 
 export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
   const projectId = useWorkbench((state) => state.projectId);
@@ -52,7 +55,7 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
   const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [menuAnchor, setMenuAnchor] = useState<{ left: number; top: number } | null>(null);
+  const [menuAnchor, setMenuAnchor] = useState<PopoverCoords | null>(null);
   const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
 
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -60,10 +63,8 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const firstMenuItemRef = useRef<HTMLButtonElement>(null);
   const composingRef = useRef(false);
   const commitGuardRef = useRef(false);
-  const focusMenuOnOpenRef = useRef(false);
 
   useLayoutEffect(() => {
     const resolved = resolvePortalContainer(wrapRef.current);
@@ -94,30 +95,42 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
 
   useEffect(() => {
     if (!menuOpen) return undefined;
-    if (focusMenuOnOpenRef.current) {
-      focusMenuOnOpenRef.current = false;
-      requestAnimationFrame(() => {
-        firstMenuItemRef.current?.focus({ preventScroll: true });
-      });
-    }
+    const rafId = requestAnimationFrame(() => {
+      focusPopoverItemOnOpen(menuRef.current);
+    });
     const onPointerDown = (event: MouseEvent) => {
-      const path = event.composedPath();
-      if (menuRef.current && path.includes(menuRef.current)) return;
-      if (menuTriggerRef.current && path.includes(menuTriggerRef.current)) return;
-      setMenuOpen(false);
+      handlePopoverOutsidePointerDown(event, {
+        panel: menuRef.current,
+        trigger: menuTriggerRef.current,
+        onClose: () => setMenuOpen(false),
+      });
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
-        event.preventDefault();
-        setMenuOpen(false);
-        requestAnimationFrame(() => menuTriggerRef.current?.focus({ preventScroll: true }));
+      if (event.key !== 'Escape') return;
+      handlePopoverMenuKeyDown(event, {
+        container: menuRef.current,
+        trigger: menuTriggerRef.current,
+        onClose: () => setMenuOpen(false),
+      });
+    };
+    const onResize = () => {
+      const rect = wrapRef.current?.getBoundingClientRect();
+      if (rect) {
+        setMenuAnchor(computePopoverPosition(
+          rect,
+          { width: window.innerWidth, height: window.innerHeight },
+          { panelWidth: MENU_WIDTH, estimatedHeight: MENU_ESTIMATED_HEIGHT, align: 'start', flipMode: 'bottom' },
+        ));
       }
     };
     document.addEventListener('mousedown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onResize);
     return () => {
+      cancelAnimationFrame(rafId);
       document.removeEventListener('mousedown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onResize);
     };
   }, [menuOpen]);
 
@@ -193,18 +206,30 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
     }
   };
 
-  const computeAnchorFromRect = (rect: DOMRect) => ({
-    left: Math.max(12, Math.min(rect.left, window.innerWidth - MENU_WIDTH - 12)),
-    top: rect.bottom + 6,
-  });
+  const computeAnchorFromRect = (rect: DOMRect): PopoverCoords => computePopoverPosition(
+    rect,
+    { width: window.innerWidth, height: window.innerHeight },
+    { panelWidth: MENU_WIDTH, estimatedHeight: MENU_ESTIMATED_HEIGHT, align: 'start', flipMode: 'bottom' },
+  );
 
-  const openMenuAtTrigger = (fromKeyboard: boolean) => {
+  const closeMenuAndFocusTrigger = () => {
+    setMenuOpen(false);
+    requestAnimationFrame(() => {
+      restorePopoverTriggerFocus(menuTriggerRef.current ?? titleBtnRef.current);
+    });
+  };
+
+  const openMenuAtTrigger = () => {
+    if (menuOpen) {
+      setMenuOpen(false);
+      restorePopoverTriggerFocus(menuTriggerRef.current);
+      return;
+    }
     const resolved = resolvePortalContainer(wrapRef.current);
     if (resolved) setPortalTarget(resolved);
     const rect = wrapRef.current?.getBoundingClientRect();
     if (rect) setMenuAnchor(computeAnchorFromRect(rect));
-    focusMenuOnOpenRef.current = fromKeyboard;
-    setMenuOpen((prev) => !prev);
+    setMenuOpen(true);
   };
 
   const openMenuAtContext = (event: ReactMouseEvent<HTMLElement>) => {
@@ -212,40 +237,20 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
     event.stopPropagation();
     const resolved = resolvePortalContainer(wrapRef.current);
     if (resolved) setPortalTarget(resolved);
-    setMenuAnchor({
-      left: Math.max(12, Math.min(event.clientX, window.innerWidth - MENU_WIDTH - 12)),
-      top: Math.max(12, Math.min(event.clientY + 4, window.innerHeight - 180)),
-    });
-    focusMenuOnOpenRef.current = true;
+    setMenuAnchor(computePopoverPosition(
+      { left: event.clientX, right: event.clientX, top: event.clientY, bottom: event.clientY },
+      { width: window.innerWidth, height: window.innerHeight },
+      { panelWidth: MENU_WIDTH, estimatedHeight: 180, align: 'start', gap: 4, flipMode: 'top' },
+    ));
     setMenuOpen(true);
   };
 
   const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Tab') {
-      setMenuOpen(false);
-      return;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      setMenuOpen(false);
-      requestAnimationFrame(() => menuTriggerRef.current?.focus({ preventScroll: true }));
-      return;
-    }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
-    event.preventDefault();
-    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
-    if (items.length === 0) return;
-    const root = menuRef.current?.getRootNode() as ShadowRoot | Document | undefined;
-    const current = items.indexOf((root?.activeElement ?? null) as HTMLButtonElement);
-    const next = event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? items.length - 1
-        : event.key === 'ArrowDown'
-          ? (current + 1) % items.length
-          : (current - 1 + items.length) % items.length;
-    items[next]?.focus({ preventScroll: true });
+    handlePopoverMenuKeyDown(event, {
+      container: menuRef.current,
+      trigger: menuTriggerRef.current,
+      onClose: () => setMenuOpen(false),
+    });
   };
 
   const statusText = projectTitleLocked
@@ -343,13 +348,14 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
             data-tooltip={menuOpen ? undefined : (isEn ? 'Canvas title options' : '画布标题选项')}
             onClick={(event) => {
               event.stopPropagation();
-              openMenuAtTrigger(event.detail === 0);
+              openMenuAtTrigger();
             }}
             onKeyDown={(event) => {
+              if (isPopoverImeComposing(event)) return;
               if (event.key === 'ArrowDown') {
                 event.preventDefault();
-                if (!menuOpen) openMenuAtTrigger(true);
-                else firstMenuItemRef.current?.focus({ preventScroll: true });
+                if (!menuOpen) openMenuAtTrigger();
+                else focusPopoverItemOnOpen(menuRef.current);
               }
             }}
           >
@@ -365,7 +371,11 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
           role="menu"
           aria-label={isEn ? 'Canvas title menu' : '画布标题菜单'}
           data-canvas-title-menu=""
-          style={{ left: menuAnchor.left, top: menuAnchor.top }}
+          style={{
+            left: menuAnchor.left,
+            ...(menuAnchor.top !== undefined ? { top: menuAnchor.top } : {}),
+            ...(menuAnchor.bottom !== undefined ? { bottom: menuAnchor.bottom } : {}),
+          }}
           onKeyDown={onMenuKeyDown}
           onClick={(event) => event.stopPropagation()}
         >
@@ -375,7 +385,6 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
           </div>
           <hr className="wb-menu-sep" />
           <button
-            ref={firstMenuItemRef}
             type="button"
             role="menuitem"
             className="wb-menu-item"
@@ -395,8 +404,7 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
               setRegenerating(true);
               void regenerateCanvasTitle(projectId).finally(() => {
                 setRegenerating(false);
-                setMenuOpen(false);
-                requestAnimationFrame(() => titleBtnRef.current?.focus({ preventScroll: true }));
+                closeMenuAndFocusTrigger();
               });
             }}
           >
@@ -410,9 +418,8 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
               className="wb-menu-item"
               data-canvas-title-action="unlock"
               onClick={() => {
-                setMenuOpen(false);
+                closeMenuAndFocusTrigger();
                 void unlockCanvasTitle(projectId);
-                requestAnimationFrame(() => titleBtnRef.current?.focus({ preventScroll: true }));
               }}
             >
               <Icon name="unlock" />

@@ -86,6 +86,8 @@ interface P3Harness {
     headerTwoAgentsRunningEnHtml: string;
     errorBannerEnHtml: string;
     saveErrorBannerEnHtml: string;
+    saveErrorSharedConflictEnHtml: string;
+    syncErrorBannerEnHtml: string;
     degradedPackBannerEnHtml: string;
     loadingEnHtml: string;
     titlePillUnlockedEnHtml: string;
@@ -647,6 +649,39 @@ const harnessPromise = loadTsxHarness<P3Harness>({
           ready: true,
           error: null,
           saveError: 'Disk full',
+          syncError: null,
+          projectRecovery: null,
+          route: 'canvas',
+          source: 'project',
+          projectId: 'p-en-top',
+          projectName: 'English Top Bar Canvas',
+          locale: 'en',
+          nodes: [],
+          edges: [],
+          history: emptyHistory(),
+        }, () => renderToStaticMarkup(React.createElement(WorkbenchApp)));
+
+        const saveErrorSharedConflictEnHtml = withWorkbenchSsrState({
+          ready: true,
+          error: null,
+          saveError: '其他人修改了同一处内容；你的未保存改动仍保留，请下载副本后读取共享版本',
+          syncError: null,
+          projectRecovery: null,
+          route: 'canvas',
+          source: 'project',
+          projectId: 'p-en-top',
+          projectName: 'English Top Bar Canvas',
+          locale: 'en',
+          nodes: [],
+          edges: [],
+          history: emptyHistory(),
+        }, () => renderToStaticMarkup(React.createElement(WorkbenchApp)));
+
+        const syncErrorBannerEnHtml = withWorkbenchSsrState({
+          ready: true,
+          error: null,
+          saveError: null,
+          syncError: '共享画布连接中断；当前内容保留，恢复后继续同步',
           projectRecovery: null,
           route: 'canvas',
           source: 'project',
@@ -746,6 +781,8 @@ const harnessPromise = loadTsxHarness<P3Harness>({
           headerTwoAgentsRunningEnHtml,
           errorBannerEnHtml,
           saveErrorBannerEnHtml,
+          saveErrorSharedConflictEnHtml,
+          syncErrorBannerEnHtml,
           degradedPackBannerEnHtml,
           loadingEnHtml,
           titlePillUnlockedEnHtml,
@@ -1155,8 +1192,18 @@ test('ADR-0026 T4 i18n: zero CJK leakage in en locale across WorkbenchApp header
 
   const saveBanner = out.saveErrorBannerEnHtml.match(/<div class="wb-warning"[^>]*data-workbench-save-error=""[^>]*>[\s\S]*?<\/div>/)?.[0] ?? '';
   assert.ok(saveBanner.length > 0);
-  assert.match(saveBanner, /Save failed/);
+  assert.match(saveBanner, /Save failed: Disk full/);
   assert.doesNotMatch(saveBanner, /[\u4e00-\u9fff]/, 'en .wb-warning save-error banner must not leak CJK');
+
+  const saveConflictBanner = out.saveErrorSharedConflictEnHtml.match(/<div class="wb-warning"[^>]*data-workbench-save-error=""[^>]*>[\s\S]*?<\/div>/)?.[0] ?? '';
+  assert.ok(saveConflictBanner.length > 0);
+  assert.match(saveConflictBanner, /Save failed:/);
+  assert.doesNotMatch(saveConflictBanner, /[\u4e00-\u9fff]/, 'en shared-canvas conflict saveError banner must not leak CJK');
+
+  const syncBanner = out.syncErrorBannerEnHtml.match(/<div class="wb-warning"[^>]*data-shared-canvas-error=""[^>]*>[\s\S]*?<\/div>/)?.[0] ?? '';
+  assert.ok(syncBanner.length > 0);
+  assert.match(syncBanner, /Shared canvas/i);
+  assert.doesNotMatch(syncBanner, /[\u4e00-\u9fff]/, 'en syncError banner must not leak CJK');
 
   assert.match(out.degradedPackBannerEnHtml, /data-desktop-pack-degraded=""/);
   assert.match(out.degradedPackBannerEnHtml, /degraded/i);
@@ -1248,13 +1295,25 @@ test('ADR-0026 T4 craft & a11y: .wb-tab-kbd >= 4.5:1 contrast across all 3 theme
     assert.ok(activeRatio >= 4.5, `${themeName} active .wb-tab-kbd contrast ${activeRatio.toFixed(2)} < 4.5`);
   }
 
-  // 2. Non-occluding .wb-canvas-title-error stays vertically centered inside the header band rather than dropping onto CanvasToolbar
+  // 2. Non-occluding .wb-canvas-title-error stays anchored inside the trailing edge of .wb-canvas-title-editor
+  //    and narrow .wb-canvas-title-editor/.wb-canvas-title-input caps never overflow .wb-canvas-title-wrap
+  const titleEditorRule = css.match(/\.wb-canvas-title-editor\s*\{[^}]*\}/)?.[0] ?? '';
+  const titleInputRule = css.match(/\.wb-canvas-title-input\s*\{[^}]*\}/)?.[0] ?? '';
   const titleErrorRule = css.match(/\.wb-canvas-title-error\s*\{[^}]*\}/)?.[0] ?? '';
-  assert.ok(titleErrorRule.length > 0);
+  assert.ok(titleEditorRule.length > 0 && titleInputRule.length > 0 && titleErrorRule.length > 0);
+  assert.match(titleEditorRule, /\bw-full\b/);
+  assert.match(titleEditorRule, /\bmin-w-0\b/);
+  assert.match(titleEditorRule, /\bmax-w-full\b/);
+  assert.match(titleInputRule, /\bmin-w-0\b/);
+  assert.match(titleInputRule, /\bmax-w-full\b/);
   assert.doesNotMatch(titleErrorRule, /top-\[calc\(100%\+/, '.wb-canvas-title-error must not drop below header onto CanvasToolbar');
-  assert.match(titleErrorRule, /left-\[calc\(100%\+/);
+  assert.doesNotMatch(titleErrorRule, /left-\[calc\(100%\+/, '.wb-canvas-title-error must not jut outside editor over adjacent chips');
+  assert.match(titleErrorRule, /\bright-1\.5\b/);
   assert.match(titleErrorRule, /top-1\/2/);
   assert.match(titleErrorRule, /-translate-y-1\/2/);
+  assert.match(titleErrorRule, /max-w-\[calc\(100%-12px\)\]/);
+  assert.match(titleErrorRule, /\btruncate\b/);
+  assert.match(titleErrorRule, /\bpointer-events-none\b/);
 
   // 3. Manual activation alignment: handleManualTablistKeyDown moves focus only on Arrow/Home/End without activating on Enter/Space,
   //    and BOTH navigatePrimaryTabs and navigateLedgerSubnavTabs in App.tsx use manual activation without calling setRoute on arrowing
@@ -1310,4 +1369,28 @@ test('ADR-0026 T4 craft & a11y: .wb-tab-kbd >= 4.5:1 contrast across all 3 theme
   const reduceBlock = css.slice(reduceIdx, css.indexOf('/* ADR-0022 Local Redaction Gate */', reduceIdx));
   assert.match(noPrefBlock, /\.wb-agent-activity-dot\s*\{[^}]*animation:/);
   assert.match(reduceBlock, /\.wb-agent-activity-dot\s*\{[^}]*animation:\s*none\s*!important[^}]*box-shadow:[^}]*outline:/);
+  assert.match(reduceBlock, /\.wb-menu,\s*\n\s*\.wb-menu \*/, 'reduced-motion rule must cover ShadowRoot .wb-menu portals');
+
+  // 5. ShadowRoot portal dark-theme tokens & explicit sans font outside .wb-root
+  assert.match(
+    css,
+    /:host\(\[data-theme="precision-dark"\]\),\s*\n\.wb-root\[data-theme="precision-dark"\],\s*\n\.wb-shell\[data-theme="precision-dark"\]\s*\{/,
+    'precision-dark tokens must cascade to ShadowRoot portals via :host([data-theme="precision-dark"])',
+  );
+  assert.match(
+    css,
+    /:host\(\[data-theme="command-dark"\]\),\s*\n\.wb-root\[data-theme="command-dark"\],\s*\n\.wb-shell\[data-theme="command-dark"\]\s*\{/,
+    'command-dark tokens must cascade to ShadowRoot portals via :host([data-theme="command-dark"])',
+  );
+  const wbMenuRule = css.match(/\.wb-menu,\s*\n\s*\.wb-context-menu\s*\{[^}]*\}/)?.[0] ?? '';
+  const wbThemeMenuRule = css.match(/\.wb-theme-menu\s*\{[^}]*\}/)?.[0] ?? '';
+  const wbPortalPopoverRule = css.match(/\.wb-portal-popover\s*\{[^}]*\}/)?.[0] ?? '';
+  for (const [label, rule] of [
+    ['.wb-menu', wbMenuRule],
+    ['.wb-theme-menu', wbThemeMenuRule],
+    ['.wb-portal-popover', wbPortalPopoverRule],
+  ] as const) {
+    assert.match(rule, /font-family:\s*var\(--font-sans\);/, `${label} must declare font-family: var(--font-sans)`);
+    assert.match(rule, /-webkit-font-smoothing:\s*antialiased;/, `${label} must declare -webkit-font-smoothing: antialiased`);
+  }
 });

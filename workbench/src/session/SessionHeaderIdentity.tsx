@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Icon } from '../canvas/icons.tsx';
 import {
   readHostWorkspacesState,
   type HostWorkspaceSummary,
@@ -8,14 +9,22 @@ import {
   useDomainReportPresets,
 } from '../lib/domain-extensions.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
+import { restorePopoverTriggerFocus } from '../lib/popover-menu.ts';
+import type { WorkbenchLocale } from '../lib/settings.ts';
 import { useWorkbench } from '../store.ts';
-import {
-  WorkspaceListPopover,
-  computeWorkspacePopoverPosition,
-  resolvePortalContainer,
-  restorePopoverTriggerFocus,
-  type WorkspacePopoverCoords,
-} from '../components/WorkspaceListPopover.tsx';
+import { WorkspaceListPopover } from '../components/WorkspaceListPopover.tsx';
+
+export function openSessionWorkspaceCreatePrompt(locale: WorkbenchLocale): void {
+  const isEn = locale === 'en';
+  useWorkbench.getState().openWorkspaceInitPrompt({
+    mode: 'onboarding',
+    command: 'workspace-onboarding',
+    preserveActiveCanvasBinding: true,
+    reason: isEn
+      ? 'Create a local workspace directory or select an existing one to load its preset reports in Session Mode.'
+      : '新建一个本地工作区目录或选择已有本地目录，并在会话模式加载其预设报表。',
+  });
+}
 
 function readInitialWorkspaces(): HostWorkspaceSummary[] {
   if (typeof window === 'undefined') return [];
@@ -33,8 +42,6 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
   const domainReportPresets = useDomainReportPresets();
 
   const [open, setOpen] = useState(defaultOpen);
-  const [anchorCoords, setAnchorCoords] = useState<WorkspacePopoverCoords | null>(null);
-  const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const [workspaces, setWorkspaces] = useState<HostWorkspaceSummary[]>(readInitialWorkspaces);
 
   const popoverId = useId();
@@ -49,12 +56,6 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
       /* ignore transient host reads */
     }
   }, []);
-
-  useLayoutEffect(() => {
-    if (!sidebarCollapsed) return;
-    const resolved = resolvePortalContainer(triggerRef.current);
-    if (resolved) setPortalTarget(resolved);
-  }, [sidebarCollapsed]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -115,7 +116,7 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
   }
 
   const workspaceLabel = activeWorkspaceId
-    ? (isEn ? `Workspace: ${activeTitle}` : `工作区：${activeTitle}`)
+    ? activeTitle
     : (isEn ? 'All workspaces' : '全部工作区');
 
   const tooltipText = activeWorkspaceId
@@ -130,14 +131,6 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
   const openPopoverFromTrigger = () => {
     if (readOnly) return;
     refreshWorkspaces();
-    if (triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      setAnchorCoords(
-        computeWorkspacePopoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }),
-      );
-      const resolved = resolvePortalContainer(triggerRef.current);
-      if (resolved) setPortalTarget(resolved);
-    }
     setOpen(true);
   };
 
@@ -175,43 +168,15 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
               }
             }}
           >
-            <svg
-              className="wb-workspace-chip-icon"
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.35 1.5h4.65a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" />
-            </svg>
+            <Icon name="folder" size={14} className="wb-workspace-chip-icon" />
             <span className="wb-workspace-chip-label">{workspaceLabel}</span>
-            <svg
-              className="wb-workspace-chip-chevron"
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
-            </svg>
+            <Icon name="chevron-down" size={12} className="wb-workspace-chip-chevron" />
           </button>
 
           <WorkspaceListPopover
             open={popoverOpen}
             locale={locale}
             triggerRef={triggerRef}
-            portalTarget={portalTarget}
-            coords={anchorCoords}
             id={popoverId}
             popoverDataAttr="session"
             title={isEn ? 'Workspace scope' : '工作区视角'}
@@ -229,13 +194,7 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
               setSessionModeWorkspace(next || null);
             }}
             onCreate={() => {
-              useWorkbench.getState().openWorkspaceInitPrompt({
-                mode: 'onboarding',
-                command: 'workspace-onboarding',
-                reason: isEn
-                  ? 'Create a local workspace directory or select an existing one to load its preset reports in Session Mode.'
-                  : '新建一个本地工作区目录或选择已有本地目录，并在会话模式加载其预设报表。',
-              });
+              openSessionWorkspaceCreatePrompt(locale);
             }}
             onClose={handleClose}
           />

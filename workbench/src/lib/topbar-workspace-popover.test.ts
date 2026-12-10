@@ -306,6 +306,57 @@ test('handlePopoverOutsidePointerDown ignores clicks inside panel/trigger and re
   assert.equal(closeCount, 2);
   assert.equal(triggerFocusCalls.length, 1);
 
+  // Shadow DOM retargeted outside click: document capture sees Shadow Host div as event.target,
+  // while composedPath()[0] is the actual interactive button inside ShadowRoot -> must NOT steal focus!
+  const shadowHost = {
+    tagName: 'DIV',
+    closest: () => null,
+  };
+  const shadowRoot = { host: shadowHost };
+  const shadowTabBtn = {
+    tagName: 'BUTTON',
+    closest: (selector: string) => (selector.includes('button') ? shadowTabBtn : null),
+  };
+  assert.equal(
+    handlePopoverOutsidePointerDown(
+      { target: shadowHost, composedPath: () => [shadowTabBtn, shadowRoot, shadowHost] },
+      { panel, trigger, onClose: () => { closeCount += 1; } },
+    ),
+    true,
+  );
+  assert.equal(closeCount, 3);
+  assert.equal(triggerFocusCalls.length, 1, 'ShadowRoot retargeted click on another button must not steal focus to trigger');
+
+  // Shadow DOM click on a Text node inside a button -> parentElement.closest matches button -> must NOT steal focus!
+  const shadowTextNode = {
+    nodeType: 3,
+    parentElement: shadowTabBtn,
+  };
+  assert.equal(
+    handlePopoverOutsidePointerDown(
+      { target: shadowHost, composedPath: () => [shadowTextNode, shadowTabBtn, shadowRoot, shadowHost] },
+      { panel, trigger, onClose: () => { closeCount += 1; } },
+    ),
+    true,
+  );
+  assert.equal(closeCount, 4);
+  assert.equal(triggerFocusCalls.length, 1, 'ShadowRoot click on Text node inside another button must not steal focus to trigger');
+
+  // Shadow DOM retargeted click on non-focusable canvas pane -> restores focus to trigger
+  const shadowCanvasPane = {
+    tagName: 'DIV',
+    closest: () => null,
+  };
+  assert.equal(
+    handlePopoverOutsidePointerDown(
+      { target: shadowHost, composedPath: () => [shadowCanvasPane, shadowRoot, shadowHost] },
+      { panel, trigger, onClose: () => { closeCount += 1; } },
+    ),
+    true,
+  );
+  assert.equal(closeCount, 5);
+  assert.equal(triggerFocusCalls.length, 2, 'ShadowRoot click on non-focusable background should restore focus to trigger');
+
   assert.equal(restorePopoverTriggerFocus(null), false);
 });
 
@@ -466,4 +517,175 @@ test('workbench.css defines T3 list-popover and all-workspaces scope rules witho
   assert.match(css, /\.wb-workspace-popover-option\.is-active\b/);
   assert.match(css, /\.wb-workspace-chip\.is-all-scope\b/);
   assert.match(css, /\.wb-report-stage-unbound\.is-all-scope\b/);
+});
+
+test('SessionHeaderIdentity onCreate preserves active canvas binding and bound chip drops redundant Workspace prefix', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { dirname, resolve } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { SessionHeaderIdentity, openSessionWorkspaceCreatePrompt } = await import('../session/SessionHeaderIdentity.tsx');
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { clearDomainExtensions } = await import('./domain-extensions.ts');
+
+  // 1. Verify openSessionWorkspaceCreatePrompt always sets preserveActiveCanvasBinding: true
+  resetWorkbenchStore();
+  useWorkbench.setState({ source: 'project', projectId: 'proj-keep-binding', readOnly: false });
+  openSessionWorkspaceCreatePrompt('zh');
+  const zhPrompt = useWorkbench.getState().workspaceInitPrompt;
+  assert.equal(zhPrompt?.mode, 'onboarding');
+  assert.equal(zhPrompt?.command, 'workspace-onboarding');
+  assert.equal(zhPrompt?.preserveActiveCanvasBinding, true, 'Session Mode workspace create must preserve active canvas binding');
+
+  resetWorkbenchStore();
+  openSessionWorkspaceCreatePrompt('en');
+  const enPrompt = useWorkbench.getState().workspaceInitPrompt;
+  assert.equal(enPrompt?.preserveActiveCanvasBinding, true, 'en Session Mode workspace create must preserve active canvas binding');
+  assert.doesNotMatch(enPrompt?.reason ?? '', /[\u4e00-\u9fff]/);
+  resetWorkbenchStore();
+
+  // Verify SessionHeaderIdentity delegates onCreate to openSessionWorkspaceCreatePrompt
+  const srcDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const sessionHeaderSrc = readFileSync(resolve(srcDir, 'session/SessionHeaderIdentity.tsx'), 'utf8');
+  assert.match(sessionHeaderSrc, /onCreate=\{\(\)\s*=>\s*\{\s*openSessionWorkspaceCreatePrompt\(locale\);/);
+  assert.match(sessionHeaderSrc, /preserveActiveCanvasBinding:\s*true/);
+
+  // 2. Verify bound SessionHeaderIdentity displays workspace title directly without redundant "工作区：" / "Workspace: " prefix
+  const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const workspaces = [{ workspaceId: 'ws-salt', title: 'Salt Tolerance Cohort', sessionIds: [] }];
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __dshThoughtDagHost: {
+        researchMaterials: {
+          listWorkspaces: () => workspaces,
+          getWorkspacesState: () => ({ phase: 'ready', items: workspaces }),
+          subscribeWorkspaces: () => () => {},
+        },
+      },
+    },
+  });
+  try {
+    clearDomainExtensions();
+    for (const [locale, expectedAria] of [
+      ['zh', /aria-label="工作区：Salt Tolerance Cohort，切换工作区视角"/],
+      ['en', /aria-label="Workspace: Salt Tolerance Cohort — switch scope"/],
+    ] as const) {
+      resetWorkbenchStore();
+      const patch = { sidebarCollapsed: true, sessionModeWorkspaceId: 'ws-salt', locale, readOnly: false };
+      useWorkbench.setState(patch);
+      const init = useWorkbench.getInitialState() as unknown as Record<string, unknown>;
+      const prev: Record<string, unknown> = {};
+      for (const k of Object.keys(patch)) prev[k] = init[k];
+      Object.assign(init, patch);
+      let html = '';
+      try {
+        html = await renderTsxToStaticMarkup(React.createElement(SessionHeaderIdentity));
+      } finally {
+        Object.assign(init, prev);
+        resetWorkbenchStore();
+      }
+      const labelMatch = html.match(/<span class="wb-workspace-chip-label">([^<]+)<\/span>/);
+      assert.equal(labelMatch?.[1], 'Salt Tolerance Cohort', `${locale}: visible chip label must omit redundant Workspace prefix`);
+      assert.match(html, expectedAria);
+    }
+  } finally {
+    if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+test('ExecutionChannelPicker focus helper prioritizes search input, then active model, then first enabled option', async () => {
+  const { focusExecutionChannelPopoverOnOpen } = await import('../canvas/ExecutionChannelPicker.tsx');
+
+  const makeTarget = (id: string) => {
+    const calls: Array<{ preventScroll?: boolean } | undefined> = [];
+    return {
+      id,
+      calls,
+      focus(opts?: { preventScroll?: boolean }) {
+        calls.push(opts);
+      },
+    };
+  };
+
+  const searchInput = makeTarget('search');
+  const activeModel = makeTarget('active-model');
+  const firstModel = makeTarget('first-model');
+  const effortPill = makeTarget('effort');
+
+  // 1. Search input shown -> focuses search input
+  const withSearch = focusExecutionChannelPopoverOnOpen({
+    querySelector: (sel) => (sel.includes('data-channel-model-search') ? searchInput : activeModel),
+  });
+  assert.equal(withSearch, searchInput);
+  assert.deepEqual(searchInput.calls, [{ preventScroll: true }]);
+
+  // 2. Search input absent -> focuses active model option
+  const withActiveModel = focusExecutionChannelPopoverOnOpen({
+    querySelector: (sel) => {
+      if (sel.includes('data-channel-model-search')) return null;
+      if (sel.includes('.wb-channel-model-item[aria-pressed="true"]')) return activeModel;
+      return firstModel;
+    },
+  });
+  assert.equal(withActiveModel, activeModel);
+  assert.deepEqual(activeModel.calls, [{ preventScroll: true }]);
+
+  // 3. No active model -> focuses first enabled model
+  const withFirstModel = focusExecutionChannelPopoverOnOpen({
+    querySelector: (sel) => (sel === '.wb-channel-model-item:not([disabled])' ? firstModel : null),
+  });
+  assert.equal(withFirstModel, firstModel);
+
+  // 4. Only effort pills -> focuses effort pill
+  const withEffortOnly = focusExecutionChannelPopoverOnOpen({
+    querySelector: (sel) => (sel === '.wb-channel-effort-pill:not([disabled])' ? effortPill : null),
+  });
+  assert.equal(withEffortOnly, effortPill);
+});
+
+test('TopBar popover deduplication: shared folder icon, single popover-menu helper, and complete focus lifecycles', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { dirname, resolve } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const srcDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+  const bindingChipSrc = readFileSync(resolve(srcDir, 'canvas/WorkspaceBindingChip.tsx'), 'utf8');
+  const sessionHeaderSrc = readFileSync(resolve(srcDir, 'session/SessionHeaderIdentity.tsx'), 'utf8');
+  const workspacePopoverSrc = readFileSync(resolve(srcDir, 'components/WorkspaceListPopover.tsx'), 'utf8');
+  const toolbarSrc = readFileSync(resolve(srcDir, 'canvas/CanvasToolbar.tsx'), 'utf8');
+  const modeSelectorSrc = readFileSync(resolve(srcDir, 'components/DomainModePresetSelector.tsx'), 'utf8');
+  const titlePillSrc = readFileSync(resolve(srcDir, 'canvas/CanvasTitlePill.tsx'), 'utf8');
+  const iconsSrc = readFileSync(resolve(srcDir, 'canvas/icons.tsx'), 'utf8');
+
+  // Shared folder icon in icons.tsx and zero repeated raw folder SVG paths in chips/popovers
+  assert.match(iconsSrc, /folder:\s*\['M2\.25 4\.25/);
+  for (const [label, src] of [
+    ['WorkspaceBindingChip', bindingChipSrc],
+    ['SessionHeaderIdentity', sessionHeaderSrc],
+    ['WorkspaceListPopover', workspacePopoverSrc],
+  ] as const) {
+    assert.doesNotMatch(src, /M2\.25 4\.25/, `${label} must use <Icon name="folder" /> instead of repeating raw folder path`);
+    assert.match(src, /name="folder"/, `${label} must render shared folder Icon`);
+  }
+
+  // No redundant anchorCoords / portalTarget state in WorkspaceBindingChip or SessionHeaderIdentity
+  assert.doesNotMatch(bindingChipSrc, /\banchorCoords\b|\bportalTarget\b/);
+  assert.doesNotMatch(sessionHeaderSrc, /\banchorCoords\b|\bportalTarget\b/);
+
+  // CanvasToolbar focus lifecycle: Retro & RestoreHidden restore focus to moreTriggerRef, Wizard does NOT
+  const retroBody = toolbarSrc.match(/const handleOpenRetro = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
+  const restoreBody = toolbarSrc.match(/const handleRestoreHidden = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
+  const wizardBody = toolbarSrc.match(/const handleOpenWizard = \(\) => \{([\s\S]*?)\n  \};/)?.[1] ?? '';
+  assert.match(retroBody, /closeMoreAndFocusTrigger\(\)/);
+  assert.match(restoreBody, /closeMoreAndFocusTrigger\(\)/);
+  assert.doesNotMatch(wizardBody, /closeMoreAndFocusTrigger|restorePopoverTriggerFocus|moreTriggerRef/);
+
+  // DomainModePresetSelector focuses active/first menuitemradio on open and restores trigger focus on close button
+  assert.match(modeSelectorSrc, /focusPopoverItemOnOpen\(popoverRef\.current,\s*MODE_MENU_ITEM_SELECTOR\)/);
+  assert.match(modeSelectorSrc, /className="wb-dm-pop-close"[\s\S]*?onClick=\{closeAndFocusTrigger\}/);
+
+  // CanvasTitlePill focuses first enabled menuitem consistently on open (not gated by event.detail === 0)
+  assert.doesNotMatch(titlePillSrc, /focusMenuOnOpenRef/);
+  assert.match(titlePillSrc, /focusPopoverItemOnOpen\(menuRef\.current\)/);
 });

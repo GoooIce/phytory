@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   formatExecutionChannelTrigger,
@@ -11,6 +11,15 @@ import {
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import { getModelHealth, subscribeModelHealth } from '../lib/dsh-model-health.ts';
 import type { HostModel, HostModelCatalog } from '../lib/host-bridge.ts';
+import {
+  computePopoverPosition,
+  handlePopoverOutsidePointerDown,
+  isPopoverImeComposing,
+  resolvePortalContainer,
+  restorePopoverTriggerFocus,
+  type FocusableElementLike,
+  type PopoverCoords,
+} from '../lib/popover-menu.ts';
 import { DEFAULT_AGENT_MODEL, type WorkbenchLocale } from '../lib/settings.ts';
 import { Icon } from './icons.tsx';
 
@@ -25,6 +34,41 @@ export interface ExecutionChannelPickerProps {
 }
 
 const POPOVER_WIDTH = 320;
+const POPOVER_ESTIMATED_HEIGHT = 340;
+
+export interface ExecutionChannelFocusContainerLike {
+  querySelector: (selector: string) => unknown;
+}
+
+/**
+ * Focus the search input when shown, otherwise the currently active model
+ * option, falling back to the first enabled model or reasoning effort option.
+ */
+export function focusExecutionChannelPopoverOnOpen(
+  container: ExecutionChannelFocusContainerLike | null | undefined,
+): FocusableElementLike | null {
+  if (!container) return null;
+  const selectors = [
+    'input[data-channel-model-search]:not([disabled])',
+    '.wb-channel-model-item[aria-pressed="true"]:not([disabled])',
+    '.wb-channel-model-item:not([disabled])',
+    '.wb-channel-effort-pill[aria-pressed="true"]:not([disabled])',
+    '.wb-channel-effort-pill:not([disabled])',
+  ];
+  for (const selector of selectors) {
+    const candidate = container.querySelector(selector);
+    if (
+      typeof candidate === 'object'
+      && candidate !== null
+      && typeof (candidate as FocusableElementLike).focus === 'function'
+    ) {
+      const target = candidate as FocusableElementLike;
+      target.focus({ preventScroll: true });
+      return target;
+    }
+  }
+  return null;
+}
 
 let modelHealthVersion = 0;
 let modelHealthVersionSubscribed = false;
@@ -43,13 +87,17 @@ function getModelHealthVersion(): number {
   return modelHealthVersion;
 }
 
-function computePopoverAnchor(button: HTMLButtonElement): { left: number; top: number } {
-  const rect = button.getBoundingClientRect();
-  const maxLeft = Math.max(12, window.innerWidth - POPOVER_WIDTH - 12);
-  return {
-    left: Math.max(12, Math.min(rect.left, maxLeft)),
-    top: rect.bottom + 6,
-  };
+function computePopoverAnchor(button: HTMLButtonElement): PopoverCoords {
+  return computePopoverPosition(
+    button.getBoundingClientRect(),
+    { width: window.innerWidth, height: window.innerHeight },
+    {
+      panelWidth: POPOVER_WIDTH,
+      estimatedHeight: POPOVER_ESTIMATED_HEIGHT,
+      align: 'start',
+      flipMode: 'bottom',
+    },
+  );
 }
 
 export function ExecutionChannelPicker({
@@ -62,8 +110,8 @@ export function ExecutionChannelPicker({
   onSelectReasoningEffort,
 }: ExecutionChannelPickerProps) {
   const [open, setOpen] = useState(false);
-  const [anchorRect, setAnchorRect] = useState<{ left: number; top: number } | null>(null);
-  const [portalRoot, setPortalRoot] = useState<ShadowRoot | Document | null>(null);
+  const [anchorRect, setAnchorRect] = useState<PopoverCoords | null>(null);
+  const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -104,20 +152,26 @@ export function ExecutionChannelPicker({
 
   useEffect(() => {
     if (!open || disabled) return;
+    const rafId = requestAnimationFrame(() => {
+      focusExecutionChannelPopoverOnOpen(popoverRef.current);
+    });
     const onPointerDown = (event: MouseEvent) => {
-      const path = event.composedPath();
-      if (popoverRef.current && path.includes(popoverRef.current)) return;
-      if (triggerRef.current && path.includes(triggerRef.current)) return;
-      setOpen(false);
-      setSearchQuery('');
+      handlePopoverOutsidePointerDown(event, {
+        panel: popoverRef.current,
+        trigger: triggerRef.current,
+        onClose: () => {
+          setOpen(false);
+          setSearchQuery('');
+        },
+      });
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || isPopoverImeComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
       setSearchQuery('');
-      triggerRef.current?.focus();
+      restorePopoverTriggerFocus(triggerRef.current);
     };
     const onResize = () => {
       if (triggerRef.current) {
@@ -128,6 +182,7 @@ export function ExecutionChannelPicker({
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('resize', onResize);
     return () => {
+      cancelAnimationFrame(rafId);
       document.removeEventListener('mousedown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onResize);
@@ -259,23 +314,51 @@ export function ExecutionChannelPicker({
     locale,
   ]);
 
-  const handleToggle = () => {
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    setSearchQuery('');
+    restorePopoverTriggerFocus(triggerRef.current);
+  };
+
+  const openFromTrigger = () => {
     if (disabled) return;
-    if (!open && triggerRef.current) {
+    if (triggerRef.current) {
       setAnchorRect(computePopoverAnchor(triggerRef.current));
-      setPortalRoot(triggerRef.current.getRootNode() as ShadowRoot | Document);
+      setPortalTarget(resolvePortalContainer(triggerRef.current));
       setSearchQuery('');
     }
-    setOpen((prev) => !prev);
+    setOpen(true);
+  };
+
+  const handleToggle = () => {
+    if (disabled) return;
+    if (!open) {
+      openFromTrigger();
+    } else {
+      closeAndFocusTrigger();
+    }
+  };
+
+  const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (disabled || isPopoverImeComposing(event)) return;
+    if (event.key === 'ArrowDown' && !open) {
+      event.preventDefault();
+      openFromTrigger();
+    }
   };
 
   const handlePickModel = (nextModelId: string) => {
     const nextResolved = resolveModelCatalogEntry(nextModelId, catalog);
     const nextEffort = reconcileReasoningEffort(reasoningEffort, nextResolved);
     onSelectModel(nextModelId, nextEffort);
+    closeAndFocusTrigger();
   };
 
-  const portalTarget = portalRoot instanceof Document ? portalRoot.body : portalRoot;
+  const handlePickEffort = (nextEffort: string) => {
+    onSelectReasoningEffort(nextEffort);
+    closeAndFocusTrigger();
+  };
+
   const hasVisibleModelResults = showHostDefaultOption || groupedModels.length > 0 || hasCustomUnlistedSelection;
 
   return (
@@ -292,6 +375,7 @@ export function ExecutionChannelPicker({
         data-tooltip={open ? undefined : fullTooltipText}
         disabled={disabled}
         onClick={handleToggle}
+        onKeyDown={handleTriggerKeyDown}
       >
         {activeModelHealth && activeModelHealth.status !== 'ok' ? (
           <span
@@ -309,7 +393,11 @@ export function ExecutionChannelPicker({
           data-toolbar-channel-popover=""
           role="dialog"
           aria-label={locale === 'en' ? 'Default model and reasoning effort' : '默认模型与推理强度'}
-          style={{ left: anchorRect.left, top: anchorRect.top }}
+          style={{
+            left: anchorRect.left,
+            ...(anchorRect.top !== undefined ? { top: anchorRect.top } : {}),
+            ...(anchorRect.bottom !== undefined ? { bottom: anchorRect.bottom } : {}),
+          }}
           onClick={(event) => event.stopPropagation()}
         >
           <div className="wb-channel-section wb-channel-effort-section" data-channel-effort-section="">
@@ -329,7 +417,7 @@ export function ExecutionChannelPicker({
                   data-channel-effort-option=""
                   aria-pressed={reconciledEffort === ''}
                   disabled={disabled}
-                  onClick={() => onSelectReasoningEffort('')}
+                  onClick={() => handlePickEffort('')}
                 >
                   {defaultEffortLabel}
                 </button>
@@ -342,7 +430,7 @@ export function ExecutionChannelPicker({
                     aria-pressed={reconciledEffort === effort.id}
                     data-tooltip={effort.description || undefined}
                     disabled={disabled}
-                    onClick={() => onSelectReasoningEffort(effort.id)}
+                    onClick={() => handlePickEffort(effort.id)}
                   >
                     {effort.name || effort.id}
                   </button>

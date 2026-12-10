@@ -817,7 +817,8 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
   assert.match(sessionCollapsedBoundHeader, /data-session-header-identity=""/);
   assert.match(sessionCollapsedBoundHeader, /data-session-header-workspace-chip=""[^>]*data-session-workspace-state="bound"/);
   assert.match(sessionCollapsedBoundHeader, /aria-haspopup="menu"/);
-  assert.match(sessionCollapsedBoundHeader, /工作区：实验性能分析/);
+  assert.match(sessionCollapsedBoundHeader, /<span class="wb-workspace-chip-label">实验性能分析<\/span>/);
+  assert.match(sessionCollapsedBoundHeader, /aria-label="工作区：实验性能分析，切换工作区视角"/);
   assert.doesNotMatch(sessionCollapsedBoundHeader, /data-session-header-pack-pill=""/);
 
   const sessionCollapsedAllHeader = headerOf(sessionCollapsedAllHtml);
