@@ -6,26 +6,16 @@
  * Cordis service and HTTP transport behind an explicit injectable adapter.
  */
 
-export const WORKBENCH_PANEL_ID = 'native-workbench'
+import {
+  BUILTIN_PRESET_ZH,
+  UPSTREAM_GENERIC_PRESET_NAME,
+  WORKBENCH_LOCALE_DICTS,
+  formatWorkbenchText,
+} from './sidebar-locale.mjs'
 
-export const BUILTIN_PRESET_ZH = Object.freeze({
-  standard: Object.freeze({
-    name: '标准模式',
-    description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
-  }),
-  ptc: Object.freeze({
-    name: 'PTC 模式',
-    description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
-  }),
-  minimal: Object.freeze({
-    name: '极简模式',
-    description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
-  }),
-  cordis: Object.freeze({
-    name: '创造模式',
-    description: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
-  }),
-})
+export { BUILTIN_PRESET_ZH }
+
+export const WORKBENCH_PANEL_ID = 'native-workbench'
 
 export const FALLBACK_PRESETS = Object.freeze([
   Object.freeze({
@@ -145,7 +135,7 @@ export function localizeHostPreset(item) {
   const rawName = typeof item.name === 'string' ? item.name.trim() : ''
   const rawDesc = typeof item.description === 'string' ? item.description.trim() : ''
   const useBuiltinName = Boolean(builtin)
-    && (!rawName || rawName.toLowerCase() === id.toLowerCase() || rawName === 'dsh 通用模式')
+    && (!rawName || rawName.toLowerCase() === id.toLowerCase() || rawName === UPSTREAM_GENERIC_PRESET_NAME)
   const useBuiltinDesc = Boolean(builtin) && !rawDesc
   return {
     id,
@@ -358,8 +348,15 @@ export function createHostBridge(adapter = {}) {
     getRemoteSkills = () => null,
     getRemoteFileRefs = () => null,
     fetchImpl = typeof fetch === 'function' ? fetch : null,
+    tWorkbench = null,
     workbenchPanelId = WORKBENCH_PANEL_ID,
   } = adapter
+
+  const translate = (key, params = {}) => {
+    const resolved = typeof tWorkbench === 'function' ? tWorkbench(key) : WORKBENCH_LOCALE_DICTS.zh[key]
+    const template = resolved && resolved !== key ? resolved : (WORKBENCH_LOCALE_DICTS.zh[key] ?? key)
+    return formatWorkbenchText(() => template, key, params)
+  }
 
   let cachedDomainExtensions = null
   let pendingDomainExtensions = null
@@ -535,13 +532,13 @@ export function createHostBridge(adapter = {}) {
     },
     selectPreset: async (sessionId, agentPreset) => {
       if (typeof sessionId !== 'string' || !sessionId.trim() || typeof agentPreset !== 'string' || !agentPreset.trim()) {
-        return { ok: false, error: '缺少会话 ID 或目标 Agent preset' }
+        return { ok: false, error: translate('hbErrMissingSessionOrPreset') }
       }
       const sid = sessionId.trim()
       const targetPreset = agentPreset.trim()
       const remotePresets = getRemotePresets()
       if (!remotePresets || typeof remotePresets.select !== 'function') {
-        return { ok: false, error: '当前宿主不支持切换空白会话 preset' }
+        return { ok: false, error: translate('hbErrPresetSwitchUnsupported') }
       }
       try {
         const res = await remotePresets.select(sid, targetPreset)
@@ -551,14 +548,14 @@ export function createHostBridge(adapter = {}) {
           return { ok: true, preset: resolved }
         }
         selectedPresetBySession.delete(sid)
-        return { ok: false, error: res?.error?.message ?? '切换 Agent preset 失败' }
+        return { ok: false, error: res?.error?.message ?? translate('hbErrPresetSwitchFailed') }
       } catch (error) {
         selectedPresetBySession.delete(sid)
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
     },
     fork: async (options) => {
-      if (typeof sessions?.fork !== 'function') throw new Error('当前宿主不支持原生会话分叉')
+      if (typeof sessions?.fork !== 'function') throw new Error(translate('hbErrForkUnsupported'))
       let createdId = null
       const result = await sessions.fork({
         sessionId: options.sessionId,
@@ -599,7 +596,7 @@ export function createHostBridge(adapter = {}) {
           nextSeq: since,
           totalTokens: 0,
           smartZone: 'normal',
-          error: payload?.error ?? `读取增量会话事件失败：HTTP ${response.status}`,
+          error: payload?.error ?? translate('hbErrStreamEventsHttp', { status: response.status }),
         }
       }
       return { ok: true, ...payload }
@@ -608,7 +605,7 @@ export function createHostBridge(adapter = {}) {
       list: async () => {
         const response = await fetchImpl('/thoughtdag/api/subagents', { method: 'GET', credentials: 'same-origin' })
         const payload = await response.json().catch(() => null)
-        if (!response.ok || !payload) throw new Error(payload?.error ?? `读取子代理列表失败：HTTP ${response.status}`)
+        if (!response.ok || !payload) throw new Error(payload?.error ?? translate('hbErrSubagentsListHttp', { status: response.status }))
         return payload
       },
       dispatch: async (input) => {
@@ -620,7 +617,7 @@ export function createHostBridge(adapter = {}) {
         })
         const payload = await response.json().catch(() => null)
         if (!response.ok || !payload) {
-          const err = new Error(payload?.error ?? `派发子代理失败：HTTP ${response.status}`)
+          const err = new Error(payload?.error ?? translate('hbErrSubagentsDispatchHttp', { status: response.status }))
           if (payload?.code) err.code = payload.code
           throw err
         }
@@ -632,7 +629,7 @@ export function createHostBridge(adapter = {}) {
           credentials: 'same-origin',
         })
         const payload = await response.json().catch(() => null)
-        if (!response.ok || !payload) throw new Error(payload?.error ?? `读取子代理状态失败：HTTP ${response.status}`)
+        if (!response.ok || !payload) throw new Error(payload?.error ?? translate('hbErrSubagentsStatusHttp', { status: response.status }))
         return payload
       },
       cancel: async (jobId) => {
@@ -643,13 +640,13 @@ export function createHostBridge(adapter = {}) {
           body: JSON.stringify({}),
         })
         const payload = await response.json().catch(() => null)
-        if (!response.ok || !payload) return { ok: false, error: payload?.error ?? `取消子代理失败：HTTP ${response.status}` }
+        if (!response.ok || !payload) return { ok: false, error: payload?.error ?? translate('hbErrSubagentsCancelHttp', { status: response.status }) }
         return payload
       },
     },
     cancel: async (sessionId) => {
       if (typeof sessionId !== 'string' || !sessionId.trim()) {
-        return { ok: false, error: '缺少会话 ID' }
+        return { ok: false, error: translate('hbErrMissingSessionId') }
       }
       const sid = sessionId.trim()
       const remoteSession = getRemoteSession()
@@ -657,7 +654,7 @@ export function createHostBridge(adapter = {}) {
         try {
           const res = await remoteSession.cancel({ sessionId: sid })
           if (res?.ok !== false) return { ok: true }
-          return { ok: false, error: res?.error?.message ?? '取消会话失败' }
+          return { ok: false, error: res?.error?.message ?? translate('hbErrCancelSessionFailed') }
         } catch (error) {
           return { ok: false, error: error instanceof Error ? error.message : String(error) }
         }
@@ -667,11 +664,11 @@ export function createHostBridge(adapter = {}) {
       try {
         const binding = await reference.ready
         if (typeof binding.session?.cancel !== 'function') {
-          return { ok: false, error: '当前宿主会话不支持取消操作' }
+          return { ok: false, error: translate('hbErrCancelSessionUnsupported') }
         }
         const res = await binding.session.cancel()
         if (res?.ok !== false) return { ok: true }
-        return { ok: false, error: res?.error?.message ?? '取消会话失败' }
+        return { ok: false, error: res?.error?.message ?? translate('hbErrCancelSessionFailed') }
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       } finally {
@@ -743,7 +740,7 @@ export function createHostBridge(adapter = {}) {
               try {
                 const res = await session.cancel()
                 if (res?.ok !== false) return { ok: true }
-                return { ok: false, error: res?.error?.message ?? '停止生成失败' }
+                return { ok: false, error: res?.error?.message ?? translate('hbErrStopGenerationFailed') }
               } catch (error) {
                 return { ok: false, error: error instanceof Error ? error.message : String(error) }
               }
@@ -753,15 +750,15 @@ export function createHostBridge(adapter = {}) {
               try {
                 const res = await remoteSession.cancel({ sessionId })
                 if (res?.ok !== false) return { ok: true }
-                return { ok: false, error: res?.error?.message ?? '停止生成失败' }
+                return { ok: false, error: res?.error?.message ?? translate('hbErrStopGenerationFailed') }
               } catch (error) {
                 return { ok: false, error: error instanceof Error ? error.message : String(error) }
               }
             }
-            return { ok: false, error: '当前宿主不支持画布停止生成' }
+            return { ok: false, error: translate('hbErrStopGenerationUnsupported') }
           },
           submit: async (text, beforePrompt, task, materials = [], options = {}) => {
-            if (released) throw new Error('执行观察已释放')
+            if (released) throw new Error(translate('hbErrObserverReleased'))
             if (!options?.skipPresetCheck) {
               const extState = cachedDomainExtensions ?? (task?.protocol ? await loadDomainExtensions() : null)
               const expectedPreset = options?.agentPreset
@@ -773,7 +770,7 @@ export function createHostBridge(adapter = {}) {
               const projectedPreset = session.projections.faceOf('agentPreset').getSnapshot()
               const confirmedPreset = selectedPresetBySession.get(sessionId)
               if (expectedPreset && projectedPreset !== expectedPreset && confirmedPreset !== expectedPreset) {
-                throw new Error(`无法确认目标 Agent preset（期望 ${expectedPreset}）；问题未发送`)
+                throw new Error(translate('hbErrPresetUnconfirmed', { expected: expectedPreset }))
               }
               if (confirmedPreset && projectedPreset === confirmedPreset) {
                 selectedPresetBySession.delete(sessionId)
@@ -805,11 +802,15 @@ export function createHostBridge(adapter = {}) {
                 ...(requestedEffort ? { reasoningEffort: requestedEffort } : {}),
               })
               if (!selected?.ok) {
-                throw new Error(`切换模型失败（${provider}/${modelId}）：${selected?.error?.message ?? '未知错误'}`)
+                throw new Error(translate('hbErrModelSwitchFailed', {
+                  provider,
+                  modelId,
+                  error: selected?.error?.message ?? translate('hbErrUnknownError'),
+                }))
               }
             }
             if (Array.isArray(materials) && materials.length > 0) {
-              throw new Error('画布引用资料统一通过 @path 引用发送，不支持文件上传或 base64 图片附件')
+              throw new Error(translate('hbErrNoAttachments'))
             }
             const submission = session.beginSubmission({ text, mode: 'queue', attachments: [] })
             try {
@@ -826,7 +827,7 @@ export function createHostBridge(adapter = {}) {
                   headers: { 'content-type': 'application/json' },
                   body: JSON.stringify({ ...admission, sessionId, requestId: submission.requestId }),
                 })
-                if (!response.ok) throw new Error(`研究任务未获执行接收：HTTP ${response.status}`)
+                if (!response.ok) throw new Error(translate('hbErrResearchAdmitHttp', { status: response.status }))
               } catch (error) {
                 submission.abandon()
                 throw error
@@ -841,16 +842,16 @@ export function createHostBridge(adapter = {}) {
             return { accepted: false, rejected, error: result.error.message }
           },
           answerApproval: async (key, callId, decision) => {
-            if (released) throw new Error('审批观察已释放')
-            if (decision !== 'allowed-once' && decision !== 'rejected') throw new Error('不支持的审批决定')
+            if (released) throw new Error(translate('hbErrApprovalObserverReleased'))
+            if (decision !== 'allowed-once' && decision !== 'rejected') throw new Error(translate('hbErrApprovalDecisionUnsupported'))
             const interaction = pending()
             if (!interaction || interaction.kind !== 'approval' || interaction.key !== key || interaction.callId !== callId || !interaction.answerable) {
-              throw new Error('该审批已失效；请重新读取宿主记录')
+              throw new Error(translate('hbErrApprovalExpired'))
             }
             await interaction.answer(decision)
           },
           answerQuestion: async (key, callId, answers) => {
-            if (released) throw new Error('提问观察已释放')
+            if (released) throw new Error(translate('hbErrQuestionObserverReleased'))
             const interaction = pending()
             const state = interaction?.getSnapshot?.()
             if (
@@ -864,7 +865,7 @@ export function createHostBridge(adapter = {}) {
               || state?.state !== 'open'
               || state?.channel !== 'waterfall'
             ) {
-              throw new Error('该提问已过期或已提交；请重新读取宿主记录')
+              throw new Error(translate('hbErrQuestionAnswerExpired'))
             }
             answeredQuestions.add(callId)
             publish()
@@ -877,7 +878,7 @@ export function createHostBridge(adapter = {}) {
             }
           },
           cancelQuestion: async (key, callId) => {
-            if (released) throw new Error('提问观察已释放')
+            if (released) throw new Error(translate('hbErrQuestionObserverReleased'))
             const interaction = pending()
             const state = interaction?.getSnapshot?.()
             if (
@@ -891,7 +892,7 @@ export function createHostBridge(adapter = {}) {
               || state?.state !== 'open'
               || state?.channel !== 'waterfall'
             ) {
-              throw new Error('该提问已过期或已取消；请重新读取宿主记录')
+              throw new Error(translate('hbErrQuestionCancelExpired'))
             }
             answeredQuestions.add(callId)
             publish()
@@ -963,7 +964,7 @@ export function createHostBridge(adapter = {}) {
   const researchMaterials = {
     listWorkspaces: () => {
       const snapshot = workspaces?.list?.getSnapshot?.()
-      if (!snapshot || snapshot.phase !== 'ready' || snapshot.state === 'error') throw new Error('工作区列表不可用')
+      if (!snapshot || snapshot.phase !== 'ready' || snapshot.state === 'error') throw new Error(translate('hbErrWorkspacesUnavailable'))
       return snapshot.items.map(item => ({
         workspaceId: item.workspaceId,
         title: item.title,
@@ -1002,18 +1003,18 @@ export function createHostBridge(adapter = {}) {
         ? input.trim()
         : (typeof input?.path === 'string' ? input.path.trim() : '')
       const rawTitle = typeof input === 'object' && input && typeof input.title === 'string' ? input.title.trim() : ''
-      if (!rawPath) throw new Error('需要有效的工作区路径')
+      if (!rawPath) throw new Error(translate('hbErrWorkspacePathRequired'))
       const snap = workspaces?.list?.getSnapshot?.()
       const existing = (snap?.items ?? []).find(item => typeof item?.path === 'string' && item.path === rawPath)
       if (existing?.workspaceId) {
         await openWorkspacePreservingPanel(existing.workspaceId).catch(() => {})
         return { workspaceId: existing.workspaceId, path: existing.path, title: existing.title, existed: true }
       }
-      if (typeof workspaces?.create !== 'function') throw new Error('当前宿主不支持创建工作区')
+      if (typeof workspaces?.create !== 'function') throw new Error(translate('hbErrWorkspaceCreateUnsupported'))
       const created = await Promise.resolve(workspaces.create({ path: rawPath }))
       const workspaceId = created?.workspaceId
       if (typeof workspaceId !== 'string' || !workspaceId) {
-        throw new Error('工作区已创建，但宿主没有返回标识')
+        throw new Error(translate('hbErrWorkspaceCreateNoId'))
       }
       if (rawTitle && typeof workspaces?.rename === 'function' && created?.title !== rawTitle) {
         await Promise.resolve(workspaces.rename(workspaceId, rawTitle)).catch(() => {})

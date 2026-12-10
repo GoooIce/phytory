@@ -2088,7 +2088,10 @@ dialog.dsh-td-mc-dialog button.dsh-td-mc-tab {
   border-radius: 6px;
   background: transparent;
   color: var(--mc-ink-muted);
-  font: 500 13px/1 inherit;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   transition: background-color 140ms ease;
 }

@@ -2,7 +2,7 @@
 /**
  * Deterministic compiler for `workbench/dsh/client.js`.
  *
- * Bundles `workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}`
+ * Bundles `workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-locale.mjs,sidebar-primitives.mjs,sidebar-pure.mjs,sidebar-shell.mjs,client.css}`
  * into the checked-in single-file classic host script loaded by `dsh` via `window.__ModuleLoader__.load`.
  *
  * Usage:
@@ -14,6 +14,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build as esbuild } from 'esbuild'
+import { transform as lightningcssTransform } from 'lightningcss'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_WORKBENCH_DIR = resolve(SCRIPT_DIR, '..')
@@ -22,7 +23,7 @@ const GENERATED_BANNER = [
   '// GENERATED FILE — DO NOT EDIT DIRECTLY.',
   '// First-party native dsh client adapter, ported from dsh-thoughtdag 0.5.22.',
   '// Upstream 7d9ba5e3db2e5cf26bdb25c529e2c2f55b12d10f, MIT; see ../LICENSE and ../UPSTREAM.md.',
-  '// Source: workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-shell.mjs,client.css}',
+  '// Source: workbench/dsh/client-src/{entry.mjs,floating-popover.mjs,host-bridge.mjs,model-connection.mjs,sidebar-locale.mjs,sidebar-primitives.mjs,sidebar-pure.mjs,sidebar-shell.mjs,client.css}',
   '// Rebuild: npm --prefix workbench run build:client',
 ].join('\n')
 
@@ -30,8 +31,46 @@ function sha256(text) {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
+export function validateClientCssSyntax(cssText, filename = 'client.css') {
+  if (typeof cssText !== 'string') {
+    throw new TypeError(`[build-dsh-client] CSS source for ${filename} must be a string`)
+  }
+  let transformed
+  try {
+    transformed = lightningcssTransform({
+      filename,
+      code: Buffer.from(cssText, 'utf8'),
+      errorRecovery: false,
+    })
+  } catch (error) {
+    const loc = error?.loc
+    const where = loc && typeof loc.line === 'number'
+      ? `:${loc.line}:${loc.column ?? 0}`
+      : ''
+    throw new Error(
+      `[build-dsh-client] CSS syntax error in ${filename}${where}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    )
+  }
+  if (Array.isArray(transformed?.warnings) && transformed.warnings.length > 0) {
+    const first = transformed.warnings[0]
+    const loc = first?.loc
+    const where = loc && typeof loc.line === 'number'
+      ? `:${loc.line}:${loc.column ?? 0}`
+      : ''
+    throw new Error(
+      `[build-dsh-client] CSS syntax warning in ${filename}${where}: ${first?.message ?? 'invalid syntax'}`,
+    )
+  }
+  return transformed
+}
+
 export async function compileDshClientBundle({ workbenchDir = DEFAULT_WORKBENCH_DIR } = {}) {
   const clientSrcDir = join(workbenchDir, 'dsh', 'client-src')
+  const clientCssPath = join(clientSrcDir, 'client.css')
+  const clientCssText = readFileSync(clientCssPath, 'utf8')
+  validateClientCssSyntax(clientCssText, clientCssPath)
+
   const entryVirtual = [
     "import clientCss from './client.css'",
     "import { registerDshThoughtDagClient } from './entry.mjs'",

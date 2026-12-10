@@ -1,708 +1,89 @@
 /**
- * Sidebar, Workspace/Session Tree, Welcome Notice & Theme/Presentation Controller module.
+ * Sidebar Shell, Workspace/Session Tree, Welcome Notice & Theme/Presentation Controller.
  *
- * Exports pure theme normalization, Presentation Mode collapse transitions,
- * workspace/canvas/session filtering, upstream locale rebranding, and the
- * injectable `createSidebarShellComponents(...)` factory for Cordis slots.
+ * Submodules (all public symbols re-exported here for backwards compatibility):
+ * - `./sidebar-locale.mjs`     — constants, `WORKBENCH_LOCALE_DICTS`, `tWorkbench`, rebranding, untitled-session meta
+ * - `./sidebar-pure.mjs`       — 3-theme sync, Presentation Mode transitions, archive/search/filtering pure helpers
+ * - `./sidebar-primitives.mjs` — `SidebarIcon`, `WorkbenchIcon`, `renderBrandVectorSvg`, `BoundaryConfirmDialog`
+ *
+ * Internal regions inside `createSidebarShellComponents(...)`:
+ * 1. Brand & NativeWorkbenchPage  2. Bridge/Session navigation helpers  3. CanvasSidebar
+ * 4. WorkbenchWorkspaces (switcher, search, canvases, sessions, dialogs)  5. PhytoryWelcomeNotice
  */
 
 import { createFloatingPopover } from './floating-popover.mjs'
 import { WORKBENCH_PANEL_ID } from './host-bridge.mjs'
 import { describeError } from './model-connection.mjs'
+import {
+  BRAND_DOC_TITLE,
+  CANVAS_FOLD_LIMIT,
+  PHYTORY_THEME_KEY,
+  SESSION_PAGE_SIZE,
+  SIDEBAR_NOTE_DISMISS_MS,
+  SIDEBAR_SECTIONS_KEY,
+  WB_NS,
+  WELCOME_NOTICE_ACK_FIELD,
+  WELCOME_NOTICE_SETTINGS_NS,
+  WELCOME_NOTICE_VERSION,
+  WORKBENCH_LOCALE_DICTS,
+  cwdMatchesWorkspace,
+  formatSidebarUntitledSessionMeta,
+  formatWorkbenchText,
+  isSidebarSystemPath,
+  isTemporaryDirectoryPath,
+  normalizeFsPath,
+  rebrandUpstreamLocaleDicts,
+  tWorkbench as defaultTWorkbench,
+} from './sidebar-locale.mjs'
+import { createSidebarPrimitives } from './sidebar-primitives.mjs'
+import {
+  applyHostPhytoryTheme,
+  computePresentationCollapseTransition,
+  extractArchiveActivity,
+  filterSidebarProjectsAndSessions,
+  formatActivityLabel,
+  isSessionContentSearchDisabledError,
+  normalizePhytoryTheme,
+  readSidebarSectionsState,
+  resolveSessionTimeBucket,
+  sessionRowActive,
+  shouldAutoCollapseForPresentation,
+  writeSidebarSectionsState,
+} from './sidebar-pure.mjs'
 
-export const WB_NS = 'dsh-thoughtdag-workbench'
-export const PHYTORY_THEME_KEY = 'thoughtdag.workbench.theme'
-export const SIDEBAR_SECTIONS_KEY = 'thoughtdag.sidebar.sections.v1'
-export const CANVAS_FOLD_LIMIT = 6
-export const SESSION_PAGE_SIZE = 40
-export const SIDEBAR_NOTE_DISMISS_MS = 3500
-export const WELCOME_NOTICE_SETTINGS_NS = 'ui-settings-general'
-export const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
-export const WELCOME_NOTICE_VERSION = '2026-09-28.1'
-
-export const WORKBENCH_LOCALE_DICTS = Object.freeze({
-  zh: Object.freeze({
-    panel: '工作台',
-    workspaces: '工作区',
-    search: '搜索画布或会话',
-    clearSearch: '清除搜索',
-    navigation: '研究导航',
-    expand: '展开侧边栏',
-    collapse: '收起侧边栏',
-    home: '返回工作台',
-    tools: '工具与管理',
-    domainPacks: '领域包',
-    domainPacksAlertBoth: '{degraded} 个领域包异常，{missing} 个数据集槽位缺失',
-    domainPacksAlertDegraded: '{degraded} 个领域包降级或异常',
-    domainPacksAlertMissing: '{missing} 个领域包缺少数据集绑定',
-    domainPacksAlertGeneric: '领域包存在异常或缺失数据集',
-    domainPacksReadOnly: '当前处于只读状态，暂时无法打开领域包设置。',
-    manage: '工作区管理',
-    manageShort: '管理',
-    defaultBadge: '默认',
-    allWorkspaces: '全部工作区',
-    workspaceScope: '工作区视角',
-    workspaceFilter: '按工作区筛选',
-    createOrSelectWorkspace: '建立或选择本地工作区',
-    noWorkspacesYet: '尚未登记本地工作区，点击下方按钮建立或选择。',
-    closeNotice: '关闭提示',
-    unboundBadge: '未绑定',
-    unboundCanvases: '未绑定画布',
-    noWorkspaceCanvases: '当前工作区还没有画布',
-    createFirstCanvas: '新建第一张画布',
-    canvasLinkedBadge: '关联画布',
-    objects: '研究对象',
-    canvasTab: '画布',
-    sessionTab: '会话记录',
-    canvasSearch: '查找画布',
-    sessionSearch: '搜索会话标题或内容',
-    newCanvas: '新建画布',
-    newSession: '新会话',
-    noCanvasMatch: '没有匹配的画布',
-    saved: '已保存',
-    openInHostSession: '在宿主原会话中打开',
-    canvases: '画布',
-    corpus: '默认画布',
-    tutorialCanvas: '教程导览',
-    sessions: '会话',
-    noCanvases: '还没有画布',
-    noSessions: '没有可读会话',
-    untitledSession: '未命名会话',
-    titleSearchOnly: '当前仅按标题搜索',
-    noTitleMatch: '标题没有匹配。',
-    expandAll: '展开全部',
-    collapseList: '收起',
-    loadMoreSessionsTemplate: '显示更多（剩余 {count} 条）',
-    confirmCancel: '取消',
-    confirmArchiveSessionTitle: '归档运行中的会话？',
-    confirmArchiveSessionBody: '「{title}」有 {count} 个任务正在运行，归档会先停止这些任务。',
-    confirmArchiveSessionConfirm: '停止任务并归档',
-    confirmRemoveWorkspaceTitle: '移除工作区登记？',
-    confirmRemoveWorkspaceBody: '仅将「{title}」从工作区列表移除，不会删除本地目录、文件或历史会话。',
-    confirmRemoveWorkspaceConfirm: '移除登记',
-    confirmDeleteCanvasTitle: '删除画布？',
-    confirmDeleteCanvasBody: '删除后，「{name}」中的节点与画布内容将无法恢复；底层已保存的对话会话与本地工作区文件不受影响。',
-    confirmDeleteCanvasConfirm: '删除画布',
-    welcomeTitle: '禾络（Phytory）预览版说明',
-    welcomeBody: '禾络（Phytory）目前仍处于预览阶段，空间思维画布、本地工作区真源与科研技能编排仍在持续打磨中，欢迎反馈问题与改进建议。\n\n本应用采用本地优先架构：工作区文档、思维画布与模型密钥均保存在本机隔离目录或系统凭证保险库中。随着版本迭代，部分界面与能力仍会持续演进并逐步趋于稳定。',
-    welcomeContinue: '继续',
-    welcomeError: '暂时无法保存确认状态，请重试。',
-    mcTriggerConnect: '登录 / 接入模型',
-    mcTriggerMagpie: 'Magpie 已连接',
-    mcTriggerDeepSeek: 'DeepSeek 已登录',
-    mcTriggerStatusLabel: '模型接入状态',
-    mcMenuMagpie: '管理 Magpie 网关',
-    mcMenuDeepSeek: 'DeepSeek 账号',
-    mcMenuDeepSeekLogin: '登录 DeepSeek 账号',
-    mcMenuHostSettings: '宿主高级设置',
-    mcBadgeConnected: '已连接',
-    mcBadgeNotConnected: '未接入',
-    mcBadgeSignedIn: '已登录',
-    mcBadgeSignedOut: '未登录',
-    mcBadgeDefault: '默认',
-    mcTitle: '接入模型',
-    mcTitleManage: '管理模型接入',
-    mcSubtitle: '配置模型网关或登录账号即可在画布发起对话，密钥仅保存在本机凭证库。',
-    mcTabMagpie: 'Magpie 网关',
-    mcTabDeepSeek: 'DeepSeek 账号',
-    mcClose: '关闭',
-    mcApiUrlLabel: 'API 地址',
-    mcApiUrlPlaceholder: 'http://127.0.0.1:3425/v1 或 https://api.example.com/v1',
-    mcApiUrlHint: '支持本机 Magpie 网关或远端兼容接口地址',
-    mcApiKeyLabel: 'Magpie 密钥',
-    mcApiKeyPlaceholder: '输入 Magpie API Key',
-    mcApiKeyStoredPlaceholder: '留空保持当前已保存密钥不变',
-    mcApiKeyStoredBadge: '已保存在本机凭证库',
-    mcApiKeyHint: '密钥经只写通道存入本机加密凭证库，不落浏览器存储、不回读明文。',
-    mcShowSecret: '显示密钥',
-    mcHideSecret: '隐藏密钥',
-    mcAdvancedTitle: '高级选项',
-    mcProtocolLabel: '接口协议',
-    mcProtoOpenAICompletions: 'OpenAI 兼容（默认）',
-    mcProtoOpenAIResponses: 'OpenAI Responses',
-    mcProtoAnthropic: 'Anthropic Messages',
-    mcProtoShortOpenAICompletions: 'OpenAI 兼容',
-    mcProtoShortOpenAIResponses: 'OpenAI Responses',
-    mcProtoShortAnthropic: 'Anthropic Messages',
-    mcAutoDiscoverShort: '自动拉取 /models',
-    mcManualModelsLabel: '手动模型 ID 兜底（逗号或换行分隔，自动拉取失败或需限定模型时填写）',
-    mcManualModelsPlaceholder: '例如：group/never-stuck, auto/glm-5.3',
-    mcInfoNote: '连接后将自动拉取可用模型列表，并保留已有模型调优参数。',
-    mcConnectedNote: '已同步模型列表，更新将按 ID 保留已有模型调优参数。',
-    mcRefreshModels: '重新拉取',
-    mcRefreshingModels: '拉取中…',
-    mcConnectingNote: '正在连接 Magpie 网关并拉取可用模型…',
-    mcLater: '稍后配置',
-    mcCancel: '取消',
-    mcConnectCta: '连接并拉取模型',
-    mcSaveCta: '保存并同步模型',
-    mcSavingCta: '连接中…',
-    mcDisconnect: '断开并清除',
-    mcDisconnectConfirm: '确认断开 Magpie 网关并移除对应凭证键？',
-    mcDisconnectProceed: '确认移除',
-    mcErrUrlRequired: '请输入有效的 http:// 或 https:// API 地址。',
-    mcErrKeyRequired: '首次接入请输入 Magpie API 密钥。',
-    mcErrKeyInvalid: '密钥格式无效：请勿包含空白字符、引号或 KEY=value 环境变量格式。',
-    mcErrSettingsUnavailable: '当前宿主未提供模型接入服务，请确认宿主已就绪。',
-    mcErrReadOnly: '当前部署配置为只读，无法保存模型网关配置。',
-    mcErrDiscoverPrefix: '自动拉取 /models 失败：',
-    mcErrDiscoverFallback: '可核对地址与密钥，或在「高级选项」中手动填入至少一个模型 ID 后保存。',
-    mcErrDiscoverEmpty: '网关未返回任何模型，请在「高级选项」中手动填入至少一个模型 ID 后保存。',
-    mcDsLoopbackTitle: '系统浏览器回环授权',
-    mcDsLoopbackBody: '将调用系统默认浏览器前往 DeepSeek 授权页；回调地址限定在本机回环端口，授权令牌加密存入本机凭证库，与 Magpie 网关共存互不覆盖。',
-    mcDsUnavailable: '当前宿主未启用 DeepSeek 账号登录服务。',
-    mcDsStatusLabel: '账号状态',
-    mcDsSignedInAs: '当前已登录：',
-    mcDsSignedOutText: '尚未登录 DeepSeek 账号',
-    mcDsStartCta: '前往浏览器登录 DeepSeek',
-    mcDsRetryCta: '重新登录 DeepSeek',
-    mcDsSignOutCta: '退出 DeepSeek 登录',
-    mcDsWaitingTitle: '正在等待浏览器完成授权…',
-    mcDsWaitingBody: '如系统浏览器未自动打开，可点击下方按钮或复制授权链接手动打开。',
-    mcDsOpenLink: '打开登录页',
-    mcDsCopyLink: '复制登录链接',
-    mcDsCopiedLink: '已复制',
-    mcDsCancelWait: '取消等待',
-    mcDsErrExpired: '登录授权已超时，请重新发起登录。',
-    mcDsErrNoResponse: '无法连接 DeepSeek 登录服务，请检查网络连接后重试。',
-    mcDsErrGeneric: 'DeepSeek 登录失败，请重试。',
-    mcDsSignOutConfirm: '退出登录不会丢失本地画布与数据，随时可重新登录。确定退出？',
-    mcDsSignOutRunning: '当前仍有使用该账号运行的任务，退出可能会中断运行中的任务。确定退出？',
-    mcDsSignOutConfirmCta: '确认退出',
-  }),
-  en: Object.freeze({
-    panel: 'Workbench',
-    workspaces: 'Workspaces',
-    search: 'Search canvases or sessions',
-    clearSearch: 'Clear search',
-    navigation: 'Research navigation',
-    expand: 'Expand sidebar',
-    collapse: 'Collapse sidebar',
-    home: 'Back to workbench',
-    tools: 'Tools and management',
-    domainPacks: 'Domain Packs',
-    domainPacksAlertBoth: '{degraded} degraded pack(s), {missing} missing dataset binding(s)',
-    domainPacksAlertDegraded: '{degraded} degraded domain pack(s)',
-    domainPacksAlertMissing: '{missing} missing dataset binding(s)',
-    domainPacksAlertGeneric: 'Domain packs have degraded items or missing datasets',
-    domainPacksReadOnly: 'Cannot open Domain Packs settings while read-only.',
-    manage: 'Workspace management',
-    manageShort: 'Manage',
-    defaultBadge: 'Default',
-    allWorkspaces: 'All workspaces',
-    workspaceScope: 'Workspace scope',
-    workspaceFilter: 'Filter by workspace',
-    createOrSelectWorkspace: 'Create or select local workspace',
-    noWorkspacesYet: 'No local workspaces registered yet. Use the button below to add one.',
-    closeNotice: 'Dismiss notice',
-    unboundBadge: 'Unbound',
-    unboundCanvases: 'Unbound canvases',
-    noWorkspaceCanvases: 'No canvases in this workspace yet',
-    createFirstCanvas: 'Create first canvas',
-    canvasLinkedBadge: 'Canvas linked',
-    objects: 'Research objects',
-    canvasTab: 'Canvas',
-    sessionTab: 'Session records',
-    canvasSearch: 'Find a canvas',
-    sessionSearch: 'Search session titles or content',
-    newCanvas: 'New canvas',
-    newSession: 'New session',
-    noCanvasMatch: 'No matching canvas',
-    saved: 'Saved',
-    openInHostSession: 'Open in host chat',
-    canvases: 'Canvases',
-    corpus: 'Default canvas',
-    tutorialCanvas: 'Guided tutorial',
-    sessions: 'Sessions',
-    noCanvases: 'No canvases yet',
-    noSessions: 'No sessions',
-    untitledSession: 'Untitled session',
-    titleSearchOnly: 'Title search only',
-    noTitleMatch: 'No matching titles.',
-    expandAll: 'Show all',
-    collapseList: 'Show less',
-    loadMoreSessionsTemplate: 'Show more ({count} remaining)',
-    confirmCancel: 'Cancel',
-    confirmArchiveSessionTitle: 'Archive active session?',
-    confirmArchiveSessionBody: '"{title}" has {count} active task(s) running. Archiving will stop those tasks first.',
-    confirmArchiveSessionConfirm: 'Stop tasks and archive',
-    confirmRemoveWorkspaceTitle: 'Remove workspace?',
-    confirmRemoveWorkspaceBody: 'Removes "{title}" from your workspace list only. Local folders, files, and session history are preserved.',
-    confirmRemoveWorkspaceConfirm: 'Remove workspace',
-    confirmDeleteCanvasTitle: 'Delete canvas?',
-    confirmDeleteCanvasBody: 'Deleting "{name}" permanently removes its nodes and canvas layout. Saved conversation sessions and local workspace files are unaffected.',
-    confirmDeleteCanvasConfirm: 'Delete canvas',
-    welcomeTitle: 'Phytory Preview Notice',
-    welcomeBody: 'Phytory (禾络) is currently in preview. The spatial canvas, local workspace truth store, and research skill workflows are under active refinement, and feedback is welcome.\n\nPhytory is local-first: your workspaces, canvases, and model credentials remain on this machine in isolated directories or the OS credential vault. Features and interfaces will continue to evolve as releases stabilize.',
-    welcomeContinue: 'Continue',
-    welcomeError: 'Unable to save acknowledgement right now. Please try again.',
-    mcTriggerConnect: 'Sign in / Connect model',
-    mcTriggerMagpie: 'Magpie connected',
-    mcTriggerDeepSeek: 'DeepSeek signed in',
-    mcTriggerStatusLabel: 'Model connection',
-    mcMenuMagpie: 'Manage Magpie gateway',
-    mcMenuDeepSeek: 'DeepSeek account',
-    mcMenuDeepSeekLogin: 'Sign in with DeepSeek',
-    mcMenuHostSettings: 'Host settings',
-    mcBadgeConnected: 'Connected',
-    mcBadgeNotConnected: 'Not set',
-    mcBadgeSignedIn: 'Signed in',
-    mcBadgeSignedOut: 'Signed out',
-    mcBadgeDefault: 'Default',
-    mcTitle: 'Connect Model',
-    mcTitleManage: 'Manage Model Connection',
-    mcSubtitle: 'Connect a model gateway or sign in to start canvas conversations. Secrets stay in the local vault.',
-    mcTabMagpie: 'Magpie Gateway',
-    mcTabDeepSeek: 'DeepSeek Account',
-    mcClose: 'Close',
-    mcApiUrlLabel: 'API Base URL',
-    mcApiUrlPlaceholder: 'http://127.0.0.1:3425/v1 or https://api.example.com/v1',
-    mcApiUrlHint: 'Supports local Magpie gateways and remote compatible endpoints',
-    mcApiKeyLabel: 'Magpie API Key',
-    mcApiKeyPlaceholder: 'Enter Magpie API Key',
-    mcApiKeyStoredPlaceholder: 'Leave blank to keep stored key',
-    mcApiKeyStoredBadge: 'Saved in local vault',
-    mcApiKeyHint: 'Stored write-only in the local encrypted vault; never saved to browser storage or read back.',
-    mcShowSecret: 'Show secret',
-    mcHideSecret: 'Hide secret',
-    mcAdvancedTitle: 'Advanced options',
-    mcProtocolLabel: 'Wire protocol',
-    mcProtoOpenAICompletions: 'OpenAI Compatible (default)',
-    mcProtoOpenAIResponses: 'OpenAI Responses',
-    mcProtoAnthropic: 'Anthropic Messages',
-    mcProtoShortOpenAICompletions: 'OpenAI Compatible',
-    mcProtoShortOpenAIResponses: 'OpenAI Responses',
-    mcProtoShortAnthropic: 'Anthropic Messages',
-    mcAutoDiscoverShort: 'Auto-fetch /models',
-    mcManualModelsLabel: 'Manual model IDs fallback (comma or newline separated)',
-    mcManualModelsPlaceholder: 'e.g. group/never-stuck, auto/glm-5.3',
-    mcInfoNote: 'Available models are fetched automatically while preserving existing per-model tuning.',
-    mcConnectedNote: 'Model list synced; updates merge by model ID to preserve existing overrides.',
-    mcRefreshModels: 'Refresh models',
-    mcRefreshingModels: 'Fetching…',
-    mcConnectingNote: 'Connecting to Magpie gateway and discovering models…',
-    mcLater: 'Configure later',
-    mcCancel: 'Cancel',
-    mcConnectCta: 'Connect & fetch models',
-    mcSaveCta: 'Save & sync models',
-    mcSavingCta: 'Connecting…',
-    mcDisconnect: 'Disconnect & clear',
-    mcDisconnectConfirm: 'Disconnect Magpie gateway and remove its stored credential?',
-    mcDisconnectProceed: 'Remove',
-    mcErrUrlRequired: 'Enter a valid http:// or https:// API base URL.',
-    mcErrKeyRequired: 'Enter a Magpie API key for initial setup.',
-    mcErrKeyInvalid: 'Invalid key format: avoid whitespace, quotes, or KEY=value syntax.',
-    mcErrSettingsUnavailable: 'Host settings service is unavailable.',
-    mcErrReadOnly: 'Host settings are read-only.',
-    mcErrDiscoverPrefix: 'Failed to fetch /models: ',
-    mcErrDiscoverFallback: 'Check the URL/key or enter at least one manual model ID under Advanced options.',
-    mcErrDiscoverEmpty: 'No models returned by endpoint. Enter at least one manual model ID under Advanced options.',
-    mcDsLoopbackTitle: 'System browser loopback OAuth',
-    mcDsLoopbackBody: 'Opens your system browser to sign in with DeepSeek. Callback is restricted to loopback and the grant is stored in the local vault alongside Magpie.',
-    mcDsUnavailable: 'DeepSeek account service is not enabled on this host.',
-    mcDsStatusLabel: 'Account status',
-    mcDsSignedInAs: 'Signed in as: ',
-    mcDsSignedOutText: 'Not signed in to DeepSeek',
-    mcDsStartCta: 'Sign in with DeepSeek in browser',
-    mcDsRetryCta: 'Retry DeepSeek sign-in',
-    mcDsSignOutCta: 'Sign out',
-    mcDsWaitingTitle: 'Waiting for browser authorization…',
-    mcDsWaitingBody: 'If your browser did not open automatically, open or copy the authorization link below.',
-    mcDsOpenLink: 'Open sign-in page',
-    mcDsCopyLink: 'Copy sign-in link',
-    mcDsCopiedLink: 'Copied',
-    mcDsCancelWait: 'Cancel',
-    mcDsErrExpired: 'Sign-in timed out. Please try again.',
-    mcDsErrNoResponse: 'Unable to reach DeepSeek sign-in service. Check your network and retry.',
-    mcDsErrGeneric: 'DeepSeek sign-in failed. Please retry.',
-    mcDsSignOutConfirm: 'Local canvases and data remain intact. Sign out of DeepSeek?',
-    mcDsSignOutRunning: 'Active tasks using this account may be interrupted. Sign out now?',
-    mcDsSignOutConfirmCta: 'Sign out',
-  }),
-})
-
-export function normalizePhytoryTheme(raw) {
-  return raw === 'precision-dark' || raw === 'command-dark' || raw === 'archival-light'
-    ? raw
-    : 'archival-light'
-}
-
-export function readSidebarSectionsState(storage) {
-  const defaults = { canvasesOpen: true, sessionsOpen: true }
-  try {
-    const raw = storage?.getItem?.(SIDEBAR_SECTIONS_KEY)
-    if (typeof raw !== 'string' || raw.trim() === '') return defaults
-    const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object') return defaults
-    return {
-      canvasesOpen: parsed.canvasesOpen !== false,
-      sessionsOpen: parsed.sessionsOpen !== false,
-    }
-  } catch {
-    return defaults
-  }
-}
-
-export function writeSidebarSectionsState(storage, state) {
-  try {
-    storage?.setItem?.(
-      SIDEBAR_SECTIONS_KEY,
-      JSON.stringify({
-        canvasesOpen: state?.canvasesOpen !== false,
-        sessionsOpen: state?.sessionsOpen !== false,
-      }),
-    )
-  } catch { /* ignore storage quota/privacy errors */ }
-}
-
-export function applyHostPhytoryTheme(rawTheme, { doc = null, getThemeService = () => null } = {}) {
-  const nextTheme = normalizePhytoryTheme(rawTheme)
-  const wantDark = nextTheme !== 'archival-light'
-  try {
-    doc?.documentElement?.setAttribute?.('data-phytory-theme', nextTheme)
-    doc?.body?.setAttribute?.('data-phytory-theme', nextTheme)
-  } catch { /* ignore */ }
-  try {
-    const themeSvc = getThemeService?.()
-    if (typeof themeSvc?.setTheme === 'function') {
-      const currentScheme = typeof themeSvc.getTheme === 'function' ? themeSvc.getTheme()?.active?.colorScheme : null
-      const targetScheme = wantDark ? 'dark' : 'light'
-      if (currentScheme !== targetScheme) {
-        themeSvc.setTheme(targetScheme)
-      }
-    } else if (doc?.body) {
-      if (wantDark) doc.body.setAttribute?.('data-ds-dark-theme', '')
-      else doc.body.removeAttribute?.('data-ds-dark-theme')
-    }
-  } catch { /* ignore */ }
-  return nextTheme
-}
-
-export function shouldAutoCollapseForPresentation(mode) {
-  const isStageOrLedgerRoute = Boolean(
-    mode
-    && typeof mode.route === 'string'
-    && mode.route !== ''
-    && mode.route !== 'canvas'
-    && mode.route !== 'aux',
-  )
-  return Boolean(mode && mode.stagePresentation === true && isStageOrLedgerRoute)
-}
-
-export function computePresentationCollapseTransition({
-  wasPresenting,
-  nextPresenting,
-  currentCollapsed,
-  collapsedBeforePresentation,
-}) {
-  if (nextPresenting === wasPresenting) {
-    return {
-      stagePresenting: wasPresenting,
-      collapsedBeforePresentation,
-      action: 'none',
-      suppressFocus: false,
-    }
-  }
-  if (nextPresenting) {
-    return {
-      stagePresenting: true,
-      collapsedBeforePresentation: currentCollapsed,
-      action: currentCollapsed ? 'none' : 'collapse',
-      suppressFocus: !currentCollapsed,
-    }
-  }
-  const shouldRestore = collapsedBeforePresentation === false && currentCollapsed === true
-  return {
-    stagePresenting: false,
-    collapsedBeforePresentation: null,
-    action: shouldRestore ? 'restore' : 'none',
-    suppressFocus: false,
-  }
-}
-
-export function normalizeFsPath(value) {
-  return typeof value === 'string' ? value.replaceAll('\\', '/').replace(/\/+$/, '') : ''
-}
-
-export function cwdMatchesWorkspace(cwd, wsPath) {
-  const normCwd = normalizeFsPath(cwd)
-  const normWs = normalizeFsPath(wsPath)
-  if (!normCwd || !normWs) return false
-  return normCwd === normWs || normCwd.startsWith(`${normWs}/`)
-}
-
-export function resolveSessionTimeBucket(updatedAt, now = Date.now()) {
-  const day = 24 * 60 * 60 * 1000
-  const at = updatedAt ?? 0
-  if (at <= 0) return '更早'
-  const age = now - at
-  if (age < day) return '今天'
-  if (age < 2 * day) return '昨天'
-  return '更早'
-}
-
-function formatLocalYmd(timestamp) {
-  if (typeof timestamp !== 'number' || timestamp <= 0 || !Number.isFinite(timestamp)) return ''
-  const date = new Date(timestamp)
-  if (!Number.isFinite(date.getTime())) return ''
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-function isTemporaryDirectoryPath(rawPath) {
-  if (typeof rawPath !== 'string' || rawPath.trim() === '') return false
-  const normalized = normalizeFsPath(rawPath)
-  const lower = normalized.toLowerCase()
-  if (
-    lower === '/tmp'
-    || lower.startsWith('/tmp/')
-    || lower === '/private/tmp'
-    || lower.startsWith('/private/tmp/')
-    || lower === '/var/folders'
-    || lower.startsWith('/var/folders/')
-    || lower === '/private/var/folders'
-    || lower.startsWith('/private/var/folders/')
-    || lower.includes('/temp/')
-    || lower.endsWith('/temp')
-  ) {
-    return true
-  }
-  const basename = normalized.split('/').filter(Boolean).at(-1) ?? ''
-  return /^phytory-verify-/i.test(basename) || /^tmp[-_]/i.test(basename)
-}
-
-export function formatSidebarUntitledSessionMeta(session, { workspaces = [] } = {}) {
-  if (!session || typeof session !== 'object') return ''
-  const timestamp = [session.updatedAt, session.createdAt, session.mtime].find(
-    (value) => typeof value === 'number' && value > 0 && Number.isFinite(value),
-  )
-  const datePart = formatLocalYmd(timestamp)
-  const workspaceItems = Array.isArray(workspaces) ? workspaces : []
-  const matchedWorkspace = workspaceItems.find((ws) => (
-    ws
-    && (
-      (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(session.id))
-      || (session.cwd && cwdMatchesWorkspace(session.cwd, ws.path))
-    )
-  ))
-  const workspaceTitle = typeof matchedWorkspace?.title === 'string' ? matchedWorkspace.title.trim() : ''
-  const cwdBasename = typeof session.cwd === 'string' && !isTemporaryDirectoryPath(session.cwd)
-    ? (normalizeFsPath(session.cwd).split('/').filter(Boolean).at(-1) ?? '')
-    : ''
-  const contextPart = workspaceTitle || cwdBasename
-  return [datePart, contextPart].filter(Boolean).join(' · ')
-}
-
-export function isSessionContentSearchDisabledError(error) {
-  if (error === null || error === undefined) return false
-  const codes = [error?.code, error?.rpcError?.code]
-    .filter((value) => typeof value === 'string')
-  if (codes.includes('SESSION_QUERY_SEARCH_DISABLED')) return true
-  const rawMessage = [
-    error?.message,
-    error?.rpcError?.message,
-    typeof error === 'string' ? error : '',
-  ]
-    .filter((value) => typeof value === 'string' && value !== '')
-    .join(' ')
-  if (/SESSION_QUERY_SEARCH_DISABLED|session search is disabled|openAt\s*["']?never["']?|search[_-]?(?:is[_-]?)?disabled/i.test(rawMessage)) {
-    return true
-  }
-  if (error?.name === 'SessionQueryError' && /disabled|openAt/i.test(rawMessage)) {
-    return true
-  }
-  return false
-}
-
-export function extractArchiveActivity(error) {
-  if (error === null || typeof error !== 'object') return undefined
-  if (error.name !== 'WorkspaceArchiveError') return undefined
-  const rpc = error.rpcError
-  if (rpc === null || rpc === undefined || rpc.code !== 'workspace/session-active') return undefined
-  const activity = rpc.details?.activity
-  return Array.isArray(activity) ? activity : []
-}
-
-export function formatActivityLabel(entry) {
-  if (typeof entry === 'string') return entry
-  if (entry !== null && typeof entry === 'object') {
-    return String(entry.title ?? entry.label ?? entry.kind ?? entry.name ?? '任务')
-  }
-  return '任务'
-}
-
-export function rebrandUpstreamLocaleDicts(localeService) {
-  const dicts = localeService?.dicts
-  if (!dicts || typeof dicts.values !== 'function') return false
-  let changed = false
-  for (const locales of dicts.values()) {
-    if (!locales || typeof locales.entries !== 'function' || typeof locales.set !== 'function') continue
-    for (const [localeId, entries] of locales.entries()) {
-      if (!entries || typeof entries !== 'object') continue
-      const replacement = String(localeId).toLowerCase().startsWith('zh') ? '禾络（Phytory）' : 'Phytory'
-      let cloned = null
-      for (const [key, val] of Object.entries(entries)) {
-        if (typeof val === 'string' && /DeepSeek Harness/i.test(val)) {
-          if (!cloned) cloned = { ...entries }
-          cloned[key] = val.replace(/DeepSeek Harness/gi, replacement)
-        }
-      }
-      if (cloned) {
-        locales.set(localeId, cloned)
-        changed = true
-      }
-    }
-  }
-  if (changed && typeof localeService?.publish === 'function' && localeService?.snapshot?.active) {
-    localeService.publish(localeService.snapshot.active, false)
-  }
-  return changed
-}
-
-export function filterSidebarProjectsAndSessions({
-  projects = [],
-  sessions = { ids: [], byId: {} },
-  workspaces = [],
-  defaultWorkspaceId = null,
-  workspaceFilter = '',
-  userSelectedWorkspaceFilter = false,
-  searchQuery = '',
-  sessionFilter = '',
-  associations = { status: 'loading', items: [] },
-  pinnedSessionIds = [],
-  archivedSessionIds = [],
-  currentSessionId = null,
-  activeSessionModeId = null,
-  sessionLimit = SESSION_PAGE_SIZE,
-  archivedSessionLimit = SESSION_PAGE_SIZE,
-  sessionLabel = (session) => session.title || session.id,
-}) {
-  const workspaceItems = Array.isArray(workspaces) ? workspaces : []
-  const defaultWorkspace = defaultWorkspaceId
-    ? workspaceItems.find((workspace) => workspace.workspaceId === defaultWorkspaceId) ?? null
-    : null
-  const rawFilter = userSelectedWorkspaceFilter
-    ? workspaceFilter
-    : (defaultWorkspace ? defaultWorkspace.workspaceId : '')
-  const effectiveWorkspaceFilter = rawFilter && workspaceItems.some((ws) => ws.workspaceId === rawFilter)
-    ? rawFilter
-    : ''
-  const selectedWorkspace = effectiveWorkspaceFilter
-    ? workspaceItems.find((ws) => ws.workspaceId === effectiveWorkspaceFilter) ?? null
-    : null
-
-  const needle = searchQuery.trim().toLowerCase()
-  const matchesCanvasNeedle = (project) => needle === '' || project.name.toLowerCase().includes(needle)
-  const canvasMatchesSelectedWorkspace = (project) => (
-    !selectedWorkspace
-    || project.workspaceId === selectedWorkspace.workspaceId
-  )
-  const projectList = Array.isArray(projects) ? projects : []
-  const projectRows = projectList
-    .filter((project) => project.archived !== true)
-    .filter(canvasMatchesSelectedWorkspace)
-    .filter(matchesCanvasNeedle)
-  const unboundProjectRows = selectedWorkspace
-    ? projectList
-      .filter((project) => project.archived !== true)
-      .filter((project) => !project.workspaceId)
-      .filter(matchesCanvasNeedle)
-    : []
-  const archivedCanvasRows = projectList
-    .filter((project) => project.archived === true)
-    .filter(canvasMatchesSelectedWorkspace)
-    .filter(matchesCanvasNeedle)
-
-  const archived = new Set(Array.isArray(archivedSessionIds) ? archivedSessionIds : [])
-  const assocItems = Array.isArray(associations?.items) ? associations.items : []
-  const assocReady = associations?.status === 'ready'
-  const allAssociatedIds = new Set(assocReady ? assocItems.map(item => item.sessionId) : [])
-  const scopedAssociations = assocReady
-    ? assocItems.filter(item => sessionFilter === '' || item.projectId === sessionFilter)
-    : []
-  const associatedIds = new Set(scopedAssociations.map(item => item.sessionId))
-  const selectedWsSessionIds = new Set(selectedWorkspace?.sessionIds ?? [])
-  const selectedWsCanvasIds = new Set(
-    projectList
-      .filter((project) => selectedWorkspace && project.workspaceId === selectedWorkspace.workspaceId)
-      .map((project) => project.id),
-  )
-
-  const sessionMatchesWorkspace = (id, row) => {
-    if (!selectedWorkspace) return true
-    if (selectedWsSessionIds.has(id)) return true
-    if (row && cwdMatchesWorkspace(row.cwd, selectedWorkspace.path)) return true
-    if (assocReady && assocItems.some((item) => item.sessionId === id && selectedWsCanvasIds.has(item.projectId))) {
-      return true
-    }
-    return false
-  }
-  const inScope = (id, row = sessions?.byId?.[id]) => (
-    sessionMatchesWorkspace(id, row)
-    && (sessionFilter === '' || (assocReady && associatedIds.has(id)))
-  )
-
-  const pinnedOrder = (Array.isArray(pinnedSessionIds) ? pinnedSessionIds : []).filter((id) => typeof id === 'string')
-  const pinned = new Set(pinnedOrder)
-  const sessionRows = []
-  const archivedRows = []
-  const seen = new Set()
-  for (const id of sessions?.ids ?? []) {
-    if (seen.has(id)) continue
-    const row = sessions?.byId?.[id]
-    if (row === undefined || row === null || row.origin === 'subagent') continue
-    if (!inScope(id, row)) continue
-    if (row.blank === true && row.id !== currentSessionId && row.id !== activeSessionModeId && !associatedIds.has(id)) continue
-    seen.add(id)
-    if (archived.has(id)) archivedRows.push(row)
-    else sessionRows.push(row)
-  }
-  sessionRows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-  const matches = (row) => (
-    needle === ''
-    || sessionLabel(row).toLowerCase().includes(needle)
-    || (!row.title?.trim() && formatSidebarUntitledSessionMeta(row, { workspaces: workspaceItems }).toLowerCase().includes(needle))
-  )
-  const pinnedRows = pinnedOrder
-    .map((id) => sessionRows.find((row) => row.id === id))
-    .filter((row) => row !== undefined && matches(row))
-  const restRows = sessionRows.filter((row) => !pinned.has(row.id) && matches(row))
-  const normalizedSessionLimit = typeof sessionLimit === 'number' && Number.isFinite(sessionLimit) && sessionLimit > 0
-    ? sessionLimit
-    : SESSION_PAGE_SIZE
-  const normalizedArchivedLimit = typeof archivedSessionLimit === 'number' && Number.isFinite(archivedSessionLimit) && archivedSessionLimit > 0
-    ? archivedSessionLimit
-    : SESSION_PAGE_SIZE
-  const visibleRest = restRows.slice(0, normalizedSessionLimit)
-  const visibleArchived = archivedRows.filter(matches).slice(0, normalizedArchivedLimit)
-  const unavailableAssociations = sessionFilter === ''
-    ? []
-    : scopedAssociations
-      .filter(item => !sessions?.byId?.[item.sessionId])
-      .filter((item, index, items) => items.findIndex(other => other.sessionId === item.sessionId) === index)
-
-  return {
-    workspaceItems,
-    defaultWorkspace,
-    effectiveWorkspaceFilter,
-    selectedWorkspace,
-    needle,
-    projectRows,
-    unboundProjectRows,
-    archivedCanvasRows,
-    allAssociatedIds,
-    scopedAssociations,
-    pinned,
-    pinnedRows,
-    restRows,
-    visibleRest,
-    archivedRows,
-    visibleArchived,
-    unavailableAssociations,
-    inScope,
-  }
+export {
+  BRAND_DOC_TITLE,
+  CANVAS_FOLD_LIMIT,
+  PHYTORY_THEME_KEY,
+  SESSION_PAGE_SIZE,
+  SIDEBAR_NOTE_DISMISS_MS,
+  SIDEBAR_SECTIONS_KEY,
+  WB_NS,
+  WELCOME_NOTICE_ACK_FIELD,
+  WELCOME_NOTICE_SETTINGS_NS,
+  WELCOME_NOTICE_VERSION,
+  WORKBENCH_LOCALE_DICTS,
+  applyHostPhytoryTheme,
+  computePresentationCollapseTransition,
+  createSidebarPrimitives,
+  cwdMatchesWorkspace,
+  extractArchiveActivity,
+  filterSidebarProjectsAndSessions,
+  formatActivityLabel,
+  formatSidebarUntitledSessionMeta,
+  formatWorkbenchText,
+  isSessionContentSearchDisabledError,
+  isSidebarSystemPath,
+  isTemporaryDirectoryPath,
+  normalizeFsPath,
+  normalizePhytoryTheme,
+  readSidebarSectionsState,
+  rebrandUpstreamLocaleDicts,
+  resolveSessionTimeBucket,
+  sessionRowActive,
+  shouldAutoCollapseForPresentation,
+  defaultTWorkbench as tWorkbench,
+  writeSidebarSectionsState,
 }
 
 export function createSidebarShellComponents({
@@ -711,7 +92,7 @@ export function createSidebarShellComponents({
   hostBridge,
   loadWorkbench,
   bridgeReady,
-  tWorkbench = (k) => k,
+  tWorkbench = defaultTWorkbench,
   FloatingPopover: ProvidedFloatingPopover = null,
   workbenchPanelId = WORKBENCH_PANEL_ID,
   workbenchDevOrigin = null,
@@ -733,67 +114,18 @@ export function createSidebarShellComponents({
   const FloatingPopover = ProvidedFloatingPopover
     ?? createFloatingPopover({ React, ReactDOM, doc, win, requestAnimationFrameFn }).FloatingPopover
 
+  const {
+    SidebarIcon,
+    WorkbenchIcon,
+    renderBrandVectorSvg,
+    BoundaryConfirmDialog,
+  } = createSidebarPrimitives({ React, win, tWorkbench })
+
   const setTimer = (fn, ms) => (typeof win?.setTimeout === 'function' ? win.setTimeout(fn, ms) : setTimeout(fn, ms))
   const clearTimer = (id) => (typeof win?.clearTimeout === 'function' ? win.clearTimeout(id) : clearTimeout(id))
-  const formatWorkbenchText = (key, params = {}) => {
-    let text = String(tWorkbench(key) ?? '')
-    for (const [name, value] of Object.entries(params)) {
-      text = text.split(`{${name}}`).join(String(value ?? ''))
-    }
-    return text
-  }
+  const formatText = (key, params = {}) => formatWorkbenchText(tWorkbench, key, params)
 
-  const SidebarIcon = ({ name = 'canvas', size = 18 }) => {
-    const paths = {
-      canvas: 'M5 4h4v4H5zM15 15h4v4h-4zM5 15h4v4H5zM7 8v7m2-9h8v9',
-      session: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3H3V6a2 2 0 0 1 2-2ZM8 9h8M8 13h5',
-      search: 'M16 16l5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
-      plus: 'M12 5v14M5 12h14',
-      collapse: 'M9 4v16M4 4h16v16H4zM16 9l-3 3 3 3',
-      expand: 'M9 4v16M4 4h16v16H4zM13 9l3 3-3 3',
-      folder: 'M3 6h7l2 3h9v11H3z',
-      tools: 'M4 7h16M4 17h16M8 4v6M16 14v6',
-      packs: 'M12 3L4 7.5v9L12 21l8-4.5v-9L12 3ZM4 7.5L12 12l8-4.5M12 12v9',
-      chevron: 'M9 5l7 7-7 7',
-      arrowLeft: 'M19 12H5m6-6l-6 6 6 6',
-      lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z',
-      close: 'M6 6l12 12M18 6L6 18',
-    }
-    return h(
-      'svg',
-      {
-        width: size,
-        height: size,
-        viewBox: '0 0 24 24',
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.5,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-        'aria-hidden': 'true',
-        'data-td-icon': name,
-      },
-      h('path', { d: paths[name] ?? paths.canvas }),
-    )
-  }
-
-  const WorkbenchIcon = ({ size }) => h(
-    'svg',
-    {
-      width: size ?? 16,
-      height: size ?? 16,
-      viewBox: '0 0 16 16',
-      'aria-hidden': 'true',
-      'data-dsh-workbench-icon': '',
-    },
-    h('path', {
-      d: 'M3 2h4v4H3zM3 10h4v4H3zM11 10h4v4h-4zM5 6v4m2-6h6v6',
-      fill: 'none',
-      stroke: 'currentColor',
-      strokeWidth: 1.2,
-      strokeLinejoin: 'round',
-    }),
-  )
+  // --- 1. Brand & NativeWorkbenchPage ----------------------------------------
 
   const useBrand = () => {
     const [brand, setBrand] = React.useState(null)
@@ -804,41 +136,6 @@ export function createSidebarShellComponents({
     }, [])
     return brand
   }
-
-  const renderBrandVectorSvg = ({ size, omitTitle, label }) => h(
-    'svg',
-    {
-      className: 'dsh-td-brand-mark-dark',
-      width: size,
-      height: size,
-      viewBox: '0 0 32 32',
-      fill: 'none',
-      role: 'img',
-      'aria-label': label,
-      'data-phytory-mark-dark': '',
-    },
-    !omitTitle ? h('title', null, label) : null,
-    h('rect', {
-      x: 1,
-      y: 1,
-      width: 30,
-      height: 30,
-      rx: 7.5,
-      className: 'dsh-td-brand-mark-frame',
-    }),
-    h('path', {
-      d: 'M10.5 24.5V7.5H17a5.5 5.5 0 0 1 0 11H10.5',
-      className: 'dsh-td-brand-mark-glyph',
-    }),
-    h('path', {
-      d: 'M11.6 17.4L17.6 11.4',
-      className: 'dsh-td-brand-mark-twig',
-    }),
-    h('path', {
-      d: 'M14.2 14.8C12.7 13.5 12.8 11.2 14.3 10.1C15.7 11.3 15.6 13.5 14.2 14.8ZM15.8 13.2C16 11.3 17.5 10 19.3 10.1C19.2 11.9 17.7 13.2 15.8 13.2ZM14.8 15.4C16.3 14.3 18.4 14.4 19.5 15.8C18.1 17 16.1 16.8 14.8 15.4Z',
-      className: 'dsh-td-brand-mark-leaf',
-    }),
-  )
 
   const BrandMark = ({ size = 28, omitTitle = false }) => {
     const brand = useBrand()
@@ -900,7 +197,9 @@ export function createSidebarShellComponents({
         const failure = doc.createElement('div')
         failure.className = 'dsh-td-native-workbench-error'
         failure.setAttribute('data-native-workbench-error', '')
-        failure.textContent = '工作台加载失败：' + (error instanceof Error ? error.message : String(error)) + '。确认 workbench/dist/workbench.mjs 已构建（cd workbench && npm run build）。'
+        failure.textContent = formatText('nativeWorkbenchLoadFailed', {
+          error: error instanceof Error ? error.message : String(error),
+        })
         ref.current.append(failure)
       })
       return () => {
@@ -915,6 +214,8 @@ export function createSidebarShellComponents({
       ...(workbenchDevOrigin ? { 'data-workbench-dev': workbenchDevOrigin } : {}),
     })
   }
+
+  // --- 2. Bridge & Session Navigation Helpers --------------------------------
 
   const selectWorkbenchPanel = () => {
     try { ctx.layout?.selectPanel?.(workbenchPanelId) } catch { /* host has no panel mode */ }
@@ -1010,6 +311,8 @@ export function createSidebarShellComponents({
     )
     return newSessionId
   }
+
+  // --- 3. CanvasSidebar ------------------------------------------------------
 
   const CanvasSidebar = ({ collapsed, usePanelInfo, renderSlot }) => {
     const activePanel = usePanelInfo((info) => info.activePanelId)
@@ -1244,14 +547,14 @@ export function createSidebarShellComponents({
     const domainPackAlertLabel = !hasDomainPackAlert
       ? ''
       : (packHealth.degradedCount > 0 && packHealth.missingDatasetCount > 0
-        ? formatWorkbenchText('domainPacksAlertBoth', {
+        ? formatText('domainPacksAlertBoth', {
           degraded: packHealth.degradedCount,
           missing: packHealth.missingDatasetCount,
         })
         : packHealth.degradedCount > 0
-          ? formatWorkbenchText('domainPacksAlertDegraded', { degraded: packHealth.degradedCount })
+          ? formatText('domainPacksAlertDegraded', { degraded: packHealth.degradedCount })
           : packHealth.missingDatasetCount > 0
-            ? formatWorkbenchText('domainPacksAlertMissing', { missing: packHealth.missingDatasetCount })
+            ? formatText('domainPacksAlertMissing', { missing: packHealth.missingDatasetCount })
             : tWorkbench('domainPacksAlertGeneric'))
     const quickNewMode = railMode.route === 'session' ? 'session' : 'canvas'
     const quickNewLabel = tWorkbench(quickNewMode === 'session' ? 'newSession' : 'newCanvas')
@@ -1486,161 +789,7 @@ export function createSidebarShellComponents({
     )
   }
 
-  const BoundaryConfirmDialog = ({
-    open,
-    titleId,
-    bodyId,
-    title,
-    body,
-    items = [],
-    confirmLabel,
-    cancelLabel = tWorkbench('confirmCancel'),
-    confirmTone = 'danger',
-    confirmAttr,
-    cancelAttr,
-    dialogAttr,
-    dialogAttrValue = '',
-    onConfirm,
-    onCancel,
-    returnFocusRef = null,
-  }) => {
-    const dialogRef = React.useRef(null)
-    const cancelBtnRef = React.useRef(null)
-    const pressedOutsideRef = React.useRef(false)
-    const dismissedRef = React.useRef(false)
-    const onCancelRef = React.useRef(onCancel)
-    onCancelRef.current = onCancel
-
-    const restoreFocus = () => {
-      const target = returnFocusRef?.current ?? null
-      if (target && typeof target.focus === 'function') {
-        target.focus()
-      }
-    }
-
-    const dismiss = () => {
-      if (dismissedRef.current) return
-      dismissedRef.current = true
-      const dialog = dialogRef.current
-      if (dialog?.open && typeof dialog.close === 'function') {
-        try { dialog.close() } catch { /* ignore */ }
-      }
-      onCancelRef.current?.()
-      restoreFocus()
-    }
-
-    const isPointerOutside = (event, dialog) => {
-      if (!dialog || typeof dialog.getBoundingClientRect !== 'function') return false
-      if (typeof event?.clientX !== 'number' || typeof event?.clientY !== 'number') return false
-      const rect = dialog.getBoundingClientRect()
-      if (!rect || (rect.width === 0 && rect.height === 0)) return false
-      return (
-        event.clientX < rect.left
-        || event.clientX > rect.right
-        || event.clientY < rect.top
-        || event.clientY > rect.bottom
-      )
-    }
-
-    const hasNativeClosedBy = () => {
-      try {
-        const ctor = (win ?? globalThis)?.HTMLDialogElement
-        return typeof ctor === 'function' && 'closedBy' in ctor.prototype
-      } catch {
-        return false
-      }
-    }
-
-    React.useEffect(() => {
-      if (!open) return undefined
-      dismissedRef.current = false
-      pressedOutsideRef.current = false
-      const dialog = dialogRef.current
-      if (!dialog) return undefined
-      if (!dialog.open && typeof dialog.showModal === 'function') {
-        try { dialog.showModal() } catch { /* already open */ }
-      }
-      cancelBtnRef.current?.focus?.()
-      return () => {
-        if (dialog.open && typeof dialog.close === 'function') {
-          try { dialog.close() } catch { /* ignore */ }
-        }
-      }
-    }, [open])
-
-    if (!open) return null
-
-    return h(
-      'dialog',
-      {
-        ref: dialogRef,
-        className: 'dsh-td-confirm-dialog',
-        closedby: 'any',
-        'aria-labelledby': titleId,
-        'aria-describedby': bodyId,
-        ...(dialogAttr ? { [dialogAttr]: dialogAttrValue } : {}),
-        onCancel: (event) => {
-          event.preventDefault?.()
-          dismiss()
-        },
-        onClose: () => {
-          if (!dismissedRef.current) dismiss()
-        },
-        onPointerDown: (event) => {
-          if (hasNativeClosedBy()) return
-          const dialog = dialogRef.current
-          pressedOutsideRef.current = event.target === dialog && isPointerOutside(event, dialog)
-        },
-        onPointerUp: (event) => {
-          if (hasNativeClosedBy()) return
-          const dialog = dialogRef.current
-          const wasOutside = pressedOutsideRef.current
-          pressedOutsideRef.current = false
-          if (wasOutside && event.target === dialog && isPointerOutside(event, dialog)) {
-            dismiss()
-          }
-        },
-      },
-      h('h2', { id: titleId, className: 'dsh-td-confirm-title' }, title),
-      h('p', { id: bodyId, className: 'dsh-td-confirm-body' }, body),
-      items.length > 0
-        ? h('ul', { className: 'dsh-td-confirm-list' }, items.map((entry, index) => h('li', { key: index }, formatActivityLabel(entry))))
-        : null,
-      h(
-        'div',
-        { className: 'dsh-td-confirm-actions' },
-        h(
-          'button',
-          {
-            ref: cancelBtnRef,
-            type: 'button',
-            autoFocus: true,
-            className: 'dsh-td-confirm-btn',
-            ...(cancelAttr ? { [cancelAttr]: '' } : {}),
-            onClick: dismiss,
-          },
-          cancelLabel,
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-td-confirm-btn' + (confirmTone === 'danger' ? ' is-danger' : ' is-primary'),
-            ...(confirmAttr ? { [confirmAttr]: '' } : {}),
-            onClick: () => {
-              dismissedRef.current = true
-              const dialog = dialogRef.current
-              if (dialog?.open && typeof dialog.close === 'function') {
-                try { dialog.close() } catch { /* ignore */ }
-              }
-              onConfirm?.()
-            },
-          },
-          confirmLabel,
-        ),
-      ),
-    )
-  }
+  // --- 4. WorkbenchWorkspaces ------------------------------------------------
 
   const WorkbenchWorkspaces = (props) => {
     const {
@@ -1928,7 +1077,7 @@ export function createSidebarShellComponents({
       const timer = setTimer(() => {
         const sessions = ctx.sessions
         if (sessions === null || sessions === undefined || typeof sessions.search !== 'function') {
-          setContent({ status: 'error', items: [], hasMore: false, error: '宿主没有会话内容搜索接口' })
+          setContent({ status: 'error', items: [], hasMore: false, error: tWorkbench('contentSearchUnavailable') })
           return
         }
         Promise.resolve(sessions.search(trimmed, controller.signal)).then((result) => {
@@ -1940,7 +1089,7 @@ export function createSidebarShellComponents({
             }
             throw result.error instanceof Error
               ? result.error
-              : new Error(result.error?.message ?? '会话内容搜索失败')
+              : new Error(result.error?.message ?? tWorkbench('contentSearchFailed'))
           }
           const value = result !== null && result !== undefined && result.ok === true ? result.value : result
           setContent({
@@ -2043,9 +1192,9 @@ export function createSidebarShellComponents({
       }
     }
     const lifecycleLabel = lifecycle => (
-      lifecycle === 'archived' ? '已归档画布'
-        : lifecycle === 'deleted' ? '原画布已删除'
-          : lifecycle === 'unknown' ? '原画布不可确认' : ''
+      lifecycle === 'archived' ? tWorkbench('lifecycleArchivedCanvas')
+        : lifecycle === 'deleted' ? tWorkbench('lifecycleDeletedCanvas')
+          : lifecycle === 'unknown' ? tWorkbench('lifecycleUnknownCanvas') : ''
     )
     const filterProject = filterProjects.get(sessionFilter)
     const contentItems = content.items.filter(item => inScope(item?.sessionId))
@@ -2083,7 +1232,7 @@ export function createSidebarShellComponents({
       syncWorkspaceFilterToWorkbench(normalized, bridgeApi)
       if (openHost && normalized) {
         void hostBridge.openWorkspacePreservingPanel(normalized)
-          .catch((error) => setWsNote({ kind: 'error', text: `打开工作区失败：${describeError(error)}` }))
+          .catch((error) => setWsNote({ kind: 'error', text: formatText('workspaceOpenFailed', { error: describeError(error) }) }))
       }
     }
     const createSessionAndOpenInMode = async () => {
@@ -2103,19 +1252,19 @@ export function createSidebarShellComponents({
     const callWorkspace = (name, ...args) => {
       const service = ctx.uiWorkspace
       const fn = service?.[name]
-      if (typeof fn !== 'function') return Promise.reject(new Error(`宿主没有 ${name}`))
+      if (typeof fn !== 'function') return Promise.reject(new Error(formatText('hostMissingMethod', { name })))
       return Promise.resolve(fn.apply(service, args))
     }
     const renameHostSession = async (sessionId, title) => {
       const sessions = ctx.sessions
-      if (typeof sessions?.using !== 'function') throw new Error('宿主没有会话重命名接口')
+      if (typeof sessions?.using !== 'function') throw new Error(tWorkbench('hostMissingSessionRename'))
       const result = await sessions.using(
         sessionId,
         { source: 'workspaceOperation' },
         (reference) => reference.binding.session.rename(title),
       )
       if (result === null || result === undefined || result.ok !== true) {
-        throw new Error(result?.error?.message ?? '重命名失败')
+        throw new Error(result?.error?.message ?? tWorkbench('renameFailed'))
       }
     }
     const noteFor = (id, kind, text) => setRowNote({ id, kind, text })
@@ -2133,12 +1282,12 @@ export function createSidebarShellComponents({
     const togglePin = (session) => withBusy(session.id, async () => {
       const isPinned = pinned.has(session.id)
       await callWorkspace(isPinned ? 'unpinSession' : 'pinSession', session.id)
-      noteFor(session.id, 'ok', isPinned ? '已取消置顶。' : '已置顶。')
+      noteFor(session.id, 'ok', tWorkbench(isPinned ? 'sessionUnpinnedOk' : 'sessionPinnedOk'))
     })
     const archiveSession = (session) => withBusy(session.id, async () => {
       try {
         await callWorkspace('archiveSession', session.id)
-        noteFor(session.id, 'ok', '已归档；从“已归档”里可以取消归档。')
+        noteFor(session.id, 'ok', tWorkbench('sessionArchivedOk'))
       } catch (error) {
         const activity = extractArchiveActivity(error)
         if (activity === undefined) throw error
@@ -2151,39 +1300,39 @@ export function createSidebarShellComponents({
       setArchiveAsk(null)
       await withBusy(ask.id, async () => {
         await callWorkspace('archiveSession', ask.id, { stopActivity: true })
-        noteFor(ask.id, 'ok', `已中断 ${ask.activity.length} 个任务并归档。`)
+        noteFor(ask.id, 'ok', formatText('sessionStoppedAndArchivedOk', { count: ask.activity.length }))
       })
     }
     const unarchiveSession = (session) => withBusy(session.id, async () => {
       await callWorkspace('unarchiveSession', session.id)
-      noteFor(session.id, 'ok', '已取消归档。')
+      noteFor(session.id, 'ok', tWorkbench('sessionUnarchivedOk'))
     })
     const forkSession = (session) => withBusy(session.id, async () => {
       await callWorkspace('forkSession', session.id, (childId) => {
         openSessionInMode(childId)
       })
-      noteFor(session.id, 'ok', '已分叉，并打开子会话。')
+      noteFor(session.id, 'ok', tWorkbench('sessionForkedOk'))
     })
     const copySessionId = (session) => withBusy(session.id, async () => {
       try {
         const { writeClipboardText } = await loadWorkbench()
         await writeClipboardText(session.id)
-        noteFor(session.id, 'ok', `已复制会话 ID：${session.id.slice(0, 8)}…`)
+        noteFor(session.id, 'ok', formatText('sessionIdCopiedOk', { prefix: session.id.slice(0, 8) }))
       } catch {
-        noteFor(session.id, 'error', `复制失败；可手动选择会话 ID：${session.id}`)
+        noteFor(session.id, 'error', formatText('sessionIdCopyFailed', { id: session.id }))
       }
     })
     const callBridge = (name, ...args) => {
       const fn = bridgeApi?.[name]
-      if (typeof fn !== 'function') return Promise.reject(new Error('画布桥不可用'))
+      if (typeof fn !== 'function') return Promise.reject(new Error(tWorkbench('canvasBridgeUnavailable')))
       return Promise.resolve(fn.apply(bridgeApi, args)).then(result => {
-        if (result === false || result === null) throw new Error('操作未完成；请查看工作台错误并重试。')
+        if (result === false || result === null) throw new Error(tWorkbench('operationIncomplete'))
         return result
       })
     }
     const referenceSession = (session, projectId) => withBusy(session.id, async () => {
       await callBridge('referenceSession', session.id, projectId)
-      noteFor(session.id, 'ok', '已关联到画布；原会话和历史保留，未导入回合。')
+      noteFor(session.id, 'ok', tWorkbench('sessionLinkedOk'))
     })
     const retryAssociation = async item => {
       setBusyId(item.sessionId)
@@ -2210,8 +1359,8 @@ export function createSidebarShellComponents({
       },
       item.projectName,
       lifecycleLabel(item.lifecycle) ? ` · ${lifecycleLabel(item.lifecycle)}` : '',
-      item.source === 'reference' ? ' · 引用' : '',
-      item.associationState === 'pending' ? h('span', { role: 'status' }, ' · 关联待修复；原会话保留，未重发。') : null,
+      item.source === 'reference' ? tWorkbench('associationSourceReference') : '',
+      item.associationState === 'pending' ? h('span', { role: 'status' }, tWorkbench('associationPendingStatus')) : null,
       item.associationState === 'pending' && item.repairIdentity
         ? h(
           'button',
@@ -2221,7 +1370,7 @@ export function createSidebarShellComponents({
             disabled: !canReference || busyId === item.sessionId,
             onClick: () => { void retryAssociation(item) },
           },
-          busyId === item.sessionId ? '修复中…' : '修复关联',
+          tWorkbench(busyId === item.sessionId ? 'associationRepairing' : 'associationRepair'),
         )
         : null,
     )
@@ -2231,14 +1380,14 @@ export function createSidebarShellComponents({
       if (draft === '' || draft === (session.title ?? '')) return
       await withBusy(session.id, async () => {
         await renameHostSession(session.id, draft)
-        noteFor(session.id, 'ok', `已重命名为「${draft}」。`)
+        noteFor(session.id, 'ok', formatText('sessionRenamedOk', { title: draft }))
       })
     }
 
     const callWorkspaces = (name, ...args) => {
       const service = ctx.workspaces
       const fn = service?.[name]
-      if (typeof fn !== 'function') return Promise.reject(new Error(`宿主没有 ${name}`))
+      if (typeof fn !== 'function') return Promise.reject(new Error(formatText('hostMissingMethod', { name })))
       return Promise.resolve(fn.apply(service, args))
     }
     const openWorkspaceCreateDialog = async () => {
@@ -2250,7 +1399,7 @@ export function createSidebarShellComponents({
           ? bridgeApi
           : (await loadWorkbench())?.sidebarBridge ?? null
         if (typeof bridge?.openWorkspaceInitDialog !== 'function') {
-          setWsNote({ kind: 'error', text: '当前工作台尚未就绪，暂时无法打开本地工作区创建窗口，请稍后重试。' })
+          setWsNote({ kind: 'error', text: tWorkbench('workspaceCreateNotReady') })
           return
         }
         const opened = await Promise.resolve(bridge.openWorkspaceInitDialog({
@@ -2258,12 +1407,12 @@ export function createSidebarShellComponents({
           preserveActiveCanvasBinding: true,
         }))
         if (opened === false) {
-          setWsNote({ kind: 'error', text: '当前处于只读或切换状态，暂时无法打开本地工作区创建窗口。' })
+          setWsNote({ kind: 'error', text: tWorkbench('workspaceCreateReadOnly') })
           return
         }
         setWsSwitcherOpen(false)
       } catch (error) {
-        setWsNote({ kind: 'error', text: `无法打开本地工作区创建窗口：${describeError(error)}。请确认工作台已加载后重试。` })
+        setWsNote({ kind: 'error', text: formatText('workspaceCreateFailed', { error: describeError(error) }) })
       }
     }
     const commitWorkspaceRename = async () => {
@@ -2273,9 +1422,9 @@ export function createSidebarShellComponents({
       if (draft === null || title === '' || title === draft.title) return
       try {
         await callWorkspaces('rename', draft.workspaceId, title)
-        setWsNote({ kind: 'ok', text: `工作区已重命名为「${title}」。` })
+        setWsNote({ kind: 'ok', text: formatText('workspaceRenamedOk', { title }) })
       } catch (error) {
-        setWsNote({ kind: 'error', text: `重命名工作区失败：${describeError(error)}` })
+        setWsNote({ kind: 'error', text: formatText('workspaceRenameFailed', { error: describeError(error) }) })
       }
     }
     const deleteWorkspace = async () => {
@@ -2290,9 +1439,9 @@ export function createSidebarShellComponents({
         if (target.workspaceId === effectiveWorkspaceFilter) {
           selectWorkspaceFilter('')
         }
-        setWsNote({ kind: 'ok', text: '已移除工作区登记；本地目录、文件与历史会话均已保留。' })
+        setWsNote({ kind: 'ok', text: tWorkbench('workspaceRemovedOk') })
       } catch (error) {
-        setWsNote({ kind: 'error', text: `移除工作区失败：${describeError(error)}` })
+        setWsNote({ kind: 'error', text: formatText('workspaceRemoveFailed', { error: describeError(error) }) })
       }
     }
 
@@ -2324,26 +1473,28 @@ export function createSidebarShellComponents({
         scrollBehavior: 'close',
         role: 'menu',
         className: 'dsh-td-ws-menu',
-        ariaLabel: `${sessionLabel(session)} 的操作`,
+        ariaLabel: formatText('sessionActionsAria', { label: sessionLabel(session) }),
         'data-td-menu-root': '',
         'data-td-session-menu': session.id,
       },
       isArchived
-        ? menuItem('unarchive', '取消归档', () => { setMenuId(null); void unarchiveSession(session) }, busyId === session.id)
+        ? menuItem('unarchive', tWorkbench('actionUnarchive'), () => { setMenuId(null); void unarchiveSession(session) }, busyId === session.id)
         : menuItem(
           pinned.has(session.id) ? 'unpin' : 'pin',
-          pinned.has(session.id) ? '取消置顶' : '置顶',
+          tWorkbench(pinned.has(session.id) ? 'actionUnpin' : 'actionPin'),
           () => { setMenuId(null); void togglePin(session) },
           busyId === session.id,
         ),
-      isArchived ? null : menuItem('rename', '重命名', () => {
+      isArchived ? null : menuItem('rename', tWorkbench('actionRename'), () => {
         setMenuId(null)
         setRenaming({ id: session.id, draft: session.title ?? '' })
       }, busyId === session.id),
-      menuItem('fork', '分叉', () => { setMenuId(null); void forkSession(session) }, busyId === session.id),
+      menuItem('fork', tWorkbench('actionFork'), () => { setMenuId(null); void forkSession(session) }, busyId === session.id),
       menuItem(
         'session-associate',
-        canReference ? `关联到“${projectState.activeName ?? '当前画布'}”` : '打开可编辑画布后关联',
+        canReference
+          ? formatText('actionLinkToCanvas', { name: projectState.activeName ?? tWorkbench('currentCanvasFallback') })
+          : tWorkbench('actionOpenEditableCanvasToLink'),
         () => {
           const projectId = projectState.activeId
           setMenuId(null)
@@ -2356,8 +1507,8 @@ export function createSidebarShellComponents({
         try { openHostSession?.(session.id) } catch (error) { setSessionError(describeError(error)) }
       }, busyId === session.id),
       isArchived ? null : h('hr', { key: 'sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
-      isArchived ? null : menuItem('archive', '归档', () => { setMenuId(null); void archiveSession(session) }, busyId === session.id),
-      menuItem('copy', '复制会话 ID', () => { setMenuId(null); void copySessionId(session) }, false),
+      isArchived ? null : menuItem('archive', tWorkbench('actionArchive'), () => { setMenuId(null); void archiveSession(session) }, busyId === session.id),
+      menuItem('copy', tWorkbench('actionCopySessionId'), () => { setMenuId(null); void copySessionId(session) }, false),
     )
 
     const addCanvas = async () => {
@@ -2373,7 +1524,7 @@ export function createSidebarShellComponents({
           setMenuId(null)
         }
       } catch (error) {
-        setCanvasNote({ kind: 'error', text: `新建画布失败：${describeError(error)}` })
+        setCanvasNote({ kind: 'error', text: formatText('canvasCreateFailed', { error: describeError(error) }) })
       }
     }
     const closeCanvasRename = (id) => {
@@ -2391,7 +1542,7 @@ export function createSidebarShellComponents({
       const draft = (canvasRenaming?.draft ?? '').trim()
       const created = canvasRenaming?.created === true
       if (draft === '') {
-        setCanvasRenaming(current => ({ ...current, error: '名称不能为空，请输入画布名称。' }))
+        setCanvasRenaming(current => ({ ...current, error: tWorkbench('canvasNameEmptyError') }))
         return
       }
       if (draft === (canvas.name ?? '')) { closeCanvasRename(canvas.id); return }
@@ -2401,9 +1552,9 @@ export function createSidebarShellComponents({
       try {
         await callBridge('renameProject', canvas.id, draft)
         closeCanvasRename(canvas.id)
-        setCanvasNote({ kind: 'ok', text: created ? '画布已创建。' : '画布名称已更新。' })
+        setCanvasNote({ kind: 'ok', text: tWorkbench(created ? 'canvasCreatedOk' : 'canvasRenamedOk') })
       } catch (error) {
-        setCanvasRenaming(current => (current?.id === canvas.id ? { ...current, error: `名称未保存：${describeError(error)}` } : current))
+        setCanvasRenaming(current => (current?.id === canvas.id ? { ...current, error: formatText('canvasRenameSaveFailed', { error: describeError(error) }) } : current))
       } finally {
         canvasRenameLock.current = false
         setCanvasRenameBusy(false)
@@ -2412,22 +1563,22 @@ export function createSidebarShellComponents({
     const unlockCanvasTitle = async (canvas) => {
       try {
         await callBridge('unlockProjectTitle', canvas.id)
-        setCanvasNote({ kind: 'ok', text: '已解锁自动命名，后续将随画布演进按需更新标题。' })
+        setCanvasNote({ kind: 'ok', text: tWorkbench('canvasTitleUnlockedOk') })
       } catch (error) {
-        setCanvasNote({ kind: 'error', text: `解锁自动命名失败：${describeError(error)}` })
+        setCanvasNote({ kind: 'error', text: formatText('canvasTitleUnlockFailed', { error: describeError(error) }) })
       }
     }
     const regenerateCanvasTitle = async (canvas) => {
       try {
         const fn = bridgeApi?.regenerateProjectTitle
-        if (typeof fn !== 'function') throw new Error('画布桥不可用')
+        if (typeof fn !== 'function') throw new Error(tWorkbench('canvasBridgeUnavailable'))
         const updated = await Promise.resolve(fn.call(bridgeApi, canvas.id))
         setCanvasNote({
           kind: 'ok',
-          text: updated === true ? '已重新生成画布标题。' : '当前画布尚无实质节点内容，保持当前标题。',
+          text: tWorkbench(updated === true ? 'canvasTitleRegeneratedOk' : 'canvasTitleRegenerateNoContent'),
         })
       } catch (error) {
-        setCanvasNote({ kind: 'error', text: `重新生成画布标题失败：${describeError(error)}` })
+        setCanvasNote({ kind: 'error', text: formatText('canvasTitleRegenerateFailed', { error: describeError(error) }) })
       }
     }
     const archiveCanvas = async (canvas, archived) => {
@@ -2435,10 +1586,13 @@ export function createSidebarShellComponents({
         await callBridge('archiveProject', canvas.id, archived)
         setCanvasNote({
           kind: 'ok',
-          text: archived ? '已归档画布；从“已归档”里可以取消归档。' : '已取消归档。',
+          text: tWorkbench(archived ? 'canvasArchivedOk' : 'canvasUnarchivedOk'),
         })
       } catch (error) {
-        setCanvasNote({ kind: 'error', text: `${archived ? '归档' : '取消归档'}画布失败：${describeError(error)}` })
+        setCanvasNote({
+          kind: 'error',
+          text: formatText(archived ? 'canvasArchiveFailed' : 'canvasUnarchiveFailed', { error: describeError(error) }),
+        })
       }
     }
     const deleteCanvas = async () => {
@@ -2447,9 +1601,9 @@ export function createSidebarShellComponents({
       if (target === null) return
       try {
         await callBridge('deleteProject', target.id)
-        setCanvasNote({ kind: 'ok', text: `已删除画布「${target.name}」；已保存的对话会话与本地工作区文件不受影响。` })
+        setCanvasNote({ kind: 'ok', text: formatText('canvasDeletedOk', { name: target.name }) })
       } catch (error) {
-        setCanvasNote({ kind: 'error', text: `删除画布失败：${describeError(error)}` })
+        setCanvasNote({ kind: 'error', text: formatText('canvasDeleteFailed', { error: describeError(error) }) })
       }
     }
 
@@ -2461,7 +1615,7 @@ export function createSidebarShellComponents({
         setCanvasRenaming(null)
         selectWorkbenchPanel()
         void callBridge('switchProject', canvas.id).catch((error) => {
-          setCanvasNote({ kind: 'error', text: `切换画布失败：${describeError(error)}` })
+          setCanvasNote({ kind: 'error', text: formatText('canvasSwitchFailed', { error: describeError(error) }) })
         })
       }
       const isTitleLocked = canvas.titleLocked === true
@@ -2488,7 +1642,7 @@ export function createSidebarShellComponents({
               className: 'dsh-td-ws-rename',
               value: canvasRenaming.draft,
               autoFocus: true,
-              'aria-label': '重命名画布',
+              'aria-label': tWorkbench('renameCanvasAria'),
               'data-td-canvas-rename': canvas.id,
               disabled: canvasRenameBusy,
               'aria-invalid': !!canvasRenaming.error,
@@ -2514,17 +1668,17 @@ export function createSidebarShellComponents({
             h(
               'div',
               { className: 'dsh-td-canvas-rename-actions' },
-              h('button', { type: 'button', disabled: canvasRenameBusy, 'data-td-canvas-rename-save': '', onClick: () => { void commitCanvasRename(canvas) } }, canvasRenameBusy ? '保存中…' : '保存名称'),
-              h('button', { type: 'button', disabled: canvasRenameBusy, 'data-td-canvas-rename-cancel': '', onClick: () => closeCanvasRename(canvas.id) }, '取消命名'),
+              h('button', { type: 'button', disabled: canvasRenameBusy, 'data-td-canvas-rename-save': '', onClick: () => { void commitCanvasRename(canvas) } }, tWorkbench(canvasRenameBusy ? 'savingName' : 'saveName')),
+              h('button', { type: 'button', disabled: canvasRenameBusy, 'data-td-canvas-rename-cancel': '', onClick: () => closeCanvasRename(canvas.id) }, tWorkbench('cancelRename')),
             ),
-            canvasRenaming.created ? h('small', {}, '画布已创建；取消命名会保留默认名称。') : null,
+            canvasRenaming.created ? h('small', {}, tWorkbench('canvasCreatedKeepDefaultHint')) : null,
           )
           : h(
             'button',
             {
               type: 'button',
               className: 'dsh-td-ws-row' + (isCanvasActive ? ' is-active' : ''),
-              title: isTitleLocked ? `${canvas.name}（已锁定自动命名，双击重命名）` : canvas.name,
+              title: isTitleLocked ? formatText('canvasTitleLockedTooltip', { name: canvas.name }) : canvas.name,
               'aria-current': isCanvasActive ? 'true' : undefined,
               'data-td-project': isArchived ? undefined : canvas.id,
               'data-td-canvas-archived': isArchived ? canvas.id : undefined,
@@ -2543,7 +1697,7 @@ export function createSidebarShellComponents({
             !isArchived && isUnbound && !hideUnboundTag
               ? h('span', { className: 'dsh-td-ws-unbound-tag', 'data-td-canvas-unbound': canvas.id }, tWorkbench('unboundBadge'))
               : null,
-            isArchived ? h('span', { className: 'dsh-td-ws-badge', 'data-td-canvas-archived-badge': '' }, '已归档') : null,
+            isArchived ? h('span', { className: 'dsh-td-ws-badge', 'data-td-canvas-archived-badge': '' }, tWorkbench('archivedBadge')) : null,
           ),
         h(
           'button',
@@ -2555,7 +1709,7 @@ export function createSidebarShellComponents({
             disabled: canvasRenameBusy,
             'aria-haspopup': 'menu',
             'aria-expanded': menuId === menuKey ? 'true' : 'false',
-            'aria-label': `${canvas.name} 的更多操作`,
+            'aria-label': formatText('canvasMoreActionsAria', { name: canvas.name }),
             'data-td-canvas-more': canvas.id,
             onClick: () => setMenuId(menuId === menuKey ? null : menuKey),
           },
@@ -2576,7 +1730,7 @@ export function createSidebarShellComponents({
               scrollBehavior: 'close',
               role: 'menu',
               className: 'dsh-td-ws-menu',
-              ariaLabel: `${canvas.name} 的操作`,
+              ariaLabel: formatText('canvasActionsAria', { name: canvas.name }),
               'data-td-menu-root': '',
               'data-td-canvas-menu': canvas.id,
             },
@@ -2585,33 +1739,33 @@ export function createSidebarShellComponents({
                 'div',
                 { className: 'dsh-td-ws-menu-status', 'data-td-canvas-lock-status': canvas.id },
                 h(SidebarIcon, { name: 'lock', size: 12 }),
-                '标题已锁定 · 手动命名',
+                tWorkbench('canvasTitleLockedStatus'),
               )
               : null,
-            menuItem('canvas-sessions', '关联会话', () => {
+            menuItem('canvas-sessions', tWorkbench('actionCanvasSessions'), () => {
               setMenuId(null)
               setSessionFilter(canvas.id)
               updateSessionsOpen(true)
               setShowArchived(true)
             }),
-            isArchived ? null : menuItem('canvas-rename', '重命名画布', () => {
+            isArchived ? null : menuItem('canvas-rename', tWorkbench('actionRenameCanvas'), () => {
               setMenuId(null)
               setCanvasNote(null)
               setCanvasRenaming({ id: canvas.id, draft: canvas.name ?? '', created: false })
             }),
-            isArchived ? null : menuItem('canvas-regenerate-title', '重新生成标题', () => {
+            isArchived ? null : menuItem('canvas-regenerate-title', tWorkbench('actionRegenerateTitle'), () => {
               setMenuId(null)
               void regenerateCanvasTitle(canvas)
             }),
-            !isArchived && isTitleLocked ? menuItem('canvas-unlock-title', '解锁自动命名', () => {
+            !isArchived && isTitleLocked ? menuItem('canvas-unlock-title', tWorkbench('actionUnlockTitle'), () => {
               setMenuId(null)
               void unlockCanvasTitle(canvas)
             }) : null,
             isArchived
-              ? menuItem('canvas-unarchive', '取消归档', () => { setMenuId(null); void archiveCanvas(canvas, false) })
-              : menuItem('canvas-archive', '归档', () => { setMenuId(null); void archiveCanvas(canvas, true) }),
+              ? menuItem('canvas-unarchive', tWorkbench('actionUnarchive'), () => { setMenuId(null); void archiveCanvas(canvas, false) })
+              : menuItem('canvas-archive', tWorkbench('actionArchive'), () => { setMenuId(null); void archiveCanvas(canvas, true) }),
             h('hr', { key: 'canvas-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
-            menuItem('canvas-delete', '删除…', () => {
+            menuItem('canvas-delete', tWorkbench('actionDeleteEllipsis'), () => {
               setMenuId(null)
               setCanvasAskDelete({ id: canvas.id, name: canvas.name ?? canvas.id })
             }, false, { danger: true }),
@@ -2646,9 +1800,9 @@ export function createSidebarShellComponents({
           }))
         }
         await hostBridge.openWorkspacePreservingPanel(workspace.workspaceId).catch(() => {})
-        setWsNote({ kind: 'ok', text: `已将「${workspace.title || workspace.workspaceId}」设为默认工作区。` })
+        setWsNote({ kind: 'ok', text: formatText('workspaceSetDefaultOk', { title: workspace.title || workspace.workspaceId }) })
       } catch (error) {
-        setWsNote({ kind: 'error', text: `设置默认工作区失败：${describeError(error)}。请确认本地服务正常后重试。` })
+        setWsNote({ kind: 'error', text: formatText('workspaceSetDefaultFailed', { error: describeError(error) }) })
       }
     }
 
@@ -2680,7 +1834,7 @@ export function createSidebarShellComponents({
             className: 'dsh-td-ws-rename',
             value: wsRenaming.draft,
             autoFocus: true,
-            'aria-label': '重命名工作区',
+            'aria-label': tWorkbench('renameWorkspaceAria'),
             'data-td-workspace-rename': '',
             onChange: (event) => setWsRenaming({ ...wsRenaming, draft: event.target.value }),
             onKeyDown: (event) => {
@@ -2724,7 +1878,7 @@ export function createSidebarShellComponents({
             hidden: isRenaming,
             'aria-haspopup': 'menu',
             'aria-expanded': menuId === menuKey ? 'true' : 'false',
-            'aria-label': `${workspace.title} 的更多操作`,
+            'aria-label': formatText('workspaceMoreActionsAria', { title: workspace.title }),
             'data-td-workspace-more': workspace.workspaceId,
             onClick: () => setMenuId(menuId === menuKey ? null : menuKey),
           },
@@ -2745,25 +1899,25 @@ export function createSidebarShellComponents({
               scrollBehavior: 'close',
               role: 'menu',
               className: 'dsh-td-ws-menu',
-              ariaLabel: `${workspace.title} 的操作`,
+              ariaLabel: formatText('workspaceActionsAria', { title: workspace.title }),
               'data-td-menu-root': '',
               'data-td-workspace-menu': workspace.workspaceId,
             },
             menuItem(
               'ws-set-default',
-              isDefault ? '已是默认工作区' : '设为默认工作区',
+              tWorkbench(isDefault ? 'workspaceIsDefault' : 'workspaceSetDefault'),
               () => {
                 setMenuId(null)
                 void setAsDefaultWorkspace(workspace)
               },
               isDefault,
             ),
-            menuItem('ws-rename', '重命名', () => {
+            menuItem('ws-rename', tWorkbench('actionRename'), () => {
               setMenuId(null)
               setWsRenaming({ workspaceId: workspace.workspaceId, title: workspace.title, draft: workspace.title })
             }),
             h('hr', { key: 'ws-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
-            menuItem('ws-delete', '移除工作区…', () => {
+            menuItem('ws-delete', tWorkbench('workspaceRemoveMenu'), () => {
               setMenuId(null)
               setWsAskDelete({ workspaceId: workspace.workspaceId, title: workspace.title })
             }, false, { danger: true }),
@@ -2789,19 +1943,22 @@ export function createSidebarShellComponents({
           'div',
           { className: 'dsh-td-ws-section', 'data-td-content-heading': '' },
           content.status === 'ready'
-            ? `会话内容 · ${contentItems.length}${content.hasMore ? '（宿主仅返回前几条）' : ''}`
-            : '会话内容',
+            ? formatText(
+              content.hasMore ? 'contentSearchHeadingCountMore' : 'contentSearchHeadingCount',
+              { count: contentItems.length },
+            )
+            : tWorkbench('contentSearchHeading'),
         ),
         content.status === 'error'
-          ? h('div', { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-content-error': '' }, `内容搜索失败：${content.error ?? ''}；这不代表没有匹配。`)
+          ? h('div', { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-content-error': '' }, formatText('contentSearchErrorBanner', { error: content.error ?? '' }))
           : content.status === 'loading'
-            ? h('div', { className: 'dsh-td-ws-note', 'data-td-content-loading': '' }, '搜索会话内容…')
+            ? h('div', { className: 'dsh-td-ws-note', 'data-td-content-loading': '' }, tWorkbench('contentSearchLoading'))
             : contentItems.length === 0
               ? (settled
                 ? h(
                   'div',
                   { className: 'dsh-td-ws-note', 'data-td-content-empty': '' },
-                  content.hasMore && sessionFilter !== '' ? '宿主返回的这批结果中没有关联会话；可换用更具体的关键词。' : '会话内容没有匹配。',
+                  tWorkbench(content.hasMore && sessionFilter !== '' ? 'contentSearchEmptyFilteredMore' : 'contentSearchEmpty'),
                 )
                 : null)
               : contentItems.slice(0, 20).map((item, index) => {
@@ -2834,10 +1991,12 @@ export function createSidebarShellComponents({
       const untitledMeta = isUntitled ? formatSidebarUntitledSessionMeta(session, { workspaces: workspaceItems }) : ''
       const isRenaming = renaming !== null && renaming.id === session.id
       const note = rowNote !== null && rowNote.id === session.id ? rowNote : null
-      const isSessionActive = isWorkbenchActive
-        && workbenchMode.route === 'session'
-        && activeSessionModeId !== null
-        && session.id === activeSessionModeId
+      const isSessionActive = sessionRowActive({
+        isWorkbenchActive,
+        route: workbenchMode.route,
+        activeSessionModeId,
+        sessionId: session.id,
+      })
       const isCanvasLinked = allAssociatedIds.has(session.id)
       return h(
         'div',
@@ -2847,7 +2006,7 @@ export function createSidebarShellComponents({
             className: 'dsh-td-ws-rename',
             value: renaming.draft,
             autoFocus: true,
-            'aria-label': '重命名会话',
+            'aria-label': tWorkbench('renameSessionAria'),
             'data-td-rename-input': '',
             onChange: (event) => setRenaming({ id: session.id, draft: event.target.value }),
             onKeyDown: (event) => {
@@ -2891,7 +2050,7 @@ export function createSidebarShellComponents({
             !isArchived && isCanvasLinked
               ? h('span', { className: 'dsh-td-ws-linked-tag', 'data-td-session-canvas-linked': session.id }, tWorkbench('canvasLinkedBadge'))
               : null,
-            isArchived ? h('span', { className: 'dsh-td-ws-badge', 'data-td-archived-badge': '' }, '已归档') : null,
+            isArchived ? h('span', { className: 'dsh-td-ws-badge', 'data-td-archived-badge': '' }, tWorkbench('archivedBadge')) : null,
           ),
         h(
           'button',
@@ -2901,7 +2060,7 @@ export function createSidebarShellComponents({
             className: 'dsh-td-ws-more',
             'aria-haspopup': 'menu',
             'aria-expanded': menuId === menuKey ? 'true' : 'false',
-            'aria-label': `${label} 的更多操作`,
+            'aria-label': formatText('sessionMoreActionsAria', { label }),
             disabled: busyId === session.id,
             'data-td-session-more': session.id,
             onClick: () => setMenuId(menuId === menuKey ? null : menuKey),
@@ -3238,7 +2397,7 @@ export function createSidebarShellComponents({
                     onClick: () => setShowArchivedCanvases((value) => !value),
                   },
                   h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
-                  `已归档画布 (${archivedCanvasRows.length})`,
+                  formatText('archivedCanvasesCount', { count: archivedCanvasRows.length }),
                 ),
               ),
             showArchivedCanvases ? archivedCanvasRows.map((canvas) => renderCanvas(canvas, true)) : null,
@@ -3280,7 +2439,7 @@ export function createSidebarShellComponents({
                 type: 'button',
                 className: 'dsh-td-ws-section-add',
                 'data-td-session-add': '',
-                'aria-label': '新建会话',
+                'aria-label': tWorkbench('newSessionAria'),
                 onClick: () => { void createSessionAndOpenInMode() },
               },
               h(SidebarIcon, { name: 'plus', size: 13 }),
@@ -3292,7 +2451,8 @@ export function createSidebarShellComponents({
             { hidden: !sessionsOpen, 'data-td-section-body': 'sessions' },
             sessionFilter !== ''
               ? (() => {
-                const chipText = `仅看画布：${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ''}`
+                const chipLabel = `${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ''}`
+                const chipText = formatText('filterChipCanvasOnly', { label: chipLabel })
                 return h(
                   'div',
                   { className: 'dsh-td-ws-filter-chip', 'data-td-session-filter-chip': sessionFilter },
@@ -3304,7 +2464,7 @@ export function createSidebarShellComponents({
                       'data-td-session-filter-clear': '',
                       onClick: () => setSessionFilter(''),
                     },
-                    '清除',
+                    tWorkbench('clearAction'),
                   ),
                 )
               })()
@@ -3313,16 +2473,16 @@ export function createSidebarShellComponents({
               ? h(
                 'div',
                 { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-association-error': '' },
-                `关联记录无法读取：${associations.error ?? '画布桥尚不可用'}。`,
-                h('button', { type: 'button', onClick: () => setAssociationReload(value => value + 1) }, '重新读取'),
+                formatText('associationsLoadFailed', { error: associations.error ?? tWorkbench('canvasBridgeNotReady') }),
+                h('button', { type: 'button', onClick: () => setAssociationReload(value => value + 1) }, tWorkbench('reloadAction')),
               )
               : null,
-            sessionFilter && associations.status === 'loading' ? h('div', { className: 'dsh-td-ws-note', role: 'status' }, '读取关联会话…') : null,
+            sessionFilter && associations.status === 'loading' ? h('div', { className: 'dsh-td-ws-note', role: 'status' }, tWorkbench('associationsLoading')) : null,
             sessionFilter && associations.status === 'ready' && scopedAssociations.length === 0
-              ? h('div', { className: 'dsh-td-ws-empty', 'data-td-associations-empty': '' }, '此画布还没有关联会话。新研究执行会在这里出现；旧会话可在会话菜单中明确关联。')
+              ? h('div', { className: 'dsh-td-ws-empty', 'data-td-associations-empty': '' }, tWorkbench('associationsEmpty'))
               : null,
             sessionFilter && filterProject?.lifecycle === 'deleted'
-              ? h('div', { className: 'dsh-td-ws-note' }, '原画布已删除；会话保留。停止运行中的任务仍需单独操作。')
+              ? h('div', { className: 'dsh-td-ws-note' }, tWorkbench('deletedCanvasSessionsRetained'))
               : null,
             unavailableAssociations.map(item => h(
               'div',
@@ -3332,7 +2492,7 @@ export function createSidebarShellComponents({
                 'data-td-association-unavailable': item.sessionId,
               },
               renderAssociationSource(item),
-              `会话 ${item.sessionId} 未在宿主列表中，可能已不可用。`,
+              formatText('sessionUnavailableInHost', { id: item.sessionId }),
               h(
                 'button',
                 {
@@ -3345,7 +2505,7 @@ export function createSidebarShellComponents({
               ),
             )),
             sessionError === null ? null : h('div', { className: 'dsh-td-ws-note is-error', role: 'alert', 'data-td-session-error': '' }, sessionError),
-            pinnedRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-watermark', 'data-td-pinned-section': '' }, '置顶'),
+            pinnedRows.length === 0 ? null : h('div', { className: 'dsh-td-ws-watermark', 'data-td-pinned-section': '' }, tWorkbench('pinnedSectionHeading')),
             pinnedRows.map((session) => renderSession(session, false)),
             sessionFilter === '' && visibleRest.length === 0 && pinnedRows.length === 0
               ? (searchQuery.trim() === '' ? h('div', { className: 'dsh-td-ws-empty', 'data-td-sessions-empty': '' }, tWorkbench('noSessions')) : null)
@@ -3353,7 +2513,7 @@ export function createSidebarShellComponents({
                 const nodes = []
                 let bucket = null
                 for (const session of visibleRest) {
-                  const next = resolveSessionTimeBucket(session.updatedAt)
+                  const next = resolveSessionTimeBucket(session.updatedAt, undefined, { t: tWorkbench })
                   if (next !== bucket) {
                     nodes.push(h('div', { key: `wm-${next}`, className: 'dsh-td-ws-watermark', 'data-td-watermark': next }, next))
                     bucket = next
@@ -3368,7 +2528,7 @@ export function createSidebarShellComponents({
                 ? (content.status === 'disabled'
                   ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, tWorkbench('noTitleMatch'))
                   : (content.status === 'ready' && contentItems.length === 0 && !content.hasMore
-                    ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, '标题与内容都没有匹配。')
+                    ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, tWorkbench('noTitleOrContentMatch'))
                     : null))
                 : null,
             renderContentHits(),
@@ -3381,7 +2541,7 @@ export function createSidebarShellComponents({
                   'data-td-sessions-load-more': '',
                   onClick: () => setSessionLimit((count) => count + SESSION_PAGE_SIZE),
                 },
-                tWorkbench('loadMoreSessionsTemplate').replace('{count}', String(restRows.length - visibleRest.length)),
+                formatText('loadMoreSessionsTemplate', { count: restRows.length - visibleRest.length }),
               )
               : null,
             archivedRows.length === 0
@@ -3399,7 +2559,7 @@ export function createSidebarShellComponents({
                     onClick: () => setShowArchived((value) => !value),
                   },
                   h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
-                  `已归档 (${archivedRows.length})`,
+                  formatText('archivedSectionCount', { count: archivedRows.length }),
                 ),
               ),
             showArchived ? visibleArchived.map((session) => renderSession(session, true)) : null,
@@ -3413,7 +2573,7 @@ export function createSidebarShellComponents({
           titleId: 'td-archive-dialog-title',
           bodyId: 'td-archive-dialog-body',
           title: tWorkbench('confirmArchiveSessionTitle'),
-          body: formatWorkbenchText('confirmArchiveSessionBody', {
+          body: formatText('confirmArchiveSessionBody', {
             title: archiveAsk.title,
             count: archiveAsk.activity.length,
           }),
@@ -3436,7 +2596,7 @@ export function createSidebarShellComponents({
           titleId: 'td-ws-delete-dialog-title',
           bodyId: 'td-ws-delete-dialog-body',
           title: tWorkbench('confirmRemoveWorkspaceTitle'),
-          body: formatWorkbenchText('confirmRemoveWorkspaceBody', { title: wsAskDelete.title }),
+          body: formatText('confirmRemoveWorkspaceBody', { title: wsAskDelete.title }),
           confirmLabel: tWorkbench('confirmRemoveWorkspaceConfirm'),
           cancelLabel: tWorkbench('confirmCancel'),
           confirmTone: 'danger',
@@ -3455,7 +2615,7 @@ export function createSidebarShellComponents({
           titleId: 'td-canvas-delete-dialog-title',
           bodyId: 'td-canvas-delete-dialog-body',
           title: tWorkbench('confirmDeleteCanvasTitle'),
-          body: formatWorkbenchText('confirmDeleteCanvasBody', { name: canvasAskDelete.name }),
+          body: formatText('confirmDeleteCanvasBody', { name: canvasAskDelete.name }),
           confirmLabel: tWorkbench('confirmDeleteCanvasConfirm'),
           cancelLabel: tWorkbench('confirmCancel'),
           confirmTone: 'danger',
@@ -3469,6 +2629,8 @@ export function createSidebarShellComponents({
         }),
     )
   }
+
+  // --- 5. PhytoryWelcomeNotice -----------------------------------------------
 
   const PhytoryWelcomeNotice = ({ complete, t }) => {
     const dialogRef = React.useRef(null)
