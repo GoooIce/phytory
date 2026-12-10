@@ -1604,7 +1604,7 @@ export function createModelConnectionComponents({
             anchorRef: triggerRef,
             onClose: () => setMenuOpen(false),
             placement: wide ? 'top-start' : 'right-end',
-            offset: wide ? 6 : 8,
+            offset: wide ? 6 : 12,
             minWidth: 224,
             matchAnchorWidth: Boolean(wide),
             estimatedWidth: 224,

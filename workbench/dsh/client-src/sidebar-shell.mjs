@@ -805,10 +805,60 @@ export function createSidebarShellComponents({
     return brand
   }
 
+  const renderBrandVectorSvg = ({ size, omitTitle, label }) => h(
+    'svg',
+    {
+      className: 'dsh-td-brand-mark-dark',
+      width: size,
+      height: size,
+      viewBox: '0 0 32 32',
+      fill: 'none',
+      role: 'img',
+      'aria-label': label,
+      'data-phytory-mark-dark': '',
+    },
+    !omitTitle ? h('title', null, label) : null,
+    h('rect', {
+      x: 1,
+      y: 1,
+      width: 30,
+      height: 30,
+      rx: 7.5,
+      className: 'dsh-td-brand-mark-frame',
+    }),
+    h('path', {
+      d: 'M10.5 24.5V7.5H17a5.5 5.5 0 0 1 0 11H10.5',
+      className: 'dsh-td-brand-mark-glyph',
+    }),
+    h('path', {
+      d: 'M11.6 17.4L17.6 11.4',
+      className: 'dsh-td-brand-mark-twig',
+    }),
+    h('path', {
+      d: 'M14.2 14.8C12.7 13.5 12.8 11.2 14.3 10.1C15.7 11.3 15.6 13.5 14.2 14.8ZM15.8 13.2C16 11.3 17.5 10 19.3 10.1C19.2 11.9 17.7 13.2 15.8 13.2ZM14.8 15.4C16.3 14.3 18.4 14.4 19.5 15.8C18.1 17 16.1 16.8 14.8 15.4Z',
+      className: 'dsh-td-brand-mark-leaf',
+    }),
+  )
+
   const BrandMark = ({ size = 28, omitTitle = false }) => {
     const brand = useBrand()
-    if (!brand) return h(SidebarIcon, { size })
+    const [lightImgLoaded, setLightImgLoaded] = React.useState(false)
+    const imgRef = React.useRef(null)
+    React.useEffect(() => {
+      const node = imgRef.current
+      if (node && node.complete && node.naturalWidth > 0) setLightImgLoaded(true)
+    }, [brand?.assets?.mark])
+
+    const label = brand?.displayName || 'Phytory'
+    if (!brand) {
+      return h(
+        'span',
+        { className: 'dsh-td-brand-mark', style: { width: `${size}px`, height: `${size}px` } },
+        renderBrandVectorSvg({ size, omitTitle, label }),
+      )
+    }
     const imgProps = {
+      ref: imgRef,
       className: 'dsh-td-brand-mark-light',
       src: brand.assets.mark,
       alt: brand.displayName,
@@ -816,46 +866,18 @@ export function createSidebarShellComponents({
       height: size,
       draggable: false,
       'data-phytory-mark': '',
+      onLoad: () => setLightImgLoaded(true),
+      onError: () => setLightImgLoaded(false),
     }
     if (!omitTitle) imgProps.title = brand.displayName
     return h(
       'span',
-      { className: 'dsh-td-brand-mark', style: { width: `${size}px`, height: `${size}px` } },
+      {
+        className: 'dsh-td-brand-mark' + (lightImgLoaded ? ' is-light-img-loaded' : ''),
+        style: { width: `${size}px`, height: `${size}px` },
+      },
       h('img', imgProps),
-      h(
-        'svg',
-        {
-          className: 'dsh-td-brand-mark-dark',
-          width: size,
-          height: size,
-          viewBox: '0 0 32 32',
-          fill: 'none',
-          role: 'img',
-          'aria-label': brand.displayName,
-          'data-phytory-mark-dark': '',
-        },
-        !omitTitle ? h('title', null, brand.displayName) : null,
-        h('rect', {
-          x: 1,
-          y: 1,
-          width: 30,
-          height: 30,
-          rx: 7.5,
-          className: 'dsh-td-brand-mark-frame',
-        }),
-        h('path', {
-          d: 'M10.5 24.5V7.5H17a5.5 5.5 0 0 1 0 11H10.5',
-          className: 'dsh-td-brand-mark-glyph',
-        }),
-        h('path', {
-          d: 'M11.6 17.4L17.6 11.4',
-          className: 'dsh-td-brand-mark-twig',
-        }),
-        h('path', {
-          d: 'M14.2 14.8C12.7 13.5 12.8 11.2 14.3 10.1C15.7 11.3 15.6 13.5 14.2 14.8ZM15.8 13.2C16 11.3 17.5 10 19.3 10.1C19.2 11.9 17.7 13.2 15.8 13.2ZM14.8 15.4C16.3 14.3 18.4 14.4 19.5 15.8C18.1 17 16.1 16.8 14.8 15.4Z',
-          className: 'dsh-td-brand-mark-leaf',
-        }),
-      ),
+      renderBrandVectorSvg({ size, omitTitle, label }),
     )
   }
 

@@ -3803,8 +3803,10 @@ test('WCAG >=28px section toggles, unified SVG chevrons, themed search clear + â
   await s.flush()
   assert.equal(findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.value, '')
 
-  // 3. CSS contracts for 2-axis alignment, WCAG >=28px toggle height, WebKit cancel hide, and single-ring input focus
+  // 3. CSS contracts for 2-axis alignment (including nested host triggerRow wrappers), WCAG >=28px toggle height, WebKit cancel hide, single-ring input focus, and zero-flash brand mark fallback
   assert.match(clientCssText, /\.dsh-td-sidebar:not\(\.is-collapsed\)\s+\.dsh-td-sidebar-account\s*>\s*\*\s*\{[^}]*margin-left:\s*0\s*!important[\s\S]*?margin-right:\s*0\s*!important/)
+  assert.match(clientCssText, /\.dsh-td-sidebar:not\(\.is-collapsed\)\s+\.dsh-td-sidebar-account\s+\[class\*="triggerRow"\]\s*\{[^}]*margin-left:\s*0\s*!important[\s\S]*?margin-right:\s*0\s*!important/)
+  assert.match(clientCssText, /:where\(\.dsh-td-brand-mark\.is-light-img-loaded\)\s+\.dsh-td-brand-mark-light\s*\{[^}]*opacity:\s*1/)
   assert.match(clientCssText, /\.dsh-td-ws-scroll\s*\{[^}]*scrollbar-gutter:\s*stable/)
   assert.match(clientCssText, /\.dsh-td-ws-section-toggle\s*\{[^}]*min-height:\s*28px/)
   assert.match(clientCssText, /input\[type="search"\]\.dsh-td-ws-search::-webkit-search-cancel-button[\s\S]*?-webkit-appearance:\s*none[\s\S]*?appearance:\s*none/)

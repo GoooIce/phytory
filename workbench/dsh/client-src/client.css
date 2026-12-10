@@ -314,17 +314,29 @@ body[data-phytory-theme="command-dark"] {
   --td-mark-bg: #faf9f6;
   --td-mark-border: #e4e2da;
   --td-mark-ink: #1f5e4b;
+  position: relative;
   display: inline-grid;
   place-items: center;
   flex: none;
 }
 
 .dsh-td-brand-mark-light {
+  position: absolute;
+  inset: 0;
   display: block;
   object-fit: contain;
+  opacity: 0;
 }
 
 .dsh-td-brand-mark-dark {
+  display: block;
+}
+
+:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-light {
+  opacity: 1;
+}
+
+:where(.dsh-td-brand-mark.is-light-img-loaded) .dsh-td-brand-mark-dark {
   display: none;
 }
 
@@ -517,6 +529,13 @@ body[data-phytory-theme="command-dark"] {
 }
 
 .dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * {
+  width: 100% !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+
+.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account > * > *,
+.dsh-td-sidebar:not(.is-collapsed) .dsh-td-sidebar-account [class*="triggerRow"] {
   width: 100% !important;
   margin-left: 0 !important;
   margin-right: 0 !important;
