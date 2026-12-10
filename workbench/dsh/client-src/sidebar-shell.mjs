@@ -12,6 +12,10 @@ import { describeError } from './model-connection.mjs'
 
 export const WB_NS = 'dsh-thoughtdag-workbench'
 export const PHYTORY_THEME_KEY = 'thoughtdag.workbench.theme'
+export const SIDEBAR_SECTIONS_KEY = 'thoughtdag.sidebar.sections.v1'
+export const CANVAS_FOLD_LIMIT = 6
+export const SESSION_PAGE_SIZE = 40
+export const SIDEBAR_NOTE_DISMISS_MS = 3500
 export const WELCOME_NOTICE_SETTINGS_NS = 'ui-settings-general'
 export const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion'
 export const WELCOME_NOTICE_VERSION = '2026-09-28.1'
@@ -21,11 +25,18 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     panel: '工作台',
     workspaces: '工作区',
     search: '搜索画布或会话',
+    clearSearch: '清除搜索',
     navigation: '研究导航',
     expand: '展开侧边栏',
     collapse: '收起侧边栏',
     home: '返回画布工作台',
     tools: '工具与管理',
+    domainPacks: '领域包',
+    domainPacksAlertBoth: '{degraded} 个领域包异常，{missing} 个数据集槽位缺失',
+    domainPacksAlertDegraded: '{degraded} 个领域包降级或异常',
+    domainPacksAlertMissing: '{missing} 个领域包缺少数据集绑定',
+    domainPacksAlertGeneric: '领域包存在异常或缺失数据集',
+    domainPacksReadOnly: '当前处于只读状态，暂时无法打开领域包设置。',
     manage: '工作区管理',
     manageShort: '管理',
     defaultBadge: '默认',
@@ -56,6 +67,12 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     sessions: '会话',
     noCanvases: '还没有画布',
     noSessions: '没有可读会话',
+    untitledSession: '未命名会话',
+    titleSearchOnly: '当前仅按标题搜索',
+    noTitleMatch: '标题没有匹配。',
+    expandAll: '展开全部',
+    collapseList: '收起',
+    loadMoreSessionsTemplate: '显示更多（剩余 {count} 条）',
     welcomeTitle: '禾络（Phytory）预览版说明',
     welcomeBody: '禾络（Phytory）目前仍处于预览阶段，空间思维画布、本地工作区真源与科研技能编排仍在持续打磨中，欢迎反馈问题与改进建议。\n\n本应用采用本地优先架构：工作区文档、思维画布与模型密钥均保存在本机隔离目录或系统凭证保险库中。随着版本迭代，部分界面与能力仍会持续演进并逐步趋于稳定。',
     welcomeContinue: '继续',
@@ -147,11 +164,18 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     panel: 'Workbench',
     workspaces: 'Workspaces',
     search: 'Search canvases or sessions',
+    clearSearch: 'Clear search',
     navigation: 'Research navigation',
     expand: 'Expand sidebar',
     collapse: 'Collapse sidebar',
     home: 'Back to canvas workbench',
     tools: 'Tools and management',
+    domainPacks: 'Domain Packs',
+    domainPacksAlertBoth: '{degraded} degraded pack(s), {missing} missing dataset binding(s)',
+    domainPacksAlertDegraded: '{degraded} degraded domain pack(s)',
+    domainPacksAlertMissing: '{missing} missing dataset binding(s)',
+    domainPacksAlertGeneric: 'Domain packs have degraded items or missing datasets',
+    domainPacksReadOnly: 'Cannot open Domain Packs settings while read-only.',
     manage: 'Workspace management',
     manageShort: 'Manage',
     defaultBadge: 'Default',
@@ -182,6 +206,12 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     sessions: 'Sessions',
     noCanvases: 'No canvases yet',
     noSessions: 'No sessions',
+    untitledSession: 'Untitled session',
+    titleSearchOnly: 'Title search only',
+    noTitleMatch: 'No matching titles.',
+    expandAll: 'Show all',
+    collapseList: 'Show less',
+    loadMoreSessionsTemplate: 'Show more ({count} remaining)',
     welcomeTitle: 'Phytory Preview Notice',
     welcomeBody: 'Phytory (禾络) is currently in preview. The spatial canvas, local workspace truth store, and research skill workflows are under active refinement, and feedback is welcome.\n\nPhytory is local-first: your workspaces, canvases, and model credentials remain on this machine in isolated directories or the OS credential vault. Features and interfaces will continue to evolve as releases stabilize.',
     welcomeContinue: 'Continue',
@@ -277,6 +307,34 @@ export function normalizePhytoryTheme(raw) {
     : 'archival-light'
 }
 
+export function readSidebarSectionsState(storage) {
+  const defaults = { canvasesOpen: true, sessionsOpen: true }
+  try {
+    const raw = storage?.getItem?.(SIDEBAR_SECTIONS_KEY)
+    if (typeof raw !== 'string' || raw.trim() === '') return defaults
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return defaults
+    return {
+      canvasesOpen: parsed.canvasesOpen !== false,
+      sessionsOpen: parsed.sessionsOpen !== false,
+    }
+  } catch {
+    return defaults
+  }
+}
+
+export function writeSidebarSectionsState(storage, state) {
+  try {
+    storage?.setItem?.(
+      SIDEBAR_SECTIONS_KEY,
+      JSON.stringify({
+        canvasesOpen: state?.canvasesOpen !== false,
+        sessionsOpen: state?.sessionsOpen !== false,
+      }),
+    )
+  } catch { /* ignore storage quota/privacy errors */ }
+}
+
 export function applyHostPhytoryTheme(rawTheme, { doc = null, getThemeService = () => null } = {}) {
   const nextTheme = normalizePhytoryTheme(rawTheme)
   const wantDark = nextTheme !== 'archival-light'
@@ -363,6 +421,59 @@ export function resolveSessionTimeBucket(updatedAt, now = Date.now()) {
   return '更早'
 }
 
+function formatLocalYmd(timestamp) {
+  if (typeof timestamp !== 'number' || timestamp <= 0 || !Number.isFinite(timestamp)) return ''
+  const date = new Date(timestamp)
+  if (!Number.isFinite(date.getTime())) return ''
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+export function formatSidebarUntitledSessionMeta(session, { workspaces = [] } = {}) {
+  if (!session || typeof session !== 'object') return ''
+  const timestamp = [session.updatedAt, session.createdAt, session.mtime].find(
+    (value) => typeof value === 'number' && value > 0 && Number.isFinite(value),
+  )
+  const datePart = formatLocalYmd(timestamp)
+  const workspaceItems = Array.isArray(workspaces) ? workspaces : []
+  const matchedWorkspace = workspaceItems.find((ws) => (
+    ws
+    && (
+      (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(session.id))
+      || (session.cwd && cwdMatchesWorkspace(session.cwd, ws.path))
+    )
+  ))
+  const workspaceTitle = typeof matchedWorkspace?.title === 'string' ? matchedWorkspace.title.trim() : ''
+  const cwdBasename = typeof session.cwd === 'string'
+    ? (normalizeFsPath(session.cwd).split('/').filter(Boolean).at(-1) ?? '')
+    : ''
+  const contextPart = workspaceTitle || cwdBasename
+  return [datePart, contextPart].filter(Boolean).join(' · ')
+}
+
+export function isSessionContentSearchDisabledError(error) {
+  if (error === null || error === undefined) return false
+  const codes = [error?.code, error?.rpcError?.code]
+    .filter((value) => typeof value === 'string')
+  if (codes.includes('SESSION_QUERY_SEARCH_DISABLED')) return true
+  const rawMessage = [
+    error?.message,
+    error?.rpcError?.message,
+    typeof error === 'string' ? error : '',
+  ]
+    .filter((value) => typeof value === 'string' && value !== '')
+    .join(' ')
+  if (/SESSION_QUERY_SEARCH_DISABLED|session search is disabled|openAt\s*["']?never["']?|search[_-]?(?:is[_-]?)?disabled/i.test(rawMessage)) {
+    return true
+  }
+  if (error?.name === 'SessionQueryError' && /disabled|openAt/i.test(rawMessage)) {
+    return true
+  }
+  return false
+}
+
 export function extractArchiveActivity(error) {
   if (error === null || typeof error !== 'object') return undefined
   if (error.name !== 'WorkspaceArchiveError') return undefined
@@ -422,6 +533,8 @@ export function filterSidebarProjectsAndSessions({
   archivedSessionIds = [],
   currentSessionId = null,
   activeSessionModeId = null,
+  sessionLimit = SESSION_PAGE_SIZE,
+  archivedSessionLimit = SESSION_PAGE_SIZE,
   sessionLabel = (session) => session.title || session.id,
 }) {
   const workspaceItems = Array.isArray(workspaces) ? workspaces : []
@@ -505,13 +618,23 @@ export function filterSidebarProjectsAndSessions({
     else sessionRows.push(row)
   }
   sessionRows.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-  const matches = (row) => needle === '' || sessionLabel(row).toLowerCase().includes(needle)
+  const matches = (row) => (
+    needle === ''
+    || sessionLabel(row).toLowerCase().includes(needle)
+    || (!row.title?.trim() && formatSidebarUntitledSessionMeta(row, { workspaces: workspaceItems }).toLowerCase().includes(needle))
+  )
   const pinnedRows = pinnedOrder
     .map((id) => sessionRows.find((row) => row.id === id))
     .filter((row) => row !== undefined && matches(row))
   const restRows = sessionRows.filter((row) => !pinned.has(row.id) && matches(row))
-  const visibleRest = restRows.slice(0, 40)
-  const visibleArchived = archivedRows.filter(matches).slice(0, 40)
+  const normalizedSessionLimit = typeof sessionLimit === 'number' && Number.isFinite(sessionLimit) && sessionLimit > 0
+    ? sessionLimit
+    : SESSION_PAGE_SIZE
+  const normalizedArchivedLimit = typeof archivedSessionLimit === 'number' && Number.isFinite(archivedSessionLimit) && archivedSessionLimit > 0
+    ? archivedSessionLimit
+    : SESSION_PAGE_SIZE
+  const visibleRest = restRows.slice(0, normalizedSessionLimit)
+  const visibleArchived = archivedRows.filter(matches).slice(0, normalizedArchivedLimit)
   const unavailableAssociations = sessionFilter === ''
     ? []
     : scopedAssociations
@@ -581,9 +704,11 @@ export function createSidebarShellComponents({
       expand: 'M9 4v16M4 4h16v16H4zM13 9l3 3-3 3',
       folder: 'M3 6h7l2 3h9v11H3z',
       tools: 'M4 7h16M4 17h16M8 4v6M16 14v6',
+      packs: 'M12 3L4 7.5v9L12 21l8-4.5v-9L12 3ZM4 7.5L12 12l8-4.5M12 12v9',
       chevron: 'M9 5l7 7-7 7',
       arrowLeft: 'M19 12H5m6-6l-6 6 6 6',
       lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z',
+      close: 'M6 6l12 12M18 6L6 18',
     }
     return h(
       'svg',
@@ -795,7 +920,14 @@ export function createSidebarShellComponents({
     const [toolsOpen, setToolsOpen] = React.useState(false)
     const [workspaceManagementOpen, setWorkspaceManagementOpen] = React.useState(false)
     const [homeError, setHomeError] = React.useState(null)
-    const [railMode, setRailMode] = React.useState({ route: 'canvas', workspaceId: null, workspaceFilter: '' })
+    const [railMode, setRailMode] = React.useState({
+      route: 'canvas',
+      workspaceId: null,
+      workspaceFilter: '',
+      settingsCategory: null,
+      settingsSection: null,
+      domainPackHealth: { hasDegradedOrMissingDatasets: false, degradedCount: 0, missingDatasetCount: 0 },
+    })
 
     const readPanels = () => ctx.slots.entriesOfSlot('sidebar.panellist')
       .map(({ options }) => ({
@@ -868,18 +1000,34 @@ export function createSidebarShellComponents({
     React.useEffect(() => {
       let alive = true
       let offMode = () => {}
+      let offHealth = () => {}
+      const normalizePackHealth = (raw) => ({
+        hasDegradedOrMissingDatasets: Boolean(raw?.hasDegradedOrMissingDatasets),
+        degradedCount: typeof raw?.degradedCount === 'number' && Number.isFinite(raw.degradedCount) ? raw.degradedCount : 0,
+        missingDatasetCount: typeof raw?.missingDatasetCount === 'number' && Number.isFinite(raw.missingDatasetCount) ? raw.missingDatasetCount : 0,
+      })
       bridgeReady.then((bridge) => {
-        if (!alive || !bridge || typeof bridge.readWorkbenchMode !== 'function') return
+        if (!alive || !bridge) return
         const syncStagePresentation = () => {
           if (!alive) return
           try {
-            const mode = bridge.readWorkbenchMode()
+            const mode = typeof bridge.readWorkbenchMode === 'function' ? bridge.readWorkbenchMode() : null
+            const liveHealth = mode?.domainPackHealth
+              ?? (typeof bridge.readDomainPackHealth === 'function' ? bridge.readDomainPackHealth() : null)
             if (mode && typeof mode === 'object') {
               setRailMode({
                 route: typeof mode.route === 'string' && mode.route ? mode.route : 'canvas',
                 workspaceId: typeof mode.workspaceId === 'string' ? mode.workspaceId : null,
                 workspaceFilter: typeof mode.workspaceFilter === 'string' ? mode.workspaceFilter : '',
+                settingsCategory: typeof mode.settingsCategory === 'string' ? mode.settingsCategory : null,
+                settingsSection: typeof mode.settingsSection === 'string' ? mode.settingsSection : null,
+                domainPackHealth: normalizePackHealth(liveHealth),
               })
+            } else if (liveHealth && typeof liveHealth === 'object') {
+              setRailMode((prev) => ({
+                ...prev,
+                domainPackHealth: normalizePackHealth(liveHealth),
+              }))
             }
             const nextPresenting = shouldAutoCollapseForPresentation(mode)
             const transition = computePresentationCollapseTransition({
@@ -902,10 +1050,14 @@ export function createSidebarShellComponents({
         if (typeof bridge.subscribeWorkbenchMode === 'function') {
           offMode = bridge.subscribeWorkbenchMode(syncStagePresentation) || (() => {})
         }
+        if (typeof bridge.subscribeDomainPackHealth === 'function') {
+          offHealth = bridge.subscribeDomainPackHealth(syncStagePresentation) || (() => {})
+        }
       }).catch(() => {})
       return () => {
         alive = false
         offMode()
+        offHealth()
       }
     }, [])
 
@@ -960,6 +1112,38 @@ export function createSidebarShellComponents({
       setHomeError(null)
       openCanvasWorkbench({ onError: setHomeError })
     }
+    const openDomainPacks = () => {
+      setHomeError(null)
+      selectWorkbenchPanel()
+      void bridgeReady.then((bridge) => {
+        if (typeof bridge?.openSettingsSection !== 'function') {
+          throw new Error('Workbench settings bridge unavailable')
+        }
+        const opened = bridge.openSettingsSection('desktop-domain-packs')
+        if (opened === false) {
+          setHomeError(tWorkbench('domainPacksReadOnly'))
+        }
+      }).catch((error) => {
+        setHomeError(describeError(error))
+      })
+    }
+    const isWorkbenchActive = activePanel === workbenchPanelId
+    const isDomainPacksActive = isWorkbenchActive
+      && railMode.route === 'aux'
+      && (railMode.settingsSection === 'desktop-domain-packs' || railMode.settingsCategory === 'packs')
+    const packHealth = railMode.domainPackHealth ?? { hasDegradedOrMissingDatasets: false, degradedCount: 0, missingDatasetCount: 0 }
+    const hasDomainPackAlert = Boolean(packHealth.hasDegradedOrMissingDatasets)
+    const domainPackAlertLabel = !hasDomainPackAlert
+      ? ''
+      : (packHealth.degradedCount > 0 && packHealth.missingDatasetCount > 0
+        ? tWorkbench('domainPacksAlertBoth')
+          .replace('{degraded}', String(packHealth.degradedCount))
+          .replace('{missing}', String(packHealth.missingDatasetCount))
+        : packHealth.degradedCount > 0
+          ? tWorkbench('domainPacksAlertDegraded').replace('{degraded}', String(packHealth.degradedCount))
+          : packHealth.missingDatasetCount > 0
+            ? tWorkbench('domainPacksAlertMissing').replace('{missing}', String(packHealth.missingDatasetCount))
+            : tWorkbench('domainPacksAlertGeneric'))
     const quickNewMode = railMode.route === 'session' ? 'session' : 'canvas'
     const quickNewLabel = tWorkbench(quickNewMode === 'session' ? 'newSession' : 'newCanvas')
     const handleRailQuickNew = async () => {
@@ -1032,7 +1216,6 @@ export function createSidebarShellComponents({
             'data-td-sidebar-brand-home': '',
             'aria-label': tWorkbench('home'),
             title: tWorkbench('home'),
-            'aria-current': activePanel === workbenchPanelId ? 'page' : undefined,
             onClick: returnToCanvas,
           },
           h(
@@ -1112,6 +1295,7 @@ export function createSidebarShellComponents({
         renderSlot('sidebar.workspaces', {
           wide: true,
           expandSidebar: toggle,
+          isWorkbenchActive,
           workspaceManagementOpen,
           onWorkspaceManagementOpenChange: setWorkspaceManagementOpen,
         }),
@@ -1147,6 +1331,28 @@ export function createSidebarShellComponents({
             h(SidebarIcon, { name: 'tools', size: 16 }),
             tWorkbench('tools'),
             h('span', { className: 'dsh-td-chevron' }, h(SidebarIcon, { name: 'chevron', size: 14 })),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-td-sidebar-panel',
+              'aria-label': tWorkbench('domainPacks'),
+              'data-td-tools-domain-packs': '',
+              'aria-current': isDomainPacksActive ? 'page' : undefined,
+              onClick: openDomainPacks,
+            },
+            h(SidebarIcon, { name: 'packs', size: 16 }),
+            h('span', { className: 'dsh-td-sidebar-panel-label' }, tWorkbench('domainPacks')),
+            hasDomainPackAlert
+              ? h('span', {
+                className: 'dsh-td-domain-packs-dot',
+                'data-td-domain-packs-alert': '',
+                role: 'img',
+                title: domainPackAlertLabel,
+                'aria-label': domainPackAlertLabel,
+              })
+              : null,
           ),
           panels.map((panel) => h(
             'button',
@@ -1338,6 +1544,7 @@ export function createSidebarShellComponents({
       projects: projectBridge,
       openSession: openHostSession,
       currentSession: readCurrentSession,
+      isWorkbenchActive = true,
       workspaceManagementOpen,
       onWorkspaceManagementOpenChange,
     } = props
@@ -1345,8 +1552,34 @@ export function createSidebarShellComponents({
     const sessionState = useSessions((state) => state)
     const workspaceState = useWorkspaces((state) => state)
     const [searchQuery, setSearchQuery] = React.useState('')
-    const [canvasesOpen, setCanvasesOpen] = React.useState(true)
-    const [sessionsOpen, setSessionsOpen] = React.useState(true)
+    const initialSectionsRef = React.useRef(null)
+    if (initialSectionsRef.current === null) {
+      initialSectionsRef.current = readSidebarSectionsState(storage)
+    }
+    const [canvasesOpen, setCanvasesOpen] = React.useState(initialSectionsRef.current.canvasesOpen)
+    const [sessionsOpen, setSessionsOpen] = React.useState(initialSectionsRef.current.sessionsOpen)
+    const canvasesOpenRef = React.useRef(canvasesOpen)
+    canvasesOpenRef.current = canvasesOpen
+    const sessionsOpenRef = React.useRef(sessionsOpen)
+    sessionsOpenRef.current = sessionsOpen
+    const updateCanvasesOpen = (updater) => {
+      setCanvasesOpen((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : Boolean(updater)
+        canvasesOpenRef.current = next
+        writeSidebarSectionsState(storage, { canvasesOpen: next, sessionsOpen: sessionsOpenRef.current })
+        return next
+      })
+    }
+    const updateSessionsOpen = (updater) => {
+      setSessionsOpen((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : Boolean(updater)
+        sessionsOpenRef.current = next
+        writeSidebarSectionsState(storage, { canvasesOpen: canvasesOpenRef.current, sessionsOpen: next })
+        return next
+      })
+    }
+    const [canvasesExpanded, setCanvasesExpanded] = React.useState(false)
+    const [sessionLimit, setSessionLimit] = React.useState(SESSION_PAGE_SIZE)
     const [workspaceFilter, setWorkspaceFilter] = React.useState('')
     const userSelectedWorkspaceFilterRef = React.useRef(false)
     const lastBridgeFilterRef = React.useRef('')
@@ -1383,6 +1616,7 @@ export function createSidebarShellComponents({
     const [wsManageOpen, setWsManageOpen] = React.useState(false)
     const [defaultWorkspaceId, setDefaultWorkspaceId] = React.useState(null)
     const wsSwitcherTriggerRef = React.useRef(null)
+    const searchInputRef = React.useRef(null)
     const menuAnchorRefs = React.useRef(new Map())
     const getMenuAnchorRef = (key) => {
       let refObj = menuAnchorRefs.current.get(key)
@@ -1429,9 +1663,21 @@ export function createSidebarShellComponents({
 
     React.useEffect(() => {
       if (canvasNote?.kind !== 'ok') return undefined
-      const timer = setTimer(() => setCanvasNote(null), 5000)
+      const timer = setTimer(() => setCanvasNote(null), SIDEBAR_NOTE_DISMISS_MS)
       return () => clearTimer(timer)
     }, [canvasNote])
+
+    React.useEffect(() => {
+      if (rowNote?.kind !== 'ok') return undefined
+      const timer = setTimer(() => setRowNote(null), SIDEBAR_NOTE_DISMISS_MS)
+      return () => clearTimer(timer)
+    }, [rowNote])
+
+    React.useEffect(() => {
+      if (wsNote?.kind !== 'ok') return undefined
+      const timer = setTimer(() => setWsNote(null), SIDEBAR_NOTE_DISMISS_MS)
+      return () => clearTimer(timer)
+    }, [wsNote])
 
     React.useEffect(() => {
       let alive = true
@@ -1562,7 +1808,13 @@ export function createSidebarShellComponents({
         Promise.resolve(sessions.search(trimmed, controller.signal)).then((result) => {
           if (controller.signal.aborted) return
           if (result !== null && result !== undefined && result.ok === false) {
-            throw new Error(result.error?.message ?? '会话内容搜索失败')
+            if (isSessionContentSearchDisabledError(result.error)) {
+              setContent({ status: 'disabled', items: [], hasMore: false, error: null })
+              return
+            }
+            throw result.error instanceof Error
+              ? result.error
+              : new Error(result.error?.message ?? '会话内容搜索失败')
           }
           const value = result !== null && result !== undefined && result.ok === true ? result.value : result
           setContent({
@@ -1573,6 +1825,10 @@ export function createSidebarShellComponents({
           })
         }).catch((error) => {
           if (controller.signal.aborted) return
+          if (isSessionContentSearchDisabledError(error)) {
+            setContent({ status: 'disabled', items: [], hasMore: false, error: null })
+            return
+          }
           setContent({ status: 'error', items: [], hasMore: false, error: describeError(error) })
         })
       }, 250)
@@ -1581,6 +1837,14 @@ export function createSidebarShellComponents({
         controller.abort()
       }
     }, [searchQuery])
+
+    React.useEffect(() => {
+      setSessionLimit(SESSION_PAGE_SIZE)
+    }, [workspaceFilter, defaultWorkspaceId, searchQuery, sessionFilter])
+
+    React.useEffect(() => {
+      setCanvasesExpanded(false)
+    }, [workspaceFilter, defaultWorkspaceId])
 
     if (wide === false) {
       return h(
@@ -1600,7 +1864,7 @@ export function createSidebarShellComponents({
     const sessionLabel = (session) => bridgeApi?.sessionLabel?.(session) ?? (session.title || session.id)
     let currentId = null
     try { currentId = readCurrentSession?.()?.id ?? null } catch { currentId = null }
-    const activeSessionModeId = workbenchMode.route === 'session'
+    const activeSessionModeId = isWorkbenchActive && workbenchMode.route === 'session'
       ? (workbenchMode.sessionId ?? currentId)
       : null
 
@@ -1618,6 +1882,7 @@ export function createSidebarShellComponents({
       archivedSessionIds: workspaceState?.archivedSessionIds ?? [],
       currentSessionId: currentId,
       activeSessionModeId,
+      sessionLimit,
       sessionLabel,
     })
 
@@ -2087,7 +2352,10 @@ export function createSidebarShellComponents({
         })
       }
       const isTitleLocked = canvas.titleLocked === true
-      const isCanvasActive = workbenchMode.route === 'canvas' && canvas.id === projectState.activeId
+      const isCanvasActive = isWorkbenchActive
+        && workbenchMode.route === 'canvas'
+        && !isArchived
+        && canvas.id === projectState.activeId
       const isUnbound = canvas.workspaceId === null || (workspaceItems.length > 0 && !canvas.workspaceId)
       return h(
         'div',
@@ -2162,18 +2430,6 @@ export function createSidebarShellComponents({
             !isArchived && isUnbound && !hideUnboundTag
               ? h('span', { className: 'dsh-td-ws-unbound-tag', 'data-td-canvas-unbound': canvas.id }, tWorkbench('unboundBadge'))
               : null,
-            !isArchived && isTitleLocked
-              ? h(
-                'span',
-                {
-                  className: 'dsh-td-ws-lock',
-                  'data-td-canvas-lock-indicator': canvas.id,
-                  title: '标题已锁定（手动命名）',
-                  'aria-label': '标题已锁定',
-                },
-                h(SidebarIcon, { name: 'lock', size: 12 }),
-              )
-              : null,
             isArchived ? h('span', { className: 'dsh-td-ws-badge', 'data-td-canvas-archived-badge': '' }, '已归档') : null,
           ),
         h(
@@ -2222,7 +2478,7 @@ export function createSidebarShellComponents({
             menuItem('canvas-sessions', '关联会话', () => {
               setMenuId(null)
               setSessionFilter(canvas.id)
-              setSessionsOpen(true)
+              updateSessionsOpen(true)
               setShowArchived(true)
             }),
             isArchived ? null : menuItem('canvas-rename', '重命名画布', () => {
@@ -2405,6 +2661,13 @@ export function createSidebarShellComponents({
 
     const renderContentHits = () => {
       if (searchQuery.trim() === '' || (sessionFilter !== '' && associations.status !== 'ready')) return null
+      if (content.status === 'disabled') {
+        return h(
+          'div',
+          { className: 'dsh-td-ws-note dsh-td-ws-search-degraded', 'data-td-content-disabled': '' },
+          tWorkbench('titleSearchOnly'),
+        )
+      }
       const settled = content.status === 'ready' || content.status === 'error'
       return h(
         'div',
@@ -2454,10 +2717,14 @@ export function createSidebarShellComponents({
       const menuKey = `sn:${session.id}`
       const sessionAnchorRef = getMenuAnchorRef(menuKey)
       const label = sessionLabel(session)
-      const identityBreak = !session.title?.trim() ? label.indexOf(' · ') : -1
+      const isUntitled = !session.title?.trim()
+      const untitledMeta = isUntitled ? formatSidebarUntitledSessionMeta(session, { workspaces: workspaceItems }) : ''
       const isRenaming = renaming !== null && renaming.id === session.id
       const note = rowNote !== null && rowNote.id === session.id ? rowNote : null
-      const isSessionActive = activeSessionModeId !== null && session.id === activeSessionModeId
+      const isSessionActive = isWorkbenchActive
+        && workbenchMode.route === 'session'
+        && activeSessionModeId !== null
+        && session.id === activeSessionModeId
       const isCanvasLinked = allAssociatedIds.has(session.id)
       return h(
         'div',
@@ -2491,7 +2758,7 @@ export function createSidebarShellComponents({
               title: label,
               'aria-current': isSessionActive ? 'true' : undefined,
               'data-td-session': session.id,
-              'data-td-session-untitled': session.title?.trim() ? 'false' : 'true',
+              'data-td-session-untitled': isUntitled ? 'true' : 'false',
               'data-td-session-archived': isArchived ? 'true' : 'false',
               'data-td-session-pinned': pinned.has(session.id) ? 'true' : 'false',
               'data-td-session-linked': isCanvasLinked ? 'true' : 'false',
@@ -2501,12 +2768,12 @@ export function createSidebarShellComponents({
             h(
               'span',
               { className: 'dsh-td-ws-label' },
-              identityBreak < 0
-                ? label
-                : [
-                  label.slice(0, identityBreak),
-                  h('span', { key: 'identity', className: 'dsh-td-ws-session-meta' }, label.slice(identityBreak + 3)),
-                ],
+              isUntitled
+                ? [
+                  h('span', { key: 'title', className: 'dsh-td-ws-session-title' }, tWorkbench('untitledSession')),
+                  untitledMeta ? h('span', { key: 'meta', className: 'dsh-td-ws-session-meta' }, untitledMeta) : null,
+                ]
+                : label,
             ),
             !isArchived && isCanvasLinked
               ? h('span', { className: 'dsh-td-ws-linked-tag', 'data-td-session-canvas-linked': session.id }, tWorkbench('canvasLinkedBadge'))
@@ -2537,7 +2804,7 @@ export function createSidebarShellComponents({
           : h(
             'div',
             {
-              className: 'dsh-td-ws-note' + (note.kind === 'error' ? ' is-error' : ''),
+              className: 'dsh-td-ws-note' + (note.kind === 'error' ? ' is-error' : ' is-toast'),
               role: note.kind === 'error' ? 'alert' : 'status',
               'data-td-session-note': session.id,
             },
@@ -2675,10 +2942,11 @@ export function createSidebarShellComponents({
         ),
       ),
       h(
-        'label',
+        'div',
         { className: 'dsh-td-ws-search-wrap' },
         h(SidebarIcon, { name: 'search', size: 15 }),
         h('input', {
+          ref: searchInputRef,
           id: 'td-sidebar-search',
           className: 'dsh-td-ws-search',
           type: 'search',
@@ -2687,7 +2955,30 @@ export function createSidebarShellComponents({
           'aria-label': tWorkbench('search'),
           'data-td-workspaces-search': '',
           onChange: (event) => setSearchQuery(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === 'Escape' && searchQuery !== '') {
+              event.preventDefault?.()
+              setSearchQuery('')
+            }
+          },
         }),
+        searchQuery !== ''
+          ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-td-ws-search-clear',
+              'data-td-search-clear': '',
+              'aria-label': tWorkbench('clearSearch'),
+              title: tWorkbench('clearSearch'),
+              onClick: () => {
+                setSearchQuery('')
+                searchInputRef.current?.focus?.()
+              },
+            },
+            h(SidebarIcon, { name: 'close', size: 13 }),
+          )
+          : h('kbd', { className: 'dsh-td-ws-search-kbd', 'aria-hidden': 'true' }, '⌘K'),
       ),
       h(
         'div',
@@ -2705,7 +2996,7 @@ export function createSidebarShellComponents({
                 className: 'dsh-td-ws-section-toggle',
                 'aria-expanded': canvasesOpen ? 'true' : 'false',
                 'data-td-section-toggle': 'canvases',
-                onClick: () => setCanvasesOpen((open) => !open),
+                onClick: () => updateCanvasesOpen((open) => !open),
               },
               h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
               `${tWorkbench('canvases')} (${projectRows.length})`,
@@ -2751,7 +3042,37 @@ export function createSidebarShellComponents({
                     tWorkbench(!selectedWorkspace && unboundProjectRows.length === 0 ? 'createFirstCanvas' : 'newCanvas'),
                   ),
                 ))
-              : projectRows.map((project) => renderCanvas(project, false)),
+              : (() => {
+                const shouldFoldCanvases = needle === '' && projectRows.length > CANVAS_FOLD_LIMIT
+                const visibleCanvases = !shouldFoldCanvases || canvasesExpanded
+                  ? projectRows
+                  : (() => {
+                    const sliced = projectRows.slice(0, CANVAS_FOLD_LIMIT)
+                    const activeIdx = projectState.activeId
+                      ? projectRows.findIndex((project) => project.id === projectState.activeId)
+                      : -1
+                    return activeIdx >= CANVAS_FOLD_LIMIT
+                      ? [...sliced, projectRows[activeIdx]]
+                      : sliced
+                  })()
+                return [
+                  ...visibleCanvases.map((project) => renderCanvas(project, false)),
+                  shouldFoldCanvases
+                    ? h(
+                      'button',
+                      {
+                        key: 'canvases-expand-toggle',
+                        type: 'button',
+                        className: 'dsh-td-ws-load-more',
+                        'aria-expanded': canvasesExpanded ? 'true' : 'false',
+                        'data-td-canvases-expand-toggle': '',
+                        onClick: () => setCanvasesExpanded((value) => !value),
+                      },
+                      canvasesExpanded ? tWorkbench('collapseList') : `${tWorkbench('expandAll')} (${projectRows.length})`,
+                    )
+                    : null,
+                ]
+              })(),
             selectedWorkspace !== null && unboundProjectRows.length > 0
               ? (() => {
                 const isUnboundExpanded = unboundCanvasesOpen || needle !== ''
@@ -2803,7 +3124,7 @@ export function createSidebarShellComponents({
                     'data-td-canvas-archived-toggle': '',
                     onClick: () => setShowArchivedCanvases((value) => !value),
                   },
-                  showArchivedCanvases ? '▾' : '▸',
+                  h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
                   `已归档画布 (${archivedCanvasRows.length})`,
                 ),
               ),
@@ -2813,7 +3134,7 @@ export function createSidebarShellComponents({
               : h(
                 'div',
                 {
-                  className: 'dsh-td-ws-note' + (canvasNote.kind === 'error' ? ' is-error' : ''),
+                  className: 'dsh-td-ws-note' + (canvasNote.kind === 'error' ? ' is-error' : ' is-toast'),
                   role: canvasNote.kind === 'error' ? 'alert' : 'status',
                   'data-td-canvas-note': '',
                 },
@@ -2835,7 +3156,7 @@ export function createSidebarShellComponents({
                 className: 'dsh-td-ws-section-toggle',
                 'aria-expanded': sessionsOpen ? 'true' : 'false',
                 'data-td-section-toggle': 'sessions',
-                onClick: () => setSessionsOpen((open) => !open),
+                onClick: () => updateSessionsOpen((open) => !open),
               },
               h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
               `${tWorkbench('sessions')} (${restRows.length + pinnedRows.length})`,
@@ -2857,24 +3178,23 @@ export function createSidebarShellComponents({
             'div',
             { hidden: !sessionsOpen, 'data-td-section-body': 'sessions' },
             sessionFilter !== ''
-              ? h(
-                'div',
-                { className: 'dsh-td-ws-filter-chip', 'data-td-session-filter-chip': sessionFilter },
-                h(
-                  'span',
-                  null,
-                  `仅看画布：${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ''}`,
-                ),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    'data-td-session-filter-clear': '',
-                    onClick: () => setSessionFilter(''),
-                  },
-                  '清除',
-                ),
-              )
+              ? (() => {
+                const chipText = `仅看画布：${filterProject?.name ?? sessionFilter}${filterProject && lifecycleLabel(filterProject.lifecycle) ? ` · ${lifecycleLabel(filterProject.lifecycle)}` : ''}`
+                return h(
+                  'div',
+                  { className: 'dsh-td-ws-filter-chip', 'data-td-session-filter-chip': sessionFilter },
+                  h('span', { title: chipText }, chipText),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      'data-td-session-filter-clear': '',
+                      onClick: () => setSessionFilter(''),
+                    },
+                    '清除',
+                  ),
+                )
+              })()
               : null,
             associations.status === 'error'
               ? h(
@@ -2931,12 +3251,25 @@ export function createSidebarShellComponents({
               })(),
             searchQuery.trim() === '' || visibleRest.length > 0 || pinnedRows.length > 0 || visibleArchived.length > 0
               ? null
-              : (content.status === 'ready' && contentItems.length === 0 && !content.hasMore && (sessionFilter === '' || associations.status === 'ready')
-                ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, '标题与内容都没有匹配。')
-                : null),
+              : (sessionFilter === '' || associations.status === 'ready')
+                ? (content.status === 'disabled'
+                  ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, tWorkbench('noTitleMatch'))
+                  : (content.status === 'ready' && contentItems.length === 0 && !content.hasMore
+                    ? h('div', { className: 'dsh-td-ws-empty', 'data-td-no-match': '' }, '标题与内容都没有匹配。')
+                    : null))
+                : null,
             renderContentHits(),
             visibleRest.length > 0 && restRows.length > visibleRest.length
-              ? h('div', { className: 'dsh-td-ws-note' }, `还有 ${restRows.length - visibleRest.length} 个会话；用搜索缩小范围。`)
+              ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-td-ws-load-more',
+                  'data-td-sessions-load-more': '',
+                  onClick: () => setSessionLimit((count) => count + SESSION_PAGE_SIZE),
+                },
+                tWorkbench('loadMoreSessionsTemplate').replace('{count}', String(restRows.length - visibleRest.length)),
+              )
               : null,
             archivedRows.length === 0
               ? null
@@ -2952,7 +3285,7 @@ export function createSidebarShellComponents({
                     'data-td-archived-toggle': '',
                     onClick: () => setShowArchived((value) => !value),
                   },
-                  showArchived ? '▾' : '▸',
+                  h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
                   `已归档 (${archivedRows.length})`,
                 ),
               ),
