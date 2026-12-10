@@ -356,6 +356,155 @@ test('floating-popover primitive: pure placement geometry, auto flip/clamping, t
   view.unmount()
 })
 
+test('floating-popover stack: composite dialog keeps Tab open, nested menu isolates pointerdown/Escape, and editable input/open modal suppress outer dismiss', async () => {
+  const hostContains = (root, target) => {
+    if (!root || !target) return false
+    if (root === target) return true
+    for (const child of root.children ?? []) {
+      if (child && typeof child === 'object' && child.$$host && hostContains(child, target)) return true
+    }
+    return false
+  }
+  const { React, mount } = createTestReact({
+    onHostNode(node) {
+      node.tagName = String(node.tag || '').toUpperCase()
+      node.contains = (target) => hostContains(node, target)
+    },
+  })
+  const docListeners = new Map()
+  const winListeners = new Map()
+  let modalOpen = false
+  const bodyEl = {
+    appendChild() {},
+    getAttribute: () => 'archival-light',
+    hasAttribute: () => false,
+  }
+  const mockDoc = {
+    body: bodyEl,
+    documentElement: { getAttribute: () => 'archival-light', hasAttribute: () => false },
+    activeElement: null,
+    querySelector: (sel) => (sel === 'dialog[open]' && modalOpen ? { tag: 'dialog' } : null),
+    addEventListener(type, fn) {
+      const set = docListeners.get(type) ?? new Set()
+      set.add(fn)
+      docListeners.set(type, set)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+  }
+  const mockWin = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener(type, fn) {
+      const set = winListeners.get(type) ?? new Set()
+      set.add(fn)
+      winListeners.set(type, set)
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn) },
+  }
+  const mockReactDOM = {
+    createPortal(node) { return node },
+  }
+  const { FloatingPopover } = createFloatingPopover({
+    React,
+    ReactDOM: mockReactDOM,
+    doc: mockDoc,
+    win: mockWin,
+  })
+
+  const reasons = []
+  let setChildOpenExternal = null
+  const NestedHarness = () => {
+    const [parentOpen, setParentOpen] = React.useState(true)
+    const [childOpen, setChildOpen] = React.useState(true)
+    setChildOpenExternal = setChildOpen
+    const parentAnchor = React.useRef({ getBoundingClientRect: () => ({ left: 12, right: 268, top: 64, bottom: 98, width: 256, height: 34 }) })
+    const childAnchor = React.useRef({ getBoundingClientRect: () => ({ left: 230, right: 258, top: 140, bottom: 168, width: 28, height: 28 }) })
+    return React.createElement(
+      'div',
+      null,
+      React.createElement(
+        FloatingPopover,
+        {
+          open: parentOpen,
+          anchorRef: parentAnchor,
+          onClose: (reason) => { reasons.push(`parent:${reason}`); setParentOpen(false) },
+          role: 'dialog',
+          'data-parent-pop': '',
+        },
+        React.createElement('input', { 'data-inline-input': '' }),
+      ),
+      React.createElement(
+        FloatingPopover,
+        {
+          open: childOpen,
+          anchorRef: childAnchor,
+          onClose: (reason) => { reasons.push(`child:${reason}`); setChildOpen(false) },
+          role: 'menu',
+          'data-child-pop': '',
+        },
+        React.createElement('button', { type: 'button', role: 'menuitem', 'data-child-item': '' }, 'Rename'),
+      ),
+    )
+  }
+
+  const view = mount(() => React.createElement(NestedHarness))
+  await view.flush()
+
+  const childItem = findOne(view.tree(), n => 'data-child-item' in n.props)
+
+  // 1. Clicking inside child menu must NOT dismiss parent composite popover
+  for (const fn of [...(docListeners.get('pointerdown') ?? [])]) {
+    fn({ target: childItem })
+  }
+  await view.flush()
+  assert.deepEqual(reasons, [], 'pointerdown inside nested child popover must not dismiss parent')
+
+  // 2. Escape closes ONLY the topmost child menu, leaving parent open
+  for (const fn of [...(docListeners.get('keydown') ?? [])]) {
+    fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  }
+  await view.flush()
+  assert.deepEqual(reasons, ['child:escape'])
+  assert.ok(findOne(view.tree(), n => 'data-parent-pop' in n.props), 'parent popover must stay open after child Escape')
+
+  // 3. Tab inside composite dialog popover (role="dialog") must NOT dismiss it
+  for (const fn of [...(docListeners.get('keydown') ?? [])]) {
+    fn({ key: 'Tab' })
+  }
+  await view.flush()
+  assert.deepEqual(reasons, ['child:escape'], 'Tab must not close composite role="dialog" popover')
+
+  // 4. Escape from an editable <input> inside the popover must not close the popover
+  const liveInputNode = findOne(view.tree(), n => 'data-inline-input' in n.props)
+  for (const fn of [...(docListeners.get('keydown') ?? [])]) {
+    fn({ key: 'Escape', target: liveInputNode, preventDefault() {}, stopPropagation() {} })
+  }
+  await view.flush()
+  assert.deepEqual(reasons, ['child:escape'], 'Escape inside inline rename input must let input cancel rename first')
+
+  // 5. While a native modal <dialog open> is active, Escape and dialog clicks must not dismiss popover
+  modalOpen = true
+  for (const fn of [...(docListeners.get('keydown') ?? [])]) {
+    fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  }
+  for (const fn of [...(docListeners.get('pointerdown') ?? [])]) {
+    fn({ target: { closest: (sel) => (sel === 'dialog' ? { tag: 'dialog' } : null) } })
+  }
+  await view.flush()
+  assert.deepEqual(reasons, ['child:escape'], 'active native modal dialog must suppress popover Escape/outside dismiss')
+
+  // 6. Once modal is closed, Escape dismisses the parent popover cleanly
+  modalOpen = false
+  for (const fn of [...(docListeners.get('keydown') ?? [])]) {
+    fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  }
+  await view.flush()
+  assert.deepEqual(reasons, ['child:escape', 'parent:escape'])
+  assert.equal(findOne(view.tree(), n => 'data-parent-pop' in n.props), null)
+  void setChildOpenExternal
+  view.unmount()
+})
+
 test('host-bridge pure helpers: stream folding, preset resolution, model catalog, skill source, file matching, dev origin', () => {
   const chunk = (turn, attemptId, value) => ({
     type: 'transient',
@@ -561,6 +710,8 @@ test('sidebar-shell pure helpers: 3-theme sync, Presentation Mode transitions, w
       { id: 'c1', name: 'Alpha', archived: false, workspaceId: 'ws-1' },
       { id: 'c2', name: 'Beta', archived: false, workspaceId: 'ws-2' },
       { id: 'cu', name: 'Unbound', archived: false, workspaceId: null },
+      { id: 'ca1', name: 'Archived Alpha', archived: true, workspaceId: 'ws-1' },
+      { id: 'cau', name: 'Archived Unbound', archived: true, workspaceId: null },
     ],
     sessions: {
       ids: ['s1', 's2', 'sub'],
@@ -574,8 +725,42 @@ test('sidebar-shell pure helpers: 3-theme sync, Presentation Mode transitions, w
     defaultWorkspaceId: 'ws-1',
     associations: { status: 'ready', items: [] },
   })
-  assert.deepEqual(filtered.projectRows.map(p => p.id), ['c1', 'cu'])
+  assert.deepEqual(filtered.projectRows.map(p => p.id), ['c1'], 'concrete workspace scope must list only bound canvases in projectRows')
+  assert.deepEqual(filtered.unboundProjectRows.map(p => p.id), ['cu'], 'concrete workspace scope must separate unbound canvases into unboundProjectRows')
+  assert.deepEqual(filtered.archivedCanvasRows.map(p => p.id), ['ca1'])
   assert.deepEqual(filtered.restRows.map(s => s.id), ['s1'])
+
+  const allScopeFiltered = filterSidebarProjectsAndSessions({
+    projects: [
+      { id: 'c1', name: 'Alpha', archived: false, workspaceId: 'ws-1' },
+      { id: 'c2', name: 'Beta', archived: false, workspaceId: 'ws-2' },
+      { id: 'cu', name: 'Unbound', archived: false, workspaceId: null },
+      { id: 'cau', name: 'Archived Unbound', archived: true, workspaceId: null },
+    ],
+    sessions: { ids: ['s1', 's2'], byId: { s1: { id: 's1', title: 'One', updatedAt: 2, cwd: '/ws/1' }, s2: { id: 's2', title: 'Two', updatedAt: 1, cwd: '/ws/2' } } },
+    workspaces: [{ workspaceId: 'ws-1', title: 'W1', path: '/ws/1', sessionIds: ['s1'] }],
+    defaultWorkspaceId: 'ws-1',
+    workspaceFilter: '',
+    userSelectedWorkspaceFilter: true,
+    associations: { status: 'ready', items: [] },
+  })
+  assert.deepEqual(allScopeFiltered.projectRows.map(p => p.id), ['c1', 'c2', 'cu'], '全部工作区 keeps all non-archived canvases together in projectRows')
+  assert.deepEqual(allScopeFiltered.unboundProjectRows, [])
+  assert.deepEqual(allScopeFiltered.archivedCanvasRows.map(p => p.id), ['cau'])
+
+  const concreteSearchFiltered = filterSidebarProjectsAndSessions({
+    projects: [
+      { id: 'c1', name: 'Alpha', archived: false, workspaceId: 'ws-1' },
+      { id: 'cu', name: 'Unbound Match', archived: false, workspaceId: null },
+    ],
+    sessions: { ids: [], byId: {} },
+    workspaces: [{ workspaceId: 'ws-1', title: 'W1', path: '/ws/1', sessionIds: [] }],
+    defaultWorkspaceId: 'ws-1',
+    searchQuery: 'Match',
+    associations: { status: 'ready', items: [] },
+  })
+  assert.deepEqual(concreteSearchFiltered.projectRows, [])
+  assert.deepEqual(concreteSearchFiltered.unboundProjectRows.map(p => p.id), ['cu'])
 })
 
 // ---------------------------------------------------------------------------
@@ -1826,7 +2011,46 @@ test('Model Connection launcher uses FloatingPopover (unclipped right-end on 56p
 // ---------------------------------------------------------------------------
 
 async function mountSidebarDirect(t, options = {}) {
-  const { React, mount } = createTestReact()
+  const hostContains = (root, target) => {
+    if (!root || !target) return false
+    if (root === target) return true
+    for (const child of root.children ?? []) {
+      if (child && typeof child === 'object' && child.$$host && hostContains(child, target)) return true
+    }
+    return false
+  }
+  const dialogStateLog = []
+  const openDialogKeys = new Set()
+  const portalTargets = []
+  const { React, mount } = createTestReact({
+    onHostNode(node) {
+      node.tagName = String(node.tag || '').toUpperCase()
+      node.contains = (target) => hostContains(node, target)
+      if (typeof options.getBoundingClientRect === 'function') {
+        const customRect = options.getBoundingClientRect(node)
+        if (customRect) node.getBoundingClientRect = () => customRect
+      }
+      if (!node.getBoundingClientRect) {
+        node.getBoundingClientRect = () => ({ left: 12, right: 268, top: 64, bottom: 98, width: 256, height: 34 })
+      }
+      if (node.tag === 'dialog') {
+        const dialogKey = node.props?.['aria-labelledby'] || node.props?.className || 'dialog'
+        node.open = openDialogKeys.has(dialogKey)
+        node.showModal = () => {
+          node.open = true
+          openDialogKeys.add(dialogKey)
+          dialogStateLog.push({ op: 'showModal', key: dialogKey, node })
+        }
+        node.close = () => {
+          if (node.open || openDialogKeys.has(dialogKey)) {
+            node.open = false
+            openDialogKeys.delete(dialogKey)
+            dialogStateLog.push({ op: 'close', key: dialogKey, node })
+          }
+        }
+      }
+    },
+  })
   const cleanups = []
   const calls = []
   let activePanel = options.activePanel ?? WORKBENCH_PANEL_ID
@@ -1922,6 +2146,7 @@ async function mountSidebarDirect(t, options = {}) {
         activeId: activeRow?.id ?? null,
         activeName: activeRow?.name ?? null,
         source: projectSource,
+        tutorialActive: options.tutorialActive === true,
         readOnly: false,
         switchingProject: false,
         route: workbenchMode.route,
@@ -1933,16 +2158,32 @@ async function mountSidebarDirect(t, options = {}) {
     async sessionAssociations() { return sessionAssociationsList },
     subscribeSessionAssociations() { return () => {} },
     sessionLabel(session) { return session.title || session.id },
-    async createProject(name) {
+    async createProject(name, createOpts) {
       const nextId = `proj-new-${++createdCanvasSeq}`
       const nextName = (typeof name === 'string' && name.trim()) ? name.trim() : '未命名画布'
-      calls.push({ kind: 'createProject', id: nextId, name: nextName })
-      projectRows = [{ id: nextId, name: nextName, archived: false }, ...projectRows]
+      const hasExplicitWs = createOpts && Object.prototype.hasOwnProperty.call(createOpts, 'workspaceId')
+      const boundWsId = hasExplicitWs ? (createOpts.workspaceId ?? null) : (workbenchMode.workspaceFilter || null)
+      calls.push({ kind: 'createProject', id: nextId, name: nextName, options: createOpts ?? null, workspaceId: boundWsId })
+      projectRows = [{ id: nextId, name: nextName, archived: false, workspaceId: boundWsId }, ...projectRows]
       activeProjectId = nextId
       workbenchMode.route = 'canvas'
       for (const fn of bridgeListeners) fn()
       notifyMode()
       return nextId
+    },
+    ...(options.disableWorkspaceInitDialog
+      ? {}
+      : {
+        openWorkspaceInitDialog(dialogOpts) {
+          calls.push({ kind: 'openWorkspaceInitDialog', options: dialogOpts ?? null })
+          return options.openWorkspaceInitDialogResult ?? true
+        },
+      }),
+    async deleteProject(id) {
+      calls.push({ kind: 'deleteProject', id })
+      projectRows = projectRows.filter(p => p.id !== id)
+      for (const fn of bridgeListeners) fn()
+      return true
     },
     async renameProject(id, name) {
       calls.push({ kind: 'renameProject', id, name })
@@ -1997,8 +2238,17 @@ async function mountSidebarDirect(t, options = {}) {
     uiWorkspace: {
       openWorkspace: async (id) => { calls.push({ kind: 'openWorkspace', id }) },
       openSession: (id) => { calls.push({ kind: 'openHostSession', id }) },
-      pickDirectory: async () => '/tmp/picked',
+      pickDirectory: async () => { calls.push({ kind: 'pickDirectory' }); return '/tmp/picked' },
       startSession: async () => { calls.push({ kind: 'startSession' }) },
+      archiveSession: async (id, archiveOpts) => {
+        calls.push({ kind: 'archiveSession', id, options: archiveOpts ?? null })
+        if (options.activeArchiveSessions?.has?.(id) && !archiveOpts?.stopActivity) {
+          const err = new Error('session has active tasks')
+          err.name = 'WorkspaceArchiveError'
+          err.rpcError = { code: 'workspace/session-active', details: { activity: options.activeArchiveSessions.get(id) } }
+          throw err
+        }
+      },
     },
     slots: {
       inject(_name, factory) {
@@ -2052,6 +2302,8 @@ async function mountSidebarDirect(t, options = {}) {
   }
 
   const win = {
+    innerWidth: options.viewport?.width ?? 1440,
+    innerHeight: options.viewport?.height ?? 800,
     setTimeout() { return 1 },
     clearTimeout() {},
     addEventListener(type, fn) {
@@ -2079,11 +2331,24 @@ async function mountSidebarDirect(t, options = {}) {
     },
   }
 
+  const bodyEl = {
+    attrs: { 'data-phytory-theme': options.theme ?? 'archival-light' },
+    appendChild() {},
+    setAttribute(k, v) { this.attrs[k] = String(v) },
+    removeAttribute(k) { delete this.attrs[k] },
+    getAttribute(k) { return this.attrs[k] ?? null },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) },
+  }
   const doc = {
     title: options.initialTitle ?? 'Phytory 禾络',
     head,
-    documentElement: { setAttribute() {} },
-    body: { setAttribute() {}, removeAttribute() {} },
+    documentElement: {
+      attrs: { 'data-phytory-theme': options.theme ?? 'archival-light' },
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      getAttribute(k) { return this.attrs[k] ?? null },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) },
+    },
+    body: bodyEl,
     createElement(tag) {
       return {
         tag,
@@ -2107,7 +2372,16 @@ async function mountSidebarDirect(t, options = {}) {
       if (selector === '[data-td-workspaces-search]') {
         return findOne(mounted.tree(), n => 'data-td-workspaces-search' in (n?.props ?? {}))
       }
+      if (selector === 'dialog[open]') {
+        return findOne(mounted.tree(), n => n.tag === 'dialog' && n.open === true)
+      }
       return null
+    },
+  }
+  const mockReactDOM = {
+    createPortal(node, container) {
+      portalTargets.push(container)
+      return React.createElement('portal-host', { 'data-portal-target': container === bodyEl ? 'body' : 'other' }, node)
     },
   }
 
@@ -2116,6 +2390,7 @@ async function mountSidebarDirect(t, options = {}) {
     assert.equal(name, 'react')
     return React
   }, {
+    ReactDOM: mockReactDOM,
     win,
     doc,
     storage: {
@@ -2130,8 +2405,11 @@ async function mountSidebarDirect(t, options = {}) {
       if (url === '/thoughtdag/api/workbench/state/workspace-onboarding') {
         if (fetchOptions?.method === 'PUT') {
           const body = JSON.parse(fetchOptions.body)
-          defaultWorkspaceId = body.defaultWorkspaceId ?? null
           calls.push({ kind: 'putOnboarding', url, body })
+          if (options.failOnboardingPutStatus) {
+            return { ok: false, status: options.failOnboardingPutStatus, async json() { return { error: 'forbidden' } } }
+          }
+          defaultWorkspaceId = body.defaultWorkspaceId ?? null
           return { ok: true, status: 200, async json() { return body } }
         }
         calls.push({ kind: 'getOnboarding', url })
@@ -2198,6 +2476,8 @@ async function mountSidebarDirect(t, options = {}) {
     flush: (turns) => mounted.flush(turns),
     calls,
     focusLog: mounted.focusLog,
+    dialogStateLog,
+    portalTargets,
     styles,
     slotEntries,
     localeDicts,
@@ -2364,9 +2644,10 @@ test('simultaneous collapsible Canvas/Session sections, host-chat escape hatch, 
   })
 
   assert.equal(findOne(s.tree(), n => 'data-td-browser-tab' in (n?.props ?? {})), null)
-  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(2\)/)
+  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(1\)/)
   assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions')), /会话 \(1\)/)
-  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-canvas-unbound'] === 'proj-unbound')), '未绑定')
+  assert.match(textOf(findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props)), /未绑定画布 \(1\)/)
+  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props), null, 'unbound canvases subgroup starts collapsed')
   assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-session-canvas-linked'] === 'sess-1')), '关联画布')
 
   findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-1').props.onClick()
@@ -2423,7 +2704,7 @@ test('simultaneous collapsible Canvas/Session sections, host-chat escape hatch, 
   assert.equal(findOne(noPanelMode.tree(), n => n.tag === 'p' && n.props?.role === 'alert'), null)
 })
 
-test('top workspace switcher filters canvases/sessions, manages default workspace, rename/delete, collapsed rail, and standalone WorkbenchWorkspaces', async t => {
+test('top workspace switcher uses single FloatingPopover with top feedback banner, inline management, WorkspaceInitDialog CTA, collapsed rail, and controlled standalone WorkbenchWorkspaces', async t => {
   const now = Date.now()
   const s = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
@@ -2451,14 +2732,37 @@ test('top workspace switcher filters canvases/sessions, manages default workspac
     createSession: async () => ({ sessionId: 's-new-1' }),
   })
 
-  const filterSelect = findOne(s.tree(), n => 'data-td-workspace-filter' in n.props)
-  assert.equal(filterSelect.props.value, 'ws-1')
+  // Old 3-box bar and inline manage drawer must be gone
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-filter' in n.props), null, 'legacy <select> filter must be replaced by switcher trigger')
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-quick-add' in n.props), null, 'legacy quick-add button must be removed')
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props), null, 'legacy inline manage button must be removed')
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-management' in n.props), null, 'legacy inline manage drawer must be removed')
+
+  // Single full-width trigger displays active Workspace Scope + 默认 badge
+  const trigger = findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props)
+  assert.ok(trigger, 'single Workspace Switcher trigger must render')
+  assert.equal(trigger.props['aria-expanded'], 'false')
+  assert.match(textOf(trigger), /工作区一/)
+  assert.ok(findOne(trigger, n => 'data-td-workspace-summary-default' in n.props))
   assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-1'))
   assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-2'), null)
 
-  filterSelect.props.onChange({ target: { value: 'ws-2' } })
+  // Open floating switcher popover (portaled to document.body, no inline drawer)
+  trigger.props.onClick()
+  await s.flush()
+  const popover = findOne(s.tree(), n => 'data-td-workspace-popover' in n.props)
+  assert.ok(popover, 'clicking trigger must open FloatingPopover')
+  assert.ok('data-td-floating-popover' in popover.props)
+  assert.ok(s.portalTargets.includes(s.doc.body), 'Workspace Switcher popover must portal to document.body')
+  assert.equal(popover.props['data-placement'], 'bottom-start')
+  assert.ok(findOne(popover, n => n.props?.['data-td-workspace-option'] === ''), '全部工作区 row must render in popover')
+
+  // Switch workspace to ws-2 via popover option
+  findOne(popover, n => n.props?.['data-td-workspace'] === 'ws-2').props.onClick()
   await s.flush()
   assert.deepEqual(s.calls.filter(c => c.kind === 'setWorkspaceFilter'), [{ kind: 'setWorkspaceFilter', workspaceId: 'ws-2' }])
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-popover' in n.props), null, 'selecting workspace must close switcher popover')
+  assert.match(textOf(findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props)), /工作区二/)
   assert.ok(findOne(s.tree(), n => n.props?.['data-td-session'] === 's-cwd'))
 
   findOne(s.tree(), n => 'data-td-session-add' in n.props).props.onClick()
@@ -2466,21 +2770,29 @@ test('top workspace switcher filters canvases/sessions, manages default workspac
   assert.ok(s.calls.some(c => c.kind === 'createSession'))
   assert.ok(s.calls.some(c => c.kind === 'openSessionMode' && c.sessionId === 's-new-1'))
 
-  // Open management panel, switch default workspace, rename, delete
-  findOne(s.tree(), n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
+  // Reopen switcher, set default workspace, verify top status banner sits BEFORE scrollable list
+  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
   await s.flush()
   findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2').props.onClick()
   await s.flush()
-  findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
+  const wsMenu = findOne(s.tree(), n => n.props?.['data-td-workspace-menu'] === 'ws-2')
+  assert.ok(wsMenu && 'data-td-floating-popover' in wsMenu.props, 'workspace row ⋯ menu must use FloatingPopover')
+  findOne(wsMenu, n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
   await s.flush()
   assert.ok(s.calls.some(c => c.kind === 'putOnboarding' && c.body.defaultWorkspaceId === 'ws-2'))
   assert.ok(s.calls.some(c => c.kind === 'windowEvent' && c.type === 'wb-default-workspace-changed' && c.detail?.defaultWorkspaceId === 'ws-2'))
+  const openPopAfterDefault = findOne(s.tree(), n => 'data-td-workspace-popover' in n.props)
+  const noteIdx = openPopAfterDefault.children.findIndex(c => c?.props && 'data-td-workspace-note' in c.props)
+  const listIdx = openPopAfterDefault.children.findIndex(c => c?.props && 'data-td-workspace-list' in c.props)
+  assert.ok(noteIdx >= 0 && listIdx > noteIdx, 'status/error banner must render ABOVE the scrollable workspace list')
 
+  // Switching default workspace to null via event switches active scope back to 全部工作区
   s.dispatchWindowEvent('wb-default-workspace-changed', { defaultWorkspaceId: null })
   await s.flush()
-  assert.equal(findOne(s.tree(), n => 'data-td-workspace-filter' in n.props).props.value, '')
+  assert.equal(findOne(s.tree(), n => 'data-td-workspaces' in n.props).props['data-td-workspace-filter-active'], '')
+  assert.match(textOf(findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props)), /全部工作区/)
 
-  // Rename workspace
+  // Rename workspace inside open switcher
   findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-2').props.onClick()
   await s.flush()
   findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-rename').props.onClick()
@@ -2499,6 +2811,43 @@ test('top workspace switcher filters canvases/sessions, manages default workspac
   findOne(s.tree(), n => 'data-td-workspace-delete-confirm' in n.props).props.onClick()
   await s.flush()
   assert.deepEqual(s.calls.filter(c => c.kind === 'deleteWorkspace'), [{ kind: 'deleteWorkspace', id: 'ws-2' }])
+
+  // Sticky bottom CTA "+ 建立或选择本地工作区" invokes sidebarBridge.openWorkspaceInitDialog() and NEVER calls pickDirectory()
+  const createCta = findOne(s.tree(), n => 'data-td-workspace-create-cta' in n.props)
+  assert.ok(createCta && textOf(createCta).includes('建立或选择本地工作区'))
+  createCta.props.onClick()
+  await s.flush()
+  assert.equal(s.calls.filter(c => c.kind === 'openWorkspaceInitDialog').length, 1)
+  assert.equal(s.calls.filter(c => c.kind === 'pickDirectory').length, 0, 'Web/Desktop switcher CTA must not call pickDirectory()')
+  assert.equal(findOne(s.tree(), n => 'data-td-workspace-popover' in n.props), null, 'opening WorkspaceInitDialog must close switcher popover')
+
+  // Error path: failed set-default and unavailable openWorkspaceInitDialog show visible top banner inside popover
+  const errS = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    workspaces: [{ workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: [] }],
+    failOnboardingPutStatus: 403,
+    disableWorkspaceInitDialog: true,
+  })
+  findOne(errS.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
+  await errS.flush()
+  findOne(errS.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-1').props.onClick()
+  await errS.flush()
+  findOne(errS.tree(), n => n.props?.['data-td-action'] === 'ws-set-default').props.onClick()
+  await errS.flush()
+  const errBanner = findOne(errS.tree(), n => 'data-td-workspace-note' in n.props)
+  assert.ok(errBanner && errBanner.props.role === 'alert' && /403/.test(textOf(errBanner)))
+  const errPop = findOne(errS.tree(), n => 'data-td-workspace-popover' in n.props)
+  assert.ok(
+    errPop.children.findIndex(c => c?.props && 'data-td-workspace-note' in c.props)
+      < errPop.children.findIndex(c => c?.props && 'data-td-workspace-list' in c.props),
+    'error banner must stay pinned above the scrollable list',
+  )
+  findOne(errS.tree(), n => 'data-td-workspace-create-cta' in n.props).props.onClick()
+  await errS.flush()
+  assert.equal(errS.calls.filter(c => c.kind === 'pickDirectory').length, 0)
+  const unavailableBanner = findOne(errS.tree(), n => 'data-td-workspace-note' in n.props)
+  assert.ok(unavailableBanner && unavailableBanner.props.role === 'alert' && /创建窗口/.test(textOf(unavailableBanner)))
 
   // Collapsed 56px rail removes old folder button and renders the 6 settled slots
   const rail = await mountSidebarDirect(t, {
@@ -2583,7 +2932,7 @@ test('top workspace switcher filters canvases/sessions, manages default workspac
     },
   })
   const treeBefore = controlled.tree()
-  findOne(treeBefore, n => 'data-td-workspace-manage-toggle' in n.props).props.onClick()
+  findOne(treeBefore, n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
   await controlled.flush()
   assert.deepEqual(observed, [true])
   assert.equal(controlled.tree(), treeBefore)
@@ -2658,13 +3007,233 @@ test('CanvasSidebar collapses on Presentation Mode (Session + Extension Panel #F
   await expanded.flush()
   assert.equal(findOne(expanded.tree(), n => 'data-td-canvas-rename-form' in (n?.props ?? {})), null)
 
-  // #F12/#F13: #td-sidebar-search, wb-focus-sidebar-search, and 默认画布 corpus label
+  // #F12/#F13: #td-sidebar-search, wb-focus-sidebar-search, and zero synthetic data-td-corpus row
   const searchInput = findOne(preCollapsed.tree(), n => 'data-td-workspaces-search' in (n?.props ?? {}))
   assert.equal(searchInput.props.id, 'td-sidebar-search')
-  assert.equal(textOf(findOne(preCollapsed.tree(), n => 'data-td-corpus' in (n?.props ?? {}))), '默认画布')
+  assert.equal(findOne(preCollapsed.tree(), n => 'data-td-corpus' in (n?.props ?? {})), null, 'synthetic 默认画布 corpus row must be removed')
   preCollapsed.dispatchWindowEvent('wb-focus-sidebar-search')
   await preCollapsed.flush()
   assert.equal(preCollapsed.collapsed, false)
+})
+
+test('unbound canvases collapse under concrete Workspace Scope, + 新建画布 inherits workspace, and 0-canvas empty state removes synthetic 默认画布/教程导览 row', async t => {
+  // 1. Concrete Workspace Scope separates unbound canvases into default-collapsed disclosure & inherits workspace on create
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [
+      { workspaceId: 'ws-1', title: '工作区一', path: '/tmp/ws-1', sessionIds: [] },
+      { workspaceId: 'ws-2', title: '工作区二', path: '/tmp/ws-2', sessionIds: [] },
+    ],
+    defaultWorkspaceId: 'ws-1',
+    projects: [
+      { id: 'c-bound', name: '干旱实验画布', archived: false, workspaceId: 'ws-1' },
+      { id: 'c-other', name: '其他工作区画布', archived: false, workspaceId: 'ws-2' },
+      { id: 'c-draft', name: '临时草稿探索', archived: false, workspaceId: null },
+    ],
+  })
+
+  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(1\)/)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-bound'))
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-other'), null)
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-project'] === 'c-draft'), null, 'unbound canvas must stay hidden while disclosure is collapsed')
+
+  const unboundToggle = findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props)
+  assert.ok(unboundToggle)
+  assert.equal(unboundToggle.props['aria-expanded'], 'false')
+  assert.match(textOf(unboundToggle), /未绑定画布 \(1\)/)
+  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props), null)
+
+  // Expanding disclosure reveals unbound canvases
+  unboundToggle.props.onClick()
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props).props['aria-expanded'], 'true')
+  const unboundBody = findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props)
+  assert.ok(unboundBody && findOne(unboundBody, n => n.props?.['data-td-project'] === 'c-draft'))
+
+  // Collapse again, then search matching the unbound canvas -> auto-expands without false empty state
+  findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props).props.onClick()
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props), null)
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '草稿探索' } })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-canvases-empty' in n.props), null, 'matching unbound canvas must not trigger no-match empty state')
+  const autoExpanded = findOne(s.tree(), n => 'data-td-unbound-canvases-body' in n.props)
+  assert.ok(autoExpanded && findOne(autoExpanded, n => n.props?.['data-td-project'] === 'c-draft'))
+
+  // Clear search and click + 新建画布 under ws-1 -> passes { workspaceId: 'ws-1' } and lands in bound list
+  findOne(s.tree(), n => 'data-td-workspaces-search' in n.props).props.onChange({ target: { value: '' } })
+  await s.flush()
+  findOne(s.tree(), n => 'data-td-canvas-add' in n.props).props.onClick()
+  await s.flush()
+  const createCall = s.calls.find(c => c.kind === 'createProject')
+  assert.ok(createCall && createCall.options?.workspaceId === 'ws-1', '+ 新建画布 under concrete scope must pass active workspaceId')
+  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(2\)/)
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-project'] === createCall.id))
+
+  // Switching to 全部工作区 flattens all canvases with subtle 未绑定 tag and hides subgroup
+  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-workspace-option'] === '').props.onClick()
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-unbound-canvases-toggle' in n.props), null)
+  assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(4\)/)
+  assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-canvas-unbound'] === 'c-draft')), '未绑定')
+
+  // 2. 0-canvas empty state (corpus & guided tutorial): zero synthetic data-td-corpus row + clear clickable CTA
+  for (const tutorialActive of [false, true]) {
+    const emptyS = await mountSidebarDirect(t, {
+      activePanel: WORKBENCH_PANEL_ID,
+      collapsed: false,
+      locale: 'zh',
+      source: 'corpus',
+      tutorialActive,
+      projects: [],
+    })
+    assert.equal(findOne(emptyS.tree(), n => 'data-td-corpus' in n.props), null, `data-td-corpus must not render when tutorialActive=${tutorialActive}`)
+    assert.match(textOf(findOne(emptyS.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(0\)/)
+    const emptyCta = findOne(emptyS.tree(), n => 'data-td-canvases-empty-add' in n.props)
+    assert.ok(emptyCta, '0-canvas empty state must render interactive CTA button')
+    assert.equal(hasClass(emptyCta, 'dsh-td-ws-empty-cta'), true, 'empty-state CTA must use dedicated outlined/tinted button class')
+    assert.match(textOf(emptyCta), /新建.*画布/)
+    emptyCta.props.onClick()
+    await emptyS.flush()
+    assert.equal(emptyS.calls.filter(c => c.kind === 'createProject').length, 1)
+  }
+})
+
+test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary confirmations use native <dialog>.showModal() with glossary-clean copy', async t => {
+  const now = Date.now()
+  const bottomTriggerRect = { left: 232, right: 260, top: 710, bottom: 740, width: 28, height: 30 }
+  const dialogBoxRect = { left: 430, right: 850, top: 260, bottom: 440, width: 420, height: 180 }
+
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    viewport: { width: 1280, height: 768 },
+    workspaces: [{ workspaceId: 'ws-1', title: '实验工作区', path: '/tmp/ws-1', sessionIds: ['sess-run'] }],
+    defaultWorkspaceId: 'ws-1',
+    projects: [{ id: 'cv-1', name: '干旱胁迫机制｜主线', archived: false, workspaceId: 'ws-1' }],
+    sessions: {
+      ids: ['sess-run'],
+      byId: { 'sess-run': { id: 'sess-run', title: '运行中分析会话', displayTitle: '运行中分析会话', updatedAt: now - 1000, cwd: '/tmp/ws-1' } },
+    },
+    activeArchiveSessions: new Map([['sess-run', [{ label: '脚本执行中' }, { label: '文献索引更新' }]]]),
+    getBoundingClientRect(node) {
+      if (node.props?.['data-td-canvas-more'] || node.props?.['data-td-session-more']) {
+        return bottomTriggerRect
+      }
+      if (node.tag === 'dialog') {
+        return dialogBoxRect
+      }
+      return null
+    },
+  })
+
+  // 1. Session row ⋯ menu near bottom edge portals to body, flips upward to top-end, closes on Escape + restores focus
+  const sessMore = findOne(s.tree(), n => n.props?.['data-td-session-more'] === 'sess-run')
+  sessMore.props.onClick()
+  await s.flush()
+  const sessMenu = findOne(s.tree(), n => n.props?.['data-td-session-menu'] === 'sess-run')
+  assert.ok(sessMenu && 'data-td-floating-popover' in sessMenu.props, 'session row menu must use FloatingPopover')
+  assert.equal(sessMenu.props['data-placement'], 'top-end', 'bottom-edge session row menu must flip upward')
+  assert.ok(parseInt(sessMenu.props.style.top, 10) < bottomTriggerRect.top, 'flipped-up session menu must sit above row trigger')
+  assert.ok(findOne(sessMenu, n => n.props?.['data-td-action'] === 'archive'))
+  assert.ok(findOne(sessMenu, n => n.props?.['data-td-action'] === 'copy'))
+
+  s.focusLog.length = 0
+  s.dispatchDocumentEvent('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-session-menu'] === 'sess-run'), null)
+  assert.ok(s.focusLog.some(el => el.props?.['data-td-session-more'] === 'sess-run'), 'Escape must restore focus to session ⋯ trigger')
+
+  // 2. Archive active session opens native <dialog>.showModal() with glossary copy, backdrop drag guard, and Escape cancel
+  findOne(s.tree(), n => n.props?.['data-td-session-more'] === 'sess-run').props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-action'] === 'archive').props.onClick()
+  await s.flush()
+  const archiveDialog = findOne(s.tree(), n => n.props?.['data-td-archive-dialog'] === 'sess-run')
+  assert.ok(archiveDialog && archiveDialog.tag === 'dialog', 'archive active session confirmation must be a native <dialog>')
+  assert.equal(archiveDialog.props.closedby, 'any')
+  assert.equal(archiveDialog.props.role, undefined, 'native modal <dialog> must not duplicate role="dialog"')
+  assert.equal(archiveDialog.props['aria-modal'], undefined, 'native modal <dialog> must not duplicate aria-modal')
+  assert.equal(archiveDialog.open, true, 'native <dialog> must be opened via showModal()')
+  assert.ok(s.dialogStateLog.some(entry => entry.op === 'showModal' && entry.key === archiveDialog.props['aria-labelledby']))
+  const archiveText = textOf(archiveDialog)
+  assert.match(archiveText, /运行中分析会话/)
+  assert.match(archiveText, /2 个任务正在运行/)
+  assert.equal(/本地证据投影|\bdsh\b|registry/i.test(archiveText), false)
+  assert.equal(findOne(archiveDialog, n => 'data-td-archive-cancel' in n.props).props.autoFocus, true, 'safe Cancel button must be autofocused')
+
+  // Text-selection drag starting inside dialog and releasing on backdrop must NOT dismiss
+  archiveDialog.props.onPointerDown?.({ target: archiveDialog, clientX: 500, clientY: 320 })
+  archiveDialog.props.onPointerUp?.({ target: archiveDialog, clientX: 20, clientY: 20 })
+  await s.flush()
+  assert.ok(findOne(s.tree(), n => n.props?.['data-td-archive-dialog'] === 'sess-run'), 'drag from inside to backdrop must not close modal')
+
+  // Escape (onCancel) dismisses and returns focus to session ⋯ trigger
+  s.focusLog.length = 0
+  let cancelPrevented = false
+  archiveDialog.props.onCancel({ preventDefault() { cancelPrevented = true } })
+  await s.flush()
+  assert.equal(cancelPrevented, true)
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-archive-dialog'] === 'sess-run'), null)
+  assert.ok(s.focusLog.some(el => el.props?.['data-td-session-more'] === 'sess-run'), 'cancelling archive modal must restore focus to trigger')
+
+  // 3. Canvas row ⋯ menu flips upward + delete canvas uses native <dialog>.showModal() + zero jargon in dialog and post-delete note
+  findOne(s.tree(), n => n.props?.['data-td-canvas-more'] === 'cv-1').props.onClick()
+  await s.flush()
+  const canvasMenu = findOne(s.tree(), n => n.props?.['data-td-canvas-menu'] === 'cv-1')
+  assert.ok(canvasMenu && 'data-td-floating-popover' in canvasMenu.props, 'canvas row menu must use FloatingPopover')
+  assert.equal(canvasMenu.props['data-placement'], 'top-end', 'bottom-edge canvas row menu must flip upward')
+  findOne(canvasMenu, n => n.props?.['data-td-action'] === 'canvas-delete').props.onClick()
+  await s.flush()
+
+  const canvasDialog = findOne(s.tree(), n => n.props?.['data-td-canvas-delete-dialog'] === 'cv-1')
+  assert.ok(canvasDialog && canvasDialog.tag === 'dialog', 'delete canvas confirmation must be a native <dialog>')
+  assert.equal(canvasDialog.open, true)
+  const canvasDialogText = textOf(canvasDialog)
+  assert.match(canvasDialogText, /无法恢复/)
+  assert.match(canvasDialogText, /对话会话与本地工作区文件不受影响/)
+  assert.equal(/本地证据投影|\bdsh\b|registry/i.test(canvasDialogText), false, 'delete canvas modal copy must eliminate legacy jargon')
+  assert.equal(findOne(canvasDialog, n => 'data-td-canvas-delete-cancel' in n.props).props.autoFocus, true)
+
+  // Confirm delete and verify post-delete canvas note is also jargon-free
+  findOne(canvasDialog, n => 'data-td-canvas-delete-confirm' in n.props).props.onClick()
+  await s.flush()
+  assert.ok(s.calls.some(c => c.kind === 'deleteProject' && c.id === 'cv-1'))
+  const canvasNoteText = textOf(findOne(s.tree(), n => 'data-td-canvas-note' in n.props))
+  assert.equal(/本地证据投影|\bdsh\b|registry/i.test(canvasNoteText), false, 'post-delete canvas note must eliminate legacy jargon')
+
+  // 4. Remove workspace confirmation uses native <dialog>.showModal(), glossary copy, and outside backdrop press+release cancels
+  findOne(s.tree(), n => 'data-td-workspace-switcher-trigger' in n.props).props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-workspace-more'] === 'ws-1').props.onClick()
+  await s.flush()
+  findOne(s.tree(), n => n.props?.['data-td-action'] === 'ws-delete').props.onClick()
+  await s.flush()
+  const wsDialog = findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog'] === 'ws-1')
+  assert.ok(wsDialog && wsDialog.tag === 'dialog', 'remove workspace confirmation must be a native <dialog>')
+  assert.equal(wsDialog.open, true)
+  const wsDialogText = textOf(wsDialog)
+  assert.match(wsDialogText, /不会删除本地目录、文件或历史会话/)
+  assert.equal(/本地证据投影|\bdsh\b|registry/i.test(wsDialogText), false)
+  assert.equal(findOne(wsDialog, n => 'data-td-workspace-delete-cancel' in n.props).props.autoFocus, true)
+
+  // Backdrop click (press + release outside dialog box) dismisses cleanly
+  wsDialog.props.onPointerDown?.({ target: wsDialog, clientX: 16, clientY: 16 })
+  wsDialog.props.onPointerUp?.({ target: wsDialog, clientX: 16, clientY: 16 })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => n.props?.['data-td-workspace-delete-dialog'] === 'ws-1'), null)
+
+  // 5. CSS contracts: floating row menu has no grid-column: 1 / -1; native dialog scopes display to [open] and enforces scroll containment; no unmodal .dsh-td-ws-dialog
+  assert.equal(/\.dsh-td-ws-menu\s*\{[^}]*grid-column/i.test(clientCssText), false, 'row menu must not expand in-flow with grid-column')
+  assert.equal(/\.dsh-td-ws-dialog\s*\{[^}]*position:\s*absolute/i.test(clientCssText), false, 'legacy unmodal position: absolute .dsh-td-ws-dialog must be removed')
+  assert.match(clientCssText, /dialog\.dsh-td-confirm-dialog\[open\]\s*\{[^}]*display:\s*flex/)
+  assert.match(clientCssText, /dialog\.dsh-td-confirm-dialog:modal\s*\{[^}]*overscroll-behavior:\s*contain/)
+  assert.match(clientCssText, /dialog\.dsh-td-confirm-dialog::backdrop\s*\{[^}]*overflow:\s*hidden[\s\S]*?overscroll-behavior:\s*contain/)
 })
 
 // ---------------------------------------------------------------------------

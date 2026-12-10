@@ -6,6 +6,7 @@
  * injectable `createSidebarShellComponents(...)` factory for Cordis slots.
  */
 
+import { createFloatingPopover } from './floating-popover.mjs'
 import { WORKBENCH_PANEL_ID } from './host-bridge.mjs'
 import { describeError } from './model-connection.mjs'
 
@@ -29,9 +30,15 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     manageShort: '管理',
     defaultBadge: '默认',
     allWorkspaces: '全部工作区',
+    workspaceScope: '工作区视角',
     workspaceFilter: '按工作区筛选',
-    quickAddWorkspace: '+ 新建',
+    createOrSelectWorkspace: '建立或选择本地工作区',
+    noWorkspacesYet: '尚未登记本地工作区，点击下方按钮建立或选择。',
+    closeNotice: '关闭提示',
     unboundBadge: '未绑定',
+    unboundCanvases: '未绑定画布',
+    noWorkspaceCanvases: '当前工作区还没有画布',
+    createFirstCanvas: '新建第一张画布',
     canvasLinkedBadge: '关联画布',
     objects: '研究对象',
     canvasTab: '画布',
@@ -149,9 +156,15 @@ export const WORKBENCH_LOCALE_DICTS = Object.freeze({
     manageShort: 'Manage',
     defaultBadge: 'Default',
     allWorkspaces: 'All workspaces',
+    workspaceScope: 'Workspace scope',
     workspaceFilter: 'Filter by workspace',
-    quickAddWorkspace: '+ New',
+    createOrSelectWorkspace: 'Create or select local workspace',
+    noWorkspacesYet: 'No local workspaces registered yet. Use the button below to add one.',
+    closeNotice: 'Dismiss notice',
     unboundBadge: 'Unbound',
+    unboundCanvases: 'Unbound canvases',
+    noWorkspaceCanvases: 'No canvases in this workspace yet',
+    createFirstCanvas: 'Create first canvas',
     canvasLinkedBadge: 'Canvas linked',
     objects: 'Research objects',
     canvasTab: 'Canvas',
@@ -426,20 +439,26 @@ export function filterSidebarProjectsAndSessions({
     : null
 
   const needle = searchQuery.trim().toLowerCase()
-  const canvasMatchesWorkspace = (project) => (
+  const matchesCanvasNeedle = (project) => needle === '' || project.name.toLowerCase().includes(needle)
+  const canvasMatchesSelectedWorkspace = (project) => (
     !selectedWorkspace
-    || !project.workspaceId
     || project.workspaceId === selectedWorkspace.workspaceId
   )
   const projectList = Array.isArray(projects) ? projects : []
   const projectRows = projectList
     .filter((project) => project.archived !== true)
-    .filter(canvasMatchesWorkspace)
-    .filter((project) => needle === '' || project.name.toLowerCase().includes(needle))
+    .filter(canvasMatchesSelectedWorkspace)
+    .filter(matchesCanvasNeedle)
+  const unboundProjectRows = selectedWorkspace
+    ? projectList
+      .filter((project) => project.archived !== true)
+      .filter((project) => !project.workspaceId)
+      .filter(matchesCanvasNeedle)
+    : []
   const archivedCanvasRows = projectList
     .filter((project) => project.archived === true)
-    .filter(canvasMatchesWorkspace)
-    .filter((project) => needle === '' || project.name.toLowerCase().includes(needle))
+    .filter(canvasMatchesSelectedWorkspace)
+    .filter(matchesCanvasNeedle)
 
   const archived = new Set(Array.isArray(archivedSessionIds) ? archivedSessionIds : [])
   const assocItems = Array.isArray(associations?.items) ? associations.items : []
@@ -506,6 +525,7 @@ export function filterSidebarProjectsAndSessions({
     selectedWorkspace,
     needle,
     projectRows,
+    unboundProjectRows,
     archivedCanvasRows,
     allAssociatedIds,
     scopedAssociations,
@@ -527,6 +547,7 @@ export function createSidebarShellComponents({
   loadWorkbench,
   bridgeReady,
   tWorkbench = (k) => k,
+  FloatingPopover: ProvidedFloatingPopover = null,
   workbenchPanelId = WORKBENCH_PANEL_ID,
   workbenchDevOrigin = null,
   env = {},
@@ -536,13 +557,16 @@ export function createSidebarShellComponents({
     win = null,
     doc = null,
     storage = null,
+    ReactDOM = null,
     fetchImpl = typeof fetch === 'function' ? fetch : null,
     CustomEventCtor = typeof CustomEvent === 'function' ? CustomEvent : null,
     AbortControllerCtor = typeof AbortController === 'function' ? AbortController : null,
     requestAnimationFrameFn = typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : null,
     cssEscape = typeof globalThis.CSS?.escape === 'function' ? globalThis.CSS.escape.bind(globalThis.CSS) : null,
-    ElementCtor = typeof globalThis.Element === 'function' ? globalThis.Element : null,
   } = env
+
+  const FloatingPopover = ProvidedFloatingPopover
+    ?? createFloatingPopover({ React, ReactDOM, doc, win, requestAnimationFrameFn }).FloatingPopover
 
   const setTimer = (fn, ms) => (typeof win?.setTimeout === 'function' ? win.setTimeout(fn, ms) : setTimeout(fn, ms))
   const clearTimer = (id) => (typeof win?.clearTimeout === 'function' ? win.clearTimeout(id) : clearTimeout(id))
@@ -974,7 +998,10 @@ export function createSidebarShellComponents({
           if (typeof bridge?.createProject !== 'function') {
             throw new Error('Workbench canvas bridge unavailable')
           }
-          const createdId = await Promise.resolve(bridge.createProject())
+          const rawWsId = (typeof liveMode?.workspaceFilter === 'string' && liveMode.workspaceFilter.trim()) || ''
+          const createdId = await Promise.resolve(
+            rawWsId ? bridge.createProject(undefined, { workspaceId: rawWsId }) : bridge.createProject(),
+          )
           if (typeof createdId === 'string' && createdId !== '') {
             selectWorkbenchPanel()
           }
@@ -1146,6 +1173,162 @@ export function createSidebarShellComponents({
     )
   }
 
+  const BoundaryConfirmDialog = ({
+    open,
+    titleId,
+    bodyId,
+    title,
+    body,
+    items = [],
+    confirmLabel,
+    cancelLabel = '取消',
+    confirmTone = 'danger',
+    confirmAttr,
+    cancelAttr,
+    dialogAttr,
+    dialogAttrValue = '',
+    onConfirm,
+    onCancel,
+    returnFocusRef = null,
+  }) => {
+    const dialogRef = React.useRef(null)
+    const cancelBtnRef = React.useRef(null)
+    const pressedOutsideRef = React.useRef(false)
+    const dismissedRef = React.useRef(false)
+    const onCancelRef = React.useRef(onCancel)
+    onCancelRef.current = onCancel
+
+    const restoreFocus = () => {
+      const target = returnFocusRef?.current ?? null
+      if (target && typeof target.focus === 'function') {
+        target.focus()
+      }
+    }
+
+    const dismiss = () => {
+      if (dismissedRef.current) return
+      dismissedRef.current = true
+      const dialog = dialogRef.current
+      if (dialog?.open && typeof dialog.close === 'function') {
+        try { dialog.close() } catch { /* ignore */ }
+      }
+      onCancelRef.current?.()
+      restoreFocus()
+    }
+
+    const isPointerOutside = (event, dialog) => {
+      if (!dialog || typeof dialog.getBoundingClientRect !== 'function') return false
+      if (typeof event?.clientX !== 'number' || typeof event?.clientY !== 'number') return false
+      const rect = dialog.getBoundingClientRect()
+      if (!rect || (rect.width === 0 && rect.height === 0)) return false
+      return (
+        event.clientX < rect.left
+        || event.clientX > rect.right
+        || event.clientY < rect.top
+        || event.clientY > rect.bottom
+      )
+    }
+
+    const hasNativeClosedBy = () => {
+      try {
+        const ctor = (win ?? globalThis)?.HTMLDialogElement
+        return typeof ctor === 'function' && 'closedBy' in ctor.prototype
+      } catch {
+        return false
+      }
+    }
+
+    React.useEffect(() => {
+      if (!open) return undefined
+      dismissedRef.current = false
+      pressedOutsideRef.current = false
+      const dialog = dialogRef.current
+      if (!dialog) return undefined
+      if (!dialog.open && typeof dialog.showModal === 'function') {
+        try { dialog.showModal() } catch { /* already open */ }
+      }
+      cancelBtnRef.current?.focus?.()
+      return () => {
+        if (dialog.open && typeof dialog.close === 'function') {
+          try { dialog.close() } catch { /* ignore */ }
+        }
+      }
+    }, [open])
+
+    if (!open) return null
+
+    return h(
+      'dialog',
+      {
+        ref: dialogRef,
+        className: 'dsh-td-confirm-dialog',
+        closedby: 'any',
+        'aria-labelledby': titleId,
+        'aria-describedby': bodyId,
+        ...(dialogAttr ? { [dialogAttr]: dialogAttrValue } : {}),
+        onCancel: (event) => {
+          event.preventDefault?.()
+          dismiss()
+        },
+        onClose: () => {
+          if (!dismissedRef.current) dismiss()
+        },
+        onPointerDown: (event) => {
+          if (hasNativeClosedBy()) return
+          const dialog = dialogRef.current
+          pressedOutsideRef.current = event.target === dialog && isPointerOutside(event, dialog)
+        },
+        onPointerUp: (event) => {
+          if (hasNativeClosedBy()) return
+          const dialog = dialogRef.current
+          const wasOutside = pressedOutsideRef.current
+          pressedOutsideRef.current = false
+          if (wasOutside && event.target === dialog && isPointerOutside(event, dialog)) {
+            dismiss()
+          }
+        },
+      },
+      h('h2', { id: titleId, className: 'dsh-td-confirm-title' }, title),
+      h('p', { id: bodyId, className: 'dsh-td-confirm-body' }, body),
+      items.length > 0
+        ? h('ul', { className: 'dsh-td-confirm-list' }, items.map((entry, index) => h('li', { key: index }, formatActivityLabel(entry))))
+        : null,
+      h(
+        'div',
+        { className: 'dsh-td-confirm-actions' },
+        h(
+          'button',
+          {
+            ref: cancelBtnRef,
+            type: 'button',
+            autoFocus: true,
+            className: 'dsh-td-confirm-btn',
+            ...(cancelAttr ? { [cancelAttr]: '' } : {}),
+            onClick: dismiss,
+          },
+          cancelLabel,
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dsh-td-confirm-btn' + (confirmTone === 'danger' ? ' is-danger' : ' is-primary'),
+            ...(confirmAttr ? { [confirmAttr]: '' } : {}),
+            onClick: () => {
+              dismissedRef.current = true
+              const dialog = dialogRef.current
+              if (dialog?.open && typeof dialog.close === 'function') {
+                try { dialog.close() } catch { /* ignore */ }
+              }
+              onConfirm?.()
+            },
+          },
+          confirmLabel,
+        ),
+      ),
+    )
+  }
+
   const WorkbenchWorkspaces = (props) => {
     const {
       wide,
@@ -1185,6 +1368,7 @@ export function createSidebarShellComponents({
     const canvasRenameLock = React.useRef(false)
     const [canvasAskDelete, setCanvasAskDelete] = React.useState(null)
     const [canvasNote, setCanvasNote] = React.useState(null)
+    const [unboundCanvasesOpen, setUnboundCanvasesOpen] = React.useState(false)
     const [showArchivedCanvases, setShowArchivedCanvases] = React.useState(false)
     const [menuId, setMenuId] = React.useState(null)
     const [renaming, setRenaming] = React.useState(null)
@@ -1198,6 +1382,16 @@ export function createSidebarShellComponents({
     const [wsNote, setWsNote] = React.useState(null)
     const [wsManageOpen, setWsManageOpen] = React.useState(false)
     const [defaultWorkspaceId, setDefaultWorkspaceId] = React.useState(null)
+    const wsSwitcherTriggerRef = React.useRef(null)
+    const menuAnchorRefs = React.useRef(new Map())
+    const getMenuAnchorRef = (key) => {
+      let refObj = menuAnchorRefs.current.get(key)
+      if (!refObj) {
+        refObj = { current: null }
+        menuAnchorRefs.current.set(key, refObj)
+      }
+      return refObj
+    }
 
     React.useEffect(() => {
       let alive = true
@@ -1214,7 +1408,13 @@ export function createSidebarShellComponents({
       loadDefault()
       const onChanged = (event) => {
         const nextId = event?.detail?.defaultWorkspaceId
-        setDefaultWorkspaceId(typeof nextId === 'string' && nextId ? nextId : null)
+        const normalized = typeof nextId === 'string' && nextId ? nextId : null
+        setDefaultWorkspaceId(normalized)
+        if (!userSelectedWorkspaceFilterRef.current) {
+          const nextFilter = normalized ?? ''
+          lastBridgeFilterRef.current = nextFilter
+          setWorkspaceFilter(nextFilter)
+        }
       }
       if (typeof win?.addEventListener === 'function') {
         win.addEventListener('wb-default-workspace-changed', onChanged)
@@ -1300,26 +1500,6 @@ export function createSidebarShellComponents({
       const offAssociations = bridgeApi.subscribeSessionAssociations(load)
       return () => { alive = false; offProjects(); offAssociations() }
     }, [bridgeApi, associationReload])
-
-    React.useEffect(() => {
-      if (menuId === null || !doc) return undefined
-      const onPointerDown = (event) => {
-        const target = event?.target
-        const isElement = ElementCtor ? target instanceof ElementCtor : Boolean(target && typeof target.closest === 'function')
-        if (isElement && target.closest('[data-td-menu-root]') !== null) return
-        setMenuId(null)
-      }
-      const onKeyDown = (event) => {
-        if (event.key !== 'Escape') return
-        setMenuId(null)
-      }
-      doc.addEventListener?.('mousedown', onPointerDown, true)
-      doc.addEventListener?.('keydown', onKeyDown)
-      return () => {
-        doc.removeEventListener?.('mousedown', onPointerDown, true)
-        doc.removeEventListener?.('keydown', onKeyDown)
-      }
-    }, [menuId])
 
     const prevCanvasRenameNavRef = React.useRef({
       activeId: projectState.activeId,
@@ -1448,6 +1628,7 @@ export function createSidebarShellComponents({
       selectedWorkspace,
       needle,
       projectRows,
+      unboundProjectRows,
       archivedCanvasRows,
       allAssociatedIds,
       scopedAssociations,
@@ -1685,21 +1866,26 @@ export function createSidebarShellComponents({
       if (typeof fn !== 'function') return Promise.reject(new Error(`宿主没有 ${name}`))
       return Promise.resolve(fn.apply(service, args))
     }
-    const addWorkspace = async () => {
+    const openWorkspaceCreateDialog = async () => {
       setWsNote(null)
+      setMenuId(null)
+      selectWorkbenchPanel()
       try {
-        const path = await callWorkspace('pickDirectory')
-        if (typeof path !== 'string' || path === '') return
-        const created = await callWorkspaces('create', { path })
-        const workspaceId = created?.workspaceId
-        if (typeof workspaceId === 'string') {
-          await hostBridge.openWorkspacePreservingPanel(workspaceId)
-          setWsNote({ kind: 'ok', text: '已添加并打开工作区。' })
-        } else {
-          setWsNote({ kind: 'error', text: '工作区已创建，但宿主没有返回标识。' })
+        const bridge = typeof bridgeApi?.openWorkspaceInitDialog === 'function'
+          ? bridgeApi
+          : (await loadWorkbench())?.sidebarBridge ?? null
+        if (typeof bridge?.openWorkspaceInitDialog !== 'function') {
+          setWsNote({ kind: 'error', text: '当前工作台尚未就绪，暂时无法打开本地工作区创建窗口，请稍后重试。' })
+          return
         }
+        const opened = await Promise.resolve(bridge.openWorkspaceInitDialog({ mode: 'onboarding' }))
+        if (opened === false) {
+          setWsNote({ kind: 'error', text: '当前处于只读或切换状态，暂时无法打开本地工作区创建窗口。' })
+          return
+        }
+        setWsSwitcherOpen(false)
       } catch (error) {
-        setWsNote({ kind: 'error', text: `添加工作区失败：${describeError(error)}` })
+        setWsNote({ kind: 'error', text: `无法打开本地工作区创建窗口：${describeError(error)}。请确认工作台已加载后重试。` })
       }
     }
     const commitWorkspaceRename = async () => {
@@ -1720,18 +1906,25 @@ export function createSidebarShellComponents({
       if (target === null) return
       try {
         await callWorkspaces('delete', target.workspaceId)
-        setWsNote({ kind: 'ok', text: '已移除工作区登记；目录与会话都还在。' })
+        if (target.workspaceId === defaultWorkspaceId) {
+          setDefaultWorkspaceId(null)
+        }
+        if (target.workspaceId === effectiveWorkspaceFilter) {
+          selectWorkspaceFilter('')
+        }
+        setWsNote({ kind: 'ok', text: '已移除工作区登记；本地目录、文件与历史会话均已保留。' })
       } catch (error) {
         setWsNote({ kind: 'error', text: `移除工作区失败：${describeError(error)}` })
       }
     }
 
-    const menuItem = (key, label, onClick, disabled) => h(
+    const menuItem = (key, label, onClick, disabled, options = {}) => h(
       'button',
       {
         key,
         type: 'button',
         role: 'menuitem',
+        className: options.danger ? 'is-danger' : undefined,
         'data-td-action': key,
         disabled: disabled === true,
         onClick,
@@ -1739,12 +1932,21 @@ export function createSidebarShellComponents({
       label,
     )
 
-    const renderMenu = (session, isArchived) => h(
-      'div',
+    const renderSessionMenu = (session, isArchived, menuKey, anchorRef) => h(
+      FloatingPopover,
       {
-        className: 'dsh-td-ws-menu',
+        open: true,
+        anchorRef,
+        onClose: () => setMenuId((cur) => (cur === menuKey ? null : cur)),
+        placement: 'bottom-end',
+        offset: 4,
+        minWidth: 196,
+        estimatedWidth: 210,
+        estimatedHeight: 248,
+        scrollBehavior: 'close',
         role: 'menu',
-        'aria-label': `${sessionLabel(session)} 的操作`,
+        className: 'dsh-td-ws-menu',
+        ariaLabel: `${sessionLabel(session)} 的操作`,
         'data-td-menu-root': '',
         'data-td-session-menu': session.id,
       },
@@ -1775,7 +1977,7 @@ export function createSidebarShellComponents({
         setMenuId(null)
         try { openHostSession?.(session.id) } catch (error) { setSessionError(describeError(error)) }
       }, busyId === session.id),
-      isArchived ? null : h('div', { key: 'sep', className: 'dsh-td-ws-sep', role: 'separator' }),
+      isArchived ? null : h('hr', { key: 'sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
       isArchived ? null : menuItem('archive', '归档', () => { setMenuId(null); void archiveSession(session) }, busyId === session.id),
       menuItem('copy', '复制会话 ID', () => { setMenuId(null); void copySessionId(session) }, false),
     )
@@ -1784,7 +1986,10 @@ export function createSidebarShellComponents({
       setCanvasNote(null)
       setCanvasRenaming(null)
       try {
-        const id = await callBridge('createProject')
+        const createArgs = selectedWorkspace
+          ? [undefined, { workspaceId: selectedWorkspace.workspaceId }]
+          : []
+        const id = await callBridge('createProject', ...createArgs)
         if (typeof id === 'string' && id !== '') {
           selectWorkbenchPanel()
           setMenuId(null)
@@ -1864,14 +2069,15 @@ export function createSidebarShellComponents({
       if (target === null) return
       try {
         await callBridge('deleteProject', target.id)
-        setCanvasNote({ kind: 'ok', text: `已删除画布「${target.name}」；dsh 会话和 registry 不受影响。` })
+        setCanvasNote({ kind: 'ok', text: `已删除画布「${target.name}」；已保存的对话会话与本地工作区文件不受影响。` })
       } catch (error) {
         setCanvasNote({ kind: 'error', text: `删除画布失败：${describeError(error)}` })
       }
     }
 
-    const renderCanvas = (canvas, isArchived) => {
+    const renderCanvas = (canvas, isArchived, { hideUnboundTag = false } = {}) => {
       const menuKey = `cv:${canvas.id}`
+      const canvasAnchorRef = getMenuAnchorRef(menuKey)
       const isRenaming = canvasRenaming !== null && canvasRenaming.id === canvas.id
       const open = () => {
         setCanvasRenaming(null)
@@ -1953,7 +2159,7 @@ export function createSidebarShellComponents({
             },
             h(SidebarIcon, { name: 'canvas', size: 15 }),
             h('span', { className: 'dsh-td-ws-label' }, canvas.name),
-            !isArchived && isUnbound
+            !isArchived && isUnbound && !hideUnboundTag
               ? h('span', { className: 'dsh-td-ws-unbound-tag', 'data-td-canvas-unbound': canvas.id }, tWorkbench('unboundBadge'))
               : null,
             !isArchived && isTitleLocked
@@ -1973,6 +2179,7 @@ export function createSidebarShellComponents({
         h(
           'button',
           {
+            ref: canvasAnchorRef,
             type: 'button',
             className: 'dsh-td-ws-more',
             hidden: isRenaming,
@@ -1987,10 +2194,20 @@ export function createSidebarShellComponents({
         ),
         menuId === menuKey
           ? h(
-            'div',
+            FloatingPopover,
             {
-              className: 'dsh-td-ws-menu',
+              open: true,
+              anchorRef: canvasAnchorRef,
+              onClose: () => setMenuId((cur) => (cur === menuKey ? null : cur)),
+              placement: 'bottom-end',
+              offset: 4,
+              minWidth: 184,
+              estimatedWidth: 196,
+              estimatedHeight: 220,
+              scrollBehavior: 'close',
               role: 'menu',
+              className: 'dsh-td-ws-menu',
+              ariaLabel: `${canvas.name} 的操作`,
               'data-td-menu-root': '',
               'data-td-canvas-menu': canvas.id,
             },
@@ -2024,11 +2241,11 @@ export function createSidebarShellComponents({
             isArchived
               ? menuItem('canvas-unarchive', '取消归档', () => { setMenuId(null); void archiveCanvas(canvas, false) })
               : menuItem('canvas-archive', '归档', () => { setMenuId(null); void archiveCanvas(canvas, true) }),
-            h('div', { key: 'canvas-sep', className: 'dsh-td-ws-sep', role: 'separator' }),
+            h('hr', { key: 'canvas-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
             menuItem('canvas-delete', '删除…', () => {
               setMenuId(null)
               setCanvasAskDelete({ id: canvas.id, name: canvas.name ?? canvas.id })
-            }),
+            }, false, { danger: true }),
           )
           : null,
       )
@@ -2062,8 +2279,22 @@ export function createSidebarShellComponents({
         await hostBridge.openWorkspacePreservingPanel(workspace.workspaceId).catch(() => {})
         setWsNote({ kind: 'ok', text: `已将「${workspace.title || workspace.workspaceId}」设为默认工作区。` })
       } catch (error) {
-        setWsNote({ kind: 'error', text: `设置默认工作区失败：${describeError(error)}` })
+        setWsNote({ kind: 'error', text: `设置默认工作区失败：${describeError(error)}。请确认本地服务正常后重试。` })
       }
+    }
+
+    const effectiveWsSwitcherOpen = typeof workspaceManagementOpen === 'boolean' ? workspaceManagementOpen : wsManageOpen
+    const setWsSwitcherOpen = (nextOpen) => {
+      if (typeof workspaceManagementOpen !== 'boolean') setWsManageOpen(nextOpen)
+      onWorkspaceManagementOpenChange?.(nextOpen)
+    }
+    const toggleWsSwitcher = () => {
+      const nextOpen = !effectiveWsSwitcherOpen
+      if (!nextOpen) {
+        setMenuId((cur) => (typeof cur === 'string' && cur.startsWith('ws:') ? null : cur))
+        setWsRenaming(null)
+      }
+      setWsSwitcherOpen(nextOpen)
     }
 
     const renderWorkspace = (workspace) => {
@@ -2071,6 +2302,7 @@ export function createSidebarShellComponents({
       const isRenaming = wsRenaming !== null && wsRenaming.workspaceId === workspace.workspaceId
       const isDefault = defaultWorkspaceId === workspace.workspaceId
       const isSelectedWs = effectiveWorkspaceFilter === workspace.workspaceId
+      const wsAnchorRef = getMenuAnchorRef(menuKey)
       return h(
         'div',
         { key: menuKey, className: 'dsh-td-ws-item', 'data-td-workspace-item': workspace.workspaceId },
@@ -2090,6 +2322,7 @@ export function createSidebarShellComponents({
                 void commitWorkspaceRename()
               } else if (event.key === 'Escape') {
                 event.preventDefault()
+                event.stopPropagation?.()
                 setWsRenaming(null)
               }
             },
@@ -2099,8 +2332,14 @@ export function createSidebarShellComponents({
             {
               type: 'button',
               className: 'dsh-td-ws-row' + (isSelectedWs ? ' is-active' : ''),
+              title: workspace.path ? `${workspace.title} (${workspace.path})` : workspace.title,
+              'aria-current': isSelectedWs ? 'true' : undefined,
               'data-td-workspace': workspace.workspaceId,
-              onClick: () => selectWorkspaceFilter(workspace.workspaceId, { openHost: true }),
+              'data-td-workspace-option': workspace.workspaceId,
+              onClick: () => {
+                selectWorkspaceFilter(workspace.workspaceId, { openHost: true })
+                setWsSwitcherOpen(false)
+              },
             },
             h(SidebarIcon, { name: 'folder', size: 15 }),
             h('span', { className: 'dsh-td-ws-label' }, workspace.title),
@@ -2110,8 +2349,10 @@ export function createSidebarShellComponents({
         h(
           'button',
           {
+            ref: wsAnchorRef,
             type: 'button',
             className: 'dsh-td-ws-more',
+            hidden: isRenaming,
             'aria-haspopup': 'menu',
             'aria-expanded': menuId === menuKey ? 'true' : 'false',
             'aria-label': `${workspace.title} 的更多操作`,
@@ -2122,10 +2363,20 @@ export function createSidebarShellComponents({
         ),
         menuId === menuKey
           ? h(
-            'div',
+            FloatingPopover,
             {
-              className: 'dsh-td-ws-menu',
+              open: true,
+              anchorRef: wsAnchorRef,
+              onClose: () => setMenuId((cur) => (cur === menuKey ? null : cur)),
+              placement: 'bottom-end',
+              offset: 4,
+              minWidth: 176,
+              estimatedWidth: 184,
+              estimatedHeight: 132,
+              scrollBehavior: 'close',
               role: 'menu',
+              className: 'dsh-td-ws-menu',
+              ariaLabel: `${workspace.title} 的操作`,
               'data-td-menu-root': '',
               'data-td-workspace-menu': workspace.workspaceId,
             },
@@ -2142,11 +2393,11 @@ export function createSidebarShellComponents({
               setMenuId(null)
               setWsRenaming({ workspaceId: workspace.workspaceId, title: workspace.title, draft: workspace.title })
             }),
-            h('div', { key: 'ws-sep', className: 'dsh-td-ws-sep', role: 'separator' }),
+            h('hr', { key: 'ws-sep', className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }),
             menuItem('ws-delete', '移除工作区…', () => {
               setMenuId(null)
               setWsAskDelete({ workspaceId: workspace.workspaceId, title: workspace.title })
-            }),
+            }, false, { danger: true }),
           )
           : null,
       )
@@ -2200,6 +2451,8 @@ export function createSidebarShellComponents({
     }
 
     const renderSession = (session, isArchived) => {
+      const menuKey = `sn:${session.id}`
+      const sessionAnchorRef = getMenuAnchorRef(menuKey)
       const label = sessionLabel(session)
       const identityBreak = !session.title?.trim() ? label.indexOf(' · ') : -1
       const isRenaming = renaming !== null && renaming.id === session.id
@@ -2263,18 +2516,19 @@ export function createSidebarShellComponents({
         h(
           'button',
           {
+            ref: sessionAnchorRef,
             type: 'button',
             className: 'dsh-td-ws-more',
             'aria-haspopup': 'menu',
-            'aria-expanded': menuId === session.id ? 'true' : 'false',
+            'aria-expanded': menuId === menuKey ? 'true' : 'false',
             'aria-label': `${label} 的更多操作`,
             disabled: busyId === session.id,
             'data-td-session-more': session.id,
-            onClick: () => setMenuId(menuId === session.id ? null : session.id),
+            onClick: () => setMenuId(menuId === menuKey ? null : menuKey),
           },
           '⋯',
         ),
-        menuId === session.id ? renderMenu(session, isArchived) : null,
+        menuId === menuKey ? renderSessionMenu(session, isArchived, menuKey, sessionAnchorRef) : null,
         associations.status !== 'ready' || sessionFilter === ''
           ? null
           : scopedAssociations.filter(item => item.sessionId === session.id).map(renderAssociationSource),
@@ -2292,12 +2546,6 @@ export function createSidebarShellComponents({
       )
     }
 
-    const effectiveWsManageOpen = typeof workspaceManagementOpen === 'boolean' ? workspaceManagementOpen : wsManageOpen
-    const toggleWsManage = () => {
-      const nextOpen = !effectiveWsManageOpen
-      if (typeof workspaceManagementOpen !== 'boolean') setWsManageOpen(nextOpen)
-      onWorkspaceManagementOpenChange?.(nextOpen)
-    }
     const selectedWorkspaceIsDefault = selectedWorkspace !== null && defaultWorkspaceId === selectedWorkspace.workspaceId
     const selectedWorkspaceDisplay = selectedWorkspace
       ? (selectedWorkspace.title?.trim() || selectedWorkspace.workspaceId)
@@ -2319,100 +2567,112 @@ export function createSidebarShellComponents({
           'data-has-default': selectedWorkspaceIsDefault ? 'true' : 'false',
         },
         h(
-          'div',
-          { className: 'dsh-td-ws-switcher-bar' },
-          h(
-            'div',
-            { className: 'dsh-td-ws-select-wrap', title: selectedWorkspaceDisplay },
-            h(SidebarIcon, { name: 'folder', size: 15 }),
-            h(
-              'select',
-              {
-                className: 'dsh-td-ws-select',
-                value: effectiveWorkspaceFilter,
-                'aria-label': tWorkbench('workspaceFilter'),
-                'data-td-workspace-filter': '',
-                onChange: (event) => selectWorkspaceFilter(event.target.value),
-              },
-              h('option', { value: '' }, tWorkbench('allWorkspaces')),
-              workspaceItems.map((workspace) => h(
-                'option',
-                {
-                  key: workspace.workspaceId,
-                  value: workspace.workspaceId,
-                },
-                workspace.title?.trim() || workspace.workspaceId,
-              )),
-            ),
-            selectedWorkspaceIsDefault
-              ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-summary-default': '' }, tWorkbench('defaultBadge'))
-              : null,
-          ),
-          h(
-            'div',
-            { className: 'dsh-td-ws-switcher-actions' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-td-ws-action-btn',
-                'data-td-workspace-quick-add': '',
-                title: tWorkbench('quickAddWorkspace'),
-                onClick: () => { void addWorkspace() },
-              },
-              tWorkbench('quickAddWorkspace'),
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-td-ws-action-btn',
-                'data-td-workspace-manage-toggle': '',
-                'aria-expanded': effectiveWsManageOpen ? 'true' : 'false',
-                'aria-controls': 'td-ws-manage-panel',
-                onClick: toggleWsManage,
-              },
-              tWorkbench('manageShort'),
-            ),
-          ),
+          'button',
+          {
+            ref: wsSwitcherTriggerRef,
+            type: 'button',
+            className: 'dsh-td-ws-trigger',
+            'data-td-workspace-switcher-trigger': '',
+            'aria-haspopup': 'dialog',
+            'aria-expanded': effectiveWsSwitcherOpen ? 'true' : 'false',
+            'aria-controls': 'td-ws-switcher-popover',
+            title: selectedWorkspaceDisplay,
+            onClick: toggleWsSwitcher,
+          },
+          h(SidebarIcon, { name: 'folder', size: 15 }),
+          h('span', { className: 'dsh-td-ws-trigger-label' }, selectedWorkspaceDisplay),
+          selectedWorkspaceIsDefault
+            ? h('span', { className: 'dsh-td-ws-default-tag', 'data-td-workspace-summary-default': '' }, tWorkbench('defaultBadge'))
+            : null,
+          h('span', { className: 'dsh-td-ws-trigger-chevron', 'aria-hidden': 'true' }, h(SidebarIcon, { name: 'chevron', size: 13 })),
         ),
-        effectiveWsManageOpen
-          ? h(
-            'div',
-            {
-              id: 'td-ws-manage-panel',
-              className: 'dsh-td-ws-manage',
-              'data-td-workspace-management': '',
-              'data-open': 'true',
+        h(
+          FloatingPopover,
+          {
+            open: effectiveWsSwitcherOpen,
+            anchorRef: wsSwitcherTriggerRef,
+            onClose: () => {
+              setMenuId((cur) => (typeof cur === 'string' && cur.startsWith('ws:') ? null : cur))
+              setWsRenaming(null)
+              setWsSwitcherOpen(false)
             },
-            h(
+            placement: 'bottom-start',
+            offset: 6,
+            matchAnchorWidth: true,
+            minWidth: 256,
+            estimatedWidth: 256,
+            estimatedHeight: 280,
+            scrollBehavior: 'reposition',
+            role: 'dialog',
+            ariaLabel: tWorkbench('workspaceScope'),
+            id: 'td-ws-switcher-popover',
+            className: 'dsh-td-ws-popover',
+            'data-td-workspace-popover': '',
+          },
+          wsNote === null
+            ? null
+            : h(
               'div',
-              { className: 'dsh-td-ws-manage-body' },
+              {
+                className: 'dsh-td-ws-popover-banner' + (wsNote.kind === 'error' ? ' is-error' : ' is-ok'),
+                role: wsNote.kind === 'error' ? 'alert' : 'status',
+                'data-td-workspace-note': '',
+              },
+              h('span', { className: 'dsh-td-ws-popover-banner-text' }, wsNote.text),
               h(
                 'button',
                 {
                   type: 'button',
-                  className: 'dsh-td-ws-add',
-                  'data-td-workspace-add': '',
-                  onClick: () => { void addWorkspace() },
+                  className: 'dsh-td-ws-popover-banner-close',
+                  'aria-label': tWorkbench('closeNotice'),
+                  onClick: () => setWsNote(null),
                 },
-                '＋ 添加工作区…',
+                '×',
               ),
-              workspaceItems.map((workspace) => renderWorkspace(workspace)),
-              wsNote === null
-                ? null
-                : h(
-                  'div',
-                  {
-                    className: 'dsh-td-ws-note' + (wsNote.kind === 'error' ? ' is-error' : ''),
-                    role: wsNote.kind === 'error' ? 'alert' : 'status',
-                    'data-td-workspace-note': '',
-                  },
-                  wsNote.text,
-                ),
             ),
-          )
-          : null,
+          h(
+            'div',
+            { className: 'dsh-td-ws-popover-list', 'data-td-workspace-list': '' },
+            h(
+              'div',
+              { className: 'dsh-td-ws-item is-single', 'data-td-workspace-item': '' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dsh-td-ws-row' + (effectiveWorkspaceFilter === '' ? ' is-active' : ''),
+                  'aria-current': effectiveWorkspaceFilter === '' ? 'true' : undefined,
+                  'data-td-workspace-option': '',
+                  onClick: () => {
+                    selectWorkspaceFilter('')
+                    setWsSwitcherOpen(false)
+                  },
+                },
+                h(SidebarIcon, { name: 'folder', size: 15 }),
+                h('span', { className: 'dsh-td-ws-label' }, tWorkbench('allWorkspaces')),
+              ),
+            ),
+            workspaceItems.length > 0 ? h('hr', { className: 'dsh-td-ws-sep', 'aria-hidden': 'true' }) : null,
+            workspaceItems.length === 0
+              ? h('div', { className: 'dsh-td-ws-empty' }, tWorkbench('noWorkspacesYet'))
+              : workspaceItems.map((workspace) => renderWorkspace(workspace)),
+          ),
+          h(
+            'div',
+            { className: 'dsh-td-ws-popover-foot' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-td-ws-create-cta',
+                'data-td-workspace-create-cta': '',
+                onClick: () => { void openWorkspaceCreateDialog() },
+              },
+              h(SidebarIcon, { name: 'plus', size: 14 }),
+              tWorkbench('createOrSelectWorkspace'),
+            ),
+          ),
+        ),
       ),
       h(
         'label',
@@ -2466,44 +2726,69 @@ export function createSidebarShellComponents({
           h(
             'div',
             { hidden: !canvasesOpen, 'data-td-section-body': 'canvases' },
-            projectState.source === 'corpus'
-              ? h(
-                'div',
-                { className: 'dsh-td-ws-item' },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dsh-td-ws-row' + (workbenchMode.route === 'canvas' ? ' is-active' : ''),
-                    'data-td-corpus': '',
-                    'aria-current': workbenchMode.route === 'canvas' ? 'true' : undefined,
-                    onClick: () => { openCanvasWorkbench({ bridge: bridgeApi, selectBeforeLoad: true, onError: setBridgeError }) },
-                  },
-                  h('span', { className: 'dsh-td-ws-dot' }),
-                  h('span', { className: 'dsh-td-ws-label' }, tWorkbench(projectState.tutorialActive ? 'tutorialCanvas' : 'corpus')),
-                ),
-              )
-              : null,
             projectRows.length === 0
-              ? h(
-                'div',
-                { className: 'dsh-td-ws-empty', 'data-td-canvases-empty': '' },
-                tWorkbench(needle ? 'noCanvasMatch' : 'noCanvases'),
-                ' ',
-                needle
-                  ? null
-                  : h(
+              ? (needle !== ''
+                ? (unboundProjectRows.length === 0
+                  ? h('div', { className: 'dsh-td-ws-empty', 'data-td-canvases-empty': '' }, tWorkbench('noCanvasMatch'))
+                  : null)
+                : h(
+                  'div',
+                  { className: 'dsh-td-ws-empty-card', 'data-td-canvases-empty': '' },
+                  h(
+                    'div',
+                    { className: 'dsh-td-ws-empty-text' },
+                    tWorkbench(selectedWorkspace ? 'noWorkspaceCanvases' : 'noCanvases'),
+                  ),
+                  h(
                     'button',
                     {
                       type: 'button',
-                      className: 'dsh-td-ws-section-toggle',
+                      className: 'dsh-td-ws-empty-cta',
                       'data-td-canvases-empty-add': '',
                       onClick: () => { void addCanvas() },
                     },
-                    tWorkbench('newCanvas'),
+                    h(SidebarIcon, { name: 'plus', size: 14 }),
+                    tWorkbench(!selectedWorkspace && unboundProjectRows.length === 0 ? 'createFirstCanvas' : 'newCanvas'),
                   ),
-              )
+                ))
               : projectRows.map((project) => renderCanvas(project, false)),
+            selectedWorkspace !== null && unboundProjectRows.length > 0
+              ? (() => {
+                const isUnboundExpanded = unboundCanvasesOpen || needle !== ''
+                return h(
+                  'div',
+                  { className: 'dsh-td-ws-subgroup', 'data-td-unbound-canvases': '' },
+                  h(
+                    'div',
+                    { className: 'dsh-td-ws-section' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dsh-td-ws-section-toggle dsh-td-ws-subgroup-toggle',
+                        'aria-expanded': isUnboundExpanded ? 'true' : 'false',
+                        'aria-controls': 'td-unbound-canvases-body',
+                        'data-td-unbound-canvases-toggle': '',
+                        onClick: () => setUnboundCanvasesOpen((value) => !value),
+                      },
+                      h('span', { className: 'dsh-td-ws-section-chevron' }, h(SidebarIcon, { name: 'chevron', size: 12 })),
+                      `${tWorkbench('unboundCanvases')} (${unboundProjectRows.length})`,
+                    ),
+                  ),
+                  isUnboundExpanded
+                    ? h(
+                      'div',
+                      {
+                        id: 'td-unbound-canvases-body',
+                        className: 'dsh-td-ws-subgroup-body',
+                        'data-td-unbound-canvases-body': '',
+                      },
+                      unboundProjectRows.map((canvas) => renderCanvas(canvas, false, { hideUnboundTag: true })),
+                    )
+                    : null,
+                )
+              })()
+              : null,
             archivedCanvasRows.length === 0
               ? null
               : h(
@@ -2677,65 +2962,62 @@ export function createSidebarShellComponents({
       ),
       archiveAsk === null
         ? null
-        : h(
-          'div',
-          {
-            className: 'dsh-td-ws-dialog',
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-label': '归档运行中的会话',
-            'data-td-archive-dialog': archiveAsk.id,
-          },
-          h('h2', {}, '会话有任务在运行'),
-          h('p', {}, `「${archiveAsk.title}」正在运行 ${archiveAsk.activity.length} 个任务。归档会先停止它们。`),
-          archiveAsk.activity.length === 0 ? null : h('ul', {}, archiveAsk.activity.map((entry, index) => h('li', { key: index }, formatActivityLabel(entry)))),
-          h(
-            'div',
-            { className: 'dsh-td-ws-dialog-actions' },
-            h('button', { type: 'button', className: 'is-primary', 'data-td-archive-stop': '', onClick: () => { void stopAndArchive() } }, '停止任务并归档'),
-            h('button', { type: 'button', 'data-td-archive-cancel': '', onClick: () => setArchiveAsk(null) }, '取消'),
-          ),
-        ),
+        : h(BoundaryConfirmDialog, {
+          open: true,
+          titleId: 'td-archive-dialog-title',
+          bodyId: 'td-archive-dialog-body',
+          title: '归档运行中的会话？',
+          body: `「${archiveAsk.title}」有 ${archiveAsk.activity.length} 个任务正在运行，归档会先停止这些任务。`,
+          items: archiveAsk.activity,
+          confirmLabel: '停止任务并归档',
+          cancelLabel: '取消',
+          confirmTone: 'danger',
+          confirmAttr: 'data-td-archive-stop',
+          cancelAttr: 'data-td-archive-cancel',
+          dialogAttr: 'data-td-archive-dialog',
+          dialogAttrValue: archiveAsk.id,
+          returnFocusRef: getMenuAnchorRef(`sn:${archiveAsk.id}`),
+          onConfirm: () => { void stopAndArchive() },
+          onCancel: () => setArchiveAsk(null),
+        }),
       wsAskDelete === null
         ? null
-        : h(
-          'div',
-          {
-            className: 'dsh-td-ws-dialog',
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-label': '移除工作区',
-            'data-td-workspace-delete-dialog': wsAskDelete.workspaceId,
-          },
-          h('h2', {}, '移除工作区登记？'),
-          h('p', {}, `「${wsAskDelete.title}」只会从列表里移除；目录、文件与会话都保留。`),
-          h(
-            'div',
-            { className: 'dsh-td-ws-dialog-actions' },
-            h('button', { type: 'button', className: 'is-primary', 'data-td-workspace-delete-confirm': '', onClick: () => { void deleteWorkspace() } }, '移除登记'),
-            h('button', { type: 'button', 'data-td-workspace-delete-cancel': '', onClick: () => setWsAskDelete(null) }, '取消'),
-          ),
-        ),
+        : h(BoundaryConfirmDialog, {
+          open: true,
+          titleId: 'td-ws-delete-dialog-title',
+          bodyId: 'td-ws-delete-dialog-body',
+          title: '移除工作区登记？',
+          body: `仅将「${wsAskDelete.title}」从工作区列表移除，不会删除本地目录、文件或历史会话。`,
+          confirmLabel: '移除登记',
+          cancelLabel: '取消',
+          confirmTone: 'danger',
+          confirmAttr: 'data-td-workspace-delete-confirm',
+          cancelAttr: 'data-td-workspace-delete-cancel',
+          dialogAttr: 'data-td-workspace-delete-dialog',
+          dialogAttrValue: wsAskDelete.workspaceId,
+          returnFocusRef: getMenuAnchorRef(`ws:${wsAskDelete.workspaceId}`),
+          onConfirm: () => { void deleteWorkspace() },
+          onCancel: () => setWsAskDelete(null),
+        }),
       canvasAskDelete === null
         ? null
-        : h(
-          'div',
-          {
-            className: 'dsh-td-ws-dialog',
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-label': '删除画布',
-            'data-td-canvas-delete-dialog': canvasAskDelete.id,
-          },
-          h('h2', {}, '删除画布？'),
-          h('p', {}, `「${canvasAskDelete.name}」里的节点和本地证据投影会一起删除。dsh 会话与 registry 不受影响，删了不能恢复。`),
-          h(
-            'div',
-            { className: 'dsh-td-ws-dialog-actions' },
-            h('button', { type: 'button', className: 'is-danger', 'data-td-canvas-delete-confirm': '', onClick: () => { void deleteCanvas() } }, '删除画布'),
-            h('button', { type: 'button', 'data-td-canvas-delete-cancel': '', onClick: () => setCanvasAskDelete(null) }, '取消'),
-          ),
-        ),
+        : h(BoundaryConfirmDialog, {
+          open: true,
+          titleId: 'td-canvas-delete-dialog-title',
+          bodyId: 'td-canvas-delete-dialog-body',
+          title: '删除画布？',
+          body: `删除后，「${canvasAskDelete.name}」中的节点与画布内容将无法恢复；底层已保存的对话会话与本地工作区文件不受影响。`,
+          confirmLabel: '删除画布',
+          cancelLabel: '取消',
+          confirmTone: 'danger',
+          confirmAttr: 'data-td-canvas-delete-confirm',
+          cancelAttr: 'data-td-canvas-delete-cancel',
+          dialogAttr: 'data-td-canvas-delete-dialog',
+          dialogAttrValue: canvasAskDelete.id,
+          returnFocusRef: getMenuAnchorRef(`cv:${canvasAskDelete.id}`),
+          onConfirm: () => { void deleteCanvas() },
+          onCancel: () => setCanvasAskDelete(null),
+        }),
     )
   }
 
