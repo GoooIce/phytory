@@ -544,6 +544,22 @@ export function subscribeWorkbenchTheme(listener: (theme: WorkbenchTheme) => voi
   });
 }
 
+export function readSidebarCollapsed(): boolean {
+  return Boolean(useWorkbench.getState().sidebarCollapsed);
+}
+
+export function setSidebarCollapsed(collapsed: boolean): void {
+  useWorkbench.getState().setSidebarCollapsed(Boolean(collapsed));
+}
+
+export function subscribeSidebarCollapsed(listener: (collapsed: boolean) => void): () => void {
+  return useWorkbench.subscribe((state, previous) => {
+    if (state.sidebarCollapsed !== previous.sidebarCollapsed) {
+      listener(Boolean(state.sidebarCollapsed));
+    }
+  });
+}
+
 const sidebarSearchFocusListeners = new Set<() => void>();
 
 export function subscribeSidebarSearchFocus(listener: () => void): () => void {
@@ -605,6 +621,9 @@ export const sidebarBridge = {
   readTheme: readWorkbenchTheme,
   setTheme: setWorkbenchTheme,
   subscribeTheme: subscribeWorkbenchTheme,
+  readSidebarCollapsed,
+  setSidebarCollapsed,
+  subscribeSidebarCollapsed,
   subscribe: subscribeSidebarProjects,
   createProject: createSidebarCanvas,
   renameProject: renameSidebarCanvas,

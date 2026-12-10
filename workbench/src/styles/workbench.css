@@ -205,25 +205,41 @@
   }
 
   .wb-header {
-    @apply flex min-h-[46px] flex-none items-center gap-3 border-b border-line bg-surface px-4 py-1.5;
+    @apply block h-[52px] min-h-[52px] flex-none border-b border-line bg-surface;
     container-type: inline-size;
     container-name: wb-header;
   }
 
+  .wb-header-inner {
+    @apply grid h-full w-full min-w-0 items-center gap-3 px-4;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas: "left center right";
+  }
+
+  .wb-header-left {
+    grid-area: left;
+    @apply flex min-w-0 max-w-full items-center gap-2 justify-self-start;
+  }
+
+  .wb-header-right {
+    grid-area: right;
+    @apply flex min-w-0 max-w-full items-center justify-end gap-2 justify-self-end;
+  }
+
   .wb-canvas-title-wrap {
-    @apply relative inline-flex max-w-[280px] shrink-0 items-center;
+    @apply relative inline-flex min-w-0 max-w-[280px] shrink items-center;
   }
 
   .wb-route-identity {
-    @apply inline-flex h-7 max-w-[260px] shrink-0 items-center gap-1.5 truncate rounded-[var(--radius-control)] border border-line bg-paper px-2.5 text-[12.5px] font-semibold text-ink;
+    @apply inline-flex h-7 min-w-0 max-w-[260px] shrink items-center gap-1.5 truncate rounded-[var(--radius-control)] border border-line bg-paper px-2.5 text-[12.5px] font-semibold text-ink;
   }
 
   .wb-canvas-title-pill {
-    @apply inline-flex h-7 max-w-[260px] items-center truncate rounded-[var(--radius-control)] border border-line bg-paper px-2.5 text-[12.5px] font-medium text-ink;
+    @apply inline-flex h-7 min-w-0 max-w-[260px] shrink items-center truncate rounded-[var(--radius-control)] border border-line bg-paper px-2.5 text-[12.5px] font-medium text-ink;
   }
 
   .wb-canvas-title-pill.is-editable {
-    @apply max-w-[280px] gap-0 overflow-visible px-0 transition-colors duration-150 hover:border-line-strong hover:bg-wash/75;
+    @apply max-w-full gap-0 overflow-visible px-0 transition-colors duration-150 hover:border-line-strong hover:bg-wash/75;
   }
 
   .wb-canvas-title-pill.is-menu-open {
@@ -251,7 +267,7 @@
   }
 
   .wb-canvas-title-input {
-    @apply h-7 w-[240px] max-w-[280px] rounded-[var(--radius-control)] border border-botanical bg-surface px-2.5 text-[12.5px] font-medium text-ink outline-none ring-2 ring-botanical/20;
+    @apply h-7 w-[240px] max-w-full rounded-[var(--radius-control)] border border-botanical bg-surface px-2.5 text-[12.5px] font-medium text-ink outline-none ring-2 ring-botanical/20;
   }
 
   .wb-canvas-title-input.is-invalid {
@@ -271,11 +287,11 @@
   }
 
   .wb-workspace-chip-wrap {
-    @apply relative inline-flex shrink-0 items-center;
+    @apply relative inline-flex min-w-0 shrink items-center;
   }
 
   .wb-workspace-chip {
-    @apply inline-flex h-7 max-w-[210px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/65 px-2 text-[12px] font-medium text-botanical-hover transition-colors duration-150 hover:border-botanical/50 hover:bg-botanical-tint active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+    @apply inline-flex h-7 min-w-0 max-w-[210px] shrink cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint/65 px-2 text-[12px] font-medium text-botanical-hover transition-colors duration-150 hover:border-botanical/50 hover:bg-botanical-tint active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
 
   .wb-workspace-chip.is-unbound {
@@ -303,7 +319,8 @@
   }
 
   .wb-tabs {
-    @apply mx-auto flex shrink-0 items-center gap-1 overflow-visible;
+    grid-area: center;
+    @apply flex shrink-0 items-center gap-1 justify-self-center overflow-visible;
   }
 
   .wb-mode-segment {
@@ -339,7 +356,7 @@
   }
 
   .wb-session-identity {
-    @apply flex min-w-0 shrink-0 items-center gap-2;
+    @apply flex min-w-0 max-w-full shrink items-center gap-2;
   }
 
   .wb-session-workspace-chip {
@@ -347,7 +364,7 @@
   }
 
   .wb-session-pack-pill {
-    @apply inline-flex h-7 max-w-[230px] shrink-0 items-center truncate whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-wash px-2.5 font-mono text-[11px] font-medium text-ink-muted;
+    @apply inline-flex h-7 min-w-0 max-w-[230px] shrink items-center truncate whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-wash px-2.5 font-mono text-[11px] font-medium text-ink-muted;
   }
 
   .wb-session-index-pill {
@@ -1838,7 +1855,7 @@
   }
 
   .wb-status {
-    @apply ml-auto flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-[11px] tabular-nums text-ink-faint;
+    @apply flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap font-mono text-[11px] tabular-nums text-ink-faint;
   }
 
   .wb-theme-switcher {
@@ -1909,7 +1926,7 @@
   }
 
   .wb-agent-activity-pill {
-    @apply ml-auto inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-semibold text-botanical transition-colors hover:bg-botanical hover:text-on-botanical;
+    @apply inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-botanical-line bg-botanical-tint px-2.5 text-[11.5px] font-semibold text-botanical transition-colors hover:bg-botanical hover:text-on-botanical;
   }
 
   .wb-agent-activity-pill.is-attention {
@@ -7113,132 +7130,18 @@
     @apply m-0 pl-6 text-[11.5px] leading-snug text-ink-muted;
   }
 
-  /* ── Narrow Desktop Responsive Header & Canvas Toolbar (#F3: 1100px / 820px shell) ─ */
-  @media (max-width: 1280px) {
-    .wb-header {
-      gap: 6px;
-      padding-left: 10px;
-      padding-right: 10px;
-    }
-
-    .wb-header .wb-status {
-      display: none;
-    }
-
-    .wb-header .wb-theme-label {
-      display: none;
-    }
-
-    .wb-header .wb-theme-btn {
-      min-width: 24px;
-      min-height: 24px;
-      padding: 0;
-      gap: 0;
-    }
-
-    .wb-header .wb-tab {
-      padding-left: 8px;
-      padding-right: 8px;
-    }
-
-    .wb-header .wb-mode-tab {
-      padding-left: 8px;
-      padding-right: 8px;
-    }
-
-    .wb-header .wb-canvas-title-wrap {
-      max-width: 164px;
-      min-width: 0;
-      flex-shrink: 1;
-    }
-
-    .wb-header .wb-canvas-title-pill,
-    .wb-header .wb-canvas-title-pill.is-editable {
-      max-width: 100%;
-      min-width: 0;
-    }
-
-    .wb-header .wb-workspace-chip-wrap {
-      max-width: 148px;
-      min-width: 0;
-      flex-shrink: 1;
-    }
-
-    .wb-header .wb-workspace-chip {
-      max-width: 100%;
-      min-width: 0;
-      flex-shrink: 1;
-    }
-
-    .wb-header .wb-session-identity {
-      max-width: 300px;
-      min-width: 0;
-      flex-shrink: 1;
-      gap: 6px;
-    }
-
-    .wb-header .wb-session-workspace-chip {
-      max-width: 152px;
-      min-width: 0;
-      flex-shrink: 1;
-    }
-
-    .wb-header .wb-session-pack-pill {
-      max-width: 136px;
-      min-width: 0;
-      flex-shrink: 1;
-    }
-
-    .wb-header .wb-header-tutorial-btn {
-      padding-left: 8px;
-      padding-right: 8px;
-    }
-
-    .wb-canvas-toolbar {
-      gap: 4px;
-      padding-left: 10px;
-      padding-right: 10px;
-    }
-
-    .wb-canvas-toolbar .wb-toolbar-channel-group {
-      flex-wrap: wrap;
-      min-width: 0;
-      max-width: 100%;
-      gap: 4px;
-    }
-
-    .wb-canvas-toolbar .wb-dm-trigger {
-      max-width: 175px;
-      min-width: 0;
-      padding-left: 7px;
-      padding-right: 7px;
-      gap: 4px;
-    }
-
-    .wb-canvas-toolbar .wb-dm-trigger-label {
-      max-width: 96px;
-    }
-
-    .wb-canvas-toolbar .wb-qt-trigger {
-      padding-left: 7px;
-      padding-right: 7px;
-      gap: 4px;
-    }
-
-    .wb-canvas-toolbar .wb-channel-picker {
-      min-width: 0;
-      max-width: 175px;
-    }
-
-    .wb-canvas-toolbar .wb-channel-trigger {
-      max-width: 175px;
-      min-width: 0;
-      padding-left: 7px;
-      padding-right: 7px;
-    }
-  }
-
+  /* ── Container-Driven Responsive Header & Canvas Toolbar (ADR-0026 T1) ─── */
   @container wb-header (max-width: 1020px) {
+    .wb-header-inner {
+      gap: 8px;
+      padding-inline: 10px;
+    }
+
+    .wb-header-left,
+    .wb-header-right {
+      gap: 6px;
+    }
+
     .wb-status {
       display: none;
     }
@@ -7262,45 +7165,35 @@
 
     .wb-canvas-title-wrap {
       max-width: 164px;
-      min-width: 0;
-      flex-shrink: 1;
     }
 
-    .wb-canvas-title-pill,
+    .wb-canvas-title-pill {
+      max-width: 164px;
+    }
+
     .wb-canvas-title-pill.is-editable {
       max-width: 100%;
-      min-width: 0;
     }
 
     .wb-workspace-chip-wrap {
-      max-width: 148px;
-      min-width: 0;
-      flex-shrink: 1;
+      max-width: 152px;
     }
 
     .wb-workspace-chip {
       max-width: 100%;
-      min-width: 0;
-      flex-shrink: 1;
     }
 
     .wb-session-identity {
       max-width: 300px;
-      min-width: 0;
-      flex-shrink: 1;
       gap: 6px;
     }
 
     .wb-session-workspace-chip {
       max-width: 152px;
-      min-width: 0;
-      flex-shrink: 1;
     }
 
     .wb-session-pack-pill {
       max-width: 136px;
-      min-width: 0;
-      flex-shrink: 1;
     }
 
     .wb-header-tutorial-btn {
@@ -7310,6 +7203,12 @@
   }
 
   @container wb-header (max-width: 780px) {
+    .wb-header-inner {
+      gap: 6px;
+      padding-inline: 10px;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+
     .wb-tab-kbd {
       display: none;
     }
@@ -7321,7 +7220,15 @@
     }
 
     .wb-canvas-title-wrap {
-      max-width: 128px;
+      max-width: 132px;
+    }
+
+    .wb-canvas-title-pill {
+      max-width: 132px;
+    }
+
+    .wb-canvas-title-pill.is-editable {
+      max-width: 100%;
     }
 
     .wb-workspace-chip-wrap {
@@ -7330,6 +7237,10 @@
 
     .wb-session-identity {
       max-width: 220px;
+    }
+
+    .wb-session-workspace-chip {
+      max-width: 118px;
     }
 
     .wb-session-pack-pill {
