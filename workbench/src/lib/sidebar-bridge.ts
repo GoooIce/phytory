@@ -25,6 +25,7 @@ import { rememberCanvasWorkspace, resolveCanvasWorkspaceBinding } from './canvas
 import { getDomainExtensions, subscribeDomainExtensions } from './domain-extensions.ts';
 import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
 import {
+  deriveDegradedDesktopPacks,
   readSharedDesktopPacksState,
   subscribeSharedDesktopPacksHealth,
 } from './settings-slices/desktop-packs-slice.ts';
@@ -65,6 +66,7 @@ export interface DomainPackHealthSummary {
 export interface OpenWorkspaceInitDialogOptions {
   mode?: 'onboarding' | 'bind';
   reason?: string;
+  preserveActiveCanvasBinding?: boolean;
 }
 
 export interface WorkbenchModeSnapshot {
@@ -220,17 +222,23 @@ export function readDomainPackHealth(): DomainPackHealthSummary {
   const missingSlots = new Set<string>();
 
   const desktop = readSharedDesktopPacksState();
+  const desktopPacksById = new Map(
+    desktop.packs
+      .filter((pack) => typeof pack.packId === 'string' && pack.packId.trim() !== '')
+      .map((pack) => [pack.packId.trim(), pack] as const),
+  );
+  for (const item of deriveDegradedDesktopPacks(desktop.packs, desktop.banners)) {
+    const packId = typeof item.packId === 'string' ? item.packId.trim() : '';
+    if (!packId) continue;
+    // Pure `data_missing` is counted under missingDatasetCount unless sidecar is also degraded.
+    if (item.label === 'data_missing' && desktopPacksById.get(packId)?.sidecarStatus !== 'degraded') {
+      continue;
+    }
+    degradedPackIds.add(packId);
+  }
   for (const pack of desktop.packs) {
     const packId = typeof pack.packId === 'string' ? pack.packId.trim() : '';
     if (!packId) continue;
-    if (
-      pack.status === 'incompatible_disabled'
-      || pack.status === 'data_mismatch'
-      || pack.status === 'circuit_open'
-      || pack.sidecarStatus === 'degraded'
-    ) {
-      degradedPackIds.add(packId);
-    }
     if (pack.status === 'data_missing' || pack.enabled !== false) {
       let addedPackSlot = false;
       for (const req of pack.dataRequirements ?? []) {
@@ -245,11 +253,6 @@ export function readDomainPackHealth(): DomainPackHealthSummary {
       if (pack.status === 'data_missing' && !addedPackSlot) {
         missingSlots.add(`${packId}:__missing__`);
       }
-    }
-  }
-  for (const banner of desktop.banners) {
-    if (banner?.code === 'optional_data_mismatch' && typeof banner.packId === 'string' && banner.packId.trim() !== '') {
-      degradedPackIds.add(banner.packId.trim());
     }
   }
 
@@ -312,6 +315,7 @@ export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions
     reason: typeof options?.reason === 'string' && options.reason.trim() !== ''
       ? options.reason.trim()
       : defaultReason,
+    preserveActiveCanvasBinding: options?.preserveActiveCanvasBinding ?? true,
   });
   return useWorkbench.getState().workspaceInitPrompt !== null;
 }

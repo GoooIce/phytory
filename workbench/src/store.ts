@@ -140,13 +140,15 @@ import { listCanvasExecutions, stopCanvasTurnForDeletion } from './lib/canvas-tu
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
 import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
 import { hydrateSessionAssociationsFromHost, readSessionAssociationViews } from './lib/session-associations.ts';
-import { defaultMaterialsHost } from './lib/host-bridge.ts';
+import { defaultMaterialsHost, hasMaterialsHostBridge } from './lib/host-bridge.ts';
 import {
+  getDefaultWorkspaceId,
   hydrateCanvasWorkspaceBindingsFromHost,
   hydrateWorkspaceOnboardingFromHost,
   inheritedCanvasWorkspace,
   readHostWorkspacesState,
   rememberCanvasWorkspace,
+  resolveAvailableDefaultWorkspaceId,
   syncDefaultWorkspaceFromItems,
 } from './lib/canvas-workspace-selection.ts';
 import type {
@@ -411,6 +413,7 @@ export interface WorkbenchState {
     reason: string;
     pendingText?: string;
     sourceNodeId?: string;
+    preserveActiveCanvasBinding?: boolean;
   } | null;
 
   setCanvasLens: (lens: CanvasLens) => void;
@@ -448,6 +451,7 @@ export interface WorkbenchState {
     reason: string;
     pendingText?: string;
     sourceNodeId?: string;
+    preserveActiveCanvasBinding?: boolean;
   }) => void;
   closeWorkspaceInitPrompt: () => void;
 
@@ -730,6 +734,8 @@ function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverri
 }
 
 const SESSION_MODE_WORKSPACE_KEY = 'phytory.session-mode-workspace.v1';
+let workspaceScopeExplicitlySet = false;
+let hydrateWorkspaceUnsub: (() => void) | null = null;
 
 function normalizeOptionalId(value: string | null | undefined): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
@@ -803,7 +809,28 @@ function activeProjectTitleMeta(
 
 export function createWorkbenchStore() {
   const { toastTimers, clearToastEntry, clearAllToastEntries } = createToastTimerRegistry();
-  const store = create<WorkbenchState>()((set, get) => ({
+  const store = create<WorkbenchState>()((set, get) => {
+    const applyWorkspaceScopeTransition = (workspaceId: string | null | undefined): void => {
+      const normalizedWorkspaceId = normalizeOptionalId(workspaceId);
+      const normalizedFilter = normalizedWorkspaceId ?? '';
+      workspaceScopeExplicitlySet = true;
+      persistSessionModeWorkspace(normalizedWorkspaceId);
+      set((state) => (
+        state.sessionModeWorkspaceId === normalizedWorkspaceId
+        && state.sidebarWorkspaceFilter === normalizedFilter
+          ? state
+          : {
+              sessionModeWorkspaceId: normalizedWorkspaceId,
+              sidebarWorkspaceFilter: normalizedFilter,
+            }
+      ));
+      defaultPresentationModeStore.reconcileContext({
+        route: get().route,
+        workspaceId: normalizedWorkspaceId,
+      });
+    };
+
+    return {
   ready: false,
   error: null,
   projectRecovery: null,
@@ -1431,8 +1458,10 @@ export function createWorkbenchStore() {
 
     let nextWorkspaceId: string | null;
     if (options?.explicitUnbound === true) {
+      workspaceScopeExplicitlySet = true;
       nextWorkspaceId = null;
     } else if (hasExplicitWorkspace) {
+      workspaceScopeExplicitlySet = true;
       nextWorkspaceId = normalizeOptionalId(options?.workspaceId);
     } else if (explicitSessionId !== null) {
       nextWorkspaceId = resolveWorkspaceIdForSession(explicitSessionId)
@@ -1481,27 +1510,14 @@ export function createWorkbenchStore() {
     });
   },
   setSessionModeWorkspace: (workspaceId) => {
-    const normalized = normalizeOptionalId(workspaceId);
-    const nextFilter = normalized ?? '';
-    persistSessionModeWorkspace(normalized);
-    set((state) => (
-      state.sessionModeWorkspaceId === normalized && state.sidebarWorkspaceFilter === nextFilter
-        ? state
-        : {
-            sessionModeWorkspaceId: normalized,
-            sidebarWorkspaceFilter: nextFilter,
-          }
-    ));
-    defaultPresentationModeStore.reconcileContext({
-      route: get().route,
-      workspaceId: normalized,
-    });
+    applyWorkspaceScopeTransition(workspaceId);
   },
   setSessionModeSession: (sessionId) => {
     const normalized = normalizeOptionalId(sessionId);
     const ownedWorkspaceId = resolveWorkspaceIdForSession(normalized);
     const prevWorkspaceId = get().sessionModeWorkspaceId;
     if (ownedWorkspaceId !== null) {
+      workspaceScopeExplicitlySet = true;
       persistSessionModeWorkspace(ownedWorkspaceId);
     }
     set((state) => {
@@ -1529,21 +1545,7 @@ export function createWorkbenchStore() {
     }
   },
   setSidebarWorkspaceFilter: (workspaceId) => {
-    const normalized = typeof workspaceId === 'string' ? workspaceId.trim() : '';
-    const nextWorkspaceId = normalized || null;
-    persistSessionModeWorkspace(nextWorkspaceId);
-    set((state) => (
-      state.sidebarWorkspaceFilter === normalized && state.sessionModeWorkspaceId === nextWorkspaceId
-        ? state
-        : {
-            sidebarWorkspaceFilter: normalized,
-            sessionModeWorkspaceId: nextWorkspaceId,
-          }
-    ));
-    defaultPresentationModeStore.reconcileContext({
-      route: get().route,
-      workspaceId: nextWorkspaceId,
-    });
+    applyWorkspaceScopeTransition(workspaceId);
   },
   select: (id, additive = false) => {
     const state = get();
@@ -3430,7 +3432,8 @@ export function createWorkbenchStore() {
       return false;
     }
   },
-  }));
+    };
+  });
 
   const pristineInitialState: WorkbenchState = { ...store.getInitialState() };
 
@@ -3610,12 +3613,83 @@ export function hydrateWorkbench(): Promise<void> {
       zoomTier: computeNextZoomTier(parsed.slice.zoomTier, parsed.slice.viewport.zoom),
       restoredViewport: parsed.restoredViewport,
     });
-    await Promise.allSettled([
+    const [, , , onboardingResult] = await Promise.allSettled([
       hydrateDomainExtensionsFromHost(),
       hydrateSessionAssociationsFromHost(),
       hydrateCanvasWorkspaceBindingsFromHost(),
       hydrateWorkspaceOnboardingFromHost(),
     ]);
+    const hydratedDefaultWs = onboardingResult.status === 'fulfilled'
+      ? normalizeOptionalId(onboardingResult.value.defaultWorkspaceId)
+      : normalizeOptionalId(getDefaultWorkspaceId());
+    const applyHydratedDefaultWorkspaceScope = (
+      items: ReadonlyArray<{ workspaceId: string }> | null,
+    ): void => {
+      if (workspaceScopeExplicitlySet || useWorkbench.getState().sidebarWorkspaceFilter !== '') return;
+      const resolvedId = items !== null
+        ? normalizeOptionalId(resolveAvailableDefaultWorkspaceId(items).workspaceId)
+        : hydratedDefaultWs;
+      if (!resolvedId) return;
+      useWorkbench.setState((state) => (
+        state.sidebarWorkspaceFilter !== ''
+          ? state
+          : {
+              sidebarWorkspaceFilter: resolvedId,
+              sessionModeWorkspaceId: resolvedId,
+            }
+      ));
+      const updated = useWorkbench.getState();
+      defaultPresentationModeStore.reconcileContext({
+        route: updated.route,
+        workspaceId: updated.sessionModeWorkspaceId,
+      });
+    };
+    if (hydratedDefaultWs && !workspaceScopeExplicitlySet && useWorkbench.getState().sidebarWorkspaceFilter === '') {
+      if (hasMaterialsHostBridge()) {
+        const wsState = readHostWorkspacesState(defaultMaterialsHost);
+        if (wsState?.phase === 'ready') {
+          applyHydratedDefaultWorkspaceScope(wsState.items);
+        } else if (wsState?.phase === 'loading') {
+          let settled = false;
+          let unsubscribe: (() => void) | undefined;
+          const finishIfReady = () => {
+            if (settled) return;
+            if (workspaceScopeExplicitlySet || useWorkbench.getState().sidebarWorkspaceFilter !== '') {
+              settled = true;
+              unsubscribe?.();
+              if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
+              return;
+            }
+            const latest = readHostWorkspacesState(defaultMaterialsHost);
+            if (!latest || latest.phase === 'error' || latest.phase === 'unavailable') {
+              settled = true;
+              unsubscribe?.();
+              if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
+              return;
+            }
+            if (latest.phase === 'ready') {
+              settled = true;
+              unsubscribe?.();
+              if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
+              applyHydratedDefaultWorkspaceScope(latest.items);
+            }
+          };
+          const rawUnsub = defaultMaterialsHost.subscribeWorkspaces(finishIfReady);
+          unsubscribe = typeof rawUnsub === 'function' ? rawUnsub : undefined;
+          if (unsubscribe) {
+            hydrateWorkspaceUnsub?.();
+            hydrateWorkspaceUnsub = unsubscribe;
+          }
+          if (settled) {
+            unsubscribe?.();
+          } else {
+            finishIfReady();
+          }
+        }
+      } else {
+        applyHydratedDefaultWorkspaceScope(null);
+      }
+    }
     try {
       const [loaded, projects] = await Promise.all([
         loadWorkbenchGraph(),
@@ -3929,6 +4003,10 @@ export function resetWorkbenchStore(overrides?: Partial<WorkbenchState>): void {
   }
   persistenceDisposers = [];
   persistenceStarted = false;
+  hydration = null;
+  workspaceScopeExplicitlySet = false;
+  hydrateWorkspaceUnsub?.();
+  hydrateWorkspaceUnsub = null;
   loadedDecoded = null;
   sessionIdsInFlight.clear();
   browserReadingSnapshot = null;
