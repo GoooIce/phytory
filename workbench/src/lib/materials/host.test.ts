@@ -570,7 +570,7 @@ test('multi-step Reference Source lifecycle runs end-to-end against createInMemo
       source: 'project',
       projectId: 'p-life',
       readOnly: false,
-      presentation: false,
+      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       nodes: [hydratedDocx, graph.nodes[1]],

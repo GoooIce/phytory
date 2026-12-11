@@ -14,7 +14,7 @@ beforeEach(() => {
     { id: 'other', data: { question: '另一分支问题', response: '另一分支完整回答' } },
   ], edges: [] })!;
   useWorkbench.setState({ ready: true, source: 'project', projectId: 'p', projectName: '研究',
-    readOnly: false, presentation: false, switchingProject: false, projectRecovery: null,
+    readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: null,
     nodes: graph.nodes, edges: graph.edges, history: emptyHistory(), revision: 0 });
   const draft = prepareCanvasDraft({ projectId: 'p', requestId: 'draft', intent: 'branch', sourceNodeIds: ['parent'],
     nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',

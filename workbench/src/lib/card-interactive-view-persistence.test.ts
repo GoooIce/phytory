@@ -414,7 +414,7 @@ test('updating cardInteractiveView on a completed Thought Node does not mutate r
     nodes: [upstream, downCarry, downCite, workItem],
     edges,
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
   });
 

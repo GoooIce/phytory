@@ -240,7 +240,7 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           projectId: 'proj-handoff',
           projectName: '性能分析｜主画布',
@@ -326,10 +326,10 @@ const harnessPromise = (async () => {
 
         // Read-only / presentation / switching / missing-project guards
         const guardCases = [
-          ['readOnly', { readOnly: true, presentation: false, switchingProject: false, source: 'project', projectId: 'proj-handoff' }],
-          ['presentation', { readOnly: false, presentation: true, switchingProject: false, source: 'project', projectId: 'proj-handoff' }],
-          ['switchingProject', { readOnly: false, presentation: false, switchingProject: true, source: 'project', projectId: 'proj-handoff' }],
-          ['noProject', { readOnly: false, presentation: false, switchingProject: false, source: 'corpus', projectId: null }],
+          ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, source: 'project', projectId: 'proj-handoff' }],
+          ['presentation', { readOnly: false, recordPresentation: true, switchingProject: false, source: 'project', projectId: 'proj-handoff' }],
+          ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, source: 'project', projectId: 'proj-handoff' }],
+          ['noProject', { readOnly: false, recordPresentation: false, switchingProject: false, source: 'corpus', projectId: null }],
         ];
         const guardResults = {};
         for (const [label, patch] of guardCases) {
@@ -373,7 +373,7 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           projectId: 'proj-turns',
           projectName: '会话互导测试画布',
@@ -435,10 +435,10 @@ const harnessPromise = (async () => {
         );
 
         const guardCases = [
-          ['readOnly', { readOnly: true, presentation: false, switchingProject: false, source: 'project', projectId: 'proj-turns' }],
-          ['presentation', { readOnly: false, presentation: true, switchingProject: false, source: 'project', projectId: 'proj-turns' }],
-          ['switchingProject', { readOnly: false, presentation: false, switchingProject: true, source: 'project', projectId: 'proj-turns' }],
-          ['noProject', { readOnly: false, presentation: false, switchingProject: false, source: 'corpus', projectId: null }],
+          ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, source: 'project', projectId: 'proj-turns' }],
+          ['presentation', { readOnly: false, recordPresentation: true, switchingProject: false, source: 'project', projectId: 'proj-turns' }],
+          ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, source: 'project', projectId: 'proj-turns' }],
+          ['noProject', { readOnly: false, recordPresentation: false, switchingProject: false, source: 'corpus', projectId: null }],
         ];
         const guardResults = {};
         for (const [label, patch] of guardCases) {
@@ -529,7 +529,7 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           projectId: 'proj-canvas-1',
           projectName: 'Canvas Primary',
@@ -600,14 +600,14 @@ const harnessPromise = (async () => {
 
         // 6. Blocked states: archived, readOnly, presentation, switchingProject
         const blockedStates = {};
-        useWorkbench.setState({ route: 'canvas', readOnly: false, presentation: false, switchingProject: false });
+        useWorkbench.setState({ route: 'canvas', readOnly: false, recordPresentation: false, switchingProject: false });
         const rArch = continueNodeInSessionMode('t-archived');
         blockedStates.archived = { ok: rArch.ok, reason: rArch.reason, routeAfter: useWorkbench.getState().route };
 
         for (const [label, patch] of [
-          ['readOnly', { readOnly: true, presentation: false, switchingProject: false }],
-          ['presentation', { readOnly: false, presentation: true, switchingProject: false }],
-          ['switchingProject', { readOnly: false, presentation: false, switchingProject: true }],
+          ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false }],
+          ['presentation', { readOnly: false, recordPresentation: true, switchingProject: false }],
+          ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true }],
         ]) {
           useWorkbench.setState({ route: 'canvas', ...patch });
           const r = continueNodeInSessionMode('t-dsh');
@@ -672,7 +672,7 @@ const harnessPromise = (async () => {
             ready: true,
             source: 'project',
             readOnly: false,
-            presentation: false,
+            recordPresentation: false,
             switchingProject: false,
             projectId: 'proj-ui',
             projectName: 'UI 集成画布',
@@ -742,7 +742,7 @@ const harnessPromise = (async () => {
           const renderMenuFor = (nodeId, wbPatch = {}) => {
             useWorkbench.setState({
               readOnly: false,
-              presentation: false,
+              recordPresentation: false,
               switchingProject: false,
               menu: { kind: 'node', x: 100, y: 100, nodeId },
               ...wbPatch,
@@ -755,7 +755,7 @@ const harnessPromise = (async () => {
           const renderDrawerFor = (nodeId, wbPatch = {}) => {
             useWorkbench.setState({
               readOnly: false,
-              presentation: false,
+              recordPresentation: false,
               switchingProject: false,
               ...wbPatch,
             });
@@ -1033,7 +1033,7 @@ test('session-canvas-handoff supports injected workbenchStore and stageStore por
 
   let fakeState = {
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     source: 'project' as const,
     projectId: 'proj-injected',

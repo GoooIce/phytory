@@ -229,7 +229,7 @@ const harnessPromise = (async () => {
             edges: [],
             history: emptyHistory(),
             readOnly: false,
-            presentation: false,
+            recordPresentation: false,
             switchingProject: false,
           });
 

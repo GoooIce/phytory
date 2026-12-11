@@ -76,7 +76,7 @@ test('Phytory Skills discovery and canvas inline draft execution never touch /ap
     projectId: 'proj-ledger-iso',
     projectName: '账本隔离测试画布',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,

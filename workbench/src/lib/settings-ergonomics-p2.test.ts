@@ -283,7 +283,7 @@ const harnessPromise = (async () => {
             projectName: '不应该出现在设置顶栏的画布名',
             readOnly: false,
             tutorialActive: false,
-            presentation: false,
+            recordPresentation: false,
             nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Q', response: 'A' } }],
             edges: [],
             history: emptyHistory(),
@@ -544,7 +544,7 @@ const harnessPromise = (async () => {
 
         const thoughtMenuNoReplayHtml = withWorkbenchPatch({
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',
@@ -556,7 +556,7 @@ const harnessPromise = (async () => {
 
         const thoughtMenuWithReplayHtml = withWorkbenchPatch({
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',
@@ -568,7 +568,7 @@ const harnessPromise = (async () => {
 
         const drawerHtml = withWorkbenchPatch({
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',

@@ -17,6 +17,7 @@ import {
   isPresentationActiveForContext,
 } from './isolated-panel-coordinator.ts';
 import { sessionLabel } from './session-label.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 import {
   sessionTurnRegistry,
   type SidebarSessionActivityStatus,
@@ -308,7 +309,7 @@ export function subscribeDomainPackHealth(listener: () => void): () => void {
 /** Open the dual-platform WorkspaceInitDialog from the sidebar switcher without touching the current route. */
 export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions): boolean {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject) return false;
+  if (!canWriteGraph(state, 'graph-edit').ok) return false;
   const mode = options?.mode ?? 'onboarding';
   const defaultReason = state.locale === 'en'
     ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and reports.'

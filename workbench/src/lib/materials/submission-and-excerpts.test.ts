@@ -129,7 +129,7 @@ beforeEach(() => {
     projectId: 'p-submit',
     projectName: '提交测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],

@@ -520,7 +520,7 @@ const harnessPromise = (async () => {
             projectName: '延迟突增排查｜根因定位',
             readOnly: false,
             tutorialActive: false,
-            presentation: false,
+            recordPresentation: false,
             locale: 'zh',
             nodes: [],
             edges: [],

@@ -450,7 +450,7 @@ test('Slice 3: fresh isolated WorkbenchStore instance reconciles branchParentNod
       source: 'project',
       projectId: 'iso-p',
       readOnly: false,
-      presentation: false,
+      recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
       nodes: decoded.nodes,

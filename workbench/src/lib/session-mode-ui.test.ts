@@ -161,7 +161,7 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           route: 'session',
           locale: 'zh',
@@ -1066,7 +1066,7 @@ const harnessPromise = (async () => {
           // WorkbenchApp shell reflects data-stage-presentation="on" while keeping Canvas presentation="off"
           const presentationAppShellHtml = renderAppShell({
             route: 'session',
-            presentation: false,
+            recordPresentation: false,
             sessionModeWorkspaceId: wsT3,
             sessionModeSessionId: 'sess-t3',
           });

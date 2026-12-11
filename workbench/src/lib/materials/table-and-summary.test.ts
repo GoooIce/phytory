@@ -84,7 +84,7 @@ beforeEach(() => {
     projectId: 'p-m2',
     projectName: 'M2 测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],

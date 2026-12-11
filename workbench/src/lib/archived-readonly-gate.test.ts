@@ -3242,6 +3242,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
       import { WorkspaceConventionDialog } from '../canvas/WorkspaceConventionDialog.tsx';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import { useSessionStageStore } from '../lib/session-stage-store.ts';
+      import { sessionTurnRegistry } from '../lib/session-turn-registry.ts';
       import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
       import { ThoughtEdgeView } from '../canvas/ThoughtEdgeView.tsx';
       import { NodePorts } from '../canvas/NodePorts.tsx';
@@ -3468,9 +3469,11 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
                 portalTarget: {} as HTMLElement,
                 onClose: () => {},
               }));
-              sessionsHtml[c.key] = renderToString(React.createElement(SessionModeRoute, {
-                initialSessionLog: sessionLogText,
-              }));
+              sessionTurnRegistry.seedSessionSnapshot('sess-ssr', {
+                workspaceId: 'ws-s2',
+                logText: sessionLogText,
+              });
+              sessionsHtml[c.key] = renderToString(React.createElement(SessionModeRoute));
               settingsHtml[c.key] = renderToString(React.createElement(SettingsRoute));
               edgeHtml[c.key] = renderToString(React.createElement(
                 ReactFlowProvider,
@@ -3524,6 +3527,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
             Object.assign(collabInit, prevCollab);
             stageInit.byWorkspace = prevStageByWorkspace;
             useSessionStageStore.getState().reset();
+            sessionTurnRegistry.reset();
           }
         }
 

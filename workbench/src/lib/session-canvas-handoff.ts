@@ -1089,7 +1089,7 @@ export function sendReportCardToCanvas(
   if (state.readOnly) {
     return { ok: false, reason: 'read-only', message: '当前画布为只读模式，无法发送到画布。' };
   }
-  if (state.presentation) {
+  if (state.recordPresentation) {
     return { ok: false, reason: 'presentation', message: '当前处于演示模式，无法发送到画布。' };
   }
   if (state.switchingProject) {
@@ -1227,7 +1227,7 @@ export function sendSessionTurnToCanvas(
   if (state.readOnly) {
     return { ok: false, reason: 'read-only', message: '当前画布为只读模式，无法发送到画布。' };
   }
-  if (state.presentation) {
+  if (state.recordPresentation) {
     return { ok: false, reason: 'presentation', message: '当前处于演示模式，无法发送到画布。' };
   }
   if (state.switchingProject) {
@@ -1412,7 +1412,7 @@ export function continueNodeInSessionMode(
       workspaceId: targetWorkspaceId,
     };
   }
-  if (state.presentation) {
+  if (state.recordPresentation) {
     return {
       ok: false,
       reason: 'presentation',
@@ -1518,7 +1518,7 @@ export async function replayNodeViewInSessionMode(
       sessionId: null,
     };
   }
-  if (state.presentation) {
+  if (state.recordPresentation) {
     return {
       ok: false,
       reason: 'presentation',

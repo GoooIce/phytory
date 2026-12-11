@@ -60,6 +60,7 @@ import {
 import type { SessionTurn } from '../lib/session-turns.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 
 export interface SessionChatPaneProps {
@@ -344,14 +345,11 @@ export function SessionChatPane({
   const setAgentPreset = useWorkbench((state) => state.setAgentPreset);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
-  const readOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const writeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
   const domainExtensions = useDomainExtensions();
   const domainModes = useDomainModes();
-  const writeBlocked = readOnly || presentation || switchingProject;
 
   // Headless per-session turn state (Q6=A, Q7=A, Q9=A, Q10=A): survives unmounts & route/session switches.
   const turnSnap = useSessionTurnSnapshot(sessionId);

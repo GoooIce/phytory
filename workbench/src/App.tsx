@@ -335,7 +335,7 @@ export function WorkbenchApp() {
   const source = useWorkbench((state) => state.source);
   const projectName = useWorkbench((state) => state.projectName);
   const corpusId = useWorkbench((state) => state.corpusId);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const presentationRecordId = useWorkbench((state) => state.presentationRecordId);
   const paper = useWorkbench((state) => state.paper);
   const theme = useWorkbench((state) => state.theme);
@@ -547,12 +547,12 @@ export function WorkbenchApp() {
     <WorkbenchCopilotProvider>
     <div
       ref={shellRef}
-      className={`wb-shell${presentation ? ' is-presenting' : ''}${isStagePresenting ? ' is-stage-presenting' : ''}`}
+      className={`wb-shell${recordPresentation ? ' is-presenting' : ''}${isStagePresenting ? ' is-stage-presenting' : ''}`}
       data-workbench-shell=""
       data-paper={paper}
       data-theme={theme}
       data-workbench-theme={theme}
-      data-workbench-presentation={presentation ? 'on' : 'off'}
+      data-workbench-presentation={recordPresentation ? 'on' : 'off'}
       data-stage-presentation={isStagePresenting ? 'on' : 'off'}
       data-workbench-route={route}
       data-workbench-selected={selectedId ?? ''}
@@ -763,7 +763,7 @@ export function WorkbenchApp() {
             <span>{nodes.length} {labels.nodes} · {edges.length} {labels.edges}</span>
           </div>
         )}
-        {!presentation ? (
+        {!recordPresentation ? (
           <div
             className="wb-theme-switcher"
             role="group"
@@ -790,7 +790,7 @@ export function WorkbenchApp() {
             })}
           </div>
         ) : null}
-        {!presentation && !tutorialActive ? (
+        {!recordPresentation && !tutorialActive ? (
           <button
             type="button"
             className="wb-toolbar-btn wb-header-tutorial-btn"

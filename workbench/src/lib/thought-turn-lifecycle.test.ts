@@ -419,7 +419,7 @@ test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadRec
         });
       },
       onCancelQuestion: async () => {
-        envQa.graph.setActiveState({ presentation: true });
+        envQa.graph.setActiveState({ recordPresentation: true });
       },
     },
   });
@@ -446,13 +446,13 @@ test('Slice 6: syncDshTurnFromSession & Live Q&A extract turn-scoped toolReadRec
   assert.equal(envQa.graph.livePatches.length, patchesBeforeAnswer, 'archived mid-flight must block post-await live patch');
 
   // Pre-await presentation block on cancelLiveSessionQuestion
-  envQa.graph.setActiveState({ presentation: true });
+  envQa.graph.setActiveState({ recordPresentation: true });
   await assert.rejects(
     cancelLiveSessionQuestion('n-qa', 'k-1', 'call-2', { ports: envQa.ports }),
   );
   // Stop polling timer cleanly so Node event loop exits immediately
   envQa.graph.setActiveState({
-    presentation: false,
+    recordPresentation: false,
     nodes: envQa.graph.getActiveContext().nodes.map(n => n.id === 'n-qa' ? { ...n, data: { ...n.data, archived: false } } : n),
   });
   await cancelDshTurn('n-qa', { ports: envQa.ports });
@@ -853,7 +853,7 @@ test('Slice C: submitInlineCanvasDraft executes flush, statWorkspacePaths, and g
     projectId,
     projectName: 'Single Pass',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-sp',
@@ -1037,7 +1037,7 @@ test('Slice B/D: session-carry ancestor missing & unbound local-preview fail clo
     projectId,
     projectName: 'Carry Gate',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-anc',
@@ -1256,7 +1256,7 @@ test('Slice E: structured dispatch persists turn-scoped toolReadReceipt on reque
   const origReadLog = syncEnv.ports.host.readSessionLog.bind(syncEnv.ports.host);
   syncEnv.ports.host.readSessionLog = async (sid: string) => {
     const res = await origReadLog(sid);
-    syncEnv.graph.setActiveState({ presentation: true });
+    syncEnv.graph.setActiveState({ recordPresentation: true });
     return res;
   };
   const syncOutcome = await syncDshTurnFromSession('sync-node', { ports: syncEnv.ports });
@@ -1562,7 +1562,7 @@ test('Slice G (Bug 2): persistExecution & canvas-execution.ts block mid-flight a
     let refEnv: ReturnType<typeof createInMemoryTurnLifecycleEnv> | undefined;
     const { env, settle } = await setupQuestionJob(projectId, nodeId, 'sess-2d', {
       onAnswerQuestion: async () => {
-        refEnv!.graph.setActiveState({ presentation: true });
+        refEnv!.graph.setActiveState({ recordPresentation: true });
       },
     });
     refEnv = env;
@@ -1596,7 +1596,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       graph: { projectId, nodes: g.nodes, edges: g.edges },
       host: {
         onCreateSession: async () => {
-          refEnv!.graph.setActiveState({ presentation: true });
+          refEnv!.graph.setActiveState({ recordPresentation: true });
           return 'sess-3a-fresh';
         },
       },
@@ -1680,7 +1680,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       host: {
         onCreateSession: async () => 'sess-3c-create',
         onObserveSession: async () => {
-          createEnvRef!.graph.setActiveState({ presentation: true });
+          createEnvRef!.graph.setActiveState({ recordPresentation: true });
         },
       },
     });
@@ -1762,7 +1762,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
           onForkSession: async () => freshSid,
           onObserveSession: async () => {
             if (mode === 'presentation') {
-              forkEnvRef!.graph.setActiveState({ presentation: true });
+              forkEnvRef!.graph.setActiveState({ recordPresentation: true });
             } else {
               const cur = forkEnvRef!.graph.getActiveContext();
               forkEnvRef!.graph.setActiveState({
@@ -1810,7 +1810,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       graph: { projectId: 'proj-bug3c-cont', nodes: gCont.nodes, edges: gCont.edges },
       host: {
         onObserveSession: async () => {
-          contEnvRef!.graph.setActiveState({ presentation: true });
+          contEnvRef!.graph.setActiveState({ recordPresentation: true });
         },
       },
     });
@@ -1832,7 +1832,7 @@ test('Slice H (Bug 3): sendDshTurn enforces post-createSession, post-forkSession
       graph: { projectId: 'proj-bug3c-resume', nodes: gResume.nodes, edges: gResume.edges },
       host: {
         onObserveSession: async () => {
-          resEnvRef!.graph.setActiveState({ presentation: true });
+          resEnvRef!.graph.setActiveState({ recordPresentation: true });
         },
       },
     });
@@ -2664,7 +2664,7 @@ test('ADR-0022 Canvas Mode: executeDraftSubmitWithGates & sendDshTurn fail close
     projectId,
     projectName: '脱敏画布',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,
@@ -2918,7 +2918,7 @@ test('ADR-0022 Finding 2a: structured Canvas dispatch enforces redactionGate con
     projectId,
     projectName: '结构化脱敏画布',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,
@@ -3164,7 +3164,7 @@ test('ADR-0022 Finding 2b & 2c: queued follow-up excludes blocked raw media befo
     projectId,
     projectName: '排队脱敏画布',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,

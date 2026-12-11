@@ -11,6 +11,7 @@ import {
 } from '../lib/session-stage-store.ts';
 import type { SessionTurn } from '../lib/session-turns.ts';
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 import { SessionChatPane } from './SessionChatPane.tsx';
 import { WorkspaceReportStage } from './WorkspaceReportStage.tsx';
@@ -35,9 +36,7 @@ export function SessionModeRoute({
   const openWorkspaceInitPrompt = useWorkbench((state) => state.openWorkspaceInitPrompt);
   const notify = useWorkbench((state) => state.notify);
   const locale = useWorkbench((state) => state.locale);
-  const readOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const canSendToCanvas = useWorkbench((state) => canWriteGraph(state, 'graph-edit').ok);
   const canvasNodes = useWorkbench((state) => state.nodes);
   const lastCanvasHandoff = useSessionStageStore((state) => state.lastCanvasHandoff);
   const recordCanvasHandoff = useSessionStageStore((state) => state.recordCanvasHandoff);
@@ -60,7 +59,6 @@ export function SessionModeRoute({
   }, [stageWsKey]);
 
   const isEn = locale === 'en';
-  const canSendToCanvas = !readOnly && !presentation && !switchingProject;
 
   const openCanvasNode = useCallback((nodeId: string) => {
     enterCanvasMode();

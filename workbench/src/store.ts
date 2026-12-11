@@ -360,8 +360,6 @@ export interface WorkbenchState {
   agentRole: AgentRoleChoice | null;
   /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
   recordPresentation: boolean;
-  /** @deprecated Temporary compatibility alias mirrored to `recordPresentation` for untouched session files; removed during final integration. */
-  presentation: boolean;
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
   tutorialDone: boolean;
@@ -598,7 +596,6 @@ export interface WorkbenchState {
   setExecutionBudget: (budget: ExecutionBudget) => void;
   setAgentRole: (role: AgentRoleChoice | null) => void;
   setRecordPresentation: (on: boolean) => void;
-  setPresentation: (on: boolean) => void;
   startPresentation: (nodeId: string) => void;
   stopPresentation: () => void;
   setTutorialDone: (done: boolean) => void;
@@ -956,7 +953,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       executionBudget: settings.executionBudget,
       agentRole: settings.agentRole,
       recordPresentation: settings.recordPresentation,
-      presentation: settings.recordPresentation,
       presentationRecordId: null,
       tutorialDone: settings.tutorialDone,
       tutorialActive: false,
@@ -2791,18 +2787,13 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     saveRecordPresentation(recordPresentation);
     set({
       recordPresentation,
-      presentation: recordPresentation,
       ...(recordPresentation ? {} : { presentationRecordId: null }),
     });
-  },
-  setPresentation: (recordPresentation) => {
-    get().setRecordPresentation(recordPresentation);
   },
   startPresentation: (nodeId) => {
     saveRecordPresentation(true);
     set({
       recordPresentation: true,
-      presentation: true,
       presentationRecordId: nodeId,
       route: 'canvas',
       selectedId: nodeId,
@@ -2811,7 +2802,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   },
   stopPresentation: () => {
     saveRecordPresentation(false);
-    set({ recordPresentation: false, presentation: false, presentationRecordId: null });
+    set({ recordPresentation: false, presentationRecordId: null });
   },
   setTutorialDone: (tutorialDone) => {
     saveTutorialDone(tutorialDone);
@@ -3758,60 +3749,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   },
     };
   });
-
-  // Temporary Q17 compatibility shim: mirror `recordPresentation` <-> deprecated `presentation`
-  // so untouched sibling-owned session files compile and test cleanly until final integration.
-  const rawSetState = store.setState.bind(store);
-  const rawGetState = store.getState.bind(store);
-  const initialStateObj = store.getInitialState() as unknown as Record<string, unknown>;
-  Object.defineProperty(initialStateObj, 'presentation', {
-    enumerable: true,
-    configurable: true,
-    get() {
-      return Boolean((this as Record<string, unknown>).recordPresentation);
-    },
-    set(value: boolean) {
-      (this as Record<string, unknown>).recordPresentation = Boolean(value);
-    },
-  });
-  const mirrorRecordPresentation = (
-    partial: Partial<WorkbenchState> | WorkbenchState | ((state: WorkbenchState) => WorkbenchState | Partial<WorkbenchState>),
-  ): Partial<WorkbenchState> | WorkbenchState | ((state: WorkbenchState) => WorkbenchState | Partial<WorkbenchState>) => {
-    const syncObject = <T extends object>(obj: T, prev?: WorkbenchState): T => {
-      if (!obj || typeof obj !== 'object') return obj;
-      const rec = obj as Record<string, unknown>;
-      const hasCanon = Object.prototype.hasOwnProperty.call(rec, 'recordPresentation');
-      const hasAlias = Object.prototype.hasOwnProperty.call(rec, 'presentation');
-      if (hasCanon && !hasAlias) {
-        return { ...rec, presentation: Boolean(rec.recordPresentation) } as T;
-      }
-      if (hasAlias && !hasCanon) {
-        return { ...rec, recordPresentation: Boolean(rec.presentation) } as T;
-      }
-      if (hasCanon && hasAlias && prev) {
-        const canonVal = Boolean(rec.recordPresentation);
-        const aliasVal = Boolean(rec.presentation);
-        if (canonVal !== aliasVal) {
-          if (aliasVal !== Boolean(prev.presentation) && canonVal === Boolean(prev.recordPresentation)) {
-            return { ...rec, recordPresentation: aliasVal, presentation: aliasVal } as T;
-          }
-          return { ...rec, recordPresentation: canonVal, presentation: canonVal } as T;
-        }
-      }
-      return obj;
-    };
-    if (typeof partial === 'function') {
-      return (state: WorkbenchState) => syncObject(partial(state), state);
-    }
-    return syncObject(partial, rawGetState());
-  };
-  store.setState = ((partial: Parameters<typeof rawSetState>[0], replace?: Parameters<typeof rawSetState>[1]) => {
-    if (replace === true) {
-      rawSetState(mirrorRecordPresentation(partial) as WorkbenchState, true);
-    } else {
-      rawSetState(mirrorRecordPresentation(partial));
-    }
-  }) as typeof store.setState;
 
   function readLocalStorage(key: string): string | null {
     try {
