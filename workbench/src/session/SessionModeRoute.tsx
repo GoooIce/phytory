@@ -1,6 +1,5 @@
 import { useCallback, useEffect } from 'react';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import type { AgentApproval } from '../lib/host-turn-runtime.ts';
 import {
   usePresentationMode,
   type IsolatedPanelCanvasHandoffResult,
@@ -21,20 +20,11 @@ export interface SessionModeRouteProps {
   onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
   /** Optional override for turn-to-canvas handoff (defaults to `sendSessionTurnToCanvas`). */
   onSendTurnToCanvas?: (turn: SessionTurn, sessionId: string | null) => void;
-  /** Optional initial session log JSONL for deterministic SSR/UI testing. */
-  initialSessionLog?: string;
-  /** Optional initial inline Runtime Host Approval cards for SSR/UI testing. */
-  initialApprovals?: readonly AgentApproval[];
-  /** Optional initial expanded state for the Stage Context preview popover (SSR/UI testing). */
-  initialStageContextPreviewOpen?: boolean;
 }
 
 export function SessionModeRoute({
   onSendReportToCanvas,
   onSendTurnToCanvas,
-  initialSessionLog,
-  initialApprovals,
-  initialStageContextPreviewOpen,
 }: SessionModeRouteProps = {}) {
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const sessionModeSessionId = useWorkbench((state) => state.sessionModeSessionId);
@@ -206,9 +196,6 @@ export function SessionModeRoute({
         onSelectSession={(nextId) => setSessionModeSession(nextId)}
         onSendTurnToCanvas={handleSendTurnToCanvas}
         onOpenCanvasNode={openCanvasNode}
-        initialLogText={initialSessionLog}
-        initialApprovals={initialApprovals}
-        initialStageContextPreviewOpen={initialStageContextPreviewOpen}
       />
     </div>
   );

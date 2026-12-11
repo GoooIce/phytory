@@ -1,0 +1,693 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import type { CanvasHostSnapshot, HostSession } from './host-bridge.ts';
+import { createInMemoryHostTurnPort } from './host-turn-runtime.ts';
+import { createSessionStageStore } from './session-stage-store.ts';
+import {
+  createSessionTurnRegistry,
+  NEW_SESSION_KEY,
+  resolveSessionDisplayTitle,
+} from './session-turn-registry.ts';
+import {
+  getSessionComposerDraft,
+  resetSessionComposerDrafts,
+  setSessionComposerDraft,
+} from './session-draft-store.ts';
+import { createMemoryWorkspaceReportsTransport } from './workspace-reports-client.ts';
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+function makePresetCard(id: string, title: string): ReportStageCard {
+  return {
+    id,
+    kind: 'preset',
+    title,
+    badge: '预设报表',
+    source: 'workspace_file',
+    status: 'ready',
+    stale: true,
+    pinned: false,
+    filters: [
+      {
+        key: 'window',
+        label: '时间窗口',
+        type: 'select',
+        required: false,
+        defaultValue: '7d',
+        options: [
+          { value: '7d', label: '近 7 天' },
+          { value: '30d', label: '近 30 天' },
+        ],
+      },
+    ],
+    activeFilters: { window: '7d' },
+    blocks: [{ id: `b-${id}`, kind: 'summary', markdown: '旧缓存摘要' }],
+  };
+}
+
+function makeCompletedLog(sessionId: string, cwd: string, question: string, answer: string): string {
+  return [
+    JSON.stringify({ type: 'session', id: sessionId, cwd }),
+    JSON.stringify({ type: 'turn/start', seq: 1, data: { turn: 1 } }),
+    JSON.stringify({ type: 'user/message', seq: 2, data: { id: `u-${sessionId}`, content: question } }),
+    JSON.stringify({ type: 'assistant/message', seq: 3, data: { message: { id: `a-${sessionId}`, content: answer } } }),
+    JSON.stringify({ type: 'turn/end', seq: 4, data: { turn: 1, reason: 'completed' } }),
+  ].join('\n');
+}
+
+function makeHostMeta(id: string, title: string | null, cwd: string | null): HostSession {
+  return { id, title, cwd, createdAt: null, mtime: null, seq: null, live: true };
+}
+
+function liveSnapshot(partial: Partial<CanvasHostSnapshot>): CanvasHostSnapshot {
+  return {
+    openState: 'open',
+    running: true,
+    removed: false,
+    error: null,
+    interaction: null,
+    ...partial,
+  };
+}
+
+test('Q6=A & Q7=A: headless turn survives route unmount (Cmd+1), keeps approvals alive, and never cancels implicitly', async () => {
+  const host = createInMemoryHostTurnPort({
+    sessionMeta: {
+      'sess-a': makeHostMeta('sess-a', '初始会话 A', '/tmp/w1'),
+    },
+  });
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  let route: 'session' | 'canvas' = 'session';
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: (ws) => route === 'session' && ws === 'ws-1',
+    getActiveSelectedSessionId: () => 'sess-a',
+  });
+
+  const turnPromise = registry.sendTurn({
+    sessionId: 'sess-a',
+    workspaceId: 'ws-1',
+    displayPrompt: '分析实验指标',
+    outgoingPrompt: '分析实验指标',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/tmp/w1',
+    pollDelayMs: () => 25,
+  });
+
+  await flushMicrotasks();
+  assert.equal(host.hasActiveObserver('sess-a'), true);
+  assert.equal(registry.getSessionSnapshot('sess-a').sending, true);
+
+  // Stream partial text while in Session Mode
+  host.emitSnapshot('sess-a', liveSnapshot({
+    running: true,
+    liveAnswers: [{ sessionId: 'sess-a', turn: 1, step: 1, attemptId: 'att-1', text: '正在读取样本…' }],
+  }));
+  assert.equal(registry.getSessionSnapshot('sess-a').streamText, '正在读取样本…');
+
+  // User presses Cmd+1 -> switches to Canvas Mode (SessionChatPane unmounts)
+  route = 'canvas';
+  assert.deepEqual(host.cancelCalls, [], 'route switch must never call host cancel');
+  assert.equal(host.hasActiveObserver('sess-a'), true);
+
+  // While user is on Canvas Mode, host emits more stream text + a Runtime Host Approval
+  host.emitSnapshot('sess-a', liveSnapshot({
+    running: true,
+    liveAnswers: [{ sessionId: 'sess-a', turn: 1, step: 1, attemptId: 'att-1', text: '准备运行只读检验脚本' }],
+    interaction: {
+      key: 'appr-key-1',
+      kind: 'approval',
+      sessionId: 'sess-a',
+      toolName: 'run_python',
+      callId: 'call-py-1',
+      reason: '执行只读校验',
+      answerable: true,
+    },
+  }));
+
+  const snapDuringCanvas = registry.getSessionSnapshot('sess-a');
+  assert.equal(snapDuringCanvas.sending, true);
+  assert.equal(snapDuringCanvas.streamText, '准备运行只读检验脚本');
+  assert.equal(snapDuringCanvas.approvals.length, 1);
+  assert.equal(snapDuringCanvas.approvals[0].id, 'appr-key-1');
+  assert.equal(registry.getSidebarSessionStatuses()['sess-a'], 'approval');
+  assert.equal(registry.getActiveActivities()[0]?.status, 'attention');
+
+  // Answer approval after returning to Session Mode, then finish turn
+  route = 'session';
+  await registry.answerApproval('sess-a', snapDuringCanvas.approvals[0], 'allowed-once');
+  assert.equal(host.approvalCalls.length, 1);
+  assert.equal(host.approvalCalls[0].outcome, 'allowed-once');
+
+  host.setSessionLog('sess-a', makeCompletedLog('sess-a', '/tmp/w1', '分析实验指标', '检验通过：p < 0.01。'));
+  host.setSessionMeta('sess-a', makeHostMeta('sess-a', '宿主自动生成的最终标题', '/tmp/w1'));
+  host.emitSnapshot('sess-a', liveSnapshot({ running: false, interaction: null }));
+
+  const outcome = await turnPromise;
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.cancelled, false);
+  const doneSnap = registry.getSessionSnapshot('sess-a');
+  assert.equal(doneSnap.sending, false);
+  assert.equal(doneSnap.approvals.length, 0);
+  assert.equal(doneSnap.sessionData.parsed.turns.length, 1);
+  assert.equal(doneSnap.sessionData.parsed.turns[0].response, '检验通过：p < 0.01。');
+  assert.equal(resolveSessionDisplayTitle(doneSnap, 'sess-a', 'zh'), '宿主自动生成的最终标题');
+  assert.deepEqual(registry.getActiveActivities(), []);
+  assert.deepEqual(registry.getSidebarSessionStatuses(), {});
+});
+
+test('Q6=A & Q7=A: session A -> session B switch isolates stream/approvals/errors, enforces 1 turn per session, and imposes zero global cap', async () => {
+  resetSessionComposerDrafts();
+  let failSessionB = false;
+  const host = createInMemoryHostTurnPort({
+    onSubmitPrompt: async ({ sessionId }) => {
+      if (sessionId === 'sess-b' && failSessionB) {
+        return { accepted: false, error: 'host concurrency rejected B' };
+      }
+      return { accepted: true };
+    },
+  });
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: () => true,
+  });
+
+  // Start turn on sess-a
+  const turnA = registry.sendTurn({
+    sessionId: 'sess-a',
+    workspaceId: 'ws-1',
+    displayPrompt: '任务 A',
+    outgoingPrompt: '任务 A',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 50,
+  });
+  await flushMicrotasks();
+
+  host.emitSnapshot('sess-a', liveSnapshot({
+    running: true,
+    liveAnswers: [{ sessionId: 'sess-a', turn: 1, step: 1, attemptId: 'a1', text: 'A 的流式内容' }],
+    interaction: {
+      key: 'appr-a',
+      kind: 'approval',
+      sessionId: 'sess-a',
+      toolName: 'bash',
+      callId: 'c-a',
+      reason: 'A 需要审批',
+      answerable: true,
+    },
+  }));
+
+  // Duplicate turn on same session A is blocked cleanly by per-session 1-turn invariant
+  const dupA = await registry.sendTurn({
+    sessionId: 'sess-a',
+    workspaceId: 'ws-1',
+    displayPrompt: '重复任务 A',
+    outgoingPrompt: '重复任务 A',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+  });
+  assert.equal(dupA.ok, false);
+  assert.equal(dupA.reason, 'session_busy');
+
+  // Switch to session B: zero leak from session A
+  const snapBBefore = registry.getSessionSnapshot('sess-b');
+  assert.equal(snapBBefore.sending, false);
+  assert.equal(snapBBefore.streamText, '');
+  assert.equal(snapBBefore.approvals.length, 0);
+  assert.equal(snapBBefore.sendError, null);
+
+  // Concurrent send on session B is allowed (zero workbench global cap!)
+  const turnB = registry.sendTurn({
+    sessionId: 'sess-b',
+    workspaceId: 'ws-2',
+    displayPrompt: '并发任务 B',
+    outgoingPrompt: '并发任务 B',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 50,
+  });
+  await flushMicrotasks();
+
+  host.emitSnapshot('sess-b', liveSnapshot({
+    running: true,
+    liveAnswers: [{ sessionId: 'sess-b', turn: 1, step: 1, attemptId: 'b1', text: 'B 的独立流式输出' }],
+  }));
+
+  assert.equal(registry.getSessionSnapshot('sess-a').streamText, 'A 的流式内容');
+  assert.equal(registry.getSessionSnapshot('sess-a').approvals.length, 1);
+  assert.equal(registry.getSessionSnapshot('sess-b').streamText, 'B 的独立流式输出');
+  assert.equal(registry.getSessionSnapshot('sess-b').approvals.length, 0);
+
+  const sidebarStatuses = registry.getSidebarSessionStatuses();
+  assert.equal(sidebarStatuses['sess-a'], 'approval');
+  assert.equal(sidebarStatuses['sess-b'], 'running');
+
+  // Finish B, then send a failing turn on B -> error routes ONLY to B and restores ONLY B's draft
+  host.setSessionLog('sess-b', makeCompletedLog('sess-b', '/tmp/w2', '并发任务 B', 'B 完成'));
+  host.emitSnapshot('sess-b', liveSnapshot({ running: false }));
+  assert.equal((await turnB).ok, true);
+
+  failSessionB = true;
+  setSessionComposerDraft('ws-2', 'sess-b', '失败待恢复的 B 草稿');
+  const failedB = await registry.sendTurn({
+    sessionId: 'sess-b',
+    workspaceId: 'ws-2',
+    displayPrompt: '失败待恢复的 B 草稿',
+    outgoingPrompt: '失败待恢复的 B 草稿',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    restoreDraftOnError: '失败待恢复的 B 草稿',
+  });
+  assert.equal(failedB.ok, false);
+  assert.match(registry.getSessionSnapshot('sess-b').sendError ?? '', /host concurrency rejected B/);
+  assert.equal(getSessionComposerDraft('ws-2', 'sess-b'), '失败待恢复的 B 草稿');
+  assert.equal(registry.getSessionSnapshot('sess-a').sendError, null);
+  assert.equal(registry.getSessionSnapshot('sess-a').approvals.length, 1);
+
+  // Cleanly finish A
+  host.setSessionLog('sess-a', makeCompletedLog('sess-a', '/tmp/w1', '任务 A', 'A 完成'));
+  host.emitSnapshot('sess-a', liveSnapshot({ running: false, interaction: null }));
+  assert.equal((await turnA).ok, true);
+  resetSessionComposerDrafts();
+});
+
+test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries while viewing W2, then flush once on return to W1', async () => {
+  const queryCalls: Array<{ workspaceId: string | null; reportId: string; filters: Record<string, unknown> }> = [];
+  const stageLoads: Array<string | null> = [];
+
+  const transport = createMemoryWorkspaceReportsTransport({
+    fetchList: async (workspaceId) => {
+      stageLoads.push(workspaceId);
+      return {
+        cards: workspaceId === 'ws-1'
+          ? [makePresetCard('rpt-metrics', '批次吞吐指标')]
+          : [makePresetCard('rpt-w2', 'W2 独立报表')],
+      };
+    },
+    fetchQuery: async (request) => {
+      queryCalls.push({
+        workspaceId: request.workspaceId ?? null,
+        reportId: request.reportId,
+        filters: { ...(request.filters ?? {}) },
+      });
+      return {
+        ok: true,
+        card: {
+          ...makePresetCard(request.reportId, '批次吞吐指标'),
+          status: 'ready',
+          stale: false,
+          activeFilters: request.filters ?? {},
+          blocks: [{ id: 'b-fresh', kind: 'summary', markdown: `刷新完成 window=${String(request.filters?.window)}` }],
+        },
+        cached: false,
+      };
+    },
+  });
+
+  const stageStore = createSessionStageStore(transport);
+  stageStore.getState().seedCards('ws-1', [makePresetCard('rpt-metrics', '批次吞吐指标')]);
+  stageStore.getState().seedCards('ws-2', [makePresetCard('rpt-w2', 'W2 独立报表')]);
+
+  const host = createInMemoryHostTurnPort({
+    sessionEvents: {
+      'sess-w1': [
+        { seq: 1, type: 'turn/start', data: { turn: 1 } },
+        { seq: 2, type: 'user/message', data: { id: 'u1', content: '切换 W1 指标并生成新卡片' } },
+      ],
+    },
+    sessionHeaders: {
+      'sess-w1': { id: 'sess-w1', cwd: '/tmp/ws-1' },
+    },
+  });
+
+  let visibleWorkspace: string | null = 'ws-1';
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: (ws) => ws === visibleWorkspace,
+    resolveSessionWorkspaceId: (sid) => (sid === 'sess-w1' ? 'ws-1' : null),
+    resolveWorkspacePath: (ws) => (ws === 'ws-1' ? '/tmp/ws-1' : ws === 'ws-2' ? '/tmp/ws-2' : null),
+  });
+
+  // Start turn on W1 while foreground is W1
+  const turnPromise = registry.sendTurn({
+    sessionId: 'sess-w1',
+    workspaceId: 'ws-1',
+    displayPrompt: '切换 W1 指标并生成新卡片',
+    outgoingPrompt: '切换 W1 指标并生成新卡片',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/tmp/ws-1',
+    pollDelayMs: () => 15,
+  });
+  await flushMicrotasks();
+
+  // User switches Workspace Scope to W2 while W1's turn is running in background!
+  visibleWorkspace = 'ws-2';
+
+  // Background W1 turn emits focus_report + set_report_filters + emit_composed_report + pin_report
+  host.appendSessionEvents('sess-w1', [
+    {
+      seq: 3,
+      type: 'tool/result',
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'focus_report',
+          reportId: 'rpt-metrics',
+          read_only: true,
+        },
+      },
+    },
+    {
+      seq: 4,
+      type: 'tool/result',
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'set_report_filters',
+          reportId: 'rpt-metrics',
+          filters: { window: '30d' },
+          read_only: true,
+        },
+      },
+    },
+    {
+      seq: 5,
+      type: 'tool/result',
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'emit_composed_report',
+          read_only: true,
+          report: {
+            id: 'artifact:rpt-live-w1',
+            title: '后台实时对比图',
+            blocks: [{ id: 'b-live', kind: 'summary', markdown: 'W1 后台生成卡片' }],
+          },
+        },
+      },
+    },
+    {
+      seq: 6,
+      type: 'tool/result',
+      data: {
+        name: 'emit_stage_action',
+        output: {
+          schema_version: 'stage-action/1',
+          action: 'pin_report',
+          reportId: 'artifact:rpt-live-w1',
+          pinned: true,
+          read_only: true,
+        },
+      },
+    },
+    { seq: 7, type: 'assistant/message', data: { message: { id: 'a1', content: '已完成 W1 舞台联动。' } } },
+    { seq: 8, type: 'turn/end', data: { turn: 1, reason: 'completed' } },
+  ]);
+
+  host.emitSnapshot('sess-w1', liveSnapshot({ running: true }));
+  await new Promise((r) => setTimeout(r, 40));
+  host.emitSnapshot('sess-w1', liveSnapshot({ running: false }));
+  assert.equal((await turnPromise).ok, true);
+
+  // Verify: W1 state updated immediately, W2 completely untouched, ZERO queries/loads fired off-screen!
+  const w1Slice = stageStore.getState().getWorkspaceSlice('ws-1');
+  const w2Slice = stageStore.getState().getWorkspaceSlice('ws-2');
+  assert.equal(w1Slice.focusedReportId, 'rpt-metrics');
+  assert.equal(w1Slice.filtersByReportId['rpt-metrics']?.window, '30d');
+  assert.ok(w1Slice.cards.some((c) => c.id === 'artifact:rpt-live-w1' && c.pinned === true));
+  assert.equal(w1Slice.pendingRefresh, true);
+  assert.ok(w1Slice.pendingRefreshReportIds.includes('rpt-metrics'));
+  assert.equal(w1Slice.pendingStageReload, true);
+
+  assert.equal(w2Slice.focusedReportId, null);
+  assert.equal(w2Slice.cards.some((c) => c.id === 'artifact:rpt-live-w1'), false);
+  assert.equal(queryCalls.length, 0, 'off-screen W1 turn must defer report queries');
+  assert.equal(stageLoads.length, 0, 'off-screen W1 turn must defer workspace stage reload');
+
+  // Now user returns to W1 -> WorkspaceReportStage calls flushPendingRefresh('ws-1')
+  visibleWorkspace = 'ws-1';
+  await stageStore.getState().flushPendingRefresh('ws-1');
+
+  assert.equal(stageLoads.length, 1);
+  assert.equal(stageLoads[0], 'ws-1');
+  assert.equal(queryCalls.length, 1);
+  assert.equal(queryCalls[0].workspaceId, 'ws-1');
+  assert.equal(queryCalls[0].reportId, 'rpt-metrics');
+  assert.equal(queryCalls[0].filters.window, '30d');
+
+  const w1Flushed = stageStore.getState().getWorkspaceSlice('ws-1');
+  assert.equal(w1Flushed.pendingRefresh, false);
+  assert.equal(w1Flushed.pendingStageReload, false);
+  assert.deepEqual(w1Flushed.pendingRefreshReportIds, []);
+
+  // Re-flushing when clean is a no-op (zero extra queries)
+  await stageStore.getState().flushPendingRefresh('ws-1');
+  assert.equal(queryCalls.length, 1);
+  assert.equal(stageLoads.length, 1);
+});
+
+test('Q9=A: refreshSessionLog routes Stage Action replay to session originWorkspaceId and refuses foreign-cwd misattribution', async () => {
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  stageStore.getState().seedCards('ws-1', [makePresetCard('rpt-w1', 'W1 指标')]);
+  stageStore.getState().seedCards('ws-2', [makePresetCard('rpt-w2', 'W2 指标')]);
+
+  const w1Log = [
+    JSON.stringify({ type: 'session', id: 'sess-w1', cwd: '/tmp/ws-1' }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 2,
+      data: {
+        name: 'emit_stage_action',
+        output: { schema_version: 'stage-action/1', action: 'focus_report', reportId: 'rpt-w1', read_only: true },
+      },
+    }),
+  ].join('\n');
+
+  const foreignLog = [
+    JSON.stringify({ type: 'session', id: 'sess-foreign', cwd: '/tmp/other-project' }),
+    JSON.stringify({
+      type: 'tool/result',
+      seq: 2,
+      data: {
+        name: 'emit_stage_action',
+        output: { schema_version: 'stage-action/1', action: 'focus_report', reportId: 'rpt-w2', read_only: true },
+      },
+    }),
+  ].join('\n');
+
+  const host = createInMemoryHostTurnPort({
+    sessionLogs: {
+      'sess-w1': w1Log,
+      'sess-foreign': foreignLog,
+    },
+    sessionMeta: {
+      'sess-w1': makeHostMeta('sess-w1', 'W1 旧会话', '/tmp/ws-1'),
+      'sess-foreign': makeHostMeta('sess-foreign', '外部目录会话', '/tmp/other-project'),
+    },
+  });
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: (ws) => ws === 'ws-2',
+    resolveSessionWorkspaceId: (sid) => (sid === 'sess-w1' ? 'ws-1' : null),
+    resolveWorkspacePath: (ws) => (ws === 'ws-1' ? '/tmp/ws-1' : ws === 'ws-2' ? '/tmp/ws-2' : null),
+  });
+
+  // Viewing W2 while refreshing W1's session log -> must ingest into W1, NEVER W2!
+  await registry.refreshSessionLog('sess-w1', { fallbackWorkspaceId: 'ws-2' });
+  assert.equal(stageStore.getState().getWorkspaceSlice('ws-1').focusedReportId, 'rpt-w1');
+  assert.equal(stageStore.getState().getWorkspaceSlice('ws-2').focusedReportId, null);
+
+  // Viewing W2 while refreshing a session from an unrelated directory -> must NOT pollute W2!
+  await registry.refreshSessionLog('sess-foreign', { fallbackWorkspaceId: 'ws-2' });
+  assert.equal(stageStore.getState().getWorkspaceSlice('ws-2').focusedReportId, null);
+});
+
+test('Q6=A & Q10=A: __new__ migrates atomically to real sessionId, persists pending title, and never hijacks switched selection', async () => {
+  const host = createInMemoryHostTurnPort();
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  let selectedSessionId: string | null = null;
+  const selectEvents: Array<string | null> = [];
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: () => true,
+    getActiveSelectedSessionId: () => selectedSessionId,
+    selectSession: (sid) => {
+      selectedSessionId = sid;
+      selectEvents.push(sid);
+    },
+  });
+
+  // Pre-rename while on blank session ('__new__') -> held locally until real sessionId is assigned
+  const preRename = await registry.renameSessionTitle(null, '预命名队列分析');
+  assert.equal(preRename.ok, true);
+  assert.equal(preRename.synced, false);
+  assert.equal(resolveSessionDisplayTitle(registry.getSessionSnapshot(null), null, 'zh'), '预命名队列分析');
+
+  // Case A: User stays on null -> host assigns mem-session-1, title syncs, selection follows
+  const turn1 = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-1',
+    displayPrompt: '第一句',
+    outgoingPrompt: '第一句',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 50,
+  });
+  await flushMicrotasks();
+
+  assert.equal(selectedSessionId, 'mem-session-1');
+  assert.deepEqual(selectEvents, ['mem-session-1']);
+  assert.equal(registry.getSessionSnapshot(NEW_SESSION_KEY).sending, false);
+  assert.equal(registry.getSessionSnapshot('mem-session-1').sending, true);
+  assert.equal(host.renameCalls.some((c) => c.sessionId === 'mem-session-1' && c.title === '预命名队列分析'), true);
+
+  host.emitSnapshot('mem-session-1', liveSnapshot({ running: true }));
+  host.setSessionLog('mem-session-1', makeCompletedLog('mem-session-1', '/tmp/w1', '第一句', '回复一'));
+  host.emitSnapshot('mem-session-1', liveSnapshot({ running: false }));
+  assert.equal((await turn1).ok, true);
+
+  // Case B: User starts another blank turn, then switches to 'sess-other' before createSession resolves -> no hijack!
+  let resolveSlowCreate!: (id: string) => void;
+  let markCreateCalled!: () => void;
+  const createCalledPromise = new Promise<void>((resolve) => {
+    markCreateCalled = resolve;
+  });
+  const slowHost = createInMemoryHostTurnPort({
+    onCreateSession: () => new Promise<string>((resolve) => {
+      resolveSlowCreate = resolve;
+      markCreateCalled();
+    }),
+  });
+  let activeSidB: string | null = null;
+  const selectedB: Array<string | null> = [];
+  const registryB = createSessionTurnRegistry({
+    host: slowHost,
+    stageStore,
+    isStageVisible: () => true,
+    getActiveSelectedSessionId: () => activeSidB,
+    selectSession: (sid) => {
+      activeSidB = sid;
+      selectedB.push(sid);
+    },
+  });
+
+  const turn2 = registryB.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-1',
+    displayPrompt: '后台新建',
+    outgoingPrompt: '后台新建',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 50,
+  });
+  await createCalledPromise;
+  // User switches to another existing session before host returns new ID
+  activeSidB = 'sess-other';
+  resolveSlowCreate('mem-session-bg');
+  await flushMicrotasks();
+
+  assert.equal(activeSidB, 'sess-other', 'background __new__ migration must never hijack user selection');
+  assert.deepEqual(selectedB, []);
+  assert.equal(registryB.getSessionSnapshot('mem-session-bg').sending, true);
+
+  slowHost.emitSnapshot('mem-session-bg', liveSnapshot({ running: true }));
+  slowHost.setSessionLog('mem-session-bg', makeCompletedLog('mem-session-bg', '/tmp/w1', '后台新建', '后台完成'));
+  slowHost.emitSnapshot('mem-session-bg', liveSnapshot({ running: false }));
+  assert.equal((await turn2).ok, true);
+  assert.equal(registryB.getSessionSnapshot('mem-session-bg').sessionData.parsed.turns.length, 1);
+});
+
+test('Q10=A: host-truth rename surfaces local-only/error status explicitly and syncs on sidebar rename', async () => {
+  // 1. Unsupported host rename -> explicit 'local-only'
+  const unsupportedHost = createInMemoryHostTurnPort({ supportsRename: false });
+  const regUnsupported = createSessionTurnRegistry({ host: unsupportedHost });
+  const res1 = await regUnsupported.renameSessionTitle('sess-1', '临时本地名');
+  assert.equal(res1.ok, false);
+  assert.equal(res1.synced, false);
+  assert.equal(res1.unsupported, true);
+  const snap1 = regUnsupported.getSessionSnapshot('sess-1');
+  assert.equal(snap1.titleSyncStatus, 'local-only');
+  assert.equal(resolveSessionDisplayTitle(snap1, 'sess-1', 'zh'), '临时本地名');
+
+  // 2. Host rename throwing error -> explicit 'error'
+  const failingHost = createInMemoryHostTurnPort({
+    onRenameSession: async () => {
+      throw new Error('disk full');
+    },
+  });
+  const regFail = createSessionTurnRegistry({ host: failingHost });
+  const res2 = await regFail.renameSessionTitle('sess-2', '保存失败标题');
+  assert.equal(res2.ok, false);
+  assert.equal(res2.synced, false);
+  assert.match(res2.error ?? '', /disk full/);
+  const snap2 = regFail.getSessionSnapshot('sess-2');
+  assert.equal(snap2.titleSyncStatus, 'error');
+  assert.match(snap2.titleSyncError ?? '', /disk full/);
+
+  // 3. Sidebar rename notification restores host truth & clears unsynced status
+  await regFail.handleHostSessionRenamed('sess-2', '侧边栏持久化新标题');
+  const snap2Synced = regFail.getSessionSnapshot('sess-2');
+  assert.equal(snap2Synced.titleSyncStatus, 'synced');
+  assert.equal(snap2Synced.titleSyncError, null);
+  assert.equal(resolveSessionDisplayTitle(snap2Synced, 'sess-2', 'zh'), '侧边栏持久化新标题');
+});
+
+test('React 19 useSyncExternalStore invariant: snapshot getters are referentially stable and per-session subscriptions are isolated', () => {
+  const registry = createSessionTurnRegistry({ host: createInMemoryHostTurnPort() });
+
+  // Unseeded snapshots return identical cached reference
+  const emptyA1 = registry.getSessionSnapshot('sess-a');
+  const emptyA2 = registry.getSessionSnapshot('sess-a');
+  assert.equal(Object.is(emptyA1, emptyA2), true);
+  assert.equal(Object.is(registry.getActiveActivities(), registry.getActiveActivities()), true);
+  assert.equal(Object.is(registry.getSidebarSessionStatuses(), registry.getSidebarSessionStatuses()), true);
+
+  registry.seedSessionSnapshot('sess-a', { workspaceId: 'ws-1', sending: true, streamText: 'hello' });
+  const snapA1 = registry.getSessionSnapshot('sess-a');
+  const snapA2 = registry.getSessionSnapshot('sess-a');
+  const act1 = registry.getActiveActivities();
+  const act2 = registry.getActiveActivities();
+  const side1 = registry.getSidebarSessionStatuses();
+  const side2 = registry.getSidebarSessionStatuses();
+
+  assert.equal(Object.is(snapA1, snapA2), true);
+  assert.equal(Object.is(act1, act2), true);
+  assert.equal(Object.is(side1, side2), true);
+
+  let aNotifications = 0;
+  let bNotifications = 0;
+  const offA = registry.subscribeSession('sess-a', () => { aNotifications += 1; });
+  const offB = registry.subscribeSession('sess-b', () => { bNotifications += 1; });
+
+  // Mutating sess-b does NOT trigger sess-a listeners or replace sess-a snapshot reference
+  registry.seedSessionSnapshot('sess-b', { workspaceId: 'ws-2', sending: true, streamText: 'world' });
+  assert.equal(aNotifications, 0);
+  assert.equal(bNotifications, 1);
+  assert.equal(Object.is(registry.getSessionSnapshot('sess-a'), snapA1), true);
+
+  // Updating streamText on already-running sess-b keeps sidebar status map referentially stable
+  const sideBeforeStream = registry.getSidebarSessionStatuses();
+  registry.seedSessionSnapshot('sess-b', { workspaceId: 'ws-2', sending: true, streamText: 'world + delta' });
+  assert.equal(Object.is(registry.getSidebarSessionStatuses(), sideBeforeStream), true);
+
+  offA();
+  offB();
+  registry.reset();
+});

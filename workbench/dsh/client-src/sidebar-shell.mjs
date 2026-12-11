@@ -845,6 +845,7 @@ export function createSidebarShellComponents({
       workspaceId: null,
       workspaceFilter: '',
     })
+    const [sessionActivities, setSessionActivities] = React.useState({})
     const [sessionError, setSessionError] = React.useState(null)
     const [sessionFilter, setSessionFilter] = React.useState('')
     const [associations, setAssociations] = React.useState({ status: 'loading', items: [], error: null })
@@ -986,7 +987,21 @@ export function createSidebarShellComponents({
       const offMode = typeof bridgeApi.subscribeWorkbenchMode === 'function'
         ? bridgeApi.subscribeWorkbenchMode(syncMode)
         : () => {}
-      return () => { offMode?.() }
+      const syncSessionActivities = () => {
+        if (typeof bridgeApi.readSessionActivities !== 'function') return
+        try {
+          const next = bridgeApi.readSessionActivities()
+          if (next && typeof next === 'object') setSessionActivities(next)
+        } catch { /* ignore */ }
+      }
+      syncSessionActivities()
+      const offSessionActivities = typeof bridgeApi.subscribeSessionActivities === 'function'
+        ? bridgeApi.subscribeSessionActivities(syncSessionActivities)
+        : () => {}
+      return () => {
+        offMode?.()
+        offSessionActivities?.()
+      }
     }, [bridgeApi])
 
     const workspaceItemsForDefault = Array.isArray(workspaceState?.items) ? workspaceState.items : []
@@ -1380,6 +1395,12 @@ export function createSidebarShellComponents({
       if (draft === '' || draft === (session.title ?? '')) return
       await withBusy(session.id, async () => {
         await renameHostSession(session.id, draft)
+        try {
+          await bridgeApiRef.current?.notifySessionRenamed?.(session.id, draft)
+        } catch { /* ignore */ }
+        if (typeof win?.dispatchEvent === 'function' && typeof CustomEventCtor === 'function') {
+          win.dispatchEvent(new CustomEventCtor('wb-session-renamed', { detail: { sessionId: session.id, title: draft } }))
+        }
         noteFor(session.id, 'ok', formatText('sessionRenamedOk', { title: draft }))
       })
     }
@@ -1998,6 +2019,13 @@ export function createSidebarShellComponents({
         sessionId: session.id,
       })
       const isCanvasLinked = allAssociatedIds.has(session.id)
+      const activeStatusMap = (workbenchMode.sessionActivities && typeof workbenchMode.sessionActivities === 'object')
+        ? workbenchMode.sessionActivities
+        : sessionActivities
+      const rawActivity = !isArchived && activeStatusMap && typeof activeStatusMap === 'object'
+        ? activeStatusMap[session.id]
+        : null
+      const activityStatus = rawActivity === 'approval' || rawActivity === 'running' ? rawActivity : null
       return h(
         'div',
         { key: session.id, className: 'dsh-td-ws-item', 'data-td-session-item': session.id },
@@ -2034,6 +2062,7 @@ export function createSidebarShellComponents({
               'data-td-session-archived': isArchived ? 'true' : 'false',
               'data-td-session-pinned': pinned.has(session.id) ? 'true' : 'false',
               'data-td-session-linked': isCanvasLinked ? 'true' : 'false',
+              'data-td-session-activity': activityStatus || undefined,
               onClick: () => openSessionInMode(session.id),
             },
             h(SidebarIcon, { name: 'session', size: 15 }),
@@ -2047,6 +2076,18 @@ export function createSidebarShellComponents({
                 ]
                 : label,
             ),
+            activityStatus !== null
+              ? h(
+                'span',
+                {
+                  className: `dsh-td-ws-activity-badge is-${activityStatus}`,
+                  'data-td-session-activity-badge': activityStatus,
+                  'aria-label': tWorkbench(activityStatus === 'approval' ? 'sessionActivityApprovalAria' : 'sessionActivityRunningAria'),
+                },
+                h('span', { className: 'dsh-td-ws-activity-dot', 'aria-hidden': 'true' }),
+                h('span', null, tWorkbench(activityStatus === 'approval' ? 'sessionActivityApproval' : 'sessionActivityRunning')),
+              )
+              : null,
             !isArchived && isCanvasLinked
               ? h('span', { className: 'dsh-td-ws-linked-tag', 'data-td-session-canvas-linked': session.id }, tWorkbench('canvasLinkedBadge'))
               : null,
