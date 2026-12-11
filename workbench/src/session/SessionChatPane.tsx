@@ -512,6 +512,15 @@ export function SessionChatPane({
     if (!clean || clean === resolvedTitle) return;
     const outcome = await sessionTurnRegistry.renameSessionTitle(sessionId, clean);
     if (!outcome.synced) {
+      if (outcome.ok && !sessionId) {
+        notify(
+          'info',
+          isEn
+            ? 'Title saved locally and will sync once the first message creates the session.'
+            : '标题已暂存，发送首条消息创建会话后将自动同步至宿主。',
+        );
+        return;
+      }
       notify(
         'info',
         outcome.unsupported

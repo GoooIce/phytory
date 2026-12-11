@@ -626,7 +626,22 @@ test('Q10=A: host-truth rename surfaces local-only/error status explicitly and s
   assert.equal(snap1.titleSyncStatus, 'local-only');
   assert.equal(resolveSessionDisplayTitle(snap1, 'sess-1', 'zh'), '临时本地名');
 
-  // 2. Host rename throwing error -> explicit 'error'
+  // 2. Cross-realm error with code='HOST_SESSION_RENAME_UNSUPPORTED' (e.g. from host-bridge.mjs) -> 'local-only'
+  const codeUnsupportedHost = createInMemoryHostTurnPort({
+    onRenameSession: async () => {
+      const err = new Error('宿主没有会话重命名接口') as Error & { code?: string };
+      err.code = 'HOST_SESSION_RENAME_UNSUPPORTED';
+      throw err;
+    },
+  });
+  const regCodeUnsupported = createSessionTurnRegistry({ host: codeUnsupportedHost });
+  const resCode = await regCodeUnsupported.renameSessionTitle('sess-code', '跨上下文本地名');
+  assert.equal(resCode.ok, false);
+  assert.equal(resCode.synced, false);
+  assert.equal(resCode.unsupported, true);
+  assert.equal(regCodeUnsupported.getSessionSnapshot('sess-code').titleSyncStatus, 'local-only');
+
+  // 3. Host rename throwing error -> explicit 'error' with raw detail in outcome.error (no duplicated prefix)
   const failingHost = createInMemoryHostTurnPort({
     onRenameSession: async () => {
       throw new Error('disk full');
@@ -636,17 +651,98 @@ test('Q10=A: host-truth rename surfaces local-only/error status explicitly and s
   const res2 = await regFail.renameSessionTitle('sess-2', '保存失败标题');
   assert.equal(res2.ok, false);
   assert.equal(res2.synced, false);
-  assert.match(res2.error ?? '', /disk full/);
+  assert.equal(res2.error, 'disk full');
   const snap2 = regFail.getSessionSnapshot('sess-2');
   assert.equal(snap2.titleSyncStatus, 'error');
-  assert.match(snap2.titleSyncError ?? '', /disk full/);
+  assert.equal(snap2.titleSyncError, '仅本机显示 · 未同步（disk full）');
 
-  // 3. Sidebar rename notification restores host truth & clears unsynced status
+  // 4. Sidebar rename notification restores host truth & clears unsynced status
   await regFail.handleHostSessionRenamed('sess-2', '侧边栏持久化新标题');
   const snap2Synced = regFail.getSessionSnapshot('sess-2');
   assert.equal(snap2Synced.titleSyncStatus, 'synced');
   assert.equal(snap2Synced.titleSyncError, null);
   assert.equal(resolveSessionDisplayTitle(snap2Synced, 'sess-2', 'zh'), '侧边栏持久化新标题');
+});
+
+test('Q6=A early cancelTurn race: cancelling during async createSession prevents late selection/stream/snapshot leaks and preserves subsequent turns', async () => {
+  let createCallIdx = 0;
+  let resolveFirstCreate!: (id: string) => void;
+  let markFirstCreateCalled!: () => void;
+  const firstCreateCalled = new Promise<void>((resolve) => {
+    markFirstCreateCalled = resolve;
+  });
+
+  const host = createInMemoryHostTurnPort({
+    onCreateSession: async () => {
+      createCallIdx += 1;
+      if (createCallIdx === 1) {
+        return new Promise<string>((resolve) => {
+          resolveFirstCreate = resolve;
+          markFirstCreateCalled();
+        });
+      }
+      return 'sess-fresh-2';
+    },
+  });
+  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const selectedIds: Array<string | null> = [];
+  let activeSelected: string | null = null;
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: () => true,
+    getActiveSelectedSessionId: () => activeSelected,
+    selectSession: (sid) => {
+      activeSelected = sid;
+      selectedIds.push(sid);
+    },
+  });
+
+  // Start turn 1 on '__new__', then cancel BEFORE createSession resolves
+  const turn1Promise = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-1',
+    displayPrompt: '将被提前取消的回合',
+    outgoingPrompt: '将被提前取消的回合',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 50,
+  });
+  await firstCreateCalled;
+  await registry.cancelTurn(null);
+
+  assert.equal(registry.getSessionSnapshot(null).sending, false);
+
+  // Immediately start turn 2 on '__new__' before turn 1's stale createSession resolves
+  const turn2Promise = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-1',
+    displayPrompt: '新回合二',
+    outgoingPrompt: '新回合二',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 50,
+  });
+  await flushMicrotasks();
+
+  // Now turn 1's stale createSession resolves late -> must NOT hijack selection or clobber turn 2!
+  resolveFirstCreate('sess-stale-1');
+  const turn1Outcome = await turn1Promise;
+  assert.equal(turn1Outcome.cancelled, true);
+  assert.equal(host.hasActiveObserver('sess-stale-1'), false, 'cancelled turn must not keep observer alive');
+  assert.equal(activeSelected, 'sess-fresh-2');
+  assert.deepEqual(selectedIds, ['sess-fresh-2']);
+  assert.equal(registry.getSessionSnapshot('sess-fresh-2').sending, true);
+
+  // Complete turn 2 cleanly
+  host.emitSnapshot('sess-fresh-2', liveSnapshot({ running: true }));
+  host.setSessionLog('sess-fresh-2', makeCompletedLog('sess-fresh-2', '/tmp/ws-1', '新回合二', '回合二完成'));
+  host.emitSnapshot('sess-fresh-2', liveSnapshot({ running: false }));
+  const turn2Outcome = await turn2Promise;
+  assert.equal(turn2Outcome.ok, true);
+  assert.equal(turn2Outcome.cancelled, false);
+  assert.equal(registry.getSessionSnapshot('sess-fresh-2').sessionData.parsed.turns.length, 1);
 });
 
 test('React 19 useSyncExternalStore invariant: snapshot getters are referentially stable and per-session subscriptions are isolated', () => {

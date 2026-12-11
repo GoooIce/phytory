@@ -473,6 +473,7 @@ async function discoverHostSkills(input?: {
 
 export class HostSessionRenameUnsupportedError extends Error {
   readonly unsupported = true;
+  readonly code = 'HOST_SESSION_RENAME_UNSUPPORTED' as const;
   constructor(message = '当前宿主不支持会话重命名') {
     super(message);
     this.name = 'HostSessionRenameUnsupportedError';
@@ -480,8 +481,10 @@ export class HostSessionRenameUnsupportedError extends Error {
 }
 
 export function isHostSessionRenameUnsupportedError(error: unknown): boolean {
-  return error instanceof HostSessionRenameUnsupportedError
-    || Boolean(error && typeof error === 'object' && (error as { unsupported?: unknown }).unsupported === true);
+  if (error instanceof HostSessionRenameUnsupportedError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as { unsupported?: unknown; code?: unknown };
+  return rec.unsupported === true || rec.code === 'HOST_SESSION_RENAME_UNSUPPORTED';
 }
 
 export function createProductionHostTurnPort(): HostTurnRuntimePort {

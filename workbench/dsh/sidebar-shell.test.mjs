@@ -4,7 +4,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { WORKBENCH_PANEL_ID } from './client-src/host-bridge.mjs'
+import { WORKBENCH_PANEL_ID, createHostBridge } from './client-src/host-bridge.mjs'
 import {
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
@@ -1737,4 +1737,31 @@ test('Q8=A & Q10=A: sidebar session rows render running/approval activity badges
   s.setWorkbenchMode({ sessionActivities: {} })
   await s.flush()
   assert.equal(findOne(s.tree(), n => 'data-td-session-activity-badge' in n.props), null)
+
+  // host-bridge renameSession sets both code & unsupported when sessions.using is absent, and forwards rename when present
+  const unsupportedBridge = createHostBridge({ sessions: {} })
+  await assert.rejects(
+    () => unsupportedBridge.hostApi.renameSession('sess-1', '新标题'),
+    (err) => err?.code === 'HOST_SESSION_RENAME_UNSUPPORTED' && err?.unsupported === true,
+  )
+  const renamedCalls = []
+  const supportedBridge = createHostBridge({
+    sessions: {
+      using: async (sid, opts, fn) => {
+        renamedCalls.push({ sid, source: opts?.source })
+        return fn({
+          binding: {
+            session: {
+              rename: async (title) => {
+                renamedCalls.push({ title })
+                return { ok: true }
+              },
+            },
+          },
+        })
+      },
+    },
+  })
+  await supportedBridge.hostApi.renameSession('sess-1', '新标题')
+  assert.deepEqual(renamedCalls, [{ sid: 'sess-1', source: 'workspaceOperation' }, { title: '新标题' }])
 })

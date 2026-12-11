@@ -809,12 +809,17 @@ export function createSessionTurnRegistry(
           pollDelayMs: input.pollDelayMs,
           host,
           onControllerReady: (controller) => {
+            if (!isStillActiveTurn()) {
+              void controller.cancel();
+              return;
+            }
             const activeRt = runtimeByKey.get(boundKey);
             if (activeRt && activeRt.turnToken === myToken) {
               activeRt.controller = controller;
             }
           },
           onSelectSession: (nextSid) => {
+            if (!isStillActiveTurn()) return;
             const normalizedNext = normalizeOptionalId(nextSid);
             if (!normalizedNext) return;
             const wasNew = boundKey === NEW_SESSION_KEY;
@@ -857,6 +862,7 @@ export function createSessionTurnRegistry(
             }
           },
           onBeforeSubmit: () => {
+            if (!isStillActiveTurn()) return;
             const stage = getStageStore().getState();
             stage.clearCitedReports(originWorkspaceId);
             stage.resetStageContextTurnDismissal(originWorkspaceId);
@@ -902,6 +908,7 @@ export function createSessionTurnRegistry(
             });
           },
           onSessionSnapshot: (snap) => {
+            if (!isStillActiveTurn()) return;
             const snapSid = normalizeOptionalId(snap.sessionId) ?? boundSessionId;
             const stageSource = snap.events ?? snap.logText ?? '';
             const nextStageEvents = stageSource
@@ -940,8 +947,9 @@ export function createSessionTurnRegistry(
           },
         });
 
+        const wasCancelled = turnResult.cancelled || !isStillActiveTurn();
         const finalSid = normalizeOptionalId(turnResult.sessionId) ?? boundSessionId;
-        if (boundKey === NEW_SESSION_KEY && finalSid) {
+        if (!wasCancelled && boundKey === NEW_SESSION_KEY && finalSid) {
           const { pendingTitle } = migrateNewEntryToRealSession(finalSid);
           boundKey = finalSid;
           boundSessionId = finalSid;
@@ -954,7 +962,7 @@ export function createSessionTurnRegistry(
           }
         }
 
-        if (!turnResult.cancelled) {
+        if (!wasCancelled) {
           if (turnResult.resolvedMount.phase !== 'idle' && turnResult.resolvedMount.phase !== 'skipped') {
             updateEntry(boundKey, boundSessionId, (prev) => ({
               ...prev,
@@ -968,7 +976,7 @@ export function createSessionTurnRegistry(
           // Q10=A: Refresh host metadata on turn completion so host-generated/updated titles sync.
           if (boundSessionId) {
             const latestMeta = await readRuntimeSessionMeta(boundSessionId, host).catch(() => null);
-            if (latestMeta) {
+            if (latestMeta && isStillActiveTurn()) {
               updateEntry(boundKey, boundSessionId, (prev) => {
                 const hostHasTitle = Boolean(latestMeta.title?.trim());
                 return {
@@ -983,33 +991,45 @@ export function createSessionTurnRegistry(
           }
 
           // Q9=A: Refresh visible stage metadata immediately; defer off-screen reload until visible.
-          const stage = getStageStore().getState();
-          if (isStageVisible(originWorkspaceId)) {
-            void stage.loadWorkspaceStage(originWorkspaceId, { forceRefresh: true });
-          } else {
-            stage.markStagePendingRefresh(originWorkspaceId, { reloadStage: true });
+          if (isStillActiveTurn()) {
+            const stage = getStageStore().getState();
+            if (isStageVisible(originWorkspaceId)) {
+              void stage.loadWorkspaceStage(originWorkspaceId, { forceRefresh: true });
+            } else {
+              stage.markStagePendingRefresh(originWorkspaceId, { reloadStage: true });
+            }
           }
         }
 
         input.onTurnSettled?.({
           sessionId: boundSessionId,
           originWorkspaceId,
-          cancelled: turnResult.cancelled,
+          cancelled: wasCancelled,
         });
 
         return {
           ok: true,
           sessionId: boundSessionId,
-          cancelled: turnResult.cancelled,
+          cancelled: wasCancelled,
         };
       } catch (error) {
-        const message = error instanceof Error ? error.message : '发送消息失败';
-        if (isStillActiveTurn()) {
-          updateEntry(boundKey, boundSessionId, (prev) => ({
-            ...prev,
-            sendError: message,
-          }));
+        if (!isStillActiveTurn()) {
+          input.onTurnSettled?.({
+            sessionId: boundSessionId,
+            originWorkspaceId,
+            cancelled: true,
+          });
+          return {
+            ok: true,
+            sessionId: boundSessionId,
+            cancelled: true,
+          };
         }
+        const message = error instanceof Error ? error.message : '发送消息失败';
+        updateEntry(boundKey, boundSessionId, (prev) => ({
+          ...prev,
+          sendError: message,
+        }));
 
         // Scoped draft error recovery: restore ONLY into the originating session scope.
         const restoreText = input.restoreDraftOnError;
@@ -1049,11 +1069,11 @@ export function createSessionTurnRegistry(
 
     async cancelTurn(sessionId) {
       const key = normalizeSessionTurnKey(sessionId);
-      const rt = runtimeByKey.get(key);
-      const controller = rt?.controller ?? null;
-      if (rt) {
-        rt.controller = null;
-      }
+      const rt = ensureRuntime(key);
+      // Advance turnToken immediately so any pre-controller or in-flight async callbacks bail out.
+      rt.turnToken = ++nextTurnToken;
+      const controller = rt.controller;
+      rt.controller = null;
       if (controller) {
         await controller.cancel();
       }
@@ -1170,7 +1190,7 @@ export function createSessionTurnRegistry(
           ok: false,
           synced: false,
           ...(unsupported ? { unsupported: true } : {}),
-          error: displayError,
+          error: detail,
         };
       }
     },

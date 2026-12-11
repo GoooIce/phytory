@@ -2051,6 +2051,7 @@
       if (typeof sessions?.using !== "function") {
         const error = new Error(translate("hostMissingSessionRename"));
         error.code = "HOST_SESSION_RENAME_UNSUPPORTED";
+        error.unsupported = true;
         throw error;
       }
       const result = await sessions.using(
@@ -5504,11 +5505,12 @@
         if (draft === "" || draft === (session.title ?? "")) return;
         await withBusy(session.id, async () => {
           await renameHostSession(session.id, draft);
-          try {
-            await bridgeApiRef.current?.notifySessionRenamed?.(session.id, draft);
-          } catch {
-          }
-          if (typeof win?.dispatchEvent === "function" && typeof CustomEventCtor === "function") {
+          if (typeof bridgeApiRef.current?.notifySessionRenamed === "function") {
+            try {
+              await bridgeApiRef.current.notifySessionRenamed(session.id, draft);
+            } catch {
+            }
+          } else if (typeof win?.dispatchEvent === "function" && typeof CustomEventCtor === "function") {
             win.dispatchEvent(new CustomEventCtor("wb-session-renamed", { detail: { sessionId: session.id, title: draft } }));
           }
           noteFor(session.id, "ok", formatText("sessionRenamedOk", { title: draft }));

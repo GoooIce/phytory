@@ -1065,6 +1065,7 @@ export function createHostBridge(adapter = {}) {
     if (typeof sessions?.using !== 'function') {
       const error = new Error(translate('hostMissingSessionRename'))
       error.code = 'HOST_SESSION_RENAME_UNSUPPORTED'
+      error.unsupported = true
       throw error
     }
     const result = await sessions.using(
