@@ -147,10 +147,10 @@ describe('Domain Pack SDK: reserved-symbols exact parity with MIT Base', () => {
       assert.notEqual(getReservedSkillNameReason(sym), null);
     }
 
-    // Q3=A: companion skill "forma" is NOT reserved until it enters MIT Base's authoritative catalog
-    assert.equal(isReservedBaseSkillName('forma'), false);
-    assert.equal(mitBaseReservedSkillReason('forma'), null);
-    assert.equal(getReservedSkillNameReason('forma'), null);
+    // ADR-0021: `forma` is now in MIT Base's authoritative catalog, so SDK reserves it automatically via Base seam
+    assert.equal(isReservedBaseSkillName('forma'), true);
+    assert.notEqual(mitBaseReservedSkillReason('forma'), null);
+    assert.notEqual(getReservedSkillNameReason('forma'), null);
     assert.equal(isReservedBaseSkillName('ask-custom'), true);
     assert.equal(isReservedBaseSkillName('neutral-domain-skill'), false);
     assert.equal(getReservedSkillNameReason('neutral-domain-skill'), null);
@@ -162,14 +162,15 @@ describe('Domain Pack SDK: reserved-symbols exact parity with MIT Base', () => {
         dshPlugin: { tools: ['emit_stage_action'] },
         isolatedPanels: [{ id: 'canvas' }],
       },
-      skills: [{ name: 'forma' }, { name: 'lit-review' }],
+      skills: [{ name: 'forma' }, { name: 'lit-review' }, { name: 'neutral-domain-skill' }],
     });
     assert.equal(collisionRes.ok, false);
     const kinds = new Set(collisionRes.collisions.map((c) => `${c.kind}:${c.symbol}`));
     assert.ok(kinds.has('preset:standard'));
     assert.ok(kinds.has('dsh_tool:emit_stage_action'));
     assert.ok(kinds.has('nav_slot:canvas'));
-    assert.ok(!kinds.has('slash_command:forma'));
+    assert.ok(kinds.has('slash_command:forma'));
     assert.ok(kinds.has('slash_command:lit-review'));
+    assert.ok(!kinds.has('slash_command:neutral-domain-skill'));
   });
 });

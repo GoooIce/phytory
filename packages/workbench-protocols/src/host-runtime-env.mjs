@@ -246,6 +246,10 @@ export function buildManagedPythonEnv({
         essentialBase[key] = val;
       }
     }
+    const formaBin = normalizeNonEmptyString(sourceEnv.PHYTORY_FORMA_BIN);
+    if (formaBin) {
+      essentialBase.PHYTORY_FORMA_BIN = formaBin;
+    }
     clean = scrubSubprocessEnv({
       baseEnv: essentialBase,
       extraEnv,

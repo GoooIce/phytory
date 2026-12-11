@@ -506,3 +506,70 @@ test('locateDshNodeModules checks packaged resourcesPath, PHYTORY_DSH_NODE_MODUL
     null,
   );
 });
+
+test('DesktopHostSupervisor injects PHYTORY_FORMA_BIN without mutating PATH and validates forma_tool quitInspection tasks', async () => {
+  const spawns = [];
+  const childWithForma = createFakeChildProcess({
+    onSend(msg, c) {
+      if (msg.type === 'quit-inspection') {
+        queueMicrotask(() => {
+          c.emitMessage({
+            type: 'quit-inspection',
+            requestId: msg.requestId,
+            activeTasks: true,
+            scheduledTasks: false,
+            tasks: [
+              { id: 'forma-task-1', kind: 'forma_tool', label: 'forma render', status: 'running' },
+            ],
+          });
+        });
+      } else if (msg.type === 'shutdown') {
+        c.emitExit(0, null);
+      }
+    },
+  });
+
+  const supWithForma = new DesktopHostSupervisor(makeSupervisorConfig({
+    formaBin: '/app/Contents/Resources/runtime/forma/forma',
+    env: { PATH: '/usr/bin:/bin', KEEP_ME: 'ok' },
+    spawnFn(bin, args, opts) {
+      spawns.push({ bin, args, opts });
+      queueMicrotask(() => childWithForma.emitMessage(makeReadyMessage()));
+      return childWithForma;
+    },
+  }));
+  await supWithForma.start();
+  assert.equal(spawns[0].opts.env.PHYTORY_FORMA_BIN, '/app/Contents/Resources/runtime/forma/forma');
+  assert.equal(spawns[0].opts.env.PATH, '/usr/bin:/bin');
+
+  const inspectRes = await supWithForma.quitInspection(200);
+  assert.equal(inspectRes.activeTasks, true);
+  assert.deepEqual(inspectRes.tasks, [
+    { id: 'forma-task-1', kind: 'forma_tool', label: 'forma render', status: 'running' },
+  ]);
+  await supWithForma.stop({ timeoutMs: 30, killGraceMs: 30 });
+
+  // When formaBin is null/unavailable, ambient PHYTORY_FORMA_BIN is scrubbed and PATH stays untouched
+  const childWithoutForma = createFakeChildProcess({
+    onSend(msg, c) {
+      if (msg.type === 'shutdown') c.emitExit(0, null);
+    },
+  });
+  const supWithoutForma = new DesktopHostSupervisor(makeSupervisorConfig({
+    formaBin: null,
+    env: {
+      PATH: '/usr/bin:/bin',
+      PHYTORY_FORMA_BIN: '/forbidden/forma-mcp',
+    },
+    spawnFn(bin, args, opts) {
+      spawns.push({ bin, args, opts });
+      queueMicrotask(() => childWithoutForma.emitMessage(makeReadyMessage()));
+      return childWithoutForma;
+    },
+  }));
+  await supWithoutForma.start();
+  assert.equal(Object.hasOwn(spawns[1].opts.env, 'PHYTORY_FORMA_BIN'), false);
+  assert.equal(spawns[1].opts.env.PHYTORY_FORMA_BIN, undefined);
+  assert.equal(spawns[1].opts.env.PATH, '/usr/bin:/bin');
+  await supWithoutForma.stop({ timeoutMs: 30, killGraceMs: 30 });
+});

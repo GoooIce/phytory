@@ -3,9 +3,10 @@
  * Shared pure helpers for desktop artifacts, final hashes, and manifests (ADR-0007).
  */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTreeReadOnly, setTreeWritable, sha256File } from './build_python_runtime.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..');
@@ -67,6 +68,87 @@ export function renderSha256Sums(fileEntries) {
   );
 }
 
+/**
+ * Classify a GitHub Release asset filename by platform/role so corresponding source
+ * archives (e.g. `forma-v0.4.6-source.tar.gz`) are labeled `'source'` rather than `'win32-x64'`.
+ */
+export function classifyReleaseArtifactPlatform(fileName) {
+  const name = basename(String(fileName || '').trim());
+  if (!name) {
+    throw new Error('Unable to classify release artifact platform for empty filename');
+  }
+  if (/-source\.(?:tar\.gz|tgz|zip)$/i.test(name)) {
+    return 'source';
+  }
+  if (/-mac(?:[-.]|$)/i.test(name) || /\.(?:dmg|pkg)$/i.test(name)) {
+    return 'darwin-arm64';
+  }
+  if (/-win(?:[-.]|$)/i.test(name) || /\.exe$/i.test(name)) {
+    return 'win32-x64';
+  }
+  throw new Error(`Unable to classify release artifact platform for "${name}"`);
+}
+
+/**
+ * Recompute SHA-256 `files` digests and `codesignedAt` in `<subRoot>/runtime.json`.
+ * Returns `{ manifestPath, updatedFiles }` if `runtime.json` exists, or `null` otherwise.
+ */
+export function rehashSingleRuntimeManifest(subRoot, { manageReadOnly = true } = {}) {
+  const resolvedRoot = resolve(subRoot);
+  const manifestPath = join(resolvedRoot, 'runtime.json');
+  if (!existsSync(manifestPath)) return null;
+
+  const startedReadOnly =
+    manageReadOnly
+    && process.platform !== 'win32'
+    && ((statSync(resolvedRoot).mode & 0o200) === 0 || (statSync(manifestPath).mode & 0o200) === 0);
+  if (startedReadOnly) {
+    setTreeWritable(resolvedRoot);
+  } else {
+    try {
+      chmodSync(manifestPath, (statSync(manifestPath).mode & 0o777) | 0o200);
+    } catch {
+      /* best effort */
+    }
+  }
+
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const updatedFiles = [];
+    if (manifest.files && typeof manifest.files === 'object') {
+      for (const rel of Object.keys(manifest.files)) {
+        const targetFile = resolve(resolvedRoot, rel);
+        if (existsSync(targetFile) && statSync(targetFile).isFile()) {
+          manifest.files[rel] = sha256File(targetFile);
+          updatedFiles.push(rel);
+        }
+      }
+      manifest.codesignedAt = new Date().toISOString();
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    }
+    return { manifestPath, updatedFiles };
+  } finally {
+    if (startedReadOnly) {
+      setTreeReadOnly(resolvedRoot);
+    }
+  }
+}
+
+/**
+ * Recompute SHA-256 `files` digests and `codesignedAt` in `python/runtime.json` and
+ * `forma/runtime.json` after Windows SignPath overlays signed core PEs.
+ */
+export function rehashRuntimeManifests(runtimeDir, { subdirs = ['python', 'forma'] } = {}) {
+  const updated = [];
+  for (const subdir of subdirs) {
+    const result = rehashSingleRuntimeManifest(resolve(runtimeDir, subdir));
+    if (result) {
+      updated.push({ subdir, ...result });
+    }
+  }
+  return updated;
+}
+
 export function buildReleaseManifest({
   tag,
   version,
@@ -77,7 +159,21 @@ export function buildReleaseManifest({
   artifacts,
   standaloneTag,
   pythonVersion,
+  formaVersion,
+  formaTag,
+  formaCommit,
+  formaLicense,
+  formaSourceArchive,
 }) {
+  const toolchain = {
+    standaloneTag,
+    pythonVersion,
+    ...(formaVersion ? { formaVersion } : {}),
+    ...(formaTag ? { formaTag } : {}),
+    ...(formaCommit ? { formaCommit } : {}),
+    ...(formaLicense ? { formaLicense } : {}),
+    ...(formaSourceArchive ? { formaSourceArchive } : {}),
+  };
   return {
     schemaVersion: 1,
     repository: GITHUB_REPO_SLUG,
@@ -89,10 +185,7 @@ export function buildReleaseManifest({
       mac: signingModeMac,
       win: signingModeWin,
     },
-    toolchain: {
-      standaloneTag,
-      pythonVersion,
-    },
+    toolchain,
     builtAt: new Date().toISOString(),
     artifacts: artifacts.map((item) => ({
       name: basename(item.fileName || item.path),

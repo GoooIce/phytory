@@ -17,8 +17,12 @@ This repository serves as the open-source MIT base for **Phytory (`org.phytory.d
 
 Release signing triggers require:
 1. Public build execution exclusively on hosted GitHub Actions runners (`windows-latest` / `macos-15`) from protected tags.
-2. Passing compliance checks (`node scripts/check_base_compliance.mjs`) confirming OSI/MIT compatibility and zero private or proprietary assets.
+2. Passing compliance checks (`node scripts/check_base_compliance.mjs`) confirming OSI/MIT compatibility for the Phytory base, exact allowlist verification for any bundled standalone aggregate runtime binaries, and zero private or proprietary assets.
 3. Published `SHA256SUMS.txt`, `build-manifest.json`, and build provenance attestation attached to the immutable GitHub Release. Hashes are computed from the final signed artifacts (or explicitly marked unsigned Windows artifacts).
+
+## Standalone Aggregate Runtime Binaries
+
+Tagged desktop releases may bundle unmodified, OSI-licensed standalone CLI executables as separate programs under an explicit GPLv3 §5 aggregate boundary (such as the pinned `Forma` CLI binary `forma` / `forma.exe`, licensed under `GPL-3.0-or-later`, governed by [ADR-0021](docs/adr/0021-bundled-forma-cli-runtime-and-license-boundary.md) and locked in `packaging/forma-runtime/forma-standalone.json`). These executables are invoked solely as isolated child processes, never linked into or copied into Phytory's MIT base source code, signed alongside other core runtime binaries (within the Windows SignPath core PE budget), and accompanied by their SHA-256-verified corresponding source archive (`forma-v0.4.6-source.tar.gz`) attached to each GitHub Release together with full license notices in `THIRD_PARTY_NOTICES.md` and `runtime/forma/LICENSE`.
 
 ## Manual Distribution
 

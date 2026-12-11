@@ -79,7 +79,7 @@ test('GET /thoughtdag/api/skills resolves blank root node via workspaceId, prese
   assert.equal(res.body.skills[0].modelInvocable, false)
   assert.equal(res.body.skills[1].name, 'global-tool')
   assert.equal(res.body.skills[1].source, 'user-agents')
-  assert.equal(res.body.catalog.length, 29)
+  assert.equal(res.body.catalog.length, 30)
   assert.ok(Array.isArray(res.body.workspaceSignals))
 })
 
@@ -96,7 +96,7 @@ test('GET /thoughtdag/api/skills includes the Markdown prompt and POST /check-in
   const handler = createSkillsHandler({}, { defaultCwd: '/ws/project', skillRegistry });
   const result = await callSkills(handler);
   assert.equal(result.status, 200);
-  assert.equal(result.body.catalog.length, 29);
+  assert.equal(result.body.catalog.length, 30);
   assert.equal(result.body.skills.some(s => s.name === 'to-questionnaire'), true);
 
   // POST /thoughtdag/api/skills/check-invocation blocks silent invocation of user-only skill

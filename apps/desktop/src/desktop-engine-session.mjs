@@ -31,6 +31,7 @@ import {
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
 import { createDomainPackController } from './domain-packs/controller.mjs';
+import { resolveManagedFormaRuntime } from './forma-runtime.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
 import { resolveDesktopPaths } from './paths.mjs';
 import {
@@ -168,6 +169,7 @@ export function createDesktopEngineSession({
   homeDir = homedir(),
   readyTimeoutMs,
   verifyPythonChecksums = false,
+  verifyFormaChecksums,
 
   cryptoAdapter = null,
   envFallback = null,
@@ -177,6 +179,7 @@ export function createDesktopEngineSession({
   createCredentialVault = (opts) => new CredentialVault(opts),
   locateDshNodeModulesFn = locateDshNodeModules,
   resolvePythonRuntimeFn = resolveManagedPythonRuntime,
+  resolveFormaRuntimeFn = resolveManagedFormaRuntime,
   generateRuntimeConfigFn = generateDesktopRuntimeConfig,
   authenticateHostSessionFn = authenticateHostSession,
   inspectDataCompatibilityFn = inspectDataCompatibility,
@@ -251,7 +254,10 @@ export function createDesktopEngineSession({
   let hostSession = null;
   let credentialVault = null;
   let pythonRuntime = null;
+  let formaRuntime = null;
   let recoveryContext = null;
+  const resolvedVerifyFormaChecksums =
+    typeof verifyFormaChecksums === 'boolean' ? verifyFormaChecksums : packaged;
   let lastSidecarStartResult = null;
   let activeStopPromise = null;
 
@@ -331,13 +337,22 @@ export function createDesktopEngineSession({
       await nextVault.initialize();
       credentialVault = nextVault;
 
-      // 6. Managed Python runtime resolution
+      // 6. Managed Python & Forma CLI runtime resolution
       currentStep = 'python-runtime';
       pythonRuntime = resolvePythonRuntimeFn({
         runtimeDir: dirs.runtimeDir,
         repoRoot: packaged ? undefined : effectiveRepoRootBase,
         allowDevFallback: !packaged,
         verifyChecksums: verifyPythonChecksums,
+        env,
+      });
+
+      currentStep = 'forma-runtime';
+      formaRuntime = resolveFormaRuntimeFn({
+        runtimeDir: dirs.runtimeDir,
+        repoRoot: packaged ? undefined : effectiveRepoRootBase,
+        allowDevFallback: !packaged,
+        verifyChecksums: resolvedVerifyFormaChecksums,
         env,
       });
 
@@ -378,6 +393,7 @@ export function createDesktopEngineSession({
         dshNodeModulesDir,
         dataDir: dirs.dataDir,
         pythonRuntime,
+        formaRuntime,
         safeMode: currentSafeMode,
         devHmr: resolvedDevHmr,
         domainExtensions: packContribution.domainExtensions,
@@ -397,6 +413,7 @@ export function createDesktopEngineSession({
         dshHomeDir: dirs.dshHomeDir,
         dataDir: dirs.dataDir,
         credentialVault,
+        formaBin: formaRuntime?.executable || null,
         ...(readyTimeoutMs !== undefined ? { readyTimeoutMs } : {}),
         env,
       });
@@ -618,6 +635,17 @@ export function createDesktopEngineSession({
       : null;
   }
 
+  function getFormaRuntimeInfo() {
+    return formaRuntime
+      ? {
+          available: Boolean(formaRuntime.available),
+          mode: formaRuntime.mode,
+          version: formaRuntime.version ?? null,
+          commit: formaRuntime.commit ?? null,
+        }
+      : null;
+  }
+
   function addStateListener(listener) {
     if (typeof listener !== 'function') return () => {};
     stateListeners.add(listener);
@@ -668,6 +696,8 @@ export function createDesktopEngineSession({
     getCredentialVault: () => credentialVault,
     getPythonRuntime: () => pythonRuntime,
     getPythonRuntimeInfo,
+    getFormaRuntime: () => formaRuntime,
+    getFormaRuntimeInfo,
     getAppInfo,
     getRecoveryStatus: () => recoveryContext ?? DEFAULT_RECOVERY_STATUS,
     getLastSidecarStartResult: () => lastSidecarStartResult,

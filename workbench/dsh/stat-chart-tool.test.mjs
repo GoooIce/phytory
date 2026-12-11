@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { buildSanitizedPythonEnv } from './active-tasks-registry.mjs'
 import { buildStatChartTool } from './stat-chart-tool.mjs'
 
 function sampleFlintEnvelope() {
@@ -177,5 +178,27 @@ test('run_statistical_chart invokes real Python stat_charts engine and validates
     assert.equal(metaOut.analysis_chart.model_payload.rows.length, 3)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('buildSanitizedPythonEnv preserves PHYTORY_FORMA_BIN without mutating PATH while stripping secrets', () => {
+  const prevForma = process.env.PHYTORY_FORMA_BIN
+  const prevSecret = process.env.OPENAI_API_KEY
+  try {
+    process.env.PHYTORY_FORMA_BIN = '/opt/phytory/runtime/forma/forma'
+    process.env.OPENAI_API_KEY = 'sk-should-not-leak'
+
+    const env = buildSanitizedPythonEnv()
+    assert.equal(env.PHYTORY_FORMA_BIN, '/opt/phytory/runtime/forma/forma')
+    assert.equal(env.PATH, process.env.PATH ?? '')
+    assert.equal(env.OPENAI_API_KEY, undefined)
+
+    const cleared = buildSanitizedPythonEnv({ PHYTORY_FORMA_BIN: undefined })
+    assert.equal(cleared.PHYTORY_FORMA_BIN, undefined)
+  } finally {
+    if (prevForma === undefined) delete process.env.PHYTORY_FORMA_BIN
+    else process.env.PHYTORY_FORMA_BIN = prevForma
+    if (prevSecret === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = prevSecret
   }
 })

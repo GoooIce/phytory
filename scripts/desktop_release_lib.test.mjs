@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resolveManagedFormaRuntime } from '../apps/desktop/src/forma-runtime.mjs';
+import { buildFormaRuntimeManifest } from './build_forma_runtime.mjs';
+import { setTreeReadOnly, setTreeWritable, sha256File } from './build_python_runtime.mjs';
 import {
   buildReleaseManifest,
+  classifyReleaseArtifactPlatform,
   computeFileHashes,
   normalizeBuildVersion,
+  rehashRuntimeManifests,
+  rehashSingleRuntimeManifest,
   renderSha256Sums,
   getArtifactNames,
   parseReleaseTag,
@@ -84,4 +90,125 @@ test('final artifact bytes drive SHA256SUMS and the signed or unsigned build man
     assert.ok(Number.isFinite(Date.parse(manifest.builtAt)));
     assert.equal(JSON.stringify(manifest).includes(dir), false);
   }
+});
+
+test('classifyReleaseArtifactPlatform classifies Forma corresponding source archive as source and rejects unknown artifacts', () => {
+  assert.equal(classifyReleaseArtifactPlatform('forma-v0.4.6-source.tar.gz'), 'source');
+  assert.equal(classifyReleaseArtifactPlatform('/tmp/assets/forma-v0.4.6-source.tar.gz'), 'source');
+  assert.equal(classifyReleaseArtifactPlatform('example-source.zip'), 'source');
+  assert.equal(classifyReleaseArtifactPlatform('Phytory-0.2.0-mac-arm64.dmg'), 'darwin-arm64');
+  assert.equal(classifyReleaseArtifactPlatform('Phytory-0.2.0-mac-arm64-unsigned.dmg'), 'darwin-arm64');
+  assert.equal(classifyReleaseArtifactPlatform('Phytory-0.2.0-mac-arm64.zip'), 'darwin-arm64');
+  assert.equal(classifyReleaseArtifactPlatform('Phytory-0.2.0-win-x64-setup.exe'), 'win32-x64');
+  assert.equal(classifyReleaseArtifactPlatform('Phytory-0.2.0-win-x64-setup-unsigned.exe'), 'win32-x64');
+  assert.throws(() => classifyReleaseArtifactPlatform('unknown-blob.bin'), /Unable to classify/i);
+});
+
+test('buildReleaseManifest records Forma toolchain metadata and source archive platform without breaking legacy callers', () => {
+  const manifest = buildReleaseManifest({
+    tag: 'v0.3.0',
+    version: '0.3.0',
+    channel: 'stable',
+    commit: 'abc123',
+    signingModeMac: 'mac-notarized',
+    signingModeWin: 'win-signpath',
+    standaloneTag: '20261101',
+    pythonVersion: '3.13.18',
+    formaVersion: '0.4.6',
+    formaTag: 'v0.4.6',
+    formaCommit: '8d9642ae39773206580db5689ce049fe3597339b',
+    formaLicense: 'GPL-3.0-or-later',
+    formaSourceArchive: 'forma-v0.4.6-source.tar.gz',
+    artifacts: [
+      {
+        fileName: 'forma-v0.4.6-source.tar.gz',
+        platform: classifyReleaseArtifactPlatform('forma-v0.4.6-source.tar.gz'),
+        size: 1234,
+        sha256: '30a4965a023214efc23f0b95497d6bcf5dcf02f41d74efc0b64fe62e69bf39ad',
+        sha512: 'ZmFrZQ==',
+      },
+    ],
+  });
+
+  assert.deepEqual(manifest.toolchain, {
+    standaloneTag: '20261101',
+    pythonVersion: '3.13.18',
+    formaVersion: '0.4.6',
+    formaTag: 'v0.4.6',
+    formaCommit: '8d9642ae39773206580db5689ce049fe3597339b',
+    formaLicense: 'GPL-3.0-or-later',
+    formaSourceArchive: 'forma-v0.4.6-source.tar.gz',
+  });
+  assert.equal(manifest.artifacts[0].name, 'forma-v0.4.6-source.tar.gz');
+  assert.equal(manifest.artifacts[0].platform, 'source');
+});
+
+test('rehashRuntimeManifests updates both python and read-only forma runtime.json digests after core PE signing', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-rehash-'));
+  t.after(() => {
+    setTreeWritable(root);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const runtimeDir = join(root, 'runtime');
+  const pyRoot = join(runtimeDir, 'python');
+  const formaRoot = join(runtimeDir, 'forma');
+  mkdirSync(pyRoot, { recursive: true });
+  mkdirSync(formaRoot, { recursive: true });
+
+  const pyExe = join(pyRoot, 'python.exe');
+  writeFileSync(pyExe, 'pre-signed-python');
+  writeFileSync(
+    join(pyRoot, 'runtime.json'),
+    JSON.stringify({ schemaVersion: 1, files: { 'python.exe': sha256File(pyExe) } }, null, 2),
+  );
+
+  const formaExe = join(formaRoot, 'forma.exe');
+  writeFileSync(formaExe, 'MZ-pre-signed-forma');
+  writeFileSync(join(formaRoot, 'LICENSE'), 'GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n', 'utf8');
+  const formaManifest = buildFormaRuntimeManifest({
+    formaRoot,
+    target: 'win32-x64',
+    version: '0.4.6',
+    tag: 'v0.4.6',
+    commit: '8d9642ae39773206580db5689ce049fe3597339b',
+    license: 'GPL-3.0-or-later',
+    distributionBoundary: 'aggregate-standalone-binary',
+    executable: 'forma.exe',
+    coreIntegrityFiles: ['forma.exe', 'LICENSE'],
+    machOCount: 0,
+    fatCount: 0,
+  });
+  writeFileSync(join(formaRoot, 'runtime.json'), `${JSON.stringify(formaManifest, null, 2)}\n`, 'utf8');
+
+  // Simulate SignPath overlay replacing python.exe & forma.exe, with forma locked read-only
+  writeFileSync(pyExe, 'post-signpath-python');
+  writeFileSync(formaExe, 'MZ-post-signpath-forma');
+  setTreeReadOnly(formaRoot);
+
+  const summary = rehashRuntimeManifests(runtimeDir);
+  assert.deepEqual(summary.map((s) => s.subdir), ['python', 'forma']);
+
+  const updatedPy = JSON.parse(readFileSync(join(pyRoot, 'runtime.json'), 'utf8'));
+  const updatedForma = JSON.parse(readFileSync(join(formaRoot, 'runtime.json'), 'utf8'));
+  assert.equal(updatedPy.files['python.exe'], sha256File(pyExe));
+  assert.ok(Number.isFinite(Date.parse(updatedPy.codesignedAt)));
+  assert.equal(updatedForma.files['forma.exe'], sha256File(formaExe));
+  assert.ok(Number.isFinite(Date.parse(updatedForma.codesignedAt)));
+
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(formaRoot).mode & 0o222, 0, 'read-only forma tree should be restored read-only');
+  }
+
+  const verified = resolveManagedFormaRuntime({
+    runtimeDir,
+    allowDevFallback: false,
+    verifyChecksums: true,
+    platform: 'win32',
+  });
+  assert.equal(verified.available, true);
+  assert.equal(verified.mode, 'bundled');
+
+  // Direct rehashSingleRuntimeManifest returns null when manifest is absent
+  assert.equal(rehashSingleRuntimeManifest(join(root, 'missing-runtime')), null);
 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -9,7 +10,9 @@ import {
   DESKTOP_APP_ORIGIN,
   DESKTOP_DATA_SCHEMA_VERSION,
   DESKTOP_PRELOAD_CHANNELS,
+  DESKTOP_PYTHON_MINOR,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { FORMA_DISTRIBUTION_BOUNDARY } from '../src/forma-runtime.mjs';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
 import { createSidecarSupervisor } from '../src/domain-packs/sidecar-supervisor.mjs';
 import {
@@ -36,6 +39,9 @@ async function electronShellFixture(
     closeJob = async () => {},
     extraEnv = {},
     dialogResponse = 1,
+    isPackaged = false,
+    resourcesPath = undefined,
+    repoRoot = undefined,
     createHostSupervisor,
     createCredentialVault,
     fetchFn,
@@ -56,7 +62,12 @@ async function electronShellFixture(
   };
   const argv = safeModeArg ? ['electron', '.', '--safe-mode'] : ['electron', '.'];
 
-  const dirs = resolveDesktopPaths({ env, home: root });
+  const dirs = resolveDesktopPaths({
+    env,
+    home: root,
+    resourcesPath: isPackaged ? resourcesPath : undefined,
+    appPath: root,
+  });
   const domainPackController = createDomainPackController({
     dirs,
     sidecarSupervisor: createSidecarSupervisor({ jobObject: { close: closeJob } }),
@@ -97,7 +108,7 @@ async function electronShellFixture(
   let bootIndex = 0;
 
   Object.assign(app, {
-    isPackaged: false,
+    isPackaged,
     setName() {},
     setAppUserModelId() {},
     getAppPath: () => root,
@@ -210,7 +221,9 @@ async function electronShellFixture(
         domainPackController,
         argv,
         env,
-        isPackaged: false,
+        isPackaged,
+        ...(resourcesPath ? { resourcesPath } : {}),
+        ...(repoRoot ? { repoRoot } : {}),
         dirs,
         createHostSupervisor: createHostSupervisor ?? defaultCreateHostSupervisor,
         ...(createCredentialVault ? { createCredentialVault } : {}),
@@ -486,4 +499,182 @@ test('desktop main pushes DOMAIN_PACKS_STATUS_CHANGED and distinguishes null unb
   });
   assert.equal(mcpStateRes.ok, false);
   assert.equal(mcpStateRes.code, 'ERR_MCP_SERVER_UNDECLARED');
+});
+
+async function seedPackagedResources(resourcesDir, { tamperForma = false, omitForma = false } = {}) {
+  const dshDir = join(resourcesDir, 'dsh', 'node_modules', '@deepseek-ai', 'dsh');
+  await mkdir(dshDir, { recursive: true });
+  await writeFile(join(dshDir, 'package.json'), '{"name":"@deepseek-ai/dsh"}\n');
+
+  const pyDir = join(resourcesDir, 'runtime', 'python');
+  await mkdir(pyDir, { recursive: true });
+  const pyExe = join(pyDir, 'python3');
+  await writeFile(pyExe, '#!/bin/sh\necho py\n');
+  await writeFile(
+    join(pyDir, 'runtime.json'),
+    JSON.stringify({
+      pythonMinor: DESKTOP_PYTHON_MINOR,
+      pythonVersion: '3.13.1',
+      executable: 'python3',
+      files: {},
+    }),
+  );
+
+  if (omitForma) return { formaExe: null };
+
+  const formaDir = join(resourcesDir, 'runtime', 'forma');
+  await mkdir(formaDir, { recursive: true });
+  const formaBinContent = '#!/bin/sh\necho forma 0.4.6\n';
+  const licenseContent = 'Forma third-party notice fixture\n';
+  const formaExe = join(formaDir, 'forma');
+  await writeFile(formaExe, formaBinContent);
+  if (process.platform !== 'win32') await chmod(formaExe, 0o755);
+  await writeFile(join(formaDir, 'LICENSE'), licenseContent);
+  await writeFile(
+    join(formaDir, 'runtime.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      target: 'darwin-arm64',
+      version: '0.4.6',
+      tag: 'v0.4.6',
+      commit: '8d9642ae39773206580db5689ce049fe3597339b',
+      distributionBoundary: FORMA_DISTRIBUTION_BOUNDARY,
+      executable: 'forma',
+      machOCount: 1,
+      fatCount: 0,
+      symlinks: [],
+      files: {
+        forma: createHash('sha256').update(formaBinContent).digest('hex'),
+        LICENSE: createHash('sha256').update(licenseContent).digest('hex'),
+      },
+    }),
+  );
+  if (tamperForma) {
+    await writeFile(formaExe, '#!/bin/sh\necho tampered\n');
+  }
+  return { formaExe };
+}
+
+function makeStubBootDeps(capturedSupervisorOpts) {
+  return {
+    createCredentialVault: () => ({
+      async initialize() {},
+      async describe() { return { configured: false, writable: true }; },
+      async set() {},
+      async unset() {},
+    }),
+    createHostSupervisor: (opts) => {
+      capturedSupervisorOpts.push(opts);
+      return {
+        isRunning: true,
+        async start() {
+          return { url: 'http://127.0.0.1:43211/auth?t=ok', baseUrl: 'http://127.0.0.1:43211', port: 43211 };
+        },
+        async quitInspection() { return { activeTasks: false, scheduledTasks: false, tasks: [] }; },
+        async stop() { this.isRunning = false; },
+      };
+    },
+    fetchFn: async () => new Response(null, {
+      status: 303,
+      headers: { 'set-cookie': 'dsh_session=forma-test; HttpOnly' },
+    }),
+  };
+}
+
+test('desktop main boot resolves Forma runtime in dev (soft fallback & env) and packaged (bundled & fail-closed) modes', async (t) => {
+  const workDir = await mkdtemp(join(tmpdir(), 'phytory-main-forma-'));
+  t.after(() => rm(workDir, { recursive: true, force: true }));
+
+  const dshDir = join(workDir, 'dsh', 'node_modules');
+  await mkdir(join(dshDir, '@deepseek-ai', 'dsh'), { recursive: true });
+  await writeFile(join(dshDir, '@deepseek-ai', 'dsh', 'package.json'), '{"name":"@deepseek-ai/dsh"}\n');
+
+  const emptyRepo = join(workDir, 'empty-repo');
+  await mkdir(emptyRepo, { recursive: true });
+
+  // 1. Dev mode with no Forma binary anywhere boots cleanly (offline soft fallback)
+  const devMissingOpts = [];
+  const devMissingFixture = await electronShellFixture(t, {
+    repoRoot: emptyRepo,
+    extraEnv: { PHYTORY_DSH_NODE_MODULES: dshDir },
+    ...makeStubBootDeps(devMissingOpts),
+  });
+  await devMissingFixture.start();
+  assert.equal(devMissingFixture.url, 'phytory-app://app/');
+  assert.equal(devMissingOpts.length, 1);
+  assert.equal(devMissingOpts[0].formaBin, null);
+  const devMissingOverlay = JSON.parse(await readFile(devMissingOpts[0].overlayFile, 'utf8'));
+  const devMissingTd = devMissingOverlay.find((r) => Array.isArray(r.insert)).insert.find((e) => e.id === 'thoughtdag');
+  assert.equal(Object.hasOwn(devMissingTd.config, 'formaBin'), false);
+  assert.equal(Object.hasOwn(devMissingTd.config, 'formaRuntimeMode'), false);
+
+  // 2. Dev mode with PHYTORY_FORMA_BIN forwards formaBin to overlay and host supervisor
+  const fakeForma = join(workDir, 'dev-forma');
+  await writeFile(fakeForma, '#!/bin/sh\necho dev-forma\n');
+  if (process.platform !== 'win32') await chmod(fakeForma, 0o755);
+
+  const devEnvOpts = [];
+  const devEnvFixture = await electronShellFixture(t, {
+    repoRoot: emptyRepo,
+    extraEnv: { PHYTORY_DSH_NODE_MODULES: dshDir, PHYTORY_FORMA_BIN: fakeForma },
+    ...makeStubBootDeps(devEnvOpts),
+  });
+  await devEnvFixture.start();
+  assert.equal(devEnvFixture.url, 'phytory-app://app/');
+  assert.equal(devEnvOpts[0].formaBin, fakeForma);
+  const devEnvOverlay = JSON.parse(await readFile(devEnvOpts[0].overlayFile, 'utf8'));
+  const devEnvTd = devEnvOverlay.find((r) => Array.isArray(r.insert)).insert.find((e) => e.id === 'thoughtdag');
+  assert.equal(devEnvTd.config.formaBin, fakeForma);
+  assert.equal(Object.hasOwn(devEnvTd.config, 'formaRuntimeMode'), false);
+
+  // 3. Packaged mode with valid runtime/forma verifies checksums and boots cleanly
+  const pkgValidResources = join(workDir, 'pkg-valid-resources');
+  const { formaExe: bundledForma } = await seedPackagedResources(pkgValidResources);
+  const pkgValidOpts = [];
+  const pkgValidFixture = await electronShellFixture(t, {
+    isPackaged: true,
+    resourcesPath: pkgValidResources,
+    extraEnv: { PHYTORY_FORMA_BIN: fakeForma },
+    ...makeStubBootDeps(pkgValidOpts),
+  });
+  await pkgValidFixture.start();
+  assert.equal(pkgValidFixture.url, 'phytory-app://app/');
+  assert.equal(pkgValidOpts.length, 1);
+  assert.equal(pkgValidOpts[0].formaBin, bundledForma);
+  const pkgOverlay = JSON.parse(await readFile(pkgValidOpts[0].overlayFile, 'utf8'));
+  const pkgTd = pkgOverlay.find((r) => Array.isArray(r.insert)).insert.find((e) => e.id === 'thoughtdag');
+  assert.equal(pkgTd.config.formaBin, bundledForma);
+  assert.equal(Object.hasOwn(pkgTd.config, 'formaRuntimeMode'), false);
+
+  // 4. Packaged mode with tampered runtime/forma fails closed into recovery before spawning host
+  const pkgTamperedResources = join(workDir, 'pkg-tampered-resources');
+  await seedPackagedResources(pkgTamperedResources, { tamperForma: true });
+  const pkgTamperedOpts = [];
+  const pkgTamperedFixture = await electronShellFixture(t, {
+    isPackaged: true,
+    resourcesPath: pkgTamperedResources,
+    extraEnv: { PHYTORY_FORMA_BIN: fakeForma },
+    ...makeStubBootDeps(pkgTamperedOpts),
+  });
+  await pkgTamperedFixture.start();
+  assert.equal(pkgTamperedFixture.url, 'phytory-app://shell/recovery.html');
+  assert.equal(pkgTamperedOpts.length, 0);
+  const recovery = await pkgTamperedFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS);
+  assert.match(recovery.detail, /Forma runtime integrity mismatch/);
+
+  // 5. Packaged mode with missing runtime/forma also fails closed before spawning host
+  const pkgMissingResources = join(workDir, 'pkg-missing-resources');
+  await seedPackagedResources(pkgMissingResources, { omitForma: true });
+  const pkgMissingOpts = [];
+  const pkgMissingFixture = await electronShellFixture(t, {
+    isPackaged: true,
+    resourcesPath: pkgMissingResources,
+    extraEnv: { PHYTORY_FORMA_BIN: fakeForma },
+    ...makeStubBootDeps(pkgMissingOpts),
+  });
+  await pkgMissingFixture.start();
+  assert.equal(pkgMissingFixture.url, 'phytory-app://shell/recovery.html');
+  assert.equal(pkgMissingOpts.length, 0);
+  const missingRecovery = await pkgMissingFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS);
+  assert.match(missingRecovery.detail, /Bundled Forma runtime\.json missing/);
 });

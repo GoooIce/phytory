@@ -39,17 +39,45 @@ function getBuildPaths({ unsigned = false } = {}) {
   };
 }
 
-function createElectronBuilderConfig({
+export const MAC_SIGN_IGNORE_PATTERNS = Object.freeze([
+  '/Contents/Resources/runtime/python(?:/|$)',
+  '/Contents/Resources/runtime/forma(?:/|$)',
+  '/Contents/Resources/dsh(?:/|$)',
+  '\\.pak$',
+]);
+
+export const WINDOWS_CORE_PE_CANDIDATES = Object.freeze([
+  'Phytory.exe',
+  'resources/runtime/python/python.exe',
+  'resources/runtime/python/python313.dll',
+  'resources/runtime/python/python3.dll',
+  'resources/runtime/forma/forma.exe',
+]);
+
+export function collectWindowsCorePeRelPaths(unpackedDir, { requireForma = true } = {}) {
+  const coreRelPaths = WINDOWS_CORE_PE_CANDIDATES.filter((rel) => existsSync(join(unpackedDir, rel)));
+  if (requireForma && !coreRelPaths.includes('resources/runtime/forma/forma.exe')) {
+    throw new Error('Missing required Windows Forma executable: resources/runtime/forma/forma.exe');
+  }
+  if (coreRelPaths.length === 0 || coreRelPaths.length >= 10) {
+    throw new Error(`Unexpected Windows core PE count (${coreRelPaths.length}): must be 1..9`);
+  }
+  return coreRelPaths;
+}
+
+export function createElectronBuilderConfig({
   mode,
   unsigned,
   identity,
   paths,
   prepackagedDir,
+  electronVersion,
 }) {
   const isPrepackagedNsis = mode === 'win-nsis-prepackaged';
   const suffix = unsigned ? '-unsigned' : '';
   const electronPkgPath = join(REPO_ROOT, 'apps', 'desktop', 'node_modules', 'electron', 'package.json');
-  const electronVersion = JSON.parse(readFileSync(electronPkgPath, 'utf8')).version;
+  const resolvedElectronVersion =
+    electronVersion || JSON.parse(readFileSync(electronPkgPath, 'utf8')).version;
   const electronDist = join(REPO_ROOT, 'apps', 'desktop', 'node_modules', 'electron', 'dist');
   const ebMacIdentity = unsigned
     ? '-'
@@ -57,7 +85,7 @@ function createElectronBuilderConfig({
   return {
     appId: 'org.phytory.desktop',
     productName: 'Phytory',
-    electronVersion,
+    electronVersion: resolvedElectronVersion,
     ...(existsSync(electronDist) ? { electronDist } : {}),
     npmRebuild: false,
     publish: null,
@@ -90,11 +118,7 @@ function createElectronBuilderConfig({
       gatekeeperAssess: false,
       entitlements: join(REPO_ROOT, 'packaging', 'macos', 'entitlements.mac.plist'),
       entitlementsInherit: join(REPO_ROOT, 'packaging', 'macos', 'entitlements.mac.plist'),
-      signIgnore: [
-        '/Contents/Resources/runtime/python(?:/|$)',
-        '/Contents/Resources/dsh(?:/|$)',
-        '\\.pak$',
-      ],
+      signIgnore: [...MAC_SIGN_IGNORE_PATTERNS],
       notarize: false,
       extendInfo: {
         CFBundleLocalizations: ['en', 'zh_CN'],
@@ -259,15 +283,7 @@ export async function packageDesktop({
       config,
     });
     const unpackedDir = join(paths.outputDir, 'win-unpacked');
-    const coreRelPaths = [
-      'Phytory.exe',
-      'resources/runtime/python/python.exe',
-      'resources/runtime/python/python313.dll',
-      'resources/runtime/python/python3.dll',
-    ].filter((rel) => existsSync(join(unpackedDir, rel)));
-    if (coreRelPaths.length === 0 || coreRelPaths.length >= 10) {
-      throw new Error(`Unexpected Windows core PE count (${coreRelPaths.length}): must be 1..9`);
-    }
+    const coreRelPaths = collectWindowsCorePeRelPaths(unpackedDir);
     const manifestPath = join(paths.outputDir, 'win-core-pe-manifest.json');
     writeFileSync(
       manifestPath,

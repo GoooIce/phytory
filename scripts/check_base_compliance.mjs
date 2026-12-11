@@ -40,6 +40,8 @@ export const BASE_TARGET_PATHS = Object.freeze({
   desktopSrcDir: 'apps/desktop/src',
   smokePackDir: 'fixtures/smoke-fixture-pack',
   packagingRuntimeDir: 'packaging/python-runtime',
+  packagingFormaRuntimeDir: 'packaging/forma-runtime',
+  formaStandaloneManifest: 'packaging/forma-runtime/forma-standalone.json',
   adrDir: 'docs/adr',
   pipelineDir: 'pipeline',
   pythonModules: Object.freeze([
@@ -151,6 +153,67 @@ const DSH_RUNTIME_LICENSE_EXEMPTIONS = Object.freeze(new Map([
   ['node_modules/@img/sharp-win32-ia32', 'Apache-2.0 AND LGPL-3.0-or-later'],
   ['node_modules/@img/sharp-win32-x64', 'Apache-2.0 AND LGPL-3.0-or-later'],
 ]));
+
+// Exact pinned allowlist for the unmodified standalone Forma CLI aggregate binary
+// (ADR-0021 / GPLv3 §5 process aggregate + §6 corresponding source archive).
+// Any change to repository, version, commit, license, extraction list, or hashes
+// fails closed until reviewed and updated here together with THIRD_PARTY_NOTICES.md.
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const FORMA_MANIFEST_ALLOWED_KEYS = Object.freeze([
+  'schemaVersion',
+  'upstreamRepo',
+  'distributionRepo',
+  'version',
+  'tag',
+  'commit',
+  'license',
+  'distributionBoundary',
+  'source',
+  'targets',
+]);
+const FORMA_SOURCE_ALLOWED_KEYS = Object.freeze(['url', 'sha256', 'filename', 'licenseEntry']);
+const FORMA_TARGET_ALLOWED_KEYS = Object.freeze([
+  'url',
+  'sha256',
+  'archiveFormat',
+  'extractOnly',
+  'executable',
+  'coreIntegrityFiles',
+]);
+const FORMA_RUNTIME_ALLOWLIST = Object.freeze({
+  schemaVersion: 1,
+  upstreamRepo: 'wrong-nebula/forma',
+  distributionRepo: 'GoooIce/forma',
+  version: '0.4.6',
+  tag: 'v0.4.6',
+  commit: '8d9642ae39773206580db5689ce049fe3597339b',
+  license: 'GPL-3.0-or-later',
+  distributionBoundary: 'aggregate-standalone-binary',
+  source: Object.freeze({
+    url: 'https://github.com/GoooIce/forma/archive/8d9642ae39773206580db5689ce049fe3597339b.tar.gz',
+    sha256: '30a4965a023214efc23f0b95497d6bcf5dcf02f41d74efc0b64fe62e69bf39ad',
+    filename: 'forma-v0.4.6-source.tar.gz',
+    licenseEntry: 'LICENSE',
+  }),
+  targets: Object.freeze({
+    'darwin-arm64': Object.freeze({
+      url: 'https://github.com/GoooIce/forma/releases/download/v0.4.6/forma-macos-arm64.tar.gz',
+      sha256: 'e0d304d4601eae3ce17e19274fa3f19cf72788a3aae3ff6c37576dab7e6737c0',
+      archiveFormat: 'tar.gz',
+      extractOnly: Object.freeze(['forma']),
+      executable: 'forma',
+      coreIntegrityFiles: Object.freeze(['forma', 'LICENSE']),
+    }),
+    'win32-x64': Object.freeze({
+      url: 'https://github.com/GoooIce/forma/releases/download/v0.4.6/forma-windows-x86_64.zip',
+      sha256: 'ce534dac92dc9df3cc2b4bd629e0807f55abdecd44de162d87c325776ed00709',
+      archiveFormat: 'zip',
+      extractOnly: Object.freeze(['forma.exe']),
+      executable: 'forma.exe',
+      coreIntegrityFiles: Object.freeze(['forma.exe', 'LICENSE']),
+    }),
+  }),
+});
 
 const BASE_PYTHON_DEP_SET = new Set(
   BASE_TARGET_PATHS.basePythonDeps.map((name) => normalizePyName(name)),
@@ -571,6 +634,13 @@ function shouldExcludeFile(relFile) {
   const ext = extname(posix).toLowerCase();
   if (BINARY_EXTENSIONS.has(ext)) return true;
 
+  // Pinned standalone Forma manifest is validated exclusively by `scanFormaRuntimeCompliance`
+  // (allowlist, schema, network hosts, and THIRD_PARTY_NOTICES.md), avoiding false positives on
+  // its declared GPL-3.0-or-later field while still scanning any unexpected files in the directory.
+  if (posix === BASE_TARGET_PATHS.formaStandaloneManifest) {
+    return true;
+  }
+
   const inWorkbenchSrc = posix === BASE_TARGET_PATHS.workbenchSrcDir || posix.startsWith(`${BASE_TARGET_PATHS.workbenchSrcDir}/`);
   if (inWorkbenchSrc && (posix.endsWith('.test.ts') || posix.endsWith('.test.tsx'))) {
     return true;
@@ -715,6 +785,233 @@ function scanDshLicense(root, violations) {
     });
   }
   return checked;
+}
+
+function exactStringArrayEqual(actual, expected) {
+  return (
+    Array.isArray(actual)
+    && actual.length === expected.length
+    && actual.every((item, idx) => item === expected[idx])
+  );
+}
+
+function scanFormaRuntimeCompliance(root, violations) {
+  const dirRel = BASE_TARGET_PATHS.packagingFormaRuntimeDir;
+  const manifestRel = BASE_TARGET_PATHS.formaStandaloneManifest;
+  const dirAbs = join(root, dirRel);
+  const manifestAbs = join(root, manifestRel);
+  if (!existsSync(dirAbs) && !existsSync(manifestAbs)) return 0;
+
+  if (existsSync(dirAbs) && statSync(dirAbs).isDirectory()) {
+    const stack = [dirAbs];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const full = join(current, entry.name);
+        const rel = toPosix(relative(root, full));
+        if (entry.isDirectory()) {
+          violations.push({
+            rule: 'license-forbidden',
+            file: rel,
+            line: 1,
+            snippet: rel,
+            message: `Unexpected subdirectory in ${dirRel}/; only ${manifestRel} is permitted`,
+          });
+          stack.push(full);
+          continue;
+        }
+        if (rel !== manifestRel || entry.isSymbolicLink()) {
+          violations.push({
+            rule: 'license-forbidden',
+            file: rel,
+            line: 1,
+            snippet: rel,
+            message: `Unexpected file or symlink in ${dirRel}/; only ${manifestRel} is permitted`,
+          });
+        }
+      }
+    }
+  }
+
+  if (!existsSync(manifestAbs)) {
+    violations.push({
+      rule: 'license-forbidden',
+      file: manifestRel,
+      line: 1,
+      snippet: manifestRel,
+      message: `Missing pinned Forma standalone manifest at ${manifestRel}`,
+    });
+    return 1;
+  }
+
+  const raw = readFileSync(manifestAbs, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  let manifest;
+  try {
+    manifest = JSON.parse(raw);
+  } catch (error) {
+    violations.push({
+      rule: 'license-forbidden',
+      file: manifestRel,
+      line: 1,
+      snippet: trimSnippet(raw.split(/\r?\n/)[0] || ''),
+      message: `Invalid JSON in Forma standalone manifest: ${error.message}`,
+    });
+    return 1;
+  }
+
+  const pushManifestViolation = (needle, snippet, message) => {
+    violations.push({
+      rule: 'license-forbidden',
+      file: manifestRel,
+      line: findLineForNeedle(lines, needle),
+      snippet: trimSnippet(String(snippet)),
+      message,
+    });
+  };
+
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    pushManifestViolation('{', typeof manifest, 'Forma standalone manifest must be a JSON object');
+    return 1;
+  }
+
+  for (const key of Object.keys(manifest)) {
+    if (!FORMA_MANIFEST_ALLOWED_KEYS.includes(key)) {
+      pushManifestViolation(`"${key}"`, key, `Unexpected field "${key}" in Forma standalone manifest`);
+    }
+  }
+
+  for (const field of [
+    'schemaVersion',
+    'upstreamRepo',
+    'distributionRepo',
+    'version',
+    'tag',
+    'commit',
+    'license',
+    'distributionBoundary',
+  ]) {
+    if (manifest[field] !== FORMA_RUNTIME_ALLOWLIST[field]) {
+      pushManifestViolation(
+        `"${field}"`,
+        `${field}: ${JSON.stringify(manifest[field])}`,
+        `Forma standalone manifest field "${field}" must equal ${JSON.stringify(FORMA_RUNTIME_ALLOWLIST[field])}`,
+      );
+    }
+  }
+
+  if (/forma-mcp/i.test(raw)) {
+    pushManifestViolation('forma-mcp', 'forma-mcp', 'Forma standalone manifest must never allow or reference forma-mcp');
+  }
+
+  const src = manifest.source;
+  const expectedSrc = FORMA_RUNTIME_ALLOWLIST.source;
+  if (!src || typeof src !== 'object' || Array.isArray(src)) {
+    pushManifestViolation('"source"', 'source: missing', 'Forma standalone manifest must declare verified corresponding source metadata');
+  } else {
+    for (const key of Object.keys(src)) {
+      if (!FORMA_SOURCE_ALLOWED_KEYS.includes(key)) {
+        pushManifestViolation(`"${key}"`, `source.${key}`, `Unexpected field "source.${key}" in Forma standalone manifest`);
+      }
+    }
+    if (src.url !== expectedSrc.url) {
+      pushManifestViolation('"url"', `source.url: ${String(src.url)}`, `Forma corresponding source URL must equal ${expectedSrc.url}`);
+    }
+    if (typeof src.sha256 !== 'string' || !SHA256_HEX_RE.test(src.sha256) || src.sha256 !== expectedSrc.sha256) {
+      pushManifestViolation('"sha256"', `source.sha256: ${String(src.sha256)}`, 'Forma corresponding source SHA-256 must match pinned 64-char hex digest');
+    }
+    if (src.filename !== expectedSrc.filename) {
+      pushManifestViolation('"filename"', `source.filename: ${String(src.filename)}`, `Forma corresponding source filename must equal ${expectedSrc.filename}`);
+    }
+    if (src.licenseEntry !== expectedSrc.licenseEntry) {
+      pushManifestViolation('"licenseEntry"', `source.licenseEntry: ${String(src.licenseEntry)}`, `Forma source licenseEntry must equal ${expectedSrc.licenseEntry}`);
+    }
+  }
+
+  const targets = manifest.targets;
+  const expectedTargetKeys = Object.keys(FORMA_RUNTIME_ALLOWLIST.targets);
+  if (!targets || typeof targets !== 'object' || Array.isArray(targets)) {
+    pushManifestViolation('"targets"', 'targets: missing', 'Forma standalone manifest must declare pinned platform targets');
+  } else {
+    for (const targetKey of Object.keys(targets)) {
+      if (!expectedTargetKeys.includes(targetKey)) {
+        pushManifestViolation(`"${targetKey}"`, targetKey, `Unapproved target "${targetKey}" in Forma standalone manifest`);
+      }
+    }
+    for (const targetKey of expectedTargetKeys) {
+      const actualTarget = targets[targetKey];
+      const expectedTarget = FORMA_RUNTIME_ALLOWLIST.targets[targetKey];
+      if (!actualTarget || typeof actualTarget !== 'object' || Array.isArray(actualTarget)) {
+        pushManifestViolation(`"${targetKey}"`, `${targetKey}: missing`, `Missing required Forma target "${targetKey}"`);
+        continue;
+      }
+      for (const key of Object.keys(actualTarget)) {
+        if (!FORMA_TARGET_ALLOWED_KEYS.includes(key)) {
+          pushManifestViolation(`"${key}"`, `${targetKey}.${key}`, `Unexpected field "${targetKey}.${key}" in Forma standalone manifest`);
+        }
+      }
+      if (actualTarget.url !== expectedTarget.url) {
+        pushManifestViolation(`"${targetKey}"`, `${targetKey}.url: ${String(actualTarget.url)}`, `Forma target "${targetKey}" URL does not match pinned release asset`);
+      }
+      if (
+        typeof actualTarget.sha256 !== 'string'
+        || !SHA256_HEX_RE.test(actualTarget.sha256)
+        || actualTarget.sha256 !== expectedTarget.sha256
+      ) {
+        pushManifestViolation(`"${targetKey}"`, `${targetKey}.sha256: ${String(actualTarget.sha256)}`, `Forma target "${targetKey}" SHA-256 must match pinned 64-char hex digest`);
+      }
+      if (actualTarget.archiveFormat !== expectedTarget.archiveFormat) {
+        pushManifestViolation(`"${targetKey}"`, `${targetKey}.archiveFormat: ${String(actualTarget.archiveFormat)}`, `Forma target "${targetKey}" archiveFormat must equal "${expectedTarget.archiveFormat}"`);
+      }
+      if (actualTarget.executable !== expectedTarget.executable) {
+        pushManifestViolation(`"${targetKey}"`, `${targetKey}.executable: ${String(actualTarget.executable)}`, `Forma target "${targetKey}" executable must equal "${expectedTarget.executable}"`);
+      }
+      if (!exactStringArrayEqual(actualTarget.extractOnly, expectedTarget.extractOnly)) {
+        pushManifestViolation(`"${targetKey}"`, `${targetKey}.extractOnly: ${JSON.stringify(actualTarget.extractOnly)}`, `Forma target "${targetKey}" extractOnly must strictly equal ${JSON.stringify(expectedTarget.extractOnly)}`);
+      }
+      if (!exactStringArrayEqual(actualTarget.coreIntegrityFiles, expectedTarget.coreIntegrityFiles)) {
+        pushManifestViolation(`"${targetKey}"`, `${targetKey}.coreIntegrityFiles: ${JSON.stringify(actualTarget.coreIntegrityFiles)}`, `Forma target "${targetKey}" coreIntegrityFiles must strictly equal ${JSON.stringify(expectedTarget.coreIntegrityFiles)}`);
+      }
+    }
+  }
+
+  for (const pattern of NETWORK_HOST_PATTERNS) {
+    if (pattern.re.test(raw)) {
+      pushManifestViolation(pattern.label, pattern.label, `Private network host or personal path detected in Forma manifest (${pattern.label})`);
+      break;
+    }
+  }
+
+  const noticesRel = 'THIRD_PARTY_NOTICES.md';
+  const noticesPath = join(root, noticesRel);
+  const notices = existsSync(noticesPath) ? readFileSync(noticesPath, 'utf8') : '';
+  const rawFormaSection = notices.split(/^### /m).find((text) => text.startsWith('Forma')) || '';
+  const formaSectionOnly = rawFormaSection.split(/\r?\n## /)[0] || '';
+  const normalizedSection = formaSectionOnly.replace(/\s+/g, ' ');
+  const requiredNoticePatterns = [
+    /https:\/\/github\.com\/wrong-nebula\/forma\b/,
+    /https:\/\/github\.com\/GoooIce\/forma\b/,
+    /\bv?0\.4\.6\b/,
+    /8d9642ae39773206580db5689ce049fe3597339b\b/,
+    /\bGPL-3\.0-or-later\b/,
+    /(?:§\s*5|Section\s+5)[\s\S]*aggregate|aggregate[\s\S]*(?:§\s*5|Section\s+5)/i,
+    /(?:§\s*6|Section\s+6)[\s\S]*forma-v0\.4\.6-source\.tar\.gz|forma-v0\.4\.6-source\.tar\.gz[\s\S]*(?:§\s*6|Section\s+6)/i,
+    /GNU GENERAL PUBLIC LICENSE/,
+    /Version 3, 29 June 2007/,
+    /Copyright \(C\) 2007 Free Software Foundation, Inc\./,
+    /END OF TERMS AND CONDITIONS/,
+  ];
+  if (!formaSectionOnly || requiredNoticePatterns.some((pattern) => !pattern.test(normalizedSection))) {
+    violations.push({
+      rule: 'license-attribution',
+      file: noticesRel,
+      line: findLineForNeedle(notices.split(/\r?\n/), '### Forma'),
+      snippet: 'Forma (GoooIce/forma@v0.4.6)',
+      message: 'THIRD_PARTY_NOTICES.md must include full Forma upstream/fork attribution, pinned commit, GPL-3.0-or-later, GPLv3 §5/§6 aggregate & corresponding source disclosure, and verbatim GPL-3.0 text',
+    });
+  }
+
+  return 1;
 }
 
 function scanSourceFile(root, absFile, violations) {
@@ -993,6 +1290,7 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
   const npmCount = scanNpmLockfile(resolvedRoot, violations) + scanDshLicense(resolvedRoot, violations);
   const pythonCount = scanPythonDependencies(resolvedRoot, violations);
   const vendorCount = scanVendorLicenseFiles(resolvedRoot, violations);
+  const formaCount = scanFormaRuntimeCompliance(resolvedRoot, violations);
 
   return {
     ok: violations.length === 0,
@@ -1002,6 +1300,7 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
       npm: npmCount,
       python: pythonCount,
       vendor: vendorCount,
+      forma: formaCount,
     },
     violations,
   };

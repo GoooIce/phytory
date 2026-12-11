@@ -154,6 +154,7 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
   };
 
   let capturedOverlayOpts = null;
+  let capturedSupervisorOpts = null;
   const engine = createDesktopEngineSession({
     dirs,
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
@@ -178,6 +179,10 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
       order.push('python-runtime');
       return { mode: 'dev-venv', pythonMinor: DESKTOP_PYTHON_MINOR, pythonVersion: '3.13.2', executable: 'python3', flags: ['-s', '-B', '-E'] };
     },
+    resolveFormaRuntimeFn: () => {
+      order.push('forma-runtime');
+      return { available: true, mode: 'dev-bundled', executable: '/fake/forma', version: '0.4.6', commit: 'deadbeef' };
+    },
     locateDshNodeModulesFn: () => {
       order.push('dsh-runtime');
       return dshDir;
@@ -187,7 +192,10 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
       capturedOverlayOpts = opts;
       return { profileDir: join(dirs.dshHomeDir, 'profile'), overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };
     },
-    hostSupervisorFactory: () => supervisor,
+    hostSupervisorFactory: (opts) => {
+      capturedSupervisorOpts = opts;
+      return supervisor;
+    },
     authenticateHostSessionFn: async (url) => {
       order.push('host-auth');
       assert.equal(url, 'http://127.0.0.1:44100/auth?t=boot-token-44100');
@@ -213,6 +221,7 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
     'domain-packs-prepare',
     'credential-vault',
     'python-runtime',
+    'forma-runtime',
     'dsh-runtime',
     'runtime-overlay',
     'host-start',
@@ -221,6 +230,14 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
   ]);
   assert.equal(capturedOverlayOpts.dshHomeDir, dirs.dshHomeDir);
   assert.equal(capturedOverlayOpts.safeMode, false);
+  assert.equal(capturedOverlayOpts.formaRuntime?.executable, '/fake/forma');
+  assert.equal(capturedSupervisorOpts.formaBin, '/fake/forma');
+  assert.deepEqual(engine.getFormaRuntimeInfo(), {
+    available: true,
+    mode: 'dev-bundled',
+    version: '0.4.6',
+    commit: 'deadbeef',
+  });
   assert.ok(statusEvents.some((ev) => ev.source === 'boot'));
 
   // Session snapshot is cloned so callers cannot mutate engine internals

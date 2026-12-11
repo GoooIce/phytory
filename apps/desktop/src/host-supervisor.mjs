@@ -45,6 +45,7 @@ export class DesktopHostSupervisor extends EventEmitter {
   #readyTimeoutMs;
   #spawnFn;
   #existsSyncFn;
+  #formaBin;
   #env;
   #child = null;
   #nextRequestId = 1;
@@ -65,6 +66,7 @@ export class DesktopHostSupervisor extends EventEmitter {
     readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS,
     spawnFn = spawn,
     existsSyncFn = existsSync,
+    formaBin = null,
     env = null,
   }) {
     super();
@@ -79,6 +81,7 @@ export class DesktopHostSupervisor extends EventEmitter {
     this.#readyTimeoutMs = readyTimeoutMs;
     this.#spawnFn = spawnFn;
     this.#existsSyncFn = existsSyncFn;
+    this.#formaBin = typeof formaBin === 'string' && formaBin.trim() ? formaBin.trim() : null;
     this.#env = env;
   }
 
@@ -116,6 +119,7 @@ export class DesktopHostSupervisor extends EventEmitter {
         PHYTORY_DSH_HOME: this.#dshHomeDir,
         PHYTORY_DATA_DIR: this.#dataDir,
         DSH_TELEMETRY_DISABLED: '1',
+        PHYTORY_FORMA_BIN: this.#formaBin ?? undefined,
       },
     });
 

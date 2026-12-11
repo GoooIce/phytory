@@ -34,19 +34,24 @@ test('symlinks matching dependency directories from main worktree and skips mism
     mkdirSync(join(mainRoot, 'apps', 'desktop', 'node_modules'), { recursive: true });
     mkdirSync(join(mainRoot, '.venv', 'bin'), { recursive: true });
     mkdirSync(join(mainRoot, '.build', 'dsh-runtime', 'node_modules'), { recursive: true });
+    mkdirSync(join(mainRoot, '.build', 'runtime', 'forma'), { recursive: true });
     mkdirSync(join(mainRoot, 'packaging', 'dsh-runtime'), { recursive: true });
+    mkdirSync(join(mainRoot, 'packaging', 'forma-runtime'), { recursive: true });
     writeFileSync(join(mainRoot, 'workbench', 'package-lock.json'), '{"lock":1}\n');
     writeFileSync(join(mainRoot, 'apps', 'desktop', 'package-lock.json'), '{"lock":1}\n');
     writeFileSync(join(mainRoot, 'requirements.txt'), 'pytest==8.0.0\n');
     writeFileSync(join(mainRoot, 'packaging', 'dsh-runtime', 'package-lock.json'), '{"lock":1}\n');
+    writeFileSync(join(mainRoot, 'packaging', 'forma-runtime', 'forma-standalone.json'), '{"version":"0.4.6"}\n');
 
     mkdirSync(join(wtRoot, 'workbench'), { recursive: true });
     mkdirSync(join(wtRoot, 'apps', 'desktop'), { recursive: true });
     mkdirSync(join(wtRoot, 'packaging', 'dsh-runtime'), { recursive: true });
+    mkdirSync(join(wtRoot, 'packaging', 'forma-runtime'), { recursive: true });
     writeFileSync(join(wtRoot, 'workbench', 'package-lock.json'), '{"lock":1}\n');
     writeFileSync(join(wtRoot, 'apps', 'desktop', 'package-lock.json'), '{"lock":2}\n');
     writeFileSync(join(wtRoot, 'requirements.txt'), 'pytest==8.0.0\n');
     writeFileSync(join(wtRoot, 'packaging', 'dsh-runtime', 'package-lock.json'), '{"lock":1}\n');
+    writeFileSync(join(wtRoot, 'packaging', 'forma-runtime', 'forma-standalone.json'), '{"version":"0.4.6"}\n');
 
     const res = bootstrapWorktreeDeps({ worktreeRoot: wtRoot, mainRoot });
     assert.equal(res.isWorktree, true);
@@ -56,11 +61,14 @@ test('symlinks matching dependency directories from main worktree and skips mism
       'apps/desktop/node_modules': 'lockfile-mismatch',
       '.venv': 'linked',
       '.build/dsh-runtime': 'linked',
+      '.build/runtime/forma': 'linked',
     });
     assert.equal(lstatSync(join(wtRoot, 'workbench', 'node_modules')).isSymbolicLink(), true);
     assert.equal(readlinkSync(join(wtRoot, 'workbench', 'node_modules')), join(mainRoot, 'workbench', 'node_modules'));
     assert.equal(lstatSync(join(wtRoot, '.build', 'dsh-runtime')).isSymbolicLink(), true);
     assert.equal(readlinkSync(join(wtRoot, '.build', 'dsh-runtime')), join(mainRoot, '.build', 'dsh-runtime'));
+    assert.equal(lstatSync(join(wtRoot, '.build', 'runtime', 'forma')).isSymbolicLink(), true);
+    assert.equal(readlinkSync(join(wtRoot, '.build', 'runtime', 'forma')), join(mainRoot, '.build', 'runtime', 'forma'));
 
     // Second run is idempotent
     const res2 = bootstrapWorktreeDeps({ worktreeRoot: wtRoot, mainRoot });
@@ -70,6 +78,7 @@ test('symlinks matching dependency directories from main worktree and skips mism
       'apps/desktop/node_modules': 'lockfile-mismatch',
       '.venv': 'present',
       '.build/dsh-runtime': 'present',
+      '.build/runtime/forma': 'present',
     });
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -126,6 +135,7 @@ test('repo .gitignore hides symlinked worktree dependencies from git status', ()
       'apps/desktop/node_modules': 'linked',
       '.venv': 'linked',
       '.build/dsh-runtime': 'linked',
+      '.build/runtime/forma': 'missing-in-main',
     });
 
     const porcelain = execFileSync('git', ['status', '--porcelain'], {
@@ -134,6 +144,35 @@ test('repo .gitignore hides symlinked worktree dependencies from git status', ()
       encoding: 'utf8',
     });
     assert.equal(porcelain, '');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('treats missing .build/runtime/forma in main worktree as non-fatal and detects forma-standalone.json mismatch', () => {
+  const base = mkdtempSync(join(tmpdir(), 'phytory-wt-forma-'));
+  try {
+    const mainRoot = join(base, 'main');
+    const wtRoot = join(base, 'wt');
+    mkdirSync(join(mainRoot, 'packaging', 'forma-runtime'), { recursive: true });
+    mkdirSync(join(wtRoot, 'packaging', 'forma-runtime'), { recursive: true });
+    writeFileSync(join(mainRoot, 'packaging', 'forma-runtime', 'forma-standalone.json'), '{"version":"0.4.6"}\n');
+    writeFileSync(join(wtRoot, 'packaging', 'forma-runtime', 'forma-standalone.json'), '{"version":"0.4.7"}\n');
+
+    // Absent in main -> missing-in-main (non-fatal)
+    const absent = bootstrapWorktreeDeps({ worktreeRoot: wtRoot, mainRoot });
+    assert.equal(
+      absent.actions.find((a) => a.path === '.build/runtime/forma')?.status,
+      'missing-in-main',
+    );
+
+    // Present in main but manifest differs -> lockfile-mismatch
+    mkdirSync(join(mainRoot, '.build', 'runtime', 'forma'), { recursive: true });
+    const mismatch = bootstrapWorktreeDeps({ worktreeRoot: wtRoot, mainRoot });
+    assert.equal(
+      mismatch.actions.find((a) => a.path === '.build/runtime/forma')?.status,
+      'lockfile-mismatch',
+    );
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

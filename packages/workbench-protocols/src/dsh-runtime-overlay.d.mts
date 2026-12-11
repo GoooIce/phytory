@@ -22,6 +22,10 @@ export interface DshPythonRuntimeSpec {
   readonly flags?: readonly string[];
 }
 
+export interface DshFormaRuntimeSpec {
+  readonly executable?: string | null;
+}
+
 export interface BuildDshRuntimeOverlayOptions {
   readonly mode?: DshRuntimeMode;
   readonly repoRoot?: string;
@@ -40,6 +44,8 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly python?: string | null;
   readonly pythonBin?: string | null;
   readonly pythonArgs?: readonly string[] | null;
+  readonly formaRuntime?: DshFormaRuntimeSpec | null;
+  readonly formaBin?: string | null;
   readonly safeMode?: boolean;
   readonly devHmr?: boolean;
   readonly domainExtensions?: readonly Record<string, unknown>[];
