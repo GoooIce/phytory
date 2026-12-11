@@ -19,18 +19,11 @@ import {
 import type { LocalRedactionGateToken } from '../lib/local-redaction-policy.ts';
 import {
   isBuiltinPresetId,
-  type DomainModeTurnMountState,
 } from '../lib/domain-mode-mounting.ts';
 import {
-  answerRuntimeApproval,
   forkRuntimeSession,
-  loadSessionLogWithMeta,
   openRuntimeNativeSession,
-  parseSessionEventsFromLogText,
-  renameRuntimeSession,
-  runSessionModeTurn,
   type AgentApproval,
-  type SessionTurnController,
 } from '../lib/host-turn-runtime.ts';
 import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
 import {
@@ -45,27 +38,28 @@ import {
 } from '../lib/session-draft-store.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
 import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
-import {
-  hostRejected,
-  type HostSession,
-} from '../lib/host-bridge.ts';
-import { sessionLabel } from '../lib/session-label.ts';
+import { hostRejected } from '../lib/host-bridge.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
-  extractStageEventsFromSessionLog,
   splitUserCitedPrefix,
   stageWorkspaceKey,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
   type StageActionLogEntry,
 } from '../lib/session-stage-store.ts';
-import type { ParsedSession, SessionTurn } from '../lib/session-turns.ts';
+import {
+  extractSessionReceiptsByTurn,
+  resolveSessionDisplayTitle,
+  sessionTurnRegistry,
+  useSessionTurnSnapshot,
+} from '../lib/session-turn-registry.ts';
+import type { SessionTurn } from '../lib/session-turns.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
-import { extractToolReadReceiptFromLog, type TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
+import type { TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
 import { useWorkbench } from '../store.ts';
 
 export interface SessionChatPaneProps {
@@ -75,38 +69,11 @@ export interface SessionChatPaneProps {
   onSelectSession: (sessionId: string | null) => void;
   onSendTurnToCanvas: (turn: SessionTurn, sessionId: string | null) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
-  /** Optional initial JSONL log used by deterministic SSR / UI tests. */
-  initialLogText?: string;
-  /** Optional active inline Runtime Host Approval cards for live or SSR rendering. */
-  initialApprovals?: readonly AgentApproval[];
-  /** Optional initial streaming dynamic skill mount state for deterministic SSR / UI tests. */
-  initialStreamingMount?: DomainModeTurnMountState | null;
-  /** Optional initial expanded state for the Stage Context preview panel (SSR / UI tests). */
-  initialStageContextPreviewOpen?: boolean;
-  /** Optional initial streaming state (SSR / UI tests). */
-  initialSending?: boolean;
-  /** Optional initial streaming new-session confirmation state (SSR / UI tests). */
-  initialConfirmNewWhileStreaming?: boolean;
 }
 
 interface PendingSessionRedactionMeta {
   rawDraft: string;
   activeQuickTaskId: string | null;
-}
-
-interface SessionViewData {
-  parsed: ParsedSession;
-  stageEvents: ExtractedSessionStageEvent[];
-  rawEvents: ReadonlyArray<Record<string, unknown>>;
-  lastSeq: number;
-}
-
-function buildSessionViewData(logText: string, sessionId: string | null): SessionViewData {
-  const { events, parsed, lastSeq } = parseSessionEventsFromLogText(logText, sessionId);
-  const stageEvents = events.length > 0
-    ? extractStageEventsFromSessionLog(events, { sessionId: parsed.sessionId ?? sessionId })
-    : [];
-  return { parsed, stageEvents, rawEvents: events, lastSeq };
 }
 
 function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean {
@@ -359,30 +326,17 @@ export function SessionChatPane({
   onSelectSession,
   onSendTurnToCanvas,
   onOpenCanvasNode,
-  initialLogText = '',
-  initialApprovals = [],
-  initialStreamingMount = null,
-  initialStageContextPreviewOpen = false,
-  initialSending = false,
-  initialConfirmNewWhileStreaming = false,
 }: SessionChatPaneProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
   const slice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
-  const lockedTitleBySession = useSessionStageStore((state) => state.lockedTitleBySession);
-  const setSessionTitleLocked = useSessionStageStore((state) => state.setSessionTitleLocked);
-  const toggleSessionTitleLocked = useSessionStageStore((state) => state.toggleSessionTitleLocked);
   const focusReport = useSessionStageStore((state) => state.focusReport);
   const setActiveStageView = useSessionStageStore((state) => state.setActiveStageView);
   const removeCitedReport = useSessionStageStore((state) => state.removeCitedReport);
-  const clearCitedReports = useSessionStageStore((state) => state.clearCitedReports);
   const dismissStageContextForTurn = useSessionStageStore((state) => state.dismissStageContextForTurn);
   const restoreStageContextForTurn = useSessionStageStore((state) => state.restoreStageContextForTurn);
   const setStageContextEnabled = useSessionStageStore((state) => state.setStageContextEnabled);
-  const resetStageContextTurnDismissal = useSessionStageStore((state) => state.resetStageContextTurnDismissal);
   const consumeComposerPrefillDraft = useSessionStageStore((state) => state.consumeComposerPrefillDraft);
-  const ingestSessionLogEvents = useSessionStageStore((state) => state.ingestSessionLogEvents);
-  const loadWorkspaceStage = useSessionStageStore((state) => state.loadWorkspaceStage);
 
   const agentPreset = useWorkbench((state) => state.agentPreset);
   const agentModel = useWorkbench((state) => state.agentModel);
@@ -399,32 +353,37 @@ export function SessionChatPane({
   const domainModes = useDomainModes();
   const writeBlocked = readOnly || presentation || switchingProject;
 
-  const [sessionData, setSessionData] = useState<SessionViewData>(() => buildSessionViewData(initialLogText, sessionId));
-  const [hostSessionMeta, setHostSessionMeta] = useState<HostSession | null>(null);
-  const [loadingLog, setLoadingLog] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // Headless per-session turn state (Q6=A, Q7=A, Q9=A, Q10=A): survives unmounts & route/session switches.
+  const turnSnap = useSessionTurnSnapshot(sessionId);
+  const {
+    sessionData,
+    loadingLog,
+    loadError,
+    sending,
+    streamText,
+    activeToolHint,
+    sendError,
+    approvals,
+    turnMountsByIndex,
+    streamingMount,
+    stageContextPreviewOpen: stageCtxPreviewOpen,
+    confirmNewWhileStreaming,
+    titleSyncStatus,
+    titleSyncError,
+  } = turnSnap;
 
-  // Editable session title & title lock (lock state persists in useSessionStageStore across Canvas ⇄ Session switches)
-  const [customTitleBySession, setCustomTitleBySession] = useState<Record<string, string>>({});
+  // Purely local transient UI state (never holds turn/session truth)
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
-  const [confirmNewWhileStreaming, setConfirmNewWhileStreaming] = useState(initialConfirmNewWhileStreaming);
+  const [localValidationError, setLocalValidationError] = useState<string | null>(null);
 
-  // Store-backed draft & live streaming / Runtime Host Approval state
+  // Store-backed draft scoped by (workspaceId, sessionId)
   const draft = useSessionComposerDraft(workspaceId, sessionId);
   const updateDraft = useCallback(
     (nextText: string) => setSessionComposerDraft(workspaceId, sessionId, nextText),
     [workspaceId, sessionId],
   );
-  const [stageCtxPreviewOpen, setStageCtxPreviewOpen] = useState(initialStageContextPreviewOpen);
-  const [sending, setSending] = useState(initialSending);
-  const [streamText, setStreamText] = useState('');
-  const [activeToolHint, setActiveToolHint] = useState<string | null>(null);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [approvals, setApprovals] = useState<AgentApproval[]>([...initialApprovals]);
-  const [turnMountsByIndex, setTurnMountsByIndex] = useState<Record<number, DomainModeTurnMountState>>({});
-  const [streamingMount, setStreamingMount] = useState<DomainModeTurnMountState | null>(initialStreamingMount);
 
   // Execution channel state synced with cached host catalog
   const presets = useHostPresets(locale);
@@ -435,7 +394,6 @@ export function SessionChatPane({
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const titleComposingRef = useRef(false);
-  const activeTurnRef = useRef<SessionTurnController | null>(null);
   const draftScopeRef = useRef({ workspaceId, sessionId });
   useEffect(() => {
     draftScopeRef.current = { workspaceId, sessionId };
@@ -443,6 +401,7 @@ export function SessionChatPane({
 
   const parsedSession = sessionData.parsed;
   const extractedStageEvents = sessionData.stageEvents;
+  const visibleSendError = localValidationError ?? sendError;
 
   // Follow dsh-agent-preset-registry semantics: lock preset after the first turn to protect KV Cache.
   const isPresetLocked = Boolean(sessionId && parsedSession.turns.length > 0);
@@ -515,95 +474,61 @@ export function SessionChatPane({
 
   const workspaceRoot = parsedSession.cwd ?? composer.resolveWorkspaceCwd(workspaceId);
 
-  const receiptsByTurn = useMemo(() => {
-    const map = new Map<number, TurnToolReadReceipt>();
-    for (const turn of parsedSession.turns) {
-      const receipt = extractToolReadReceiptFromLog(parsedSession, {
-        sessionId: sessionId ?? parsedSession.sessionId ?? '',
-        turn,
-        workspaceRoot,
-      });
-      if (receipt.entries.length > 0) {
-        map.set(turn.index, receipt);
-      }
-    }
-    return map;
-  }, [parsedSession, sessionId, workspaceRoot]);
+  const receiptsByTurn = useMemo(
+    () => extractSessionReceiptsByTurn(parsedSession, sessionId, workspaceRoot),
+    [parsedSession, sessionId, workspaceRoot],
+  );
 
   const refreshActiveSessionLog = useCallback(async (targetSessionId: string) => {
-    setLoadingLog(true);
-    setLoadError(null);
-    try {
-      const { logText: fetched, session } = await loadSessionLogWithMeta(targetSessionId);
-      const nextData = buildSessionViewData(fetched, targetSessionId);
-      setSessionData(nextData);
-      if (session) setHostSessionMeta(session);
-      if (nextData.rawEvents.length > 0) {
-        ingestSessionLogEvents(workspaceId, nextData.rawEvents, {
-          autoRefresh: false,
-          sessionId: nextData.parsed.sessionId ?? targetSessionId,
-        });
-      }
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : '读取会话记录失败');
-    } finally {
-      setLoadingLog(false);
-    }
-  }, [workspaceId, ingestSessionLogEvents]);
+    await sessionTurnRegistry.refreshSessionLog(targetSessionId, {
+      fallbackWorkspaceId: workspaceId,
+    });
+  }, [workspaceId]);
 
   useEffect(() => {
     setEditingTitle(false);
     setMoreOpen(false);
-    setSendError(null);
-    if (!sessionId) {
-      if (!initialLogText) setSessionData(buildSessionViewData('', null));
-      setHostSessionMeta(null);
-      return;
-    }
-    if (initialLogText) {
-      const initialData = buildSessionViewData(initialLogText, sessionId);
-      setSessionData(initialData);
-      ingestSessionLogEvents(workspaceId, initialData.rawEvents, {
-        autoRefresh: false,
-        sessionId: initialData.parsed.sessionId ?? sessionId,
+    setLocalValidationError(null);
+    if (!sessionId) return;
+    const current = sessionTurnRegistry.getSessionSnapshot(sessionId);
+    if (
+      !current.sending
+      && !current.loadingLog
+      && current.sessionData.rawEvents.length === 0
+      && current.hostSessionMeta === null
+    ) {
+      void sessionTurnRegistry.refreshSessionLog(sessionId, {
+        fallbackWorkspaceId: workspaceId,
       });
-      return;
     }
-    void refreshActiveSessionLog(sessionId);
-  }, [sessionId, initialLogText, workspaceId, refreshActiveSessionLog, ingestSessionLogEvents]);
+  }, [sessionId, workspaceId]);
 
-  // Cleanup active turn controller on unmount
-  useEffect(() => () => {
-    void activeTurnRef.current?.cancel();
-    activeTurnRef.current = null;
-  }, []);
-
-  // Title computation
-  const activeSessionKey = sessionId ?? '__new__';
-  const isTitleLocked = lockedTitleBySession[activeSessionKey] === true;
-  const resolvedTitle = customTitleBySession[activeSessionKey]
-    ?? parsedSession.title
-    ?? hostSessionMeta?.title
-    ?? (sessionId
-      ? sessionLabel({
-          id: sessionId,
-          title: hostSessionMeta?.title ?? parsedSession.title,
-          cwd: hostSessionMeta?.cwd ?? parsedSession.cwd,
-          createdAt: hostSessionMeta?.createdAt,
-          mtime: hostSessionMeta?.mtime,
-        }, locale)
-      : (isEn ? 'New session' : '新会话'));
+  // Host metadata is the single source of truth for session titles (Q10=A).
+  const resolvedTitle = resolveSessionDisplayTitle(turnSnap, sessionId, locale);
 
   const handleSaveTitle = async () => {
     const clean = titleDraft.trim();
     setEditingTitle(false);
-    if (!clean) return;
-    setCustomTitleBySession((prev) => ({ ...prev, [activeSessionKey]: clean }));
-    setSessionTitleLocked(activeSessionKey, true);
-    if (sessionId) {
-      try {
-        await renameRuntimeSession(sessionId, clean);
-      } catch { /* keep local title */ }
+    if (!clean || clean === resolvedTitle) return;
+    const outcome = await sessionTurnRegistry.renameSessionTitle(sessionId, clean);
+    if (!outcome.synced) {
+      if (outcome.ok && !sessionId) {
+        notify(
+          'info',
+          isEn
+            ? 'Title saved locally and will sync once the first message creates the session.'
+            : '标题已暂存，发送首条消息创建会话后将自动同步至宿主。',
+        );
+        return;
+      }
+      notify(
+        'info',
+        outcome.unsupported
+          ? (isEn ? 'Title shown locally only (host rename unavailable).' : '仅本机显示 · 未同步（当前宿主不支持会话重命名）')
+          : (isEn
+            ? `Title shown locally only (sync failed: ${outcome.error ?? 'unknown'}).`
+            : `仅本机显示 · 未同步（${outcome.error ?? '宿主保存失败'}）`),
+      );
     }
   };
 
@@ -632,46 +557,36 @@ export function SessionChatPane({
   }, [moreOpen]);
 
   useEffect(() => {
-    if (!sending) {
-      setConfirmNewWhileStreaming(false);
-    }
-  }, [sending]);
-
-  useEffect(() => {
     if (!confirmNewWhileStreaming) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
-      setConfirmNewWhileStreaming(false);
+      sessionTurnRegistry.setConfirmNewWhileStreaming(sessionId, false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirmNewWhileStreaming]);
+  }, [confirmNewWhileStreaming, sessionId]);
 
-  const executeResetNewSession = () => {
-    setConfirmNewWhileStreaming(false);
-    void activeTurnRef.current?.cancel();
-    activeTurnRef.current = null;
-    setSending(false);
-    setStreamText('');
-    setActiveToolHint(null);
-    setApprovals([]);
-    setSendError(null);
+  const executeResetNewSession = async () => {
+    sessionTurnRegistry.setConfirmNewWhileStreaming(sessionId, false);
+    if (sending) {
+      await sessionTurnRegistry.cancelTurn(sessionId);
+    }
+    if (!sessionId) {
+      sessionTurnRegistry.resetNewSessionEntry();
+    }
+    setLocalValidationError(null);
     composer.setPendingQuickTaskId(null);
     composer.resetTransientAfterSubmit();
-    setStreamingMount(null);
-    setTurnMountsByIndex({});
-    setSessionData(buildSessionViewData('', null));
-    setHostSessionMeta(null);
     onSelectSession(null);
   };
 
   const handleNewSession = () => {
     if (sending && !confirmNewWhileStreaming) {
-      setConfirmNewWhileStreaming(true);
+      sessionTurnRegistry.setConfirmNewWhileStreaming(sessionId, true);
       return;
     }
-    executeResetNewSession();
+    void executeResetNewSession();
   };
 
   const handleSelectSessionPreset = (nextPresetId: string) => {
@@ -696,34 +611,21 @@ export function SessionChatPane({
   };
 
   const handleStopStream = async () => {
-    await activeTurnRef.current?.cancel();
-    activeTurnRef.current = null;
-    setSending(false);
-    setActiveToolHint(null);
+    await sessionTurnRegistry.cancelTurn(sessionId);
   };
 
   const handleAnswerApproval = async (
     approval: AgentApproval,
     decision: 'allowed-once' | 'rejected',
   ) => {
-    if (activeTurnRef.current) {
-      await activeTurnRef.current.answerApproval(approval, decision);
-      return;
-    }
-    await answerRuntimeApproval({ approval, decision });
-    setApprovals((prev) => prev.filter((item) => item.id !== approval.id));
+    await sessionTurnRegistry.answerApproval(sessionId, approval, decision);
   };
 
   const handleAnswerApprovalForm = async (
     approval: AgentApproval,
     answers: Array<{ id: string; selected: string[]; custom?: string }>,
   ) => {
-    if (activeTurnRef.current) {
-      await activeTurnRef.current.answerApprovalForm(approval, answers);
-      return;
-    }
-    await answerRuntimeApproval({ approval, answers });
-    setApprovals((prev) => prev.filter((item) => item.id !== approval.id));
+    await sessionTurnRegistry.answerApprovalForm(sessionId, approval, answers);
   };
 
   const dispatchSessionTurn = async ({
@@ -743,93 +645,37 @@ export function SessionChatPane({
     redactionGate?: LocalRedactionGateToken;
     restoreDraftOnError: string;
   }) => {
-    const expectedTurnIndex = parsedSession.turns.length;
     const sendScope = { workspaceId, sessionId };
-
-    setSendError(null);
-    setSending(true);
-    setStreamText('');
-    setActiveToolHint(null);
-    setSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId, '');
+    setLocalValidationError(null);
     composer.setPendingQuickTaskId(null);
     composer.resetTransientAfterSubmit();
 
-    try {
-      const turnResult = await runSessionModeTurn({
-        sessionId,
-        turnsCount: parsedSession.turns.length,
-        recordedAgentPreset: parsedSession.agentPreset,
-        displayPrompt,
-        outgoingPrompt,
-        agentPreset: effectiveAgentPreset,
-        model: agentModel,
-        reasoningEffort: agentReasoningEffort,
-        workspaceId,
-        cwd,
-        quickTaskId: activeQuickTaskId,
-        workspaceSignals: [...composer.view.workspaceSignals],
-        knownSkills: [...composer.view.skills],
-        activePackId: activeDomainMode?.packId,
-        ...(redactionGate ? { redactionGate } : {}),
-        redactionGateRequired,
-        redactionConfirmed: redactionGate?.confirmed === true,
-        attachments: [],
-        initialEvents: sessionData.rawEvents,
-        initialSeq: sessionData.lastSeq,
-        onControllerReady: (controller) => {
-          activeTurnRef.current = controller;
-        },
-        onSelectSession: (nextSid) => onSelectSession(nextSid),
-        onBeforeSubmit: () => {
-          clearCitedReports(workspaceId);
-          resetStageContextTurnDismissal(workspaceId);
-        },
-        onMountStateChange: (mountState) => {
-          setStreamingMount(mountState);
-        },
-        onStreamText: (fullText) => setStreamText(fullText),
-        onToolHint: (hint) => setActiveToolHint(hint),
-        onApprovalsChange: (updater) => setApprovals(updater),
-        onSessionSnapshot: (snap) => {
-          if (snap.sessionMeta) setHostSessionMeta(snap.sessionMeta);
-          const stageSource = snap.events ?? snap.logText ?? '';
-          const nextStageEvents = stageSource
-            ? extractStageEventsFromSessionLog(stageSource, {
-              sessionId: snap.parsedSession.sessionId ?? snap.sessionId,
-            })
-            : [];
-          setSessionData((prev) => ({
-            parsed: snap.parsedSession,
-            stageEvents: nextStageEvents,
-            rawEvents: snap.events ?? prev.rawEvents,
-            lastSeq: snap.nextSeq,
-          }));
-          if (stageSource) {
-            ingestSessionLogEvents(workspaceId, stageSource, {
-              autoRefresh: snap.autoRefresh,
-              sessionId: snap.parsedSession.sessionId ?? snap.sessionId,
-            });
-          }
-        },
-      });
-
-      if (!turnResult.cancelled) {
-        if (turnResult.resolvedMount.phase !== 'idle' && turnResult.resolvedMount.phase !== 'skipped') {
-          setTurnMountsByIndex((prev) => ({ ...prev, [expectedTurnIndex]: turnResult.resolvedMount }));
-        }
-        // Non-blocking stage metadata refresh (marks changed data files stale without auto-rerunning)
-        void loadWorkspaceStage(workspaceId, { forceRefresh: true });
-      }
-    } catch (error) {
-      setSendError(error instanceof Error ? error.message : '发送消息失败');
-      const liveScope = draftScopeRef.current;
-      const stillOnSendScope =
-        liveScope.workspaceId === sendScope.workspaceId
-        && liveScope.sessionId === sendScope.sessionId;
-      const sendScopeCurrentDraft = stillOnSendScope
-        ? (textareaRef.current?.value ?? getSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId))
-        : getSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId);
-      if (stillOnSendScope) {
+    await sessionTurnRegistry.sendTurn({
+      sessionId,
+      workspaceId,
+      displayPrompt,
+      outgoingPrompt,
+      agentPreset: effectiveAgentPreset,
+      model: agentModel,
+      reasoningEffort: agentReasoningEffort,
+      cwd,
+      quickTaskId: activeQuickTaskId,
+      workspaceSignals: [...composer.view.workspaceSignals],
+      knownSkills: [...composer.view.skills],
+      activePackId: activeDomainMode?.packId ?? null,
+      ...(redactionGate ? { redactionGate } : {}),
+      redactionGateRequired,
+      restoreDraftOnError,
+      onSelectSession: (nextSid) => onSelectSession(nextSid),
+      onErrorRecovery: ({ sessionId: failedSid, originWorkspaceId }) => {
+        const liveScope = draftScopeRef.current;
+        const stillOnSendScope =
+          liveScope.workspaceId === originWorkspaceId
+          && (liveScope.sessionId === sendScope.sessionId || liveScope.sessionId === failedSid);
+        if (!stillOnSendScope) return;
+        const sendScopeCurrentDraft =
+          textareaRef.current?.value
+          ?? getSessionComposerDraft(originWorkspaceId, failedSid ?? sendScope.sessionId);
         const recovered = composer.redaction.recoverAfterError({
           currentDraft: sendScopeCurrentDraft,
           restoreDraftOnError,
@@ -837,21 +683,18 @@ export function SessionChatPane({
           submittedQuickTaskId: activeQuickTaskId,
           redactionGateRequired,
         });
-        if (!getSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId) && recovered.draft) {
-          setSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId, recovered.draft);
+        const targetSid = failedSid ?? sendScope.sessionId;
+        if (!getSessionComposerDraft(originWorkspaceId, targetSid) && recovered.draft) {
+          setSessionComposerDraft(originWorkspaceId, targetSid, recovered.draft);
         }
-      } else if (!sendScopeCurrentDraft && restoreDraftOnError) {
-        // User switched sessions/workspaces mid-turn: restore only into the originating send scope.
-        setSessionComposerDraft(sendScope.workspaceId, sendScope.sessionId, restoreDraftOnError);
-      }
-    } finally {
-      activeTurnRef.current = null;
-      setSending(false);
-      setStreamText('');
-      setStreamingMount(null);
-      setActiveToolHint(null);
-      feedEndRef.current?.scrollIntoView?.({ behavior: preferredScrollBehavior(), block: 'end' });
-    }
+      },
+      onTurnSettled: ({ sessionId: settledSid }) => {
+        const liveScope = draftScopeRef.current;
+        if (liveScope.sessionId === settledSid || (sendScope.sessionId === null && liveScope.sessionId === null)) {
+          feedEndRef.current?.scrollIntoView?.({ behavior: preferredScrollBehavior(), block: 'end' });
+        }
+      },
+    });
   };
 
   const handleSend = async () => {
@@ -860,7 +703,7 @@ export function SessionChatPane({
 
     const skillErr = composer.validateSlashInvocation(trimmed);
     if (skillErr) {
-      setSendError(skillErr);
+      setLocalValidationError(skillErr);
       return;
     }
 
@@ -879,7 +722,8 @@ export function SessionChatPane({
 
     // ADR-0022 Local Redaction Gate: execute strictly BEFORE Dynamic Skill Mounting & host dispatch.
     if (redactionRequired) {
-      setSendError(null);
+      setLocalValidationError(null);
+      sessionTurnRegistry.clearSendError(sessionId);
       composer.redaction.open({
         sourceText: outgoingPrompt,
         workspacePath: cwd,
@@ -987,18 +831,16 @@ export function SessionChatPane({
                 >
                   <span className="wb-session-chat-title">{resolvedTitle}</span>
                 </button>
-                <button
-                  type="button"
-                  className="wb-session-title-lock-btn"
-                  data-session-title-locked={isTitleLocked ? 'true' : 'false'}
-                  aria-label={isTitleLocked
-                    ? (isEn ? 'Title locked (click to unlock)' : '标题已锁定（点击解锁）')
-                    : (isEn ? 'Title unlocked (click to lock)' : '标题未锁定（点击锁定）')}
-                  title={isTitleLocked ? '标题锁定：阻止自动命名覆盖' : '点击锁定当前标题'}
-                  onClick={() => toggleSessionTitleLocked(activeSessionKey)}
-                >
-                  <Icon name={isTitleLocked ? 'lock' : 'unlock'} size={12} />
-                </button>
+                {titleSyncStatus !== 'synced' ? (
+                  <span
+                    className="wb-badge"
+                    data-session-title-sync-status={titleSyncStatus}
+                    role="status"
+                    title={titleSyncError ?? undefined}
+                  >
+                    {isEn ? 'Local only · Not synced' : '仅本机显示 · 未同步'}
+                  </span>
+                ) : null}
               </div>
             )}
           </div>
@@ -1109,7 +951,7 @@ export function SessionChatPane({
                 type="button"
                 className="wb-report-foot-btn is-danger"
                 data-session-new-streaming-confirm=""
-                onClick={executeResetNewSession}
+                onClick={() => { void executeResetNewSession(); }}
               >
                 {isEn ? 'Confirm stop & new' : '确认中断并新建'}
               </button>
@@ -1117,7 +959,7 @@ export function SessionChatPane({
                 type="button"
                 className="wb-report-foot-btn"
                 data-session-new-streaming-cancel=""
-                onClick={() => setConfirmNewWhileStreaming(false)}
+                onClick={() => sessionTurnRegistry.setConfirmNewWhileStreaming(sessionId, false)}
               >
                 {isEn ? 'Keep streaming' : '继续生成'}
               </button>
@@ -1366,7 +1208,7 @@ export function SessionChatPane({
                   className="wb-session-stage-ctx-trigger"
                   data-stage-context-preview-toggle=""
                   aria-expanded={stageCtxPreviewOpen}
-                  onClick={() => setStageCtxPreviewOpen((prev) => !prev)}
+                  onClick={() => sessionTurnRegistry.setStageContextPreviewOpen(sessionId, !stageCtxPreviewOpen)}
                 >
                   <span className="wb-session-stage-ctx-kicker">
                     {isEn ? 'Stage' : '当前舞台态'}
@@ -1391,7 +1233,7 @@ export function SessionChatPane({
                   aria-label={isEn ? 'Dismiss stage context for this turn' : '本轮关闭当前舞台态'}
                   title={isEn ? 'Dismiss for this turn (restores after send)' : '本轮移除（发送后自动恢复）'}
                   onClick={() => {
-                    setStageCtxPreviewOpen(false);
+                    sessionTurnRegistry.setStageContextPreviewOpen(sessionId, false);
                     dismissStageContextForTurn(workspaceId);
                   }}
                 >
@@ -1457,7 +1299,7 @@ export function SessionChatPane({
                       className="wb-session-stage-ctx-disable"
                       data-stage-context-disable=""
                       onClick={() => {
-                        setStageCtxPreviewOpen(false);
+                        sessionTurnRegistry.setStageContextPreviewOpen(sessionId, false);
                         setStageContextEnabled(workspaceId, false);
                       }}
                     >
@@ -1557,9 +1399,9 @@ export function SessionChatPane({
           </div>
         ) : null}
 
-        {sendError ? (
+        {visibleSendError ? (
           <p className="wb-report-inline-error" role="alert" data-session-chat-send-error="">
-            {sendError}
+            {visibleSendError}
           </p>
         ) : null}
 

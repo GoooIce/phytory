@@ -14,8 +14,11 @@ import { RouteBoundary } from './RouteBoundary.tsx';
 import { useWorkbench, hydrateWorkbench, retryWorkbenchProject, startWorkbenchPersistence, downloadDraftAndReadSharedCanvas } from './store.ts';
 import { startCanvasTitleOrchestrator } from './lib/canvas-title-orchestrator.ts';
 import { startCardInteractiveViewOrchestrator } from './lib/card-interactive-view-orchestrator.ts';
-import { useCanvasExecutions } from './lib/canvas-turn/index.ts';
-import { emitOpenDrawer } from './lib/host-environment-port.ts';
+import {
+  formatUnifiedActivityPillLabel,
+  navigateToUnifiedActivity,
+  useUnifiedAgentActivity,
+} from './lib/unified-agent-activity.ts';
 import { useDesktopPacksController } from './lib/settings-slices/desktop-packs-slice.ts';
 import { sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
@@ -343,9 +346,6 @@ export function WorkbenchApp() {
   const openSettingsSection = useWorkbench((state) => state.openSettingsSection);
   const enterCanvasMode = useWorkbench((state) => state.enterCanvasMode);
   const enterSessionMode = useWorkbench((state) => state.enterSessionMode);
-  const focusNode = useWorkbench((state) => state.focusNode);
-  const switchProject = useWorkbench((state) => state.switchProject);
-  const executionViews = useCanvasExecutions((state) => state.views);
   const labels = LABELS[locale];
   const mainRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -415,19 +415,13 @@ export function WorkbenchApp() {
     [activeLedgerDescriptor, domainExtensions, sessionStageSlice.cards],
   );
 
-  const agentActivity = useMemo(() => {
-    const entries = Object.values(executionViews).filter(item => !item.orphaned);
-    const attention = entries.filter(item => item.host?.interaction?.answerable);
-    const running = entries.filter(item => item.execution.observation === 'running'
-      || item.execution.delivery === 'preparing'
-      || item.execution.delivery === 'submitting'
-      || item.host?.running);
-    return {
-      attentionCount: attention.length,
-      runningCount: running.length,
-      firstTarget: attention[0] ?? running[0] ?? null,
-    };
-  }, [executionViews]);
+  const agentActivity = useUnifiedAgentActivity(locale);
+  const [activityMenuOpen, setActivityMenuOpen] = useState(false);
+  useEffect(() => {
+    if (agentActivity.totalCount <= 1 && activityMenuOpen) {
+      setActivityMenuOpen(false);
+    }
+  }, [agentActivity.totalCount, activityMenuOpen]);
 
   const recoverCanvas = async (create: boolean) => {
     const recovered = create ? await createCanvas() !== null : await retryWorkbenchProject();
@@ -653,29 +647,116 @@ export function WorkbenchApp() {
             );
           })}
         </nav>
-        {agentActivity.attentionCount > 0 || agentActivity.runningCount > 0 ? (
-          <button
-            type="button"
-            className={`wb-agent-activity-pill${agentActivity.attentionCount > 0 ? ' is-attention' : ' is-running'}`}
-            data-agent-activity-pill=""
-            onClick={async () => {
-              const target = agentActivity.firstTarget;
-              if (!target) return;
-              if (target.execution.projectId !== useWorkbench.getState().projectId) {
-                await switchProject(target.execution.projectId);
+        {agentActivity.totalCount > 0 ? (
+          <div
+            className="wb-session-chat-more-wrap wb-session-stream-guard-actions"
+            data-agent-activity-wrap=""
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && activityMenuOpen) {
+                event.stopPropagation();
+                setActivityMenuOpen(false);
               }
-              setRoute('canvas');
-              focusNode(target.execution.nodeId);
-              emitOpenDrawer({ nodeId: target.execution.nodeId, tab: 'execution' });
             }}
           >
-            <span className="wb-agent-activity-dot" aria-hidden="true" />
-            <span>
-              {agentActivity.attentionCount > 0
-                ? `${agentActivity.attentionCount} 项待你确认${agentActivity.runningCount > 0 ? ` · ${agentActivity.runningCount} 运行中` : ''}`
-                : `${agentActivity.runningCount} 个 Agent 运行中`}
-            </span>
-          </button>
+            <button
+              type="button"
+              className={`wb-agent-activity-pill${agentActivity.attentionCount > 0 ? ' is-attention' : ' is-running'}`}
+              data-agent-activity-pill=""
+              data-agent-activity-attention={agentActivity.attentionCount}
+              data-agent-activity-running={agentActivity.runningCount}
+              data-agent-activity-total={agentActivity.totalCount}
+              data-agent-activity-target-kind={agentActivity.firstTarget?.kind ?? ''}
+              onClick={() => {
+                setActivityMenuOpen(false);
+                void navigateToUnifiedActivity(agentActivity.firstTarget);
+              }}
+            >
+              <span className="wb-agent-activity-dot" aria-hidden="true" />
+              <span>{formatUnifiedActivityPillLabel(agentActivity, locale)}</span>
+            </button>
+            {agentActivity.totalCount > 1 ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-agent-activity-menu-toggle=""
+                aria-haspopup="menu"
+                aria-expanded={activityMenuOpen}
+                aria-label={locale === 'zh' ? '展开全部进行中的 Agent 活动' : 'Show all active agent turns'}
+                onClick={() => setActivityMenuOpen((open) => !open)}
+              >
+                ▾
+              </button>
+            ) : null}
+            {activityMenuOpen && agentActivity.totalCount > 1 ? (
+              <div
+                className="wb-session-chat-menu"
+                role="menu"
+                data-agent-activity-menu=""
+                aria-label={locale === 'zh' ? '进行中的 Agent 活动' : 'Active agent turns'}
+              >
+                {agentActivity.sessionItems.length > 0 ? (
+                  <>
+                    <div className="wb-session-chat-kicker" role="presentation">
+                      {locale === 'zh' ? '对话模式' : 'Session Mode'}
+                    </div>
+                    {agentActivity.sessionItems.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitem"
+                        className="wb-session-chat-menu-item"
+                        data-agent-activity-item={item.id}
+                        data-agent-activity-kind="session"
+                        data-agent-activity-status={item.status}
+                        onClick={() => {
+                          setActivityMenuOpen(false);
+                          void navigateToUnifiedActivity(item);
+                        }}
+                      >
+                        <span>
+                          {item.status === 'attention'
+                            ? (locale === 'zh' ? '待审批 · ' : 'Approval · ')
+                            : (locale === 'zh' ? '运行中 · ' : 'Running · ')}
+                          {item.label}
+                          {item.toolName ? ` (${item.toolName})` : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                ) : null}
+                {agentActivity.canvasItems.length > 0 ? (
+                  <>
+                    <div className="wb-session-chat-kicker" role="presentation">
+                      {locale === 'zh' ? '画布模式' : 'Canvas Mode'}
+                    </div>
+                    {agentActivity.canvasItems.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitem"
+                        className="wb-session-chat-menu-item"
+                        data-agent-activity-item={item.id}
+                        data-agent-activity-kind="canvas"
+                        data-agent-activity-status={item.status}
+                        onClick={() => {
+                          setActivityMenuOpen(false);
+                          void navigateToUnifiedActivity(item);
+                        }}
+                      >
+                        <span>
+                          {item.status === 'attention'
+                            ? (locale === 'zh' ? '待确认 · ' : 'Confirm · ')
+                            : (locale === 'zh' ? '运行中 · ' : 'Running · ')}
+                          {item.label}
+                          {item.toolName ? ` (${item.toolName})` : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         ) : route !== 'canvas' ? null : (
           <div className="wb-status wb-status--on-canvas" data-workbench-status="">
             {sharedCanvasActive() && source === 'project' && !readOnly ? <span data-shared-canvas-status="">{locale === 'zh' ? '共享画布' : 'Shared'}</span> : null}

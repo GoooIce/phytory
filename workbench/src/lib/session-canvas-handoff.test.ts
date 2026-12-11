@@ -119,6 +119,7 @@ const harnessPromise = (async () => {
         sendSessionTurnToCanvas,
       } from './session-canvas-handoff.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
+      import { sessionTurnRegistry } from './session-turn-registry.ts';
 
       function makeRichReportCard(overrides = {}) {
         return {
@@ -717,22 +718,26 @@ const harnessPromise = (async () => {
             JSON.stringify({ type: 'turn/end', seq: 8, data: { turn: 2, reason: 'completed' } }),
           ].join('\\n');
 
+          sessionTurnRegistry.reset();
+          sessionTurnRegistry.seedSessionSnapshot('sess-ui-1', {
+            workspaceId: 'ws-bound-1',
+            logText: sessionLog,
+            approvals: [
+              {
+                id: 'auto-appr-1',
+                kind: 'confirm',
+                auto: true,
+                name: 'read_file',
+                toolName: 'read_file',
+                query: 'read data/metrics.csv',
+                arguments: null,
+              },
+            ],
+          });
           const sessionModeWithHandoffHtml = withStoreSsrSync(() => renderToStaticMarkup(
-            React.createElement(SessionModeRoute, {
-              initialSessionLog: sessionLog,
-              initialApprovals: [
-                {
-                  id: 'auto-appr-1',
-                  kind: 'confirm',
-                  auto: true,
-                  name: 'read_file',
-                  toolName: 'read_file',
-                  query: 'read data/metrics.csv',
-                  arguments: null,
-                },
-              ],
-            }),
+            React.createElement(SessionModeRoute),
           ));
+          sessionTurnRegistry.reset();
 
           const renderMenuFor = (nodeId, wbPatch = {}) => {
             useWorkbench.setState({

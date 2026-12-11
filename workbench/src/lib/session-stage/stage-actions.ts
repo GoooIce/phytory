@@ -31,6 +31,8 @@ import {
 } from './types.ts';
 import {
   cardMatchesStageCategory,
+  hasRenderedPayload,
+  isQueryablePresetCard,
   resolveEffectiveSharedFilterDefs,
   resolveFilterDefsForReport,
 } from './stage-filtering.ts';
@@ -147,6 +149,7 @@ export type StageActionFollowUp =
       replace: boolean;
       excludeSemanticMissing?: boolean;
       refresh: boolean;
+      deferRefresh?: boolean;
     }
   | {
       kind: 'switch_stage_view';
@@ -156,6 +159,7 @@ export type StageActionFollowUp =
       kind: 'focus_entity';
       entity: FocusedEntityRef | null;
       refresh: boolean;
+      deferRefresh?: boolean;
     };
 
 export interface EvaluatedStageAction {
@@ -321,10 +325,21 @@ export function evaluateStageAction(
       applySlice: (prev) => {
         const card = prev.cards.find((c) => c.id === validated.reportId);
         const hiddenByTab = card ? !cardMatchesStageCategory(card, prev.category) : prev.category !== 'overview';
+        const shouldQueueFocusRefresh = options.deferQueries === true
+          && Boolean(card && isQueryablePresetCard(card) && (card.stale || !hasRenderedPayload(card)));
+        const nextPendingIds = shouldQueueFocusRefresh && !prev.pendingRefreshReportIds.includes(validated.reportId)
+          ? [...prev.pendingRefreshReportIds, validated.reportId]
+          : prev.pendingRefreshReportIds;
         return {
           ...prev,
           focusedReportId: validated.reportId,
           ...(hiddenByTab ? { category: 'overview' as const } : {}),
+          ...(shouldQueueFocusRefresh
+            ? {
+                pendingRefresh: true,
+                pendingRefreshReportIds: nextPendingIds,
+              }
+            : {}),
           actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
           ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
         };
@@ -393,6 +408,7 @@ export function evaluateStageAction(
       at: now,
       params: cleanFilters,
     };
+    const deferFilterRefresh = options.autoRefresh !== false && options.deferQueries === true;
     return {
       result: {
         applied: true,
@@ -402,17 +418,30 @@ export function evaluateStageAction(
         filters: cleanFilters,
         logEntry,
       },
-      applySlice: (prev) => ({
-        ...prev,
-        filtersByReportId: { ...prev.filtersByReportId, [validated.reportId]: cleanFilters },
-        agentUpdatedFilterReportIds: { ...prev.agentUpdatedFilterReportIds, [validated.reportId]: true },
-        cards: prev.cards.map((c) => (
-          c.id === validated.reportId ? { ...c, activeFilters: cleanFilters } : c
-        )),
-        actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
-        ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
-      }),
-      ...(options.autoRefresh !== false
+      applySlice: (prev) => {
+        const nextPendingIds = deferFilterRefresh && !prev.pendingRefreshReportIds.includes(validated.reportId)
+          ? [...prev.pendingRefreshReportIds, validated.reportId]
+          : prev.pendingRefreshReportIds;
+        return {
+          ...prev,
+          filtersByReportId: { ...prev.filtersByReportId, [validated.reportId]: cleanFilters },
+          agentUpdatedFilterReportIds: { ...prev.agentUpdatedFilterReportIds, [validated.reportId]: true },
+          cards: prev.cards.map((c) => (
+            c.id === validated.reportId
+              ? { ...c, activeFilters: cleanFilters, ...(deferFilterRefresh ? { stale: true } : {}) }
+              : c
+          )),
+          ...(deferFilterRefresh
+            ? {
+                pendingRefresh: true,
+                pendingRefreshReportIds: nextPendingIds,
+              }
+            : {}),
+          actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
+          ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
+        };
+      },
+      ...(options.autoRefresh !== false && options.deferQueries !== true
         ? {
             followUp: {
               kind: 'query_report_card' as const,
@@ -462,7 +491,8 @@ export function evaluateStageAction(
         ...(validated.excludeSemanticMissing !== undefined
           ? { excludeSemanticMissing: validated.excludeSemanticMissing }
           : {}),
-        refresh: options.autoRefresh !== false,
+        refresh: options.autoRefresh !== false && options.deferQueries !== true,
+        ...(options.autoRefresh !== false && options.deferQueries === true ? { deferRefresh: true } : {}),
       },
     };
   }
@@ -555,7 +585,8 @@ export function evaluateStageAction(
       followUp: {
         kind: 'focus_entity',
         entity: validated.entity,
-        refresh: options.autoRefresh !== false,
+        refresh: options.autoRefresh !== false && options.deferQueries !== true,
+        ...(options.autoRefresh !== false && options.deferQueries === true ? { deferRefresh: true } : {}),
       },
     };
   }

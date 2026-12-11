@@ -4,7 +4,7 @@ status: accepted
 
 # 双模式工作台（画布模式 / 会话模式）、共享边栏与工作区报表台架构
 
-本决策修订 [ADR-0010](./0010-canvas-chrome-hierarchy-and-execution-channel.md) 第 1 条（顶栏主视图与身份区职责）、扩展 [ADR-0008](./0008-minimal-local-domain-pack-kernel.md)（领域包清单新增只读**预设报表**与命名空间只读**舞台动作**），并衔接 [ADR-0001](./0001-dual-layer-canvas-truth-projection.md)、[ADR-0003](./0003-markdown-truth-store-and-view-separation.md)、[ADR-0005](./0005-offline-html-sandbox-and-host-only-wizard-secrets.md)、[ADR-0009](./0009-canvas-node-ergonomics-and-composed-views.md)、[ADR-0012](./0012-node-context-carry-output-citation-and-provenance.md) 及 [ADR-0015](./0015-thought-node-card-interactive-view.md)，确立 Phytory（禾络）在**画布模式**与三栏**会话模式**间零重挂载流畅切换的架构边界。
+本决策修订 [ADR-0010](./0010-canvas-chrome-hierarchy-and-execution-channel.md) 第 1 条（顶栏主视图与身份区职责）、扩展 [ADR-0008](./0008-minimal-local-domain-pack-kernel.md)（领域包清单新增只读**预设报表**与命名空间只读**舞台动作**），并衔接 [ADR-0001](./0001-dual-layer-canvas-truth-projection.md)、[ADR-0003](./0003-markdown-truth-store-and-view-separation.md)、[ADR-0005](./0005-offline-html-sandbox-and-host-only-wizard-secrets.md)、[ADR-0009](./0009-canvas-node-ergonomics-and-composed-views.md)、[ADR-0012](./0012-node-context-carry-output-citation-and-provenance.md) 及 [ADR-0015](./0015-thought-node-card-interactive-view.md)，确立 Phytory（禾络）在**画布模式**与三栏**会话模式**间零重挂载流畅切换的架构边界。关于**会话模式**独立于组件挂载的后台回合生命周期、离屏**舞台动作**延迟查询、宿主标题真源及跨模式统一活动指示，详见后续修订 [ADR-0026](./0026-headless-session-turns-and-unified-activity.md)。
 
 既有实现中，点击外层左侧边栏会话会调用 `ctx.layout.selectPanel(null)` 跳出 `native-workbench` 进入 `dsh` 原生全宽聊天页，割裂工作台上下文与视觉体验；工作台内部残留的 `SessionsRoute` 仅承担只读轨迹查看且未接入顶栏主导航；左侧边栏把「工作区管理」折叠在顶部并将「画布 / 会话记录」拆为互斥双页，导致跨模式切换与按工作区组织心智割裂。我们决定确立以下五项结构性边界：
 

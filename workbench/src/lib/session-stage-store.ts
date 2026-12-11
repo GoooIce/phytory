@@ -44,6 +44,7 @@ import {
   type SessionStageStoreState,
   type StageCategory,
   type StageFallbackNotice,
+  type StageRefreshChange,
   type WorkspaceStageSlice,
 } from './session-stage/types.ts';
 import {
@@ -283,6 +284,41 @@ function reconcileWorkspaceListHydration(
   };
 }
 
+function mergeDeferredRefreshChange(
+  prev: StageRefreshChange | null,
+  incoming: StageRefreshChange,
+): StageRefreshChange {
+  if (!prev) return incoming;
+  const keys = new Set<string>();
+  let includeSemanticMissing = false;
+  let includeFocusEntity = false;
+  let focusEntityKey: string | null | undefined;
+  for (const item of [prev, incoming]) {
+    if (item.kind === 'shared_filter') {
+      for (const k of item.keys) keys.add(k);
+    } else if (item.kind === 'semantic_missing') {
+      includeSemanticMissing = true;
+    } else if (item.kind === 'focus_entity') {
+      includeFocusEntity = true;
+      if (item.key !== undefined) focusEntityKey = item.key;
+    } else if (item.kind === 'reset') {
+      for (const k of item.keys) keys.add(k);
+      if (item.includeSemanticMissing) includeSemanticMissing = true;
+      if (item.includeFocusEntity) {
+        includeFocusEntity = true;
+        if (item.focusEntityKey !== undefined) focusEntityKey = item.focusEntityKey;
+      }
+    }
+  }
+  return {
+    kind: 'reset',
+    keys: [...keys],
+    includeSemanticMissing,
+    includeFocusEntity,
+    ...(focusEntityKey !== undefined ? { focusEntityKey } : {}),
+  };
+}
+
 export function createSessionStageStore(
   transport: WorkspaceReportsTransport = httpWorkspaceReportsTransport,
   storeOptions: CreateSessionStageStoreOptions = {},
@@ -491,7 +527,6 @@ export function createSessionStageStore(
 
   return create<SessionStageStoreState>((set, get) => ({
     byWorkspace: {},
-    lockedTitleBySession: {},
     lastCanvasHandoff: null,
 
     getWorkspaceSlice(workspaceId) {
@@ -1354,6 +1389,7 @@ export function createSessionStageStore(
             byAgent: true,
           });
         } else if (followUp.kind === 'set_shared_filters') {
+          const prevBefore = get().getWorkspaceSlice(workspaceId);
           void get().setSharedFilters(workspaceId, followUp.filters, {
             replace: followUp.replace,
             byAgent: true,
@@ -1363,14 +1399,57 @@ export function createSessionStageStore(
             refresh: followUp.refresh,
             debounceMs: 0,
           });
+          if (followUp.deferRefresh) {
+            const changedKeys = new Set<string>();
+            if (followUp.replace) {
+              for (const k of Object.keys(prevBefore.sharedFilters)) changedKeys.add(k);
+            }
+            for (const [k, rawVal] of Object.entries(followUp.filters)) {
+              const cleaned = sanitizeSharedFilterPatchValue(rawVal);
+              if (cleaned === null) {
+                if (Object.prototype.hasOwnProperty.call(prevBefore.sharedFilters, k)) changedKeys.add(k);
+              } else if (!areFilterValuesEqual(prevBefore.sharedFilters[k], cleaned)) {
+                changedKeys.add(k);
+              }
+            }
+            const nextExclude = typeof followUp.excludeSemanticMissing === 'boolean'
+              ? followUp.excludeSemanticMissing
+              : prevBefore.excludeSemanticMissing;
+            const semanticMissingChanged = nextExclude !== prevBefore.excludeSemanticMissing;
+            const keys = [...changedKeys];
+            if (keys.length > 0 && semanticMissingChanged) {
+              get().markStagePendingRefresh(workspaceId, {
+                change: { kind: 'reset', keys, includeSemanticMissing: true, includeFocusEntity: false },
+              });
+            } else if (keys.length > 0) {
+              get().markStagePendingRefresh(workspaceId, {
+                change: { kind: 'shared_filter', keys },
+              });
+            } else if (semanticMissingChanged) {
+              get().markStagePendingRefresh(workspaceId, {
+                change: { kind: 'semantic_missing' },
+              });
+            }
+          }
         } else if (followUp.kind === 'switch_stage_view') {
           get().setActiveStageView(workspaceId, followUp.stageViewId, { byAgent: true });
         } else if (followUp.kind === 'focus_entity') {
+          const prevBefore = get().getWorkspaceSlice(workspaceId);
           void get().setFocusedEntity(workspaceId, followUp.entity, {
             byAgent: true,
             refresh: followUp.refresh,
             debounceMs: 0,
           });
+          if (followUp.deferRefresh) {
+            const nextKey = followUp.entity?.key?.trim() || null;
+            const nextVal = followUp.entity ? String(followUp.entity.value).trim() : null;
+            const same = prevBefore.focusedEntity?.key === nextKey && prevBefore.focusedEntity?.value === nextVal;
+            if (!same) {
+              get().markStagePendingRefresh(workspaceId, {
+                change: { kind: 'focus_entity', key: nextKey ?? prevBefore.focusedEntity?.key ?? null },
+              });
+            }
+          }
         }
       };
 
@@ -1399,9 +1478,90 @@ export function createSessionStageStore(
           seq: evt.seq,
           eventId: evt.id,
           autoRefresh: options.autoRefresh ?? false,
+          ...(options.deferQueries !== undefined ? { deferQueries: options.deferQueries } : {}),
         });
       }
       return events;
+    },
+
+    markStagePendingRefresh(workspaceId, options = {}) {
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        const nextReportIds = options.reportId && !prev.pendingRefreshReportIds.includes(options.reportId)
+          ? [...prev.pendingRefreshReportIds, options.reportId]
+          : prev.pendingRefreshReportIds;
+        const nextChange = options.change
+          ? mergeDeferredRefreshChange(prev.pendingRefreshChange, options.change)
+          : prev.pendingRefreshChange;
+        const nextReload = prev.pendingStageReload || options.reloadStage === true;
+        return {
+          ...prev,
+          pendingRefresh: true,
+          pendingRefreshReportIds: nextReportIds,
+          pendingRefreshChange: nextChange,
+          pendingStageReload: nextReload,
+        };
+      }));
+    },
+
+    async flushPendingRefresh(workspaceId) {
+      const current = get().getWorkspaceSlice(workspaceId);
+      const hasWork = current.pendingRefresh
+        || current.pendingRefreshReportIds.length > 0
+        || current.pendingRefreshChange !== null
+        || current.pendingStageReload;
+      if (!hasWork) return [];
+
+      const reportIds = [...current.pendingRefreshReportIds];
+      const change = current.pendingRefreshChange;
+      const shouldReload = current.pendingStageReload;
+
+      set((state) => updateSlice(state, workspaceId, (prev) => ({
+        ...prev,
+        pendingRefresh: false,
+        pendingRefreshReportIds: [],
+        pendingRefreshChange: null,
+        pendingStageReload: false,
+      })));
+
+      if (shouldReload) {
+        await get().loadWorkspaceStage(workspaceId, { forceRefresh: true }).catch(() => {});
+      }
+
+      const queried = new Set<string>();
+      const tasks: Array<Promise<void>> = [];
+
+      for (const reportId of reportIds) {
+        if (queried.has(reportId)) continue;
+        queried.add(reportId);
+        tasks.push(
+          get().queryReportCard(workspaceId, reportId, {
+            forceRefresh: true,
+            byAgent: true,
+          }).catch(() => {}),
+        );
+      }
+
+      if (change) {
+        const batch = createPendingRefreshBatch();
+        mergeStageRefreshChange(batch, change);
+        const latestSlice = get().getWorkspaceSlice(workspaceId);
+        const visible = resolveVisibleStageCards(latestSlice);
+        for (const card of visible) {
+          if (queried.has(card.id)) continue;
+          if (!cardMatchesRefreshBatch(card, batch)) continue;
+          queried.add(card.id);
+          tasks.push(
+            get().queryReportCard(workspaceId, card.id, {
+              forceRefresh: card.stale === true,
+            }).catch(() => {}),
+          );
+        }
+      }
+
+      if (tasks.length > 0) {
+        await Promise.allSettled(tasks);
+      }
+      return [...queried];
     },
 
     recordCanvasHandoff(handoff) {
@@ -1415,28 +1575,6 @@ export function createSessionStageStore(
 
     clearCanvasHandoff() {
       set({ lastCanvasHandoff: null });
-    },
-
-    setSessionTitleLocked(sessionKey, locked) {
-      const key = typeof sessionKey === 'string' && sessionKey.trim() ? sessionKey.trim() : '__new__';
-      set((state) => {
-        if (Boolean(state.lockedTitleBySession[key]) === locked) return state;
-        const next = { ...state.lockedTitleBySession };
-        if (locked) next[key] = true;
-        else delete next[key];
-        return { lockedTitleBySession: next };
-      });
-    },
-
-    toggleSessionTitleLocked(sessionKey) {
-      const key = typeof sessionKey === 'string' && sessionKey.trim() ? sessionKey.trim() : '__new__';
-      set((state) => {
-        const nextLocked = !state.lockedTitleBySession[key];
-        const next = { ...state.lockedTitleBySession };
-        if (nextLocked) next[key] = true;
-        else delete next[key];
-        return { lockedTitleBySession: next };
-      });
     },
 
     reset() {
@@ -1456,7 +1594,7 @@ export function createSessionStageStore(
       inFlightQueryByKey.clear();
       replayGenerationByWorkspace.clear();
       dictQueryGenerationByWorkspace.clear();
-      set({ byWorkspace: {}, lockedTitleBySession: {}, lastCanvasHandoff: null });
+      set({ byWorkspace: {}, lastCanvasHandoff: null });
       storeOptions.onReset?.();
     },
   }));

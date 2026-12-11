@@ -1094,6 +1094,44 @@ input[type="search"].dsh-td-ws-search::-webkit-search-decoration {
   line-height: 1.6;
 }
 
+.dsh-td-ws-activity-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.dsh-td-ws-activity-badge.is-running {
+  background: var(--td-badge-bg);
+  color: var(--td-badge-ink);
+  border: 1px solid var(--td-badge-border);
+}
+
+.dsh-td-ws-activity-badge.is-approval {
+  background: var(--td-card);
+  color: var(--td-warn);
+  border: 1px solid var(--td-warn);
+}
+
+.dsh-td-ws-activity-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: dsh-td-activity-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes dsh-td-activity-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 .dsh-td-ws-dot {
   flex: none;
   width: 6px;
@@ -1630,6 +1668,9 @@ dialog.dsh-td-confirm-dialog :is(button, input):focus-visible {
   .dsh-td-confirm-btn,
   .dsh-td-ws-row {
     transition: none !important;
+  }
+  .dsh-td-ws-activity-dot {
+    animation: none !important;
   }
 }
 

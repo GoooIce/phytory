@@ -343,6 +343,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import { emptyHistory } from './history.ts';
     import { resetWorkbenchStore, useWorkbench } from '../store.ts';
     import { useSessionStageStore } from './session-stage-store.ts';
+    import { sessionTurnRegistry } from './session-turn-registry.ts';
 
     const SAMPLE_CAPS = {
       subdomainCount: 3,
@@ -783,6 +784,17 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
                 }),
               ));
 
+              sessionTurnRegistry.reset();
+              sessionTurnRegistry.seedSessionSnapshot(null, {
+                workspaceId: 'ws-neutral',
+                streamingMount: {
+                  phase: 'deciding',
+                  routeKind: 'two_stage',
+                  mountedSkills: [],
+                  decisionDurationMs: null,
+                  reasonCode: null,
+                },
+              });
               const sessionHtml = withWorkbenchPatch({
                 agentPreset: 'neutral-lab-mode',
               }, () => renderToStaticMarkup(
@@ -792,18 +804,12 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
                   locale: 'zh',
                   onSelectSession: () => {},
                   onSendTurnToCanvas: () => {},
-                  initialStreamingMount: {
-                    phase: 'deciding',
-                    routeKind: 'two_stage',
-                    mountedSkills: [],
-                    decisionDurationMs: null,
-                    reasonCode: null,
-                  },
                 }),
               ));
 
               return { canvasDraftUnreadySlashHtml: canvasHtml, sessionUnreadySlashHtml: sessionHtml };
             } finally {
+              sessionTurnRegistry.reset();
               resetSessionComposerDrafts();
             }
           },

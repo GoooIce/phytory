@@ -1057,9 +1057,31 @@ export function createHostBridge(adapter = {}) {
     },
   }
 
+  const renameSession = async (sessionId, title) => {
+    const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+    const nextTitle = typeof title === 'string' ? title.trim() : ''
+    if (!sid) throw new Error(translate('hbErrMissingSessionId'))
+    if (!nextTitle) throw new Error(translate('renameFailed'))
+    if (typeof sessions?.using !== 'function') {
+      const error = new Error(translate('hostMissingSessionRename'))
+      error.code = 'HOST_SESSION_RENAME_UNSUPPORTED'
+      error.unsupported = true
+      throw error
+    }
+    const result = await sessions.using(
+      sid,
+      { source: 'workspaceOperation' },
+      (reference) => reference.binding.session.rename(nextTitle),
+    )
+    if (result === null || result === undefined || result.ok !== true) {
+      throw new Error(result?.error?.message ?? translate('renameFailed'))
+    }
+  }
+
   const hostApi = {
     openSession,
     currentSession,
+    renameSession,
     canvasExecution,
     researchMaterials,
     subagents: canvasExecution.subagents,
@@ -1071,6 +1093,7 @@ export function createHostBridge(adapter = {}) {
   return {
     currentSession,
     openSession,
+    renameSession,
     isWorkbenchPanelActive,
     openWorkspacePreservingPanel,
     loadDomainExtensions,

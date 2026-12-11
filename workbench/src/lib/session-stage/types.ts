@@ -129,6 +129,8 @@ export interface ApplyStageActionOptions {
   seq?: number;
   eventId?: string;
   autoRefresh?: boolean;
+  /** When true (background turn targeting an off-screen workspace slice), apply view/filter state immediately but defer query execution until the slice becomes visible (Q9=A). */
+  deferQueries?: boolean;
   focusEmitted?: boolean;
   pinEmitted?: boolean;
 }
@@ -263,11 +265,18 @@ export interface WorkspaceStageSlice {
   fallbackNotices: StageFallbackNotice[];
   appliedEventIds: Record<string, boolean>;
   viewReplayBanner: StageViewReplayBanner | null;
+  /** True when background Stage Actions or turn completions queued deferred queries for this workspace slice (Q9=A). */
+  pendingRefresh: boolean;
+  /** Report IDs queued for single-card query refresh once this workspace stage becomes visible. */
+  pendingRefreshReportIds: string[];
+  /** Coalesced shared-filter / focus-entity / semantic-missing refresh change deferred while off-screen. */
+  pendingRefreshChange: StageRefreshChange | null;
+  /** True when a non-blocking stage metadata reload was deferred while off-screen. */
+  pendingStageReload: boolean;
 }
 
 export interface SessionStageStoreState {
   byWorkspace: Record<string, WorkspaceStageSlice>;
-  lockedTitleBySession: Record<string, boolean>;
   lastCanvasHandoff: {
     kind: 'report' | 'turn';
     workspaceId: string | null;
@@ -416,9 +425,19 @@ export interface SessionStageStoreState {
     options?: {
       registeredPackActions?: readonly DomainStageActionDef[];
       autoRefresh?: boolean;
+      deferQueries?: boolean;
       sessionId?: string | null;
     },
   ) => ExtractedSessionStageEvent[];
+  markStagePendingRefresh: (
+    workspaceId: string | null,
+    options?: {
+      reportId?: string;
+      change?: StageRefreshChange;
+      reloadStage?: boolean;
+    },
+  ) => void;
+  flushPendingRefresh: (workspaceId: string | null) => Promise<string[]>;
   recordCanvasHandoff: (handoff: {
     kind: 'report' | 'turn';
     workspaceId: string | null;
@@ -428,8 +447,6 @@ export interface SessionStageStoreState {
     deduplicated?: boolean;
   }) => void;
   clearCanvasHandoff: () => void;
-  setSessionTitleLocked: (sessionKey: string, locked: boolean) => void;
-  toggleSessionTitleLocked: (sessionKey: string) => void;
   reset: () => void;
 }
 
@@ -513,6 +530,10 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     fallbackNotices: [],
     appliedEventIds: {},
     viewReplayBanner: null,
+    pendingRefresh: false,
+    pendingRefreshReportIds: [],
+    pendingRefreshChange: null,
+    pendingStageReload: false,
   };
 }
 
