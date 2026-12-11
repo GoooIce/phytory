@@ -8,10 +8,10 @@
  * ZERO `ctx.provide(...)` calls inside preset scopes (no `leakedServices`),
  * and ZERO secrets/arguments/outputs persisted to audit logs.
  */
-import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   DOMAIN_MCP_PROVENANCE_TAG,
   DOMAIN_MCP_SERVER_NAME_RE,
@@ -24,9 +24,18 @@ import {
   SYMLINK_POLICIES,
   resolveConfinedPath,
 } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
+import {
+  PYTHON_BUNDLED_FLAGS,
+  PYTHON_SUBPROCESS_ENV_DEFAULTS,
+  locateDshNodeModules,
+  resolveManagedPythonBin,
+  resolveNodeBinary,
+} from '../../packages/workbench-protocols/src/host-runtime-env.mjs'
 import { resolveDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import { isPlainObject, safeService } from './host-utils.mjs'
 import { appendBoundedRedactedJsonAuditEntry } from './redacted-audit-store.mjs'
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const MCP_PUBLIC_TOOL_RE = /^mcp__([A-Za-z0-9_-]{1,32})__(.+)$/
 const DEFAULT_AUDIT_MAX_ENTRIES = 500
@@ -228,25 +237,22 @@ export async function buildMcpClientConfigForServer({
     return {
       ...common,
       transport: 'stdio',
-      command: nodeBin || process.execPath,
+      command: resolveNodeBinary({ explicitBin: nodeBin, env: baseEnv }),
       args: [realEntry, ...userArgs],
       env: nodeEnv,
       cwd: realPackDir,
     }
   }
 
-  const resolvedPython =
-    (typeof pythonBin === 'string' && pythonBin.trim())
-    || (process.platform === 'win32' ? 'python' : 'python3')
+  const resolvedPython = resolveManagedPythonBin({
+    explicitBin: pythonBin,
+    repoRoot: REPO_ROOT,
+    env: baseEnv,
+  })
 
   const pyEnv = {
     ...sharedEnv,
-    PYTHONDONTWRITEBYTECODE: '1',
-    OMP_NUM_THREADS: '2',
-    OPENBLAS_NUM_THREADS: '2',
-    MKL_NUM_THREADS: '2',
-    VECLIB_MAXIMUM_THREADS: '2',
-    NUMEXPR_NUM_THREADS: '2',
+    ...PYTHON_SUBPROCESS_ENV_DEFAULTS,
     ...safeOptionalEnv,
   }
 
@@ -254,7 +260,7 @@ export async function buildMcpClientConfigForServer({
     ...common,
     transport: 'stdio',
     command: resolvedPython,
-    args: ['-I', '-B', '-c', PYTHON_MCP_ENTRY_BOOTSTRAP, realPackDir, realEntry, ...userArgs],
+    args: [...PYTHON_BUNDLED_FLAGS, '-c', PYTHON_MCP_ENTRY_BOOTSTRAP, realPackDir, realEntry, ...userArgs],
     env: pyEnv,
     cwd: realPackDir,
   }
@@ -682,17 +688,18 @@ export function registerDomainPackMcpPreExecuteGuard(
 
 async function resolveDshMcpClientPlugin({ mcpClientPlugin, dshNodeModulesDir, baseUrl } = {}) {
   if (mcpClientPlugin) return mcpClientPlugin
-  if (typeof dshNodeModulesDir === 'string' && dshNodeModulesDir.trim()) {
-    const candidate = join(resolve(dshNodeModulesDir.trim()), '@deepseek-ai', 'dsh-mcp-client', 'lib', 'index.js')
-    if (existsSync(candidate)) {
-      return import(pathToFileURL(candidate).href)
-    }
-  }
-  if (typeof process.env.PHYTORY_DSH_NODE_MODULES === 'string' && process.env.PHYTORY_DSH_NODE_MODULES.trim()) {
-    const candidate = join(resolve(process.env.PHYTORY_DSH_NODE_MODULES.trim()), '@deepseek-ai', 'dsh-mcp-client', 'lib', 'index.js')
-    if (existsSync(candidate)) {
-      return import(pathToFileURL(candidate).href)
-    }
+  const mcpClientSubpath = join('@deepseek-ai', 'dsh-mcp-client', 'lib', 'index.js')
+  const located = locateDshNodeModules({
+    explicitDir: dshNodeModulesDir,
+    repoRoot: REPO_ROOT,
+    homeDir: homedir(),
+    includeNpxCache: true,
+    requirePackageMarker: false,
+    verifyExplicitEnv: false,
+    requiredSubpath: mcpClientSubpath,
+  })
+  if (located) {
+    return import(pathToFileURL(join(located, mcpClientSubpath)).href)
   }
   if (typeof baseUrl === 'string' && baseUrl.startsWith('file:')) {
     try {

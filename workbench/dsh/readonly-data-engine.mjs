@@ -28,6 +28,10 @@ import {
   resolveConfinedPath,
 } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs';
 import {
+  PYTHON_READONLY_WORKER_FLAGS,
+  resolveManagedPythonBin,
+} from '../../packages/workbench-protocols/src/host-runtime-env.mjs';
+import {
   MAX_REPORT_QUERY_ROWS,
   REPORT_LOCAL_DATA_EXTENSIONS,
   bindReadOnlyReportSql,
@@ -404,34 +408,28 @@ export async function withReadOnlySqlite(targetReal, fn, options = {}) {
 
 /**
  * Resolve the Python executable for host read-only data workers in deterministic priority order:
- *   `config.python` > `config.pythonBin` > `PHYTORY_PYTHON_BIN` > `.venv/bin/python` > `python3`
+ *   `config.python` > `config.pythonBin` > `PHYTORY_PYTHON_BIN` > `.venv` (local or worktree) > system python
  */
 export function resolvePythonBin(config = {}, options = {}) {
   const env = options.env ?? process.env;
   const existsSyncFn = options.existsSyncFn ?? existsSync;
   const baseDir = options.baseDir ?? projectRoot;
   const platform = options.platform ?? process.platform;
+  const explicitBin =
+    (typeof config?.python === 'string' && config.python.trim())
+    || (typeof config?.pythonBin === 'string' && config.pythonBin.trim())
+    || null;
 
-  if (typeof config.python === 'string' && config.python.trim()) {
-    return config.python.trim();
-  }
-  if (typeof config.pythonBin === 'string' && config.pythonBin.trim()) {
-    return config.pythonBin.trim();
-  }
-  if (typeof env.PHYTORY_PYTHON_BIN === 'string' && env.PHYTORY_PYTHON_BIN.trim()) {
-    return env.PHYTORY_PYTHON_BIN.trim();
-  }
-  const venvPy = join(baseDir, '.venv', 'bin', 'python');
-  if (existsSyncFn(venvPy)) {
-    return venvPy;
-  }
-  if (platform === 'win32') {
-    const winVenvPy = join(baseDir, '.venv', 'Scripts', 'python.exe');
-    if (existsSyncFn(winVenvPy)) {
-      return winVenvPy;
-    }
-  }
-  return 'python3';
+  return resolveManagedPythonBin({
+    explicitBin,
+    repoRoot: baseDir,
+    env,
+    platform,
+    existsSyncFn,
+    ...(options.readFileSyncFn ? { readFileSyncFn: options.readFileSyncFn } : {}),
+    ...(options.gitCommonDirResolver !== undefined ? { gitCommonDirResolver: options.gitCommonDirResolver } : {}),
+    ...(options.execGitFn !== undefined ? { execGitFn: options.execGitFn } : {}),
+  });
 }
 
 /**
@@ -456,7 +454,7 @@ export async function runReadOnlyPythonWorker({
   const pythonBin = resolvePythonBin(config);
   const pythonFlags = Array.isArray(config.pythonArgs) && config.pythonArgs.length > 0
     ? config.pythonArgs
-    : ['-E', '-s'];
+    : [...PYTHON_READONLY_WORKER_FLAGS];
   const timeoutMs = Math.min(
     defaultTimeoutMs,
     Number.isFinite(config.pythonTimeoutMs) && config.pythonTimeoutMs > 0

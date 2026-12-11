@@ -5,14 +5,21 @@
  */
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import {
   isValidHostToMainMessage,
   toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  locateDshNodeModules as locateSharedDshNodeModules,
+  scrubSubprocessEnv,
+} from '../../../packages/workbench-protocols/src/host-runtime-env.mjs';
+
+const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const DEFAULT_CONTROL_TIMEOUT_MS = 5_000;
@@ -99,21 +106,18 @@ export class DesktopHostSupervisor extends EventEmitter {
       throw new Error(`Electron executable not found: ${this.#electronBin}`);
     }
 
-    const childEnv = {
-      ...(this.#env ?? process.env),
-      ELECTRON_RUN_AS_NODE: '1',
-      DSH_HOME: this.#dshHomeDir,
-      PHYTORY_DSH_HOME: this.#dshHomeDir,
-      PHYTORY_DATA_DIR: this.#dataDir,
-      DSH_TELEMETRY_DISABLED: '1',
-    };
-    // Prevent ambient model key leak into spawned host env; host reads via credentials-rpc.
+    // Prevent ambient model/provider secret leaks into spawned host env; host reads via credentials-rpc.
     // Startup env fallback remains captured cleanly in CredentialVault inside main process.
-    delete childEnv.DEEPSEEK_API_KEY;
-    delete childEnv.OPENAI_API_KEY;
-    delete childEnv.ANTHROPIC_API_KEY;
-    delete childEnv.MAGPIE_API_KEY;
-    delete childEnv.MAGPIE_GATEWAY_KEY;
+    const childEnv = scrubSubprocessEnv({
+      baseEnv: this.#env ?? process.env,
+      extraEnv: {
+        ELECTRON_RUN_AS_NODE: '1',
+        DSH_HOME: this.#dshHomeDir,
+        PHYTORY_DSH_HOME: this.#dshHomeDir,
+        PHYTORY_DATA_DIR: this.#dataDir,
+        DSH_TELEMETRY_DISABLED: '1',
+      },
+    });
 
     const child = this.#spawnFn(
       this.#electronBin,
@@ -403,34 +407,30 @@ export class DesktopHostSupervisor extends EventEmitter {
 
 export function locateDshNodeModules({
   resourcesPath,
+  repoRoot,
   homeDir = homedir(),
   isPackaged = false,
   env = process.env,
   existsSyncFn = existsSync,
   readdirSyncFn = readdirSync,
+  readFileSyncFn = readFileSync,
+  gitCommonDirResolver = null,
+  execGitFn = null,
 } = {}) {
-  if (isPackaged && resourcesPath) {
-    const packaged = join(resolve(resourcesPath), 'dsh', 'node_modules');
-    if (existsSyncFn(join(packaged, '@deepseek-ai', 'dsh', 'package.json'))) {
-      return packaged;
-    }
-  }
-  if (typeof env?.PHYTORY_DSH_NODE_MODULES === 'string' && env.PHYTORY_DSH_NODE_MODULES.trim()) {
-    const explicit = resolve(env.PHYTORY_DSH_NODE_MODULES.trim());
-    if (existsSyncFn(join(explicit, '@deepseek-ai', 'dsh', 'package.json'))) {
-      return explicit;
-    }
-  }
-  if (homeDir) {
-    const npxRoot = join(resolve(homeDir), '.npm', '_npx');
-    if (existsSyncFn(npxRoot)) {
-      for (const hashDir of readdirSyncFn(npxRoot)) {
-        const candidate = join(npxRoot, hashDir, 'node_modules');
-        if (existsSyncFn(join(candidate, '@deepseek-ai', 'dsh', 'lib', 'profile-boot.js'))) {
-          return candidate;
-        }
-      }
-    }
-  }
-  return null;
+  return locateSharedDshNodeModules({
+    resourcesPath,
+    isPackaged,
+    repoRoot: repoRoot !== undefined ? repoRoot : (isPackaged ? null : DEFAULT_REPO_ROOT),
+    homeDir,
+    includeNpxCache: Boolean(homeDir),
+    requirePackageMarker: true,
+    verifyExplicitEnv: true,
+    verifyPackageName: false,
+    env,
+    existsSyncFn,
+    readdirSyncFn,
+    readFileSyncFn,
+    gitCommonDirResolver,
+    execGitFn,
+  });
 }

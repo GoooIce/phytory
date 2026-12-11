@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import {
+  locateDshPackageJson,
+  resolveManagedPythonBin,
+} from '../../packages/workbench-protocols/src/host-runtime-env.mjs'
 import {
   appendDomainPackMcpAuditEntry,
   buildMcpClientConfigForServer,
@@ -19,30 +23,7 @@ import { apply as applyDomainModeScopePlugin } from './domain-mode-scope-plugin.
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-function locateDshHarnessPkg() {
-  const candidates = []
-  if (typeof process.env.PHYTORY_DSH_NODE_MODULES === 'string' && process.env.PHYTORY_DSH_NODE_MODULES.trim()) {
-    candidates.push(join(resolve(process.env.PHYTORY_DSH_NODE_MODULES.trim()), '@deepseek-ai', 'dsh', 'package.json'))
-  }
-  candidates.push(join(REPO_ROOT, '.build', 'dsh-runtime', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
-  // Main checkout fallback when running from a git worktree
-  candidates.push(resolve(REPO_ROOT, '..', '..', '..', '..', 'code', 'phytory', '.build', 'dsh-runtime', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
-  const npx = join(homedir(), '.npm', '_npx')
-  if (existsSync(npx)) {
-    for (const dir of readdirSync(npx)) {
-      candidates.push(join(npx, dir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
-    }
-  }
-  for (const pkg of candidates) {
-    if (!existsSync(pkg)) continue
-    try {
-      if (JSON.parse(readFileSync(pkg, 'utf8')).name === '@deepseek-ai/dsh') return pkg
-    } catch { /* ignore */ }
-  }
-  return null
-}
-
-const dshHarnessPkg = locateDshHarnessPkg()
+const dshHarnessPkg = locateDshPackageJson({ repoRoot: REPO_ROOT })
 
 const STUB_NODE_MCP_SOURCE = `
 import { createInterface } from 'node:readline';
@@ -671,8 +652,7 @@ for line in sys.stdin:
       'utf8',
     )
 
-    const venvPy = join(REPO_ROOT, '.venv', 'bin', 'python')
-    const pythonBin = existsSync(venvPy) ? venvPy : (process.platform === 'win32' ? 'python' : 'python3')
+    const pythonBin = resolveManagedPythonBin({ repoRoot: REPO_ROOT })
     const prevPythonPath = process.env.PYTHONPATH
     process.env.PYTHONPATH = join(root, 'evil_external_py_mcp')
 

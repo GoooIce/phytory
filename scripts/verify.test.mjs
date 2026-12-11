@@ -50,6 +50,16 @@ test('resolvePythonBin prefers PHYTORY_PYTHON_BIN, then local .venv, then shared
     }),
     '/main-repo/.venv/bin/python',
   );
+  assert.equal(
+    resolvePythonBin({
+      repoRoot: '/repo',
+      env: {},
+      platform: 'win32',
+      existsSyncFn: (p) => p === join('/repo', '.venv', 'Scripts', 'python.exe'),
+      execGitFn: () => null,
+    }),
+    join('/repo', '.venv', 'Scripts', 'python.exe'),
+  );
 });
 
 test('resolveDshNodeModules prefers PHYTORY_DSH_NODE_MODULES, then local .build/dsh-runtime, then main-worktree shared copy', () => {

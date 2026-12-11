@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { locateDshNodeModules } from '../../../../packages/workbench-protocols/src/host-runtime-env.mjs';
 import { createDomainPackController } from '../../src/domain-packs/controller.mjs';
 import { makeTestPackDirs } from '../test-helpers.mjs';
 import { createDomainPackHostRuntime } from '../../../../workbench/dsh/domain-pack-runtime.mjs';
@@ -16,30 +17,12 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '../..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
 
-function locateDshNodeModulesDir() {
-  const candidates = [];
-  if (typeof process.env.PHYTORY_DSH_NODE_MODULES === 'string' && process.env.PHYTORY_DSH_NODE_MODULES.trim()) {
-    candidates.push(resolve(process.env.PHYTORY_DSH_NODE_MODULES.trim()));
-  }
-  candidates.push(join(REPO_ROOT, '.build', 'dsh-runtime', 'node_modules'));
-  candidates.push(resolve(REPO_ROOT, '..', '..', '..', '..', 'code', 'phytory', '.build', 'dsh-runtime', 'node_modules'));
-  const npx = join(homedir(), '.npm', '_npx');
-  if (existsSync(npx)) {
-    for (const dir of readdirSync(npx)) {
-      candidates.push(join(npx, dir, 'node_modules'));
-    }
-  }
-  for (const dir of candidates) {
-    const pkg = join(dir, '@deepseek-ai', 'dsh', 'package.json');
-    if (!existsSync(pkg)) continue;
-    try {
-      if (JSON.parse(readFileSync(pkg, 'utf8')).name === '@deepseek-ai/dsh') return dir;
-    } catch { /* ignore */ }
-  }
-  return null;
-}
-
-const dshNodeModulesDir = locateDshNodeModulesDir();
+const dshNodeModulesDir = locateDshNodeModules({
+  repoRoot: REPO_ROOT,
+  homeDir: homedir(),
+  includeNpxCache: true,
+  verifyPackageName: true,
+});
 
 test(
   'built smoke-fixture-pack.phytorypack end-to-end MCP lifecycle: zero-process static readOnlyToolCount, lazy Node stdio handshake, scrubbed env + write-only cred, silent readOnly vs fail-closed undeclared approval, 0o600 redacted audit, and idle PID reap',

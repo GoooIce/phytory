@@ -28,11 +28,15 @@ import {
   buildDshRuntimeOverlay,
   writePreviewRuntimeOverlay,
 } from '../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
-import { resolveDshNodeModules, resolvePythonBin } from './verify.mjs';
+import {
+  DEFAULT_DSH_PACKAGE_FALLBACK,
+  locateDshNodeModules,
+  resolveDshCliCommand,
+  resolveManagedPythonBin,
+} from '../packages/workbench-protocols/src/host-runtime-env.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(SCRIPT_DIR, '..');
-const DSH_PACKAGE_FALLBACK = '@deepseek-ai/dsh@0.2.1-rc.2';
 
 export function printHelp() {
   process.stdout.write(
@@ -205,23 +209,28 @@ export function resolvePreviewDshCommand({
   host = '127.0.0.1',
   port = 3095,
   env = process.env,
+  platform = process.platform,
+  existsSyncFn = existsSync,
+  gitCommonDirResolver = null,
+  execGitFn = null,
 }) {
-  const resolvedModules = dshNodeModules ?? resolveDshNodeModules({ repoRoot, env });
-  const localBinName = process.platform === 'win32' ? 'dsh.cmd' : 'dsh';
-  const localDshBin = resolvedModules ? join(resolvedModules, '.bin', localBinName) : null;
-
   const baseArgs = ['--profile', 'web', '--patch', resolve(overlayFile), '--host', host, '--port', String(port), '--no-open'];
-  if (dshBin) {
-    return { command: dshBin, args: baseArgs, dshNodeModules: resolvedModules };
-  }
-  if (localDshBin && existsSync(localDshBin)) {
-    return { command: localDshBin, args: baseArgs, dshNodeModules: resolvedModules };
-  }
-  const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  const resolved = resolveDshCliCommand({
+    repoRoot,
+    dshBin,
+    dshNodeModules,
+    args: baseArgs,
+    fallbackPackage: DEFAULT_DSH_PACKAGE_FALLBACK,
+    platform,
+    env,
+    existsSyncFn,
+    gitCommonDirResolver,
+    execGitFn,
+  });
   return {
-    command: npxBin,
-    args: ['--yes', DSH_PACKAGE_FALLBACK, ...baseArgs],
-    dshNodeModules: resolvedModules,
+    command: resolved.command,
+    args: resolved.args,
+    dshNodeModules: resolved.dshNodeModules,
   };
 }
 
@@ -348,8 +357,18 @@ export async function prepareDomainPackPreview({
   const boot = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
   const overlayContribution = ctrl.getOverlayContribution();
 
-  const dshNodeModulesDir = resolveDshNodeModules({ repoRoot, env });
-  const pythonBin = resolvePythonBin({ repoRoot, env });
+  const dshNodeModulesDir = locateDshNodeModules({
+    repoRoot,
+    env,
+    includeNpxCache: false,
+    requirePackageMarker: false,
+    verifyExplicitEnv: false,
+  });
+  const pythonBin = resolveManagedPythonBin({
+    repoRoot,
+    env,
+    allowGenericPythonEnv: true,
+  });
   const overlay = buildPreviewOverlay({
     repoRoot,
     stateDir: dirs.dataDir,
