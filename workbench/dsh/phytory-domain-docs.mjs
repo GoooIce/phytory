@@ -29,22 +29,19 @@ import {
 } from '../../packages/workbench-protocols/src/phytory-domain-docs.mjs'
 import {
   HostRouteError,
-  failHostRoute as fail,
-  fence,
-  readJsonBody as readHostJsonBody,
-  resolveWorkspace,
+  createDualTransportHandlers,
+  normalizeMountPrefix,
   safeService,
-  sendJson as send,
-  trustedHostSet,
-  validateWorkspaceId,
 } from './host-utils.mjs'
 import {
   assertSafeWorkspacePath,
   atomicWriteText,
   withSerialLock,
 } from './phytory-store.mjs'
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 
 const MAX_JSON_BODY = 1024 * 1024
+const DOMAIN_DOCS_ROUTE_BASE = '/api/phytory/domain-docs'
 const RECEIPTS_BY_WORKSPACE = new Map()
 
 function getWorkspaceReceiptStore(workspaceReal) {
@@ -362,82 +359,99 @@ export async function undoDomainDocReceipt(workspaceRoot, receiptId) {
   })
 }
 
-const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY)
+function buildPhytoryDomainDocsTransportOptions(ctx, config = {}) {
+  const mountPrefix = normalizeMountPrefix(config.mountPrefix)
+  const prefix = `${mountPrefix}${DOMAIN_DOCS_ROUTE_BASE}`
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
 
-export function createPhytoryDomainDocsHandler(ctx, config = {}) {
-  const mountPrefix = typeof config.mountPrefix === 'string' && config.mountPrefix.startsWith('/')
-    ? config.mountPrefix.replace(/\/+$/, '')
-    : '/thoughtdag'
-  const prefix = `${mountPrefix}/api/phytory/domain-docs`
-  const trusted = trustedHostSet(config.trustedHosts)
-
-  const handler = async function handlePhytoryDomainDocs(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost')
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname
-      fence(req, trusted, { requireOriginForNonGet: true })
-
-      if (req.method === 'GET' && (subpath === '/' || subpath === '')) {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await inspectDomainDocs(workspace.path, {
-          nodeId: url.searchParams.get('nodeId'),
-          sessionId: url.searchParams.get('sessionId'),
+  const routes = [
+    {
+      path: '/',
+      methods: ['GET'],
+      label: 'phytory domain docs inspect',
+      async handle({ searchParams }) {
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
+        const result = await inspectDomainDocs(workspacePath, {
+          nodeId: searchParams.get('nodeId'),
+          sessionId: searchParams.get('sessionId'),
         })
-        return send(res, 200, { workspaceId, ...result })
-      }
-
-      if (req.method === 'POST' && subpath === '/check') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const evaluation = await evaluateDomainDocProposal(workspace.path, body.proposal ?? body)
-        return send(res, 200, evaluation)
-      }
-
-      if (req.method === 'POST' && subpath === '/apply') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await applyDomainDocProposal(workspace.path, body.proposal ?? body, {
+        return { workspaceId, ...result }
+      },
+    },
+    {
+      path: '/check',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory domain docs check',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        return evaluateDomainDocProposal(workspacePath, body.proposal ?? body)
+      },
+    },
+    {
+      path: '/apply',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory domain docs apply',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const result = await applyDomainDocProposal(workspacePath, body.proposal ?? body, {
           authorizeRevision: body.authorizeRevision === true,
           authorizeSupersede: body.authorizeSupersede === true,
           nodeId: body.nodeId,
           sessionId: body.sessionId,
         })
-        return send(res, 200, result)
-      }
+        await hub.refreshAndBroadcast(workspaceId, workspacePath, {
+          reclaimLeases: false,
+          onlyIfInitialized: true,
+        })
+        return result
+      },
+    },
+    {
+      path: '/undo',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory domain docs undo',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const result = await undoDomainDocReceipt(workspacePath, body.receiptId)
+        await hub.refreshAndBroadcast(workspaceId, workspacePath, {
+          reclaimLeases: false,
+          onlyIfInitialized: true,
+        })
+        return result
+      },
+    },
+  ]
 
-      if (req.method === 'POST' && subpath === '/undo') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await undoDomainDocReceipt(workspace.path, body.receiptId)
-        return send(res, 200, result)
-      }
-
-      fail(404, '未找到对应的领域文档接口')
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
-          },
-          error.headers,
-        )
-      }
-      return send(res, 500, { error: '领域模型文档服务处理失败' })
-    }
+  return {
+    hub,
+    prefix,
+    options: {
+      basePath: DOMAIN_DOCS_ROUTE_BASE,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      maxBodyBytes: MAX_JSON_BODY,
+      notFoundMessage: '未找到对应的领域文档接口',
+      onUnexpectedError: () => ({ status: 500, body: { error: '领域模型文档服务处理失败' } }),
+      webServerLabel: 'phytory domain docs atomic writeback and conflict guard',
+    },
   }
-
-  return { handler, prefix }
 }
 
-export function buildDomainDocUpdateTool(ctx) {
+export function createPhytoryDomainDocsHandler(ctx, config = {}) {
+  const { prefix, options } = buildPhytoryDomainDocsTransportOptions(ctx, config)
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options)
+  return { handler: nodeHandler, fetchHandler, prefix }
+}
+
+export function buildDomainDocUpdateTool(ctx, config = {}) {
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
   return {
     name: DOMAIN_DOC_TOOL_NAME,
     description: [
@@ -471,38 +485,45 @@ export function buildDomainDocUpdateTool(ctx) {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
-    async execute(args) {
-      const workspace = resolveWorkspace(ctx, validateWorkspaceId(args.workspaceId))
-      return applyDomainDocProposal(workspace.path, args, {
+    async execute(args, context) {
+      const resolved = hub.resolveToolWorkspace({
+        workspaceId: args?.workspaceId,
+        cwd: context?.cwd,
+        allowUnregisteredPath: false,
+      })
+      const result = await applyDomainDocProposal(resolved.workspacePath, args, {
         authorizeRevision: args.authorizeRevision === true,
         authorizeSupersede: args.authorizeSupersede === true,
       })
+      await hub.refreshAndBroadcast(resolved.workspaceId, resolved.workspacePath, {
+        reclaimLeases: false,
+        onlyIfInitialized: true,
+      })
+      return result
     },
   }
 }
 
 export function registerPhytoryDomainDocs(ctx, config = {}) {
-  const webServer = safeService(ctx, 'webServer')
+  const { hub, options } = buildPhytoryDomainDocsTransportOptions(ctx, config)
+  const disposers = []
+  const mounted = hub.mountRouteModule(options)
+  disposers.push(mounted.dispose)
+
   const tools = safeService(ctx, 'tools')
-  const { handler, prefix } = createPhytoryDomainDocsHandler(ctx, config)
-  const mount = () => {
-    const disposers = []
-    if (webServer && typeof webServer.register === 'function') {
-      disposers.push(webServer.register({ kind: 'prefix', path: prefix, handler }))
-    }
-    if (tools && typeof tools.register === 'function') {
-      disposers.push(tools.register(buildDomainDocUpdateTool(ctx)))
-    }
-    return () => {
-      for (const dispose of disposers.reverse()) {
-        if (typeof dispose === 'function') dispose()
-      }
+  if (tools && typeof tools.register === 'function') {
+    const def = buildDomainDocUpdateTool(ctx, config)
+    const mountTool = () => tools.register(def)
+    disposers.push(
+      typeof ctx?.effect === 'function' ? ctx.effect(mountTool, 'phytory domain docs tool') : mountTool(),
+    )
+  }
+
+  return () => {
+    for (const dispose of disposers.reverse()) {
+      if (typeof dispose === 'function') dispose()
     }
   }
-  if (typeof ctx?.effect === 'function') {
-    return ctx.effect(mount, 'phytory domain docs atomic writeback and conflict guard')
-  }
-  return mount()
 }
 
 export { DOMAIN_DOC_API_BASE }

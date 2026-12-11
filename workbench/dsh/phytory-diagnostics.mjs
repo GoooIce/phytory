@@ -32,8 +32,9 @@ import {
   updateMinimization,
 } from '../../packages/workbench-protocols/src/phytory-diagnostics-contract.mjs'
 import { redactSensitiveText } from '../../packages/workbench-protocols/src/redaction.mjs'
-import { HostRouteError, safeService, sendJson as send } from './host-utils.mjs'
+import { HostRouteError, hostJsonResponse, safeService, sendJson as send } from './host-utils.mjs'
 import { createWorkItem, scanPhytoryTruth, updateWorkItem } from './phytory-store.mjs'
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -329,6 +330,52 @@ export async function applyDiagnosticAction(workspaceRoot, workItemId, payload =
 }
 
 /**
+ * Declarative dual-transport route entries for `/api/phytory/diagnostics*`.
+ */
+export function buildPhytoryDiagnosticRoutes({ hub, workflowHooks = null }) {
+  return [
+    {
+      path: '/diagnostics/probes',
+      methods: ['GET'],
+      label: 'phytory diagnostic probes',
+      handle({ searchParams }) {
+        const rawPhase = searchParams.get('phase')
+        const phase = rawPhase === '1' || rawPhase === '4' ? Number(rawPhase) : null
+        const probes = workflowHooks && typeof workflowHooks.getDiagnosticProbes === 'function'
+          ? workflowHooks.getDiagnosticProbes({ phase })
+          : []
+        return { probes }
+      },
+    },
+    {
+      path: '/diagnostics',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory diagnostic create',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const { item, redaction } = await createDiagnosticLoop(workspacePath, body)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return hostJsonResponse({ item, snapshot, redaction }, 201)
+      },
+    },
+    {
+      path: '/diagnostics/:id/actions',
+      methods: ['POST'],
+      label: 'phytory diagnostic action',
+      async handle({ params, readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const { item, redaction } = await applyDiagnosticAction(workspacePath, params.id, body)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return { item, snapshot, redaction }
+      },
+    },
+  ]
+}
+
+/**
  * HTTP route handler delegated from `/thoughtdag/api/phytory/diagnostics*`.
  */
 export async function handlePhytoryDiagnosticRoute({
@@ -382,7 +429,8 @@ export async function handlePhytoryDiagnosticRoute({
  * ensuring agent actions obey the exact same host-side Phase 1 red gate, `[DEBUG-<tag>]` check,
  * Phase 6 cleanup gate, and deterministic redaction.
  */
-export function buildPhytoryDiagnosticsTool(ctx) {
+export function buildPhytoryDiagnosticsTool(ctx, config = {}) {
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
   return {
     name: 'record_diagnostic_step',
     description:
@@ -441,21 +489,21 @@ export function buildPhytoryDiagnosticsTool(ctx) {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
-    async execute(rawInput) {
+    async execute(rawInput, context) {
       try {
         const input = isPlainObject(rawInput) ? rawInput : {}
-        const registry = safeService(ctx, 'workspaceRegistry')
-        const workspace = registry && typeof registry.get === 'function'
-          ? registry.get(String(input.workspaceId ?? ''))
-          : null
-        if (!workspace?.path) {
-          return { ok: false, code: 'WORKSPACE_NOT_FOUND', error: '未找到对应的本地工作区。' }
-        }
+        const resolved = hub.resolveToolWorkspace({
+          workspaceId: typeof input.workspaceId === 'string' ? input.workspaceId : null,
+          cwd: context?.cwd,
+          allowUnregisteredPath: false,
+        })
         if (input.action === 'create') {
-          const result = await createDiagnosticLoop(workspace.path, input)
+          const result = await createDiagnosticLoop(resolved.workspacePath, input)
+          await hub.refreshAndBroadcast(resolved.workspaceId, resolved.workspacePath, { reclaimLeases: false })
           return { ok: true, item: result.item, redaction: result.redaction }
         }
-        const result = await applyDiagnosticAction(workspace.path, String(input.workItemId ?? ''), input)
+        const result = await applyDiagnosticAction(resolved.workspacePath, String(input.workItemId ?? ''), input)
+        await hub.refreshAndBroadcast(resolved.workspaceId, resolved.workspacePath, { reclaimLeases: false })
         return { ok: true, item: result.item, redaction: result.redaction }
       } catch (error) {
         return {
@@ -468,10 +516,10 @@ export function buildPhytoryDiagnosticsTool(ctx) {
   }
 }
 
-export function registerPhytoryDiagnosticsTool(ctx) {
+export function registerPhytoryDiagnosticsTool(ctx, config = {}) {
   const tools = safeService(ctx, 'tools')
   if (!tools || typeof tools.register !== 'function') return () => {}
-  const def = buildPhytoryDiagnosticsTool(ctx)
+  const def = buildPhytoryDiagnosticsTool(ctx, config)
   const mount = () => tools.register(def)
   if (typeof ctx?.effect === 'function') {
     return ctx.effect(mount, 'phytory diagnostic loop tool')

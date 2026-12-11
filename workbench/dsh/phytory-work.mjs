@@ -1,33 +1,19 @@
 /**
- * Host HTTP + SSE routes for `.phytory/` Markdown truth store, derived SQLite index,
+ * Host HTTP + Fetch + SSE routes for `.phytory/` Markdown truth store, derived SQLite index,
  * execution leases, and recursive file watching (`/thoughtdag/api/phytory/*`).
  *
+ * Delegates all workspace truth revisions, serialized SQLite rebuilds, recursive watchers,
+ * SSE broadcasting, and order-independent dual-transport mounting to `phytory-workspace-hub.mjs`.
  * Isolated from the append-only human & hypothesis ledgers (ADR-0002).
  */
-import { randomUUID } from 'node:crypto'
 import {
-  phytoryWorkBasePath,
-} from '../../packages/workbench-protocols/src/phytory-work-contract.mjs'
-import {
-  HostRouteError,
-  failHostRoute as fail,
-  fence,
+  HOST_ROUTE_RAW_HANDLED,
+  createDualTransportHandlers,
+  hostJsonResponse,
   openWithSystemDefault,
-  readJsonBody,
   resolveSafeWorkspaceFile,
-  resolveWorkspace,
-  safeService,
-  sendJson as send,
-  trustedHostSet,
-  validateWorkspaceId,
 } from './host-utils.mjs'
-import { rebuildPhytoryIndex } from './phytory-index.mjs'
-import {
-  acquireExecutionLease,
-  heartbeatExecutionLease,
-  reclaimExpiredLeases,
-  releaseExecutionLease,
-} from './phytory-locks.mjs'
+import { buildPhytoryDiagnosticRoutes } from './phytory-diagnostics.mjs'
 import {
   createContextPointer,
   createWorkItem,
@@ -37,253 +23,137 @@ import {
   isPhytoryInitialized,
   updateWorkItem,
 } from './phytory-store.mjs'
-import { createPhytoryRecursiveWatcher } from './phytory-watcher.mjs'
-import { handlePhytoryDiagnosticRoute } from './phytory-diagnostics.mjs'
+import { resolvePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 
-export function createPhytoryWorkHandler(ctx, config = {}) {
-  const prefix = phytoryWorkBasePath(config.mountPrefix)
-  const trusted = trustedHostSet(config.trustedHosts)
-  const hostInstanceId = config.hostInstanceId ?? `host-${process.pid}-${randomUUID().slice(0, 8)}`
-  const watcherDebounceMs = typeof config.watcherDebounceMs === 'number' ? config.watcherDebounceMs : 80
-  const now = typeof config.now === 'function' ? config.now : () => Date.now()
-  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
+const PHYTORY_WORK_BASE_PATH = '/api/phytory'
 
-  const defaultIsSessionAlive = lease => {
-    const sessions = safeService(ctx, 'sessions')
-    if (!sessions || !lease?.sessionId) return false
-    if (typeof sessions.get === 'function') {
-      const live = sessions.get(lease.sessionId)
-      if (live) return true
-    }
-    if (typeof sessions.list === 'function') {
-      const listed = sessions.list()
-      if (Array.isArray(listed) && listed.some(s => s && s.id === lease.sessionId)) return true
-    }
-    return false
-  }
-  const isSessionAlive = typeof config.isSessionAlive === 'function'
-    ? config.isSessionAlive
-    : defaultIsSessionAlive
-
-  // Per-workspace revision counter, SSE subscribers, and recursive watcher handle.
-  const workspaceHubs = new Map()
-
-  const getHub = (workspaceId, workspacePath) => {
-    let hub = workspaceHubs.get(workspaceId)
-    if (!hub || hub.workspacePath !== workspacePath) {
-      if (hub?.watcher) hub.watcher.close()
-      hub = {
-        workspaceId,
-        workspacePath,
-        revision: 0,
-        subscribers: new Set(),
-        watcher: null,
-      }
-      workspaceHubs.set(workspaceId, hub)
-    }
-    return hub
-  }
-
-  const refreshAndBroadcast = async (workspaceId, workspacePath, { reclaimLeases = true } = {}) => {
-    const hub = getHub(workspaceId, workspacePath)
-    hub.revision += 1
-    const snapshot = await rebuildPhytoryIndex(workspacePath, workspaceId, {
-      revision: hub.revision,
-      reclaimLeases,
-      hostInstanceId,
-      now,
-      isSessionAlive,
-    })
-    if (hub.subscribers.size > 0) {
-      const payload = `data: ${JSON.stringify({ type: 'snapshot', snapshot })}\n\n`
-      for (const res of [...hub.subscribers]) {
-        try {
-          res.write(payload)
-        } catch {
-          hub.subscribers.delete(res)
-        }
-      }
-    }
-    return snapshot
-  }
-
-  const ensureWatcher = async (workspaceId, workspacePath) => {
-    const hub = getHub(workspaceId, workspacePath)
-    if (!hub.watcher) {
-      hub.watcher = createPhytoryRecursiveWatcher(
-        workspacePath,
-        () => {
-          void refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false }).catch(() => {})
-        },
-        { debounceMs: watcherDebounceMs },
-      )
-      await hub.watcher.ready
-    } else {
-      await hub.watcher.refreshDirs()
-    }
-    return hub
-  }
-
-  const dispose = async () => {
-    for (const hub of workspaceHubs.values()) {
-      if (hub.watcher) hub.watcher.close()
-      for (const res of hub.subscribers) {
-        try { res.end() } catch { /* ignore */ }
-      }
-      hub.subscribers.clear()
-    }
-    workspaceHubs.clear()
-  }
-
-  const handler = async function handlePhytoryWork(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost')
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname
-
-      fence(req, trusted, { requireOriginForNonGet: true })
-
-      // GET /status?workspaceId=...
-      if (req.method === 'GET' && subpath === '/status') {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const gitInfo = await getWorkspaceGitInfo(workspace.path)
-        return send(res, 200, {
+function buildPhytoryWorkRoutes({ hub, config = {}, workflowHooks = null }) {
+  return [
+    {
+      path: '/status',
+      methods: ['GET'],
+      label: 'phytory work status',
+      async handle({ searchParams }) {
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
+        const gitInfo = await getWorkspaceGitInfo(workspacePath)
+        return {
           workspaceId,
-          workspacePath: workspace.path,
-          initialized: isPhytoryInitialized(workspace.path),
+          workspacePath,
+          initialized: isPhytoryInitialized(workspacePath),
           ...gitInfo,
-        })
-      }
-
-      // POST /init
-      if (req.method === 'POST' && subpath === '/init') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        await initPhytoryWorkspace(workspace.path)
-        const snapshot = await refreshAndBroadcast(workspaceId, workspace.path)
-        await ensureWatcher(workspaceId, workspace.path)
-        return send(res, 200, snapshot)
-      }
-
-      // GET /snapshot?workspaceId=...&rebuild=0|1
-      if (req.method === 'GET' && subpath === '/snapshot') {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: true })
-        return send(res, 200, snapshot)
-      }
-
-      // GET /events?workspaceId=... (SSE live stream backed by recursive watcher)
-      if (req.method === 'GET' && subpath === '/events') {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const hub = await ensureWatcher(workspaceId, workspace.path)
-
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache, no-transform',
-          connection: 'keep-alive',
-          'x-accel-buffering': 'no',
-        })
-
-        hub.subscribers.add(res)
-        const initialSnapshot = await rebuildPhytoryIndex(workspace.path, workspaceId, {
-          revision: Math.max(1, hub.revision),
-          reclaimLeases: true,
-          hostInstanceId,
-          now,
-          isSessionAlive,
-        })
-        res.write(`data: ${JSON.stringify({ type: 'snapshot', snapshot: initialSnapshot })}\n\n`)
-
-        const keepAlive = setInterval(() => {
-          try { res.write(': keepalive\n\n') } catch { /* handled on close */ }
-        }, 25_000)
-        keepAlive.unref?.()
-
-        req.on('close', () => {
-          clearInterval(keepAlive)
-          hub.subscribers.delete(res)
-          if (hub.subscribers.size === 0 && hub.watcher) {
-            hub.watcher.close()
-            hub.watcher = null
-          }
-        })
-        return
-      }
-
-      // POST /index/rebuild
-      if (req.method === 'POST' && subpath === '/index/rebuild') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: true })
-        return send(res, 200, snapshot)
-      }
-
-      // POST /work-items
-      if (req.method === 'POST' && subpath === '/work-items') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const item = await createWorkItem(workspace.path, body)
-        const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: false })
-        return send(res, 201, { item, snapshot })
-      }
-
-      // PATCH or DELETE /work-items/:id
-      if (subpath.startsWith('/work-items/')) {
-        const rawId = decodeURIComponent(subpath.slice('/work-items/'.length))
-        if (req.method === 'PATCH') {
-          const body = await readJsonBody(req)
-          const workspaceId = validateWorkspaceId(body.workspaceId)
-          const workspace = resolveWorkspace(ctx, workspaceId)
-          const item = await updateWorkItem(workspace.path, rawId, body)
-          const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: false })
-          return send(res, 200, { item, snapshot })
         }
-        if (req.method === 'DELETE') {
-          const body = await readJsonBody(req)
-          const workspaceId = validateWorkspaceId(body.workspaceId ?? url.searchParams.get('workspaceId'))
-          const workspace = resolveWorkspace(ctx, workspaceId)
-          const deleted = await deleteWorkItemFile(workspace.path, rawId, { expectedEtag: body.expectedEtag })
-          const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: false })
-          return send(res, 200, { ...deleted, snapshot })
+      },
+    },
+    {
+      path: '/init',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work init',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        await initPhytoryWorkspace(workspacePath)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: true })
+        await hub.ensureWatcher(workspaceId, workspacePath)
+        return snapshot
+      },
+    },
+    {
+      path: '/snapshot',
+      methods: ['GET'],
+      label: 'phytory work snapshot',
+      async handle({ searchParams }) {
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
+        const rebuild = searchParams.get('rebuild') === '1'
+        return hub.getSnapshot(workspaceId, workspacePath, { reclaimLeases: true, rebuild })
+      },
+    },
+    {
+      path: '/events',
+      methods: ['GET'],
+      label: 'phytory work sse events',
+      async handle({ searchParams, req, res, request, transport }) {
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
+        if (transport === 'fetch') {
+          return hub.subscribeSseFetch(workspaceId, workspacePath, request)
         }
-      }
-
-      // Six-phase Diagnostic Loop routes under /diagnostics*
-      if (subpath === '/diagnostics' || subpath.startsWith('/diagnostics/')) {
-        const handled = await handlePhytoryDiagnosticRoute({
-          req,
-          res,
-          subpath,
-          readJsonBody,
-          validateWorkspaceId,
-          resolveWorkspace: wsId => resolveWorkspace(ctx, wsId),
-          refreshAndBroadcast,
-          workflowHooks,
-        })
-        if (handled !== false) return handled
-      }
-
-      // POST /context-pointers (non-destructive context pointer promotion from Thought Node)
-      if (req.method === 'POST' && subpath === '/context-pointers') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const artifact = await createContextPointer(workspace.path, body)
-        const snapshot = await refreshAndBroadcast(workspaceId, workspace.path, { reclaimLeases: false })
-        return send(res, 201, { artifact, snapshot })
-      }
-
-      // POST /open-file (safe workspace-scoped external editor open for YAML parse-error fallback)
-      if (req.method === 'POST' && subpath === '/open-file') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const resolved = await resolveSafeWorkspaceFile(workspace.path, body.relativePath, {
+        await hub.subscribeSseNode(workspaceId, workspacePath, req, res)
+        return HOST_ROUTE_RAW_HANDLED
+      },
+    },
+    {
+      path: '/index/rebuild',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work index rebuild',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        return hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: true })
+      },
+    },
+    {
+      path: '/work-items',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work create item',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const item = await createWorkItem(workspacePath, body)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return hostJsonResponse({ item, snapshot }, 201)
+      },
+    },
+    {
+      path: '/work-items/:id',
+      methods: ['PATCH'],
+      label: 'phytory work update item',
+      async handle({ params, readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const item = await updateWorkItem(workspacePath, params.id, body)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return { item, snapshot }
+      },
+    },
+    {
+      path: '/work-items/:id',
+      methods: ['DELETE'],
+      label: 'phytory work delete item',
+      async handle({ params, searchParams, readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(
+          body.workspaceId ?? searchParams.get('workspaceId'),
+        )
+        const deleted = await deleteWorkItemFile(workspacePath, params.id, { expectedEtag: body.expectedEtag })
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return { ...deleted, snapshot }
+      },
+    },
+    ...buildPhytoryDiagnosticRoutes({ hub, workflowHooks }),
+    {
+      path: '/context-pointers',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work create context pointer',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const artifact = await createContextPointer(workspacePath, body)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return hostJsonResponse({ artifact, snapshot }, 201)
+      },
+    },
+    {
+      path: '/open-file',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work open file',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const resolved = await resolveSafeWorkspaceFile(workspacePath, body.relativePath, {
           fieldName: 'relativePath',
         })
         const openResult = typeof config.openFile === 'function'
@@ -294,78 +164,100 @@ export function createPhytoryWorkHandler(ctx, config = {}) {
               absolutePath: resolved.targetReal,
             })
           : await openWithSystemDefault(resolved.targetReal)
-        return send(res, 200, {
+        return {
           ok: true,
           workspaceId,
           relativePath: resolved.normalizedPath,
           absolutePath: resolved.targetReal,
           opened: openResult?.opened !== false,
-        })
-      }
+        }
+      },
+    },
+    {
+      path: '/locks/acquire',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work lease acquire',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const lease = await hub.acquireLease(workspacePath, body)
+        return { lease }
+      },
+    },
+    {
+      path: '/locks/heartbeat',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work lease heartbeat',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const lease = await hub.heartbeatLease(workspacePath, body)
+        return { lease }
+      },
+    },
+    {
+      path: '/locks/release',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work lease release',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        return hub.releaseLease(workspacePath, body)
+      },
+    },
+    {
+      path: '/locks/reclaim',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory work lease reclaim',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        return hub.reclaimLeases(workspacePath)
+      },
+    },
+  ]
+}
 
-      // Execution lease routes under /locks/*
-      if (req.method === 'POST' && subpath === '/locks/acquire') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const lease = await acquireExecutionLease(workspace.path, body, { hostInstanceId, now })
-        return send(res, 200, { lease })
-      }
-      if (req.method === 'POST' && subpath === '/locks/heartbeat') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const lease = await heartbeatExecutionLease(workspace.path, body, { now })
-        return send(res, 200, { lease })
-      }
-      if (req.method === 'POST' && subpath === '/locks/release') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await releaseExecutionLease(workspace.path, body)
-        return send(res, 200, result)
-      }
-      if (req.method === 'POST' && subpath === '/locks/reclaim') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await reclaimExpiredLeases(workspace.path, {
-          hostInstanceId,
-          now,
-          isSessionAlive,
-        })
-        return send(res, 200, result)
-      }
+function buildPhytoryWorkTransportOptions(ctx, config = {}) {
+  const { hub } = resolvePhytoryWorkspaceHub(ctx, config)
+  const hasExplicitHub = Boolean(config?.hub || config?.phytoryHub)
+  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
+  const routes = buildPhytoryWorkRoutes({ hub, config, workflowHooks })
+  return {
+    hub,
+    hasExplicitHub,
+    options: {
+      basePath: PHYTORY_WORK_BASE_PATH,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      notFoundMessage: '未找到对应的工作项接口',
+      onUnexpectedError: () => ({ status: 500, body: { error: '本地工作项真源服务处理失败' } }),
+      webServerLabel: 'phytory markdown truth store and recursive watcher',
+    },
+  }
+}
 
-      fail(404, '未找到对应的工作项接口')
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
-          },
-          error.headers,
-        )
-      }
-      return send(res, 500, { error: '本地工作项真源服务处理失败' })
+export function createPhytoryWorkHandler(ctx, config = {}) {
+  const { hub, hasExplicitHub, options } = buildPhytoryWorkTransportOptions(ctx, config)
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options)
+  const dispose = async () => {
+    if (!hasExplicitHub) {
+      await hub.dispose()
     }
   }
-
-  return { handler, dispose }
+  return { handler: nodeHandler, fetchHandler, hub, dispose }
 }
 
 export function registerPhytoryWork(ctx, config = {}) {
-  const prefix = phytoryWorkBasePath(config.mountPrefix)
-  const { handler, dispose } = createPhytoryWorkHandler(ctx, config)
-  ctx.effect(() => {
-    const unregister = ctx.webServer.register({ kind: 'prefix', path: prefix, handler })
-    return () => {
-      void dispose()
-      if (typeof unregister === 'function') unregister()
-    }
-  }, 'phytory markdown truth store and recursive watcher')
+  const { hub, hasExplicitHub, options } = buildPhytoryWorkTransportOptions(ctx, config)
+  const mounted = hub.mountRouteModule({
+    ...options,
+    extraDisposers: hasExplicitHub ? [] : [() => { void hub.dispose() }],
+  })
+  return mounted.dispose
 }

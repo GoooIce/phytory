@@ -31,16 +31,10 @@ import {
 } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs'
 import {
   HostRouteError,
-  failHostRoute as fail,
-  fence,
-  readJsonBody as readHostJsonBody,
-  resolveWorkspace,
-  safeService,
-  sendJson as send,
-  trustedHostSet,
-  validateWorkspaceId,
+  createDualTransportHandlers,
+  hostJsonResponse,
+  normalizeMountPrefix,
 } from './host-utils.mjs'
-import { rebuildPhytoryIndex } from './phytory-index.mjs'
 import {
   assertSafeWorkspacePath,
   atomicWriteText,
@@ -51,9 +45,11 @@ import {
   updateWorkItem,
   withSerialLock,
 } from './phytory-store.mjs'
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 import { getOrCreateSharedSubagentCoordinator } from './subagents.mjs'
 
 const MAX_JSON_BODY = 1024 * 1024
+const WAYFINDER_ROUTE_BASE = '/api/phytory/wayfinder'
 
 function normalizeItemList(raw, prefix) {
   if (!Array.isArray(raw)) return []
@@ -430,14 +426,10 @@ async function finalizeResearchSubagentResult(workspaceReal, { effortSlug, effor
   })
 }
 
-const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY)
-
-export function createPhytoryWayfinderHandler(ctx, config = {}) {
-  const mountPrefix = typeof config.mountPrefix === 'string' && config.mountPrefix.startsWith('/')
-    ? config.mountPrefix.replace(/\/+$/, '')
-    : '/thoughtdag'
-  const prefix = `${mountPrefix}/api/phytory/wayfinder`
-  const trusted = trustedHostSet(config.trustedHosts)
+function buildPhytoryWayfinderRuntime(ctx, config = {}) {
+  const mountPrefix = normalizeMountPrefix(config.mountPrefix)
+  const prefix = `${mountPrefix}${WAYFINDER_ROUTE_BASE}`
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
   const coordinator = getOrCreateSharedSubagentCoordinator(ctx, config)
   const trackedJobs = new Map() // jobId -> { workItemId, effortId, effortSlug, workspaceId, workspaceReal, researchPath, status }
 
@@ -452,8 +444,11 @@ export function createPhytoryWayfinderHandler(ctx, config = {}) {
         effortId: meta.effortId,
         workItemId: meta.workItemId,
         job,
-      }).then((result) => {
+      }).then(async (result) => {
         if (result?.researchPath) meta.researchPath = result.researchPath
+        if (result) {
+          await hub.refreshAndBroadcast(meta.workspaceId, meta.workspaceReal, { reclaimLeases: false })
+        }
       }).catch((err) => {
         meta.error = err instanceof Error ? err.message : String(err)
       })
@@ -536,18 +531,16 @@ export function createPhytoryWayfinderHandler(ctx, config = {}) {
     return { job, ticketId: prepared.ticketId }
   }
 
-  const handler = async function handlePhytoryWayfinder(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost')
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname
-      fence(req, trusted, { requireOriginForNonGet: true })
-
-      // POST /efforts
-      if (req.method === 'POST' && subpath === '/efforts') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const { workspaceReal } = await assertSafeWorkspacePath(workspace.path)
+  const routes = [
+    {
+      path: '/efforts',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory wayfinder create effort',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const { workspaceReal } = await assertSafeWorkspacePath(workspacePath)
         const { effort, tickets } = await createWayfinderEffort(workspaceReal, body)
 
         const dispatchedJobs = []
@@ -562,16 +555,19 @@ export function createPhytoryWayfinderHandler(ctx, config = {}) {
             dispatchedJobs.push(coordinator.enqueue(prepared.enqueueInput))
           }
         }
-        const snapshot = await rebuildPhytoryIndex(workspaceReal, workspaceId)
-        return send(res, 201, { effort, tickets, dispatchedJobs, snapshot })
-      }
-
-      // POST /fog/graduate
-      if (req.method === 'POST' && subpath === '/fog/graduate') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const { workspaceReal } = await assertSafeWorkspacePath(workspace.path)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspaceReal, { reclaimLeases: false })
+        return hostJsonResponse({ effort, tickets, dispatchedJobs, snapshot }, 201)
+      },
+    },
+    {
+      path: '/fog/graduate',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory wayfinder graduate fog',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const { workspaceReal } = await assertSafeWorkspacePath(workspacePath)
         const result = await graduateFogItem(workspaceReal, body)
 
         let dispatchedJob = null
@@ -584,63 +580,68 @@ export function createPhytoryWayfinderHandler(ctx, config = {}) {
           dispatchedJob = dispatched.job
         }
 
-        const snapshot = await rebuildPhytoryIndex(workspaceReal, workspaceId)
-        return send(res, 201, { ...result, dispatchedJob, snapshot })
-      }
-
-      // POST /fog/out-of-scope
-      if (req.method === 'POST' && subpath === '/fog/out-of-scope') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const { workspaceReal } = await assertSafeWorkspacePath(workspace.path)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspaceReal, { reclaimLeases: false })
+        return hostJsonResponse({ ...result, dispatchedJob, snapshot }, 201)
+      },
+    },
+    {
+      path: '/fog/out-of-scope',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory wayfinder fog out of scope',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const { workspaceReal } = await assertSafeWorkspacePath(workspacePath)
         const result = await moveFogItemToOutOfScope(workspaceReal, body)
-        const snapshot = await rebuildPhytoryIndex(workspaceReal, workspaceId)
-        return send(res, 200, { ...result, snapshot })
-      }
-
-      // POST /tickets/:id/claim
-      const claimMatch = /^\/tickets\/([^/]+)\/claim$/.exec(subpath)
-      if (req.method === 'POST' && claimMatch) {
-        const workItemId = decodeURIComponent(claimMatch[1])
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const { workspaceReal } = await assertSafeWorkspacePath(workspace.path)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspaceReal, { reclaimLeases: false })
+        return { ...result, snapshot }
+      },
+    },
+    {
+      path: '/tickets/:id/claim',
+      methods: ['POST'],
+      label: 'phytory wayfinder claim ticket',
+      async handle({ params, readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const { workspaceReal } = await assertSafeWorkspacePath(workspacePath)
         const result = await claimDecisionTicketForFreshSession(workspaceReal, {
-          workItemId,
+          workItemId: params.id,
           sessionId: body.sessionId,
         })
-        const snapshot = await rebuildPhytoryIndex(workspaceReal, workspaceId)
-        return send(res, 200, { ...result, snapshot })
-      }
-
-      // POST /tickets/:id/dispatch
-      const dispatchMatch = /^\/tickets\/([^/]+)\/dispatch$/.exec(subpath)
-      if (req.method === 'POST' && dispatchMatch) {
-        const workItemId = decodeURIComponent(dispatchMatch[1])
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const { workspaceReal } = await assertSafeWorkspacePath(workspace.path)
-        const dispatched = await dispatchResearchTicket(workspaceId, workspaceReal, workItemId, body.prompt)
-        const snapshot = await rebuildPhytoryIndex(workspaceReal, workspaceId)
-        return send(res, 202, { ...dispatched, stats: coordinator.stats(), snapshot })
-      }
-
-      // GET /efforts/:id/readiness
-      const readinessMatch = /^\/efforts\/([^/]+)\/readiness$/.exec(subpath)
-      if (req.method === 'GET' && readinessMatch) {
-        const effortId = decodeURIComponent(readinessMatch[1])
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const readiness = await inspectEffortReadiness(workspace.path, effortId)
-        return send(res, 200, readiness)
-      }
-
-      // GET /jobs
-      if (req.method === 'GET' && subpath === '/jobs') {
-        const effortSlug = url.searchParams.get('effortSlug')?.trim() || null
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspaceReal, { reclaimLeases: false })
+        return { ...result, snapshot }
+      },
+    },
+    {
+      path: '/tickets/:id/dispatch',
+      methods: ['POST'],
+      label: 'phytory wayfinder dispatch ticket',
+      async handle({ params, readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const { workspaceReal } = await assertSafeWorkspacePath(workspacePath)
+        const dispatched = await dispatchResearchTicket(workspaceId, workspaceReal, params.id, body.prompt)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspaceReal, { reclaimLeases: false })
+        return hostJsonResponse({ ...dispatched, stats: coordinator.stats(), snapshot }, 202)
+      },
+    },
+    {
+      path: '/efforts/:id/readiness',
+      methods: ['GET'],
+      label: 'phytory wayfinder effort readiness',
+      async handle({ params, searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
+        return inspectEffortReadiness(workspacePath, params.id)
+      },
+    },
+    {
+      path: '/jobs',
+      methods: ['GET'],
+      label: 'phytory wayfinder jobs',
+      handle({ searchParams }) {
+        const effortSlug = searchParams.get('effortSlug')?.trim() || null
         const jobs = [...trackedJobs.values()]
           .filter(j => !effortSlug || j.effortSlug === effortSlug)
           .map(j => ({
@@ -652,55 +653,53 @@ export function createPhytoryWayfinderHandler(ctx, config = {}) {
             researchPath: j.researchPath,
             error: j.error,
           }))
-        return send(res, 200, { jobs, stats: coordinator.stats() })
-      }
+        return { jobs, stats: coordinator.stats() }
+      },
+    },
+  ]
 
-      fail(404, '未找到对应的探索地图接口')
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
-          },
-          error.headers,
-        )
-      }
-      return send(res, 500, { error: '探索地图编排服务处理失败' })
-    }
+  const dispose = () => {
+    unsubscribe()
+    trackedJobs.clear()
   }
 
   return {
-    handler,
+    hub,
     prefix,
     coordinator,
-    dispose() {
-      unsubscribe()
-      trackedJobs.clear()
+    dispose,
+    options: {
+      basePath: WAYFINDER_ROUTE_BASE,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      maxBodyBytes: MAX_JSON_BODY,
+      notFoundMessage: '未找到对应的探索地图接口',
+      onUnexpectedError: () => ({ status: 500, body: { error: '探索地图编排服务处理失败' } }),
+      webServerLabel: 'phytory wayfinder exploration map orchestration',
     },
   }
 }
 
+export function createPhytoryWayfinderHandler(ctx, config = {}) {
+  const { prefix, coordinator, dispose, options } = buildPhytoryWayfinderRuntime(ctx, config)
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options)
+  return {
+    handler: nodeHandler,
+    fetchHandler,
+    prefix,
+    coordinator,
+    dispose,
+  }
+}
+
 export function registerPhytoryWayfinder(ctx, config = {}) {
-  const webServer = safeService(ctx, 'webServer')
-  if (!webServer || typeof webServer.register !== 'function') {
-    return () => {}
-  }
-  const { handler, prefix, dispose } = createPhytoryWayfinderHandler(ctx, config)
-  const mount = () => {
-    const unregister = webServer.register({ kind: 'prefix', path: prefix, handler })
-    return () => {
-      dispose()
-      if (typeof unregister === 'function') unregister()
-    }
-  }
-  if (typeof ctx?.effect === 'function') {
-    return ctx.effect(mount, 'phytory wayfinder exploration map orchestration')
-  }
-  return mount()
+  const { hub, dispose, options } = buildPhytoryWayfinderRuntime(ctx, config)
+  const mounted = hub.mountRouteModule({
+    ...options,
+    extraDisposers: [dispose],
+  })
+  return mounted.dispose
 }
 
 export { WAYFINDER_API_BASE }
