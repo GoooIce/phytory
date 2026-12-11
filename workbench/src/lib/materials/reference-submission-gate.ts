@@ -44,25 +44,32 @@ export class ReferenceSourceGateError extends Error {
 }
 
 /** Format cross-format Source Excerpt provenance anchor for Agent prompt summaries. */
-export function formatExcerptProvenance(provenance: unknown): string {
+export function formatExcerptProvenance(provenance: unknown, locale: 'zh' | 'en' = 'zh'): string {
+  const en = locale === 'en';
   const meta = provenance && typeof provenance === 'object' ? provenance as Record<string, unknown> : {};
   const anchor = meta.anchor && typeof meta.anchor === 'object' ? meta.anchor as Record<string, unknown> : {};
   const parts: string[] = [];
-  if (typeof meta.kind === 'string') parts.push(`类型 ${meta.kind}`);
-  if (typeof meta.filename === 'string') parts.push(`来源文件 ${meta.filename}`);
+  if (typeof meta.kind === 'string') parts.push(en ? `Type ${meta.kind}` : `类型 ${meta.kind}`);
+  if (typeof meta.filename === 'string') parts.push(en ? `Source ${meta.filename}` : `来源文件 ${meta.filename}`);
   const page = typeof anchor.page === 'number' ? anchor.page : (typeof meta.page === 'number' ? meta.page : undefined);
-  if (typeof page === 'number') parts.push(`第 ${page} 页`);
-  if (typeof anchor.slideNumber === 'number') parts.push(`第 ${anchor.slideNumber} 页幻灯片`);
+  if (typeof page === 'number') parts.push(en ? `p. ${page}` : `第 ${page} 页`);
+  if (typeof anchor.slideNumber === 'number') {
+    parts.push(en ? `Slide ${anchor.slideNumber}` : `第 ${anchor.slideNumber} 页幻灯片`);
+  }
   if (typeof anchor.startLine === 'number') {
     const end = typeof anchor.endLine === 'number' && anchor.endLine >= anchor.startLine ? anchor.endLine : anchor.startLine;
-    parts.push(end > anchor.startLine ? `第 ${anchor.startLine}–${end} 行` : `第 ${anchor.startLine} 行`);
+    parts.push(
+      en
+        ? (end > anchor.startLine ? `Lines ${anchor.startLine}–${end}` : `Line ${anchor.startLine}`)
+        : (end > anchor.startLine ? `第 ${anchor.startLine}–${end} 行` : `第 ${anchor.startLine} 行`),
+    );
   }
   const heading = typeof anchor.headingText === 'string' && anchor.headingText
     ? anchor.headingText
     : (typeof anchor.sectionTitle === 'string' && anchor.sectionTitle ? anchor.sectionTitle : undefined);
-  if (heading) parts.push(`章节「${heading}」`);
-  if (typeof meta.sourceNodeId === 'string') parts.push(`源节点 ${meta.sourceNodeId}`);
-  return parts.join('，') || '摘录';
+  if (heading) parts.push(en ? `Section "${heading}"` : `章节「${heading}」`);
+  if (typeof meta.sourceNodeId === 'string') parts.push(en ? `Source node ${meta.sourceNodeId}` : `源节点 ${meta.sourceNodeId}`);
+  return parts.join(en ? ' · ' : '，') || (en ? 'Excerpt' : '摘录');
 }
 
 /**

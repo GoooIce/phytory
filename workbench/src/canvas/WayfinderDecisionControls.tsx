@@ -34,16 +34,10 @@ import {
 import { fetchPhytorySnapshot, openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
 import type { ResearchQuestionAnswer } from '../lib/canvas-turn/index.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { getWayfinderCopy } from '../lib/canvas-specialty-i18n.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { DomainModelReceiptStrip } from './DomainModelReceiptStrip.tsx';
 import { InlineSessionQaCard } from './InlineSessionQaCard.tsx';
-
-const DECISION_TYPE_LABELS: Record<DecisionTicketType, string> = {
-  grilling: '拷问 grilling',
-  research: '调研 research',
-  prototype: '原型 prototype',
-  task: '任务 task',
-};
 
 export function WayfinderDecisionControls({
   nodeId,
@@ -58,6 +52,9 @@ export function WayfinderDecisionControls({
   domainDocReceipts?: readonly DomainDocReceipt[];
   domainDocConflict?: DomainDocConflictBlockState | null;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const wfCopy = getWayfinderCopy(locale);
+  const copy = wfCopy.decision;
   const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
@@ -112,7 +109,7 @@ export function WayfinderDecisionControls({
         },
       });
       if (outcome.ok) {
-        notify('success', `已在独立 Fresh 会话（${freshSessionId}）认领决策票 ${item.id}`);
+        notify('success', copy.notifyClaimed(freshSessionId, item.id));
       }
     } finally {
       setBusy(false);
@@ -152,7 +149,7 @@ export function WayfinderDecisionControls({
         },
       });
       if (!outcome.ok) return;
-      notify('info', `已将「${item.title}」加入宿主 Fresh 子代理队列，完成后会自动落盘报告并回填地图`);
+      notify('info', copy.notifyDispatched(item.title));
 
       // Poll snapshot briefly so UI reflects auto-resolution promptly even without SSE;
       // abort automatically if bindingEpoch changes.
@@ -186,7 +183,7 @@ export function WayfinderDecisionControls({
     if (!phytoryWorkspaceId || !item.researchPath || readOnly) return;
     try {
       const res = await openPhytoryWorkspaceFile(phytoryWorkspaceId, item.researchPath);
-      notify('info', res.opened ? `已请求打开调研报告：${res.relativePath}` : `调研报告路径：${res.absolutePath ?? res.relativePath}`);
+      notify('info', res.opened ? wfCopy.map.notifyResearchOpened(res.relativePath) : wfCopy.map.notifyResearchPath(res.absolutePath ?? res.relativePath));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     }
@@ -254,14 +251,14 @@ export function WayfinderDecisionControls({
     });
     const nextReceipts = mergeDomainReceipts(activeReceipts, [res.receipt]);
     updateNodeData(nodeId, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
-    notify('success', `已按授权落盘：${res.receipt.summary}`);
+    notify('success', copy.notifyAuthorized(res.receipt.summary));
   };
 
   const handleUndoReceipt = async (receiptId: string) => {
     if (!phytoryWorkspaceId || readOnly) return;
     await undoDomainDocReceiptApi(phytoryWorkspaceId, receiptId);
     updateNodeData(nodeId, { domainDocReceipts: markDomainReceiptUndone(activeReceipts, receiptId) }, false);
-    notify('info', '已一键撤回该次领域模型写入');
+    notify('info', copy.notifyUndone);
   };
 
   return (
@@ -272,7 +269,7 @@ export function WayfinderDecisionControls({
           data-decision-type={decisionType}
           data-decision-exec-mode={executionMode}
         >
-          {DECISION_TYPE_LABELS[decisionType]} · {executionMode === 'afk' ? 'AFK 子代理' : 'Fresh 顶层会话'}
+          {wfCopy.decisionTypeBadge[decisionType]} · {executionMode === 'afk' ? copy.execAfk : copy.execFresh}
         </span>
         {item.state === 'open' && !readOnly ? (
           isSubagentEligible ? (
@@ -286,7 +283,7 @@ export function WayfinderDecisionControls({
                 void handleDispatchResearch();
               }}
             >
-              {dispatching ? '派发中…' : '派发 Fresh 子代理'}
+              {dispatching ? copy.dispatching : copy.dispatchBtn}
             </button>
           ) : !item.claimedBy ? (
             <button
@@ -299,7 +296,7 @@ export function WayfinderDecisionControls({
                 void handleClaimFreshSession();
               }}
             >
-              {busy ? '认领中…' : '认领并开 Fresh 会话'}
+              {busy ? copy.claiming : copy.claimFreshBtn}
             </button>
           ) : null
         ) : null}
@@ -307,7 +304,7 @@ export function WayfinderDecisionControls({
 
       {item.researchPath ? (
         <div className="wb-wf-research-chip" data-decision-research-path={item.researchPath}>
-          <span>调研报告：<code>{item.researchPath.replace(/^\.phytory\/work\//, '')}</code></span>
+          <span>{copy.researchReportPrefix}<code>{item.researchPath.replace(/^\.phytory\/work\//, '')}</code></span>
           {!readOnly ? (
             <button
               type="button"
@@ -318,7 +315,7 @@ export function WayfinderDecisionControls({
                 void handleOpenResearch();
               }}
             >
-              打开报告
+              {copy.openReportBtn}
             </button>
           ) : null}
         </div>

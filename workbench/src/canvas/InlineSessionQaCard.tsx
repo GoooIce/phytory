@@ -7,6 +7,8 @@ import {
   summarizeDecidedRound,
   type SessionQaRound,
 } from '../lib/session-qa-rounds.ts';
+import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
+import type { WorkbenchLocale } from '../lib/settings.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
 
@@ -18,15 +20,18 @@ function ActiveRoundForm({
   nodeId,
   round,
   readOnly,
+  locale,
   onSubmit,
   onCancel,
 }: {
   nodeId: string;
   round: SessionQaRound;
   readOnly: boolean;
+  locale: WorkbenchLocale;
   onSubmit: (key: string, callId: string, answers: ResearchQuestionAnswer[]) => Promise<void>;
   onCancel?: (key: string, callId: string) => Promise<void>;
 }) {
+  const copy = getCollabAndGatesCopy(locale).inlineQa;
   const [answers, setAnswers] = useState<ResearchQuestionAnswer[]>(() => buildEmptyAnswers(round));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,7 +82,7 @@ function ActiveRoundForm({
       data-qa-call-id={round.callId}
     >
       <div className="wb-qa-round-head">
-        <strong>第 {round.roundIndex} 轮内联问答</strong>
+        <strong>{copy.roundHeading(round.roundIndex)}</strong>
         {canAcceptRecommended && round.answerable && !readOnly ? (
           <button
             type="button"
@@ -86,7 +91,7 @@ function ActiveRoundForm({
             disabled={readOnly || busy}
             onClick={() => void handleAdoptRecommended()}
           >
-            {busy ? '采纳中…' : '按推荐采纳本轮'}
+            {busy ? copy.adoptingBtn : copy.adoptRecommendedBtn}
           </button>
         ) : null}
       </div>
@@ -109,7 +114,7 @@ function ActiveRoundForm({
               {question.detail ? <p className="wb-qa-detail">{question.detail}</p> : null}
               {rec ? (
                 <div className="wb-qa-recommendation" data-qa-recommendation={question.id}>
-                  <strong>推荐：{rec.labels.join('、')}</strong>
+                  <strong>{copy.recommendedPrefix}{rec.labels.join(copy.listSep)}</strong>
                   {rec.rationale ? <span> — {rec.rationale}</span> : null}
                 </div>
               ) : null}
@@ -119,15 +124,15 @@ function ActiveRoundForm({
                     <div key={prop.id ?? `${question.id}-dp-${pIdx}`}>
                       <div className="wb-qa-domain-preview-head">
                         {prop.target === 'glossary'
-                          ? `拟沉淀术语：${prop.term ?? ''}`
-                          : `拟记录 ADR：${prop.adrTitle ?? ''}`}
+                          ? copy.proposedGlossary(prop.term ?? '')
+                          : copy.proposedAdr(prop.adrTitle ?? '')}
                       </div>
                       <div>
                         {prop.target === 'glossary' ? prop.definition : prop.adrDecision}
                       </div>
                       {prop.target === 'glossary' && prop.avoid && (Array.isArray(prop.avoid) ? prop.avoid.length > 0 : Boolean(prop.avoid)) ? (
                         <div className="wb-qa-domain-preview-avoid">
-                          _Avoid_: {Array.isArray(prop.avoid) ? prop.avoid.join('、') : prop.avoid}
+                          _Avoid_: {Array.isArray(prop.avoid) ? prop.avoid.join(copy.listSep) : prop.avoid}
                         </div>
                       ) : null}
                     </div>
@@ -161,7 +166,7 @@ function ActiveRoundForm({
                         <span className="wb-qa-option-body">
                           <span className="wb-qa-option-label">
                             {option.label}
-                            {isRecommended ? <em className="wb-qa-rec-tag">推荐</em> : null}
+                            {isRecommended ? <em className="wb-qa-rec-tag">{copy.recommendedTag}</em> : null}
                           </span>
                           {option.description ? <small>{option.description}</small> : null}
                         </span>
@@ -171,11 +176,11 @@ function ActiveRoundForm({
                 </div>
               ) : null}
               <label className="wb-qa-custom">
-                <span>自由补充（可选）</span>
+                <span>{copy.customLabel}</span>
                 <textarea
                   rows={2}
                   data-qa-custom-input={question.id}
-                  placeholder="可补充限制条件、具体数值或替代方案…"
+                  placeholder={copy.customPlaceholder}
                   value={current.custom ?? ''}
                   onChange={(event) => updateAnswer(qIndex, { custom: event.target.value })}
                 />
@@ -194,7 +199,7 @@ function ActiveRoundForm({
               disabled={readOnly || busy}
               onClick={() => void handleCancel()}
             >
-              取消本轮
+              {copy.cancelRoundBtn}
             </button>
           ) : null}
           <button
@@ -204,7 +209,7 @@ function ActiveRoundForm({
             disabled={readOnly || busy}
             onClick={() => void submitBatch(answers)}
           >
-            {busy ? '提交中…' : '提交本轮回复'}
+            {busy ? copy.submittingBtn : copy.submitRoundBtn}
           </button>
         </div>
       ) : null}
@@ -226,6 +231,8 @@ export function InlineSessionQaCard({
   onSubmitAnswer: (key: string, callId: string, answers: ResearchQuestionAnswer[]) => Promise<void>;
   onCancelQuestion?: (key: string, callId: string) => Promise<void>;
 }) {
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getCollabAndGatesCopy(locale).inlineQa;
   const storeReadOnly = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
@@ -242,14 +249,14 @@ export function InlineSessionQaCard({
   return (
     <section
       className="wb-inline-qa nodrag nopan"
-      aria-label="多轮结构化问答"
+      aria-label={copy.ariaLabel}
       data-inline-session-qa={nodeId}
       onClick={(event) => event.stopPropagation()}
     >
       {pastRounds.length > 0 ? (
         <details className="wb-qa-decided-strip" data-qa-decided-strip={nodeId}>
           <summary>
-            <span>已决要点（{pastRounds.length} 轮）</span>
+            <span>{copy.decidedStripHeading(pastRounds.length)}</span>
             <button
               type="button"
               className="wb-link-btn"
@@ -260,13 +267,13 @@ export function InlineSessionQaCard({
                 openQaDrawer();
               }}
             >
-              右侧抽屉精读
+              {copy.openDrawerBtn}
             </button>
           </summary>
           <ul className="wb-qa-decided-list">
             {pastRounds.map((round) => (
               <li key={round.callId} data-qa-decided-round={round.roundIndex}>
-                {summarizeDecidedRound(round)}
+                {summarizeDecidedRound(round, locale)}
               </li>
             ))}
           </ul>
@@ -278,6 +285,7 @@ export function InlineSessionQaCard({
           nodeId={nodeId}
           round={activeRound}
           readOnly={readOnly}
+          locale={locale}
           onSubmit={onSubmitAnswer}
           onCancel={onCancelQuestion}
         />
@@ -292,8 +300,10 @@ export function SessionQaDrawerHistory({
 }: {
   rounds: readonly SessionQaRound[];
 }) {
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getCollabAndGatesCopy(locale).inlineQa;
   if (rounds.length === 0) {
-    return <p style={{ color: 'var(--color-ink-muted)', fontSize: 13 }}>当前节点暂无多轮问答记录。</p>;
+    return <p style={{ color: 'var(--color-ink-muted)', fontSize: 13 }}>{copy.drawerEmpty}</p>;
   }
   return (
     <div className="wb-qa-drawer-history" data-drawer-qa-history="">
@@ -304,9 +314,9 @@ export function SessionQaDrawerHistory({
           data-drawer-qa-round={round.roundIndex}
         >
           <header className="wb-qa-drawer-round-head">
-            <strong>第 {round.roundIndex} 轮</strong>
+            <strong>{copy.drawerRoundTitle(round.roundIndex)}</strong>
             <span className={`wb-pill wb-pill--${round.status === 'recorded' ? 'validated' : round.status === 'cancelled' ? 'archived' : 'pending'}`}>
-              {round.status === 'recorded' ? '已记录' : round.status === 'cancelled' ? '已取消' : round.status === 'open' ? '待回答' : round.status}
+              {round.status === 'recorded' ? copy.statusRecorded : round.status === 'cancelled' ? copy.statusCancelled : round.status === 'open' ? copy.statusOpen : round.status}
             </span>
           </header>
           {round.questions.map((q, idx) => {
@@ -320,14 +330,14 @@ export function SessionQaDrawerHistory({
                 </div>
                 {rec ? (
                   <div className="wb-qa-drawer-rec">
-                    推荐项：{rec.labels.join('、')}{rec.rationale ? `（${rec.rationale}）` : ''}
+                    {copy.drawerRecPrefix}{rec.labels.join(copy.listSep)}{rec.rationale ? copy.drawerRecRationale(rec.rationale) : ''}
                   </div>
                 ) : null}
                 <div className="wb-qa-drawer-ans">
-                  <strong>已选结论：</strong>
+                  <strong>{copy.drawerAnswerPrefix}</strong>
                   {ans
-                    ? ([...ans.selected, ...(ans.custom?.trim() ? [`补充：${ans.custom.trim()}`] : [])].join('；') || '跳过此题')
-                    : '尚未作答'}
+                    ? ([...ans.selected, ...(ans.custom?.trim() ? [copy.drawerCustomPrefix(ans.custom.trim())] : [])].join(copy.drawerAnswerSep) || copy.drawerSkipped)
+                    : copy.drawerUnanswered}
                 </div>
               </div>
             );

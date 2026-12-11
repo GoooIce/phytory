@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
+const WORKBENCH_CSS_PATH = resolve(resolveDir, '../styles/workbench.css');
 
 interface ThemeHarness {
   runThemeScenario: () => {
@@ -32,7 +34,20 @@ interface ThemeHarness {
       lightHtml: string;
       precisionHtml: string;
       commandHtml: string;
+      enLightHtml: string;
+      openMenuZhHtml: string;
+      openMenuEnHtml: string;
       settingsHtml: string;
+    };
+    popoverLogic: {
+      rightEdgeClamp: { left: number; top: number; flippedUp: boolean };
+      bottomFlip: { left: number; top: number; flippedUp: boolean };
+      keyDownFromLast: number;
+      keyUpFromFirst: number;
+      keyHome: number;
+      keyEnd: number;
+      keyEscape: string;
+      keyTab: string;
     };
   };
 }
@@ -51,6 +66,11 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { WorkbenchApp } from '../App.tsx';
+      import {
+        ThemeSwitcherPopover,
+        computeThemePopoverPosition,
+        resolveThemeMenuKeyAction,
+      } from '../components/ThemeSwitcherPopover.tsx';
       import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
       import { buildIsolatedPanelThemeMessage } from './isolated-panel-coordinator.ts';
       import {
@@ -62,49 +82,10 @@ const harnessPromise = (async () => {
       import { sidebarBridge } from './sidebar-bridge.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
+      import { withSsrBrowserMock } from './test-tsx-ssr.ts';
 
       function withBrowserMock(fn) {
-        const store = new Map();
-        const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-        const origLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-        const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-        const storage = {
-          getItem: (k) => store.get(k) ?? null,
-          setItem: (k, v) => { store.set(k, String(v)); },
-          removeItem: (k) => { store.delete(k); },
-          key: (i) => [...store.keys()][i] ?? null,
-          get length() { return store.size; },
-        };
-        Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
-        Object.defineProperty(globalThis, 'document', {
-          configurable: true,
-          value: {
-            title: '',
-            documentElement: { setAttribute() {} },
-            body: { setAttribute() {} },
-          },
-        });
-        Object.defineProperty(globalThis, 'window', {
-          configurable: true,
-          value: {
-            localStorage: storage,
-            location: { href: 'http://localhost:3080/', search: '' },
-            addEventListener: () => {},
-            removeEventListener: () => {},
-            dispatchEvent: () => true,
-            setTimeout: (cb) => { cb(); return 1; },
-          },
-        });
-        try {
-          return fn(storage);
-        } finally {
-          if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
-          else Reflect.deleteProperty(globalThis, 'window');
-          if (origLocalStorage) Object.defineProperty(globalThis, 'localStorage', origLocalStorage);
-          else Reflect.deleteProperty(globalThis, 'localStorage');
-          if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
-          else Reflect.deleteProperty(globalThis, 'document');
-        }
+        return withSsrBrowserMock({ syncSetTimeout: true }, fn);
       }
 
       function withWorkbenchSsrState(patch, fn) {
@@ -181,10 +162,47 @@ const harnessPromise = (async () => {
             { ...baseState, theme: 'command-dark' },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
+          const enLightHtml = withWorkbenchSsrState(
+            { ...baseState, locale: 'en', theme: 'archival-light' },
+            () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const openMenuZhHtml = renderToStaticMarkup(
+            React.createElement(ThemeSwitcherPopover, {
+              theme: 'precision-dark',
+              locale: 'zh',
+              onSelectTheme: () => {},
+              initialOpen: true,
+            }),
+          );
+          const openMenuEnHtml = renderToStaticMarkup(
+            React.createElement(ThemeSwitcherPopover, {
+              theme: 'command-dark',
+              locale: 'en',
+              onSelectTheme: () => {},
+              initialOpen: true,
+            }),
+          );
           const settingsHtml = withWorkbenchSsrState(
             { ...baseState, route: 'aux', theme: 'precision-dark' },
             () => renderToStaticMarkup(React.createElement(SettingsRoute)),
           );
+
+          const rightEdgeClamp = computeThemePopoverPosition(
+            { left: 1380, right: 1416, top: 12, bottom: 40 },
+            { width: 1440, height: 900 },
+            { width: 248, height: 184 },
+          );
+          const bottomFlip = computeThemePopoverPosition(
+            { left: 500, right: 536, top: 760, bottom: 788 },
+            { width: 1280, height: 800 },
+            { width: 248, height: 184 },
+          );
+          const keyDownFromLast = resolveThemeMenuKeyAction('ArrowDown', 2, 3);
+          const keyUpFromFirst = resolveThemeMenuKeyAction('ArrowUp', 0, 3);
+          const keyHome = resolveThemeMenuKeyAction('Home', 2, 3);
+          const keyEnd = resolveThemeMenuKeyAction('End', 0, 3);
+          const keyEscape = resolveThemeMenuKeyAction('Escape', 1, 3);
+          const keyTab = resolveThemeMenuKeyAction('Tab', 1, 3);
 
           resetWorkbenchStore();
 
@@ -208,7 +226,20 @@ const harnessPromise = (async () => {
               lightHtml,
               precisionHtml,
               commandHtml,
+              enLightHtml,
+              openMenuZhHtml,
+              openMenuEnHtml,
               settingsHtml,
+            },
+            popoverLogic: {
+              rightEdgeClamp,
+              bottomFlip,
+              keyDownFromLast: keyDownFromLast.type === 'focus' ? keyDownFromLast.index : -1,
+              keyUpFromFirst: keyUpFromFirst.type === 'focus' ? keyUpFromFirst.index : -1,
+              keyHome: keyHome.type === 'focus' ? keyHome.index : -1,
+              keyEnd: keyEnd.type === 'focus' ? keyEnd.index : -1,
+              keyEscape: keyEscape.type,
+              keyTab: keyTab.type,
             },
           };
         });
@@ -219,7 +250,7 @@ const harnessPromise = (async () => {
   return harness.exports;
 })();
 
-test('Phytory-wide 3-theme persistence, sidebarBridge sync, isolated panel theme broadcast, and header/settings controls', async () => {
+test('Phytory-wide 3-theme persistence, sidebarBridge sync, isolated panel theme broadcast, and single-button theme popover', async () => {
   const harness = await harnessPromise;
   const result = harness.runThemeScenario();
 
@@ -241,15 +272,60 @@ test('Phytory-wide 3-theme persistence, sidebarBridge sync, isolated panel theme
     readOnly: true,
   });
 
-  assert.match(result.ssr.lightHtml, /data-theme="archival-light"/);
-  assert.match(result.ssr.lightHtml, /data-workbench-theme-switcher=""/);
-  assert.match(result.ssr.lightHtml, /data-workbench-theme-option="archival-light"[^>]*aria-pressed="true"/);
-  assert.match(result.ssr.precisionHtml, /data-theme="precision-dark"/);
-  assert.match(result.ssr.precisionHtml, /data-workbench-theme-option="precision-dark"[^>]*aria-pressed="true"/);
-  assert.match(result.ssr.commandHtml, /data-theme="command-dark"/);
-  assert.match(result.ssr.commandHtml, /data-workbench-theme-option="command-dark"[^>]*aria-pressed="true"/);
+  // Closed header renders a single compact theme trigger (no expanded 3-button strip or native title)
+  for (const [themeId, html] of [
+    ['archival-light', result.ssr.lightHtml],
+    ['precision-dark', result.ssr.precisionHtml],
+    ['command-dark', result.ssr.commandHtml],
+  ] as const) {
+    assert.match(html, new RegExp(`data-theme="${themeId}"`));
+    const triggerMatch = html.match(/<button\b[^>]*data-workbench-theme-switcher=""[^>]*>/);
+    assert.ok(triggerMatch, `${themeId}: expected single-button theme trigger`);
+    const triggerTag = triggerMatch[0];
+    assert.match(triggerTag, /data-workbench-theme-trigger=""/);
+    assert.match(triggerTag, new RegExp(`data-workbench-active-theme="${themeId}"`));
+    assert.match(triggerTag, /aria-haspopup="menu"/);
+    assert.match(triggerTag, /aria-expanded="false"/);
+    assert.match(triggerTag, /data-tooltip="[^"]+"/);
+    assert.doesNotMatch(triggerTag, /\btitle=/, 'theme trigger must use data-tooltip instead of native title');
+    assert.doesNotMatch(html, /class="wb-theme-label"/, 'expanded 3-button theme labels must be removed');
+    assert.match(html, new RegExp(`wb-theme-swatch--${themeId}`));
+  }
+  assert.match(result.ssr.enLightHtml, /data-workbench-theme-trigger=""[^>]*aria-label="[^"]*Archival Light|aria-label="[^"]*Archival Light[^"]*"[^>]*data-workbench-theme-trigger=""/);
 
+  // Open popover menu renders role="menu" + 3 role="menuitemradio" items with swatches, localized titles & descriptions
+  assert.match(result.ssr.openMenuZhHtml, /role="menu"[^>]*data-workbench-theme-menu=""|data-workbench-theme-menu=""[^>]*role="menu"/);
+  assert.match(result.ssr.openMenuZhHtml, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workbench-theme-option="archival-light"|data-workbench-theme-option="archival-light"[^>]*role="menuitemradio"[^>]*aria-checked="false"/);
+  assert.match(result.ssr.openMenuZhHtml, /role="menuitemradio"[^>]*aria-checked="true"[^>]*data-workbench-theme-option="precision-dark"|data-workbench-theme-option="precision-dark"[^>]*role="menuitemradio"[^>]*aria-checked="true"/);
+  assert.match(result.ssr.openMenuZhHtml, /role="menuitemradio"[^>]*aria-checked="false"[^>]*data-workbench-theme-option="command-dark"|data-workbench-theme-option="command-dark"[^>]*role="menuitemradio"[^>]*aria-checked="false"/);
+  assert.match(result.ssr.openMenuZhHtml, /档案浅屏/);
+  assert.match(result.ssr.openMenuZhHtml, /精密暗屏/);
+  assert.match(result.ssr.openMenuZhHtml, /指挥暗屏/);
+  assert.match(result.ssr.openMenuEnHtml, /data-workbench-theme-option="command-dark"[^>]*aria-checked="true"|aria-checked="true"[^>]*data-workbench-theme-option="command-dark"/);
+  assert.match(result.ssr.openMenuEnHtml, /Archival Light/);
+  assert.match(result.ssr.openMenuEnHtml, /Precision Dark/);
+  assert.match(result.ssr.openMenuEnHtml, /Command Dark/);
+
+  // Popover viewport clamping & keyboard navigation contract
+  assert.ok(result.popoverLogic.rightEdgeClamp.left <= 1440 - 248 - 12);
+  assert.ok(result.popoverLogic.rightEdgeClamp.left >= 12);
+  assert.equal(result.popoverLogic.rightEdgeClamp.flippedUp, false);
+  assert.equal(result.popoverLogic.bottomFlip.flippedUp, true);
+  assert.ok(result.popoverLogic.bottomFlip.top < 760);
+  assert.equal(result.popoverLogic.keyDownFromLast, 0);
+  assert.equal(result.popoverLogic.keyUpFromFirst, 2);
+  assert.equal(result.popoverLogic.keyHome, 0);
+  assert.equal(result.popoverLogic.keyEnd, 2);
+  assert.equal(result.popoverLogic.keyEscape, 'close-focus-trigger');
+  assert.equal(result.popoverLogic.keyTab, 'close-tab-out');
+
+  // Settings 3-card picker stays intact
   assert.match(result.ssr.settingsHtml, /data-theme-select=""/);
   assert.match(result.ssr.settingsHtml, /data-settings-theme-option="precision-dark"[^>]*aria-pressed="true"/);
   assert.doesNotMatch(result.ssr.settingsHtml, /浅色主题固定|dark mode 不在本 goal 范围/);
+
+  // Obsolete <=1020px 3-dot collapse CSS rules must be removed
+  const css = readFileSync(WORKBENCH_CSS_PATH, 'utf8');
+  assert.doesNotMatch(css, /\.wb-theme-label\s*\{/, 'obsolete .wb-theme-label collapse CSS must be removed');
+  assert.doesNotMatch(css, /\.wb-theme-btn\s*\{/, 'obsolete .wb-theme-btn strip CSS must be removed');
 });

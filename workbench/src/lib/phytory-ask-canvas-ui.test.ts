@@ -972,10 +972,11 @@ test('EmptyCanvasTipsCarousel renders default /ask-phytory (1 / 4), all 4 pages,
 
   const defaultHtml = harness.renderEmptyCanvasTipsCarousel();
   assert.match(defaultHtml, /data-empty-canvas-tips=""/);
-  assert.match(defaultHtml, /每日提示 · 上游方法论入口/);
+  assert.match(defaultHtml, /从哪里开始/);
   assert.match(defaultHtml, /data-empty-tip-counter=""[^>]*>1 \/ 4</);
+  assert.match(defaultHtml, /data-empty-tip-headline=""[^>]*>不确定从哪一步切入？描述现状，匹配直达入口</);
   assert.match(defaultHtml, /data-empty-tip-command=""[^>]*>\/ask-phytory</);
-  assert.match(defaultHtml, /不知道该用哪个禾络技能？描述现状，只读匹配 1–3 个直达入口（不改本地文件）。/);
+  assert.match(defaultHtml, /只读评估当前任务并推荐 1–3 个合适入口，不修改任何本地文件。/);
   assert.match(defaultHtml, /data-empty-tip-prev=""[^>]*aria-label="上一条提示"/);
   assert.match(defaultHtml, /data-empty-tip-next=""[^>]*aria-label="下一条提示"/);
   assert.match(defaultHtml, /data-empty-tip-dot="0"[^>]*aria-pressed="true"/);
@@ -983,15 +984,15 @@ test('EmptyCanvasTipsCarousel renders default /ask-phytory (1 / 4), all 4 pages,
   assert.match(defaultHtml, /data-empty-tip-dot="2"[^>]*aria-pressed="false"/);
   assert.match(defaultHtml, /data-empty-tip-dot="3"[^>]*aria-pressed="false"/);
   assert.match(defaultHtml, /class="wb-toolbar-btn"[^>]*data-empty-tip-draft="ask-phytory"/);
-  assert.match(defaultHtml, /用 \/ask-phytory 起草/);
+  assert.match(defaultHtml, /以此起草/);
   assert.doesNotMatch(defaultHtml, /wb-toolbar-btn--primary/);
   assert.doesNotMatch(defaultHtml, /关闭|收起|不再显示/);
 
   const expectedPages = [
-    ['1 / 4', '/ask-phytory', 'ask-phytory', '用 /ask-phytory 起草'],
-    ['2 / 4', '/wayfinder', 'wayfinder', '用 /wayfinder 起草'],
-    ['3 / 4', '/grill-with-docs', 'grill-with-docs', '用 /grill-with-docs 起草'],
-    ['4 / 4', '/triage', 'triage', '用 /triage 起草'],
+    ['1 / 4', '/ask-phytory', 'ask-phytory', '以此起草'],
+    ['2 / 4', '/wayfinder', 'wayfinder', '以此起草'],
+    ['3 / 4', '/grill-with-docs', 'grill-with-docs', '以此起草'],
+    ['4 / 4', '/triage', 'triage', '以此起草'],
   ] as const;
   for (let idx = 0; idx < expectedPages.length; idx += 1) {
     const [counter, command, skill, actionLabel] = expectedPages[idx];
@@ -1013,7 +1014,7 @@ test('CanvasEmptyOverlay preserves sole primary CTA on editable empty canvas and
   assert.match(editableHtml, /data-workbench-empty-research=""/);
   assert.match(editableHtml, /新建对话节点/);
   assert.match(editableHtml, /新建便签/);
-  assert.match(editableHtml, /导入文件 \/ 文件夹/);
+  assert.match(editableHtml, /添加引用资料/);
   assert.match(editableHtml, /data-workbench-empty-tutorial=""/);
   assert.match(editableHtml, /使用教程/);
   assert.match(editableHtml, /data-empty-canvas-tips=""/);

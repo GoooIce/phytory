@@ -11,9 +11,12 @@ import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-draft-sto
 import type { ReviewDimension } from '../lib/academic/contracts.ts';
 import {
   ALL_REVIEW_DIMENSIONS,
-  REVIEW_DIMENSION_META,
   compilePerspectiveForkPrompt,
 } from '../lib/academic/revision-invariance.ts';
+import {
+  getAcademicSpecialtyCopy,
+  localizeReviewDimension,
+} from '../lib/canvas-specialty-i18n.ts';
 import type { WorkbenchNodeData } from '../lib/model.ts';
 
 const PAPER_DRAFT_CMD_RE = /^\s*\/paper-draft\b/i;
@@ -75,6 +78,8 @@ export function DraftPerspectiveForkBar({
   variant?: 'compact' | 'drawer';
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getAcademicSpecialtyCopy(locale);
   const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(readOnlyProp || storeReadOnly || data.archived);
   const notify = useWorkbench(state => state.notify);
@@ -92,7 +97,7 @@ export function DraftPerspectiveForkBar({
         { dshPreset: 'standard', forceFork: true },
         false,
       );
-      notify('success', `已创建「${REVIEW_DIMENSION_META[dimension].label}」视角分叉深审节点（sessions.fork）`);
+      notify('success', copy.review.notifyForked(localizeReviewDimension(dimension, locale).label));
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
     }
@@ -103,29 +108,32 @@ export function DraftPerspectiveForkBar({
       className={`wb-rev-fork-bar${variant === 'compact' ? ' is-compact' : ''} nodrag nopan`}
       data-draft-fork-bar=""
       data-draft-fork-path={draftPath}
-      aria-label="按视角分叉深审论文草稿"
+      aria-label={copy.draftFork.aria}
       onClick={event => event.stopPropagation()}
     >
       <div className="wb-rev-fork-label">
-        按视角分叉深审（sessions.fork · @{draftPath}）：
+        {copy.draftFork.label(draftPath)}
       </div>
       <div className="wb-rev-fork-btns">
-        {ALL_REVIEW_DIMENSIONS.map(dim => (
-          <button
-            key={dim}
-            type="button"
-            className="wb-toolbar-btn"
-            data-draft-fork-dimension={dim}
-            disabled={readOnly}
-            title={REVIEW_DIMENSION_META[dim].description}
-            onClick={event => {
-              event.stopPropagation();
-              handleFork(dim);
-            }}
-          >
-            {REVIEW_DIMENSION_META[dim].shortLabel}
-          </button>
-        ))}
+        {ALL_REVIEW_DIMENSIONS.map(dim => {
+          const dimMeta = localizeReviewDimension(dim, locale);
+          return (
+            <button
+              key={dim}
+              type="button"
+              className="wb-toolbar-btn"
+              data-draft-fork-dimension={dim}
+              disabled={readOnly}
+              title={dimMeta.description}
+              onClick={event => {
+                event.stopPropagation();
+                handleFork(dim);
+              }}
+            >
+              {dimMeta.shortLabel}
+            </button>
+          );
+        })}
       </div>
     </section>
   );

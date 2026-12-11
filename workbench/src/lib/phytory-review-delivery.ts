@@ -23,6 +23,7 @@ import {
   defaultHostJsonTransport,
   type HostJsonTransport,
 } from './host-json-transport.ts';
+import type { WorkbenchLocale } from './settings.ts';
 
 const REVIEW_DELIVERY_ERROR_PREFIX = '复核与交付请求失败';
 
@@ -466,7 +467,10 @@ export function selectBriefError(
 
 // ── Derived view-model formatters ────────────────────────────────────────────
 
-export function deriveBrake2DisplayModel(review: Brake2ReviewRecord | null): Brake2DisplayModel {
+export function deriveBrake2DisplayModel(
+  review: Brake2ReviewRecord | null,
+  locale: WorkbenchLocale = 'zh',
+): Brake2DisplayModel {
   if (!review) {
     return {
       reviewId: null,
@@ -490,7 +494,7 @@ export function deriveBrake2DisplayModel(review: Brake2ReviewRecord | null): Bra
   return {
     reviewId: review.reviewId,
     status: review.status,
-    roundLabel: `第 ${round}/${maxRounds} 轮`,
+    roundLabel: locale === 'en' ? `Round ${round}/${maxRounds}` : `第 ${round}/${maxRounds} 轮`,
     isFused: review.fused || review.status === 'fused_human_intervention',
     isPassed: review.status === 'pass',
     // Strictly preserve separate non-merged Standards (left) and Spec (right) columns
@@ -509,7 +513,8 @@ export function deriveBrake3SignoffOptions(input: {
   integrationBranch?: string | null;
   sliceBranch?: string | null;
   signedOff: boolean;
-}): Brake3SignoffOptionsModel {
+}, locale: WorkbenchLocale = 'zh'): Brake3SignoffOptionsModel {
+  const en = locale === 'en';
   const sourceBranch = input.integrationBranch || input.sliceBranch || null;
   const canGitBranches = Boolean(input.isGitRepo && input.baseBranch && sourceBranch && sourceBranch !== input.baseBranch);
 
@@ -524,8 +529,12 @@ export function deriveBrake3SignoffOptions(input: {
       canKeepBranchAndCopyPr: !input.signedOff,
       canSignoffNonGit: false,
       baseBranchNotice: input.signedOff
-        ? '已完成刹车 3 人类签收，临时 worktree 与运行目录已清理。'
-        : `Git 仓默认不自动改写基础分支 ${input.baseBranch ?? 'main'}；请显式选择「合并至基础分支」或「保留集成分支并复制 PR 正文」。`,
+        ? (en
+          ? 'Brake 3 human sign-off completed; temporary worktree and run directories cleaned up.'
+          : '已完成刹车 3 人类签收，临时 worktree 与运行目录已清理。')
+        : (en
+          ? `Base branch ${input.baseBranch ?? 'main'} is never auto-mutated; choose "Merge into base branch" or "Keep integration branch & copy PR body".`
+          : `Git 仓默认不自动改写基础分支 ${input.baseBranch ?? 'main'}；请显式选择「合并至基础分支」或「保留集成分支并复制 PR 正文」。`),
     };
   }
 
@@ -539,7 +548,11 @@ export function deriveBrake3SignoffOptions(input: {
     canKeepBranchAndCopyPr: false,
     canSignoffNonGit: !input.signedOff,
     baseBranchNotice: input.signedOff
-      ? '已完成刹车 3 人类签收，临时沙箱运行目录已清理。'
-      : '非 Git 科研工作区签收后会正式结案并清理 `.phytory/runtime/runs/` 临时目录。',
+      ? (en
+        ? 'Brake 3 human sign-off completed; temporary sandbox run directory cleaned up.'
+        : '已完成刹车 3 人类签收，临时沙箱运行目录已清理。')
+      : (en
+        ? 'Signing off in a non-Git workspace closes the work item and cleans up temporary `.phytory/runtime/runs/` directories.'
+        : '非 Git 科研工作区签收后会正式结案并清理 `.phytory/runtime/runs/` 临时目录。'),
   };
 }

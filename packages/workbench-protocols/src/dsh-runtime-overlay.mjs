@@ -86,6 +86,8 @@ export function buildDshRuntimeOverlay({
   python,
   pythonBin,
   pythonArgs,
+  formaRuntime = null,
+  formaBin,
   safeMode = false,
   devHmr = false,
   domainExtensions = [],
@@ -137,6 +139,9 @@ export function buildDshRuntimeOverlay({
   const resolvedPythonArgs = Array.isArray(rawPythonArgs)
     ? rawPythonArgs.map((arg) => String(arg))
     : [...DEFAULT_PYTHON_ARGS];
+  const resolvedFormaBin =
+    resolveNonEmptyString(formaBin)
+    ?? resolveNonEmptyString(formaRuntime?.executable);
 
   const normalizedTrustedHosts = Array.isArray(trustedHosts)
     ? trustedHosts.map((host) => String(host))
@@ -167,6 +172,7 @@ export function buildDshRuntimeOverlay({
       : (resolvedDshNodeModulesDir ? { dshNodeModulesDir: resolvedDshNodeModulesDir } : {})),
     ...(resolvedPythonBin ? { python: resolvedPythonBin, pythonBin: resolvedPythonBin } : {}),
     pythonArgs: resolvedPythonArgs,
+    ...(resolvedFormaBin ? { formaBin: resolvedFormaBin } : {}),
     safeMode: normalizedSafeMode,
     domainExtensions: normalizedExtensions,
     domainPackBindings: normalizedBindings,
@@ -235,6 +241,8 @@ export async function writeDesktopRuntimeConfig({
   python,
   pythonBin,
   pythonArgs,
+  formaRuntime = null,
+  formaBin,
   safeMode = false,
   devHmr = false,
   domainExtensions = [],
@@ -281,6 +289,8 @@ export async function writeDesktopRuntimeConfig({
     python,
     pythonBin,
     pythonArgs,
+    formaRuntime,
+    formaBin,
     safeMode,
     devHmr,
     domainExtensions,

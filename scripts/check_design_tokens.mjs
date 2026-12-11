@@ -20,6 +20,13 @@
  *                                    `outline`, `animation`, `transition`) reject CSS-wide keywords combined with other tokens
  *  10. design-token-contrast       - Paired foreground/background hex custom properties across themes in `client.css`
  *                                    and Tailwind token stylesheets meet WCAG 2.1 AA contrast (`>= 4.5:1`)
+ *  11. design-shadow-host-theme-parity - Theme `--color-*` blocks targeting `.wb-root[data-theme="..."]` in `workbench.css`
+ *                                    must also target `:host([data-theme="..."])` so direct ShadowRoot portals inherit themes
+ *  12. design-shadow-portal-chrome - Direct ShadowRoot portal roots (`.wb-menu`, `.wb-context-menu`, `.wb-portal-popover`,
+ *                                    `.wb-convention-backdrop`) declare `font-family` and appear in `prefers-reduced-motion: reduce`;
+ *                                    unconditional `animation:` rules in `workbench.css` have reduced-motion coverage
+ *  13. design-muted-text-opacity   - Non-disabled rules in `workbench.css` do not dim `--color-ink-muted` / `--color-ink-faint`
+ *                                    (or `text-ink-muted` / `text-ink-faint`) with active `opacity < 1`
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -125,6 +132,18 @@ const RUNTIME_CHROME_CSS_CONTRACTS = Object.freeze([
     stylesheetFile: 'workbench/src/styles/workbench.css',
   },
 ]);
+
+const SHADOW_PORTAL_ROOT_CLASSES = Object.freeze([
+  'wb-menu',
+  'wb-context-menu',
+  'wb-portal-popover',
+  'wb-convention-backdrop',
+]);
+
+const MUTED_INK_VAR_RE = /var\(\s*--(?:color|wb)-ink-(?:muted|faint)\b/i;
+const MUTED_INK_APPLY_TOKENS = new Set(['text-ink-muted', 'text-ink-faint']);
+const ACTIVE_SUB_ONE_OPACITY_TOKEN_RE = /^opacity-(?:([1-9][0-9]?)|\[(0?\.[0-9]+)\])$/;
+const DISABLED_OR_HIDDEN_SELECTOR_RE = /(?::disabled\b|\[disabled\b|\[aria-disabled=["']true["']\]|\.is-disabled\b)/i;
 
 function toPosix(relPath) {
   return relPath.split('\\').join('/');
@@ -507,7 +526,16 @@ function parseCssBlocks(raw) {
 
   const pushDeclaration = (endLine) => {
     const trimmed = segText.trim();
-    if (!trimmed || trimmed.startsWith('@') || blockStack.length === 0) return;
+    if (!trimmed || blockStack.length === 0) return;
+    if (/^@apply\s+/i.test(trimmed)) {
+      blockStack[blockStack.length - 1].atApplies.push({
+        value: trimmed.replace(/^@apply\s+/i, '').trim(),
+        startLine: segStartLine,
+        endLine,
+      });
+      return;
+    }
+    if (trimmed.startsWith('@')) return;
     const colonIdx = trimmed.indexOf(':');
     if (colonIdx <= 0) return;
     const property = trimmed.slice(0, colonIdx).trim();
@@ -620,10 +648,15 @@ function parseCssBlocks(raw) {
       continue;
     }
     if (ch === '{' && parenDepth === 0) {
+      const parentAtRules = blockStack
+        .map((b) => b.selector)
+        .filter((s) => s.startsWith('@'));
       blockStack.push({
         selector: segText.trim(),
         startLine: segHasNonWs ? segStartLine : line,
+        parentAtRules,
         declarations: [],
+        atApplies: [],
       });
       resetSegment();
       continue;
@@ -852,6 +885,247 @@ function checkBlocksContrast({ relFile, blocks, lines, pairs, baseTokens, violat
   }
 }
 
+function splitSelectorList(selector) {
+  if (!selector) return [];
+  const items = [];
+  let current = '';
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = null;
+
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (quote !== null) {
+      current += ch;
+      if (ch === '\\' && i + 1 < selector.length) {
+        current += selector[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
+
+    if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      const trimmed = current.trim();
+      if (trimmed) items.push(trimmed);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  const tail = current.trim();
+  if (tail) items.push(tail);
+  return items;
+}
+
+function hasIgnoreComment(lines, startLine, endLine = startLine) {
+  return lines
+    .slice(Math.max(0, startLine - 1), Math.max(startLine, endLine))
+    .some((line) => line.includes('design-token-ignore'));
+}
+
+function blockHasAtRule(block, regex) {
+  if (regex.test(block.selector)) return true;
+  return (block.parentAtRules ?? []).some((rule) => regex.test(rule));
+}
+
+function extractCssClasses(selector) {
+  const classes = new Set();
+  const re = /\.([A-Za-z_-][A-Za-z0-9_-]*)/g;
+  let match;
+  while ((match = re.exec(selector)) !== null) {
+    classes.add(match[1]);
+  }
+  return classes;
+}
+
+function scanShadowHostThemeParity(relFile, blocks, lines, violations) {
+  const wbRootThemeRe = /^\.wb-root\[data-theme=(['"])([^'"]+)\1\]$/;
+  const hostThemeRe = /^:host\(\[data-theme=(['"])([^'"]+)\1\]\)$/;
+
+  for (const block of blocks) {
+    if (!block.selector || block.selector.startsWith('@')) continue;
+    const definesColorTokens = block.declarations.some((decl) => decl.property.startsWith('--color-'));
+    if (!definesColorTokens) continue;
+    if (hasIgnoreComment(lines, block.startLine, block.startLine)) continue;
+
+    const selectors = splitSelectorList(block.selector);
+    const rootThemes = [];
+    const hostThemes = new Set();
+    for (const sel of selectors) {
+      const rootMatch = wbRootThemeRe.exec(sel);
+      if (rootMatch) rootThemes.push(rootMatch[2]);
+      const hostMatch = hostThemeRe.exec(sel);
+      if (hostMatch) hostThemes.add(hostMatch[2]);
+    }
+    for (const theme of rootThemes) {
+      if (!hostThemes.has(theme)) {
+        violations.push({
+          rule: 'design-shadow-host-theme-parity',
+          file: relFile,
+          line: block.startLine,
+          snippet: trimSnippet(lines[block.startLine - 1] ?? block.selector),
+          message: `Theme token block for .wb-root[data-theme="${theme}"] must also target :host([data-theme="${theme}"]) so direct ShadowRoot portals inherit theme variables (CODING_STANDARDS.md)`,
+        });
+      }
+    }
+  }
+}
+
+function scanShadowPortalChromeAndMotion(relFile, blocks, lines, violations) {
+  const reducedMotionRe = /@media\b[^{]*prefers-reduced-motion\s*:\s*reduce\b/i;
+  const noPrefMotionRe = /@media\b[^{]*prefers-reduced-motion\s*:\s*no-preference\b/i;
+  const keyframesRe = /@keyframes\b/i;
+
+  const reducedMotionExactSelectors = new Set();
+  const reducedMotionClasses = new Set();
+  for (const block of blocks) {
+    if (block.selector.startsWith('@')) continue;
+    if (!blockHasAtRule(block, reducedMotionRe)) continue;
+    for (const sel of splitSelectorList(block.selector)) {
+      reducedMotionExactSelectors.add(sel);
+      for (const cls of extractCssClasses(sel)) {
+        reducedMotionClasses.add(cls);
+      }
+    }
+  }
+
+  for (const className of SHADOW_PORTAL_ROOT_CLASSES) {
+    const exactSelector = `.${className}`;
+    const baseBlocks = blocks.filter(
+      (block) =>
+        !block.selector.startsWith('@')
+        && !blockHasAtRule(block, reducedMotionRe)
+        && !blockHasAtRule(block, keyframesRe)
+        && splitSelectorList(block.selector).includes(exactSelector),
+    );
+    if (baseBlocks.length === 0) continue;
+
+    const firstBlock = baseBlocks[0];
+    const hasFontFamily = baseBlocks.some(
+      (block) =>
+        hasIgnoreComment(lines, block.startLine, block.startLine)
+        || block.declarations.some(
+          (decl) => decl.property.toLowerCase() === 'font-family' || hasIgnoreComment(lines, decl.startLine, decl.endLine),
+        ),
+    );
+    if (!hasFontFamily) {
+      violations.push({
+        rule: 'design-shadow-portal-chrome',
+        file: relFile,
+        line: firstBlock.startLine,
+        snippet: trimSnippet(lines[firstBlock.startLine - 1] ?? exactSelector),
+        message: `ShadowRoot portal root "${exactSelector}" sits outside .wb-root and must explicitly declare font-family (CODING_STANDARDS.md)`,
+      });
+    }
+
+    const portalIgnored = baseBlocks.some((block) => hasIgnoreComment(lines, block.startLine, block.startLine));
+    if (!portalIgnored && !reducedMotionExactSelectors.has(exactSelector)) {
+      violations.push({
+        rule: 'design-shadow-portal-chrome',
+        file: relFile,
+        line: firstBlock.startLine,
+        snippet: trimSnippet(lines[firstBlock.startLine - 1] ?? exactSelector),
+        message: `ShadowRoot portal root "${exactSelector}" must be covered inside @media (prefers-reduced-motion: reduce)`,
+      });
+    }
+  }
+
+  for (const block of blocks) {
+    if (block.selector.startsWith('@')) continue;
+    if (
+      blockHasAtRule(block, keyframesRe)
+      || blockHasAtRule(block, reducedMotionRe)
+      || blockHasAtRule(block, noPrefMotionRe)
+    ) {
+      continue;
+    }
+    for (const decl of block.declarations) {
+      const prop = decl.property.toLowerCase();
+      if (prop !== 'animation' && prop !== 'animation-name') continue;
+      if (hasIgnoreComment(lines, decl.startLine, decl.endLine)) continue;
+      const cleaned = decl.value.replace(/!\s*important\s*$/i, '').trim().toLowerCase();
+      if (!cleaned || cleaned === 'none' || cleaned.startsWith('none ')) continue;
+
+      const blockClasses = extractCssClasses(block.selector);
+      const covered = [...blockClasses].some((cls) => reducedMotionClasses.has(cls));
+      if (!covered) {
+        violations.push({
+          rule: 'design-shadow-portal-chrome',
+          file: relFile,
+          line: decl.startLine,
+          snippet: trimSnippet(lines[decl.startLine - 1] ?? `${decl.property}: ${decl.value}`),
+          message: `Unconditional "${decl.property}" on "${trimSnippet(block.selector)}" must either live inside @media (prefers-reduced-motion: no-preference) or be overridden in @media (prefers-reduced-motion: reduce)`,
+        });
+      }
+    }
+  }
+}
+
+function scanMutedTextOpacity(relFile, blocks, lines, violations) {
+  const reducedMotionRe = /@media\b[^{]*prefers-reduced-motion\s*:\s*reduce\b/i;
+  const keyframesRe = /@keyframes\b/i;
+
+  for (const block of blocks) {
+    if (!block.selector || block.selector.startsWith('@')) continue;
+    if (blockHasAtRule(block, keyframesRe) || blockHasAtRule(block, reducedMotionRe)) continue;
+    if (DISABLED_OR_HIDDEN_SELECTOR_RE.test(block.selector)) continue;
+    if (hasIgnoreComment(lines, block.startLine, block.startLine)) continue;
+
+    const hasMutedColorDecl = block.declarations.some(
+      (decl) =>
+        decl.property.toLowerCase() === 'color'
+        && MUTED_INK_VAR_RE.test(decl.value)
+        && !hasIgnoreComment(lines, decl.startLine, decl.endLine),
+    );
+    const hasMutedApply = (block.atApplies ?? []).some(
+      (apply) =>
+        !hasIgnoreComment(lines, apply.startLine, apply.endLine)
+        && apply.value.split(/\s+/).some((tok) => MUTED_INK_APPLY_TOKENS.has(tok)),
+    );
+    if (!hasMutedColorDecl && !hasMutedApply) continue;
+
+    for (const decl of block.declarations) {
+      if (decl.property.toLowerCase() !== 'opacity') continue;
+      if (hasIgnoreComment(lines, decl.startLine, decl.endLine)) continue;
+      const numeric = Number.parseFloat(decl.value.replace(/!\s*important\s*$/i, '').trim());
+      if (Number.isFinite(numeric) && numeric > 0 && numeric < 1) {
+        violations.push({
+          rule: 'design-muted-text-opacity',
+          file: relFile,
+          line: decl.startLine,
+          snippet: trimSnippet(lines[decl.startLine - 1] ?? `${decl.property}: ${decl.value}`),
+          message: `Active rule "${trimSnippet(block.selector)}" dims muted/faint ink with opacity ${numeric}, bypassing WCAG AA token contrast checks`,
+        });
+      }
+    }
+
+    for (const apply of block.atApplies ?? []) {
+      if (hasIgnoreComment(lines, apply.startLine, apply.endLine)) continue;
+      const subOneToken = apply.value.split(/\s+/).find((tok) => ACTIVE_SUB_ONE_OPACITY_TOKEN_RE.test(tok));
+      if (subOneToken) {
+        violations.push({
+          rule: 'design-muted-text-opacity',
+          file: relFile,
+          line: apply.startLine,
+          snippet: trimSnippet(lines[apply.startLine - 1] ?? `@apply ${apply.value}`),
+          message: `Active rule "${trimSnippet(block.selector)}" pairs muted/faint ink with "${subOneToken}", bypassing WCAG AA token contrast checks`,
+        });
+      }
+    }
+  }
+}
+
 function scanTokenContrast(resolvedRoot, files, violations) {
   const dshCssAbs = resolve(resolvedRoot, DESIGN_TARGET_PATHS.dshClientCssFile);
   if (files.has(dshCssAbs) && existsSync(dshCssAbs)) {
@@ -1014,6 +1288,11 @@ function scanFile(root, absFile, violations) {
     scanCssBraceSyntax(relFile, raw, lines, violations);
     const cssBlocks = parseCssBlocks(raw);
     scanCssShorthandWideKeywords(relFile, cssBlocks, lines, violations);
+    if (relFile === 'workbench/src/styles/workbench.css') {
+      scanShadowHostThemeParity(relFile, cssBlocks, lines, violations);
+      scanShadowPortalChromeAndMotion(relFile, cssBlocks, lines, violations);
+      scanMutedTextOpacity(relFile, cssBlocks, lines, violations);
+    }
   }
 }
 

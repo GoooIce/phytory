@@ -4,20 +4,16 @@ import {
   type TriageCategory,
 } from '../../../packages/workbench-protocols/src/phytory-triage-contract.mjs';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { getTriageAndPromotionCopy } from '../lib/canvas-specialty-i18n.ts';
 import { intakeTriageApi } from '../lib/phytory-triage-client.ts';
 import { buildTriageIntakeThoughtDraft } from '../lib/phytory-triage-flow.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { spawnPrefilledWorkItemThoughtDraft } from '../lib/phytory-draft-spawn.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
-const CATEGORY_OPTIONS: ReadonlyArray<{ value: '' | TriageCategory; label: string }> = [
-  { value: '', label: '入池后由 /triage 自动判定分类' },
-  { value: 'bug', label: '故障异常（bug）' },
-  { value: 'enhancement', label: '功能增强（enhancement）' },
-  { value: 'research-lead', label: '科研线索（research-lead）' },
-];
-
 export function TriageCreateDialog() {
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getTriageAndPromotionCopy(locale).create;
   const open = useWorkbench((s) => s.triageCreatePromptOpen);
   const canvasBlocked = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const effectiveOpen = open && !canvasBlocked;
@@ -55,11 +51,11 @@ export function TriageCreateDialog() {
     if (canvasBlocked || !canWriteGraph(live, 'graph-edit').ok) return;
     const cleanTitle = title.trim();
     if (!cleanTitle) {
-      setError('请先填写接诊单标题');
+      setError(copy.errEmptyTitle);
       return;
     }
     if (!phytoryWorkspaceId) {
-      setError('请先绑定本地工作区并初始化 .phytory/ 目录');
+      setError(copy.errNoWorkspace);
       return;
     }
     const capturedProjectId = live.projectId;
@@ -103,12 +99,12 @@ export function TriageCreateDialog() {
           expect: { projectId: capturedProjectId, bindingEpoch: capturedEpoch },
         });
         if (spawnedId) {
-          notify('success', `已创建接诊单 ${res.item.id} 并拉起 /triage 交互分诊`);
+          notify('success', copy.notifyInteractive(res.item.id));
         }
       } else {
         select(targetNodeId);
         focusNode(targetNodeId);
-        notify('success', `已新建接诊单 ${res.item.id}（落盘 ${res.item.relativePath}）`);
+        notify('success', copy.notifyManual(res.item.id, res.item.relativePath));
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -131,44 +127,44 @@ export function TriageCreateDialog() {
     >
       {effectiveOpen ? (
         <>
-          <h1 id={titleId} className="wb-confirm-title">新建接诊单</h1>
+          <h1 id={titleId} className="wb-confirm-title">{copy.title}</h1>
           <p className="wb-work-init-note">
-            新条目会按顺序号落盘到 <code>.phytory/work/triage/</code> 并投影进画布接诊轻量区域框，状态严格限定在五态分诊角色内。
+            {copy.noteBeforeCode}<code>.phytory/work/triage/</code>{copy.noteAfterCode}
           </p>
 
           <label className="wb-work-init-field">
-            <span>线索标题</span>
+            <span>{copy.titleLabel}</span>
             <input
               type="text"
               value={title}
               data-triage-create-title=""
               disabled={busy}
-              placeholder="例如：审稿意见要求补充批次校正对照，或导入 CSV 报错"
+              placeholder={copy.titlePlaceholder}
               onChange={(event) => setTitle(event.target.value)}
             />
           </label>
 
           <label className="wb-work-init-field">
-            <span>原始背景 / 复现线索</span>
+            <span>{copy.bodyLabel}</span>
             <textarea
               rows={4}
               value={body}
               data-triage-create-body=""
               disabled={busy}
-              placeholder="记录来源、报错现象、合作者原话或待核对的文件路径"
+              placeholder={copy.bodyPlaceholder}
               onChange={(event) => setBody(event.target.value)}
             />
           </label>
 
           <label className="wb-work-init-field">
-            <span>初始双栖分类（可选）</span>
+            <span>{copy.categoryLabel}</span>
             <select
               value={category}
               data-triage-create-category=""
               disabled={busy}
               onChange={(event) => setCategory(event.target.value as '' | TriageCategory)}
             >
-              {CATEGORY_OPTIONS.map((opt) => (
+              {copy.categoryOptions.map((opt) => (
                 <option key={opt.value || 'auto'} value={opt.value}>{opt.label}</option>
               ))}
             </select>
@@ -184,7 +180,7 @@ export function TriageCreateDialog() {
               data-triage-create-cancel=""
               onClick={closeTriageCreatePrompt}
             >
-              取消
+              {copy.cancel}
             </button>
             <button
               type="button"
@@ -193,7 +189,7 @@ export function TriageCreateDialog() {
               data-triage-create-interactive=""
               onClick={() => { void submitIntake(true); }}
             >
-              {busy ? '创建中…' : '新建并运行 /triage'}
+              {busy ? copy.creating : copy.createInteractive}
             </button>
             <button
               type="button"
@@ -202,7 +198,7 @@ export function TriageCreateDialog() {
               data-triage-create-manual=""
               onClick={() => { void submitIntake(false); }}
             >
-              {busy ? '创建中…' : '手动新建接诊单'}
+              {busy ? copy.creating : copy.createManual}
             </button>
           </div>
         </>

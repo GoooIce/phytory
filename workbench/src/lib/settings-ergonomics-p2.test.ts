@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { getCanvasCopy } from './canvas-i18n.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -29,6 +30,8 @@ interface P2Harness {
     auxHeaderEn: string;
     ledgerHeaderZh: string;
     ledgerHeaderEn: string;
+    multiLedgerHeaderZh: string;
+    multiLedgerHeaderEn: string;
   };
   runDomainModeAndQuickTasksScenarios: () => {
     modeWithDomainHtml: string;
@@ -305,6 +308,33 @@ const harnessPromise = (async () => {
             renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
+          // Multi-panel Extension registration (>= 2 visible panels) retains disambiguating ledger identity pill
+          clearDomainExtensions();
+          registerDomainExtension({
+            id: 'neutral-pack',
+            name: '通用实验领域包',
+            ledgerRoutes: [
+              {
+                id: 'neutral-explorer',
+                labelZh: '结构总览面板',
+                labelEn: 'Structure Explorer',
+                isolatedPanelUrl: '/domain-packs/neutral-pack/index.html',
+              },
+              {
+                id: 'neutral-compare',
+                labelZh: '对照评测面板',
+                labelEn: 'Comparison Panel',
+                isolatedPanelUrl: '/domain-packs/neutral-pack/compare.html',
+              },
+            ],
+          });
+          const multiLedgerZhHtml = withWorkbenchPatch({ ...base, route: 'neutral-explorer', locale: 'zh' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+          const multiLedgerEnHtml = withWorkbenchPatch({ ...base, route: 'neutral-explorer', locale: 'en' }, () =>
+            renderToStaticMarkup(React.createElement(WorkbenchApp)),
+          );
+
           clearDomainExtensions();
           resetWorkbenchStore();
           return {
@@ -313,6 +343,8 @@ const harnessPromise = (async () => {
             auxHeaderEn: headerOf(auxEnHtml),
             ledgerHeaderZh: headerOf(ledgerZhHtml),
             ledgerHeaderEn: headerOf(ledgerEnHtml),
+            multiLedgerHeaderZh: headerOf(multiLedgerZhHtml),
+            multiLedgerHeaderEn: headerOf(multiLedgerEnHtml),
           };
         });
       }
@@ -674,28 +706,78 @@ test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/s
   assert.match(css, /\.wb-settings-grid\s*\{[^}]*align-items:\s*start;/);
 });
 
-test('#F10 WorkbenchApp header hides canvas title, binding chip, and node count on aux and ledger routes', async () => {
+test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and omits redundant left identity on aux and single-panel ledger', async () => {
   const harness = await harnessPromise;
   const out = harness.runHeaderScenarios();
 
-  // Canvas retains title pill, workspace chip, and node/edge count
+  // Every route renders explicit 3-column header regions inside .wb-header-inner in left -> tabs -> right order
+  for (const [label, hdr] of [
+    ['canvas', out.canvasHeader],
+    ['aux-zh', out.auxHeaderZh],
+    ['aux-en', out.auxHeaderEn],
+    ['single-ledger-zh', out.ledgerHeaderZh],
+    ['single-ledger-en', out.ledgerHeaderEn],
+    ['multi-ledger-zh', out.multiLedgerHeaderZh],
+    ['multi-ledger-en', out.multiLedgerHeaderEn],
+  ] as const) {
+    assert.match(hdr, /class="wb-header-inner"/, `${label}: expected .wb-header-inner wrapper`);
+    const leftIdx = hdr.indexOf('data-workbench-header-left=""');
+    const tabsIdx = hdr.indexOf('class="wb-tabs"');
+    const rightIdx = hdr.indexOf('data-workbench-header-right=""');
+    assert.ok(leftIdx >= 0 && tabsIdx > leftIdx && rightIdx > tabsIdx, `${label}: expected left < tabs < right 3-column regions`);
+  }
+
+  // Canvas retains title pill and workspace chip, while static node/edge count moves out of header to Canvas bottom-left HUD (ADR-0029 T2)
   assert.match(out.canvasHeader, /data-workbench-canvas-title=""/);
   assert.match(out.canvasHeader, /data-header-workspace-chip=""/);
-  assert.match(out.canvasHeader, /wb-status--on-canvas/);
+  assert.doesNotMatch(out.canvasHeader, /wb-status--on-canvas|data-workbench-status=""/, 'static node/edge count must move out of top bar to Canvas bottom-left HUD');
 
-  // Settings (aux) displays clean route identity pill and hides canvas chrome
-  assert.match(out.auxHeaderZh, /data-workbench-route-identity="aux"/);
-  assert.match(out.auxHeaderZh, />设置</);
+  // Settings (aux) omits redundant left route-identity pill and hides canvas chrome
+  assert.doesNotMatch(out.auxHeaderZh, /data-workbench-route-identity=/);
   assert.doesNotMatch(out.auxHeaderZh, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
-  assert.match(out.auxHeaderEn, /data-workbench-route-identity="aux"/);
-  assert.match(out.auxHeaderEn, />Settings</);
+  assert.doesNotMatch(out.auxHeaderEn, /data-workbench-route-identity=/);
+  assert.doesNotMatch(out.auxHeaderEn, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
 
-  // Extension panel (ledger) displays active panel title and hides canvas chrome
-  assert.match(out.ledgerHeaderZh, /data-workbench-route-identity="ledger"/);
-  assert.match(out.ledgerHeaderZh, />结构总览面板</);
+  // Single-panel Extension (ledger) omits redundant left route-identity pill and hides canvas chrome
+  assert.doesNotMatch(out.ledgerHeaderZh, /data-workbench-route-identity=/);
   assert.doesNotMatch(out.ledgerHeaderZh, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
-  assert.match(out.ledgerHeaderEn, /data-workbench-route-identity="ledger"/);
-  assert.match(out.ledgerHeaderEn, />Structure Explorer</);
+  assert.doesNotMatch(out.ledgerHeaderEn, /data-workbench-route-identity=/);
+  assert.doesNotMatch(out.ledgerHeaderEn, /data-workbench-canvas-title|data-header-workspace-chip|wb-status--on-canvas|不应该出现在设置顶栏的画布名/);
+
+  // Multi-panel Extension (ledger >= 2 panels) retains disambiguating left panel identity pill
+  assert.match(out.multiLedgerHeaderZh, /data-workbench-route-identity="ledger"/);
+  assert.match(out.multiLedgerHeaderZh, />结构总览面板</);
+  assert.match(out.multiLedgerHeaderEn, /data-workbench-route-identity="ledger"/);
+  assert.match(out.multiLedgerHeaderEn, />Structure Explorer</);
+
+  // CSS layout contract: 52px header, 3-column symmetric anchor grid, pure @container wb-header without @media(max-width: 1280px) shadowing
+  const css = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
+  assert.match(css, /\.wb-header\s*\{[^}]*h-\[52px\][^}]*min-h-\[52px\][^}]*container-type:\s*inline-size;[^}]*container-name:\s*wb-header;/);
+  assert.match(
+    css,
+    /\.wb-header-inner\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+minmax\(0,\s*1fr\);[^}]*grid-template-areas:\s*"left center right";/,
+  );
+  assert.match(css, /\.wb-header-left\s*\{[^}]*grid-area:\s*left;[^}]*min-w-0/);
+  assert.match(css, /\.wb-tabs\s*\{[^}]*grid-area:\s*center;[^}]*justify-self-center/);
+  assert.match(css, /\.wb-header-right\s*\{[^}]*grid-area:\s*right;[^}]*justify-self-end/);
+  assert.doesNotMatch(
+    css,
+    /@media\s*\(\s*max-width:\s*1280px\s*\)/,
+    'shadowing @media (max-width: 1280px) top-bar overrides must be removed in favor of @container wb-header',
+  );
+  const cq1020Idx = css.indexOf('@container wb-header (max-width: 1020px)');
+  const cq780Idx = css.indexOf('@container wb-header (max-width: 780px)');
+  assert.ok(cq1020Idx >= 0 && cq780Idx > cq1020Idx, '@container wb-header (max-width: 780px) must follow (max-width: 1020px)');
+  const cq780Block = css.slice(cq780Idx, css.indexOf('@container wb-canvas-toolbar', cq780Idx));
+  assert.match(
+    cq780Block,
+    /\.wb-header-inner\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+auto;/,
+    'narrow <=780px container query must relax .wb-header-inner columns so primary tabs never clip',
+  );
+  // ADR-0029 T2: bottom-left canvas HUD stats pill and narrow overflow guard for live Agent activity pill
+  assert.match(css, /\.wb-canvas-stats-pill\s*\{[^}]*tabular-nums/);
+  assert.match(css, /\.wb-agent-activity-pill\s*\{[^}]*max-w-\[/);
+  assert.match(css, /\.wb-agent-activity-label\s*\{[^}]*truncate/);
 });
 
 test('#F11 DomainModePresetSelector promotes installed domain modes above built-in modes and clamps built-in copy to 1 line', async () => {
@@ -812,5 +894,7 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   const canvasRouteSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'canvas/CanvasRoute.tsx'), 'utf8');
   assert.match(canvasRouteSrc, /openMenu\('node', event\.clientX, event\.clientY, node\.id\)/);
   const menuSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'canvas/NodeContextMenu.tsx'), 'utf8');
-  assert.match(menuSrc, /已复制到剪贴板/);
+  assert.match(menuSrc, /notify\('info',\s*copy\.toastCopied\)/);
+  assert.equal(getCanvasCopy('zh').contextMenu.toastCopied, '已复制到剪贴板');
+  assert.equal(getCanvasCopy('en').contextMenu.toastCopied, 'Copied to clipboard');
 });

@@ -8,7 +8,7 @@ export declare const DESKTOP_APP_ORIGIN: 'phytory-app://app';
 export declare const DESKTOP_SHELL_ORIGIN: 'phytory-app://shell';
 export declare const DESKTOP_DATA_SCHEMA_VERSION: 1;
 
-export type DesktopTaskKind = 'research_turn' | 'queued_draft' | 'python_tool';
+export type DesktopTaskKind = 'research_turn' | 'queued_draft' | 'python_tool' | 'forma_tool';
 export type DesktopSidecarStatus = 'starting' | 'ready' | 'restarting' | 'degraded' | 'stopped';
 export type DesktopCredentialRpcOp =
   | 'resolve'

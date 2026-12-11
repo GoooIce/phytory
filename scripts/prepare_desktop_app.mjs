@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
  * Stages clean app bundle tree (.build/app-stage), @deepseek-ai/dsh production runtime
- * (.build/dsh-runtime), and verifies read-only CPython 3.13.x runtime (.build/runtime).
+ * (.build/dsh-runtime), and verifies read-only CPython 3.13.x & Forma CLI runtimes (.build/runtime).
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveManagedFormaRuntime } from '../apps/desktop/src/forma-runtime.mjs';
+import { assembleFormaRuntime } from './build_forma_runtime.mjs';
 import { assemblePythonRuntime, REPO_ROOT, scanMachOBinaries } from './build_python_runtime.mjs';
 import { normalizeBuildVersion } from './desktop_release_lib.mjs';
 
@@ -81,6 +83,72 @@ export function stageDesktopSources({ repoRoot = REPO_ROOT, appStageDir = APP_ST
   cpSync(join(repoRoot, 'workbench', 'package.json'), join(appStageDir, 'workbench', 'package.json'));
 }
 
+export async function ensureManagedRuntimes({
+  target = `${process.platform}-${process.arch}`,
+  runtimeDir = PY_RUNTIME_DIR,
+  skipRuntimeAssembly = false,
+  assemblePythonFn = assemblePythonRuntime,
+  assembleFormaFn = assembleFormaRuntime,
+  verifyFormaFn = resolveManagedFormaRuntime,
+} = {}) {
+  const pythonManifestPath = join(runtimeDir, 'python', 'runtime.json');
+  const formaManifestPath = join(runtimeDir, 'forma', 'runtime.json');
+  let pythonAssembled = false;
+  let formaAssembled = false;
+
+  if (!existsSync(pythonManifestPath)) {
+    if (skipRuntimeAssembly) {
+      throw new Error(
+        `Pre-assembled Python runtime.json missing at ${pythonManifestPath} (--skip-runtime-assembly requires pre-assembled runtimes)`,
+      );
+    }
+    await assemblePythonFn({ target, outDir: runtimeDir });
+    pythonAssembled = true;
+  }
+
+  let needsFormaAssembly = !existsSync(formaManifestPath);
+  if (!needsFormaAssembly && !skipRuntimeAssembly) {
+    try {
+      const existing = JSON.parse(readFileSync(formaManifestPath, 'utf8'));
+      if (existing?.target && existing.target !== target) {
+        needsFormaAssembly = true;
+      }
+    } catch {
+      needsFormaAssembly = true;
+    }
+  }
+
+  if (needsFormaAssembly) {
+    if (skipRuntimeAssembly) {
+      throw new Error(
+        `Pre-assembled Forma runtime.json missing at ${formaManifestPath} (--skip-runtime-assembly requires pre-assembled runtimes)`,
+      );
+    }
+    await assembleFormaFn({ target, outDir: runtimeDir });
+    formaAssembled = true;
+  }
+
+  const verifiedForma = verifyFormaFn({
+    runtimeDir,
+    allowDevFallback: false,
+    verifyChecksums: true,
+  });
+  if (verifiedForma?.manifest?.target && verifiedForma.manifest.target !== target) {
+    throw new Error(
+      `Pre-assembled Forma runtime target mismatch: expected ${target}, found ${verifiedForma.manifest.target}`,
+    );
+  }
+
+  return {
+    runtimeDir,
+    pythonManifestPath,
+    formaManifestPath,
+    pythonAssembled,
+    formaAssembled,
+    formaManifest: verifiedForma?.manifest ?? null,
+  };
+}
+
 export async function prepareDesktopStaging({
   target = `${process.platform}-${process.arch}`,
   version = normalizeBuildVersion(process.env.PHYTORY_BUILD_VERSION || process.env.GITHUB_REF_NAME),
@@ -141,13 +209,12 @@ export async function prepareDesktopStaging({
     thinMachOInTree(DSH_STAGE_DIR);
   }
 
-  // Ensure read-only CPython 3.13 runtime exists
-  const runtimeJson = join(PY_RUNTIME_DIR, 'python', 'runtime.json');
-  if (!skipRuntimeAssembly || !existsSync(runtimeJson)) {
-    if (!existsSync(runtimeJson)) {
-      await assemblePythonRuntime({ target, outDir: PY_RUNTIME_DIR });
-    }
-  }
+  // Ensure read-only CPython 3.13 & Forma CLI runtimes exist and pass integrity checks
+  await ensureManagedRuntimes({
+    target,
+    runtimeDir: PY_RUNTIME_DIR,
+    skipRuntimeAssembly,
+  });
 
   return {
     target,
@@ -156,6 +223,7 @@ export async function prepareDesktopStaging({
     appStageDir: APP_STAGE_DIR,
     dshStageDir: DSH_STAGE_DIR,
     pyRuntimeDir: PY_RUNTIME_DIR,
+    formaRuntimeDir: join(PY_RUNTIME_DIR, 'forma'),
   };
 }
 

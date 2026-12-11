@@ -52,6 +52,12 @@ export default [
           message:
             'Memoize the payload prop passed to <IsolatedDomainPanel> with useMemo instead of passing an inline object literal (CODING_STANDARDS.md).',
         },
+        {
+          selector:
+            "CallExpression:matches([callee.name='createPortal'], [callee.property.name='createPortal']) MemberExpression[object.name='document'][property.name='body']",
+          message:
+            'Do not pass document.body directly to createPortal in workbench/src; resolve the enclosing ShadowRoot via resolvePortalContainer() so portals inherit Shadow DOM styles and theme tokens (CODING_STANDARDS.md).',
+        },
       ],
     },
   },

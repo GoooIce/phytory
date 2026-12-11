@@ -17,9 +17,10 @@ type TutorialHarness = Record<string, unknown> & {
     stepLandmarks: Array<string | undefined>;
     exitedActive: boolean;
     exitedReadOnly: boolean;
+    exitedRoute: string;
     exitedProjectsCount: number;
   };
-  renderStepper: (step: number) => string;
+  renderStepper: (step: number, locale?: 'zh' | 'en') => string;
 };
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -73,15 +74,17 @@ const harnessPromise = loadTsxHarness<TutorialHarness>({
         stepLandmarks,
         exitedActive: exited.tutorialActive,
         exitedReadOnly: exited.readOnly,
+        exitedRoute: exited.route,
         exitedProjectsCount: exited.projects.length,
       };
     }
 
-    export function renderStepper(step) {
+    export function renderStepper(step, locale) {
       return renderToStaticMarkup(
         React.createElement(GuidedTutorialStepper, {
           tutorialActive: true,
           tutorialStep: step,
+          locale,
           onSetStep: () => {},
           onExit: () => {},
         }),
@@ -93,7 +96,7 @@ const harnessPromise = loadTsxHarness<TutorialHarness>({
   return loaded.exports;
 });
 
-test('guided tutorial steps have 4 valid items', () => {
+test('guided tutorial steps have 4 valid items and Step 1 copy avoids pointing at hidden read-only tutorial toolbar controls', () => {
   assert.equal(GUIDED_TUTORIAL_STEPS.length, 4);
   for (const step of GUIDED_TUTORIAL_STEPS) {
     assert.ok(step.id);
@@ -101,6 +104,14 @@ test('guided tutorial steps have 4 valid items', () => {
     assert.ok(step.landmarkNodeId);
     assert.ok(step.description);
   }
+  const step1 = GUIDED_TUTORIAL_STEPS[0];
+  assert.doesNotMatch(
+    step1.description,
+    /顶栏切换全局默认模型/,
+    'Step 1 copy must not claim hidden read-only tutorial top-bar controls are currently visible',
+  );
+  assert.match(step1.description, /退出教程/);
+  assert.match(step1.description, /执行通道/);
 });
 
 test('buildGuidedTutorialGraph produces valid wiring, valid static Composed View, and zero banned domain words', () => {
@@ -146,6 +157,7 @@ test('tutorial store lifecycle is read-only, steps across all 4 landmarks, and n
   assert.deepEqual(res.stepLandmarks, GUIDED_TUTORIAL_STEPS.map((s) => s.landmarkNodeId));
   assert.equal(res.exitedActive, false);
   assert.equal(res.exitedReadOnly, false);
+  assert.equal(res.exitedRoute, 'aux');
   assert.equal(res.exitedProjectsCount, 0);
 });
 
@@ -157,4 +169,29 @@ test('GuidedTutorialStepper renders step controls and exit action', async () => 
   assert.match(html, /data-tutorial-next=""/);
   assert.match(html, /data-tutorial-exit=""/);
   assert.match(html, /退出并开始使用/);
+});
+
+test('GuidedTutorialStepper and GUIDED_TUTORIAL_STEPS render 100% English in en locale with zero CJK leakage and unified data-tooltip', async () => {
+  for (const step of GUIDED_TUTORIAL_STEPS) {
+    assert.ok(step.titleEn && step.titleEn.trim().length > 0, `${step.id} must define titleEn`);
+    assert.ok(step.descriptionEn && step.descriptionEn.trim().length > 0, `${step.id} must define descriptionEn`);
+    assert.doesNotMatch(step.titleEn, /[\u4e00-\u9fff]/, `${step.id}.titleEn must not contain CJK`);
+    assert.doesNotMatch(step.descriptionEn, /[\u4e00-\u9fff]/, `${step.id}.descriptionEn must not contain CJK`);
+  }
+  assert.match(GUIDED_TUTORIAL_STEPS[0].descriptionEn, /execution channel/i);
+
+  const harness = await harnessPromise;
+  for (let idx = 0; idx < GUIDED_TUTORIAL_STEPS.length; idx += 1) {
+    const enHtml = harness.renderStepper(idx, 'en');
+    assert.doesNotMatch(enHtml, /[\u4e00-\u9fff]/, `GuidedTutorialStepper step ${idx} in en locale must contain zero CJK`);
+    assert.doesNotMatch(enHtml, /\stitle=/, `GuidedTutorialStepper step ${idx} must use data-tooltip instead of native title=`);
+    assert.match(enHtml, /Guided Tutorial/);
+    assert.match(enHtml, /data-tutorial-prev=""[^>]*>Previous</);
+    if (idx < GUIDED_TUTORIAL_STEPS.length - 1) {
+      assert.match(enHtml, /data-tutorial-next=""[^>]*>Next</);
+      assert.match(enHtml, /data-tutorial-exit=""[^>]*>Exit &amp; start</);
+    } else {
+      assert.match(enHtml, /data-tutorial-exit=""[^>]*>Finish tutorial</);
+    }
+  }
 });

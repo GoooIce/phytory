@@ -6,13 +6,14 @@
  * research-action, collapsible global), invocationPolicy badges, unready dataset
  * Settings deep-links, retry affordances, and hover/click behavior 100% unified.
  */
-import type { ReactNode } from 'react';
-import type {
-  CanvasMentionCandidate,
-  MentionAutocompleteOption,
-  WorkspaceMentionCandidate,
+import { useEffect, useRef, type ReactNode } from 'react';
+import {
+  localizeMentionCategoryLabel,
+  type CanvasMentionCandidate,
+  type MentionAutocompleteOption,
+  type WorkspaceMentionCandidate,
 } from './canvas-mention-autocomplete.ts';
-import type { GroupedSlashSkills } from './canvas-slash-skills.ts';
+import type { GroupedSlashSkills, SlashSkillGroup } from './canvas-slash-skills.ts';
 import { isSlashSkillUnready } from './composer-interaction-engine.ts';
 import type { DshSkillOption } from './host-bridge.ts';
 import type { HostSkillsFetchStatus } from './host-turn-runtime.ts';
@@ -23,6 +24,8 @@ export interface ComposerSlashSkillPopupProps {
   ownerId: string;
   menuId: string;
   locale?: WorkbenchLocale;
+  floating?: boolean;
+  maxHeightPx?: number;
   groupedSkills: GroupedSlashSkills;
   skillsCount: number;
   skillsStatus: HostSkillsFetchStatus;
@@ -36,11 +39,28 @@ export interface ComposerSlashSkillPopupProps {
   onOpenDatasetSettings: () => void;
 }
 
+const EN_SLASH_GROUP_LABELS: Record<SlashSkillGroup['id'], string> = {
+  methodology: 'Methodology skills',
+  'research-action': 'Research skills',
+  project: 'Phytory skills',
+  global: 'More workspace & global skills',
+};
+
+function formatGroupCount(count: number, isEn: boolean): string {
+  return isEn ? ` (${count})` : `（${count}）`;
+}
+
+function localizedSlashGroupLabel(group: SlashSkillGroup, isEn: boolean): string {
+  return isEn ? EN_SLASH_GROUP_LABELS[group.id] : group.label;
+}
+
 export function ComposerSlashSkillPopup({
   scope,
   ownerId,
   menuId,
   locale = 'zh',
+  floating = false,
+  maxHeightPx,
   groupedSkills,
   skillsCount,
   skillsStatus,
@@ -57,11 +77,27 @@ export function ComposerSlashSkillPopup({
   const isSession = scope === 'session';
   const methodologyCount = groupedSkills.methodologyGroup.items.length;
   const researchCount = groupedSkills.researchActionGroup.items.length;
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (safeActiveSkillIndex < 0 || !menuRef.current) return;
+    const targetId = `${menuId}-opt-${safeActiveSkillIndex}`.replace(/["\\]/g, '\\$&');
+    const activeEl = menuRef.current.querySelector<HTMLElement>(`[id="${targetId}"]`);
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [menuId, safeActiveSkillIndex]);
+
+  const className = isSession
+    ? 'wb-skill-menu wb-skill-menu--session'
+    : `wb-skill-menu${floating ? ' wb-skill-menu--floating' : ''} nodrag nopan nowheel`;
 
   return (
     <div
+      ref={menuRef}
       id={menuId}
-      className={isSession ? 'wb-skill-menu wb-skill-menu--session' : 'wb-skill-menu nodrag nopan'}
+      className={className}
+      style={floating && maxHeightPx !== undefined ? { maxHeight: `${maxHeightPx}px` } : undefined}
       role="listbox"
       aria-label={isEn ? 'Select slash skill' : '选择斜杠技能'}
       data-slash-skill-menu={ownerId}
@@ -70,7 +106,7 @@ export function ComposerSlashSkillPopup({
       {methodologyCount > 0 ? (
         <div className="wb-skill-group" data-slash-group="methodology">
           <div className="wb-skill-group-head">
-            {groupedSkills.methodologyGroup.label}（{methodologyCount}）
+            {localizedSlashGroupLabel(groupedSkills.methodologyGroup, isEn)}{formatGroupCount(methodologyCount, isEn)}
           </div>
           {groupedSkills.methodologyGroup.items.map((skill, idx) => (
             <button
@@ -90,7 +126,7 @@ export function ComposerSlashSkillPopup({
             >
               <code>/{skill.name}</code>
               <span title={skill.description}>
-                {skill.description || skill.titleZh || (isEn ? 'Methodology skill' : '方法论编排技能')}
+                {skill.description || (isEn ? 'Methodology skill' : (skill.titleZh || '方法论编排技能'))}
               </span>
               <small className={`wb-skill-policy-tag is-${skill.invocationPolicy ?? 'user-only'}`}>
                 {skill.invocationPolicy === 'composable'
@@ -105,12 +141,12 @@ export function ComposerSlashSkillPopup({
       {researchCount > 0 ? (
         <div className="wb-skill-group" data-slash-group="research-action">
           <div className="wb-skill-group-head">
-            {groupedSkills.researchActionGroup.label}（{researchCount}）
+            {localizedSlashGroupLabel(groupedSkills.researchActionGroup, isEn)}{formatGroupCount(researchCount, isEn)}
           </div>
           {groupedSkills.researchActionGroup.items.map((skill, rIdx) => {
             const optionIndex = methodologyCount + rIdx;
             const unready = isSlashSkillUnready(skill);
-            const missingSlots = skill.missingDatasetSlots?.join('、') ?? '';
+            const missingSlots = skill.missingDatasetSlots?.join(isEn ? ', ' : '、') ?? '';
             if (unready) {
               return (
                 <div
@@ -179,7 +215,7 @@ export function ComposerSlashSkillPopup({
               >
                 <code>/{skill.name}</code>
                 <span title={skill.description}>
-                  {skill.description || skill.titleZh || (isEn ? 'Research skill' : '科研专项技能')}
+                  {skill.description || (isEn ? 'Research skill' : (skill.titleZh || '科研专项技能'))}
                 </span>
                 <small className={`wb-skill-policy-tag is-${skill.invocationPolicy ?? 'user-only'}`}>
                   {skill.invocationPolicy === 'composable'
@@ -203,7 +239,7 @@ export function ComposerSlashSkillPopup({
             onClick={onToggleGlobal}
           >
             <span>
-              {groupedSkills.globalGroup.label}（{groupedSkills.globalGroup.items.length}）
+              {localizedSlashGroupLabel(groupedSkills.globalGroup, isEn)}{formatGroupCount(groupedSkills.globalGroup.items.length, isEn)}
             </span>
             <span>{globalExpanded ? (isEn ? 'Collapse' : '收起') : (isEn ? 'Expand' : '展开')}</span>
           </button>
@@ -291,6 +327,8 @@ export interface ComposerMentionPopupProps {
   ownerId: string;
   menuId: string;
   locale?: WorkbenchLocale;
+  floating?: boolean;
+  maxHeightPx?: number;
   workspaceId?: string | null;
   mentionQuery: string;
   extraMentionOptions: readonly CanvasMentionCandidate[];
@@ -307,6 +345,8 @@ export function ComposerMentionPopup({
   ownerId,
   menuId,
   locale = 'zh',
+  floating = false,
+  maxHeightPx,
   workspaceId,
   mentionQuery,
   extraMentionOptions,
@@ -320,11 +360,27 @@ export function ComposerMentionPopup({
   const isEn = locale === 'en';
   const isSession = scope === 'session';
   const hasWorkspace = Boolean(typeof workspaceId === 'string' && workspaceId.trim());
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (safeActiveMentionIndex < 0 || !menuRef.current) return;
+    const targetId = `${menuId}-opt-${safeActiveMentionIndex}`.replace(/["\\]/g, '\\$&');
+    const activeEl = menuRef.current.querySelector<HTMLElement>(`[id="${targetId}"]`);
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [menuId, safeActiveMentionIndex]);
+
+  const className = isSession
+    ? 'wb-mention-menu wb-mention-menu--session'
+    : `wb-mention-menu${floating ? ' wb-mention-menu--floating' : ''} nodrag nopan nowheel`;
 
   return (
     <div
+      ref={menuRef}
       id={menuId}
-      className={isSession ? 'wb-mention-menu wb-mention-menu--session' : 'wb-mention-menu nodrag nopan'}
+      className={className}
+      style={floating && maxHeightPx !== undefined ? { maxHeight: `${maxHeightPx}px` } : undefined}
       role="listbox"
       aria-label={isSession
         ? (isEn ? 'Select workspace file reference' : '选择工作区文件引用')
@@ -355,7 +411,7 @@ export function ComposerMentionPopup({
                 <span
                   className={`wb-mention-kind-tag${item.status === 'missing' ? ' is-missing' : item.status === 'local-preview' ? ' is-local-preview' : ''}`}
                 >
-                  {item.categoryLabel}
+                  {isEn ? localizeMentionCategoryLabel(item.category, 'en') : item.categoryLabel}
                 </span>
                 <span className="wb-mention-title" title={item.title}>{item.title}</span>
                 {item.subtitle ? (
@@ -372,7 +428,7 @@ export function ComposerMentionPopup({
           {isSession
             ? (isEn ? 'Workspace files (@)' : '工作区文件引用 (@)')
             : (isEn ? 'Workspace files (inserts @path only)' : '工作区文件（插入纯 @path，不自动建卡）')}
-          {hasWorkspace && workspaceMentionOptions.length > 0 ? `（${workspaceMentionOptions.length}）` : ''}
+          {hasWorkspace && workspaceMentionOptions.length > 0 ? formatGroupCount(workspaceMentionOptions.length, isEn) : ''}
         </div>
         {!hasWorkspace ? (
           <div className="wb-skill-empty" data-mention-workspace-unbound="">

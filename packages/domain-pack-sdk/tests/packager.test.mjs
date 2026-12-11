@@ -516,15 +516,15 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
     );
   });
 
-  it('Q1/Q2/Q3 admission parity invariant: SDK build <=> host validateAndVerifyPackEntries (optional entrySkill, desc<=300, per-pack >15 budget warning + strictBudget, 64-char public name hard limit, unreserved forma)', async (t) => {
+  it('Q1/Q2/Q3 admission parity invariant: SDK build <=> host validateAndVerifyPackEntries (optional entrySkill, desc<=300, per-pack >15 budget warning + strictBudget, 64-char public name hard limit, reserved base forma)', async (t) => {
     const root = await createMinimalStandardPackFixture();
     t.after(() => rm(root, { recursive: true, force: true }));
 
-    // Add a skill named "forma" (allowed under Q3=A)
+    // Add a non-reserved neutral skill (allowed by both SDK and host)
     await writeText(
       root,
-      'pack/skills/forma/SKILL.md',
-      '---\nname: forma\ndescription: Neutral geometry helper skill.\n---\n\n# Forma\n',
+      'pack/skills/neutral-geom-helper/SKILL.md',
+      '---\nname: neutral-geom-helper\ndescription: Neutral geometry helper skill.\n---\n\n# Neutral Geometry Helper\n',
     );
 
     // Quick task omitting optional entrySkill + 300-char description (allowed by host + SDK with lint warning)
@@ -606,9 +606,21 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
 
     const hostVerified = validateAndVerifyPackEntries(parseZipArchive(builtWarn.archiveBuffer));
     assert.equal(hostVerified.manifest.packId, 'parity-pack');
-    assert.equal(hostVerified.resolvedSkills.some((s) => s.name === 'forma'), true);
+    assert.equal(hostVerified.resolvedSkills.some((s) => s.name === 'neutral-geom-helper'), true);
     assert.equal(hostVerified.resolvedQuickTasks[0].entrySkill, undefined);
     assert.equal(hostVerified.warnings.some((w) => w.code === 'mcp_tool_budget_exceeded'), true);
+
+    // 1b. ADR-0021: base skill `forma` is reserved and fails closed at SDK build time (matching host)
+    await writeText(
+      root,
+      'pack/skills/forma/SKILL.md',
+      '---\nname: forma\ndescription: Collides with MIT Base forma skill.\n---\n\n# Forma\n',
+    );
+    await assert.rejects(
+      () => buildWith({ strictBudget: false, mcpServers: overBudgetServers, outSub: 'out-reserved-forma' }),
+      (err) => err instanceof PackagerError && err.code === 'ERR_RESERVED_SKILL_NAME',
+    );
+    await rm(join(root, 'pack', 'skills', 'forma'), { recursive: true, force: true });
 
     // 2. Same 9 + 9 = 18 tools with strictBudget: true -> fails closed with ERR_MCP_TOOL_BUDGET
     await assert.rejects(

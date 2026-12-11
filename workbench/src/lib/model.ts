@@ -992,8 +992,122 @@ export function mentionTitle(node: WorkbenchNode): string {
   return value.replace(/\s+/g, ' ').trim().slice(0, 40) || '—';
 }
 
-export function stripMarkdown(value: string): string {
+const GFM_TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+const GFM_SINGLE_COL_SEP_RE = /^\s*\|\s*:?-{2,}:?\s*\|\s*$/;
+const FENCE_LINE_RE = /^[ \t]*(`{3,}|~{3,})/;
+
+function stripInlineMarkdown(value: string): string {
   return value
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(?<![\p{L}\p{N}_])(\*{1,2}|~~)(?=\S)([^\n]*?\S)\1(?![\p{L}\p{N}_])/gu, '$2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitMarkdownTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] === '\\' && trimmed[i + 1] === '|') {
+      current += '|';
+      i += 1;
+    } else if (trimmed[i] === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += trimmed[i];
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function isMarkdownTableSeparatorLine(line: string): boolean {
+  return GFM_TABLE_SEP_RE.test(line) || GFM_SINGLE_COL_SEP_RE.test(line);
+}
+
+/** Concise plain-text summary for a Markdown table in compact card previews. */
+export function summarizeMarkdownTable(
+  headers: readonly string[],
+  rowCount: number,
+  locale: 'zh' | 'en' = 'zh',
+): string {
+  const cleanHeaders = headers
+    .map(cell => stripInlineMarkdown(cell))
+    .filter(Boolean);
+  const maxCols = 4;
+  const headerPreview = cleanHeaders.length > maxCols
+    ? `${cleanHeaders.slice(0, maxCols).join(' / ')} …`
+    : cleanHeaders.join(' / ');
+  if (locale === 'en') {
+    const rowsText = rowCount === 1 ? '1 row' : `${rowCount} rows`;
+    if (headerPreview && rowCount > 0) return `Table (${headerPreview}, ${rowsText})`;
+    if (headerPreview) return `Table (${headerPreview})`;
+    if (rowCount > 0) return `Table (${rowsText})`;
+    return 'Table';
+  }
+  if (headerPreview && rowCount > 0) return `表格（${headerPreview}，共 ${rowCount} 行）`;
+  if (headerPreview) return `表格（${headerPreview}）`;
+  if (rowCount > 0) return `表格（共 ${rowCount} 行）`;
+  return '表格';
+}
+
+function replaceMarkdownTablesWithSummaries(value: string, locale: 'zh' | 'en' = 'zh'): string {
+  if (!value.includes('|')) return value;
+  const lines = value.split(/\r?\n/);
+  const out: string[] = [];
+  let inFence = false;
+  let fenceMarker = '';
+
+  for (let i = 0; i < lines.length; ) {
+    const line = lines[i];
+    const fenceMatch = FENCE_LINE_RE.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = marker;
+      } else if (marker === fenceMarker) {
+        inFence = false;
+        fenceMarker = '';
+      }
+      out.push(line);
+      i += 1;
+      continue;
+    }
+
+    if (!inFence && line.includes('|') && i + 1 < lines.length && isMarkdownTableSeparatorLine(lines[i + 1])) {
+      const headers = splitMarkdownTableRow(line);
+      let j = i + 2;
+      let rowCount = 0;
+      while (j < lines.length) {
+        const bodyLine = lines[j];
+        if (!bodyLine.trim() || !bodyLine.includes('|') || FENCE_LINE_RE.test(bodyLine)) break;
+        if (!isMarkdownTableSeparatorLine(bodyLine)) rowCount += 1;
+        j += 1;
+      }
+      out.push(summarizeMarkdownTable(headers, rowCount, locale));
+      i = j;
+      continue;
+    }
+
+    if (!inFence && isMarkdownTableSeparatorLine(line)) {
+      i += 1;
+      continue;
+    }
+
+    out.push(line);
+    i += 1;
+  }
+
+  return out.join('\n');
+}
+
+export function stripMarkdown(value: string, locale: 'zh' | 'en' = 'zh'): string {
+  return replaceMarkdownTablesWithSummaries(value, locale)
     .replace(/^[ \t]*(?:`{3,}|~{3,})[^\r\n]*$/gm, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')

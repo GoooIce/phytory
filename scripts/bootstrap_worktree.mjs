@@ -21,6 +21,7 @@ export const WORKTREE_DEP_SPECS = Object.freeze([
   { relPath: 'apps/desktop/node_modules', lockRel: 'apps/desktop/package-lock.json', label: 'desktop node_modules' },
   { relPath: '.venv', lockRel: 'requirements.txt', label: 'Python .venv' },
   { relPath: '.build/dsh-runtime', lockRel: 'packaging/dsh-runtime/package-lock.json', label: 'dsh runtime' },
+  { relPath: '.build/runtime/forma', lockRel: 'packaging/forma-runtime/forma-standalone.json', label: 'Forma runtime' },
 ]);
 
 function sha256File(absPath) {

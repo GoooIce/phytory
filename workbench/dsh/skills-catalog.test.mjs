@@ -49,6 +49,12 @@ test(
         assert.ok(summary.description && summary.description.length > 0, `${spec.name} must parse non-empty description`)
       }
 
+      const formaSummary = byName.get('forma')
+      assert.ok(formaSummary, 'expected /forma to be discovered by dsh-skill-filesystem')
+      assert.equal(formaSummary.source, 'project-dsh')
+      assert.equal(formaSummary.invocation.modelInvocable, true, '/forma must be composable (modelInvocable: true)')
+      assert.equal(formaSummary.invocation.userInvocable, true, '/forma must remain user-invocable')
+
       const loadedAll = await Promise.all(
         PHYTORY_SKILLS_CATALOG.map((spec) => ctx.skills.get(spec.name, { cwd: REPO_ROOT })),
       )

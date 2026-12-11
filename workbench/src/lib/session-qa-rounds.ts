@@ -12,6 +12,7 @@ import type { ResearchQuestion, ResearchQuestionAnswer, ResearchQuestionReply } 
 import { normalizeScopedDomainProposals, type ScopedDomainDocProposal } from './domain-model-session.ts';
 import type { CanvasHostSnapshot } from './host-bridge.ts';
 import { parseSessionJsonl, type ParsedSession } from './session-turns.ts';
+import type { WorkbenchLocale } from './settings.ts';
 
 export interface SessionQaOption {
   label: string;
@@ -290,20 +291,23 @@ export function extractSessionQaRounds(input: {
 }
 
 /** Format a compact one-line summary for a past decided Q&A round. */
-export function summarizeDecidedRound(round: SessionQaRound): string {
+export function summarizeDecidedRound(round: SessionQaRound, locale: WorkbenchLocale = 'zh'): string {
+  const en = locale === 'en';
   if (round.status === 'cancelled') {
-    return `第 ${round.roundIndex} 轮已取消`;
+    return en ? `Round ${round.roundIndex} cancelled` : `第 ${round.roundIndex} 轮已取消`;
   }
   const answers = round.answers ?? [];
   if (answers.length === 0) {
-    return `第 ${round.roundIndex} 轮已记录（${round.questions.length} 题）`;
+    return en
+      ? `Round ${round.roundIndex} recorded (${round.questions.length} question${round.questions.length === 1 ? '' : 's'})`
+      : `第 ${round.roundIndex} 轮已记录（${round.questions.length} 题）`;
   }
   const parts = round.questions.map((q, idx) => {
     const ans = answers.find((a) => a.id === q.id);
     const text = ans
       ? [...ans.selected, ...(ans.custom?.trim() ? [ans.custom.trim()] : [])].join(' / ')
       : '';
-    return `Q${idx + 1}：${text || '跳过'}`;
+    return en ? `Q${idx + 1}: ${text || 'Skipped'}` : `Q${idx + 1}：${text || '跳过'}`;
   });
-  return `第 ${round.roundIndex} 轮：${parts.join('；')}`;
+  return en ? `Round ${round.roundIndex}: ${parts.join('; ')}` : `第 ${round.roundIndex} 轮：${parts.join('；')}`;
 }

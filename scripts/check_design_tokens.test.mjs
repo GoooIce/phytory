@@ -547,3 +547,129 @@ test('enforces WCAG 2.1 AA (>= 4.5:1) contrast for paired tokens across themes i
     },
   );
 });
+
+test('design-shadow-host-theme-parity rejects .wb-root[data-theme] token blocks missing :host parity', () => {
+  withFixture(
+    {
+      'workbench/src/styles/workbench.css': [
+        '.wb-root[data-theme="precision-dark"] {',
+        '  --color-paper: #0a0f14;',
+        '  --color-ink: #eef4f8;',
+        '}',
+        '@media (prefers-reduced-motion: reduce) {}',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      assert.ok(
+        res.violations.some((v) => v.rule === 'design-shadow-host-theme-parity' && v.message.includes('precision-dark')),
+        JSON.stringify(res.violations, null, 2),
+      );
+    },
+  );
+});
+
+test('design-shadow-host-theme-parity passes when :host([data-theme]) mirrors .wb-root[data-theme]', () => {
+  withFixture(
+    {
+      'workbench/src/styles/workbench.css': [
+        ':host([data-theme="precision-dark"]),',
+        '.wb-root[data-theme="precision-dark"] {',
+        '  --color-paper: #0a0f14;',
+        '  --color-ink: #eef4f8;',
+        '}',
+        '@media (prefers-reduced-motion: reduce) {}',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));
+    },
+  );
+});
+
+test('design-shadow-portal-chrome catches missing portal font-family, reduced-motion omission, and unguarded animation', () => {
+  withFixture(
+    {
+      'workbench/src/styles/workbench.css': [
+        '.wb-menu {',
+        '  position: fixed;',
+        '}',
+        '.wb-pulse-badge {',
+        '  animation: wb-pulse 1.5s infinite;',
+        '}',
+        '@media (prefers-reduced-motion: reduce) {',
+        '  .wb-root * { animation-duration: 0.01ms !important; }',
+        '}',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const portalViolations = res.violations.filter((v) => v.rule === 'design-shadow-portal-chrome');
+      assert.equal(portalViolations.length, 3, JSON.stringify(portalViolations, null, 2));
+      assert.ok(portalViolations.some((v) => v.message.includes('font-family')));
+      assert.ok(portalViolations.some((v) => v.message.includes('prefers-reduced-motion: reduce') && v.message.includes('.wb-menu')));
+      assert.ok(portalViolations.some((v) => v.message.includes('wb-pulse-badge')));
+    },
+  );
+});
+
+test('design-shadow-portal-chrome passes when portals declare font-family and motion rules respect prefers-reduced-motion', () => {
+  withFixture(
+    {
+      'workbench/src/styles/workbench.css': [
+        '.wb-menu {',
+        '  font-family: var(--font-sans);',
+        '}',
+        '@media (prefers-reduced-motion: no-preference) {',
+        '  .wb-pulse-badge { animation: wb-pulse 1.5s infinite; }',
+        '}',
+        '.wb-wire-motion-path {',
+        '  animation: wbWirePass 960ms ease-in-out infinite;',
+        '}',
+        '@media (prefers-reduced-motion: reduce) {',
+        '  .wb-menu { animation-duration: 0.01ms !important; }',
+        '  .wb-wire-motion-path { animation: none; }',
+        '}',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));
+    },
+  );
+});
+
+test('design-muted-text-opacity flags active muted/faint text dimmed by opacity while allowing disabled states', () => {
+  withFixture(
+    {
+      'workbench/src/styles/workbench.css': [
+        '.wb-tab-kbd {',
+        '  @apply text-ink-muted opacity-70;',
+        '}',
+        '.wb-subtle-note {',
+        '  color: var(--color-ink-faint);',
+        '  opacity: 0.65;',
+        '}',
+        '.wb-btn-ok {',
+        '  @apply text-ink-muted disabled:opacity-50;',
+        '}',
+        '.wb-btn-disabled:disabled {',
+        '  color: var(--color-ink-muted);',
+        '  opacity: 0.5;',
+        '}',
+        '@media (prefers-reduced-motion: reduce) {}',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const opacityViolations = res.violations.filter((v) => v.rule === 'design-muted-text-opacity');
+      assert.equal(opacityViolations.length, 2, JSON.stringify(opacityViolations, null, 2));
+      assert.ok(opacityViolations.some((v) => v.message.includes('.wb-tab-kbd')));
+      assert.ok(opacityViolations.some((v) => v.message.includes('.wb-subtle-note')));
+    },
+  );
+});

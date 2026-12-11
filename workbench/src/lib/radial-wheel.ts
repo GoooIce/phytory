@@ -1,10 +1,10 @@
 import { isRecordPresentationActive } from './canvas-graph-transaction.ts';
 
 export interface RadialWheelAction {
-  id: 'root' | 'note' | 'import';
+  id: 'root' | 'note' | 'frame' | 'import';
   label: string;
-  icon: 'spark' | 'sticky' | 'paperclip';
-  tone: 'research' | 'note';
+  icon: 'spark' | 'sticky' | 'frame' | 'paperclip';
+  tone: 'research' | 'note' | 'frame';
 }
 
 export const WHEEL_RADIUS = 132;
@@ -19,8 +19,20 @@ export const WHEEL_SVG_SIZE = 308;
 export const RADIAL_WHEEL_ACTIONS: ReadonlyArray<RadialWheelAction> = [
   { id: 'root', label: '对话节点', icon: 'spark', tone: 'research' },
   { id: 'note', label: '便签', icon: 'sticky', tone: 'note' },
-  { id: 'import', label: '文件或文件夹', icon: 'paperclip', tone: 'research' },
+  { id: 'frame', label: '区域框', icon: 'frame', tone: 'frame' },
+  { id: 'import', label: '引用资料', icon: 'paperclip', tone: 'research' },
 ];
+
+export const RADIAL_WHEEL_ACTIONS_EN: ReadonlyArray<RadialWheelAction> = [
+  { id: 'root', label: 'Thought', icon: 'spark', tone: 'research' },
+  { id: 'note', label: 'Note', icon: 'sticky', tone: 'note' },
+  { id: 'frame', label: 'Frame', icon: 'frame', tone: 'frame' },
+  { id: 'import', label: 'Sources', icon: 'paperclip', tone: 'research' },
+];
+
+export function getRadialWheelActions(locale: 'zh' | 'en' = 'zh'): ReadonlyArray<RadialWheelAction> {
+  return locale === 'en' ? RADIAL_WHEEL_ACTIONS_EN : RADIAL_WHEEL_ACTIONS;
+}
 
 export interface RadialWheelAnchor {
   x: number;

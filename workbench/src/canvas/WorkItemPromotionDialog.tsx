@@ -3,36 +3,12 @@ import {
   buildPromotionDraftFromNode,
   type PromotionTargetKind,
 } from '../lib/phytory-writeback.ts';
+import { getTriageAndPromotionCopy } from '../lib/canvas-specialty-i18n.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 
-const TARGET_OPTIONS: ReadonlyArray<{
-  kind: PromotionTargetKind;
-  label: string;
-  desc: string;
-}> = [
-  {
-    kind: 'triage',
-    label: '接诊单',
-    desc: '落盘到 .phytory/work/triage/，进入五态分诊收件区。',
-  },
-  {
-    kind: 'decision',
-    label: '决策票',
-    desc: '落盘到指定探索地图的 issues/，作为独立子问题推进。',
-  },
-  {
-    kind: 'fog',
-    label: '迷雾条目',
-    desc: '追加到指定探索地图的迷雾区列表，待后续破雾再毕业为决策票。',
-  },
-  {
-    kind: 'context-pointer',
-    label: '上下文指针',
-    desc: '落盘到 .phytory/artifacts/handoffs/ 并钉在画布旁，不进入阻塞依赖图。',
-  },
-];
-
 export function WorkItemPromotionDialog() {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getTriageAndPromotionCopy(locale).promotion;
   const prompt = useWorkbench((state) => state.promotionPrompt);
   const nodes = useWorkbench((state) => state.nodes);
   const snapshot = useWorkbench((state) => state.phytorySnapshot);
@@ -84,11 +60,11 @@ export function WorkItemPromotionDialog() {
     const liveSource = prompt ? live.nodes.find((node) => node.id === prompt.sourceNodeId) ?? null : null;
     if (!effectiveOpen || !prompt || !sourceNode || !canWriteGraph(live, 'graph-edit').ok || liveSource?.data.archived) return;
     if (!title.trim()) {
-      setError('请输入升格后的标题');
+      setError(copy.errEmptyTitle);
       return;
     }
     if (needsEffort && !selectedEffort) {
-      setError('当前工作区还没有探索地图，请先创建探索地图或改选接诊单 / 上下文指针');
+      setError(copy.errNoEffort);
       return;
     }
     setBusy(true);
@@ -104,7 +80,7 @@ export function WorkItemPromotionDialog() {
     });
     setBusy(false);
     if (!result.ok) {
-      setError(result.error ?? '升格失败');
+      setError(result.error ?? copy.errFailed);
     }
   };
 
@@ -122,13 +98,13 @@ export function WorkItemPromotionDialog() {
     >
       {effectiveOpen ? (
         <>
-          <h1 id={titleId} className="wb-confirm-title">显式升格思维节点</h1>
+          <h1 id={titleId} className="wb-confirm-title">{copy.title}</h1>
           <p className="wb-work-init-note">
-            原思维节点会完整保留在原地，不修改原有正文；升格后会在本地 <code>.phytory/</code> 生成独立条目，并连出一条非阻塞的溯源引用边。同一思维节点可以重复升格多项工作。
+            {copy.noteBeforeCode}<code>.phytory/</code>{copy.noteAfterCode}
           </p>
 
-          <div className="wb-promote-kinds" role="radiogroup" aria-label="选择升格目标类型">
-            {TARGET_OPTIONS.map((opt) => (
+          <div className="wb-promote-kinds" role="radiogroup" aria-label={copy.targetGroupAria}>
+            {copy.targets.map((opt) => (
               <label
                 key={opt.kind}
                 className={`wb-promote-kind-option${targetKind === opt.kind ? ' is-selected' : ''}`}
@@ -155,7 +131,7 @@ export function WorkItemPromotionDialog() {
 
           {needsEffort ? (
             <label className="wb-work-init-field">
-              <span>所属探索地图</span>
+              <span>{copy.effortLabel}</span>
               <select
                 value={selectedEffort?.slug ?? ''}
                 data-promote-effort-select=""
@@ -163,11 +139,11 @@ export function WorkItemPromotionDialog() {
                 onChange={(event) => setEffortSlug(event.target.value)}
               >
                 {efforts.length === 0 ? (
-                  <option value="">当前工作区暂无探索地图</option>
+                  <option value="">{copy.noEffortsOption}</option>
                 ) : (
                   efforts.map((effort) => (
                     <option key={effort.id} value={effort.slug}>
-                      {effort.title}（{effort.slug}）
+                      {copy.effortOption(effort.title, effort.slug)}
                     </option>
                   ))
                 )}
@@ -176,7 +152,7 @@ export function WorkItemPromotionDialog() {
           ) : null}
 
           <label className="wb-work-init-field">
-            <span>标题</span>
+            <span>{copy.titleFieldLabel}</span>
             <input
               type="text"
               value={title}
@@ -188,7 +164,7 @@ export function WorkItemPromotionDialog() {
 
           {targetKind !== 'fog' ? (
             <label className="wb-work-init-field">
-              <span>正文 / 摘录</span>
+              <span>{copy.bodyFieldLabel}</span>
               <textarea
                 rows={4}
                 value={body}
@@ -209,7 +185,7 @@ export function WorkItemPromotionDialog() {
               data-promote-cancel=""
               onClick={closePromotionPrompt}
             >
-              取消
+              {copy.cancel}
             </button>
             <button
               type="button"
@@ -218,7 +194,7 @@ export function WorkItemPromotionDialog() {
               data-promote-submit=""
               onClick={() => { void handleSubmit(); }}
             >
-              {busy ? '升格中…' : '确认升格'}
+              {busy ? copy.submitting : copy.submit}
             </button>
           </div>
         </>

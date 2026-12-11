@@ -33,50 +33,57 @@ import {
   type WizardBundleResponse,
 } from '../lib/phytory-wizard-client.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
+import type { WorkbenchLocale } from '../lib/settings.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
-function buildDefaultWizardDraft(workItemId?: string | null, workItemTitle?: string | null): WizardDefinitionInput {
+function buildDefaultWizardDraft(
+  workItemId?: string | null,
+  workItemTitle?: string | null,
+  locale: WorkbenchLocale = 'zh',
+): WizardDefinitionInput {
+  const copy = getCollabAndGatesCopy(locale).wizard;
   return {
     slug: workItemId ? `wizard-${workItemId.toLowerCase()}` : 'setup-external-credentials',
-    title: workItemTitle ? `人工向导：${workItemTitle}` : '外部平台凭证与环境接入向导',
-    description: '每步聚焦一项人工操作；所有敏感密钥经宿主直写，不进入模型上下文与断点状态。',
+    title: copy.draftTitle(workItemTitle),
+    description: copy.draftDescription,
     workItemId: workItemId ?? null,
     reusable: false,
     steps: [
       {
         id: 'step-console',
-        title: '在外部控制台签发项目专用密钥',
+        title: copy.stepConsoleTitle,
         kind: 'manual',
-        description: '打开外部平台控制台生成最小权限访问密钥（只读或项目受限范围）。',
+        description: copy.stepConsoleDesc,
         externalUrl: 'https://github.com/settings/tokens',
       },
       {
         id: 'step-env-secret',
-        title: '写入项目 API 密钥到 .env',
+        title: copy.stepEnvTitle,
         kind: 'secret',
-        description: '经宿主掩码框直接写入工作区 .env（Git 仓会先校验 .gitignore）。',
+        description: copy.stepEnvDesc,
         secretTarget: { target: 'env', key: 'EXTERNAL_API_KEY', envFile: '.env' },
       },
       {
         id: 'step-vault-secret',
-        title: '写入桌面保险库令牌',
+        title: copy.stepVaultTitle,
         kind: 'secret',
-        description: '直接写入 OS 加密的桌面端 CredentialVault，不落盘明文。',
+        description: copy.stepVaultDesc,
         secretTarget: { target: 'credential-vault', key: 'PHYTORY_SERVICE_TOKEN' },
       },
       {
         id: 'step-param',
-        title: '填写非敏感环境标识',
+        title: copy.stepParamTitle,
         kind: 'param',
-        description: '记录当前环境标签（非敏感参数可保存在断点续跑状态中）。',
-        paramField: { key: 'TARGET_ENV_NAME', label: '目标环境', defaultValue: 'staging', required: true },
+        description: copy.stepParamDesc,
+        paramField: { key: 'TARGET_ENV_NAME', label: copy.stepParamLabel, defaultValue: 'staging', required: true },
       },
       {
         id: 'step-cutover',
-        title: '切换到正式环境配置',
+        title: copy.stepCutoverTitle,
         kind: 'irreversible',
         irreversible: true,
-        boundaryConfirmNote: '该操作会切换外部写入目标且不可自动回滚，请确认已完成只读连通性检查。',
+        boundaryConfirmNote: copy.stepCutoverNote,
       },
     ],
   };
@@ -86,6 +93,8 @@ export function PhytoryWizardDrawer() {
   const target = usePhytoryCollabUi((state) => state.wizardTarget);
   const closeWizardDrawer = usePhytoryCollabUi((state) => state.closeWizardDrawer);
 
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCollabAndGatesCopy(locale).wizard;
   const workspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodes = useWorkbench((state) => state.nodes);
@@ -154,7 +163,7 @@ export function PhytoryWizardDrawer() {
             setBundle(loaded);
             setParamInputs(loaded.state.nonSensitiveParams ?? {});
           } else {
-            const draft = buildDefaultWizardDraft(target.workItemId, target.workItemTitle);
+            const draft = buildDefaultWizardDraft(target.workItemId, target.workItemTitle, useWorkbench.getState().locale);
             const saved = await savePhytoryWizard(workspaceId, draft);
             if (cancelled) return;
             setBundle(saved);
@@ -205,7 +214,7 @@ export function PhytoryWizardDrawer() {
       setParamInputs(saved.state.nonSensitiveParams ?? {});
       setSecretInputs({});
       setGitignoreBlock(null);
-      notify('success', `已生成 ${executor} 接入向导（脚本已通过 bash -n 校验）`);
+      notify('success', copy.notifyPresetReady(executor));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -222,7 +231,7 @@ export function PhytoryWizardDrawer() {
     if (!workspaceId || !bundle || isLiveBlocked()) return;
     const rawValue = secretInputs[stepId] ?? '';
     if (!rawValue) {
-      notify('error', `请输入 ${key} 的值`);
+      notify('error', copy.notifyEnterSecret(key));
       return;
     }
     setBusyStepId(stepId);
@@ -244,7 +253,7 @@ export function PhytoryWizardDrawer() {
             ...(res.keyProbes ? { keyProbes: res.keyProbes } : {}),
           }
         : prev));
-      notify('success', `已通过宿主直写 ${key}（脱敏回执：${res.receipt.redactedPreview}）`);
+      notify('success', copy.notifySecretWritten(key, res.receipt.redactedPreview));
     } catch (error) {
       if (isEnvGitignoreBlockedError(error)) {
         const blockedFile = typeof error.details?.envFile === 'string' ? error.details.envFile : envFile;
@@ -264,11 +273,11 @@ export function PhytoryWizardDrawer() {
     try {
       const patched = await patchPhytoryWizardGitignore(workspaceId, gitignoreBlock.envFile);
       if (!patched.ignored) {
-        notify('error', `未能确认 .gitignore 已忽略 ${gitignoreBlock.envFile}`);
+        notify('error', copy.notifyGitignoreUnconfirmed(gitignoreBlock.envFile));
         return;
       }
       setGitignoreBlock(null);
-      notify('success', `已将 ${gitignoreBlock.envFile} 补全到 .gitignore`);
+      notify('success', copy.notifyGitignorePatched(gitignoreBlock.envFile));
       if (blockedStep?.secretTarget && secretInputs[blockedStep.id]) {
         await handleSubmitSecret(
           blockedStep.id,
@@ -295,7 +304,7 @@ export function PhytoryWizardDrawer() {
       });
       setPendingBoundaryStepId(null);
       setBundle((prev) => (prev ? { ...prev, state: res.state, keyProbes: res.keyProbes } : prev));
-      notify('success', '步骤已完成并更新无密文续跑状态');
+      notify('success', copy.notifyStepCompleted);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -317,7 +326,7 @@ export function PhytoryWizardDrawer() {
           }
         : prev));
       await refreshWorkspaceSnapshot();
-      notify('success', `已归档可复用脚本至 ${res.archivedScriptPath}（已过 bash -n 校验）`);
+      notify('success', copy.notifyArchived(res.archivedScriptPath));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -328,7 +337,7 @@ export function PhytoryWizardDrawer() {
   const handleCopyScript = async () => {
     if (!bundle?.templateSh) return;
     await writeClipboardText(bundle.templateSh);
-    notify('success', '已复制经 bash -n 校验的 template.sh 脚本');
+    notify('success', copy.notifyCopiedScript);
   };
 
   const handleDownloadScript = () => {
@@ -340,20 +349,21 @@ export function PhytoryWizardDrawer() {
     a.download = `${bundle.definition.slug}.sh`;
     a.click();
     URL.revokeObjectURL(url);
-    notify('info', `已导出 ${bundle.definition.slug}.sh`);
+    notify('info', copy.notifyDownloadedScript(bundle.definition.slug));
   };
 
   return (
     <aside
       className="wb-collab-drawer nodrag nopan"
       data-wizard-drawer=""
-      aria-label="人工向导抽屉"
+      data-phytory-wizard-drawer=""
+      aria-label={copy.drawerAriaLabel}
     >
       <header className="wb-collab-head">
         <div className="wb-collab-head-title">
-          <strong>人工向导（/wizard）</strong>
+          <strong>{copy.drawerTitle}</strong>
           <span className="wb-collab-head-sub">
-            {bundle ? bundle.definition.title : '加载向导定义…'}
+            {bundle ? bundle.definition.title : copy.loadingDef}
           </span>
         </div>
         <button
@@ -362,27 +372,27 @@ export function PhytoryWizardDrawer() {
           data-wizard-close=""
           onClick={closeWizardDrawer}
         >
-          关闭
+          {copy.closeBtn}
         </button>
       </header>
 
       <div className="wb-collab-body">
-        {loading ? <p>正在加载人工向导并实时探查本地凭证键…</p> : null}
+        {loading ? <p>{copy.loadingProbes}</p> : null}
 
         {!loading && bundle ? (
           <>
             <section className="wb-collab-section" data-wizard-meta={bundle.definition.slug}>
               <div className="wb-collab-row">
                 <span className="wb-collab-pill wb-collab-pill--safe" data-wizard-zero-secret-badge="">
-                  密钥零经手 · 宿主直写
+                  {copy.zeroSecretBadge}
                 </span>
                 <span className="wb-collab-pill" data-wizard-storage-scope={bundle.storageScope}>
                   {bundle.archivedScriptPath
-                    ? `已归档：${bundle.archivedScriptPath}`
-                    : `临时运行态：.phytory/runtime/wizards/${bundle.definition.slug}/`}
+                    ? copy.archivedScope(bundle.archivedScriptPath)
+                    : copy.runtimeScope(bundle.definition.slug)}
                 </span>
                 <span className="wb-collab-pill wb-collab-pill--safe" data-wizard-bash-check="ok">
-                  template.sh · bash -n 通过
+                  {copy.bashCheckOk}
                 </span>
               </div>
 
@@ -397,13 +407,13 @@ export function PhytoryWizardDrawer() {
                   data-wizard-toggle-script=""
                   onClick={() => setShowScriptPreview((v) => !v)}
                 >
-                  {showScriptPreview ? '收起 template.sh' : '查看 template.sh'}
+                  {showScriptPreview ? copy.hideScriptBtn : copy.showScriptBtn}
                 </button>
                 <button type="button" className="wb-toolbar-btn" data-wizard-copy-script="" onClick={() => void handleCopyScript()}>
-                  复制脚本
+                  {copy.copyScriptBtn}
                 </button>
                 <button type="button" className="wb-toolbar-btn" data-wizard-download-script="" onClick={handleDownloadScript}>
-                  导出 .sh
+                  {copy.downloadScriptBtn}
                 </button>
                 {!bundle.archivedScriptPath ? (
                   <button
@@ -413,7 +423,7 @@ export function PhytoryWizardDrawer() {
                     disabled={busyStepId === 'archive'}
                     onClick={() => void handleArchiveScript()}
                   >
-                    {busyStepId === 'archive' ? '归档中…' : '长期复用并归档至 scripts/'}
+                    {busyStepId === 'archive' ? copy.archivingBtn : copy.archiveBtn}
                   </button>
                 ) : null}
               </div>
@@ -427,7 +437,7 @@ export function PhytoryWizardDrawer() {
 
             {savedWizards.length > 1 ? (
               <section className="wb-collab-section">
-                <div className="wb-collab-section-head"><span>切换已有向导（断点续跑）</span></div>
+                <div className="wb-collab-section-head"><span>{copy.switchSavedHeading}</span></div>
                 <div className="wb-collab-row">
                   {savedWizards.map((w) => (
                     <button
@@ -469,12 +479,12 @@ export function PhytoryWizardDrawer() {
                     </span>
                     <span className={`wb-collab-pill ${done ? 'wb-collab-pill--safe' : step.irreversible ? 'wb-collab-pill--warn' : ''}`}>
                       {autoSkipped
-                        ? '已探键跳过'
+                        ? copy.statusAutoSkipped
                         : done
-                          ? '已完成'
+                          ? copy.statusDone
                           : step.irreversible
-                            ? '需边界确认'
-                            : '待完成'}
+                            ? copy.statusBoundary
+                            : copy.statusPending}
                     </span>
                   </div>
 
@@ -490,7 +500,7 @@ export function PhytoryWizardDrawer() {
                         data-wizard-open-url={step.id}
                         onClick={() => void openWizardExternalUrl(step.externalUrl!)}
                       >
-                        一键打开外部控制台 ↗
+                        {copy.openExternalBtn}
                       </button>
                     </div>
                   ) : null}
@@ -499,10 +509,10 @@ export function PhytoryWizardDrawer() {
                     <>
                       <div className="wb-collab-row">
                         <span className="wb-collab-pill">
-                          键名：<code>{step.secretTarget.key}</code>
+                          {copy.secretKeyPrefix}<code>{step.secretTarget.key}</code>
                         </span>
                         <span className="wb-collab-pill">
-                          直写目标：{step.secretTarget.target === 'env'
+                          {copy.secretTargetPrefix}{step.secretTarget.target === 'env'
                             ? step.secretTarget.envFile ?? '.env'
                             : step.secretTarget.target}
                         </span>
@@ -511,15 +521,15 @@ export function PhytoryWizardDrawer() {
                       {autoSkipped && probe ? (
                         <div className="wb-collab-banner wb-collab-banner--ok" data-wizard-probe-skip={step.id}>
                           <span>
-                            宿主实时探查确认 <code>{probe.key}</code> 已配置
-                            {probe.source ? `（来源：${probe.source}）` : ''}，续跑自动跳过。如需覆盖可在下方重新直写。
+                            {copy.probeSkipBefore}<code>{probe.key}</code>
+                            {probe.source ? copy.probeSkipSource(probe.source) : ''}{copy.probeSkipAfter}
                           </span>
                         </div>
                       ) : null}
 
                       {isBlockedHere && gitignoreBlock ? (
                         <div className="wb-collab-banner wb-collab-banner--danger" role="alert" data-wizard-gitignore-gate="">
-                          <strong>已阻断写入 {gitignoreBlock.envFile}</strong>
+                          <strong>{copy.gitignoreBlockedTitle(gitignoreBlock.envFile)}</strong>
                           <span>{gitignoreBlock.message}</span>
                           <div className="wb-collab-row">
                             <button
@@ -529,7 +539,7 @@ export function PhytoryWizardDrawer() {
                               disabled={busyStepId === step.id}
                               onClick={() => void handlePatchGitignoreAndRetry()}
                             >
-                              一键补全 .gitignore 后继续
+                              {copy.patchGitignoreBtn}
                             </button>
                           </div>
                         </div>
@@ -543,7 +553,7 @@ export function PhytoryWizardDrawer() {
                           className="wb-collab-input"
                           style={{ flex: '1 1 200px' }}
                           data-wizard-secret-input={step.id}
-                          placeholder={`输入 ${step.secretTarget.key}（掩码显示，仅宿主直写）`}
+                          placeholder={copy.secretPlaceholder(step.secretTarget.key)}
                           value={secretInputs[step.id] ?? ''}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -562,14 +572,14 @@ export function PhytoryWizardDrawer() {
                             step.secretTarget!.envFile ?? '.env',
                           )}
                         >
-                          {busyStepId === step.id ? '写入中…' : '宿主直写'}
+                          {busyStepId === step.id ? copy.writingSecretBtn : copy.writeSecretBtn}
                         </button>
                       </div>
 
                       {receipt ? (
                         <div className="wb-collab-banner wb-collab-banner--ok" data-wizard-receipt={step.id}>
                           <span>
-                            脱敏回执：<code>{receipt.key}</code> 已直写至 {receipt.envFile ?? receipt.target}（{receipt.redactedPreview}），明文未进入对话上下文与断点状态。
+                            {copy.receiptBefore}<code>{receipt.key}</code>{copy.receiptMid(receipt.envFile ?? receipt.target, receipt.redactedPreview)}
                           </span>
                         </div>
                       ) : null}
@@ -598,7 +608,7 @@ export function PhytoryWizardDrawer() {
                           paramValue: paramInputs[step.paramField!.key] ?? step.paramField!.defaultValue ?? '',
                         })}
                       >
-                        保存参数
+                        {copy.saveParamBtn}
                       </button>
                     </div>
                   ) : null}
@@ -611,15 +621,15 @@ export function PhytoryWizardDrawer() {
                     step.irreversible ? (
                       isConfirmingBoundary ? (
                         <div className="wb-collab-banner wb-collab-banner--warn" data-wizard-boundary-confirm={step.id}>
-                          <strong>边界确认（不可逆步骤）</strong>
-                          <span>{step.boundaryConfirmNote || '请确认已核对目标环境，该操作不可自动撤销。'}</span>
+                          <strong>{copy.boundaryConfirmTitle}</strong>
+                          <span>{step.boundaryConfirmNote || copy.boundaryConfirmFallback}</span>
                           <div className="wb-collab-row">
                             <button
                               type="button"
                               className="wb-toolbar-btn"
                               onClick={() => setPendingBoundaryStepId(null)}
                             >
-                              取消
+                              {copy.cancelBtn}
                             </button>
                             <button
                               type="button"
@@ -628,7 +638,7 @@ export function PhytoryWizardDrawer() {
                               disabled={busyStepId === step.id}
                               onClick={() => void handleCompleteStep(step.id, { boundaryConfirmed: true })}
                             >
-                              确认边界并完成
+                              {copy.approveBoundaryBtn}
                             </button>
                           </div>
                         </div>
@@ -640,7 +650,7 @@ export function PhytoryWizardDrawer() {
                             data-wizard-trigger-boundary={step.id}
                             onClick={() => setPendingBoundaryStepId(step.id)}
                           >
-                            执行此不可逆步骤（需边界确认）
+                            {copy.triggerBoundaryBtn}
                           </button>
                         </div>
                       )
@@ -653,7 +663,7 @@ export function PhytoryWizardDrawer() {
                           disabled={busyStepId === step.id}
                           onClick={() => void handleCompleteStep(step.id)}
                         >
-                          标记已完成
+                          {copy.markCompleteBtn}
                         </button>
                       </div>
                     )
@@ -664,7 +674,7 @@ export function PhytoryWizardDrawer() {
 
             <section className="wb-collab-section">
               <div className="wb-collab-section-head">
-                <span>外部执行器快捷模板</span>
+                <span>{copy.executorPresetsHeading}</span>
               </div>
               <div className="wb-collab-row">
                 {WIZARD_EXTERNAL_EXECUTORS.map((execKind) => (

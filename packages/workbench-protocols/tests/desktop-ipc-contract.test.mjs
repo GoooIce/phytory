@@ -11,6 +11,7 @@ import {
   DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
   DESKTOP_SIDECAR_STATUSES,
+  DESKTOP_TASK_KINDS,
   isValidActiveTaskSummary,
   isValidHostToMainMessage,
   isValidMainToHostMessage,
@@ -19,6 +20,7 @@ import {
 
 test('locks desktop identity and manual release IPC contract constants', () => {
   assert.equal(DESKTOP_HOST_CONTRACT_VERSION, '2.0.0');
+  assert.deepEqual(DESKTOP_TASK_KINDS, ['research_turn', 'queued_draft', 'python_tool', 'forma_tool']);
   assert.deepEqual(DESKTOP_SIDECAR_STATUSES, ['starting', 'ready', 'restarting', 'degraded', 'stopped']);
   assert.equal(DESKTOP_PYTHON_MINOR, '3.13');
   assert.equal(DESKTOP_APP_NAME, 'Phytory');
@@ -66,9 +68,24 @@ test('validates shared Main <-> Host IPC messages cleanly', () => {
       requestId: 1,
       activeTasks: true,
       scheduledTasks: false,
-      tasks: [{ id: 't1', kind: 'research_turn', label: 'turn 1', status: 'awaiting_approval' }],
+      tasks: [
+        { id: 't1', kind: 'research_turn', label: 'turn 1', status: 'awaiting_approval' },
+        { id: 'f1', kind: 'forma_tool', label: 'forma eval', status: 'running' },
+      ],
     }),
     true,
+  );
+  assert.equal(
+    isValidActiveTaskSummary({ id: 'f2', kind: 'forma_tool', label: 'forma render', status: 'awaiting_approval' }),
+    true,
+  );
+  assert.equal(
+    isValidActiveTaskSummary({ id: '', kind: 'forma_tool', label: 'forma eval', status: 'running' }),
+    false,
+  );
+  assert.equal(
+    isValidActiveTaskSummary({ id: 'f3', kind: 'forma_tool', label: 'forma eval', status: 'completed' }),
+    false,
   );
   assert.equal(
     isValidHostToMainMessage({

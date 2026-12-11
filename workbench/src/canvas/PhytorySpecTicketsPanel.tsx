@@ -24,22 +24,9 @@ import {
   evaluateSliceQuizPreview,
 } from '../lib/phytory-spec-tickets-flow.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { getSpecWorkflowCopy } from '../lib/canvas-specialty-i18n.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { SpecExecutionBar } from './PhytoryExecutionPanel.tsx';
-
-const SPEC_STATE_LABELS: Record<string, string> = {
-  draft: '草稿 draft',
-  locked: '已冻结 locked',
-  completed: '已完成 completed',
-  superseded: '已取代 superseded',
-};
-
-const SLICE_PATTERN_LABELS: Record<SlicePattern, string> = {
-  vertical: 'vertical · 垂直切片',
-  expand: 'expand · 扩展兼容',
-  migrate: 'migrate · 并行迁移',
-  contract: 'contract · 收缩清理',
-};
 
 export function SpecRegionHeader({
   region,
@@ -54,6 +41,9 @@ export function SpecRegionHeader({
   onToggleQuiz: () => void;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const specCopy = getSpecWorkflowCopy(locale);
+  const copy = specCopy.tickets;
   const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodes = useWorkbench((state) => state.nodes);
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodes.find((n) => n.id === region.regionId)?.data.archived);
@@ -63,7 +53,7 @@ export function SpecRegionHeader({
   const notify = useWorkbench((state) => state.notify);
 
   const specState = region.specState ?? 'draft';
-  const stateLabel = SPEC_STATE_LABELS[specState] ?? specState;
+  const stateLabel = specCopy.specStateLabels[specState] ?? specState;
 
   const handleLaunchImplementSpec = () => {
     if (readOnly) return;
@@ -106,7 +96,7 @@ export function SpecRegionHeader({
         );
       }
       addProvenanceEdge(region.regionId, nextId);
-      notify('success', `已为规格「${region.title}」创建 /implement-spec 顺序推进入口（当前前沿 ${frontierSlices.length} 项）`);
+      notify('success', copy.notifyImplementAll(region.title, frontierSlices.length));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     }
@@ -123,13 +113,13 @@ export function SpecRegionHeader({
           {stateLabel}
         </span>
         <span className="wb-work-chip wb-work-chip--neutral">
-          切片 {region.resolvedCount}/{region.totalCount}
+          {copy.overviewSlices(region.resolvedCount, region.totalCount)}
         </span>
         <span
           className={`wb-work-chip ${region.frontierCount > 0 ? 'wb-work-chip--frontier wb-wf-frontier-highlight' : 'wb-work-chip--neutral'}`}
           data-spec-frontier-badge="overview"
         >
-          前沿 {region.frontierCount}
+          {copy.overviewFrontier(region.frontierCount)}
         </span>
       </div>
     );
@@ -151,24 +141,24 @@ export function SpecRegionHeader({
         </span>
         {region.partialSpec ? (
           <span className="wb-work-chip wb-work-chip--neutral" data-spec-partial-badge="">
-            局部规格 · 未决项见 Out of Scope
+            {copy.partialSpecBadge}
           </span>
         ) : null}
         {region.verificationSeam ? (
           <span className="wb-spec-seam-summary" data-spec-verification-seam="">
-            <strong>验证接缝：</strong>
+            <strong>{copy.seamPrefix}</strong>
             {region.verificationSeam}
           </span>
         ) : null}
         <span className="wb-work-chip wb-work-chip--neutral">
-          完成 {region.resolvedCount}/{region.totalCount}
+          {copy.completedCount(region.resolvedCount, region.totalCount)}
         </span>
         <span
           className={`wb-work-chip ${region.frontierCount > 0 ? 'wb-work-chip--frontier wb-wf-frontier-highlight' : 'wb-work-chip--neutral'}`}
           data-spec-frontier-badge="work"
           data-spec-frontier-count={String(region.frontierCount)}
         >
-          前沿 {region.frontierCount}
+          {copy.overviewFrontier(region.frontierCount)}
         </span>
 
         {!readOnly && specState === 'locked' ? (
@@ -183,7 +173,7 @@ export function SpecRegionHeader({
                 onToggleQuiz();
               }}
             >
-              {quizOpen ? '收起 /to-tickets 草案' : '/to-tickets 拆解切片'}
+              {quizOpen ? copy.hideQuizBtn : copy.openQuizBtn}
             </button>
             {region.totalCount > 0 ? (
               <button
@@ -195,7 +185,7 @@ export function SpecRegionHeader({
                   handleLaunchImplementSpec();
                 }}
               >
-                /implement-spec 整框推进
+                {copy.implementAllBtn}
               </button>
             ) : null}
           </span>
@@ -216,6 +206,9 @@ export function SpecRegionWorkflowPanel({
   onCloseQuiz: () => void;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const specCopy = getSpecWorkflowCopy(locale);
+  const copy = specCopy.tickets;
   const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
@@ -234,7 +227,7 @@ export function SpecRegionWorkflowPanel({
 
   // Single-round Verification Seam lock state
   const [seamText, setSeamText] = useState(
-    region.verificationSeam || '围绕最高层公开接口（宿主真源路由与 1440×900 浏览器画布）端到端验收外部行为。',
+    region.verificationSeam || copy.defaultSeamText,
   );
   const [seamNotes, setSeamNotes] = useState('');
   const [locking, setLocking] = useState(false);
@@ -242,7 +235,7 @@ export function SpecRegionWorkflowPanel({
   // Inline `/to-tickets` Quiz state (zero disk write before confirm)
   const [planMode, setPlanMode] = useState<SlicePlanMode>('vertical');
   const [drafts, setDrafts] = useState<SliceDraftInput[]>(() =>
-    buildDefaultVerticalSliceDrafts(region.title, region.verificationSeam),
+    buildDefaultVerticalSliceDrafts(region.title, region.verificationSeam, locale),
   );
   const [previewCount, setPreviewCount] = useState<number | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -297,7 +290,7 @@ export function SpecRegionWorkflowPanel({
         notify('error', outcome.conflict ? '磁盘规格文件已外部修改，请在下方选择采用磁盘版本或覆盖写回' : outcome.error);
         return;
       }
-      notify('success', `验证接缝已确认，规格 ${outcome.value.spec.id} 已从 draft 冻结为 locked。`);
+      notify('success', copy.notifyLocked(outcome.value.spec.id));
     } finally {
       setLocking(false);
     }
@@ -309,8 +302,8 @@ export function SpecRegionWorkflowPanel({
     setPreviewCount(null);
     setDrafts(
       nextMode === 'wide-refactor'
-        ? buildDefaultWideRefactorSliceDrafts(region.title)
-        : buildDefaultVerticalSliceDrafts(region.title, region.verificationSeam),
+        ? buildDefaultWideRefactorSliceDrafts(region.title, locale)
+        : buildDefaultVerticalSliceDrafts(region.title, region.verificationSeam, locale),
     );
   };
 
@@ -326,8 +319,8 @@ export function SpecRegionWorkflowPanel({
       ...prev,
       {
         draftKey: nextKey,
-        title: `执行切片 ${nextIdx}`,
-        delivery: '端到端可验证交付',
+        title: copy.newSliceTitle(nextIdx),
+        delivery: copy.newSliceDelivery,
         slicePattern: planMode === 'wide-refactor' ? 'migrate' : 'vertical',
         blockedByDraftKeys: [],
       },
@@ -371,7 +364,7 @@ export function SpecRegionWorkflowPanel({
         slices: drafts,
       });
       setPreviewCount(res.quiz.orderedSlices.length);
-      notify('info', `已完成 ${res.quiz.orderedSlices.length} 张切片草案预检（零写盘），请确认后点击拍板落盘。`);
+      notify('info', copy.notifyPreviewed(res.quiz.orderedSlices.length));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       setServerError(msg);
@@ -427,7 +420,7 @@ export function SpecRegionWorkflowPanel({
       onCloseQuiz();
       notify(
         'success',
-        `Quiz 拍板完成：两阶段原子落盘 ${res.slices.length} 张执行切片与 ${res.phase2Edges.length} 条阻塞边（前沿 ${res.snapshot.frontierIds.length}）。`,
+        copy.notifyCommitted(res.slices.length, res.phase2Edges.length, res.snapshot.frontierIds.length),
       );
     } finally {
       setCommitting(false);
@@ -470,14 +463,14 @@ export function SpecRegionWorkflowPanel({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="wb-spec-panel-head">
-          <strong>锁稿前唯一一轮确认 · 最高层验证接缝（Verification Seam）</strong>
+          <strong>{copy.seamLockHeading}</strong>
           <span className="wb-work-chip wb-work-chip--attention">draft → locked</span>
         </div>
         <p className="wb-spec-panel-hint">
-          /to-spec 不重新采访需求，只在锁稿前确认最高层公开验收边界。确认后规格立即冻结为 locked，并更新源地图指针。
+          {copy.seamLockHint}
         </p>
         <label className="wb-spec-field">
-          <span>最高层验证接缝</span>
+          <span>{copy.seamFieldLabel}</span>
           <textarea
             rows={2}
             className="wb-spec-textarea"
@@ -487,12 +480,12 @@ export function SpecRegionWorkflowPanel({
           />
         </label>
         <label className="wb-spec-field">
-          <span>补充验收边界说明（可选）</span>
+          <span>{copy.seamNotesLabel}</span>
           <input
             type="text"
             className="wb-spec-input"
             value={seamNotes}
-            placeholder="例如：该接缝能捕获什么、明确不测哪些内部细节"
+            placeholder={copy.seamNotesPlaceholder}
             data-spec-seam-notes={region.slug}
             onChange={(event) => setSeamNotes(event.target.value)}
           />
@@ -507,7 +500,7 @@ export function SpecRegionWorkflowPanel({
             disabled={locking || !seamText.trim()}
             onClick={() => void handleConfirmLock()}
           >
-            {locking ? '锁稿中…' : '确认验证接缝并冻结规格'}
+            {locking ? copy.locking : copy.confirmLockBtn}
           </button>
         </div>
       </section>
@@ -523,14 +516,14 @@ export function SpecRegionWorkflowPanel({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="wb-spec-panel-head">
-          <strong>/to-tickets · 内联编号切片草案 Quiz（拍板前绝不写盘）</strong>
+          <strong>{copy.quizHeading}</strong>
           <button type="button" className="wb-link-btn" onClick={onCloseQuiz}>
-            收起
+            {copy.collapse}
           </button>
         </div>
         {renderSpecConflictBanner()}
 
-        <div className="wb-quiz-mode-row" role="radiogroup" aria-label="切片切分模式">
+        <div className="wb-quiz-mode-row" role="radiogroup" aria-label={copy.planModeAria}>
           <button
             type="button"
             className={`wb-work-mini-btn${planMode === 'vertical' ? ' is-active-mode' : ''}`}
@@ -538,7 +531,7 @@ export function SpecRegionWorkflowPanel({
             aria-pressed={planMode === 'vertical'}
             onClick={() => switchPlanMode('vertical')}
           >
-            常规垂直切片（vertical）
+            {copy.modeVertical}
           </button>
           <button
             type="button"
@@ -547,7 +540,7 @@ export function SpecRegionWorkflowPanel({
             aria-pressed={planMode === 'wide-refactor'}
             onClick={() => switchPlanMode('wide-refactor')}
           >
-            宽重构（expand → migrate → contract）
+            {copy.modeWideRefactor}
           </button>
           <button
             type="button"
@@ -555,7 +548,7 @@ export function SpecRegionWorkflowPanel({
             data-quiz-add-slice=""
             onClick={addDraftRow}
           >
-            + 新增切片
+            {copy.addSliceBtn}
           </button>
         </div>
 
@@ -574,20 +567,20 @@ export function SpecRegionWorkflowPanel({
                   <code className="wb-quiz-key">{slice.draftKey}</code>
                   {layer !== null && layer !== undefined ? (
                     <span className="wb-work-chip wb-work-chip--neutral" data-quiz-slice-layer={String(layer)}>
-                      拓扑层 {layer}
+                      {copy.topoLayer(layer)}
                     </span>
                   ) : null}
                   <select
                     className="wb-wf-type-select"
                     value={slice.slicePattern}
-                    aria-label={`切片 ${slice.draftKey} 切分模式`}
+                    aria-label={copy.slicePatternAria(slice.draftKey)}
                     data-quiz-pattern-select={slice.draftKey}
                     disabled={planMode === 'vertical'}
                     onChange={(event) => updateDraft(index, { slicePattern: event.target.value as SlicePattern })}
                   >
                     {SLICE_PATTERNS.map((pattern) => (
                       <option key={pattern} value={pattern}>
-                        {SLICE_PATTERN_LABELS[pattern]}
+                        {specCopy.slicePatternLabels[pattern]}
                       </option>
                     ))}
                   </select>
@@ -597,7 +590,7 @@ export function SpecRegionWorkflowPanel({
                       className="wb-link-btn"
                       onClick={() => removeDraftRow(slice.draftKey)}
                     >
-                      删除
+                      {copy.deleteBtn}
                     </button>
                   ) : null}
                 </div>
@@ -605,7 +598,7 @@ export function SpecRegionWorkflowPanel({
                   type="text"
                   className="wb-spec-input"
                   value={slice.title}
-                  aria-label={`切片 ${slice.draftKey} 标题`}
+                  aria-label={copy.sliceTitleAria(slice.draftKey)}
                   data-quiz-title-input={slice.draftKey}
                   onChange={(event) => updateDraft(index, { title: event.target.value })}
                 />
@@ -613,13 +606,13 @@ export function SpecRegionWorkflowPanel({
                   type="text"
                   className="wb-spec-input"
                   value={slice.delivery}
-                  aria-label={`切片 ${slice.draftKey} 端到端交付`}
+                  aria-label={copy.sliceDeliveryAria(slice.draftKey)}
                   data-quiz-delivery-input={slice.draftKey}
                   onChange={(event) => updateDraft(index, { delivery: event.target.value })}
                 />
                 {otherKeys.length > 0 ? (
                   <div className="wb-quiz-blockers-row">
-                    <span className="wb-quiz-blockers-label">前置阻塞：</span>
+                    <span className="wb-quiz-blockers-label">{copy.blockersLabel}</span>
                     {otherKeys.map((other) => {
                       const checked = slice.blockedByDraftKeys.includes(other.draftKey);
                       return (
@@ -647,8 +640,7 @@ export function SpecRegionWorkflowPanel({
           </div>
         ) : (
           <div className="wb-quiz-ready-note" data-quiz-valid-summary="">
-            拓扑校验通过：共 {quizValidation.orderedSlices.length} 张执行切片，{quizValidation.maxLayer + 1} 个拓扑层（将强制写入 state: open、claimed_by: null，零接诊标签）。
-            {previewCount !== null ? ` 已完成服务端零写盘预检（${previewCount} 张）。` : ''}
+            {copy.validSummary(quizValidation.orderedSlices.length, quizValidation.maxLayer + 1, previewCount)}
           </div>
         )}
 
@@ -663,7 +655,7 @@ export function SpecRegionWorkflowPanel({
             disabled={previewBusy || !quizValidation.ok}
             onClick={() => void handleServerPreview()}
           >
-            {previewBusy ? '预检中…' : '服务端预检（零写盘）'}
+            {previewBusy ? copy.previewing : copy.previewBtn}
           </button>
           <button
             type="button"
@@ -672,7 +664,7 @@ export function SpecRegionWorkflowPanel({
             disabled={committing || !quizValidation.ok}
             onClick={() => void handleCommitQuiz()}
           >
-            {committing ? '两阶段落盘中…' : '拍板确认并两阶段落盘'}
+            {committing ? copy.committing : copy.commitBtn}
           </button>
         </div>
       </section>

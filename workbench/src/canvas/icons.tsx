@@ -16,6 +16,7 @@ export type IconName =
   | 'sticky'
   | 'paperclip'
   | 'file'
+  | 'folder'
   | 'book'
   | 'cube'
   | 'database'
@@ -48,7 +49,8 @@ export type IconName =
   | 'sliders'
   | 'lock'
   | 'unlock'
-  | 'edit';
+  | 'edit'
+  | 'info';
 
 const PATHS: Record<IconName, string[]> = {
   'chevron-up': ['M3.5 10l4.5-4.5L12.5 10'],
@@ -65,6 +67,7 @@ const PATHS: Record<IconName, string[]> = {
   sticky: ['M3 3h10v7l-3 3H3z', 'M10 10h3', 'M5 6h6', 'M5 8.5h4'],
   paperclip: ['M11.5 7.5l-4.8 4.8a2.6 2.6 0 01-3.7-3.7l5.2-5.2a1.8 1.8 0 012.6 2.6L6 10.7a1 1 0 01-1.4-1.4l4.6-4.6'],
   file: ['M4 2.5h5l3 3v8H4z', 'M9 2.5v3h3', 'M6 8h4', 'M6 10.5h4'],
+  folder: ['M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.35 1.5h4.65a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z'],
   book: ['M3 3.5h4.5A1.5 1.5 0 019 5v8a1.2 1.2 0 00-1.2-1.2H3z', 'M13 3.5H8.5A1.5 1.5 0 007 5v8a1.2 1.2 0 011.2-1.2H13z'],
   cube: ['M8 1.8L13.5 4.9v6.2L8 14.2 2.5 11.1V4.9z', 'M2.5 4.9L8 8l5.5-3.1', 'M8 8v6.2'],
   database: ['M3 4.2C3 3 5.2 2 8 2s5 1 5 2.2S10.8 6.4 8 6.4 3 5.4 3 4.2z', 'M3 4.2v7.6C3 13 5.2 14 8 14s5-1 5-2.2V4.2', 'M3 8c0 1.2 2.2 2.2 5 2.2s5-1 5-2.2'],
@@ -89,6 +92,7 @@ const PATHS: Record<IconName, string[]> = {
   crop: ['M4.5 2.5v9h9', 'M2.5 4.5h9v9'],
   scale: ['M8 2.5v11', 'M4.5 13.5h7', 'M3 5.5h10', 'M3.5 5.5L2 9.5h3z', 'M12.5 5.5L11 9.5h3z'],
   help: ['M6.1 5.8a2 2 0 113.3 1.4c-.7.6-1.4 1.1-1.4 2.1', 'M8 12.2v.2'],
+  info: ['M8 2.2a5.8 5.8 0 100 11.6 5.8 5.8 0 000-11.6z', 'M8 7.3v3.5', 'M8 5.2v.2'],
   triage: [
     'M5.8 2.2h4.4v2H5.8z',
     'M5.8 3.2H4a1 1 0 00-1 1v9.1a1 1 0 001 1h8a1 1 0 001-1V4.2a1 1 0 00-1-1h-1.8',

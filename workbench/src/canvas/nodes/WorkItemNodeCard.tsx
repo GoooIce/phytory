@@ -13,6 +13,7 @@ import { computeLineDiff } from '../../lib/phytory-writeback.ts';
 import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import type { WorkbenchNode } from '../../lib/model.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
+import { getWorkItemCardCopy } from '../../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../../store.ts';
 import { Icon } from '../icons.tsx';
 import { NodePorts } from '../NodePorts.tsx';
@@ -22,75 +23,42 @@ import { PhytorySliceControls } from '../PhytorySliceControls.tsx';
 import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 
-const KIND_LABELS: Record<string, string> = {
-  effort: '探索地图',
-  decision: '决策票',
-  triage: '接诊单',
-  spec: '规格',
-  slice: '执行切片',
-  diagnostic: '故障诊断环',
-};
-
-const ARTIFACT_CATEGORY_LABELS: Record<string, string> = {
-  deliveries: '交付摘要',
-  retros: '复盘提案',
-  wizards: '人工向导',
-  handoffs: '上下文指针',
-  packs: '领域成品',
-};
-
-const STATE_LABELS: Record<string, string> = {
-  open: '开放',
-  resolved: '已决',
-  out_of_scope: '超出范围',
-  'needs-triage': '待接诊',
-  'needs-info': '待补充信息',
-  'ready-for-agent': '待代理执行',
-  'ready-for-human': '待人工处理',
-  wontfix: '不纳入',
-  draft: '草稿',
-  locked: '已冻结',
-  completed: '已完成',
-  superseded: '已被取代',
-  in_progress: '执行中',
-  verifying: '校验中',
-  done: '已完成',
-  cancelled: '已取消',
-};
-
-function resolveStatusBadge(props: NonNullable<WorkbenchCardProps['data']['workItemProjection']>): {
+function resolveStatusBadge(
+  props: NonNullable<WorkbenchCardProps['data']['workItemProjection']>,
+  copy: ReturnType<typeof getWorkItemCardCopy>,
+): {
   label: string;
   tone: 'frontier' | 'blocked' | 'attention' | 'recoverable' | 'done' | 'running' | 'neutral';
   overviewStatus: OverviewStatusTone;
 } {
   const { item, blockers, isFrontier, isAttention, activeLease, isRecoverable } = props;
   if (isAttention) {
-    if (item.pauseReason === 'retry_fuse') return { label: '2 轮熔断 · 待介入', tone: 'attention', overviewStatus: 'failed' };
-    if (item.pauseReason === 'merge_conflict') return { label: '合入冲突 · 待处理', tone: 'attention', overviewStatus: 'failed' };
-    if (item.pauseReason === 'awaiting_user_skill') return { label: '待人工触发技能', tone: 'attention', overviewStatus: 'waiting' };
-    if (item.brakeStage === 'brake3') return { label: '刹车 3 · 待签收', tone: 'attention', overviewStatus: 'waiting' };
+    if (item.pauseReason === 'retry_fuse') return { label: copy.status.retryFuse, tone: 'attention', overviewStatus: 'failed' };
+    if (item.pauseReason === 'merge_conflict') return { label: copy.status.mergeConflict, tone: 'attention', overviewStatus: 'failed' };
+    if (item.pauseReason === 'awaiting_user_skill') return { label: copy.status.awaitingUserSkill, tone: 'attention', overviewStatus: 'waiting' };
+    if (item.brakeStage === 'brake3') return { label: copy.status.brake3, tone: 'attention', overviewStatus: 'waiting' };
     if (item.kind === 'diagnostic' && !item.redReproRecorded) {
-      return { label: '阶段 1 · 待录变红复现', tone: 'attention', overviewStatus: 'failed' };
+      return { label: copy.status.diagRedMissing, tone: 'attention', overviewStatus: 'failed' };
     }
-    return { label: '待人工介入', tone: 'attention', overviewStatus: 'waiting' };
+    return { label: copy.status.needsAttention, tone: 'attention', overviewStatus: 'waiting' };
   }
   if (isRecoverable) {
-    return { label: '锁已回收 · 可恢复重跑', tone: 'recoverable', overviewStatus: 'stale' };
+    return { label: copy.status.recoverable, tone: 'recoverable', overviewStatus: 'stale' };
   }
   if (activeLease) {
-    return { label: '执行租约运行中', tone: 'running', overviewStatus: 'running' };
+    return { label: copy.status.runningLease, tone: 'running', overviewStatus: 'running' };
   }
   if (item.state === 'resolved' || item.state === 'done' || item.state === 'completed') {
-    return { label: STATE_LABELS[item.state] ?? item.state, tone: 'done', overviewStatus: 'done' };
+    return { label: copy.stateLabels[item.state] ?? item.state, tone: 'done', overviewStatus: 'done' };
   }
   if (isFrontier) {
-    return { label: '前沿 Frontier', tone: 'frontier', overviewStatus: 'running' };
+    return { label: copy.status.frontier, tone: 'frontier', overviewStatus: 'running' };
   }
   if (blockers.length > 0) {
-    return { label: `阻塞 blocked (${blockers.length})`, tone: 'blocked', overviewStatus: 'pending' };
+    return { label: copy.status.blocked(blockers.length), tone: 'blocked', overviewStatus: 'pending' };
   }
   return {
-    label: STATE_LABELS[item.state] ?? item.state,
+    label: copy.stateLabels[item.state] ?? item.state,
     tone: 'neutral',
     overviewStatus: item.state === 'in_progress' || item.state === 'verifying' ? 'running' : 'none',
   };
@@ -107,6 +75,8 @@ function summarizeBody(body: string): string {
 
 export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getWorkItemCardCopy(locale);
   const storeReadOnly = useWorkbench((state) => state.readOnly);
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
@@ -165,7 +135,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
     const handleOpenExternal = async () => {
       if (!canMutate) return;
       if (!phytoryWorkspaceId) {
-        notify('error', '未绑定本地工作区，无法定位文件路径');
+        notify('error', copy.parseError.noWorkspace);
         return;
       }
       setOpeningExternal(true);
@@ -174,8 +144,8 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
         notify(
           'info',
           res.opened
-            ? `已请求外部编辑器打开：${res.relativePath}`
-            : `请使用外部编辑器打开修复：${res.absolutePath ?? res.relativePath}`,
+            ? copy.parseError.openedExternal(res.relativePath)
+            : copy.parseError.openExternalHint(res.absolutePath ?? res.relativePath),
         );
       } catch (error) {
         notify('error', error instanceof Error ? error.message : String(error));
@@ -200,22 +170,22 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
           <OverviewCardShell
             icon="alert"
             tone="workflow"
-            title={`解析异常：${err.fileName}`}
-            summary={`第 ${err.line} 行 · ${err.message}`}
+            title={copy.parseError.overviewTitle(err.fileName)}
+            summary={copy.parseError.overviewSummary(err.line, err.message)}
             status="failed"
-            statusLabel="Frontmatter 解析异常"
+            statusLabel={copy.parseError.overviewStatusLabel}
           />
         ) : (
           <div className="wb-work-card">
             <header className="wb-work-card-head drag-handle">
-              <span className="wb-work-chip wb-work-chip--attention">解析异常 · 只读</span>
+              <span className="wb-work-chip wb-work-chip--attention">{copy.parseError.badge}</span>
               <span className="wb-work-id" title={err.relativePath}>{err.fileName}</span>
             </header>
             <h3 className="wb-work-title" data-parse-error-location="">
-              第 {err.line} 行：{err.message}
+              {copy.parseError.locationHeading(err.line, err.message)}
             </h3>
             <p className="wb-work-body">
-              原磁盘文件保持未改动（<code>{err.relativePath}</code>）。请在外部编辑器修复 YAML Frontmatter，保存后画布会自动恢复正常投影。
+              {copy.parseError.bodyBefore}<code>{err.relativePath}</code>{copy.parseError.bodyAfter}
             </p>
             {err.rawPreview ? <pre className="wb-work-error-preview">{err.rawPreview.slice(0, 260)}</pre> : null}
             {canMutate ? (
@@ -230,7 +200,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     void handleOpenExternal();
                   }}
                 >
-                  {openingExternal ? '打开中…' : '在外部编辑器打开'}
+                  {openingExternal ? copy.parseError.opening : copy.parseError.openBtn}
                 </button>
               </div>
             ) : null}
@@ -244,15 +214,15 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   if (!projection) return null;
 
   const { item, blockers, isFrontier, isAttention, activeLease, isRecoverable, linkedArtifacts } = projection;
-  const status = resolveStatusBadge(projection);
-  const kindLabel = KIND_LABELS[item.kind] ?? item.kind;
+  const status = resolveStatusBadge(projection, copy);
+  const kindLabel = copy.kindLabels[item.kind] ?? item.kind;
   const packIds = Object.keys(item.extensions ?? {});
   const bodySummary = summarizeBody(item.body);
   const validStates = getValidWorkItemStates(item.kind);
 
   const handleStateChange = async (nextState: WorkItemState) => {
     if (readOnly || nextState === item.state) return;
-    const overrideCheck = evaluateManualTriageStateOverride(item, nextState);
+    const overrideCheck = evaluateManualTriageStateOverride(item, nextState, locale);
     setSaving(true);
     const result = await updateWorkItemTruth(
       item.id,
@@ -266,7 +236,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
         notify('info', overrideCheck.message);
       } else {
         setMissingBriefHint(null);
-        notify('info', `已将 ${item.id} 状态切换为「${STATE_LABELS[nextState] ?? nextState}」`);
+        notify('info', copy.card.notifyStateChanged(item.id, copy.stateLabels[nextState] ?? nextState));
       }
     }
   };
@@ -282,7 +252,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
     );
     setSaving(false);
     if (result.ok) {
-      notify('info', nextClaim ? `已认领 ${item.id}` : `已释放 ${item.id} 的认领归属`);
+      notify('info', nextClaim ? copy.card.notifyClaimed(item.id) : copy.card.notifyUnclaimed(item.id));
     }
   };
 
@@ -323,7 +293,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-node-tier={tier}
       role="group"
       tabIndex={0}
-      aria-label={`${kindLabel} ${item.id}：${item.title}`}
+      aria-label={copy.card.ariaLabel(kindLabel, item.id, item.title)}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -342,9 +312,9 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
           icon="layers"
           tone="workflow"
           title={`${item.id} · ${item.title}`}
-          summary={`${kindLabel} · ${conflict ? '冲突待决' : status.label}${item.claimedBy ? ` · 认领：${item.claimedBy}` : ''}`}
+          summary={`${kindLabel} · ${conflict ? copy.status.conflict : status.label}${item.claimedBy ? copy.card.overviewClaimedSuffix(item.claimedBy) : ''}`}
           status={conflict ? 'failed' : status.overviewStatus}
-          statusLabel={conflict ? '冲突待决' : status.label}
+          statusLabel={conflict ? copy.status.conflict : status.label}
         />
       ) : (
         <div className="wb-work-card">
@@ -355,14 +325,14 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
               className={`wb-work-chip wb-work-chip--${conflict ? 'attention' : status.tone}`}
               data-work-status-chip=""
             >
-              {conflict ? '冲突待决' : status.label}
+              {conflict ? copy.status.conflict : status.label}
             </span>
             {capabilities.canToggleCollapse ? (
               <button
                 type="button"
                 className="wb-icon-btn nodrag"
-                aria-label={data.isCollapsed ? '展开工作项卡片' : '折叠工作项卡片'}
-                title={data.isCollapsed ? '展开' : '折叠'}
+                aria-label={data.isCollapsed ? copy.card.expandAria : copy.card.collapseAria}
+                title={data.isCollapsed ? copy.card.expandTitle : copy.card.collapseTitle}
                 onClick={(event) => {
                   event.stopPropagation();
                   if (!capabilities.canToggleCollapse) return;
@@ -376,9 +346,9 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
           {conflict ? (
             <section className="wb-work-conflict-panel nodrag nopan" data-work-conflict-panel={item.id}>
-              <div className="wb-work-conflict-title">检测到外部修改冲突，已保留你的画布编辑</div>
+              <div className="wb-work-conflict-title">{copy.card.conflictTitle}</div>
               <p className="wb-work-conflict-desc">
-                磁盘文件 <code>{conflict.relativePath}</code> 在你编辑期间已被外部改写。请选择采用磁盘最新内容，或用当前画布编辑覆盖磁盘。
+                {copy.card.conflictDescBefore}<code>{conflict.relativePath}</code>{copy.card.conflictDescAfter}
               </p>
               <div className="wb-work-conflict-actions">
                 {canMutate ? (
@@ -393,7 +363,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         void handleConflictAction('adopt-disk');
                       }}
                     >
-                      采用磁盘最新
+                      {copy.card.adoptDisk}
                     </button>
                     <button
                       type="button"
@@ -405,7 +375,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         void handleConflictAction('overwrite-local');
                       }}
                     >
-                      保留当前编辑覆盖
+                      {copy.card.overwriteLocal}
                     </button>
                   </>
                 ) : null}
@@ -418,20 +388,20 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     setShowDiff((prev) => !prev);
                   }}
                 >
-                  {showDiff ? '收起差异' : '查看差异'}
+                  {showDiff ? copy.card.hideDiff : copy.card.showDiff}
                 </button>
               </div>
               {showDiff ? (
                 <div className="wb-work-conflict-diff" data-conflict-diff="">
                   {conflict.diskTitle !== conflict.localTitle ? (
                     <div className="wb-work-diff-title">
-                      <div className="wb-diff-line wb-diff-line--removed">- 标题（磁盘）：{conflict.diskTitle}</div>
-                      <div className="wb-diff-line wb-diff-line--added">+ 标题（本地）：{conflict.localTitle}</div>
+                      <div className="wb-diff-line wb-diff-line--removed">{copy.card.diffDiskTitle(conflict.diskTitle)}</div>
+                      <div className="wb-diff-line wb-diff-line--added">{copy.card.diffLocalTitle(conflict.localTitle)}</div>
                     </div>
                   ) : null}
                   <div className="wb-work-diff-body">
                     {diffLines.length === 0 ? (
-                      <div className="wb-diff-line wb-diff-line--same">正文内容一致</div>
+                      <div className="wb-diff-line wb-diff-line--same">{copy.card.diffSameBody}</div>
                     ) : (
                       diffLines.map((line, index) => (
                         <div key={`${line.kind}-${index}`} className={`wb-diff-line wb-diff-line--${line.kind}`}>
@@ -454,7 +424,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
               useWorkbench.getState().select(id);
               emitOpenDrawer({ nodeId: id, tab: 'content' });
             }}
-            title="双击在右侧抽屉查看与编辑"
+            title={copy.card.titleDoubleClickHint}
           >
             {item.title}
           </h3>
@@ -473,7 +443,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     className="wb-work-state-select"
                     value={item.state}
                     data-work-state-select={item.id}
-                    aria-label="切换工作项状态"
+                    aria-label={copy.card.stateSelectAria}
                     disabled={saving}
                     onClick={(event) => event.stopPropagation()}
                     onChange={(event) => {
@@ -482,7 +452,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   >
                     {validStates.map((st) => (
                       <option key={st} value={st}>
-                        {STATE_LABELS[st] ?? st}
+                        {copy.stateLabels[st] ?? st}
                       </option>
                     ))}
                   </select>
@@ -496,7 +466,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       void handleToggleClaim();
                     }}
                   >
-                    {item.claimedBy ? '取消认领' : '认领'}
+                    {item.claimedBy ? copy.card.unclaim : copy.card.claim}
                   </button>
                   <button
                     type="button"
@@ -508,7 +478,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       emitOpenDrawer({ nodeId: id, tab: 'content' });
                     }}
                   >
-                    详情
+                    {copy.card.details}
                   </button>
                 </div>
               ) : null}
@@ -516,35 +486,35 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
               {item.kind === 'diagnostic' ? (
                 <div className="wb-work-meta-row" style={{ marginTop: 6 }}>
                   <span className="wb-work-meta-pill" data-diagnostic-stage-summary="">
-                    诊断阶段：{item.redReproRecorded ? '已录变红复现（详情抽屉推进）' : '待录变红复现'}
+                    {copy.card.diagStageSummary(Boolean(item.redReproRecorded))}
                   </span>
                 </div>
               ) : null}
 
               <div className="wb-work-meta-row">
-                <span className="wb-work-meta-pill" title="磁盘真源路径（拖拽坐标不会改动此文件）">
+                <span className="wb-work-meta-pill" title={copy.card.diskTruthTooltip}>
                   {item.relativePath.replace(/^\.phytory\/work\//, '')}
                 </span>
                 {item.claimedBy ? (
                   <span className="wb-work-meta-pill wb-work-meta-pill--claim" data-work-claimed-by={item.claimedBy}>
-                    认领：{item.claimedBy}
+                    {copy.card.claimedPill(item.claimedBy)}
                   </span>
                 ) : null}
                 {activeLease ? (
                   <span className="wb-work-meta-pill wb-work-meta-pill--lease" data-work-active-lease={activeLease.runId}>
-                    租约：{activeLease.runId}
+                    {copy.card.leasePill(activeLease.runId)}
                   </span>
                 ) : null}
                 {packIds.map((packId) => (
                   <span key={packId} className="wb-work-meta-pill wb-work-meta-pill--pack" data-work-ext-pack={packId}>
-                    扩展：{packId}
+                    {copy.card.extPackPill(packId)}
                   </span>
                 ))}
               </div>
 
               {blockers.length > 0 ? (
                 <div className="wb-work-blockers" data-work-blockers={blockers.join(',')}>
-                  前置未结案：{blockers.join('、')}
+                  {copy.card.blockersPrefix}{blockers.join(copy.card.blockersSep)}
                 </div>
               ) : null}
 
@@ -572,7 +542,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 <div className="wb-work-artifacts nodrag" data-work-artifacts="">
                   {linkedArtifacts.map((art) => (
                     <span key={art.id} className="wb-work-artifact-chip">
-                      <span>{ARTIFACT_CATEGORY_LABELS[art.category] ?? art.category} · {art.title}</span>
+                      <span>{copy.artifactCategoryLabels[art.category] ?? art.category} · {art.title}</span>
                       {canMutate ? (
                         <button
                           type="button"
@@ -582,10 +552,10 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                             event.stopPropagation();
                             if (!canMutate) return;
                             pinArtifactToCanvas(art, id);
-                            notify('info', `已将「${art.title}」钉到画布视图`);
+                            notify('info', copy.card.notifyPinned(art.title));
                           }}
                         >
-                          钉到画布
+                          {copy.card.pinToCanvas}
                         </button>
                       ) : null}
                     </span>

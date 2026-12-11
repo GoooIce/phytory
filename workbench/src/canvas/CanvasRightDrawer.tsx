@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type Keyboa
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { ensureGuardedProvenanceEdge } from '../lib/phytory-draft-spawn.ts';
-import { preferredScrollBehavior, resolveTablistArrowTarget } from '../lib/a11y.ts';
+import { writeClipboardText } from '../lib/browser-compat.ts';
+import { classifyTurnError, getCanvasCopy } from '../lib/canvas-i18n.ts';
+import { getWorkItemCardCopy } from '../lib/canvas-specialty-i18n.ts';
+import { Icon } from './icons.tsx';
+import { preferredScrollBehavior, resolveTablistArrowTarget, shouldDismissInspectorOnEscape } from '../lib/a11y.ts';
 import { InspectorPanel } from '../evidence/InspectorPanel.tsx';
 import { CanvasExecutionPanel } from './CanvasExecutionPanel.tsx';
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
@@ -22,7 +26,9 @@ import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
 import { SafeMarkdownView, type MarkdownCitationContext } from './materials/SafeMarkdownView.tsx';
+import { ResearchAnswerExcerpt } from './ResearchAnswerExcerpt.tsx';
 import { navigateInlineCitation } from './InlineCitationText.tsx';
+import { shortModelDisplayName } from '../lib/execution-channel.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import {
@@ -103,6 +109,7 @@ export function CanvasRightDrawer({
   focusAnchorId,
   focusAnchorNonce,
   width = 380,
+  overlay = false,
   onWidthChange,
   onToggleExpand,
   onClose,
@@ -114,6 +121,7 @@ export function CanvasRightDrawer({
   focusAnchorId?: string;
   focusAnchorNonce?: number;
   width?: number;
+  overlay?: boolean;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
   onClose: () => void;
@@ -121,6 +129,7 @@ export function CanvasRightDrawer({
 }) {
   const expanded = width >= 560;
   const [resizing, setResizing] = useState(false);
+  const drawerAsideRef = useRef<HTMLElement>(null);
   const driftSectionRef = useRef<HTMLElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
   const projectId = useWorkbench(state => state.projectId);
@@ -131,6 +140,19 @@ export function CanvasRightDrawer({
   const projectRecovery = useWorkbench(state => state.projectRecovery);
   const tutorialActive = useWorkbench(state => state.tutorialActive);
   const locale = useWorkbench(state => state.locale);
+  const copy = useMemo(() => getCanvasCopy(locale), [locale]);
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    setCopiedAnswer(false);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, [node.id]);
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+  }, []);
   const notify = useWorkbench(state => state.notify);
   const focusNode = useWorkbench(state => state.focusNode);
   const select = useWorkbench(state => state.select);
@@ -291,6 +313,30 @@ export function CanvasRightDrawer({
     target?.scrollIntoView?.({ behavior: preferredScrollBehavior(), block: 'center' });
   }, [focusAnchorId, focusAnchorNonce, node.id, tab]);
 
+  // Escape closes CanvasRightDrawer across all viewports (yielding to IME, inputs, modals, and topmost overlays).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const rootNode = drawerAsideRef.current?.getRootNode();
+      const queryRoot = rootNode && 'querySelector' in rootNode
+        ? (rootNode as ShadowRoot | Document)
+        : null;
+      const modalState = useWorkbench.getState();
+      const hasOpenOverlay = modalState.menu !== null
+        || modalState.deleteBoundaryConfirm !== null
+        || modalState.workItemDeleteConfirm !== null
+        || modalState.promotionPrompt !== null
+        || modalState.triageCreatePromptOpen
+        || modalState.confirmRequest !== null
+        || usePhytoryCollabUi.getState().wizardTarget !== null;
+      if (!shouldDismissInspectorOnEscape(event, queryRoot, { hasOpenOverlay })) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
+
   const visibleDrawerTabs: RightDrawerTab[] = ['content'];
   if (hasQa) visibleDrawerTabs.push('qa');
   if (hasDelivery) visibleDrawerTabs.push('delivery');
@@ -315,25 +361,27 @@ export function CanvasRightDrawer({
 
   return (
     <aside
-      className={`wb-right-drawer nodrag nopan${expanded ? ' is-expanded' : ''}${resizing ? ' is-resizing' : ''}`}
+      ref={drawerAsideRef}
+      className={`wb-right-drawer nodrag nopan${expanded ? ' is-expanded' : ''}${resizing ? ' is-resizing' : ''}${overlay ? ' is-overlay' : ''}`}
       data-canvas-right-drawer=""
       data-drawer-node={node.id}
       data-drawer-expanded={expanded ? 'true' : 'false'}
-      style={{ flexBasis: width, width }}
-      aria-label="节点详情抽屉"
+      data-drawer-overlay={overlay ? 'true' : 'false'}
+      style={overlay ? undefined : { flexBasis: width, width }}
+      aria-label={copy.drawer.aria}
     >
       {onWidthChange ? (
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label="拖拽调整详情抽屉宽度"
+          aria-label={copy.drawer.resizerAria}
           aria-valuemin={340}
           aria-valuemax={960}
           aria-valuenow={Math.round(width)}
           tabIndex={0}
           className="wb-right-drawer-resizer"
           data-drawer-resizer=""
-          title="左右拖拽调宽，双击快速切换加宽/标准"
+          title={copy.drawer.resizerTitle}
           onDoubleClick={() => onToggleExpand?.()}
           onKeyDown={event => {
             if (event.key === 'ArrowLeft') {
@@ -370,7 +418,7 @@ export function CanvasRightDrawer({
       ) : null}
       <header className="wb-right-drawer-head">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <strong>节点详情</strong>
+          <strong>{copy.drawer.title}</strong>
           <SmartZoneBadge tokens={node.data.tokenCount} />
         </div>
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
@@ -380,10 +428,10 @@ export function CanvasRightDrawer({
               className="wb-toolbar-btn"
               data-drawer-expand=""
               aria-expanded={expanded}
-              title={expanded ? '收窄至标准抽屉宽度' : '二次拉开抽屉以阅读宽表格与长报告'}
+              title={expanded ? copy.drawer.narrowTitle : copy.drawer.widenTitle}
               onClick={onToggleExpand}
             >
-              {expanded ? '收窄' : '加宽'}
+              {expanded ? copy.drawer.narrow : copy.drawer.widen}
             </button>
           ) : null}
           {capabilities.canContinueInSessionMode ? (
@@ -393,129 +441,131 @@ export function CanvasRightDrawer({
               data-drawer-continue-in-session=""
               onClick={() => { continueNodeInSessionMode(node.id); }}
             >
-              在会话模式继续
+              {copy.drawer.continueInSession}
             </button>
           ) : null}
           <button
             type="button"
             className="wb-toolbar-btn"
             data-drawer-close=""
-            aria-label="关闭节点详情"
+            aria-label={copy.drawer.closeAria}
             onClick={onClose}
           >
-            关闭
+            {copy.drawer.close}
           </button>
         </div>
       </header>
-      <nav
-        className="wb-right-drawer-tabs"
-        role="tablist"
-        aria-label="详情分区"
-        onKeyDown={handleDrawerTabKeyDown}
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'content'}
-          tabIndex={tab === 'content' ? 0 : -1}
-          className={`wb-right-drawer-tab${tab === 'content' ? ' is-active' : ''}`}
-          data-drawer-tab="content"
-          onClick={() => setTab('content')}
+      {visibleDrawerTabs.length > 1 ? (
+        <nav
+          className="wb-right-drawer-tabs"
+          role="tablist"
+          aria-label={copy.drawer.tabsAria}
+          onKeyDown={handleDrawerTabKeyDown}
         >
-          完整内容
-        </button>
-        {hasQa ? (
           <button
             type="button"
             role="tab"
-            aria-selected={tab === 'qa'}
-            tabIndex={tab === 'qa' ? 0 : -1}
-            className={`wb-right-drawer-tab${tab === 'qa' ? ' is-active' : ''}`}
-            data-drawer-tab="qa"
-            onClick={() => setTab('qa')}
+            aria-selected={tab === 'content'}
+            tabIndex={tab === 'content' ? 0 : -1}
+            className={`wb-right-drawer-tab${tab === 'content' ? ' is-active' : ''}`}
+            data-drawer-tab="content"
+            onClick={() => setTab('content')}
           >
-            多轮问答 ({qaRounds.length})
+            {copy.drawer.tabContent}
           </button>
-        ) : null}
-        {hasDelivery ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'delivery'}
-            tabIndex={tab === 'delivery' ? 0 : -1}
-            className={`wb-right-drawer-tab${tab === 'delivery' ? ' is-active' : ''}`}
-            data-drawer-tab="delivery"
-            onClick={() => setTab('delivery')}
-          >
-            交付摘要
-          </button>
-        ) : null}
-        {hasCharts ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'charts'}
-            tabIndex={tab === 'charts' ? 0 : -1}
-            className={`wb-right-drawer-tab${tab === 'charts' ? ' is-active' : ''}`}
-            data-drawer-tab="charts"
-            onClick={() => setTab('charts')}
-          >
-            统计图表 ({node.data.analysisCharts!.length})
-          </button>
-        ) : null}
-        {hasLiteratureAudits ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'literature'}
-            tabIndex={tab === 'literature' ? 0 : -1}
-            className={`wb-right-drawer-tab${tab === 'literature' ? ' is-active' : ''}`}
-            data-drawer-tab="literature"
-            onClick={() => setTab('literature')}
-          >
-            文献核验 ({node.data.literatureAudits!.length})
-          </button>
-        ) : null}
-        {hasPaperReviews ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'review'}
-            tabIndex={tab === 'review' ? 0 : -1}
-            className={`wb-right-drawer-tab${tab === 'review' ? ' is-active' : ''}`}
-            data-drawer-tab="review"
-            onClick={() => setTab('review')}
-          >
-            审稿清单 ({node.data.paperReviews!.length})
-          </button>
-        ) : null}
-        {hasEvidence ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'evidence'}
-            tabIndex={tab === 'evidence' ? 0 : -1}
-            className={`wb-right-drawer-tab${tab === 'evidence' ? ' is-active' : ''}`}
-            data-drawer-tab="evidence"
-            onClick={() => setTab('evidence')}
-          >
-            校验与审计
-          </button>
-        ) : null}
-        {hasExecution ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'execution'}
-            tabIndex={tab === 'execution' ? 0 : -1}
-            className={`wb-right-drawer-tab${tab === 'execution' ? ' is-active' : ''}`}
-            data-drawer-tab="execution"
-            onClick={() => setTab('execution')}
-          >
-            运行与上下文{view?.host?.interaction?.answerable ? ' · 待处理' : ''}
-          </button>
-        ) : null}
-      </nav>
+          {hasQa ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'qa'}
+              tabIndex={tab === 'qa' ? 0 : -1}
+              className={`wb-right-drawer-tab${tab === 'qa' ? ' is-active' : ''}`}
+              data-drawer-tab="qa"
+              onClick={() => setTab('qa')}
+            >
+              {copy.drawer.tabQa(qaRounds.length)}
+            </button>
+          ) : null}
+          {hasDelivery ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'delivery'}
+              tabIndex={tab === 'delivery' ? 0 : -1}
+              className={`wb-right-drawer-tab${tab === 'delivery' ? ' is-active' : ''}`}
+              data-drawer-tab="delivery"
+              onClick={() => setTab('delivery')}
+            >
+              {copy.drawer.tabDelivery}
+            </button>
+          ) : null}
+          {hasCharts ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'charts'}
+              tabIndex={tab === 'charts' ? 0 : -1}
+              className={`wb-right-drawer-tab${tab === 'charts' ? ' is-active' : ''}`}
+              data-drawer-tab="charts"
+              onClick={() => setTab('charts')}
+            >
+              {copy.drawer.tabCharts(node.data.analysisCharts!.length)}
+            </button>
+          ) : null}
+          {hasLiteratureAudits ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'literature'}
+              tabIndex={tab === 'literature' ? 0 : -1}
+              className={`wb-right-drawer-tab${tab === 'literature' ? ' is-active' : ''}`}
+              data-drawer-tab="literature"
+              onClick={() => setTab('literature')}
+            >
+              {copy.drawer.tabLiterature(node.data.literatureAudits!.length)}
+            </button>
+          ) : null}
+          {hasPaperReviews ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'review'}
+              tabIndex={tab === 'review' ? 0 : -1}
+              className={`wb-right-drawer-tab${tab === 'review' ? ' is-active' : ''}`}
+              data-drawer-tab="review"
+              onClick={() => setTab('review')}
+            >
+              {copy.drawer.tabReview(node.data.paperReviews!.length)}
+            </button>
+          ) : null}
+          {hasEvidence ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'evidence'}
+              tabIndex={tab === 'evidence' ? 0 : -1}
+              className={`wb-right-drawer-tab${tab === 'evidence' ? ' is-active' : ''}`}
+              data-drawer-tab="evidence"
+              onClick={() => setTab('evidence')}
+            >
+              {copy.drawer.tabEvidence}
+            </button>
+          ) : null}
+          {hasExecution ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'execution'}
+              tabIndex={tab === 'execution' ? 0 : -1}
+              className={`wb-right-drawer-tab${tab === 'execution' ? ' is-active' : ''}`}
+              data-drawer-tab="execution"
+              onClick={() => setTab('execution')}
+            >
+              {copy.drawer.tabExecution(Boolean(view?.host?.interaction?.answerable))}
+            </button>
+          ) : null}
+        </nav>
+      ) : null}
       <div ref={drawerBodyRef} className="wb-right-drawer-body">
         {tab === 'qa' && hasQa ? (
           <SessionQaDrawerHistory rounds={qaRounds} />
@@ -530,7 +580,7 @@ export function CanvasRightDrawer({
             {linkedViewerNode && capabilities.canLocateLinkedChartViewer ? (
               <div className="wb-drawer-charts-bar">
                 <span style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>
-                  共 {node.data.analysisCharts!.length} 张图表 · 已引出到画布
+                  {copy.drawer.chartsTotalExtracted(node.data.analysisCharts!.length)}
                 </span>
                 <button
                   type="button"
@@ -541,13 +591,13 @@ export function CanvasRightDrawer({
                     focusNode(linkedViewerNode.id);
                   }}
                 >
-                  定位画布查看器 ↗
+                  {copy.drawer.locateChartViewer}
                 </button>
               </div>
             ) : !linkedViewerNode && capabilities.canExtractCharts ? (
               <div className="wb-drawer-charts-bar">
                 <span style={{ fontSize: 12, color: 'var(--color-ink-muted)' }}>
-                  共 {node.data.analysisCharts!.length} 张图表
+                  {copy.drawer.chartsTotal(node.data.analysisCharts!.length)}
                 </span>
                 <button
                   type="button"
@@ -556,11 +606,16 @@ export function CanvasRightDrawer({
                   onClick={() => {
                     const res = extractChartsToCanvasViewer(node.id);
                     if (res) {
-                      notify('success', res.created ? '已将全部图表引出为画布查看器' : '已定位画布图表查看器');
+                      notify(
+                        'success',
+                        locale === 'en'
+                          ? (res.created ? 'Extracted all charts into a canvas viewer' : 'Focused canvas chart viewer')
+                          : (res.created ? '已将全部图表引出为画布查看器' : '已定位画布图表查看器'),
+                      );
                     }
                   }}
                 >
-                  引出为画布查看器
+                  {copy.drawer.extractChartViewer}
                 </button>
               </div>
             ) : null}
@@ -574,7 +629,12 @@ export function CanvasRightDrawer({
                   const res = extractSingleChartToCanvasNode(node.id, index);
                   if (res) {
                     const chartTitle = analysisChartTitle(node.data.analysisCharts![index], index);
-                    notify('success', res.created ? `已摘出图表节点：${chartTitle}` : `已定位图表节点：${chartTitle}`);
+                    notify(
+                      'success',
+                      locale === 'en'
+                        ? (res.created ? `Extracted chart node: ${chartTitle}` : `Focused chart node: ${chartTitle}`)
+                        : (res.created ? `已摘出图表节点：${chartTitle}` : `已定位图表节点：${chartTitle}`),
+                    );
                   }
                 },
                 isChartExtracted: (index: number) => Boolean(
@@ -617,7 +677,7 @@ export function CanvasRightDrawer({
             ) : null}
             {node.data.question ? (
               <section style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink-muted)', marginBottom: 4 }}>问题</div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink-muted)', marginBottom: 4 }}>{copy.drawer.question}</div>
                 <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13.5, color: 'var(--color-ink)' }}>{node.data.question}</div>
               </section>
             ) : null}
@@ -659,20 +719,20 @@ export function CanvasRightDrawer({
                 className="wb-drawer-running-box"
               >
                 <div className="wb-drawer-running-head">
-                  <strong className="wb-drawer-running-title">{node.data.dshTurnState === 'waiting' ? '等待确认或补充' : 'dsh 正在运行'}</strong>
-                  {node.data.dshModel ? <span className="wb-drawer-meta-muted wb-drawer-running-model">{node.data.dshModel}</span> : null}
+                  <strong className="wb-drawer-running-title">{node.data.dshTurnState === 'waiting' ? copy.drawer.waitingTitle : copy.drawer.runningTitle}</strong>
+                  {node.data.dshModel ? <span className="wb-drawer-meta-muted wb-drawer-running-model">{shortModelDisplayName(node.data.dshModel, locale)}</span> : null}
                 </div>
-                <div>{node.data.summary || '正在调用模型与工具，请稍候…'}</div>
+                <div>{node.data.summary || copy.drawer.runningFallback}</div>
                 {toolTrail.length > 0 ? (
                   <details className="wb-dsh-trail" data-drawer-dsh-trail="" open>
-                    <summary>最近工具轨迹（{toolTrail.length}）</summary>
+                    <summary>{copy.drawer.toolTrailSummary(toolTrail.length)}</summary>
                     <ol className="wb-dsh-trail-list">
                       {toolTrail.map(item => (
                         <li key={`${item.seq}-${item.tool}`} className={`wb-dsh-trail-item is-${item.status}`}>
                           <span className="wb-dsh-trail-step">#{item.step}</span>
                           <code className="wb-dsh-trail-tool">{item.tool}</code>
                           {item.detail ? <span className="wb-dsh-trail-detail">{item.detail}</span> : null}
-                          <span className="wb-dsh-trail-state">{item.status === 'running' ? '运行中' : '完成'}</span>
+                          <span className="wb-dsh-trail-state">{item.status === 'running' ? copy.drawer.toolRunning : copy.drawer.toolDone}</span>
                         </li>
                       ))}
                     </ol>
@@ -687,7 +747,7 @@ export function CanvasRightDrawer({
                         data-drawer-dsh-sync=""
                         onClick={() => { void syncDshTurnFromSession(node.id); }}
                       >
-                        立即同步进度
+                        {copy.drawer.syncProgress}
                       </button>
                     ) : null}
                     {capabilities.canCancelDshTurn ? (
@@ -700,54 +760,71 @@ export function CanvasRightDrawer({
                           setCancelling(true);
                           void cancelDshTurn(node.id)
                             .then(res => {
-                              if (res.ok) notify('info', '已发送停止生成请求');
-                              else notify('error', res.error || '停止生成失败');
+                              if (res.ok) notify('info', locale === 'en' ? 'Sent stop generation request' : '已发送停止生成请求');
+                              else notify('error', res.error || (locale === 'en' ? 'Failed to stop generation' : '停止生成失败'));
                             })
                             .finally(() => setCancelling(false));
                         }}
                       >
-                        {cancelling ? '停止中…' : '停止生成'}
+                        {cancelling ? copy.drawer.stopping : copy.drawer.stopGeneration}
                       </button>
                     ) : null}
                   </div>
                 ) : null}
               </section>
             ) : null}
-            {node.data.dshTurnState === 'error' && node.data.dshTurnError ? (
-              <section role="alert" className="wb-drawer-error-box">
-                <div>
-                  <strong>执行出错</strong>
-                  {node.data.dshModel ? <span className="wb-drawer-meta-muted wb-drawer-error-model">模型：{node.data.dshModel}</span> : null}
-                  <div className="wb-drawer-error-text">{node.data.dshTurnError}</div>
-                </div>
-                {node.data.dshSessionId && capabilities.canSyncDshTurn ? (
+            {node.data.dshTurnState === 'error' && node.data.dshTurnError ? (() => {
+              const classified = classifyTurnError(node.data.dshTurnError, {
+                locale,
+                hasSessionId: Boolean(node.data.dshSessionId),
+              });
+              return (
+                <section role="alert" className="wb-drawer-error-box" data-dsh-error-category={classified.category}>
                   <div>
-                    <button
-                      type="button"
-                      className="wb-toolbar-btn"
-                      data-drawer-dsh-sync=""
-                      onClick={() => {
-                        void syncDshTurnFromSession(node.id)
-                          .then(status => {
-                            if (status === 'completed') notify('success', '已从会话同步最新完成结果');
-                            else if (status === 'running') notify('info', '会话仍在运行中，已刷新最新进度');
-                            else if (status === 'missing') notify('error', '未在会话日志中找到对应回合');
-                          })
-                          .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
-                      }}
-                    >
-                      同步会话结果
-                    </button>
+                    <strong>{classified.headline}</strong>
+                    {node.data.dshModel ? (
+                      <span className="wb-drawer-meta-muted wb-drawer-error-model">
+                        {copy.drawer.modelPrefix(shortModelDisplayName(node.data.dshModel, locale))}
+                      </span>
+                    ) : null}
+                    <p className="wb-dsh-error-guidance">{classified.guidance}</p>
+                    {classified.rawDetail ? (
+                      <details className="wb-dsh-error-details" data-dsh-error-details="">
+                        <summary>{classified.detailsSummary}</summary>
+                        <pre className="wb-dsh-error-raw">{classified.rawDetail}</pre>
+                      </details>
+                    ) : null}
                   </div>
-                ) : null}
-              </section>
-            ) : null}
+                  {node.data.dshSessionId && capabilities.canSyncDshTurn ? (
+                    <div>
+                      <button
+                        type="button"
+                        className="wb-toolbar-btn"
+                        data-drawer-dsh-sync=""
+                        onClick={() => {
+                          void syncDshTurnFromSession(node.id)
+                            .then(status => {
+                              if (status === 'completed') notify('success', locale === 'en' ? 'Synced latest completed result from session' : '已从会话同步最新完成结果');
+                              else if (status === 'running') notify('info', locale === 'en' ? 'Session is still running; refreshed latest progress' : '会话仍在运行中，已刷新最新进度');
+                              else if (status === 'missing') notify('error', locale === 'en' ? 'Could not find matching turn in session log' : '未在会话日志中找到对应回合');
+                            })
+                            .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                        }}
+                      >
+                        {copy.drawer.syncResult}
+                      </button>
+                    </div>
+                  ) : null}
+                </section>
+              );
+            })() : null}
             {isThoughtDetailNode && premiseDrift.drifted ? (
               <PremiseDriftDrawerSection
                 sectionRef={driftSectionRef}
                 node={node}
                 report={premiseDrift}
                 canRerun={capabilities.canRerunFromPremiseDrift}
+                locale={locale}
                 focusNode={focusNode}
                 select={select}
                 notify={notify}
@@ -755,7 +832,32 @@ export function CanvasRightDrawer({
             ) : null}
             {node.data.response ? (
               <section className="wb-drawer-body-section">
-                <div className="wb-drawer-section-title">回答</div>
+                <div className="wb-drawer-answer-head">
+                  <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.answer}</div>
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn wb-drawer-copy-btn"
+                    data-drawer-copy-response=""
+                    onClick={() => {
+                      void writeClipboardText(node.data.response)
+                        .then(() => {
+                          setCopiedAnswer(true);
+                          notify('success', copy.drawer.copySuccess);
+                          if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+                          copiedTimerRef.current = window.setTimeout(() => {
+                            setCopiedAnswer(false);
+                            copiedTimerRef.current = null;
+                          }, 1800);
+                        })
+                        .catch(() => {
+                          notify('error', copy.drawer.copyFailed);
+                        });
+                    }}
+                  >
+                    <Icon name={copiedAnswer ? 'check' : 'copy-clipboard'} size={13} />
+                    <span>{copiedAnswer ? copy.drawer.copied : copy.drawer.copyAnswer}</span>
+                  </button>
+                </div>
                 <div className="wb-drawer-markdown" data-drawer-markdown-response="">
                   <SafeMarkdownView
                     text={node.data.response}
@@ -764,6 +866,13 @@ export function CanvasRightDrawer({
                     highlightedAnchorId={focusAnchorId ?? null}
                   />
                 </div>
+                {isThoughtDetailNode ? (
+                  <ResearchAnswerExcerpt
+                    sourceNodeId={node.id}
+                    response={node.data.response}
+                    readOnly={!capabilities.canMutateNode}
+                  />
+                ) : null}
               </section>
             ) : null}
             {Array.isArray(node.data.phytoryRouteCards) && node.data.phytoryRouteCards.length > 0 ? (
@@ -785,7 +894,7 @@ export function CanvasRightDrawer({
             />
             {standaloneArtifacts.length > 0 ? (
               <section>
-                <div className="wb-drawer-section-title">工作区产物</div>
+                <div className="wb-drawer-section-title">{copy.drawer.workspaceArtifacts}</div>
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" readOnly={!capabilities.canMutateNode} />
               </section>
             ) : null}
@@ -795,6 +904,7 @@ export function CanvasRightDrawer({
                 nodeId={node.id}
                 rejected={node.data.rejectedExploration}
                 readOnly={!capabilities.canToggleRejectedExploration}
+                locale={locale}
                 notify={notify}
               />
             ) : null}
@@ -802,7 +912,7 @@ export function CanvasRightDrawer({
               <TurnProvenancePanel node={node} />
             ) : null}
             {isThoughtDetailNode ? (
-              <ThoughtDrawerActions node={node} capabilities={capabilities} notify={notify} />
+              <ThoughtDrawerActions node={node} capabilities={capabilities} locale={locale} notify={notify} />
             ) : null}
             {node.data.workItemProjection ? (
               <WorkItemDrawerPanel node={node} capabilities={capabilities} notify={notify} phytoryWorkspaceId={effectiveWorkspaceId} />
@@ -870,6 +980,9 @@ function SnapshotReplayDrawerSection({
   canReplay: boolean;
   notify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const en = locale === 'en';
+  const copy = getCanvasCopy(locale).drawer;
   const sharedSummary = formatReplayFiltersLine(replayContext.sharedFilters);
   const cardSummary = formatReplayFiltersLine(replayContext.cardFilters);
   const snapshotFp = replayContext.analysisIndexFingerprint ?? null;
@@ -879,55 +992,55 @@ function SnapshotReplayDrawerSection({
     <section
       className="wb-drawer-section wb-drawer-replay-box"
       data-drawer-replay-provenance={node.id}
-      aria-label="快照溯源与视角回放"
+      aria-label={copy.replayTitle}
     >
       <div className="wb-drawer-replay-head">
-        <span className="wb-drawer-section-title" style={{ margin: 0 }}>快照溯源与视角回放</span>
-        <span className="wb-pill wb-pill--frozen-snapshot">冻结快照</span>
+        <span className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.replayTitle}</span>
+        <span className="wb-pill wb-pill--frozen-snapshot">{copy.frozenSnapshot}</span>
       </div>
 
       <dl className="wb-drawer-replay-meta">
-        <dt>工作区</dt>
+        <dt>{en ? 'Workspace' : '工作区'}</dt>
         <dd className="wb-tabular"><code>{replayContext.workspaceId}</code></dd>
         {replayContext.stageViewId ? (
           <>
-            <dt>激活视角</dt>
+            <dt>{en ? 'Active view' : '激活视角'}</dt>
             <dd className="wb-tabular"><code>{replayContext.stageViewId}</code></dd>
           </>
         ) : null}
         {replayContext.reportId ? (
           <>
-            <dt>来源报表</dt>
+            <dt>{en ? 'Source report' : '来源报表'}</dt>
             <dd className="wb-tabular"><code>{replayContext.reportId}</code></dd>
           </>
         ) : null}
-        <dt>共享筛选</dt>
-        <dd>{sharedSummary || '无共享筛选'}</dd>
+        <dt>{en ? 'Shared filters' : '共享筛选'}</dt>
+        <dd>{sharedSummary || (en ? 'No shared filters' : '无共享筛选')}</dd>
         {cardSummary ? (
           <>
-            <dt>单卡筛选</dt>
+            <dt>{en ? 'Card filters' : '单卡筛选'}</dt>
             <dd>{cardSummary}</dd>
           </>
         ) : null}
         {replayContext.focusedEntity ? (
           <>
-            <dt>聚焦实体</dt>
+            <dt>{en ? 'Focused entity' : '聚焦实体'}</dt>
             <dd>{replayContext.focusedEntity.label ?? `${replayContext.focusedEntity.key}=${replayContext.focusedEntity.value}`}</dd>
           </>
         ) : null}
         {typeof replayContext.excludeSemanticMissing === 'boolean' ? (
           <>
-            <dt>语义缺失码</dt>
-            <dd>{replayContext.excludeSemanticMissing ? '已排除语义缺失码' : '保留原始语义缺失码'}</dd>
+            <dt>{en ? 'Missing codes' : '语义缺失码'}</dt>
+            <dd>{replayContext.excludeSemanticMissing ? (en ? 'Excluded semantic missing codes' : '已排除语义缺失码') : (en ? 'Kept original missing codes' : '保留原始语义缺失码')}</dd>
           </>
         ) : null}
         {snapshotFp ? (
           <>
-            <dt>索引指纹</dt>
+            <dt>{en ? 'Index hash' : '索引指纹'}</dt>
             <dd className="wb-tabular" title={snapshotFp}><code>{shortReplayFingerprint(snapshotFp)}</code></dd>
           </>
         ) : null}
-        <dt>采集时间</dt>
+        <dt>{en ? 'Captured at' : '采集时间'}</dt>
         <dd className="wb-tabular">{replayContext.capturedAt.slice(0, 16).replace('T', ' ')}</dd>
       </dl>
 
@@ -938,8 +1051,8 @@ function SnapshotReplayDrawerSection({
           data-drawer-index-diff={node.id}
         >
           <div className="wb-drawer-index-diff-head">
-            <span className="wb-pill wb-pill--index-diff">分析索引库已更新</span>
-            <span className="wb-drawer-meta-muted">非阻断提示 · 画布基线不变</span>
+            <span className="wb-pill wb-pill--index-diff">{en ? 'Analysis index updated' : '分析索引库已更新'}</span>
+            <span className="wb-drawer-meta-muted">{en ? 'Non-blocking · canvas baseline unchanged' : '非阻断提示 · 画布基线不变'}</span>
           </div>
           <div className="wb-drawer-index-diff-versions wb-tabular">
             <code title={snapshotFp}>{shortReplayFingerprint(snapshotFp)}</code>
@@ -947,7 +1060,9 @@ function SnapshotReplayDrawerSection({
             <code title={currentIndexFingerprint}>{shortReplayFingerprint(currentIndexFingerprint)}</code>
           </div>
           <p className="wb-drawer-index-diff-desc">
-            视角回放将按工作区当前最新分析索引库只读重查，原画布冻结快照数值保持不变。
+            {en
+              ? 'View Replay queries the latest workspace analysis index read-only; frozen snapshot values on canvas stay intact.'
+              : '视角回放将按工作区当前最新分析索引库只读重查，原画布冻结快照数值保持不变。'}
           </p>
         </div>
       ) : null}
@@ -966,7 +1081,7 @@ function SnapshotReplayDrawerSection({
               });
             }}
           >
-            在会话模式恢复此视角
+            {copy.replayBtn}
           </button>
           <button
             type="button"
@@ -980,7 +1095,7 @@ function SnapshotReplayDrawerSection({
               });
             }}
           >
-            视角回放并进入演示态
+            {copy.replayPresentationBtn}
           </button>
         </div>
       ) : null}
@@ -993,6 +1108,7 @@ function PremiseDriftDrawerSection({
   node,
   report,
   canRerun,
+  locale,
   focusNode,
   select,
   notify,
@@ -1001,10 +1117,12 @@ function PremiseDriftDrawerSection({
   node: WorkbenchNode;
   report: NodePremiseDriftReport;
   canRerun: boolean;
+  locale: 'zh' | 'en';
   focusNode: (nodeId: string) => void;
   select: (nodeId: string) => void;
   notify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }) {
+  const copy = getCanvasCopy(locale);
   return (
     <section
       ref={sectionRef}
@@ -1012,8 +1130,8 @@ function PremiseDriftDrawerSection({
       data-drawer-premise-drift={node.id}
     >
       <div className="wb-drawer-premise-drift-head">
-        <span className="wb-pill wb-pill--premise-drift">前提漂移 · {report.sources.length}</span>
-        <span className="wb-drawer-meta-muted">非阻断提醒 · 原快照仍可阅读或追问</span>
+        <span className="wb-pill wb-pill--premise-drift">{copy.drawer.premiseDriftBadge(report.sources.length)}</span>
+        <span className="wb-drawer-meta-muted">{copy.drawer.premiseDriftNote}</span>
       </div>
       <ul className="wb-premise-drift-list">
         {report.sources.map((src) => (
@@ -1022,7 +1140,7 @@ function PremiseDriftDrawerSection({
               <div className="wb-premise-drift-item-title">
                 <strong>{src.sourceTitle}</strong>
                 <span className="wb-premise-drift-hop wb-tabular">
-                  {src.hopDistance === 1 ? '直接上游' : `传递 · ${src.hopDistance} 跳`}
+                  {src.hopDistance === 1 ? copy.drawer.directUpstream : copy.drawer.transitiveHops(src.hopDistance)}
                 </span>
               </div>
               <div className="wb-premise-drift-item-reason">
@@ -1044,7 +1162,7 @@ function PremiseDriftDrawerSection({
                   focusNode(src.sourceNodeId);
                 }}
               >
-                定位源头
+                {copy.drawer.jumpSource}
               </button>
               {src.replacementNodeId ? (
                 <button
@@ -1056,7 +1174,7 @@ function PremiseDriftDrawerSection({
                     focusNode(src.replacementNodeId!);
                   }}
                 >
-                  查看重跑节点
+                  {copy.drawer.jumpReplacement}
                 </button>
               ) : null}
             </div>
@@ -1072,13 +1190,13 @@ function PremiseDriftDrawerSection({
             onClick={() => {
               try {
                 openComparativeReplayDraft(node.id, { useLatestPremises: true });
-                notify('info', '已按最新上游前提派生对照重跑草稿');
+                notify('info', locale === 'en' ? 'Created comparative replay draft with latest premises' : '已按最新上游前提派生对照重跑草稿');
               } catch (error) {
                 notify('error', error instanceof Error ? error.message : String(error));
               }
             }}
           >
-            按新前提重跑此分支
+            {copy.drawer.rerunPremiseBranch}
           </button>
         </div>
       ) : null}
@@ -1090,23 +1208,26 @@ function RejectedExplorationDrawerSection({
   nodeId,
   rejected,
   readOnly,
+  locale,
   notify,
 }: {
   nodeId: string;
   rejected: RejectedExplorationState;
   readOnly: boolean;
+  locale: 'zh' | 'en';
   notify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }) {
+  const copy = getCanvasCopy(locale);
   const [reasonDraft, setReasonDraft] = useState(rejected.reason ?? '');
 
   return (
     <section className="wb-drawer-section wb-drawer-rejected-box" data-drawer-rejected-section="">
       <div className="wb-drawer-rejected-head">
-        <span className="wb-pill wb-pill--rejected">探索否定</span>
+        <span className="wb-pill wb-pill--rejected">{copy.drawer.rejectedBadge}</span>
         <span className="wb-drawer-meta-muted wb-tabular">{rejected.rejectedAt.slice(0, 16).replace('T', ' ')}</span>
       </div>
       <p className="wb-drawer-meta-muted" style={{ margin: 0 }}>
-        仅保留在画布思维层作为排雷记录，不会自动写入假设裁定账本或正式工作项。
+        {copy.drawer.rejectedNote}
       </p>
       {readOnly ? (
         rejected.reason ? <div className="wb-rejected-reason">{rejected.reason}</div> : null
@@ -1115,8 +1236,8 @@ function RejectedExplorationDrawerSection({
           <input
             type="text"
             className="wb-input"
-            aria-label="探索否定说明"
-            placeholder="可选：简要记录否定或排雷原因"
+            aria-label={copy.drawer.rejectedReasonAria}
+            placeholder={copy.drawer.rejectedReasonPlaceholder}
             data-drawer-rejected-reason-input=""
             value={reasonDraft}
             onChange={(event) => setReasonDraft(event.target.value)}
@@ -1128,10 +1249,10 @@ function RejectedExplorationDrawerSection({
               data-drawer-rejected-reason-save=""
               onClick={() => {
                 setNodeRejectedExploration(nodeId, true, reasonDraft);
-                notify('info', '已更新探索否定说明');
+                notify('info', locale === 'en' ? 'Updated rejection note' : '已更新探索否定说明');
               }}
             >
-              保存说明
+              {copy.drawer.saveNote}
             </button>
             <button
               type="button"
@@ -1139,10 +1260,10 @@ function RejectedExplorationDrawerSection({
               data-drawer-reject-toggle=""
               onClick={() => {
                 setNodeRejectedExploration(nodeId, false);
-                notify('info', '已取消探索否定标记');
+                notify('info', locale === 'en' ? 'Removed rejected mark' : '已取消探索否定标记');
               }}
             >
-              取消探索否定
+              {copy.drawer.unmarkRejected}
             </button>
           </div>
         </div>
@@ -1151,7 +1272,18 @@ function RejectedExplorationDrawerSection({
   );
 }
 
-function ThoughtDrawerActions({ node, capabilities, notify }: { node: WorkbenchNode; capabilities: NodeActionCapabilities; notify: (tone: 'success' | 'info' | 'error', message: string) => void }) {
+function ThoughtDrawerActions({
+  node,
+  capabilities,
+  locale,
+  notify,
+}: {
+  node: WorkbenchNode;
+  capabilities: NodeActionCapabilities;
+  locale: 'zh' | 'en';
+  notify: (tone: 'success' | 'info' | 'error', message: string) => void;
+}) {
+  const copy = getCanvasCopy(locale);
   const [waitWhatBusy, setWaitWhatBusy] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const question = node.data.question ?? '';
@@ -1161,7 +1293,7 @@ function ThoughtDrawerActions({ node, capabilities, notify }: { node: WorkbenchN
 
   return (
     <section className="wb-drawer-section">
-      <div className="wb-drawer-section-title">节点扩展操作</div>
+      <div className="wb-drawer-section-title">{copy.drawer.nodeActions}</div>
       <div className="wb-drawer-btn-row">
         {capabilities.canComparativeReplay ? (
           <button
@@ -1176,7 +1308,7 @@ function ThoughtDrawerActions({ node, capabilities, notify }: { node: WorkbenchN
               }
             }}
           >
-            对照重跑
+            {copy.drawer.comparativeReplay}
           </button>
         ) : null}
         {capabilities.canToggleRejectedExploration && !node.data.rejectedExploration ? (
@@ -1186,10 +1318,10 @@ function ThoughtDrawerActions({ node, capabilities, notify }: { node: WorkbenchN
             data-drawer-reject-toggle=""
             onClick={() => {
               setNodeRejectedExploration(node.id, true);
-              notify('info', '已标记为探索否定');
+              notify('info', locale === 'en' ? 'Marked as rejected' : '已标记为探索否定');
             }}
           >
-            标记为探索否定
+            {copy.drawer.markRejected}
           </button>
         ) : null}
         {capabilities.canPromoteToWorkItem ? (
@@ -1198,12 +1330,13 @@ function ThoughtDrawerActions({ node, capabilities, notify }: { node: WorkbenchN
             className="wb-toolbar-btn"
             onClick={() => useWorkbench.getState().openPromotionPrompt(node.id)}
           >
-            显式升格
+            {copy.drawer.promote}
           </button>
         ) : null}
         <button
           type="button"
           className="wb-toolbar-btn"
+          data-drawer-wait-what=""
           disabled={waitWhatBusy}
           onClick={() => {
             if (waitWhatBusy) return;
@@ -1218,19 +1351,20 @@ function ThoughtDrawerActions({ node, capabilities, notify }: { node: WorkbenchN
             })
               .then((res) => {
                 wb.updateNodeData(node.id, { waitWhatResult: res }, false);
-                notify('success', '白话解释已生成');
+                notify('success', locale === 'en' ? 'Plain explanation generated' : '白话解释已生成');
               })
               .catch((error) => {
-                notify('error', error instanceof Error ? error.message : '白话解释失败');
+                notify('error', error instanceof Error ? error.message : (locale === 'en' ? 'Plain explanation failed' : '白话解释失败'));
               })
               .finally(() => setWaitWhatBusy(false));
           }}
         >
-          {waitWhatBusy ? '解释中…' : '白话解释 /wait-what'}
+          {waitWhatBusy ? copy.drawer.plainExplaining : copy.drawer.plainExplain}
         </button>
         <button
           type="button"
           className="wb-toolbar-btn"
+          data-drawer-handoff=""
           disabled={handoffBusy}
           onClick={() => {
             if (handoffBusy) return;
@@ -1238,34 +1372,43 @@ function ThoughtDrawerActions({ node, capabilities, notify }: { node: WorkbenchN
             const wb = useWorkbench.getState();
             const wsId = wb.phytoryWorkspaceId
               || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [node.id], wb.nodes) : null);
+            const en = locale === 'en';
             void createHandoffPacketApi({
               workspaceId: wsId,
               sourceNodeId: node.id,
               sourceSessionId: node.data.dshSessionId ?? node.data.researchSessionId ?? null,
-              title: `交接：${(question || node.data.summary || '当前会话').slice(0, 48)}`,
+              title: en
+                ? `Handoff: ${(question || node.data.summary || 'Current session').slice(0, 48)}`
+                : `交接：${(question || node.data.summary || '当前会话').slice(0, 48)}`,
               summary: response.slice(0, 600),
-              currentState: [question ? `原问题：${question.slice(0, 120)}` : '当前节点已完成本轮讨论'],
-              nextSteps: ['在干净的 Fresh 窗口对照上下文指针继续下一步'],
-              pointers: [
-                { label: '来源思维节点', ref: node.id, kind: 'node' },
-                ...(wsId ? [{ label: '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+              currentState: [
+                question
+                  ? (en ? `Original question: ${question.slice(0, 120)}` : `原问题：${question.slice(0, 120)}`)
+                  : (en ? 'Completed this discussion round on the current node' : '当前节点已完成本轮讨论'),
               ],
-              suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按阶段选择下一步入口' }],
+              nextSteps: [en ? 'Continue in a clean Fresh window using the context pointers' : '在干净的 Fresh 窗口对照上下文指针继续下一步'],
+              pointers: [
+                { label: en ? 'Source Thought Node' : '来源思维节点', ref: node.id, kind: 'node' },
+                ...(wsId ? [{ label: en ? 'Workspace Wiki index' : '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
+              ],
+              suggestedSkills: [{ skill: 'ask-phytory', reason: en ? 'Choose the next phase entry in a fresh window' : '进入干净窗口后按阶段选择下一步入口' }],
             })
               .then((res) => {
                 wb.updateNodeData(node.id, {
                   handoffPacket: res.packet,
                   handoffMarkdown: res.markdown,
                 }, false);
-                notify('success', `已生成脱敏交接包（${res.relativePath ?? res.exportPath}）。`);
+                notify('success', locale === 'en'
+                  ? `Handoff packet created (${res.relativePath ?? res.exportPath}).`
+                  : `已生成脱敏交接包（${res.relativePath ?? res.exportPath}）。`);
               })
               .catch((error) => {
-                notify('error', error instanceof Error ? error.message : '生成交接包失败');
+                notify('error', error instanceof Error ? error.message : (locale === 'en' ? 'Failed to create handoff packet' : '生成交接包失败'));
               })
               .finally(() => setHandoffBusy(false));
           }}
         >
-          {handoffBusy ? '生成中…' : '交接续跑 /handoff'}
+          {handoffBusy ? copy.drawer.handoffBusy : copy.drawer.handoff}
         </button>
       </div>
       {capabilities.canTriggerSessionToSpec ? (
@@ -1302,13 +1445,16 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
     }
   }, [item, editing]);
 
+  const locale = useWorkbench(state => state.locale);
+  const workCopy = getWorkItemCardCopy(locale).drawerEditor;
+
   if (!projection || !item) return null;
 
   const commitEdit = async () => {
     if (!capabilities.canEditWorkItem) return;
     const nextTitle = draftTitle.trim();
     if (!nextTitle) {
-      notify('error', '工作项标题不能为空');
+      notify('error', workCopy.errEmptyTitle);
       return;
     }
     setSaving(true);
@@ -1320,7 +1466,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
     setSaving(false);
     if (result.ok) {
       setEditing(false);
-      notify('success', `已将「${nextTitle}」原子写回磁盘真源`);
+      notify('success', workCopy.notifySaved(nextTitle));
     }
   };
 
@@ -1332,7 +1478,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
     setSaving(true);
     try {
       const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
-        title: `诊断：${item.title}`,
+        title: workCopy.diagTitlePrefix(item.title),
         symptom: item.body,
         sourceTriageId: item.id,
       });
@@ -1353,7 +1499,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
       });
       latestWb.select(targetNodeId);
       latestWb.focusNode(targetNodeId);
-      notify('success', `已从接诊单 ${item.id} 转入故障诊断环 ${res.item.id}`);
+      notify('success', workCopy.notifyConvertedDiag(item.id, res.item.id));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -1364,7 +1510,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
   return (
     <section className="wb-drawer-section wb-drawer-section--work">
       <div className="wb-drawer-section-head">
-        <strong className="wb-drawer-work-heading">工作项编辑与操作</strong>
+        <strong className="wb-drawer-work-heading">{workCopy.heading}</strong>
         <span className="wb-drawer-meta-muted">{item.id} · {item.kind}</span>
       </div>
       {editing && capabilities.canEditWorkItem ? (
@@ -1396,7 +1542,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
                 setDraftBody(item.body);
               }}
             >
-              取消
+              {workCopy.cancel}
             </button>
             <button
               type="button"
@@ -1405,7 +1551,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
               disabled={saving}
               onClick={() => void commitEdit()}
             >
-              {saving ? '保存中…' : '保存写盘'}
+              {saving ? workCopy.saving : workCopy.saveToDisk}
             </button>
           </div>
         </div>
@@ -1421,7 +1567,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
                 setEditing(true);
               }}
             >
-              编辑标题与正文
+              {workCopy.editBtn}
             </button>
           ) : null}
           {capabilities.canOpenWorkItemWizard ? (
@@ -1431,7 +1577,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
               data-work-wizard-btn={item.id}
               onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
             >
-              人工向导
+              {workCopy.humanWizardBtn}
             </button>
           ) : null}
           {capabilities.canConvertTriageToDiagnostic ? (
@@ -1442,7 +1588,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
               disabled={saving}
               onClick={() => void handleConvertTriageToDiagnostic()}
             >
-              转故障诊断环
+              {workCopy.convertDiagBtn}
             </button>
           ) : null}
         </div>

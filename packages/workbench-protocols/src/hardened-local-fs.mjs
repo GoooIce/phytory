@@ -53,9 +53,22 @@ export function isFilesystemRootPath(resolvedPath) {
   return dirname(resolvedPath) === resolvedPath;
 }
 
+function normalizeWindowsDriveCase(rawPath) {
+  if (process.platform !== 'win32' || typeof rawPath !== 'string') return rawPath;
+  return rawPath.replace(/^([A-Za-z]):/, (_, drive) => `${drive.toUpperCase()}:`);
+}
+
 function isInsideRoot(candidate, rootReal, allowRootSelf) {
-  if (allowRootSelf && candidate === rootReal) return true;
-  return candidate.startsWith(rootReal + sep);
+  const normCandidate = normalizeWindowsDriveCase(candidate);
+  const normRoot = normalizeWindowsDriveCase(rootReal);
+  if (allowRootSelf && normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function isDirectChildSegment(cur, seg, next) {
+  const expected = cur.endsWith(sep) ? `${cur}${seg}` : `${cur}${sep}${seg}`;
+  return normalizeWindowsDriveCase(next) === normalizeWindowsDriveCase(expected);
 }
 
 function validateSegment(seg) {
@@ -211,7 +224,7 @@ export async function resolveConfinedPath({
         let cur = resolvedRootInput;
         for (const seg of segments) {
           const next = resolve(cur, seg);
-          if (next !== cur + sep + seg) {
+          if (!isDirectChildSegment(cur, seg, next)) {
             return { ok: false, status: 403, reason: 'escape', code: 'ERR_PATH_ESCAPE' };
           }
           cur = next;
@@ -282,7 +295,7 @@ export async function resolveConfinedPath({
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
     const next = resolve(cur, seg);
-    if (next !== cur + sep + seg) {
+    if (!isDirectChildSegment(cur, seg, next)) {
       return { ok: false, status: 403, reason: 'escape', code: 'ERR_PATH_ESCAPE' };
     }
 

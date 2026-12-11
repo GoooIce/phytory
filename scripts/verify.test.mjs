@@ -8,6 +8,7 @@ import {
   discoverTestFiles,
   parseVerifyArgs,
   resolveDshNodeModules,
+  resolveFormaBin,
   resolvePythonBin,
   resolveStageParallelism,
   resolveTestConcurrency,
@@ -95,6 +96,51 @@ test('resolveDshNodeModules prefers PHYTORY_DSH_NODE_MODULES, then local .build/
   );
 });
 
+test('resolveFormaBin prefers PHYTORY_FORMA_BIN, then local .build/runtime/forma, then main-worktree copy, and returns null when absent', () => {
+  assert.equal(
+    resolveFormaBin({ repoRoot: '/repo', env: { PHYTORY_FORMA_BIN: '/custom/forma' } }),
+    '/custom/forma',
+  );
+  assert.equal(
+    resolveFormaBin({
+      repoRoot: '/repo',
+      env: {},
+      platform: 'darwin',
+      existsSyncFn: (p) => p === '/repo/.build/runtime/forma/forma',
+    }),
+    '/repo/.build/runtime/forma/forma',
+  );
+  assert.equal(
+    resolveFormaBin({
+      repoRoot: '/repo',
+      env: {},
+      platform: 'win32',
+      existsSyncFn: (p) => p === '/repo/.build/runtime/forma/forma.exe',
+    }),
+    '/repo/.build/runtime/forma/forma.exe',
+  );
+  assert.equal(
+    resolveFormaBin({
+      repoRoot: '/repo-wt',
+      env: {},
+      platform: 'darwin',
+      existsSyncFn: (p) => p === '/main-repo/.build/runtime/forma/forma',
+      execGitFn: () => '/main-repo/.git',
+    }),
+    '/main-repo/.build/runtime/forma/forma',
+  );
+  assert.equal(
+    resolveFormaBin({
+      repoRoot: '/repo',
+      env: {},
+      platform: 'linux',
+      existsSyncFn: () => false,
+      execGitFn: () => { throw new Error('no git'); },
+    }),
+    null,
+  );
+});
+
 test('discoverTestFiles finds only sorted *.test.mjs entries directly under the target directory', () => {
   const dir = mkdtempSync(join(tmpdir(), 'phytory-verify-discover-'));
   try {
@@ -147,11 +193,25 @@ test('buildStagePlan wires fast, full, and live tiers with PHYTORY_PYTHON_BIN pr
       env: {},
       pythonBin: '/repo/.venv/bin/python',
       dshNodeModules: '/main-repo/.build/dsh-runtime/node_modules',
+      formaBin: '/main-repo/.build/runtime/forma/forma',
       discoverFn: () => [],
     },
   });
   assert.deepEqual(livePlan.map((s) => s.name), VERIFY_TIERS.live);
   assert.equal(livePlan[0].steps[0].env.PHYTORY_DSH_NODE_MODULES, '/main-repo/.build/dsh-runtime/node_modules');
+  assert.equal(livePlan[0].steps[0].env.PHYTORY_FORMA_BIN, '/main-repo/.build/runtime/forma/forma');
+
+  const noFormaPlan = buildStagePlan({
+    mode: 'fast',
+    catalogOptions: {
+      repoRoot: '/repo',
+      env: {},
+      pythonBin: '/repo/.venv/bin/python',
+      formaBin: null,
+      discoverFn: () => [],
+    },
+  });
+  assert.equal('PHYTORY_FORMA_BIN' in noFormaPlan[0].steps[0].env, false);
 });
 
 test('runStagePlan runs stages in parallel, stops a failing stage early, and aggregates status cleanly', async () => {

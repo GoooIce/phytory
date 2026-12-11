@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { canWriteGraph, useWorkbench } from '../store.ts';
+import { Icon } from './icons.tsx';
+import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
 import {
   inspectCanvasDraft,
   isInlineThoughtDraft,
@@ -79,7 +81,24 @@ import {
   ComposerMentionPopup,
   ComposerSlashSkillPopup,
 } from '../lib/ComposerAutocompletePopups.tsx';
+import {
+  DEFAULT_AUTOCOMPLETE_MAX_HEIGHT,
+  measureDraftAutocompletePlacement,
+  type DraftAutocompletePlacement,
+} from '../lib/draft-autocomplete-placement.ts';
 import { useDualModeComposer } from '../lib/useDualModeComposer.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function compactParentLabel(parent: WorkbenchNode | undefined): string {
+  if (!parent) return '';
+  const raw = (nodeDisplayTitle(parent.data) || parent.data.topic || parent.data.question || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return '';
+  return raw.length > 20 ? `${raw.slice(0, 19)}…` : raw;
+}
 
 interface PendingCanvasRedactionMeta {
   forceOutputCitation: boolean;
@@ -114,6 +133,7 @@ export function ResearchCanvasDraftInput({
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale).draft;
   const domainExtensions = useDomainExtensions();
   const domainModes = useDomainModes();
   const presets = useHostPresets(locale);
@@ -128,6 +148,11 @@ export function ResearchCanvasDraftInput({
   const readOnly = storeReadOnly || Boolean(node?.data.archived);
   const view = useBranchSendState(state => projectId ? state.views[executionKey(projectId, nodeId)] : undefined);
   const input = useRef<HTMLTextAreaElement>(null);
+  const autocompleteAnchorRef = useRef<HTMLDivElement>(null);
+  const [popoverPlacement, setPopoverPlacement] = useState<DraftAutocompletePlacement>({
+    placement: 'bottom',
+    maxHeightPx: DEFAULT_AUTOCOMPLETE_MAX_HEIGHT,
+  });
   const flight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [convertingLive, setConvertingLive] = useState(false);
@@ -210,8 +235,8 @@ export function ResearchCanvasDraftInput({
   }, [nodeId]);
 
   const getCanvasExtraMentions = useCallback(
-    (query: string) => collectCanvasMentionItems(nodes, query, { excludeNodeId: nodeId, limit: 12 }),
-    [nodes, nodeId],
+    (query: string) => collectCanvasMentionItems(nodes, query, { excludeNodeId: nodeId, limit: 12, locale }),
+    [nodes, nodeId, locale],
   );
 
   const buildCanvasWorkspaceMentions = useCallback(
@@ -242,12 +267,59 @@ export function ResearchCanvasDraftInput({
     onPendingQuickTaskIdChange: handlePendingQuickTaskChange,
     onSelectMentionOption: handleSelectCanvasMention,
     focusPreventScroll: true,
+    locale,
   });
 
   const { syncCursor: syncComposerCursor } = composer;
   const activeDomainMode = composer.view.activeDomainMode;
   const activeQuickTasks = composer.view.activeQuickTasks;
   const pendingRedactionGate = composer.redaction.pending;
+  const autocompleteOpen = composer.view.slashMenuOpen || composer.view.mentionMenuOpen;
+
+  useIsomorphicLayoutEffect(() => {
+    if (!eligible || !autocompleteOpen) return undefined;
+    const anchorEl = autocompleteAnchorRef.current;
+    if (!anchorEl) return undefined;
+
+    const updatePlacement = () => {
+      const next = measureDraftAutocompletePlacement(anchorEl, DEFAULT_AUTOCOMPLETE_MAX_HEIGHT);
+      setPopoverPlacement((prev) => (
+        prev.placement === next.placement && prev.maxHeightPx === next.maxHeightPx ? prev : next
+      ));
+    };
+
+    updatePlacement();
+    window.addEventListener('resize', updatePlacement);
+    window.addEventListener('scroll', updatePlacement, { capture: true, passive: true });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(updatePlacement);
+      resizeObserver.observe(anchorEl);
+    }
+
+    let viewportObserver: MutationObserver | null = null;
+    const viewportEl = anchorEl.closest('.react-flow__viewport');
+    if (viewportEl && typeof MutationObserver !== 'undefined') {
+      viewportObserver = new MutationObserver(updatePlacement);
+      viewportObserver.observe(viewportEl, { attributes: true, attributeFilter: ['style'] });
+    }
+
+    return () => {
+      window.removeEventListener('resize', updatePlacement);
+      window.removeEventListener('scroll', updatePlacement, true);
+      resizeObserver?.disconnect();
+      viewportObserver?.disconnect();
+    };
+  }, [
+    eligible,
+    autocompleteOpen,
+    composer.view.slashMenuOpen,
+    composer.view.mentionMenuOpen,
+    composer.view.groupedSkills.totalCount,
+    composer.view.extraMentionOptions.length,
+    composer.view.workspaceMentionOptions.length,
+  ]);
 
   useEffect(() => {
     if (!eligible || !selected || locked || !input.current) return;
@@ -337,6 +409,7 @@ export function ResearchCanvasDraftInput({
     nodes,
     hasHistory,
     ...(effectivePassMode ? { contextPassMode: effectivePassMode } : {}),
+    locale,
   });
 
   const staticCarryBlock: SessionCarryBlockedInfo | null =
@@ -357,21 +430,38 @@ export function ResearchCanvasDraftInput({
     && computeSmartZoneStatus(parentTokenCount) === 'over',
   );
 
+  const parentLabel = compactParentLabel(parent);
+  const extraCount = (strategy.kind === 'continue' || strategy.kind === 'fork') ? strategy.extraSourceIds.length : 0;
   const strategyLabel = strategy.kind === 'continue'
-    ? (strategy.extraSourceIds.length > 0
-      ? `会话延续 · 续接主线会话（增量注入 ${strategy.extraSourceIds.length} 项附加来源）`
-      : '会话延续 · 续接主线会话')
+    ? (parentLabel
+      ? copy.strategyContinueNamed(parentLabel, extraCount)
+      : copy.strategyContinueAnon(extraCount))
     : strategy.kind === 'fork'
-      ? (strategy.extraSourceIds.length > 0
-        ? `会话延续 · 原生分叉父会话（增量注入 ${strategy.extraSourceIds.length} 项附加来源）`
-        : '会话延续 · 原生分叉父会话')
+      ? (parentLabel
+        ? copy.strategyForkNamed(parentLabel, extraCount)
+        : copy.strategyForkAnon(extraCount))
       : strategy.kind === 'blocked'
         ? (parentWaiting && strategy.reasonCode === 'parent-session-missing'
-          ? '会话延续 · 等待父轮完成后续接'
-          : `会话延续已阻断 · ${strategy.reasonCode === 'preset-mismatch' ? '执行模式不兼容' : '父会话不可延续'}`)
+          ? copy.strategyWaitingParent
+          : (strategy.reasonCode === 'preset-mismatch' ? copy.strategyBlockedPreset : copy.strategyBlockedMissing))
         : sourceNodeIds.length > 0
-          ? `输出引用 · 仅带入 ${sourceNodeIds.length} 项单节点输出（不继承祖先会话）`
-          : '新建独立会话';
+          ? (parentLabel && sourceNodeIds.length === 1
+            ? copy.strategyOutputSingle(parentLabel)
+            : copy.strategyOutputMulti(sourceNodeIds.length))
+          : copy.strategyNewSession;
+
+  const isEmptyDropTarget = canToggleContextPassMode
+    ? nextSummary.total === 0
+    : (nextSummary.total === 0 && !hasHistory);
+  const dropCaption = canToggleContextPassMode
+    ? (nextSummary.total === 0
+      ? (locale === 'en' ? 'Drop reference sources to attach' : '可拖入附加引用资料')
+      : effectivePassMode === 'session-carry'
+        ? (locale === 'en' ? `Attached: ${nextSummary.description}` : `已附加 ${nextSummary.description}`)
+        : (locale === 'en' ? `Cited: ${nextSummary.description}` : `已引用 ${nextSummary.description}`))
+    : (isEmptyDropTarget
+      ? (locale === 'en' ? 'Drop reference sources here' : '可拖入引用资料')
+      : nextSummary.caption);
 
   const confirmedExampleLiveVersion = example?.native
     && draft.composition.datasetVersion
@@ -672,87 +762,110 @@ export function ResearchCanvasDraftInput({
         </div>
       ) : null}
       <ResearchCanvasSourceReturns nodeId={nodeId} />
-      <label className="wb-draft-input-field">
-        <textarea
-          ref={input}
-          data-research-canvas-draft-input={nodeId}
-          aria-label="提问内容"
-          {...composer.comboboxAria}
-          aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
-          rows={3}
-          value={text}
-          disabled={locked}
-          maxLength={24000}
-          placeholder="输入问题，输入 / 调用禾络与本地技能（/ask-phytory）或 @ 引用资料（Enter 发送，Shift+Enter 换行）"
-          {...composer.textareaHandlers}
-          onKeyDown={(event) => composer.handleTextareaKeyDown(event, submit)}
-        />
-      </label>
+      <div
+        ref={autocompleteAnchorRef}
+        className="wb-draft-input-anchor"
+        data-draft-autocomplete-anchor={nodeId}
+        data-draft-autocomplete-open={autocompleteOpen ? 'true' : 'false'}
+      >
+        <label className="wb-draft-input-field">
+          <textarea
+            ref={input}
+            data-research-canvas-draft-input={nodeId}
+            aria-label={copy.promptAria}
+            {...composer.comboboxAria}
+            aria-describedby={referenceGate.hasBlocking ? gateBannerId : undefined}
+            rows={3}
+            value={text}
+            disabled={locked}
+            maxLength={24000}
+            placeholder={copy.promptPlaceholder}
+            {...composer.textareaHandlers}
+            onKeyDown={(event) => composer.handleTextareaKeyDown(event, submit)}
+          />
+        </label>
 
-      {composer.view.slashMenuOpen ? (
-        <ComposerSlashSkillPopup
-          scope="canvas"
-          ownerId={nodeId}
-          menuId={composer.slashMenuId}
-          locale={locale}
-          groupedSkills={composer.view.groupedSkills}
-          skillsCount={composer.view.skills.length}
-          skillsStatus={composer.view.skillsStatus}
-          slashQuery={composer.view.slashMatch?.query ?? ''}
-          globalExpanded={composer.view.globalExpanded}
-          safeActiveSkillIndex={composer.view.safeActiveSkillIndex}
-          onHoverIndex={composer.hoverSlashSkill}
-          onSelectSkill={composer.selectSlashSkill}
-          onToggleGlobal={composer.toggleGlobalSkills}
-          onRetryLoad={composer.retryLoadSkills}
-          onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
-        />
-      ) : null}
+        {composer.view.slashMenuOpen ? (
+          <div
+            className={`wb-draft-autocomplete-popover wb-draft-autocomplete-popover--${popoverPlacement.placement} nodrag nopan nowheel`}
+            data-draft-autocomplete-popover="slash"
+            data-draft-autocomplete-placement={popoverPlacement.placement}
+          >
+            <ComposerSlashSkillPopup
+              scope="canvas"
+              ownerId={nodeId}
+              menuId={composer.slashMenuId}
+              locale={locale}
+              floating
+              maxHeightPx={popoverPlacement.maxHeightPx}
+              groupedSkills={composer.view.groupedSkills}
+              skillsCount={composer.view.skills.length}
+              skillsStatus={composer.view.skillsStatus}
+              slashQuery={composer.view.slashMatch?.query ?? ''}
+              globalExpanded={composer.view.globalExpanded}
+              safeActiveSkillIndex={composer.view.safeActiveSkillIndex}
+              onHoverIndex={composer.hoverSlashSkill}
+              onSelectSkill={composer.selectSlashSkill}
+              onToggleGlobal={composer.toggleGlobalSkills}
+              onRetryLoad={composer.retryLoadSkills}
+              onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
+            />
+          </div>
+        ) : null}
 
-      {composer.view.mentionMenuOpen ? (
-        <ComposerMentionPopup
-          scope="canvas"
-          ownerId={nodeId}
-          menuId={composer.mentionMenuId}
-          locale={locale}
-          workspaceId={skillWorkspaceId}
-          mentionQuery={composer.view.mentionMatch?.query ?? ''}
-          extraMentionOptions={composer.view.extraMentionOptions}
-          workspaceMentionOptions={composer.view.workspaceMentionOptions}
-          workspaceLoading={composer.view.workspaceMentionLoading}
-          safeActiveMentionIndex={composer.view.safeActiveMentionIndex}
-          onHoverIndex={composer.hoverMentionOption}
-          onSelectOption={composer.selectMentionOption}
-          renderWorkspaceItemAccessory={(item) => (
-            item.mountedNodeId ? (
-              <span className="wb-mention-mounted-tag">已在画布</span>
-            ) : !readOnly && projectId ? (
-              <button
-                type="button"
-                className="wb-mention-pin-btn"
-                disabled={pinningPath === item.path}
-                data-mention-pin-card={item.path}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => void handlePinWorkspacePath({
-                  path: item.path,
-                  kind: item.kind,
-                  size: item.size,
-                  name: item.name,
-                })}
-              >
-                {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
-              </button>
-            ) : null
-          )}
-        />
-      ) : null}
+        {composer.view.mentionMenuOpen ? (
+          <div
+            className={`wb-draft-autocomplete-popover wb-draft-autocomplete-popover--${popoverPlacement.placement} nodrag nopan nowheel`}
+            data-draft-autocomplete-popover="mention"
+            data-draft-autocomplete-placement={popoverPlacement.placement}
+          >
+            <ComposerMentionPopup
+              scope="canvas"
+              ownerId={nodeId}
+              menuId={composer.mentionMenuId}
+              locale={locale}
+              floating
+              maxHeightPx={popoverPlacement.maxHeightPx}
+              workspaceId={skillWorkspaceId}
+              mentionQuery={composer.view.mentionMatch?.query ?? ''}
+              extraMentionOptions={composer.view.extraMentionOptions}
+              workspaceMentionOptions={composer.view.workspaceMentionOptions}
+              workspaceLoading={composer.view.workspaceMentionLoading}
+              safeActiveMentionIndex={composer.view.safeActiveMentionIndex}
+              onHoverIndex={composer.hoverMentionOption}
+              onSelectOption={composer.selectMentionOption}
+              renderWorkspaceItemAccessory={(item) => (
+                item.mountedNodeId ? (
+                  <span className="wb-mention-mounted-tag">{copy.onCanvasTag}</span>
+                ) : !readOnly && projectId ? (
+                  <button
+                    type="button"
+                    className="wb-mention-pin-btn"
+                    disabled={pinningPath === item.path}
+                    data-mention-pin-card={item.path}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => void handlePinWorkspacePath({
+                      path: item.path,
+                      kind: item.kind,
+                      size: item.size,
+                      name: item.name,
+                    })}
+                  >
+                    {pinningPath === item.path ? copy.pinning : copy.pinToCanvas}
+                  </button>
+                ) : null
+              )}
+            />
+          </div>
+        ) : null}
+      </div>
 
       {unmountedWorkspaceMentions.length > 0 ? (
         <div
           className="wb-draft-unmounted-mentions"
           data-draft-unmounted-mentions={nodeId}
         >
-          <span className="wb-draft-unmounted-label">已引用工作区路径（未建卡）：</span>
+          <span className="wb-draft-unmounted-label">{copy.unmountedMentionsLabel}</span>
           {unmountedWorkspaceMentions.map(item => (
             <span key={item.path} className="wb-draft-unmounted-chip">
               <code title={item.path}>{item.rawMention}</code>
@@ -766,14 +879,21 @@ export function ResearchCanvasDraftInput({
                   kind: item.isDirectory ? 'directory' : 'file',
                 })}
               >
-                {pinningPath === item.path ? '固定中…' : '固定为画布资料卡'}
+                {pinningPath === item.path ? copy.pinning : copy.pinToCanvas}
               </button>
             </span>
           ))}
         </div>
       ) : null}
 
-      <p className="wb-context-caption contextCaption refDrop" data-context-anchor="next">{nextSummary.caption}</p>
+      <p
+        className={`wb-context-caption contextCaption refDrop${isEmptyDropTarget ? ' wb-context-caption--drop-empty' : ''}`}
+        data-context-anchor="next"
+        data-context-drop-empty={isEmptyDropTarget ? 'true' : undefined}
+      >
+        {isEmptyDropTarget ? <Icon name="link" size={12} className="wb-context-drop-icon" /> : null}
+        <span>{dropCaption}</span>
+      </p>
 
       {pendingRefIds.map(sourceId => {
         const source = nodes.find(item => item.id === sourceId);
@@ -782,21 +902,21 @@ export function ResearchCanvasDraftInput({
         const later = laterBranchAnswers(sourceId, nodes, edges);
         return (
           <div className="research-branch-reference" key={sourceId} data-branch-reference={sourceId}>
-            <p>引用：{source?.data.question || '来源不可用'}{pending ? ' · 等待回答' : ''}</p>
+            <p>{copy.citationPrefix}{source?.data.question || copy.sourceUnavailable}{pending ? copy.waitingAnswerSuffix : ''}</p>
             <button type="button" className="wb-toolbar-btn" data-branch-reference-open={sourceId}
-              onClick={() => useWorkbench.getState().focusNode(sourceId)}>查看</button>
-            <button type="button" className="wb-toolbar-btn" data-branch-reference-remove={sourceId} title="断开待发送引用" disabled={wireLocked}
-              onClick={() => action(() => removeBranchReference(nodeId, sourceId))}>移除</button>
+              onClick={() => useWorkbench.getState().focusNode(sourceId)}>{copy.view}</button>
+            <button type="button" className="wb-toolbar-btn" data-branch-reference-remove={sourceId} title={copy.removeRefTitle} disabled={wireLocked}
+              onClick={() => action(() => removeBranchReference(nodeId, sourceId))}>{copy.remove}</button>
             {later.length ? (
               <details data-branch-reference-later={sourceId}>
-                <summary>有后续回答</summary>
+                <summary>{locale === 'en' ? 'Later answers available' : '有后续回答'}</summary>
                 {later.map(laterId => (
                   <div key={laterId} data-branch-reference-later-answer={laterId}>
                     <p>{nodes.find(item => item.id === laterId)?.data.response}</p>
                     <button type="button" className="wb-toolbar-btn" disabled={wireLocked}
-                      onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'replace'))}>换用后续轮</button>
+                      onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'replace'))}>{locale === 'en' ? 'Use later turn' : '换用后续轮'}</button>
                     <button type="button" className="wb-toolbar-btn" disabled={wireLocked}
-                      onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'both'))}>并列引用</button>
+                      onClick={() => action(() => chooseLaterBranchAnswer(nodeId, sourceId, laterId, 'both'))}>{locale === 'en' ? 'Cite both' : '并列引用'}</button>
                   </div>
                 ))}
               </details>
@@ -828,7 +948,7 @@ export function ResearchCanvasDraftInput({
                         void handleSyncLocalPreviewCopies();
                       }}
                     >
-                      {syncingLocalPreview ? '正在同步导入副本…' : '同步导入副本到工作区'}
+                      {syncingLocalPreview ? copy.syncingCopies : copy.syncCopiesToWorkspace}
                     </button>
                   ) : (
                     <button
@@ -847,7 +967,7 @@ export function ResearchCanvasDraftInput({
                         });
                       }}
                     >
-                      绑定工作区
+                      {copy.bindWorkspace}
                     </button>
                   )
                 ) : (
@@ -862,7 +982,7 @@ export function ResearchCanvasDraftInput({
                         useWorkbench.getState().openSourceRelocateDialog(issue.nodeId);
                       }}
                     >
-                      重新定位路径
+                      {copy.relocatePath}
                     </button>
                     {skillWorkspaceId && projectId ? (
                       <button
@@ -875,7 +995,7 @@ export function ResearchCanvasDraftInput({
                           void handleRecheckMissingNode(issue.nodeId);
                         }}
                       >
-                        {recheckingNodeId === issue.nodeId ? '检查中…' : '重新检查'}
+                        {recheckingNodeId === issue.nodeId ? copy.checking : copy.recheck}
                       </button>
                     ) : null}
                   </>
@@ -890,7 +1010,7 @@ export function ResearchCanvasDraftInput({
                     action(() => removeBranchReference(nodeId, issue.nodeId));
                   }}
                 >
-                  移除此引用后再发
+                  {copy.removeRefAndSend}
                 </button>
               </div>
             </div>
@@ -906,14 +1026,18 @@ export function ResearchCanvasDraftInput({
         >
           {referenceGate.warnings.map(warn => (
             <div key={warn.nodeId} className="wb-draft-stale-warning-item">
-              <span>{warn.title}：{warn.summary}（不会静默按位移列号引用，可直接发送或重选列）</span>
+              <span>
+                {locale === 'en'
+                  ? `${warn.title}: ${warn.summary} (shifted column indices are never cited silently; send as-is or reselect columns)`
+                  : `${warn.title}：${warn.summary}（不会静默按位移列号引用，可直接发送或重选列）`}
+              </span>
               <button
                 type="button"
                 className="wb-toolbar-btn"
                 data-draft-stale-open-reader={warn.nodeId}
                 onClick={() => useWorkbench.getState().openSourceReader(warn.nodeId)}
               >
-                打开阅读器重选列
+                {locale === 'en' ? 'Open reader to reselect' : '打开阅读器重选列'}
               </button>
             </div>
           ))}
@@ -922,7 +1046,7 @@ export function ResearchCanvasDraftInput({
 
       {upstreamStale && !waiting ? (
         <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={nodeId}>
-          上游已更新：点击下方按钮将自动刷新最新上下文快照并发送，手写问题完整保留。
+          {copy.upstreamStaleHint}
         </p>
       ) : null}
       {waiting ? (
@@ -933,14 +1057,12 @@ export function ResearchCanvasDraftInput({
           data-queue-waiting-banner={nodeId}
           data-queue-redaction-locked={queuedRedactionLocked ? 'true' : undefined}
         >
-          {queuedRedactionLocked
-            ? '排队等待中（已确认脱敏）：待父轮正常完成后自动发出；正文已锁定，如需修改请先点击「取消排队」并重新预览脱敏。'
-            : '排队等待中：待父轮正常完成后自动纳入最新结果并发出（期间可随时原地修改正文或取消排队）。'}
+          {queuedRedactionLocked ? copy.queuedRedactionBanner : copy.queuedWaitingBanner}
         </p>
       ) : null}
       {!waiting && anySourceWaiting ? (
         <p className="wb-queue-hint" role="status" data-branch-parent-waiting="">
-          父轮仍在后台运行：写好问题后可点击「排队发送」，待父轮正常完成后自动发出。
+          {copy.parentRunningHint}
         </p>
       ) : null}
       {revertReason ? (
@@ -953,7 +1075,7 @@ export function ResearchCanvasDraftInput({
               data-queue-revert-dismiss={nodeId}
               onClick={() => clearQueueRevertReason(nodeId)}
             >
-              知道了
+              {copy.dismiss}
             </button>
           ) : null}
         </div>
@@ -974,7 +1096,7 @@ export function ResearchCanvasDraftInput({
               data-session-carry-fallback-send={nodeId}
               onClick={() => void fallbackToOutputCitationAndSend()}
             >
-              改用「仅引输出」发送
+              {copy.fallbackSendCitation}
             </button>
             <button
               type="button"
@@ -983,7 +1105,7 @@ export function ResearchCanvasDraftInput({
               data-session-carry-switch-only={nodeId}
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
             >
-              仅切为「仅引输出」
+              {copy.switchToCitation}
             </button>
           </div>
         </div>
@@ -996,7 +1118,9 @@ export function ResearchCanvasDraftInput({
           data-smart-zone-carry-advisory="over"
         >
           <span>
-            父会话已进入超区（约 {formatTokenCountCompact(parentTokenCount)} tokens），不会自动切断或压缩；建议切至「仅引输出」隔离历史，或使用 /handoff 交接续跑。
+            {locale === 'en'
+              ? `Parent session is over Smart Zone (~${formatTokenCountCompact(parentTokenCount)} tokens); switch to Output citation to isolate history or create a handoff.`
+              : `父会话已进入超区（约 ${formatTokenCountCompact(parentTokenCount)} tokens），不会自动切断或压缩；建议切至「仅引输出」隔离历史，或使用 /handoff 交接续跑。`}
           </span>
           <button
             type="button"
@@ -1005,7 +1129,7 @@ export function ResearchCanvasDraftInput({
             data-smart-zone-switch-citation={nodeId}
             onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
           >
-            切至「仅引输出」
+            {locale === 'en' ? 'Switch to output citation' : '切至「仅引输出」'}
           </button>
         </div>
       ) : null}
@@ -1051,7 +1175,7 @@ export function ResearchCanvasDraftInput({
           <div
             className="wb-context-pass-toggle"
             role="group"
-            aria-label="上下文传递模式"
+            aria-label={copy.passModeGroupAria}
             data-context-pass-group={nodeId}
           >
             <button
@@ -1060,10 +1184,10 @@ export function ResearchCanvasDraftInput({
               disabled={wireLocked}
               data-context-pass-toggle="session-carry"
               aria-pressed={effectivePassMode === 'session-carry'}
-              title="延续父节点完整会话历史（额外资料与跨分支引用增量注入）"
+              title={copy.sessionCarryTitle}
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'session-carry'))}
             >
-              延续会话
+              {copy.sessionCarry}
             </button>
             <button
               type="button"
@@ -1071,10 +1195,10 @@ export function ResearchCanvasDraftInput({
               disabled={wireLocked}
               data-context-pass-toggle="output-citation"
               aria-pressed={effectivePassMode === 'output-citation'}
-              title="新建隔离会话，仅引入父节点最终输出与产物指针，不继承祖先链"
+              title={copy.outputCitationTitle}
               onClick={() => action(() => setDraftContextPassMode(nodeId, 'output-citation'))}
             >
-              仅引输出
+              {copy.outputCitation}
             </button>
           </div>
         ) : null}
@@ -1089,13 +1213,13 @@ export function ResearchCanvasDraftInput({
             data-research-canvas-convert-native={nodeId}
             onClick={() => void convertToLive()}
           >
-            {convertingLive ? '读取版本中…' : '转为实测'}
+            {convertingLive ? copy.readingVersion : copy.convertLive}
           </button>
         ) : null}
 
         {cancelable && !dispatching ? (
           <button type="button" className="wb-toolbar-btn" disabled={readOnly || busy}
-            data-branch-send-modify={nodeId} data-queue-cancel={nodeId} onClick={() => void modify()}>取消排队</button>
+            data-branch-send-modify={nodeId} data-queue-cancel={nodeId} onClick={() => void modify()}>{copy.cancelQueue}</button>
         ) : (
           <button
             type="button"
@@ -1107,7 +1231,7 @@ export function ResearchCanvasDraftInput({
             data-research-canvas-draft-send={example ? nodeId : undefined}
             onClick={() => void submit()}
           >
-            {busy ? '发送中…' : anySourceWaiting ? '排队发送' : upstreamStale ? '同步最新上下文并发送' : '发送'}
+            {busy ? copy.sendingBtn : anySourceWaiting ? copy.queueSend : upstreamStale ? copy.syncAndSend : copy.send}
           </button>
         )}
       </div>
@@ -1121,7 +1245,7 @@ export function ResearchCanvasDraftInput({
           data-dsh-model-health-hint={activeModelHealth.status}
           style={{ fontSize: 11.5, color: activeModelHealth.status === 'rate_limited' ? 'var(--color-status-warn)' : 'var(--color-status-danger)', marginTop: 3 }}
         >
-          通道提示：{activeModelHealth.reason}
+          {copy.channelHintPrefix}{activeModelHealth.reason}
         </div>
       ) : null}
       {runningSameModelCount > 0 ? (
@@ -1130,7 +1254,7 @@ export function ResearchCanvasDraftInput({
           data-dsh-concurrency-hint=""
           style={{ fontSize: 11.5, color: 'var(--color-status-warn)', marginTop: 3 }}
         >
-          同模型通道已有 {runningSameModelCount} 张卡片运行中，并发发送可能触发限流重试
+          {copy.concurrencyHint(runningSameModelCount)}
         </div>
       ) : null}
 

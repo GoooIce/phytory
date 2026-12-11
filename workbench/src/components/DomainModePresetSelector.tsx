@@ -16,6 +16,16 @@ import {
 } from '../lib/domain-mode-mounting.ts';
 import { localizePresetLabel } from '../lib/execution-channel.ts';
 import type { DshPresetOption } from '../lib/host-bridge.ts';
+import {
+  computePopoverPosition,
+  focusPopoverItemOnOpen,
+  handlePopoverMenuKeyDown,
+  handlePopoverOutsidePointerDown,
+  isPopoverImeComposing,
+  resolvePortalContainer,
+  restorePopoverTriggerFocus,
+  type PopoverCoords,
+} from '../lib/popover-menu.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 
 export type DomainModeSelectorScope = 'toolbar' | 'draft' | 'session';
@@ -37,28 +47,21 @@ export interface DomainModePresetSelectorProps {
 }
 
 const POPOVER_WIDTH = 388;
-
-interface PopoverCoords {
-  left: number;
-  top?: number;
-  bottom?: number;
-}
+const POPOVER_ESTIMATED_HEIGHT = 360;
+const MODE_MENU_ITEM_SELECTOR = '[role="menuitemradio"]:not([disabled]):not([aria-disabled="true"])';
 
 function computePopoverCoords(button: HTMLButtonElement, openUp: boolean): PopoverCoords {
-  const rect = button.getBoundingClientRect();
-  const maxLeft = Math.max(12, window.innerWidth - POPOVER_WIDTH - 12);
-  const left = Math.max(12, Math.min(rect.left, maxLeft));
-  const shouldFlipUp = openUp || (rect.bottom + 360 > window.innerHeight && rect.top > 280);
-  if (shouldFlipUp) {
-    return {
-      left,
-      bottom: Math.max(12, window.innerHeight - rect.top + 6),
-    };
-  }
-  return {
-    left,
-    top: rect.bottom + 6,
-  };
+  return computePopoverPosition(
+    button.getBoundingClientRect(),
+    { width: window.innerWidth, height: window.innerHeight },
+    {
+      panelWidth: POPOVER_WIDTH,
+      estimatedHeight: POPOVER_ESTIMATED_HEIGHT,
+      align: 'start',
+      flipMode: 'bottom',
+      forceOpenUp: openUp,
+    },
+  );
 }
 
 export function DomainModePresetSelector({
@@ -79,7 +82,7 @@ export function DomainModePresetSelector({
   const isEn = locale === 'en';
   const [open, setOpen] = useState(defaultOpen);
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
-  const [portalRoot, setPortalRoot] = useState<ShadowRoot | Document | null>(null);
+  const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
@@ -110,18 +113,24 @@ export function DomainModePresetSelector({
 
   useEffect(() => {
     if (!open || disabled || locked) return;
+    const rafId = requestAnimationFrame(() => {
+      focusPopoverItemOnOpen(popoverRef.current, MODE_MENU_ITEM_SELECTOR);
+    });
     const onPointerDown = (event: MouseEvent) => {
-      const path = event.composedPath();
-      if (popoverRef.current && path.includes(popoverRef.current)) return;
-      if (triggerRef.current && path.includes(triggerRef.current)) return;
-      setOpen(false);
+      handlePopoverOutsidePointerDown(event, {
+        panel: popoverRef.current,
+        trigger: triggerRef.current,
+        onClose: () => setOpen(false),
+      });
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      triggerRef.current?.focus();
+      handlePopoverMenuKeyDown(event, {
+        container: popoverRef.current,
+        trigger: triggerRef.current,
+        onClose: () => setOpen(false),
+        selector: MODE_MENU_ITEM_SELECTOR,
+      });
     };
     const onResize = () => {
       if (triggerRef.current) {
@@ -132,6 +141,7 @@ export function DomainModePresetSelector({
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('resize', onResize);
     return () => {
+      cancelAnimationFrame(rafId);
       document.removeEventListener('mousedown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onResize);
@@ -151,65 +161,56 @@ export function DomainModePresetSelector({
           : '决定新对话节点与新会话的默认模式与工具作用域');
 
   const triggerTooltip = activeDescription
-    ? `${activeName}：${activeDescription}`
+    ? (isEn ? `${activeName}: ${activeDescription}` : `${activeName}：${activeDescription}`)
     : (isEn ? `Execution mode: ${activeName}` : `执行模式：${activeName}`);
 
-  const handleToggle = (focusFirst = false) => {
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    restorePopoverTriggerFocus(triggerRef.current);
+  };
+
+  const openFromTrigger = () => {
     if (disabled || locked) return;
-    if (!open && triggerRef.current) {
+    if (triggerRef.current) {
       setCoords(computePopoverCoords(triggerRef.current, openUp));
-      setPortalRoot(triggerRef.current.getRootNode() as ShadowRoot | Document);
-      setOpen(true);
-      if (focusFirst) {
-        requestAnimationFrame(() => {
-          popoverRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]')?.focus();
-        });
-      }
-      return;
+      setPortalTarget(resolvePortalContainer(triggerRef.current));
     }
-    setOpen((prev) => !prev);
+    setOpen(true);
+  };
+
+  const handleToggle = () => {
+    if (disabled || locked) return;
+    if (!open) {
+      openFromTrigger();
+    } else {
+      closeAndFocusTrigger();
+    }
   };
 
   const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (disabled || locked) return;
-    if (event.key === 'ArrowDown') {
+    if (disabled || locked || isPopoverImeComposing(event)) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!open) {
-        handleToggle(true);
+        openFromTrigger();
       } else {
-        popoverRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]')?.focus();
+        focusPopoverItemOnOpen(popoverRef.current, MODE_MENU_ITEM_SELECTOR);
       }
     }
   };
 
   const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Tab') {
-      setOpen(false);
-      return;
-    }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const items = [...(popoverRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])];
-    if (items.length === 0) return;
-    const root = popoverRef.current?.getRootNode();
-    const activeEl = (root instanceof ShadowRoot || root instanceof Document)
-      ? (root.activeElement as HTMLButtonElement | null)
-      : null;
-    const currentIdx = activeEl ? items.indexOf(activeEl) : -1;
-    let nextIdx = currentIdx;
-    if (event.key === 'Home') nextIdx = 0;
-    else if (event.key === 'End') nextIdx = items.length - 1;
-    else if (event.key === 'ArrowDown') nextIdx = (currentIdx + 1) % items.length;
-    else nextIdx = (currentIdx - 1 + items.length) % items.length;
-    items[nextIdx]?.focus();
+    handlePopoverMenuKeyDown(event, {
+      container: popoverRef.current,
+      trigger: triggerRef.current,
+      onClose: () => setOpen(false),
+      selector: MODE_MENU_ITEM_SELECTOR,
+    });
   };
 
   const handlePickPreset = (nextPresetId: string) => {
-    setOpen(false);
     onSelect(nextPresetId);
-    requestAnimationFrame(() => {
-      triggerRef.current?.focus();
-    });
+    closeAndFocusTrigger();
   };
 
   if (locked) {
@@ -280,7 +281,7 @@ export function DomainModePresetSelector({
               ) : null}
             </div>
             {item.description ? (
-              <div className="wb-dm-option-desc is-single-line" title={item.description}>
+              <div className="wb-dm-option-desc is-single-line" data-tooltip={item.description}>
                 {item.description}
               </div>
             ) : null}
@@ -375,7 +376,7 @@ export function DomainModePresetSelector({
           type="button"
           className="wb-dm-pop-close"
           aria-label={isEn ? 'Close mode menu' : '关闭模式菜单'}
-          onClick={() => setOpen(false)}
+          onClick={closeAndFocusTrigger}
         >
           ×
         </button>
@@ -414,7 +415,6 @@ export function DomainModePresetSelector({
     </div>
   );
 
-  const portalTarget = portalRoot instanceof Document ? portalRoot.body : portalRoot;
   const triggerDataAttrs: Record<string, string | undefined> = {
     'data-domain-mode-trigger': scope,
     'data-domain-mode-active': value,
@@ -438,7 +438,7 @@ export function DomainModePresetSelector({
         disabled={disabled}
         onClick={(event) => {
           event.stopPropagation();
-          handleToggle(false);
+          handleToggle();
         }}
         onKeyDown={handleTriggerKeyDown}
         {...triggerDataAttrs}

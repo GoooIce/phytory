@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import {
-  EMPTY_CANVAS_TIPS,
   EMPTY_CANVAS_TIPS_INITIAL_INDEX,
+  getEmptyCanvasTips,
   selectEmptyCanvasTip,
   stepEmptyCanvasTip,
   type EmptyCanvasTip,
 } from '../lib/empty-canvas-tips.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
+import { useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 
 export interface EmptyCanvasTipsCarouselProps {
@@ -15,15 +17,18 @@ export interface EmptyCanvasTipsCarouselProps {
   onDraftTip: (tip: EmptyCanvasTip) => void;
 }
 
-/** Low-contrast, manual-only carousel surfacing the 4 upstream methodology entry points on an empty editable canvas. */
+/** Low-contrast, manual-only carousel surfacing task-oriented entry points on an empty editable canvas. */
 export function EmptyCanvasTipsCarousel({
   activeIndex: controlledIndex,
   onChangeIndex,
   onDraftTip,
 }: EmptyCanvasTipsCarouselProps) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale);
+  const tips = getEmptyCanvasTips(locale);
   const [internalIndex, setInternalIndex] = useState<number>(EMPTY_CANVAS_TIPS_INITIAL_INDEX);
   const safeIndex = selectEmptyCanvasTip(controlledIndex ?? internalIndex);
-  const tip = EMPTY_CANVAS_TIPS[safeIndex] ?? EMPTY_CANVAS_TIPS[EMPTY_CANVAS_TIPS_INITIAL_INDEX];
+  const tip = tips[safeIndex] ?? tips[EMPTY_CANVAS_TIPS_INITIAL_INDEX];
 
   const commitIndex = (nextIndex: number) => {
     const normalized = selectEmptyCanvasTip(nextIndex);
@@ -36,17 +41,17 @@ export function EmptyCanvasTipsCarousel({
   return (
     <section
       className="w-full rounded-[var(--radius-card)] border border-line bg-paper px-4 py-3.5 text-left"
-      aria-label="每日提示：上游方法论入口"
+      aria-label={copy.empty.tipsRegionAria}
       data-empty-canvas-tips=""
     >
       <div className="flex items-center justify-between gap-3">
-        <span className="text-[12px] font-medium text-ink-muted">每日提示 · 上游方法论入口</span>
-        <div className="inline-flex items-center gap-1.5" role="group" aria-label="切换提示">
+        <span className="text-[12px] font-medium text-ink-muted">{copy.empty.tipsHeader}</span>
+        <div className="inline-flex items-center gap-1.5" role="group" aria-label={copy.empty.tipsSwitchGroupAria}>
           <button
             type="button"
             data-empty-tip-prev=""
-            aria-label="上一条提示"
-            title="上一条提示"
+            aria-label={copy.empty.tipsPrev}
+            title={copy.empty.tipsPrev}
             onClick={() => commitIndex(stepEmptyCanvasTip(safeIndex, -1))}
             className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-line bg-surface text-[13px] font-medium text-ink-muted transition-colors duration-150 motion-reduce:transition-none hover:border-line-strong hover:bg-wash hover:text-ink active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical"
           >
@@ -56,13 +61,13 @@ export function EmptyCanvasTipsCarousel({
             data-empty-tip-counter=""
             className="min-w-[34px] text-center font-mono text-[12px] tabular-nums text-ink-muted"
           >
-            {safeIndex + 1} / {EMPTY_CANVAS_TIPS.length}
+            {safeIndex + 1} / {tips.length}
           </span>
           <button
             type="button"
             data-empty-tip-next=""
-            aria-label="下一条提示"
-            title="下一条提示"
+            aria-label={copy.empty.tipsNext}
+            title={copy.empty.tipsNext}
             onClick={() => commitIndex(stepEmptyCanvasTip(safeIndex, 1))}
             className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-line bg-surface text-[13px] font-medium text-ink-muted transition-colors duration-150 motion-reduce:transition-none hover:border-line-strong hover:bg-wash hover:text-ink active:translate-y-px focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical"
           >
@@ -72,47 +77,58 @@ export function EmptyCanvasTipsCarousel({
       </div>
 
       <div className="mt-2.5">
-        <code
-          data-empty-tip-command=""
-          className="inline-flex items-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[12px] font-semibold text-botanical"
+        <p
+          data-empty-tip-headline=""
+          className="m-0 text-[13.5px] font-semibold leading-[1.45] text-ink [text-wrap:pretty]"
         >
-          {tip.command}
-        </code>
-        <p data-empty-tip-description="" className="mt-2 mb-0 text-[13px] leading-[1.55] text-ink">
+          {tip.headline}
+        </p>
+        <p
+          data-empty-tip-description=""
+          className="mt-1.5 mb-0 text-[12.5px] leading-[1.55] text-ink-muted [text-wrap:pretty]"
+        >
           {tip.description}
         </p>
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-0.5" role="group" aria-label="选择提示条目">
-          {EMPTY_CANVAS_TIPS.map((item, idx) => {
-            const isActive = idx === safeIndex;
-            return (
-              <button
-                key={item.skill}
-                type="button"
-                data-empty-tip-dot={idx}
-                aria-label={`第 ${idx + 1} 条：${item.command}`}
-                aria-pressed={isActive}
-                onClick={() => commitIndex(selectEmptyCanvasTip(idx))}
-                className="inline-flex h-6 w-6 min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`block h-1.5 w-1.5 rounded-full transition-colors duration-150 motion-reduce:transition-none ${
-                    isActive ? 'bg-botanical' : 'bg-line-strong hover:bg-ink-faint'
-                  }`}
-                />
-              </button>
-            );
-          })}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="inline-flex items-center gap-2">
+          <div className="inline-flex items-center gap-0.5" role="group" aria-label={copy.empty.tipsSelectGroupAria}>
+            {tips.map((item, idx) => {
+              const isActive = idx === safeIndex;
+              return (
+                <button
+                  key={item.skill}
+                  type="button"
+                  data-empty-tip-dot={idx}
+                  aria-label={copy.empty.tipsDotAria(idx, item.headline)}
+                  aria-pressed={isActive}
+                  onClick={() => commitIndex(selectEmptyCanvasTip(idx))}
+                  className="inline-flex h-6 w-6 min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 transition-transform duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`block h-1.5 w-1.5 rounded-full transition-colors duration-150 motion-reduce:transition-none ${
+                      isActive ? 'bg-botanical' : 'bg-line-strong hover:bg-ink-faint'
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+          <code
+            data-empty-tip-command=""
+            className="inline-flex items-center rounded-[var(--radius-control)] border border-line bg-wash px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-muted"
+          >
+            {tip.command}
+          </code>
         </div>
 
         <button
           type="button"
           className="wb-toolbar-btn"
           data-empty-tip-draft={tip.skill}
-          aria-label={tip.actionLabel}
+          aria-label={`${tip.actionLabel} ${tip.command}`}
           onClick={() => onDraftTip(tip)}
         >
           <span>{tip.actionLabel}</span>
@@ -133,7 +149,7 @@ export interface CanvasEmptyOverlayProps {
   onDraftTip: (tip: EmptyCanvasTip) => void;
 }
 
-/** Empty canvas overlay preserving free-exploration actions above a subtle manual methodology tip carousel. */
+/** Empty canvas overlay preserving free-exploration actions above a subtle manual starter carousel. */
 export function CanvasEmptyOverlay({
   readOnly,
   activeTipIndex,
@@ -143,10 +159,13 @@ export function CanvasEmptyOverlay({
   onOpenTutorial,
   onDraftTip,
 }: CanvasEmptyOverlayProps) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale);
+
   return (
     <div className="wb-canvas-empty wb-canvas-empty--proto" data-workbench-empty="">
       {readOnly ? (
-        <div className="wb-canvas-empty-card"><p>这个画布没有节点。</p></div>
+        <div className="wb-canvas-empty-card"><p>{copy.empty.readOnlyEmpty}</p></div>
       ) : (
         <div className="wb-empty-hub nodrag nopan">
           <div className="wb-empty-hub-actions">
@@ -156,13 +175,13 @@ export function CanvasEmptyOverlay({
               data-workbench-empty-research=""
               onClick={onNewThought}
             >
-              <Icon name="spark" /><span>新建对话节点</span>
+              <Icon name="spark" /><span>{copy.empty.newThought}</span>
             </button>
             <button type="button" className="wb-toolbar-btn" onClick={onNewNote}>
-              <Icon name="sticky" /><span>新建便签</span>
+              <Icon name="sticky" /><span>{copy.empty.newNote}</span>
             </button>
             <button type="button" className="wb-toolbar-btn" onClick={onImport}>
-              <Icon name="paperclip" /><span>导入文件 / 文件夹</span>
+              <Icon name="paperclip" /><span>{copy.empty.addSources}</span>
             </button>
             <button
               type="button"
@@ -170,12 +189,12 @@ export function CanvasEmptyOverlay({
               data-workbench-empty-tutorial=""
               onClick={onOpenTutorial}
             >
-              <Icon name="book" /><span>使用教程</span>
+              <Icon name="book" /><span>{copy.empty.tutorial}</span>
             </button>
           </div>
           <div className="h-px w-full bg-line" aria-hidden="true" />
           <EmptyCanvasTipsCarousel activeIndex={activeTipIndex} onDraftTip={onDraftTip} />
-          <p className="wb-empty-hub-hint">右键空白处可随时新建节点，也可直接将本地文件拖放到画布中</p>
+          <p className="wb-empty-hub-hint">{copy.empty.hint}</p>
         </div>
       )}
     </div>

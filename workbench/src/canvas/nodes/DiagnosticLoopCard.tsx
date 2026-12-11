@@ -23,21 +23,13 @@ import {
 import { fetchDiagnosticProbesApi } from '../../lib/phytory-retro-client.ts';
 import { spawnPrefilledWorkItemThoughtDraft } from '../../lib/phytory-draft-spawn.ts';
 import type { DomainDiagnosticProbeHook } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
+import {
+  getDiagnosticLoopCopy,
+  localizeDiagnosticCleanupLabel,
+  localizeDiagnosticPhaseMeta,
+  localizeDiagnosticReproKind,
+} from '../../lib/canvas-specialty-i18n.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../../store.ts';
-
-const HYPOTHESIS_STATUS_LABELS: Record<string, string> = {
-  pending: '待证伪',
-  testing: '验证中',
-  falsified: '已证伪',
-  confirmed: '已支持',
-  excluded: '已排除',
-};
-
-const PROBE_VERDICT_LABELS: Record<DiagnosticProbeVerdict, string> = {
-  falsified: '证伪假说',
-  supported: '支持假说',
-  inconclusive: '暂未定论',
-};
 
 function spawnDiagnosticRightThoughtNode(options: {
   sourceNodeId: string;
@@ -71,6 +63,8 @@ export function DiagnosticLoopCard({
   item: WorkItemRecord;
   readOnly: boolean;
 }) {
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getDiagnosticLoopCopy(locale);
   const storeBlocked = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const nodeArchived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
@@ -151,7 +145,7 @@ export function DiagnosticLoopCard({
       return false;
     }
     if (!phytoryWorkspaceId) {
-      notify('error', '当前画布尚未绑定本地工作区，无法更新故障诊断环真源');
+      notify('error', copy.errNoWorkspace);
       return false;
     }
     setBusy(true);
@@ -188,7 +182,7 @@ export function DiagnosticLoopCard({
       const res = outcome.value;
       if (successMessage) {
         const redactSuffix = res.redaction.redactedCount > 0
-          ? `（已自动脱敏 ${res.redaction.redactedCount} 处敏感信息）`
+          ? copy.redactSuffix(res.redaction.redactedCount)
           : '';
         notify('success', `${successMessage}${redactSuffix}`);
       }
@@ -200,7 +194,7 @@ export function DiagnosticLoopCard({
 
   const handlePhaseSelect = async (targetPhase: DiagnosticPhaseNumber) => {
     if (targetPhase === diag.phase) return;
-    await runAction({ action: 'advance-phase', targetPhase }, `已切换至 Phase ${targetPhase}`);
+    await runAction({ action: 'advance-phase', targetPhase }, copy.notifySwitchedPhase(targetPhase));
   };
 
   const handleRecordRedRepro = async () => {
@@ -214,7 +208,7 @@ export function DiagnosticLoopCard({
         output: reproOutput,
         advanceToPhase2: true,
       },
-      '已录得实跑变红复现输出，解锁 Phase 2–5',
+      copy.notifyRecordedRed,
     );
     if (ok) {
       setReproCommand('');
@@ -231,14 +225,14 @@ export function DiagnosticLoopCard({
         inputSummary: minInputSummary,
         notes: minNotes,
       },
-      '已保存 Phase 2 最小复现口径',
+      copy.notifySavedMin,
     );
   };
 
   const handleAddHypothesis = async () => {
     const statement = newHypStatement.trim();
     if (!statement) {
-      setGateNotice('请先填写可证伪假说内容');
+      setGateNotice(copy.errEmptyHyp);
       return;
     }
     const nextList = [
@@ -254,7 +248,7 @@ export function DiagnosticLoopCard({
         falsificationTest: newHypTest.trim(),
       },
     ];
-    const ok = await runAction({ action: 'set-hypotheses', hypotheses: nextList }, '已更新 Phase 3 可证伪假说清单');
+    const ok = await runAction({ action: 'set-hypotheses', hypotheses: nextList }, copy.notifyUpdatedHyps);
     if (ok) {
       setNewHypStatement('');
       setNewHypTest('');
@@ -263,7 +257,7 @@ export function DiagnosticLoopCard({
 
   const handleReorderHypotheses = async (fromIndex: number, toIndex: number) => {
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= diag.hypotheses.length) return;
-    await runAction({ action: 'reorder-hypotheses', fromIndex, toIndex }, '已更新假说优先级排序');
+    await runAction({ action: 'reorder-hypotheses', fromIndex, toIndex }, copy.notifyReorderedHyps);
   };
 
   const handleDropHypothesis = async (targetHypId: string) => {
@@ -295,7 +289,7 @@ export function DiagnosticLoopCard({
         observation: probeObservation,
         verdict: probeVerdict,
       },
-      `已记录单变量探针 ${check.tag}`,
+      copy.notifyRecordedProbe(check.tag),
     );
     if (ok) {
       setProbeTag('[DEBUG-]');
@@ -314,7 +308,7 @@ export function DiagnosticLoopCard({
         output: regOutput,
         summary: regSummary,
       },
-      exitNum === 0 ? '已记录红变绿回归验证通过' : '已记录回归校验结果',
+      exitNum === 0 ? copy.notifyRegressionPassed : copy.notifyRegressionRecorded,
     );
   };
 
@@ -325,7 +319,7 @@ export function DiagnosticLoopCard({
         summary: seamSummary,
         targetPath: seamTargetPath,
       },
-      '已留档「接缝缺失架构发现」，可后续补齐验证接缝或拆立执行切片',
+      copy.notifyMissingSeam,
     );
   };
 
@@ -339,13 +333,13 @@ export function DiagnosticLoopCard({
     const spawned = spawnDiagnosticRightThoughtNode({
       sourceNodeId: nodeId,
       prompt,
-      summary: `旁路实验（${item.id} · Phase ${diag.phase}）`,
-      topic: `旁路实验 · ${item.id}`,
+      summary: copy.sideSummary(item.id, diag.phase),
+      topic: copy.sideTopic(item.id),
       edgeRole: 'thought',
       edgePrefix: 'diag-side',
     });
     if (spawned) {
-      notify('info', '已在右侧拉出旁路思维节点（不进入工作项依赖图）');
+      notify('info', copy.notifySideThought);
     }
   };
 
@@ -358,12 +352,13 @@ export function DiagnosticLoopCard({
       onClick={(event) => event.stopPropagation()}
     >
       {/* Top fixed 6-phase progress stepper */}
-      <div className="wb-diag-stepper" role="tablist" aria-label="故障诊断环六阶段进度">
+      <div className="wb-diag-stepper" role="tablist" aria-label={copy.stepperAria}>
         {DIAGNOSTIC_PHASES.map((step) => {
           const isCurrent = step.phase === diag.phase;
           const isDone = item.state === 'done' || step.phase < diag.phase;
           const isLocked = step.phase >= 2 && !redRecorded;
           const phaseState = isCurrent ? 'current' : isDone ? 'done' : isLocked ? 'locked' : 'ready';
+          const phaseMeta = localizeDiagnosticPhaseMeta(step.phase, step, locale);
           return (
             <button
               key={step.phase}
@@ -373,11 +368,11 @@ export function DiagnosticLoopCard({
               className={`wb-diag-step is-${phaseState}`}
               data-diag-phase-step={String(step.phase)}
               data-phase-state={phaseState}
-              title={`Phase ${step.phase}：${step.label}${isLocked ? '（Phase 1 变红硬门禁锁定）' : ''}`}
+              title={copy.stepTitle(step.phase, phaseMeta.label, isLocked)}
               disabled={readOnly || busy}
               onClick={() => void handlePhaseSelect(step.phase)}
             >
-              {step.shortLabel}
+              {phaseMeta.shortLabel}
             </button>
           );
         })}
@@ -386,7 +381,7 @@ export function DiagnosticLoopCard({
       {/* Security redaction & side-branch utility strip */}
       <div className="wb-diag-meta-strip">
         <span className="wb-diag-redact-pill" data-diag-redaction-count={String(diag.redactionCount)}>
-          双重脱敏{diag.redactionCount > 0 ? ` · 已遮蔽 ${diag.redactionCount} 处` : ' · 已启用'}
+          {copy.redactionPill(diag.redactionCount)}
         </span>
         <button
           type="button"
@@ -395,7 +390,7 @@ export function DiagnosticLoopCard({
           disabled={readOnly}
           onClick={handlePullSideThought}
         >
-          向右拉出旁路思维节点
+          {copy.pullSideBtn}
         </button>
       </div>
 
@@ -409,9 +404,7 @@ export function DiagnosticLoopCard({
       {diag.phase === 1 ? (
         <div className="wb-diag-panel" data-diag-panel="1">
           <div className={`wb-diag-banner ${redRecorded ? 'is-ok' : 'is-danger'}`} data-diag-p1-banner="">
-            {redRecorded
-              ? `Phase 1 已解锁：已录得 ${diag.redRepros.length} 条实跑变红复现输出。`
-              : 'Phase 1 硬门禁：未录得至少 1 条实跑变红复现输出前，禁止进入 Phase 2 / Phase 3。'}
+            {redRecorded ? copy.p1Unlocked(diag.redRepros.length) : copy.p1Locked}
           </div>
 
           {diag.redRepros.length > 0 ? (
@@ -419,7 +412,9 @@ export function DiagnosticLoopCard({
               {diag.redRepros.map((repro) => (
                 <li key={repro.id} className="wb-diag-list-item">
                   <div className="wb-diag-item-head">
-                    <span className="wb-diag-tag">{DIAGNOSTIC_REPRO_KIND_LABELS[repro.kind] ?? repro.kind}</span>
+                    <span className="wb-diag-tag">
+                      {localizeDiagnosticReproKind(repro.kind, DIAGNOSTIC_REPRO_KIND_LABELS[repro.kind] ?? repro.kind, locale)}
+                    </span>
                     <span className="wb-diag-exit is-fail">exit {repro.exitCode}</span>
                   </div>
                   <code className="wb-diag-code">{sanitizeDiagnosticDisplayText(repro.command)}</code>
@@ -431,10 +426,10 @@ export function DiagnosticLoopCard({
 
           {!readOnly && phase1Probes.length > 0 ? (
             <div className="wb-diag-domain-probes" data-diag-domain-probes="1">
-              <div className="wb-diag-domain-probes-title">领域包 Phase 1 只读复现模板</div>
+              <div className="wb-diag-domain-probes-title">{copy.p1DomainProbesTitle}</div>
               {phase1Probes.map((probe) => (
                 <div key={`${probe.packId}:${probe.id}`} className="wb-diag-domain-probe-row" data-diag-domain-probe-id={probe.id}>
-                  <span>{probe.title}（{probe.packName || probe.packId}）</span>
+                  <span>{probe.title} ({probe.packName || probe.packId})</span>
                   <button
                     type="button"
                     className="wb-work-mini-btn"
@@ -444,7 +439,7 @@ export function DiagnosticLoopCard({
                       setReproCommand(probe.commandTemplate);
                     }}
                   >
-                    填入模板
+                    {copy.applyTemplateBtn}
                   </button>
                 </div>
               ))}
@@ -458,11 +453,13 @@ export function DiagnosticLoopCard({
                   className="wb-diag-select"
                   value={reproKind}
                   data-diag-repro-kind=""
-                  aria-label="复现脚本类型"
+                  aria-label={copy.reproKindAria}
                   onChange={(e) => setReproKind(e.target.value as DiagnosticReproKind)}
                 >
                   {DIAGNOSTIC_REPRO_KINDS.map((kind) => (
-                    <option key={kind} value={kind}>{DIAGNOSTIC_REPRO_KIND_LABELS[kind]}</option>
+                    <option key={kind} value={kind}>
+                      {localizeDiagnosticReproKind(kind, DIAGNOSTIC_REPRO_KIND_LABELS[kind], locale)}
+                    </option>
                   ))}
                 </select>
                 <input
@@ -470,8 +467,8 @@ export function DiagnosticLoopCard({
                   className="wb-diag-input wb-diag-input--narrow"
                   value={reproExitCode}
                   data-diag-repro-exit=""
-                  aria-label="退出码（非 0）"
-                  placeholder="退出码"
+                  aria-label={copy.reproExitAria}
+                  placeholder={copy.reproExitPlaceholder}
                   onChange={(e) => setReproExitCode(e.target.value)}
                 />
               </div>
@@ -480,7 +477,7 @@ export function DiagnosticLoopCard({
                 className="wb-diag-input"
                 value={reproCommand}
                 data-diag-repro-cmd=""
-                placeholder="实跑复现命令（凭据请用 $ENV_VAR 或 <REDACTED>）"
+                placeholder={copy.reproCmdPlaceholder}
                 onChange={(e) => setReproCommand(e.target.value)}
               />
               <textarea
@@ -488,7 +485,7 @@ export function DiagnosticLoopCard({
                 className="wb-diag-textarea"
                 value={reproOutput}
                 data-diag-repro-output=""
-                placeholder="粘贴真实变红的失败输出（写盘和渲染前会自动二次脱敏）"
+                placeholder={copy.reproOutputPlaceholder}
                 onChange={(e) => setReproOutput(e.target.value)}
               />
               <div className="wb-diag-actions">
@@ -499,7 +496,7 @@ export function DiagnosticLoopCard({
                   disabled={busy}
                   onClick={() => void handleRecordRedRepro()}
                 >
-                  {busy ? '写盘中…' : '录得实跑变红输出'}
+                  {busy ? copy.savingDisk : copy.recordRedBtn}
                 </button>
                 <button
                   type="button"
@@ -508,7 +505,7 @@ export function DiagnosticLoopCard({
                   disabled={busy}
                   onClick={() => void handlePhaseSelect(2)}
                 >
-                  推进至 Phase 2
+                  {copy.advanceToP2}
                 </button>
               </div>
             </div>
@@ -519,7 +516,7 @@ export function DiagnosticLoopCard({
       {/* Phase 2: Minimize */}
       {diag.phase === 2 ? (
         <div className="wb-diag-panel" data-diag-panel="2">
-          <div className="wb-diag-panel-title">Phase 2 · 收缩到最小稳定变红复现环</div>
+          <div className="wb-diag-panel-title">{copy.p2Title}</div>
           <div className="wb-diag-form">
             <input
               type="text"
@@ -527,7 +524,7 @@ export function DiagnosticLoopCard({
               value={minCommand}
               data-diag-min-cmd=""
               disabled={readOnly}
-              placeholder="最小化复现命令"
+              placeholder={copy.p2CmdPlaceholder}
               onChange={(e) => setMinCommand(e.target.value)}
             />
             <input
@@ -536,7 +533,7 @@ export function DiagnosticLoopCard({
               value={minInputSummary}
               data-diag-min-input=""
               disabled={readOnly}
-              placeholder="最小输入数据或边界条件"
+              placeholder={copy.p2InputPlaceholder}
               onChange={(e) => setMinInputSummary(e.target.value)}
             />
             <textarea
@@ -545,7 +542,7 @@ export function DiagnosticLoopCard({
               value={minNotes}
               data-diag-min-notes=""
               disabled={readOnly}
-              placeholder="已剥离的无关依赖与收缩结论"
+              placeholder={copy.p2NotesPlaceholder}
               onChange={(e) => setMinNotes(e.target.value)}
             />
             {!readOnly ? (
@@ -557,7 +554,7 @@ export function DiagnosticLoopCard({
                   disabled={busy}
                   onClick={() => void handleSaveMinimization()}
                 >
-                  保存最小化口径
+                  {copy.saveMinBtn}
                 </button>
                 <button
                   type="button"
@@ -566,7 +563,7 @@ export function DiagnosticLoopCard({
                   disabled={busy}
                   onClick={() => void handlePhaseSelect(3)}
                 >
-                  进入 Phase 3 假说排序
+                  {copy.advanceToP3}
                 </button>
               </div>
             ) : null}
@@ -577,7 +574,7 @@ export function DiagnosticLoopCard({
       {/* Phase 3: Ranked Falsifiable Hypotheses (3-5 items, draggable/reorderable/excludable) */}
       {diag.phase === 3 ? (
         <div className="wb-diag-panel" data-diag-panel="3">
-          <div className="wb-diag-panel-title">Phase 3 · 排序可证伪假说（可拖拽重排或排除，不阻塞推进）</div>
+          <div className="wb-diag-panel-title">{copy.p3Title}</div>
           {diag.hypotheses.length > 0 ? (
             <ul className="wb-diag-hyp-list" data-diag-hypothesis-list="">
               {diag.hypotheses.map((hyp, idx) => (
@@ -609,12 +606,12 @@ export function DiagnosticLoopCard({
                     <span className="wb-diag-hyp-rank">#{hyp.rank}</span>
                     <span className="wb-diag-hyp-text">{sanitizeDiagnosticDisplayText(hyp.statement)}</span>
                     <span className={`wb-diag-status-pill is-${hyp.status}`}>
-                      {HYPOTHESIS_STATUS_LABELS[hyp.status] ?? hyp.status}
+                      {copy.hypothesisStatus[hyp.status] ?? hyp.status}
                     </span>
                   </div>
                   {hyp.falsificationTest ? (
                     <div className="wb-diag-hyp-test">
-                      证伪实验：{sanitizeDiagnosticDisplayText(hyp.falsificationTest)}
+                      {copy.falsificationPrefix}{sanitizeDiagnosticDisplayText(hyp.falsificationTest)}
                     </div>
                   ) : null}
                   {!readOnly ? (
@@ -624,20 +621,20 @@ export function DiagnosticLoopCard({
                         className="wb-work-mini-btn"
                         data-diag-hyp-move-up={hyp.id}
                         disabled={busy || idx === 0}
-                        aria-label={`上移假说 ${hyp.rank}`}
+                        aria-label={copy.moveUpAria(hyp.rank)}
                         onClick={() => void handleReorderHypotheses(idx, idx - 1)}
                       >
-                        上移
+                        {copy.moveUp}
                       </button>
                       <button
                         type="button"
                         className="wb-work-mini-btn"
                         data-diag-hyp-move-down={hyp.id}
                         disabled={busy || idx === diag.hypotheses.length - 1}
-                        aria-label={`下移假说 ${hyp.rank}`}
+                        aria-label={copy.moveDownAria(hyp.rank)}
                         onClick={() => void handleReorderHypotheses(idx, idx + 1)}
                       >
-                        下移
+                        {copy.moveDown}
                       </button>
                       <button
                         type="button"
@@ -647,11 +644,11 @@ export function DiagnosticLoopCard({
                         onClick={() =>
                           void runAction(
                             { action: 'toggle-hypothesis-excluded', hypothesisId: hyp.id, excluded: !hyp.excluded },
-                            hyp.excluded ? '已恢复该假说' : '已排除该假说',
+                            hyp.excluded ? copy.notifyRestoredHyp : copy.notifyExcludedHyp,
                           )
                         }
                       >
-                        {hyp.excluded ? '恢复' : '排除'}
+                        {hyp.excluded ? copy.restore : copy.exclude}
                       </button>
                     </div>
                   ) : null}
@@ -659,7 +656,7 @@ export function DiagnosticLoopCard({
               ))}
             </ul>
           ) : (
-            <p className="wb-diag-empty">尚未列出候选假说，建议添加 3–5 条互相可证伪的候选原因。</p>
+            <p className="wb-diag-empty">{copy.p3Empty}</p>
           )}
 
           {!readOnly && diag.hypotheses.length < 5 ? (
@@ -669,7 +666,7 @@ export function DiagnosticLoopCard({
                 className="wb-diag-input"
                 value={newHypStatement}
                 data-diag-new-hyp-statement=""
-                placeholder="新增可证伪假说（最多 5 条）"
+                placeholder={copy.p3NewHypPlaceholder}
                 onChange={(e) => setNewHypStatement(e.target.value)}
               />
               <input
@@ -677,7 +674,7 @@ export function DiagnosticLoopCard({
                 className="wb-diag-input"
                 value={newHypTest}
                 data-diag-new-hyp-test=""
-                placeholder="对应的证伪观测或对照实验"
+                placeholder={copy.p3NewTestPlaceholder}
                 onChange={(e) => setNewHypTest(e.target.value)}
               />
               <div className="wb-diag-actions">
@@ -688,7 +685,7 @@ export function DiagnosticLoopCard({
                   disabled={busy}
                   onClick={() => void handleAddHypothesis()}
                 >
-                  添加假说
+                  {copy.addHypBtn}
                 </button>
                 <button
                   type="button"
@@ -697,7 +694,7 @@ export function DiagnosticLoopCard({
                   disabled={busy}
                   onClick={() => void handlePhaseSelect(4)}
                 >
-                  进入 Phase 4 单变量探针
+                  {copy.advanceToP4}
                 </button>
               </div>
             </div>
@@ -710,7 +707,7 @@ export function DiagnosticLoopCard({
                 disabled={busy}
                 onClick={() => void handlePhaseSelect(4)}
               >
-                进入 Phase 4 单变量探针
+                {copy.advanceToP4}
               </button>
             </div>
           ) : null}
@@ -720,7 +717,9 @@ export function DiagnosticLoopCard({
       {/* Phase 4: Single-Variable [DEBUG-<tag>] Probes */}
       {diag.phase === 4 ? (
         <div className="wb-diag-panel" data-diag-panel="4">
-          <div className="wb-diag-panel-title">Phase 4 · 单变量 [DEBUG-&lt;tag&gt;] 探针与证伪日志</div>
+          <div className="wb-diag-panel-title">
+            {copy.p4TitleBefore}[DEBUG-&lt;tag&gt;]{copy.p4TitleAfter}
+          </div>
           {diag.probes.length > 0 ? (
             <ul className="wb-diag-list" data-diag-probe-list="">
               {diag.probes.map((probe) => (
@@ -728,21 +727,21 @@ export function DiagnosticLoopCard({
                   <div className="wb-diag-item-head">
                     <code className="wb-diag-tag">{probe.tag}</code>
                     <span className={`wb-diag-status-pill is-${probe.verdict}`}>
-                      {PROBE_VERDICT_LABELS[probe.verdict]}
+                      {copy.probeVerdict[probe.verdict]}
                     </span>
                   </div>
-                  <div className="wb-diag-probe-var">单变量：{sanitizeDiagnosticDisplayText(probe.variable)}</div>
+                  <div className="wb-diag-probe-var">{copy.probeVarPrefix}{sanitizeDiagnosticDisplayText(probe.variable)}</div>
                   <div className="wb-diag-output">{sanitizeDiagnosticDisplayText(probe.observation)}</div>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="wb-diag-empty">每次只改 1 个变量并带 [DEBUG-&lt;tag&gt;] 标记，方便 Phase 6 一次性清干净。</p>
+            <p className="wb-diag-empty">{copy.p4EmptyBefore}[DEBUG-&lt;tag&gt;]{copy.p4EmptyAfter}</p>
           )}
 
           {!readOnly && phase4Probes.length > 0 ? (
             <div className="wb-diag-domain-probes" data-diag-domain-probes="4">
-              <div className="wb-diag-domain-probes-title">领域包 Phase 4 只读单变量探针</div>
+              <div className="wb-diag-domain-probes-title">{copy.p4DomainProbesTitle}</div>
               {phase4Probes.map((probe) => (
                 <div key={`${probe.packId}:${probe.id}`} className="wb-diag-domain-probe-row" data-diag-domain-probe-id={probe.id}>
                   <span><code>{probe.probeTag}</code> · {probe.title}</span>
@@ -755,7 +754,7 @@ export function DiagnosticLoopCard({
                       setProbeVariable(probe.commandTemplate);
                     }}
                   >
-                    填入探针
+                    {copy.applyProbeBtn}
                   </button>
                 </div>
               ))}
@@ -777,12 +776,12 @@ export function DiagnosticLoopCard({
                   className="wb-diag-select"
                   value={probeVerdict}
                   data-diag-probe-verdict=""
-                  aria-label="证伪结论"
+                  aria-label={copy.probeVerdictAria}
                   onChange={(e) => setProbeVerdict(e.target.value as DiagnosticProbeVerdict)}
                 >
-                  <option value="falsified">证伪假说</option>
-                  <option value="supported">支持假说</option>
-                  <option value="inconclusive">暂未定论</option>
+                  <option value="falsified">{copy.probeVerdict.falsified}</option>
+                  <option value="supported">{copy.probeVerdict.supported}</option>
+                  <option value="inconclusive">{copy.probeVerdict.inconclusive}</option>
                 </select>
               </div>
               {diag.hypotheses.length > 0 ? (
@@ -790,10 +789,10 @@ export function DiagnosticLoopCard({
                   className="wb-diag-select"
                   value={probeHypothesisId}
                   data-diag-probe-hyp=""
-                  aria-label="关联假说"
+                  aria-label={copy.probeHypAria}
                   onChange={(e) => setProbeHypothesisId(e.target.value)}
                 >
-                  <option value="">不绑定特定假说</option>
+                  <option value="">{copy.probeNoHypOption}</option>
                   {diag.hypotheses.filter((h) => !h.excluded).map((h) => (
                     <option key={h.id} value={h.id}>
                       #{h.rank} {sanitizeDiagnosticDisplayText(h.statement).slice(0, 42)}
@@ -806,7 +805,7 @@ export function DiagnosticLoopCard({
                 className="wb-diag-input"
                 value={probeVariable}
                 data-diag-probe-var-input=""
-                placeholder="本次仅改变的单一变量"
+                placeholder={copy.probeVarPlaceholder}
                 onChange={(e) => setProbeVariable(e.target.value)}
               />
               <textarea
@@ -814,7 +813,7 @@ export function DiagnosticLoopCard({
                 className="wb-diag-textarea"
                 value={probeObservation}
                 data-diag-probe-obs-input=""
-                placeholder="实测探针输出与证伪依据"
+                placeholder={copy.probeObsPlaceholder}
                 onChange={(e) => setProbeObservation(e.target.value)}
               />
               <div className="wb-diag-actions">
@@ -825,7 +824,7 @@ export function DiagnosticLoopCard({
                   disabled={busy}
                   onClick={() => void handleRecordProbe()}
                 >
-                  记录单变量探针
+                  {copy.recordProbeBtn}
                 </button>
                 <button
                   type="button"
@@ -834,7 +833,7 @@ export function DiagnosticLoopCard({
                   disabled={busy}
                   onClick={() => void handlePhaseSelect(5)}
                 >
-                  进入 Phase 5 回归修复
+                  {copy.advanceToP5}
                 </button>
               </div>
             </div>
@@ -845,7 +844,7 @@ export function DiagnosticLoopCard({
       {/* Phase 5: Regression Fix OR Missing Verification Seam Architecture Finding */}
       {diag.phase === 5 ? (
         <div className="wb-diag-panel" data-diag-panel="5">
-          <div className="wb-diag-panel-title">Phase 5 · 红变绿回归校验或「接缝缺失架构发现」</div>
+          <div className="wb-diag-panel-title">{copy.p5Title}</div>
           <div className="wb-diag-mode-tabs">
             <button
               type="button"
@@ -853,7 +852,7 @@ export function DiagnosticLoopCard({
               data-diag-p5-mode="regression"
               onClick={() => setPhase5Mode('regression')}
             >
-              红变绿回归校验
+              {copy.p5TabRegression}
             </button>
             <button
               type="button"
@@ -861,7 +860,7 @@ export function DiagnosticLoopCard({
               data-diag-p5-mode="missing-seam"
               onClick={() => setPhase5Mode('missing-seam')}
             >
-              接缝缺失架构发现
+              {copy.p5TabMissingSeam}
             </button>
           </div>
 
@@ -869,7 +868,7 @@ export function DiagnosticLoopCard({
             <div className="wb-diag-form">
               {diag.regressionFix.status === 'passed' ? (
                 <div className="wb-diag-banner is-ok" data-diag-regression-passed="">
-                  红变绿校验已通过：<code>{sanitizeDiagnosticDisplayText(diag.regressionFix.command)}</code> (exit 0)
+                  {copy.p5RegPassedPrefix}<code>{sanitizeDiagnosticDisplayText(diag.regressionFix.command)}</code> (exit 0)
                 </div>
               ) : null}
               <div className="wb-diag-form-row">
@@ -879,7 +878,7 @@ export function DiagnosticLoopCard({
                   value={regCommand}
                   data-diag-reg-cmd=""
                   disabled={readOnly}
-                  placeholder="红变绿回归校验命令"
+                  placeholder={copy.p5RegCmdPlaceholder}
                   onChange={(e) => setRegCommand(e.target.value)}
                 />
                 <input
@@ -888,7 +887,7 @@ export function DiagnosticLoopCard({
                   value={regExitCode}
                   data-diag-reg-exit=""
                   disabled={readOnly}
-                  aria-label="回归退出码"
+                  aria-label={copy.p5RegExitAria}
                   onChange={(e) => setRegExitCode(e.target.value)}
                 />
               </div>
@@ -898,7 +897,7 @@ export function DiagnosticLoopCard({
                 value={regSummary}
                 data-diag-reg-summary=""
                 disabled={readOnly}
-                placeholder="根因与修复摘要"
+                placeholder={copy.p5RegSummaryPlaceholder}
                 onChange={(e) => setRegSummary(e.target.value)}
               />
               <textarea
@@ -907,7 +906,7 @@ export function DiagnosticLoopCard({
                 value={regOutput}
                 data-diag-reg-output=""
                 disabled={readOnly}
-                placeholder="变绿通过输出"
+                placeholder={copy.p5RegOutputPlaceholder}
                 onChange={(e) => setRegOutput(e.target.value)}
               />
               {!readOnly ? (
@@ -919,7 +918,7 @@ export function DiagnosticLoopCard({
                     disabled={busy}
                     onClick={() => void handleRecordRegression()}
                   >
-                    记录回归验证
+                    {copy.recordRegressionBtn}
                   </button>
                   <button
                     type="button"
@@ -928,19 +927,17 @@ export function DiagnosticLoopCard({
                     disabled={busy || !phase5Ready}
                     onClick={() => void handlePhaseSelect(6)}
                   >
-                    进入 Phase 6 清理收尾
+                    {copy.advanceToP6}
                   </button>
                 </div>
               ) : null}
             </div>
           ) : (
             <div className="wb-diag-form">
-              <p className="wb-diag-hint">
-                如果确认代码或科研管线缺少可复用的验证接缝，在此如实留档，后续补齐验证接缝或拆立执行切片。
-              </p>
+              <p className="wb-diag-hint">{copy.p5SeamHint}</p>
               {diag.missingSeamFinding.recorded ? (
                 <div className="wb-diag-banner is-warn" data-diag-seam-recorded="">
-                  已留档「接缝缺失架构发现」：{sanitizeDiagnosticDisplayText(diag.missingSeamFinding.summary)}
+                  {copy.p5SeamRecordedPrefix}{sanitizeDiagnosticDisplayText(diag.missingSeamFinding.summary)}
                 </div>
               ) : null}
               <input
@@ -949,7 +946,7 @@ export function DiagnosticLoopCard({
                 value={seamTargetPath}
                 data-diag-seam-path=""
                 disabled={readOnly}
-                placeholder="缺失验证接缝的模块或脚本路径（如 pipeline/norm.py）"
+                placeholder={copy.p5SeamPathPlaceholder}
                 onChange={(e) => setSeamTargetPath(e.target.value)}
               />
               <textarea
@@ -958,7 +955,7 @@ export function DiagnosticLoopCard({
                 value={seamSummary}
                 data-diag-seam-summary=""
                 disabled={readOnly}
-                placeholder="说明为何缺少验证接缝以及建议拆开的边界"
+                placeholder={copy.p5SeamSummaryPlaceholder}
                 onChange={(e) => setSeamSummary(e.target.value)}
               />
               <div className="wb-diag-actions">
@@ -970,7 +967,7 @@ export function DiagnosticLoopCard({
                     disabled={busy}
                     onClick={() => void handleRecordMissingSeam()}
                   >
-                    留档接缝缺失发现
+                    {copy.recordSeamBtn}
                   </button>
                 ) : null}
               </div>
@@ -983,7 +980,7 @@ export function DiagnosticLoopCard({
                     disabled={busy}
                     onClick={() => void handlePhaseSelect(6)}
                   >
-                    进入 Phase 6 清理收尾
+                    {copy.advanceToP6}
                   </button>
                 </div>
               ) : null}
@@ -995,7 +992,7 @@ export function DiagnosticLoopCard({
       {/* Phase 6: Mandatory Cleanup Checklist */}
       {diag.phase === 6 ? (
         <div className="wb-diag-panel" data-diag-panel="6">
-          <div className="wb-diag-panel-title">Phase 6 · 必勾清理单（全部勾选后方可结案）</div>
+          <div className="wb-diag-panel-title">{copy.p6Title}</div>
           <ul className="wb-diag-checklist" data-diag-cleanup-list="">
             {diag.cleanupChecklist.map((entry) => (
               <li key={entry.id} className="wb-diag-check-item" data-diag-cleanup-item={entry.id}>
@@ -1013,7 +1010,7 @@ export function DiagnosticLoopCard({
                       })
                     }
                   />
-                  <span>{entry.label}</span>
+                  <span>{localizeDiagnosticCleanupLabel(entry.id, entry.label, locale)}</span>
                 </label>
               </li>
             ))}
@@ -1025,13 +1022,13 @@ export function DiagnosticLoopCard({
                 className="wb-toolbar-btn wb-toolbar-btn--primary"
                 data-diag-complete-loop=""
                 disabled={busy || item.state === 'done'}
-                onClick={() => void runAction({ action: 'complete-loop' }, '已完成全部清理并结案故障诊断环')}
+                onClick={() => void runAction({ action: 'complete-loop' }, copy.notifyCompletedLoop)}
               >
                 {item.state === 'done'
-                  ? '故障诊断环已结案'
+                  ? copy.loopDoneBtn
                   : completionStatus.ok
-                    ? '完成清理并结案诊断环'
-                    : `尚余 ${completionStatus.missingItems.length} 项必勾清理项`}
+                    ? copy.completeLoopBtn
+                    : copy.remainingCleanup(completionStatus.missingItems.length)}
               </button>
             </div>
           ) : null}

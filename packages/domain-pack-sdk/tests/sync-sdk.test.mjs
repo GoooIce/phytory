@@ -62,7 +62,7 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
     assert.ok(vendoredIndex.readPanelClientBridgeBuffer().length > 100);
     assert.deepEqual(vendoredIndex.BASE_RESERVED_SYMBOLS, MIT_BASE_RESERVED_SYMBOLS);
     assert.equal('RESERVED_COMPANION_SKILLS' in vendoredIndex, false);
-    assert.equal(vendoredIndex.isReservedBaseSkillName('forma'), false);
+    assert.equal(vendoredIndex.isReservedBaseSkillName('forma'), true);
     assert.equal(vendoredIndex.isReservedBaseSkillName('lit-review'), true);
     assert.equal(vendoredIndex.isReservedBaseSkillName('ask-something'), true);
     assert.equal(vendoredIndex.isReservedBaseSkillName('neutral-custom-skill'), false);
@@ -73,11 +73,12 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
         domainMode: { presetId: 'standard' },
         dshPlugin: { tools: ['emit_stage_action'] },
       },
-      skills: [{ name: 'lit-review' }, { name: 'forma' }],
+      skills: [{ name: 'lit-review' }, { name: 'forma' }, { name: 'neutral-custom-skill' }],
     });
     assert.equal(col.ok, false);
-    assert.equal(col.collisions.length, 3);
-    assert.equal(col.collisions.some((c) => c.symbol === 'forma'), false);
+    assert.equal(col.collisions.length, 4);
+    assert.equal(col.collisions.some((c) => c.symbol === 'forma'), true);
+    assert.equal(col.collisions.some((c) => c.symbol === 'neutral-custom-skill'), false);
   });
 
   it('fails --check on single-byte modification, missing file, or extra unlisted file in vendor/phytory-pack-sdk', async (t) => {

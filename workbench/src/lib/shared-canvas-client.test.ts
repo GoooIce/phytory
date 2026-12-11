@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SharedCanvasClient, type SharedCanvasSnapshot } from './shared-canvas-client.ts';
+import { formatSharedCanvasError, SharedCanvasClient, type SharedCanvasSnapshot } from './shared-canvas-client.ts';
 import { decodeGraph, type WorkbenchGraph } from './model.ts';
 import { encodeSharedProjectMutation } from './graph-storage.ts';
 
@@ -154,4 +154,28 @@ test('an unchanged shared revision needs no full canvas download', async () => {
   await client.initialize();
   assert.equal(await client.refresh(), false);
   assert.equal(client.current!.revision, 1);
+});
+
+test('formatSharedCanvasError localizes shared-canvas and store errors cleanly in en while preserving zh', () => {
+  const syncRaw = '共享画布连接中断；当前内容保留，恢复后继续同步';
+  assert.equal(formatSharedCanvasError(syncRaw, 'zh', 'sync'), syncRaw);
+  const syncEn = formatSharedCanvasError(syncRaw, 'en', 'sync');
+  assert.match(syncEn, /Shared canvas connection interrupted/);
+  assert.doesNotMatch(syncEn, /[\u4e00-\u9fff]/);
+
+  const prefixedError = 'Error: 共享画布服务不可用，未切换到本地副本';
+  const serviceEn = formatSharedCanvasError(prefixedError, 'en', 'sync');
+  assert.match(serviceEn, /Shared canvas service is unavailable/);
+  assert.doesNotMatch(serviceEn, /[\u4e00-\u9fff]/);
+
+  const compoundRename = '重命名画布失败：画布名不能为空';
+  const renameEn = formatSharedCanvasError(compoundRename, 'en', 'save');
+  assert.equal(renameEn, 'Failed to rename canvas: Canvas title cannot be empty');
+
+  const unknownZh = '未知后端中文错误';
+  const fallbackSyncEn = formatSharedCanvasError(unknownZh, 'en', 'sync');
+  assert.match(fallbackSyncEn, /Shared canvas sync interrupted/);
+  assert.doesNotMatch(fallbackSyncEn, /[\u4e00-\u9fff]/);
+
+  assert.equal(formatSharedCanvasError('Disk full', 'en', 'save'), 'Disk full');
 });

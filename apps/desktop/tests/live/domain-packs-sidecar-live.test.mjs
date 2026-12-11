@@ -201,7 +201,7 @@ test('built fixtures/smoke-fixture-pack.phytorypack imports, serves panel, boots
   const dry = await ctrl.importArchive({ archivePath: builtPackPath, confirmed: false });
   assert.equal(dry.ok, true);
   assert.equal(dry.summary.packId, 'smoke-fixture-pack');
-  assert.equal(dry.summary.fileCount, 12);
+  assert.equal(dry.summary.fileCount, 15);
   assert.equal(dry.summary.skillsIndex, 'indexes/skills.json');
   assert.equal(dry.summary.quickTasksIndex, 'indexes/quick-tasks.json');
   assert.equal(dry.summary.capabilities.subdomainCount, 2);

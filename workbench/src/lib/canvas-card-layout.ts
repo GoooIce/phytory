@@ -97,6 +97,7 @@ export interface ResolveThoughtOverviewStatusInput {
   example?: boolean;
   response?: string;
   summary?: string;
+  locale?: 'zh' | 'en';
 }
 
 /**
@@ -108,21 +109,22 @@ export interface ResolveThoughtOverviewStatusInput {
 export function resolveThoughtOverviewStatus(
   input: ResolveThoughtOverviewStatusInput,
 ): { status: ThoughtOverviewStatusTone; label?: string } {
+  const en = input.locale === 'en';
   if (input.dshTurnState === 'running' || input.canvasAnswerLive) {
-    return { status: 'running', label: '运行中' };
+    return { status: 'running', label: en ? 'Running' : '运行中' };
   }
   if (input.dshTurnState === 'waiting') {
-    return { status: 'waiting', label: '待你确认' };
+    return { status: 'waiting', label: en ? 'Needs input' : '待你确认' };
   }
   if (input.dshTurnState === 'error' || input.validation === 'failed') {
-    return { status: 'failed', label: input.dshTurnState === 'error' ? '出错' : input.validationLabel };
+    return { status: 'failed', label: input.dshTurnState === 'error' ? (en ? 'Error' : '出错') : input.validationLabel };
   }
   if (
     input.dshTurnState === 'cancelled'
     || input.canvasExecutionEndReason === 'cancelled'
     || input.canvasExecutionTaskStatus === 'cancelled'
   ) {
-    return { status: 'cancelled', label: '已取消' };
+    return { status: 'cancelled', label: en ? 'Cancelled' : '已取消' };
   }
   if (input.stale) {
     return { status: 'stale', label: input.pendingLabel ?? 'stale' };
@@ -131,7 +133,7 @@ export function resolveThoughtOverviewStatus(
     return { status: 'pending', label: input.pendingLabel };
   }
   if (input.example || input.fixture) {
-    return { status: 'fixture', label: input.pendingLabel ?? (input.example ? '示例' : input.validationLabel) };
+    return { status: 'fixture', label: input.pendingLabel ?? (input.example ? (en ? 'Example' : '示例') : input.validationLabel) };
   }
   if (
     input.validation === 'validated'

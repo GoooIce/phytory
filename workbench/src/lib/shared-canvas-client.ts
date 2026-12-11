@@ -1,9 +1,80 @@
 import { get } from 'idb-keyval';
 import { defaultKeyvalStore } from './local-material-storage.ts';
+import type { WorkbenchLocale } from './settings.ts';
 import { mergeCanvasValues, SharedCanvasConflictError } from './shared-canvas-merge.ts';
 
 export const SHARED_CANVASES_PATH = '/api/workbench/canvases';
 export const SHARED_CANVASES_WRITE_PATH = '/api/workbench/canvases/commit';
+
+const SHARED_CANVAS_ERROR_EN_MAP: Readonly<Record<string, string>> = {
+  '共享画布响应无效，未切换到本地副本': 'Invalid shared canvas response; did not switch to a local copy',
+  '共享画布服务不可用，未切换到本地副本': 'Shared canvas service is unavailable; did not switch to a local copy',
+  '共享画布连接中断；当前内容保留，恢复后继续同步': 'Shared canvas connection interrupted; current content is retained and will resume syncing once reconnected',
+  '共享画布未启用': 'Shared canvas is not enabled',
+  '共享画布保存失败；你的未保存改动仍保留': 'Failed to save shared canvas; your unsaved changes are retained',
+  '其他人修改了同一处内容；你的未保存改动仍保留，请下载副本后读取共享版本': 'Someone else modified the same section; your unsaved changes are retained — download your copy before loading the shared version',
+  '共享画布正在连续更新；你的未保存改动仍保留，请稍后重试': 'Shared canvas is receiving continuous updates; your unsaved changes are retained — please retry shortly',
+  '共享画布无法解码；原始记录保留': 'Shared canvas could not be decoded; original record retained',
+  '共享画布包含无法识别的节点或连线；原始记录保留，拒绝覆盖': 'Shared canvas contains unrecognized nodes or edges; original record retained and overwrite refused',
+  '下载后画布又有修改，请再次保存副本': 'The canvas changed after download; please save another copy',
+  '项目持久化记录已消失或无法读取，改动未写入': 'Persisted canvas record is missing or unreadable; changes were not written',
+  '目标画布不存在或已被删除': 'Target canvas does not exist or has been deleted',
+  '画布不存在或已被删除': 'Canvas does not exist or has been deleted',
+  '新画布已创建，但未能切换过去': 'New canvas was created, but switching to it failed',
+  '画布目录无法解码': 'Canvas catalog could not be decoded',
+  '本地暂存画布无法解码': 'Local staged canvas could not be decoded',
+  '画布生命周期元数据无法读取': 'Canvas lifecycle metadata could not be read',
+  '画布生命周期身份重复': 'Duplicate canvas lifecycle identifiers detected',
+  '画布更新不能改变所属项目': 'Canvas update cannot change the owning project',
+  '画布名不能为空': 'Canvas title cannot be empty',
+};
+
+const CANVAS_ERROR_PREFIX_EN_MAP: ReadonlyArray<readonly [string, string]> = [
+  ['新建画布失败：', 'Failed to create canvas: '],
+  ['重命名画布失败：', 'Failed to rename canvas: '],
+  ['更新画布标题状态失败：', 'Failed to update canvas title state: '],
+  ['取消归档画布失败：', 'Failed to unarchive canvas: '],
+  ['归档画布失败：', 'Failed to archive canvas: '],
+  ['删除画布失败：', 'Failed to delete canvas: '],
+];
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+/**
+ * Localize shared-canvas and canvas-persistence errors for display in top-bar banners.
+ * Keeps `zh` messages verbatim and translates known Chinese runtime errors into
+ * clean English when `locale === 'en'`, never leaking raw CJK into English banners.
+ */
+export function formatSharedCanvasError(
+  raw: string,
+  locale: WorkbenchLocale,
+  kind: 'save' | 'sync' = 'save',
+): string {
+  if (locale !== 'en') return raw;
+  const trimmed = raw.trim().replace(/^Error:\s*/i, '');
+  if (!trimmed) {
+    return kind === 'sync'
+      ? 'Shared canvas sync interrupted; current content is retained.'
+      : 'Canvas save failed';
+  }
+  const exact = SHARED_CANVAS_ERROR_EN_MAP[trimmed];
+  if (exact) {
+    return kind === 'sync' ? `${exact}.` : exact;
+  }
+  for (const [zhPrefix, enPrefix] of CANVAS_ERROR_PREFIX_EN_MAP) {
+    if (trimmed.startsWith(zhPrefix)) {
+      const rest = trimmed.slice(zhPrefix.length).trim();
+      const translatedRest = rest ? formatSharedCanvasError(rest, 'en', kind) : '';
+      return translatedRest ? `${enPrefix}${translatedRest}` : enPrefix.replace(/:\s*$/, '');
+    }
+  }
+  if (CJK_RE.test(trimmed)) {
+    return kind === 'sync'
+      ? 'Shared canvas sync interrupted; current content is retained and will resume syncing once reconnected.'
+      : 'Shared canvas operation failed; your current content is retained';
+  }
+  return trimmed;
+}
 const ACTIVE_KEY = 'phytory.shared-canvas.active';
 const CATALOG = 'thoughtdag:projects';
 export interface SharedCanvasSnapshot {

@@ -32,6 +32,7 @@
 |---|---|---|
 | `/lit-review` | `user-only` | 开放文献检索、去重筛选与撤稿核验审计 |
 | `/flint-charts` | `composable` | 探索性与统计图表分析（带数据哈希溯源） |
+| `/forma` | `composable` | 无头参数化 3D 建模、实验装置/夹具网格导出（`.glb`/`.stl`/`.obj`）与工程三视图/多视角渲染 |
 | `/paper-plot` | `user-only` | 符合期刊规格的出版级矢量图排版 |
 | `/paper-draft` | `user-only` | 受冻结证据源、非主张表与去 AI 腔门禁约束的学术论文起草 |
 | `/paper-review` | `user-only` | 只读四维学术审稿（证据边界、统计方法、叙事结构、表达） |

@@ -1,8 +1,22 @@
 import { writeClipboardText } from '../lib/browser-compat.ts';
-import { isImeComposing } from '../lib/a11y.ts';
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { useWorkbench, updateCanvasProject } from '../store.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { Icon } from './icons.tsx';
+import {
+  ContextMenuChannelOverridePanel,
+  ContextMenuInlineTitlePanel,
+  ContextSubmenu,
+} from './NodeContextMenuPanels.tsx';
 import {
   canvasViewOrder,
   editCanvasView,
@@ -19,15 +33,18 @@ import { resolveNodeActionCapabilities, resolveNodeSessionId } from '../lib/node
 import { continueNodeInSessionMode, replayNodeViewInSessionMode } from '../lib/session-canvas-handoff.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
-import {
-  localizePresetLabel,
-  localizeReasoningEffortLabel,
-  localizeReasoningEffortOption,
-  reconcileReasoningEffort,
-  resolveModelCatalogEntry,
-  shortModelDisplayName,
-} from '../lib/execution-channel.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
+import {
+  MENU_HEIGHT,
+  MENU_WIDTH,
+  SUBMENU_HEIGHT,
+  SUBMENU_WIDTH,
+  clampContextMenuPosition,
+  computeSubmenuPosition,
+  resolveContextMenuKeyAction,
+  type ContextSubmenuId,
+  type SubmenuPlacementSide,
+} from '../lib/context-menu-layout.ts';
 import {
   isCardInteractiveViewAllowedForNode,
   normalizeCardInteractiveViewRecord,
@@ -35,28 +52,9 @@ import {
   validateCardViewDecision,
 } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 
-const MENU_WIDTH = 220;
-const MENU_HEIGHT = 340;
-const MENU_VIEWPORT_MARGIN = 8;
+export { clampContextMenuPosition, computeSubmenuPosition };
 
-export function clampContextMenuPosition(
-  x: number,
-  y: number,
-  menuWidth: number,
-  menuHeight: number,
-  viewportWidth: number,
-  viewportHeight: number,
-  margin = MENU_VIEWPORT_MARGIN,
-): { left: number; top: number } {
-  const safeW = menuWidth > 0 ? menuWidth : MENU_WIDTH;
-  const safeH = menuHeight > 0 ? menuHeight : MENU_HEIGHT;
-  const maxLeft = Math.max(margin, viewportWidth - safeW - margin);
-  const maxTop = Math.max(margin, viewportHeight - safeH - margin);
-  return {
-    left: Math.max(margin, Math.min(x, maxLeft)),
-    top: Math.max(margin, Math.min(y, maxTop)),
-  };
-}
+const SUBMENU_CLOSE_DELAY_MS = 160;
 
 export function NodeContextMenu({
   onOpenDrawer,
@@ -72,13 +70,35 @@ export function NodeContextMenu({
   const setArchived = useWorkbench((state) => state.setArchived);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const openPromotionPrompt = useWorkbench((state) => state.openPromotionPrompt);
+
+  const rawId = useId();
+  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '') || 'ncm';
+  const copySubmenuId = `wb-menu-${safeId}-copy`;
+  const moreSubmenuId = `wb-menu-${safeId}-more`;
+
   const ref = useRef<HTMLDivElement>(null);
-  const firstRef = useRef<HTMLButtonElement>(null);
+  const submenuTriggerRefs = useRef<Record<ContextSubmenuId, HTMLButtonElement | null>>({
+    copy: null,
+    more: null,
+  });
+  const submenuPanelRefs = useRef<Record<ContextSubmenuId, HTMLDivElement | null>>({
+    copy: null,
+    more: null,
+  });
+  const closeSubmenuTimerRef = useRef<number | null>(null);
+
   const [position, setPosition] = useState({ left: 0, top: 0 });
+  const [openSubmenu, setOpenSubmenu] = useState<ContextSubmenuId | null>(null);
+  const [submenuPosition, setSubmenuPosition] = useState<{
+    left: number;
+    top: number;
+    side: SubmenuPlacementSide;
+  }>({ left: 0, top: 0, side: 'right' });
+
   const [overridePickerOpen, setOverridePickerOpen] = useState(false);
   const [titleEditorMode, setTitleEditorMode] = useState<'thought' | 'alias' | 'frame' | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
-  const titleComposingRef = useRef(false);
+
   const readOnly = useWorkbench((state) => state.readOnly);
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
@@ -90,6 +110,7 @@ export function NodeContextMenu({
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale).contextMenu;
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const setNodeDisplayTitle = useWorkbench((state) => state.setNodeDisplayTitle);
   const setNodeTitleLocked = useWorkbench((state) => state.setNodeTitleLocked);
@@ -107,10 +128,38 @@ export function NodeContextMenu({
     : nodes.find((candidate) => candidate.id === menu.nodeId);
   const nodeId = node?.id ?? null;
 
+  const hasSubmenuInlinePanel = titleEditorMode === 'thought' || titleEditorMode === 'alias' || overridePickerOpen;
+  const hasAnyInlinePanel = titleEditorMode !== null || overridePickerOpen;
+
+  const cancelPendingSubmenuClose = useCallback(() => {
+    if (closeSubmenuTimerRef.current !== null) {
+      window.clearTimeout(closeSubmenuTimerRef.current);
+      closeSubmenuTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSubmenuClose = useCallback(() => {
+    if (hasSubmenuInlinePanel) return;
+    cancelPendingSubmenuClose();
+    closeSubmenuTimerRef.current = window.setTimeout(() => {
+      closeSubmenuTimerRef.current = null;
+      setOpenSubmenu(null);
+    }, SUBMENU_CLOSE_DELAY_MS);
+  }, [cancelPendingSubmenuClose, hasSubmenuInlinePanel]);
+
+  const openSubmenuNow = useCallback((submenu: ContextSubmenuId) => {
+    cancelPendingSubmenuClose();
+    setOpenSubmenu(submenu);
+  }, [cancelPendingSubmenuClose]);
+
+  useEffect(() => () => cancelPendingSubmenuClose(), [cancelPendingSubmenuClose]);
+
   useEffect(() => {
+    cancelPendingSubmenuClose();
+    setOpenSubmenu(null);
     setTitleEditorMode(null);
     setTitleDraft('');
-  }, [nodeId]);
+  }, [nodeId, menu, cancelPendingSubmenuClose]);
 
   useEffect(() => {
     setOverridePickerOpen(false);
@@ -129,11 +178,50 @@ export function NodeContextMenu({
     setPosition(
       clampContextMenuPosition(menu.x, menu.y, measuredW, measuredH, viewportW, viewportH),
     );
-  }, [menu, nodeId, titleEditorMode, overridePickerOpen]);
+  }, [menu, nodeId, titleEditorMode]);
+
+  useLayoutEffect(() => {
+    if (openSubmenu === null || menu === null || nodeId === null) return;
+    const triggerEl = submenuTriggerRefs.current[openSubmenu];
+    const panelEl = submenuPanelRefs.current[openSubmenu];
+    if (!triggerEl) return;
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const rect = triggerEl.getBoundingClientRect();
+    const measuredW = panelEl?.offsetWidth || SUBMENU_WIDTH;
+    const measuredH = panelEl?.offsetHeight || SUBMENU_HEIGHT;
+    setSubmenuPosition(
+      computeSubmenuPosition(
+        { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+        measuredW,
+        measuredH,
+        viewportW,
+        viewportH,
+      ),
+    );
+  }, [openSubmenu, position, menu, nodeId, titleEditorMode, overridePickerOpen]);
+
+  const focusCard = (targetNodeId: string | null) => {
+    if (targetNodeId === null) return;
+    window.setTimeout(() => {
+      const host = document.querySelector('[data-native-workbench]');
+      const target = host?.shadowRoot?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(targetNodeId)}"]`);
+      target?.focus({ preventScroll: true });
+    }, 0);
+  };
+
+  const closeWithFocus = () => {
+    const targetNodeId = menu?.nodeId ?? null;
+    cancelPendingSubmenuClose();
+    setOpenSubmenu(null);
+    closeMenu();
+    focusCard(targetNodeId);
+  };
 
   useEffect(() => {
     if (menu === null || nodeId === null) return;
-    firstRef.current?.focus();
+    const firstTopItem = ref.current?.querySelector<HTMLButtonElement>('[data-menu-top-item]:not(:disabled)');
+    firstTopItem?.focus({ preventScroll: true });
     const onPointerDown = (event: MouseEvent) => {
       const menuElement = ref.current;
       if (menuElement === null) return;
@@ -144,55 +232,126 @@ export function NodeContextMenu({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [menu, nodeId]);
 
-  const focusCard = (nodeId: string | null) => {
-    if (nodeId === null) return;
-    window.setTimeout(() => {
-      const host = document.querySelector('[data-native-workbench]');
-      const target = host?.shadowRoot?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(nodeId)}"]`);
-      target?.focus({ preventScroll: true });
-    }, 0);
-  };
-
-  const closeWithFocus = () => {
-    const nodeId = menu?.nodeId ?? null;
-    closeMenu();
-    focusCard(nodeId);
-  };
-
   if (menu === null || node === undefined) return null;
 
   const run = (action: () => void, restoreFocus = true) => () => {
-    const nodeId = menu.nodeId;
+    const targetNodeId = menu.nodeId;
+    cancelPendingSubmenuClose();
+    setOpenSubmenu(null);
     action();
     closeMenu();
-    if (restoreFocus) focusCard(nodeId);
+    if (restoreFocus) focusCard(targetNodeId);
+  };
+
+  const focusFirstSubmenuItem = (submenu: ContextSubmenuId) => {
+    window.requestAnimationFrame(() => {
+      const panel = submenuPanelRefs.current[submenu];
+      const first = panel?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+      first?.focus({ preventScroll: true });
+    });
   };
 
   const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      if (titleEditorMode !== null) {
-        setTitleEditorMode(null);
-        return;
+    const targetEl = event.target instanceof HTMLElement ? event.target : null;
+    const isFormField = targetEl instanceof HTMLInputElement || targetEl instanceof HTMLSelectElement;
+    if (isFormField && event.key !== 'Escape') {
+      return;
+    }
+
+    const submenuEl = targetEl?.closest<HTMLElement>('[data-menu-submenu]') ?? null;
+    const inSubmenu = submenuEl !== null;
+    const triggerAttr = targetEl?.closest<HTMLElement>('[data-menu-submenu-trigger]')?.getAttribute('data-menu-submenu-trigger');
+    const isSubmenuTrigger: ContextSubmenuId | null = triggerAttr === 'copy' || triggerAttr === 'more'
+      ? triggerAttr
+      : null;
+
+    const action = resolveContextMenuKeyAction(
+      {
+        activeSubmenu: openSubmenu,
+        inSubmenu,
+        hasInlinePanel: hasAnyInlinePanel,
+        isSubmenuTrigger,
+      },
+      event.key,
+    );
+
+    if (action.type === 'ignore') return;
+
+    if (action.type === 'close-menu-no-focus') {
+      cancelPendingSubmenuClose();
+      setOpenSubmenu(null);
+      closeMenu();
+      return;
+    }
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (action.type === 'close-inline-panel') {
+      const prevMode = titleEditorMode;
+      const wasOverride = overridePickerOpen;
+      setTitleEditorMode(null);
+      setOverridePickerOpen(false);
+      window.requestAnimationFrame(() => {
+        const selector = wasOverride
+          ? '[data-workbench-menu-override-channel]'
+          : prevMode === 'thought'
+            ? '[data-workbench-menu-rename-title]'
+            : prevMode === 'alias'
+              ? '[data-workbench-menu-edit-alias]'
+              : '[data-workbench-menu-rename-frame]';
+        ref.current?.querySelector<HTMLButtonElement>(selector)?.focus({ preventScroll: true });
+      });
+      return;
+    }
+
+    if (action.type === 'close-submenu') {
+      cancelPendingSubmenuClose();
+      setOpenSubmenu(null);
+      if (action.focusTrigger) {
+        submenuTriggerRefs.current[action.focusTrigger]?.focus({ preventScroll: true });
       }
+      return;
+    }
+
+    if (action.type === 'close-menu') {
       closeWithFocus();
       return;
     }
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) {
+
+    if (action.type === 'open-submenu') {
+      openSubmenuNow(action.submenu);
+      if (action.focusFirst) focusFirstSubmenuItem(action.submenu);
       return;
     }
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
-    event.preventDefault();
-    const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
-    if (items.length === 0) return;
-    const current = items.indexOf((ref.current?.getRootNode() as ShadowRoot | undefined)?.activeElement as HTMLButtonElement);
-    let next = current;
-    if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = items.length - 1;
-    else if (event.key === 'ArrowDown') next = (current + 1) % items.length;
-    else next = (current - 1 + items.length) % items.length;
-    items[next].focus();
+
+    if (action.type === 'move-focus') {
+      const container = action.scope === 'submenu' && openSubmenu !== null
+        ? submenuPanelRefs.current[openSubmenu]
+        : ref.current;
+      const selector = action.scope === 'submenu'
+        ? '[role="menuitem"]:not(:disabled)'
+        : '[data-menu-top-item]:not(:disabled)';
+      const items = [...(container?.querySelectorAll<HTMLButtonElement>(selector) ?? [])];
+      if (items.length === 0) return;
+      const rootNode = ref.current?.getRootNode() as ShadowRoot | Document | undefined;
+      const activeEl = (rootNode && 'activeElement' in rootNode ? rootNode.activeElement : null) as HTMLButtonElement | null;
+      const current = activeEl ? items.indexOf(activeEl) : -1;
+      let next = 0;
+      if (action.direction === 'first') next = 0;
+      else if (action.direction === 'last') next = items.length - 1;
+      else if (action.direction === 'next') next = current < 0 ? 0 : (current + 1) % items.length;
+      else next = current <= 0 ? items.length - 1 : current - 1;
+      const nextBtn = items[next];
+      if (action.scope === 'root' && openSubmenu !== null && !hasSubmenuInlinePanel) {
+        const nextTrigger = nextBtn.getAttribute('data-menu-submenu-trigger');
+        if (nextTrigger !== openSubmenu) {
+          cancelPendingSubmenuClose();
+          setOpenSubmenu(null);
+        }
+      }
+      nextBtn.focus({ preventScroll: true });
+    }
   };
 
   const sessionId = resolveNodeSessionId(node.data);
@@ -207,6 +366,8 @@ export function NodeContextMenu({
     workspaceId: phytoryWorkspaceId,
   });
 
+  const isComposedView = node.data.canvasResearchView !== undefined;
+  const isThoughtMenu = node.data.kind === 'thought' && !isComposedView && !node.data.workItemProjection && !node.data.workItemId;
   const canOverrideChannel = capabilities.canOverrideExecutionChannel;
   const canManageCardView = capabilities.canMutateNode
     && isCardInteractiveViewAllowedForNode(node.data)
@@ -225,6 +386,7 @@ export function NodeContextMenu({
     );
     return validated?.shouldUpgrade ? normalized : null;
   })();
+
   const existingDisplayTitle = nodeDisplayTitle(node.data);
   const thoughtResolvedTitle = capabilities.canEditThoughtTitle
     ? resolveThoughtNodeSemanticTitle(node.data)
@@ -235,14 +397,14 @@ export function NodeContextMenu({
     if (titleEditorMode === 'thought') {
       if (trimmed === '') {
         setNodeDisplayTitle(node.id, null, { record: true });
-        notify('info', '已恢复节点默认占位标题并解锁自动命名');
+        notify('info', copy.toastTitleRestored);
       } else {
         setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
       }
     } else if (titleEditorMode === 'alias') {
       if (trimmed === '') {
         setNodeDisplayTitle(node.id, null, { record: true });
-        notify('info', '已清除节点显示别名');
+        notify('info', copy.toastAliasCleared);
       } else {
         setNodeDisplayTitle(node.id, trimmed, { source: 'user', locked: true, record: true });
       }
@@ -252,697 +414,802 @@ export function NodeContextMenu({
       }
     }
     setTitleEditorMode(null);
+    setOpenSubmenu(null);
     closeMenu();
     focusCard(node.id);
   };
-  const resolvedOverrideModel = resolveModelCatalogEntry(overrideModelDraft, catalog);
-  const reconciledOverrideEffort = reconcileReasoningEffort(overrideEffortDraft, resolvedOverrideModel);
-  const localizedOverrideEfforts = resolvedOverrideModel.efforts.map((effort) =>
-    localizeReasoningEffortOption(effort, locale),
+
+  const cancelTitlePanel = (focusSelector: string) => {
+    setTitleEditorMode(null);
+    window.requestAnimationFrame(() => {
+      ref.current?.querySelector<HTMLButtonElement>(focusSelector)?.focus({ preventScroll: true });
+    });
+  };
+
+  const onHoverPlainTopItem = () => {
+    if (openSubmenu !== null && !hasSubmenuInlinePanel) {
+      cancelPendingSubmenuClose();
+      setOpenSubmenu(null);
+    }
+  };
+
+  const composedViewData = onOpenDrawer && capabilities.canOpenComposedViewDrawer
+    ? (() => {
+        const view = savedCanvasView(node.data.canvasResearchView);
+        const receipt = view?.declarations.at(-1) ?? null;
+        const ordered = view && receipt ? canvasViewOrder(view, receipt) : [];
+        return { view, ordered };
+      })()
+    : null;
+
+  // ── Section 1: 探索 (Exploration) ─────────────────────────────────────────
+  const exploreItems: ReactNode[] = [];
+  if (capabilities.canBranchFollowUp) {
+    exploreItems.push(
+      <button
+        key="branch"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-branch-draft=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => {
+          try { openBranchDraft(node.id); }
+          catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
+        }, false)}
+      >
+        <Icon name="spark" /><span>{copy.followUp}</span>
+      </button>,
+    );
+  }
+  if (capabilities.canComparativeReplay) {
+    exploreItems.push(
+      <button
+        key="replay"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-comparative-replay=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => {
+          try { openComparativeReplayDraft(node.id); }
+          catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
+        }, false)}
+      >
+        <Icon name="refresh" /><span>{copy.comparativeReplay}</span>
+      </button>,
+    );
+  }
+  if (capabilities.canPromoteToWorkItem) {
+    exploreItems.push(
+      <button
+        key="promote"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-promote=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => openPromotionPrompt(node.id), false)}
+      >
+        <Icon name="layers" /><span>{copy.promoteToWorkItem}</span>
+      </button>,
+    );
+  }
+  if (capabilities.canToggleRejectedExploration) {
+    exploreItems.push(
+      <button
+        key="reject"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-reject-exploration=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => {
+          setNodeRejectedExploration(node.id, !node.data.rejectedExploration);
+        })}
+      >
+        <Icon name={node.data.rejectedExploration ? 'unarchive' : 'close'} />
+        <span>{node.data.rejectedExploration ? copy.unmarkRejected : copy.markRejected}</span>
+      </button>,
+    );
+  }
+
+  // ── Secondary items candidate pool for 「更多 ▸」 ──────────────────────────
+  const promoteReplayViewToTop = capabilities.canReplayNodeViewInSessionMode && !isThoughtMenu;
+  const collapseInMore = capabilities.canToggleCollapse && isThoughtMenu;
+
+  const moreSubmenuItems: ReactNode[] = [];
+  if (collapseInMore) {
+    moreSubmenuItems.push(
+      <button
+        key="collapse-more"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-collapse=""
+        onClick={run(() => toggleCollapse(node.id))}
+      >
+        <Icon name={node.data.isCollapsed ? 'chevron-right' : 'chevron-down'} />
+        <span>{node.data.isCollapsed ? copy.expandNode : copy.collapseNode}</span>
+      </button>,
+    );
+  }
+  if (capabilities.canEditThoughtTitle) {
+    moreSubmenuItems.push(
+      <button
+        key="rename-thought"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-rename-title=""
+        onClick={(event) => {
+          event.stopPropagation();
+          setOverridePickerOpen(false);
+          setTitleDraft(existingDisplayTitle ?? thoughtResolvedTitle?.title ?? '');
+          setTitleEditorMode((prev) => (prev === 'thought' ? null : 'thought'));
+        }}
+      >
+        <Icon name="edit" /><span>{copy.renameTitle}</span>
+      </button>,
+    );
+    if (titleEditorMode === 'thought') {
+      moreSubmenuItems.push(
+        <ContextMenuInlineTitlePanel
+          key="rename-thought-panel"
+          variant="thought"
+          value={titleDraft}
+          onChange={setTitleDraft}
+          ariaLabel={copy.editTitleAria}
+          placeholder={thoughtResolvedTitle?.fallbackTitle ?? copy.titlePlaceholder}
+          hint={copy.titleResetHint}
+          saveLabel={copy.saveTitle}
+          secondaryLabel={copy.resetDefault}
+          onSave={commitTitlePanel}
+          onSecondary={run(() => {
+            setNodeDisplayTitle(node.id, null, { record: true });
+            notify('info', copy.toastTitleRestored);
+          })}
+          onCancel={() => cancelTitlePanel('[data-workbench-menu-rename-title]')}
+        />,
+      );
+    }
+    if (capabilities.canRegenerateNodeTitle) {
+      moreSubmenuItems.push(
+        <button
+          key="regenerate-title"
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-regenerate-title=""
+          onClick={run(() => {
+            void regenerateNodeTitle(node.id);
+          })}
+        >
+          <Icon name="refresh" /><span>{copy.regenerateTitle}</span>
+        </button>,
+      );
+    }
+    if (capabilities.canUnlockNodeTitle) {
+      moreSubmenuItems.push(
+        <button
+          key="unlock-title"
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-unlock-title=""
+          onClick={run(() => {
+            setNodeTitleLocked(node.id, false);
+            notify('info', copy.toastTitleUnlocked);
+          })}
+        >
+          <Icon name="unlock" /><span>{copy.unlockTitle}</span>
+        </button>,
+      );
+    }
+  }
+  if (capabilities.canEditDisplayAlias) {
+    moreSubmenuItems.push(
+      <button
+        key="edit-alias"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-edit-alias=""
+        onClick={(event) => {
+          event.stopPropagation();
+          setOverridePickerOpen(false);
+          setTitleDraft(existingDisplayTitle ?? '');
+          setTitleEditorMode((prev) => (prev === 'alias' ? null : 'alias'));
+        }}
+      >
+        <Icon name="edit" /><span>{existingDisplayTitle ? copy.editAlias : copy.setAlias}</span>
+      </button>,
+    );
+    if (titleEditorMode === 'alias') {
+      moreSubmenuItems.push(
+        <ContextMenuInlineTitlePanel
+          key="edit-alias-panel"
+          variant="alias"
+          value={titleDraft}
+          onChange={setTitleDraft}
+          ariaLabel={copy.editAliasAria}
+          placeholder={copy.aliasPlaceholder}
+          hint={copy.aliasHint}
+          saveLabel={copy.saveAlias}
+          secondaryLabel={existingDisplayTitle ? copy.clearAliasShort : undefined}
+          onSave={commitTitlePanel}
+          onSecondary={existingDisplayTitle
+            ? run(() => {
+                setNodeDisplayTitle(node.id, null, { record: true });
+                notify('info', copy.toastAliasCleared);
+              })
+            : undefined}
+          onCancel={() => cancelTitlePanel('[data-workbench-menu-edit-alias]')}
+        />,
+      );
+    }
+    if (existingDisplayTitle) {
+      moreSubmenuItems.push(
+        <button
+          key="clear-alias"
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-clear-alias=""
+          onClick={run(() => {
+            setNodeDisplayTitle(node.id, null, { record: true });
+            notify('info', copy.toastAliasCleared);
+          })}
+        >
+          <Icon name="close" /><span>{copy.clearAlias}</span>
+        </button>,
+      );
+    }
+  }
+  if (composedViewData && capabilities.canReorderComposedViewBlocks && composedViewData.view) {
+    const { view, ordered } = composedViewData;
+    moreSubmenuItems.push(
+      <button
+        key="composed-up"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-move-composed-block-up=""
+        onClick={run(() => {
+          const ids = ordered.map((c) => c.id);
+          const nextOrder = [...ids.slice(0, -2), ids[ids.length - 1], ids[ids.length - 2]];
+          void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
+        }, false)}
+      >
+        <Icon name="chevron-up" /><span>{copy.moveBlockUp}</span>
+      </button>,
+      <button
+        key="composed-down"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-move-composed-block-down=""
+        onClick={run(() => {
+          const ids = ordered.map((c) => c.id);
+          const nextOrder = [ids[1], ids[0], ...ids.slice(2)];
+          void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
+        }, false)}
+      >
+        <Icon name="chevron-down" /><span>{copy.moveBlockDown}</span>
+      </button>,
+    );
+  }
+  if (composedViewData && capabilities.canEditComposedView && composedViewData.view) {
+    const { view } = composedViewData;
+    moreSubmenuItems.push(
+      <button
+        key="composed-hide"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-hide-composed-view=""
+        onClick={run(() => {
+          void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
+        }, false)}
+      >
+        <Icon name="close" /><span>{copy.hideComposedView}</span>
+      </button>,
+    );
+  }
+  if (activeCardView) {
+    moreSubmenuItems.push(
+      <button
+        key="toggle-card-view"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-toggle-card-view=""
+        onClick={run(() => {
+          const nextMode = activeCardView.mode === 'interactive' ? 'compact_text' : 'interactive';
+          updateNodeData(node.id, {
+            cardInteractiveView: {
+              ...activeCardView,
+              mode: nextMode,
+            },
+          }, false);
+        })}
+      >
+        <Icon name="layout" />
+        <span>{activeCardView.mode === 'interactive' ? copy.switchToCompact : copy.switchToInteractive}</span>
+      </button>,
+    );
+  }
+  if (canManageCardView) {
+    moreSubmenuItems.push(
+      <button
+        key="regenerate-card-view"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-regenerate-card-view=""
+        onClick={run(() => {
+          window.dispatchEvent(new CustomEvent('wb-regenerate-card-view', {
+            detail: { nodeId: node.id },
+          }));
+        })}
+      >
+        <Icon name="spark" /><span>{copy.reevaluateCardView}</span>
+      </button>,
+    );
+  }
+  if (canOverrideChannel) {
+    moreSubmenuItems.push(
+      <button
+        key="override-channel"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-workbench-menu-override-channel=""
+        onClick={(event) => {
+          event.stopPropagation();
+          setTitleEditorMode(null);
+          setOverridePickerOpen((prev) => !prev);
+        }}
+      >
+        <Icon name="sliders" /><span>{copy.overrideChannel}</span>
+      </button>,
+    );
+    if (overridePickerOpen) {
+      moreSubmenuItems.push(
+        <ContextMenuChannelOverridePanel
+          key="override-channel-panel"
+          locale={locale}
+          copy={copy}
+          presets={presets}
+          catalog={catalog}
+          presetDraft={overridePresetDraft}
+          modelDraft={overrideModelDraft}
+          effortDraft={overrideEffortDraft}
+          onPresetChange={setOverridePresetDraft}
+          onModelChange={(nextModel, nextEffort) => {
+            setOverrideModelDraft(nextModel);
+            setOverrideEffortDraft(nextEffort);
+          }}
+          onEffortChange={setOverrideEffortDraft}
+          onApply={(resolvedSupportsReasoning, reconciledEffort) => run(() => {
+            const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
+            const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
+            const catalogLoaded = catalog.models.length > 0 || catalog.defaultSelection !== null;
+            const normalizedGlobalEffort = agentReasoningEffort.trim();
+            const effectiveEffort = !catalogLoaded
+              ? overrideEffortDraft.trim()
+              : (resolvedSupportsReasoning ? reconciledEffort : '');
+            const nextEffort = effectiveEffort !== normalizedGlobalEffort ? effectiveEffort : undefined;
+            updateNodeData(node.id, {
+              dshPreset: nextPreset,
+              dshModel: nextModel,
+              dshReasoningEffort: nextEffort,
+            }, true);
+          })()}
+          onReset={run(() => {
+            updateNodeData(node.id, {
+              dshPreset: undefined,
+              dshModel: undefined,
+              dshReasoningEffort: undefined,
+            }, true);
+          })}
+        />,
+      );
+    }
+  }
+  if (capabilities.canReplayNodeViewInSessionMode && !promoteReplayViewToTop) {
+    moreSubmenuItems.push(
+      <button
+        key="replay-view-more"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-context-replay-view=""
+        onClick={run(() => {
+          void replayNodeViewInSessionMode(node.id);
+        }, false)}
+      >
+        <Icon name="refresh" /><span>{copy.replayView}</span>
+      </button>,
+    );
+  }
+  if (capabilities.canReplayNodeViewInSessionMode) {
+    moreSubmenuItems.push(
+      <button
+        key="replay-presentation"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-context-replay-presentation=""
+        onClick={run(() => {
+          void replayNodeViewInSessionMode(node.id, { presentationMode: true });
+        }, false)}
+      >
+        <Icon name="fit" /><span>{copy.replayPresentation}</span>
+      </button>,
+    );
+  }
+
+  const focusButton = (isTopLevel: boolean) => (
+    <button
+      key="focus"
+      type="button"
+      role="menuitem"
+      className="wb-menu-item"
+      data-workbench-menu-focus=""
+      {...(isTopLevel ? { 'data-menu-top-item': '', onMouseEnter: onHoverPlainTopItem } : {})}
+      onClick={run(() => focusNode(node.id))}
+    >
+      <Icon name="fit" /><span>{copy.focusNode}</span>
+    </button>
   );
-  const hostDefaultResolved = resolveModelCatalogEntry('harness/agent', catalog);
-  const hostDefaultLabel = hostDefaultResolved.model
-    ? shortModelDisplayName(hostDefaultResolved.model, locale)
-    : ((catalog.defaultSelection ?? catalog.default)?.model
-      ? shortModelDisplayName((catalog.defaultSelection ?? catalog.default)?.model, locale)
-      : '');
+
+  const openHostSessionButton = (isTopLevel: boolean) => (
+    capabilities.canOpenSession && typeof sessionId === 'string' ? (
+      <button
+        key="open-dsh"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item wb-menu-item--secondary"
+        data-workbench-menu-open-dsh=""
+        {...(isTopLevel ? { 'data-menu-top-item': '', onMouseEnter: onHoverPlainTopItem } : {})}
+        onClick={run(() => openDshSession(sessionId), false)}
+      >
+        <Icon name="link" /><span>{copy.openHostChat}</span>
+      </button>
+    ) : null
+  );
+
+  // Fold secondary items into 「更多 ▸」 when the node is editable and has >= 2 secondary controls.
+  // Archived & read-only menus stay flat so only strictly allowlisted inspection controls render.
+  const secondaryCount = moreSubmenuItems.length + 1 + (capabilities.canOpenSession && typeof sessionId === 'string' ? 1 : 0);
+  const foldMoreIntoSubmenu = capabilities.canMutateNode && secondaryCount >= 2;
+  if (foldMoreIntoSubmenu) {
+    moreSubmenuItems.push(focusButton(false));
+    const hostBtn = openHostSessionButton(false);
+    if (hostBtn) moreSubmenuItems.push(hostBtn);
+  }
+
+  const copyContentButton = (isTopLevel: boolean) => (
+    <button
+      key="copy-content"
+      type="button"
+      role="menuitem"
+      className="wb-menu-item"
+      data-workbench-menu-copy=""
+      {...(isTopLevel ? { 'data-menu-top-item': '', onMouseEnter: onHoverPlainTopItem } : {})}
+      onClick={run(() => {
+        const text = node.data.response || node.data.question || node.data.linkUrl;
+        if (text !== '') {
+          void writeClipboardText(text)
+            .then(() => {
+              notify('info', copy.toastCopied);
+            })
+            .catch(() => {
+              notify('error', copy.toastCopyFailed);
+            });
+        }
+      })}
+    >
+      <Icon name="copy-clipboard" /><span>{copy.copyContent}</span>
+    </button>
+  );
+
+  // ── Section 2: 组织与视图 (Organization & View) ────────────────────────────
+  const organizeItems: ReactNode[] = [];
+  if (capabilities.canEditFrameTitle) {
+    organizeItems.push(
+      <button
+        key="rename-frame"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-rename-frame=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={(event) => {
+          event.stopPropagation();
+          setOverridePickerOpen(false);
+          setTitleDraft(node.data.question ?? '');
+          setTitleEditorMode((prev) => (prev === 'frame' ? null : 'frame'));
+        }}
+      >
+        <Icon name="edit" /><span>{copy.renameFrame}</span>
+      </button>,
+    );
+    if (titleEditorMode === 'frame') {
+      organizeItems.push(
+        <ContextMenuInlineTitlePanel
+          key="rename-frame-panel"
+          variant="frame"
+          value={titleDraft}
+          onChange={setTitleDraft}
+          ariaLabel={copy.editFrameTitleAria}
+          placeholder={copy.frameTitlePlaceholder}
+          saveLabel={copy.saveFrameTitle}
+          onSave={commitTitlePanel}
+          onCancel={() => cancelTitlePanel('[data-workbench-menu-rename-frame]')}
+        />,
+      );
+    }
+    if (capabilities.canSuggestFrameTitle) {
+      organizeItems.push(
+        <button
+          key="suggest-frame-title"
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-menu-top-item=""
+          data-workbench-menu-suggest-frame-title=""
+          onMouseEnter={onHoverPlainTopItem}
+          onClick={run(() => {
+            void suggestFrameTitle(node.id);
+          })}
+        >
+          <Icon name="spark" /><span>{copy.suggestFrameTitle}</span>
+        </button>,
+      );
+    }
+  }
+  if (onOpenDrawer && capabilities.canOpenComposedViewDrawer) {
+    organizeItems.push(
+      <button
+        key="organize-composed"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-organize-composed-view=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => onOpenDrawer(node.id, 'content'), false)}
+      >
+        <Icon name="layout" /><span>{copy.arrangeComposedView}</span>
+      </button>,
+    );
+  }
+  if (onOpenDrawer && capabilities.canOpenDetails) {
+    organizeItems.push(
+      <button
+        key="details"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-drawer=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => onOpenDrawer(node.id, node.data.record ? 'evidence' : 'content'), false)}
+      >
+        <Icon name="book" /><span>{node.data.kind === 'file' ? copy.openSourceReader : copy.openDetails}</span>
+      </button>,
+    );
+  }
+  if (capabilities.canContinueInSessionMode) {
+    organizeItems.push(
+      <button
+        key="continue-session"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-context-continue-in-session=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => {
+          continueNodeInSessionMode(node.id);
+        }, false)}
+      >
+        <Icon name="thought" /><span>{copy.continueInSession}</span>
+      </button>,
+    );
+  }
+  if (promoteReplayViewToTop) {
+    organizeItems.push(
+      <button
+        key="replay-view-top"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-context-replay-view=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => {
+          void replayNodeViewInSessionMode(node.id);
+        }, false)}
+      >
+        <Icon name="refresh" /><span>{copy.replayView}</span>
+      </button>,
+    );
+  }
+  if (capabilities.canToggleCollapse && !collapseInMore) {
+    organizeItems.push(
+      <button
+        key="collapse-top"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-collapse=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => toggleCollapse(node.id))}
+      >
+        <Icon name={node.data.isCollapsed ? 'chevron-right' : 'chevron-down'} />
+        <span>{node.data.isCollapsed ? copy.expandNode : copy.collapseNode}</span>
+      </button>,
+    );
+  }
+
+  // Copy action: submenu 「复制 ▸」 when both 复制节点 and 复制内容 exist, flat otherwise.
+  if (capabilities.canDuplicate) {
+    const copyOpen = openSubmenu === 'copy';
+    organizeItems.push(
+      <ContextSubmenu
+        key="copy-submenu-wrap"
+        submenuId="copy"
+        panelId={copySubmenuId}
+        icon="copy"
+        label={copy.copy}
+        submenuAriaLabel={copy.copySubmenuAria}
+        open={copyOpen}
+        position={submenuPosition}
+        triggerRef={(el) => { submenuTriggerRefs.current.copy = el; }}
+        panelRef={(el) => { submenuPanelRefs.current.copy = el; }}
+        onTriggerMouseEnter={() => {
+          if (!hasSubmenuInlinePanel) openSubmenuNow('copy');
+        }}
+        onTriggerClick={(event) => {
+          event.stopPropagation();
+          if (copyOpen) {
+            cancelPendingSubmenuClose();
+            setOpenSubmenu(null);
+          } else {
+            openSubmenuNow('copy');
+          }
+        }}
+        onPanelMouseEnter={cancelPendingSubmenuClose}
+        onMouseLeave={scheduleSubmenuClose}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className="wb-menu-item"
+          data-workbench-menu-duplicate=""
+          onClick={run(() => duplicateNodes([node.id]))}
+        >
+          <Icon name="copy" /><span>{copy.duplicateNode}</span>
+        </button>
+        {copyContentButton(false)}
+      </ContextSubmenu>,
+    );
+  } else {
+    organizeItems.push(copyContentButton(true));
+  }
+
+  // More submenu 「更多 ▸」 or flat remaining inspection actions
+  if (foldMoreIntoSubmenu) {
+    const moreOpen = openSubmenu === 'more';
+    organizeItems.push(
+      <ContextSubmenu
+        key="more-submenu-wrap"
+        submenuId="more"
+        panelId={moreSubmenuId}
+        icon="more"
+        label={copy.more}
+        submenuAriaLabel={copy.moreSubmenuAria}
+        open={moreOpen}
+        position={submenuPosition}
+        triggerRef={(el) => { submenuTriggerRefs.current.more = el; }}
+        panelRef={(el) => { submenuPanelRefs.current.more = el; }}
+        onTriggerMouseEnter={() => openSubmenuNow('more')}
+        onTriggerClick={(event) => {
+          event.stopPropagation();
+          if (moreOpen && !hasSubmenuInlinePanel) {
+            cancelPendingSubmenuClose();
+            setOpenSubmenu(null);
+          } else {
+            openSubmenuNow('more');
+          }
+        }}
+        onPanelMouseEnter={cancelPendingSubmenuClose}
+        onMouseLeave={scheduleSubmenuClose}
+      >
+        {moreSubmenuItems}
+      </ContextSubmenu>,
+    );
+  } else {
+    organizeItems.push(focusButton(true));
+    const hostBtn = openHostSessionButton(true);
+    if (hostBtn) organizeItems.push(hostBtn);
+  }
+
+  // ── Section 3: 清理 (Cleanup) ──────────────────────────────────────────────
+  const cleanupItems: ReactNode[] = [];
+  if (capabilities.canToggleArchive) {
+    cleanupItems.push(
+      <button
+        key="archive"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item"
+        data-menu-top-item=""
+        data-workbench-menu-archive=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => setArchived([node.id], !node.data.archived))}
+      >
+        <Icon name={node.data.archived ? 'unarchive' : 'archive'} />
+        <span>{node.data.archived ? copy.unarchiveNode : copy.archiveNode}</span>
+      </button>,
+    );
+  }
+  if (capabilities.canDelete) {
+    cleanupItems.push(
+      <button
+        key="delete"
+        type="button"
+        role="menuitem"
+        className="wb-menu-item wb-menu-item--danger is-danger"
+        data-menu-top-item=""
+        data-workbench-menu-delete=""
+        onMouseEnter={onHoverPlainTopItem}
+        onClick={run(() => deleteNodes([node.id]), false)}
+      >
+        <Icon name="trash" /><span>{copy.deleteNode}</span>
+      </button>,
+    );
+  }
+
+  const allSections: Array<{ id: 'explore' | 'organize' | 'cleanup'; label: string; items: ReactNode[] }> = [
+    { id: 'explore', label: copy.sectionExplore, items: exploreItems },
+    { id: 'organize', label: copy.sectionOrganize, items: organizeItems },
+    { id: 'cleanup', label: copy.sectionCleanup, items: cleanupItems },
+  ];
+  const sections = allSections.filter((section) => section.items.length > 0);
 
   return (
     <div
       ref={ref}
       className="wb-menu"
       role="menu"
-      aria-label="节点菜单"
+      aria-label={copy.menuAria}
       data-node-context-menu=""
       style={{ left: position.left, top: position.top }}
       onKeyDown={onMenuKeyDown}
     >
-      {capabilities.canBranchFollowUp ? (
-        <button
-          ref={firstRef}
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-branch-draft=""
-          onClick={run(() => {
-            try { openBranchDraft(node.id); }
-            catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
-          }, false)}
-        >
-          <Icon name="spark" /><span>继续追问</span>
-        </button>
-      ) : null}
-      {capabilities.canComparativeReplay ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-comparative-replay=""
-          onClick={run(() => {
-            try { openComparativeReplayDraft(node.id); }
-            catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
-          }, false)}
-        >
-          <Icon name="refresh" /><span>对照重跑</span>
-        </button>
-      ) : null}
-      {capabilities.canToggleRejectedExploration ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-reject-exploration=""
-          onClick={run(() => {
-            setNodeRejectedExploration(node.id, !node.data.rejectedExploration);
-          })}
-        >
-          <Icon name={node.data.rejectedExploration ? 'unarchive' : 'close'} />
-          <span>{node.data.rejectedExploration ? '取消探索否定' : '标记为探索否定'}</span>
-        </button>
-      ) : null}
-      {capabilities.canPromoteToWorkItem ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-promote=""
-          onClick={run(() => openPromotionPrompt(node.id), false)}
-        >
-          <Icon name="layers" /><span>显式升格为工作项…</span>
-        </button>
-      ) : null}
-      {capabilities.canEditThoughtTitle ? (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            data-workbench-menu-rename-title=""
-            onClick={(event) => {
-              event.stopPropagation();
-              setOverridePickerOpen(false);
-              setTitleDraft(existingDisplayTitle ?? thoughtResolvedTitle?.title ?? '');
-              setTitleEditorMode((prev) => (prev === 'thought' ? null : 'thought'));
-            }}
+      {sections.map((section, idx) => (
+        <div key={section.id} className="wb-menu-section-wrap">
+          {idx > 0 ? <hr className="wb-menu-sep" aria-hidden="true" /> : null}
+          <div
+            className="wb-menu-section"
+            role="group"
+            aria-label={section.label}
+            data-menu-section={section.id}
           >
-            <Icon name="edit" /><span>重命名标题</span>
-          </button>
-          {titleEditorMode === 'thought' ? (
-            <div
-              className="wb-menu-sub wb-menu-title-panel"
-              data-node-title-menu-panel=""
-              onClick={(event) => event.stopPropagation()}
-            >
-              <input
-                type="text"
-                className="wb-menu-title-input"
-                data-node-title-menu-input=""
-                aria-label="编辑节点语义标题"
-                placeholder={thoughtResolvedTitle?.fallbackTitle ?? '短词：说明'}
-                autoFocus
-                value={titleDraft}
-                onChange={(event) => setTitleDraft(event.currentTarget.value)}
-                onCompositionStart={() => { titleComposingRef.current = true; }}
-                onCompositionEnd={() => { titleComposingRef.current = false; }}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (isImeComposing(event, titleComposingRef.current)) return;
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    commitTitlePanel();
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    setTitleEditorMode(null);
-                  }
-                }}
-              />
-              <div className="wb-menu-title-hint">留空保存可恢复默认占位并解锁</div>
-              <div className="wb-menu-title-actions">
-                <button
-                  type="button"
-                  className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
-                  data-node-title-menu-save=""
-                  onClick={commitTitlePanel}
-                >
-                  保存标题
-                </button>
-                <button
-                  type="button"
-                  className="wb-toolbar-btn wb-menu-override-btn"
-                  data-node-title-menu-reset=""
-                  onClick={run(() => {
-                    setNodeDisplayTitle(node.id, null, { record: true });
-                    notify('info', '已恢复节点默认占位标题并解锁自动命名');
-                  })}
-                >
-                  恢复默认
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {capabilities.canRegenerateNodeTitle ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-workbench-menu-regenerate-title=""
-              onClick={run(() => {
-                void regenerateNodeTitle(node.id);
-              })}
-            >
-              <Icon name="refresh" /><span>重新生成标题</span>
-            </button>
-          ) : null}
-          {capabilities.canUnlockNodeTitle ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-workbench-menu-unlock-title=""
-              onClick={run(() => {
-                setNodeTitleLocked(node.id, false);
-                notify('info', '已解锁节点自动命名');
-              })}
-            >
-              <Icon name="unlock" /><span>解锁自动命名</span>
-            </button>
-          ) : null}
-        </>
-      ) : null}
-      {capabilities.canEditDisplayAlias ? (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            data-workbench-menu-edit-alias=""
-            onClick={(event) => {
-              event.stopPropagation();
-              setOverridePickerOpen(false);
-              setTitleDraft(existingDisplayTitle ?? '');
-              setTitleEditorMode((prev) => (prev === 'alias' ? null : 'alias'));
-            }}
-          >
-            <Icon name="edit" /><span>{existingDisplayTitle ? '修改显示别名' : '设置显示别名'}</span>
-          </button>
-          {titleEditorMode === 'alias' ? (
-            <div
-              className="wb-menu-sub wb-menu-title-panel"
-              data-node-alias-menu-panel=""
-              onClick={(event) => event.stopPropagation()}
-            >
-              <input
-                type="text"
-                className="wb-menu-title-input"
-                data-node-alias-menu-input=""
-                aria-label="编辑节点显示别名"
-                placeholder="输入当前画布显示别名…"
-                autoFocus
-                value={titleDraft}
-                onChange={(event) => setTitleDraft(event.currentTarget.value)}
-                onCompositionStart={() => { titleComposingRef.current = true; }}
-                onCompositionEnd={() => { titleComposingRef.current = false; }}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (isImeComposing(event, titleComposingRef.current)) return;
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    commitTitlePanel();
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    setTitleEditorMode(null);
-                  }
-                }}
-              />
-              <div className="wb-menu-title-hint">仅作用于当前画布显示，不修改磁盘文件或原件</div>
-              <div className="wb-menu-title-actions">
-                <button
-                  type="button"
-                  className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
-                  data-node-alias-menu-save=""
-                  onClick={commitTitlePanel}
-                >
-                  保存别名
-                </button>
-                {existingDisplayTitle ? (
-                  <button
-                    type="button"
-                    className="wb-toolbar-btn wb-menu-override-btn"
-                    data-node-alias-menu-clear=""
-                    onClick={run(() => {
-                      setNodeDisplayTitle(node.id, null, { record: true });
-                      notify('info', '已清除节点显示别名');
-                    })}
-                  >
-                    清除别名
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-          {existingDisplayTitle ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-workbench-menu-clear-alias=""
-              onClick={run(() => {
-                setNodeDisplayTitle(node.id, null, { record: true });
-                notify('info', '已清除节点显示别名');
-              })}
-            >
-              <Icon name="close" /><span>清除显示别名</span>
-            </button>
-          ) : null}
-        </>
-      ) : null}
-      {capabilities.canEditFrameTitle ? (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            data-workbench-menu-rename-frame=""
-            onClick={(event) => {
-              event.stopPropagation();
-              setOverridePickerOpen(false);
-              setTitleDraft(node.data.question ?? '');
-              setTitleEditorMode((prev) => (prev === 'frame' ? null : 'frame'));
-            }}
-          >
-            <Icon name="edit" /><span>重命名区域</span>
-          </button>
-          {titleEditorMode === 'frame' ? (
-            <div
-              className="wb-menu-sub wb-menu-title-panel"
-              data-frame-title-menu-panel=""
-              onClick={(event) => event.stopPropagation()}
-            >
-              <input
-                type="text"
-                className="wb-menu-title-input"
-                data-frame-title-menu-input=""
-                aria-label="编辑区域标题"
-                placeholder="输入区域标题…"
-                autoFocus
-                value={titleDraft}
-                onChange={(event) => setTitleDraft(event.currentTarget.value)}
-                onCompositionStart={() => { titleComposingRef.current = true; }}
-                onCompositionEnd={() => { titleComposingRef.current = false; }}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (isImeComposing(event, titleComposingRef.current)) return;
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    commitTitlePanel();
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    setTitleEditorMode(null);
-                  }
-                }}
-              />
-              <div className="wb-menu-title-actions">
-                <button
-                  type="button"
-                  className="wb-toolbar-btn wb-toolbar-btn--primary wb-menu-override-btn"
-                  data-frame-title-menu-save=""
-                  onClick={commitTitlePanel}
-                >
-                  保存区域名
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {capabilities.canSuggestFrameTitle ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-workbench-menu-suggest-frame-title=""
-              onClick={run(() => {
-                void suggestFrameTitle(node.id);
-              })}
-            >
-              <Icon name="spark" /><span>建议区域标题</span>
-            </button>
-          ) : null}
-        </>
-      ) : null}
-      {onOpenDrawer && capabilities.canOpenComposedViewDrawer ? (() => {
-        const view = savedCanvasView(node.data.canvasResearchView);
-        const receipt = view?.declarations.at(-1) ?? null;
-        const ordered = view && receipt ? canvasViewOrder(view, receipt) : [];
-        return (
-          <>
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              data-workbench-menu-organize-composed-view=""
-              onClick={run(() => onOpenDrawer(node.id, 'content'), false)}
-            >
-              <Icon name="layout" /><span>在右侧整理视图</span>
-            </button>
-            {capabilities.canReorderComposedViewBlocks && view ? (
-              <>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wb-menu-item"
-                  data-workbench-menu-move-composed-block-up=""
-                  onClick={run(() => {
-                    const ids = ordered.map(c => c.id);
-                    const nextOrder = [...ids.slice(0, -2), ids[ids.length - 1], ids[ids.length - 2]];
-                    void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
-                  }, false)}
-                >
-                  <Icon name="chevron-up" /><span>块前移（末项上移）</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wb-menu-item"
-                  data-workbench-menu-move-composed-block-down=""
-                  onClick={run(() => {
-                    const ids = ordered.map(c => c.id);
-                    const nextOrder = [ids[1], ids[0], ...ids.slice(2)];
-                    void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { order: nextOrder }, view));
-                  }, false)}
-                >
-                  <Icon name="chevron-down" /><span>块后移（首项下移）</span>
-                </button>
-              </>
-            ) : null}
-            {capabilities.canEditComposedView && view ? (
-              <button
-                type="button"
-                role="menuitem"
-                className="wb-menu-item"
-                data-workbench-menu-hide-composed-view=""
-                onClick={run(() => {
-                  void updateCanvasProject(view.projectId, (graph) => editCanvasView(graph, node.id, { hidden: true }, view));
-                }, false)}
-              >
-                <Icon name="close" /><span>撤下视图</span>
-              </button>
-            ) : null}
-          </>
-        );
-      })() : null}
-      {onOpenDrawer && capabilities.canOpenDetails ? (
-        <button
-          ref={!capabilities.canBranchFollowUp ? firstRef : undefined}
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-drawer=""
-          onClick={run(() => onOpenDrawer(node.id, node.data.record ? 'evidence' : 'content'), false)}
-        >
-          <Icon name="book" /><span>{node.data.kind === 'file' ? '在资料阅读器中打开' : '在右侧查看详情'}</span>
-        </button>
-      ) : null}
-      {activeCardView ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-toggle-card-view=""
-          onClick={run(() => {
-            const nextMode = activeCardView.mode === 'interactive' ? 'compact_text' : 'interactive';
-            updateNodeData(node.id, {
-              cardInteractiveView: {
-                ...activeCardView,
-                mode: nextMode,
-              },
-            }, false);
-          })}
-        >
-          <Icon name="layout" />
-          <span>{activeCardView.mode === 'interactive' ? '切换为精简原文' : '切换为交互视图'}</span>
-        </button>
-      ) : null}
-      {canManageCardView ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-regenerate-card-view=""
-          onClick={run(() => {
-            window.dispatchEvent(new CustomEvent('wb-regenerate-card-view', {
-              detail: { nodeId: node.id },
-            }));
-          })}
-        >
-          <Icon name="spark" /><span>重新决策卡面视图</span>
-        </button>
-      ) : null}
-      {capabilities.canContinueInSessionMode ? (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-context-continue-in-session=""
-          onClick={run(() => {
-            continueNodeInSessionMode(node.id);
-          }, false)}
-        >
-          <Icon name="thought" /><span>在会话模式继续</span>
-        </button>
-      ) : null}
-      {capabilities.canReplayNodeViewInSessionMode ? (
-        <>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            data-context-replay-view=""
-            onClick={run(() => {
-              void replayNodeViewInSessionMode(node.id);
-            }, false)}
-          >
-            <Icon name="refresh" /><span>在会话模式恢复此视角</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item"
-            data-context-replay-presentation=""
-            onClick={run(() => {
-              void replayNodeViewInSessionMode(node.id, { presentationMode: true });
-            }, false)}
-          >
-            <Icon name="fit" /><span>视角回放并进入演示态</span>
-          </button>
-        </>
-      ) : null}
-      <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => focusNode(node.id))}>
-        <Icon name="fit" /><span>居中聚焦</span>
-      </button>
-      {canOverrideChannel && (
-        <button
-          type="button"
-          role="menuitem"
-          className="wb-menu-item"
-          data-workbench-menu-override-channel=""
-          onClick={(event) => {
-            event.stopPropagation();
-            setOverridePickerOpen((prev) => !prev);
-          }}
-        >
-          <Icon name="sliders" /><span>覆盖本节点执行通道…</span>
-        </button>
-      )}
-      {canOverrideChannel && overridePickerOpen && (
-        <div
-          className="wb-menu-sub wb-menu-override-panel"
-          data-node-override-panel=""
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="wb-menu-override-title">覆盖本节点执行通道</div>
-          <div className="wb-menu-override-fields">
-            {presets.length >= 2 ? (
-              <label className="wb-menu-override-field">
-                <span>模式</span>
-                <select
-                  aria-label="覆盖本节点模式"
-                  className="wb-menu-override-select"
-                  data-node-override-preset-select=""
-                  value={overridePresetDraft}
-                  onChange={(event) => setOverridePresetDraft(event.target.value)}
-                >
-                  {presets.map((item) => (
-                    <option key={item.id} value={item.id}>{item.name}</option>
-                  ))}
-                  {!presets.some((item) => item.id === overridePresetDraft) ? (
-                    <option value={overridePresetDraft}>{localizePresetLabel(overridePresetDraft, undefined, locale)}</option>
-                  ) : null}
-                </select>
-              </label>
-            ) : null}
-            <label className="wb-menu-override-field">
-              <span>模型</span>
-              <select
-                aria-label="覆盖本节点模型"
-                className="wb-menu-override-select"
-                data-node-override-model-select=""
-                value={overrideModelDraft}
-                onChange={(event) => {
-                  const nextModel = event.target.value;
-                  setOverrideModelDraft(nextModel);
-                  const nextResolved = resolveModelCatalogEntry(nextModel, catalog);
-                  setOverrideEffortDraft((prev) => reconcileReasoningEffort(prev, nextResolved));
-                }}
-              >
-                {catalog.models.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.id === 'harness/agent' && hostDefaultLabel
-                      ? `宿主默认模型（${hostDefaultLabel}）`
-                      : (item.name || item.id)}
-                  </option>
-                ))}
-                {!catalog.models.some((item) => item.id === overrideModelDraft) ? (
-                  <option value={overrideModelDraft}>
-                    {overrideModelDraft === 'harness/agent'
-                      ? (hostDefaultLabel ? `宿主默认模型（${hostDefaultLabel}）` : '宿主默认模型')
-                      : overrideModelDraft}
-                  </option>
-                ) : null}
-              </select>
-            </label>
-            {resolvedOverrideModel.supportsReasoning ? (
-              <label className="wb-menu-override-field">
-                <span>推理强度</span>
-                <select
-                  aria-label="覆盖本节点推理强度"
-                  className="wb-menu-override-select"
-                  data-node-override-effort-select=""
-                  value={reconciledOverrideEffort}
-                  onChange={(event) => setOverrideEffortDraft(event.target.value)}
-                >
-                  <option value="">
-                    {resolvedOverrideModel.defaultEffort
-                      ? `跟随默认（${localizeReasoningEffortLabel(
-                        resolvedOverrideModel.defaultEffort,
-                        resolvedOverrideModel.efforts.find((item) => item.id === resolvedOverrideModel.defaultEffort)?.name,
-                        locale,
-                      )}）`
-                      : '跟随默认'}
-                  </option>
-                  {localizedOverrideEfforts.map((effort) => (
-                    <option key={effort.id} value={effort.id}>{effort.name || effort.id}</option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-            <div className="wb-menu-override-actions">
-              <button
-                type="button"
-                className="wb-toolbar-btn wb-menu-override-btn"
-                data-node-override-apply=""
-                onClick={run(() => {
-                  const nextPreset = presets.length >= 2 && overridePresetDraft !== agentPreset ? overridePresetDraft : undefined;
-                  const nextModel = overrideModelDraft !== toCanvasModelId(agentModel) ? overrideModelDraft : undefined;
-                  const catalogLoaded = catalog.models.length > 0 || catalog.defaultSelection !== null;
-                  const normalizedGlobalEffort = agentReasoningEffort.trim();
-                  const effectiveEffort = !catalogLoaded
-                    ? overrideEffortDraft.trim()
-                    : (resolvedOverrideModel.supportsReasoning ? reconciledOverrideEffort : '');
-                  const nextEffort = effectiveEffort !== normalizedGlobalEffort ? effectiveEffort : undefined;
-                  updateNodeData(node.id, {
-                    dshPreset: nextPreset,
-                    dshModel: nextModel,
-                    dshReasoningEffort: nextEffort,
-                  }, true);
-                })}
-              >
-                应用覆盖
-              </button>
-              <button
-                type="button"
-                className="wb-toolbar-btn wb-menu-override-btn"
-                data-node-override-reset=""
-                onClick={run(() => {
-                  updateNodeData(node.id, {
-                    dshPreset: undefined,
-                    dshModel: undefined,
-                    dshReasoningEffort: undefined,
-                  }, true);
-                })}
-              >
-                恢复画布默认
-              </button>
-            </div>
+            {section.items}
           </div>
         </div>
-      )}
-      {capabilities.canToggleCollapse ? (
-        <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => toggleCollapse(node.id))}>
-          <Icon name={node.data.isCollapsed ? 'chevron-right' : 'chevron-down'} />
-          <span>{node.data.isCollapsed ? '展开节点' : '折叠节点'}</span>
-        </button>
-      ) : null}
-      {capabilities.canDuplicate ? (
-        <button type="button" role="menuitem" className="wb-menu-item" onClick={run(() => duplicateNodes([node.id]))}>
-          <Icon name="copy" /><span>复制节点</span>
-        </button>
-      ) : null}
-      <button
-        type="button"
-        role="menuitem"
-        className="wb-menu-item"
-        data-workbench-menu-copy=""
-        onClick={run(() => {
-          const text = node.data.response || node.data.question || node.data.linkUrl;
-          if (text !== '') {
-            void writeClipboardText(text)
-              .then(() => {
-                notify('info', locale === 'en' ? 'Copied to clipboard' : '已复制到剪贴板');
-              })
-              .catch(() => {
-                notify('error', locale === 'en' ? 'Copy failed' : '复制失败');
-              });
-          }
-        })}
-      >
-        <Icon name="copy-clipboard" /><span>复制内容</span>
-      </button>
-      {capabilities.canOpenSession && typeof sessionId === 'string' ? (
-        <>
-          <div className="wb-menu-sep" role="separator" />
-          <button
-            type="button"
-            role="menuitem"
-            className="wb-menu-item wb-menu-item--secondary"
-            data-workbench-menu-open-dsh=""
-            onClick={run(() => openDshSession(sessionId), false)}
-          >
-            <Icon name="link" /><span>{locale === 'en' ? 'Open in host chat' : '在原生宿主对话打开'}</span>
-          </button>
-        </>
-      ) : null}
-      {capabilities.canToggleArchive || capabilities.canDelete ? (
-        <>
-          {capabilities.canToggleArchive ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="wb-menu-item"
-              onClick={run(() => setArchived([node.id], !node.data.archived))}
-            >
-              <Icon name={node.data.archived ? 'unarchive' : 'archive'} />
-              <span>{node.data.archived ? '取消归档' : '归档节点'}</span>
-            </button>
-          ) : null}
-          {capabilities.canDelete ? (
-            <>
-              <div className="wb-menu-sep" role="separator" />
-              <button type="button" role="menuitem" className="wb-menu-item wb-menu-item--danger" onClick={run(() => deleteNodes([node.id]), false)}>
-                <Icon name="trash" /><span>删除节点</span>
-              </button>
-            </>
-          ) : null}
-        </>
-      ) : null}
+      ))}
     </div>
   );
 }

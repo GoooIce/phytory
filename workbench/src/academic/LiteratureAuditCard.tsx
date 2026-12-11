@@ -16,9 +16,6 @@ import { useMemo, useState } from 'react';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-draft-store.ts';
 import {
-  ABSTRACT_ONLY_RISK_TAG,
-  RETRACTED_RISK_TAG,
-  UNVERIFIED_RISK_TAG,
   compileSelectedLiteraturePrompt,
   literatureAuditStateKey,
   validateLiteratureAudit,
@@ -28,6 +25,11 @@ import {
   type LiteratureAuditPayload,
   type LiteratureAuditValidationResult,
 } from '../lib/academic/contracts.ts';
+import {
+  formatAuthorsBriefLocalized,
+  getAcademicSpecialtyCopy,
+  localizeCitationAuditStatus,
+} from '../lib/canvas-specialty-i18n.ts';
 import { ArtifactPathChips } from './ArtifactPathChips.tsx';
 
 export type AcademicCardVariant = 'compact' | 'drawer' | 'fullscreen';
@@ -45,6 +47,8 @@ export function InvalidAcademicCard({
   rawPayload,
   compact = false,
 }: InvalidAcademicCardProps) {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getAcademicSpecialtyCopy(locale).invalid;
   return (
     <article
       className={`wb-ac-card wb-ac-card--error wb-lit-card is-${compact ? 'compact' : 'drawer'} nodrag nopan`}
@@ -54,8 +58,8 @@ export function InvalidAcademicCard({
     >
       <header className="wb-ac-head">
         <div className="wb-ac-head-text">
-          <strong className="wb-ac-title">{title || '学术结构化卡片校验失败（Fail-Closed）'}</strong>
-          <span className="wb-ac-subtitle">载荷未通过 Zod 契约校验，已阻止渲染以避免静默误导</span>
+          <strong className="wb-ac-title">{title || copy.defaultTitle}</strong>
+          <span className="wb-ac-subtitle">{copy.subtitle}</span>
         </div>
         <span className="wb-ac-badge wb-ac-badge--error">Fail-Closed</span>
       </header>
@@ -66,7 +70,7 @@ export function InvalidAcademicCard({
       </ul>
       {!compact && rawPayload !== undefined ? (
         <details className="wb-ac-spec-details">
-          <summary>查看原始载荷诊断信息</summary>
+          <summary>{copy.rawPayloadSummary}</summary>
           <pre className="wb-ac-spec-pre">{JSON.stringify(rawPayload, null, 2)}</pre>
         </details>
       ) : null}
@@ -74,11 +78,11 @@ export function InvalidAcademicCard({
   );
 }
 
-const STATUS_META: Record<CitationAuditStatus, { label: string; className: string }> = {
-  verified_fulltext: { label: '已核实', className: 'is-verified' },
-  abstract_only: { label: '仅摘要', className: 'is-abstract' },
-  retracted: { label: '撤稿告警', className: 'is-retracted' },
-  unverified: { label: '未核验', className: 'is-unverified' },
+const STATUS_CLASS: Record<CitationAuditStatus, string> = {
+  verified_fulltext: 'is-verified',
+  abstract_only: 'is-abstract',
+  retracted: 'is-retracted',
+  unverified: 'is-unverified',
 };
 
 const ALL_STATUSES: readonly CitationAuditStatus[] = [
@@ -87,12 +91,6 @@ const ALL_STATUSES: readonly CitationAuditStatus[] = [
   'retracted',
   'unverified',
 ];
-
-function formatAuthorsBrief(authors: readonly string[]): string {
-  if (authors.length === 0) return '未知作者';
-  if (authors.length <= 2) return authors.join(', ');
-  return `${authors[0]} 等 (${authors.length} 位作者)`;
-}
 
 function summarizeCounts(items: readonly LiteratureAuditItem[]): Record<CitationAuditStatus, number> {
   const counts: Record<CitationAuditStatus, number> = {
@@ -128,6 +126,7 @@ export function LiteratureAuditCard({
   onOpenDrawer,
   onOpenFullscreen,
 }: LiteratureAuditCardProps) {
+  const locale = useWorkbench(state => state.locale);
   const validation = useMemo(
     () => externalValidation ?? validateLiteratureAudit(payload),
     [externalValidation, payload],
@@ -136,7 +135,7 @@ export function LiteratureAuditCard({
   if (!validation.ok) {
     return (
       <InvalidAcademicCard
-        title={validation.rawTopic ? `文献核验卡校验失败：${validation.rawTopic}` : '文献核验卡校验失败'}
+        title={getAcademicSpecialtyCopy(locale).invalid.literatureTitle(validation.rawTopic)}
         errors={validation.errors}
         rawPayload={payload}
         compact={variant === 'compact'}
@@ -174,6 +173,8 @@ function ValidatedLiteratureAuditCard({
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }) {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getAcademicSpecialtyCopy(locale).literature;
   const stateKey = literatureAuditStateKey(audit, auditIndex);
   const persisted = useWorkbench(
     state => state.nodes.find(node => node.id === nodeId)?.data.literatureAuditState?.[stateKey],
@@ -276,9 +277,7 @@ function ValidatedLiteratureAuditCard({
       useWorkbench.getState().updateNodeData(childId, { dshPreset: 'standard' }, false);
       notify(
         'success',
-        selectionCheck.blockedForDraft
-          ? `已带 ${acceptedCount} 篇文献向右创建补核验节点（/lit-review）`
-          : `已带已选 ${acceptedCount} 篇文献向右创建草稿节点`,
+        copy.notifyCreated(acceptedCount, selectionCheck.blockedForDraft),
       );
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
@@ -313,7 +312,7 @@ function ValidatedLiteratureAuditCard({
       onClick={event => event.stopPropagation()}
     >
       <div className="wb-lit-boundary-banner" data-lit-boundary-banner="" role="note">
-        外部文献 · 非冻结证据库记录
+        {copy.boundaryBanner}
       </div>
 
       <header className="wb-lit-head">
@@ -331,7 +330,7 @@ function ValidatedLiteratureAuditCard({
               onOpenFullscreen();
             }}
           >
-            放大
+            {copy.expandFullscreen}
           </button>
         ) : null}
       </header>
@@ -340,18 +339,18 @@ function ValidatedLiteratureAuditCard({
         {ALL_STATUSES.map(status => (
           <span
             key={status}
-            className={`wb-lit-count-pill ${STATUS_META[status].className}`}
+            className={`wb-lit-count-pill ${STATUS_CLASS[status]}`}
             data-lit-count={status}
           >
-            {STATUS_META[status].label} <strong>{counts[status]}</strong>
+            {localizeCitationAuditStatus(status, locale)} <strong>{counts[status]}</strong>
           </span>
         ))}
       </div>
 
       {audit.sources_unavailable.length > 0 ? (
         <div className="wb-lit-gap-banner" data-lit-sources-unavailable="" role="status">
-          <strong>检索缺口（未用模型记忆补全）：</strong>
-          {audit.sources_unavailable.map(gap => `${gap.source}（${gap.reason}）`).join('；')}
+          <strong>{copy.sourceGapPrefix}</strong>
+          {audit.sources_unavailable.map(gap => copy.sourceGapItem(gap.source, gap.reason)).join(copy.sourceGapSep)}
         </div>
       ) : null}
 
@@ -360,20 +359,20 @@ function ValidatedLiteratureAuditCard({
           <ul className="wb-lit-compact-list" data-lit-compact-list="">
             {audit.items.slice(0, 3).map(item => (
               <li key={item.id} className="wb-lit-compact-item" data-lit-compact-item={item.id}>
-                <span className={`wb-lit-status-badge ${STATUS_META[item.status].className}`}>
-                  {STATUS_META[item.status].label}
+                <span className={`wb-lit-status-badge ${STATUS_CLASS[item.status]}`}>
+                  {localizeCitationAuditStatus(item.status, locale)}
                 </span>
                 <div className="wb-lit-compact-item-body">
                   <span className="wb-lit-item-title">{item.title}</span>
                   <span className="wb-lit-item-meta">
-                    {formatAuthorsBrief(item.authors)} · {item.year ?? '年份未知'} · {item.source}
+                    {formatAuthorsBriefLocalized(item.authors, locale)} · {item.year ?? copy.unknownYear} · {item.source}
                   </span>
                 </div>
               </li>
             ))}
           </ul>
           {audit.items.length > 3 ? (
-            <div className="wb-lit-more-hint">共 {audit.items.length} 条文献记录（展开抽屉查看全部与勾选）</div>
+            <div className="wb-lit-more-hint">{copy.moreItemsHint(audit.items.length)}</div>
           ) : null}
 
           <div className="wb-lit-compact-actions">
@@ -387,7 +386,7 @@ function ValidatedLiteratureAuditCard({
                   onOpenDrawer();
                 }}
               >
-                展开文献核验抽屉
+                {copy.openDrawerBtn}
               </button>
             ) : null}
             {acceptedCount > 0 ? (
@@ -401,9 +400,7 @@ function ValidatedLiteratureAuditCard({
                   handleCreateChildNode();
                 }}
               >
-                {selectionCheck.blockedForDraft
-                  ? `带已选 ${acceptedCount} 篇建补核验节点`
-                  : `带已选 ${acceptedCount} 篇向右建节点`}
+                {copy.createChildCompact(acceptedCount, selectionCheck.blockedForDraft)}
               </button>
             ) : null}
           </div>
@@ -412,44 +409,44 @@ function ValidatedLiteratureAuditCard({
         </>
       ) : (
         <>
-          <section className="wb-lit-prisma" data-lit-prisma="" aria-label="PRISMA 筛选漏斗">
+          <section className="wb-lit-prisma" data-lit-prisma="" aria-label={copy.prismaAria}>
             <div className="wb-lit-prisma-step">
-              <span>识别</span>
+              <span>{copy.prismaIdentified}</span>
               <strong>{audit.prisma.identified}</strong>
             </div>
             <span className="wb-lit-prisma-arrow" aria-hidden="true">→</span>
             <div className="wb-lit-prisma-step">
-              <span>去重</span>
+              <span>{copy.prismaDeduplicated}</span>
               <strong>{audit.prisma.deduplicated}</strong>
             </div>
             <span className="wb-lit-prisma-arrow" aria-hidden="true">→</span>
             <div className="wb-lit-prisma-step">
-              <span>初筛</span>
+              <span>{copy.prismaScreened}</span>
               <strong>{audit.prisma.screened}</strong>
             </div>
             <span className="wb-lit-prisma-arrow" aria-hidden="true">→</span>
             <div className="wb-lit-prisma-step is-included">
-              <span>纳入</span>
+              <span>{copy.prismaIncluded}</span>
               <strong>{audit.prisma.included}</strong>
             </div>
           </section>
 
           <div className="wb-lit-sources-row" data-lit-sources-queried="">
-            <span className="wb-lit-section-label">检索来源：</span>
+            <span className="wb-lit-section-label">{copy.sourcesQueriedLabel}</span>
             {audit.sources_queried.map(src => (
               <span key={src} className="wb-ac-meta-pill">{src}</span>
             ))}
           </div>
 
           <div className="wb-lit-filters" data-lit-filters="">
-            <div className="wb-lit-filter-pills" role="group" aria-label="按核验状态筛选">
+            <div className="wb-lit-filter-pills" role="group" aria-label={copy.filterStatusAria}>
               <button
                 type="button"
                 className={`wb-lit-filter-pill${statusFilter === 'all' ? ' is-active' : ''}`}
                 data-lit-filter-status="all"
                 onClick={() => setStatusFilter('all')}
               >
-                全部 ({audit.items.length})
+                {copy.filterAll(audit.items.length)}
               </button>
               {ALL_STATUSES.map(status => (
                 <button
@@ -459,19 +456,19 @@ function ValidatedLiteratureAuditCard({
                   data-lit-filter-status={status}
                   onClick={() => setStatusFilter(status)}
                 >
-                  {STATUS_META[status].label} ({counts[status]})
+                  {localizeCitationAuditStatus(status, locale)} ({counts[status]})
                 </button>
               ))}
             </div>
             <div className="wb-lit-filter-inputs">
               <select
                 className="wb-lit-select"
-                aria-label="按来源库筛选"
+                aria-label={copy.filterSourceAria}
                 data-lit-filter-source=""
                 value={sourceFilter}
                 onChange={event => setSourceFilter(event.target.value)}
               >
-                <option value="all">全部来源</option>
+                <option value="all">{copy.filterAllSources}</option>
                 {uniqueSources.map(src => (
                   <option key={src} value={src}>{src}</option>
                 ))}
@@ -479,9 +476,9 @@ function ValidatedLiteratureAuditCard({
               <input
                 type="search"
                 className="wb-lit-search"
-                aria-label="按关键词或年份筛选"
+                aria-label={copy.filterQueryAria}
                 data-lit-filter-query=""
-                placeholder="关键词 / DOI / 年份…"
+                placeholder={copy.filterQueryPlaceholder}
                 value={queryText}
                 onChange={event => setQueryText(event.target.value)}
               />
@@ -490,7 +487,7 @@ function ValidatedLiteratureAuditCard({
 
           <ul className="wb-lit-items" data-lit-items="">
             {filteredItems.length === 0 ? (
-              <li className="wb-lit-empty">当前筛选条件下无匹配文献条目。</li>
+              <li className="wb-lit-empty">{copy.emptyFiltered}</li>
             ) : filteredItems.map(item => {
               const checked = selectedSet.has(item.id)
                 && (item.status !== 'retracted' || confirmedSet.has(item.id));
@@ -498,7 +495,7 @@ function ValidatedLiteratureAuditCard({
               return (
                 <li
                   key={item.id}
-                  className={`wb-lit-item ${STATUS_META[item.status].className}${checked ? ' is-selected' : ''}`}
+                  className={`wb-lit-item ${STATUS_CLASS[item.status]}${checked ? ' is-selected' : ''}`}
                   data-lit-item={item.id}
                   data-lit-item-status={item.status}
                 >
@@ -512,41 +509,41 @@ function ValidatedLiteratureAuditCard({
                     />
                     <div className="wb-lit-item-content">
                       <div className="wb-lit-item-badges">
-                        <span className={`wb-lit-status-badge ${STATUS_META[item.status].className}`}>
-                          {STATUS_META[item.status].label}
+                        <span className={`wb-lit-status-badge ${STATUS_CLASS[item.status]}`}>
+                          {localizeCitationAuditStatus(item.status, locale)}
                         </span>
                         {item.status === 'abstract_only' ? (
-                          <span className="wb-lit-tag-warn" title={ABSTRACT_ONLY_RISK_TAG}>[ABSTRACT_ONLY]</span>
+                          <span className="wb-lit-tag-warn" title={copy.abstractOnlyRiskTitle}>[ABSTRACT_ONLY]</span>
                         ) : null}
                         {item.status === 'retracted' ? (
-                          <span className="wb-lit-tag-danger" title={RETRACTED_RISK_TAG}>[RETRACTED]</span>
+                          <span className="wb-lit-tag-danger" title={copy.retractedRiskTitle}>[RETRACTED]</span>
                         ) : null}
                         {item.status === 'unverified' ? (
-                          <span className="wb-lit-tag-muted" title={UNVERIFIED_RISK_TAG}>[UNVERIFIED]</span>
+                          <span className="wb-lit-tag-muted" title={copy.unverifiedRiskTitle}>[UNVERIFIED]</span>
                         ) : null}
                         <span className="wb-ac-meta-pill">{item.source}</span>
                       </div>
                       <strong className="wb-lit-item-title">{item.title}</strong>
                       <div className="wb-lit-item-meta">
-                        <span>{formatAuthorsBrief(item.authors)}</span>
-                        <span>· {item.year ?? '年份未知'}</span>
+                        <span>{formatAuthorsBriefLocalized(item.authors, locale)}</span>
+                        <span>· {item.year ?? copy.unknownYear}</span>
                         {item.venue ? <span>· {item.venue}</span> : null}
                       </div>
                       {item.doi ? <div className="wb-lit-item-code">DOI: {item.doi}</div> : null}
                       {item.local_pdf_path ? (
-                        <div className="wb-lit-item-code">本地全文：@{item.local_pdf_path}</div>
+                        <div className="wb-lit-item-code">{copy.localFulltextPrefix}@{item.local_pdf_path}</div>
                       ) : null}
                       {item.abstract_snippet ? (
                         <p className="wb-lit-item-abstract">{item.abstract_snippet}</p>
                       ) : null}
                       {item.retraction_note ? (
                         <div className="wb-lit-item-retraction" role="note">
-                          撤稿说明：{item.retraction_note}
+                          {copy.retractionNotePrefix}{item.retraction_note}
                         </div>
                       ) : null}
                       {item.status === 'unverified' ? (
                         <div className="wb-lit-unverified-notice" data-lit-unverified-notice={item.id}>
-                          未核验条目仅可派生补核验分支，禁止直通 /paper-draft
+                          {copy.unverifiedNotice}
                         </div>
                       ) : null}
                     </div>
@@ -557,11 +554,11 @@ function ValidatedLiteratureAuditCard({
                       className="wb-lit-retracted-confirm"
                       data-retracted-confirm-panel={item.id}
                       role="alertdialog"
-                      aria-label="撤稿文献边界确认"
+                      aria-label={copy.retractedConfirmAria}
                     >
                       <p className="wb-lit-retracted-confirm-text">
-                        <strong>边界确认：</strong>该文献已标记为撤稿/重大勘误。继续勾选将强制注入硬标签{' '}
-                        <code>{RETRACTED_RISK_TAG}</code>，仅限用于讨论撤稿或反面案例。
+                        <strong>{copy.retractedConfirmLead}</strong>{copy.retractedConfirmBeforeTag}
+                        <code>{copy.retractedConfirmTagText}</code>{copy.retractedConfirmAfterTag}
                       </p>
                       <div className="wb-lit-retracted-confirm-actions">
                         <button
@@ -570,7 +567,7 @@ function ValidatedLiteratureAuditCard({
                           data-retracted-confirm-btn={item.id}
                           onClick={() => handleConfirmRetracted(item.id)}
                         >
-                          确认仅作撤稿案例勾选
+                          {copy.retractedConfirmBtn}
                         </button>
                         <button
                           type="button"
@@ -578,7 +575,7 @@ function ValidatedLiteratureAuditCard({
                           data-retracted-cancel-btn={item.id}
                           onClick={() => setPendingRetractedId(null)}
                         >
-                          取消
+                          {copy.cancel}
                         </button>
                       </div>
                     </div>
@@ -591,12 +588,12 @@ function ValidatedLiteratureAuditCard({
           <footer className="wb-lit-action-bar" data-lit-action-bar="">
             {selectionCheck.blockedForDraft ? (
               <div className="wb-lit-draft-blocked" data-lit-draft-blocked="" role="status">
-                已选条目包含未核验文献（<code>unverified</code>），禁止直通 <code>/paper-draft</code>；下游节点将自动路由至 <code>/lit-review</code> 补核验分支。
+                {copy.draftBlockedBefore}<code>unverified</code>{copy.draftBlockedMid1}<code>/paper-draft</code>{copy.draftBlockedMid2}<code>/lit-review</code>{copy.draftBlockedAfter}
               </div>
             ) : null}
             <div className="wb-lit-action-controls">
               <label className="wb-lit-target-wrap">
-                <span>下游目标</span>
+                <span>{copy.downstreamTargetLabel}</span>
                 <select
                   className="wb-lit-select"
                   data-lit-target-skill=""
@@ -604,11 +601,11 @@ function ValidatedLiteratureAuditCard({
                   disabled={readOnly || selectionCheck.blockedForDraft}
                   onChange={event => setTargetSkill(event.target.value)}
                 >
-                  <option value="">通用精读与综合</option>
+                  <option value="">{copy.targetGeneral}</option>
                   <option value="/paper-draft" disabled={selectionCheck.blockedForDraft}>
-                    /paper-draft（论文起草）
+                    {copy.targetPaperDraft}
                   </option>
-                  <option value="/lit-review">/lit-review（补核验分支）</option>
+                  <option value="/lit-review">{copy.targetLitReview}</option>
                 </select>
               </label>
               <button
@@ -618,17 +615,15 @@ function ValidatedLiteratureAuditCard({
                 disabled={readOnly || acceptedCount === 0}
                 onClick={handleCreateChildNode}
               >
-                {selectionCheck.blockedForDraft
-                  ? `带已选 ${acceptedCount} 篇向右建补核验节点`
-                  : `带已选 ${acceptedCount} 篇向右建节点`}
+                {copy.createChildDrawer(acceptedCount, selectionCheck.blockedForDraft)}
               </button>
             </div>
 
             <ArtifactPathChips sourceNodeId={nodeId} artifacts={audit.artifacts} variant="drawer" readOnly={readOnly} />
 
             <div className="wb-lit-provenance-foot">
-              <span>脚本：<code>{audit.provenance.script_ref}</code></span>
-              <span>采集时间：{audit.provenance.fetched_at}</span>
+              <span>{copy.provenanceScript}<code>{audit.provenance.script_ref}</code></span>
+              <span>{copy.provenanceFetchedAt(audit.provenance.fetched_at)}</span>
             </div>
           </footer>
         </>
