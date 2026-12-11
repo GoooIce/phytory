@@ -74,7 +74,7 @@ test('composeShadowStylesheet layers vendor xyflow CSS and computeArrowMarkerSiz
   assert.ok(zoomedOut >= zoomedIn, 'overview marker scales inversely with zoom within bounds');
 });
 
-test('CanvasRoute renders bottom HUD with zoom pill preceding legend and applies semantic zoom tier', async () => {
+test('CanvasRoute renders bottom HUD with zoom pill, localized stats pill, and legend in order and applies semantic zoom tier', async () => {
   const { CanvasRoute } = await import('../canvas/CanvasRoute.tsx');
   try {
     const node = makeTestNode('ov-1', { question: '概览节点问题', response: '概览回答' });
@@ -82,6 +82,7 @@ test('CanvasRoute renders bottom HUD with zoom pill preceding legend and applies
       ready: true,
       source: 'project',
       projectId: 'p-ov',
+      locale: 'zh',
       nodes: [node],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 0.35 },
@@ -90,12 +91,30 @@ test('CanvasRoute renders bottom HUD with zoom pill preceding legend and applies
     const html = renderToStaticMarkup(createElement(CanvasRoute));
     const hudIdx = html.indexOf('data-canvas-bottom-hud=""');
     const zoomIdx = html.indexOf('data-workbench-zoom-pill=""');
+    const statsIdx = html.indexOf('data-canvas-stats-pill=""');
     const legendIdx = html.indexOf('data-canvas-legend=""');
     assert.ok(hudIdx >= 0, 'CanvasRoute must render .wb-canvas-bottom-hud');
-    assert.ok(zoomIdx > hudIdx && legendIdx > zoomIdx, 'zoom pill must precede canvas legend inside bottom HUD');
+    assert.ok(zoomIdx > hudIdx, 'zoom pill must sit inside bottom HUD');
+    assert.ok(statsIdx > zoomIdx && legendIdx > statsIdx, 'stats pill must follow zoom pill and precede canvas legend inside bottom HUD');
+    assert.match(html, /class="wb-canvas-stats-pill[^"]*"[^>]*data-workbench-status=""[^>]*data-canvas-stats-pill=""/);
+    assert.match(html, />1 节点 · 0 边</);
     assert.match(html, /markerUnits="userSpaceOnUse"/);
     assert.match(html, /data-workbench-zoom-tier="(?:overview|work)"/);
     assert.match(html, /data-workbench-tier="(?:overview|work)"/);
+
+    syncWorkbenchSsrState({
+      ready: true,
+      source: 'project',
+      projectId: 'p-ov',
+      locale: 'en',
+      nodes: [node],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 0.35 },
+      zoomTier: 'overview',
+    });
+    const enHtml = renderToStaticMarkup(createElement(CanvasRoute));
+    assert.match(enHtml, /data-canvas-stats-pill=""/);
+    assert.match(enHtml, />1 nodes · 0 edges</);
   } finally {
     resetWorkbenchStore();
   }

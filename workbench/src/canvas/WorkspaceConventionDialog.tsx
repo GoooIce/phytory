@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { resolvePortalContainer } from '../lib/popover-menu.ts';
 import { readWorkspaceConvention, saveWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import {
   clearConventionDraft,
@@ -15,7 +16,8 @@ export interface WorkspaceConventionDialogProps {
   workspaceTitle: string;
   projectId?: string | null;
   readOnly?: boolean;
-  portalTarget: ShadowRoot | HTMLElement | null;
+  portalTarget?: ShadowRoot | HTMLElement | null;
+  anchorRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   onSaved?: (version: number) => void;
 }
@@ -55,6 +57,7 @@ export function WorkspaceConventionDialog({
   projectId,
   readOnly = false,
   portalTarget,
+  anchorRef,
   onClose,
   onSaved,
 }: WorkspaceConventionDialogProps) {
@@ -72,6 +75,13 @@ export function WorkspaceConventionDialog({
   const [loadedFor, setLoadedFor] = useState<{ scope: string; workspaceId: string } | null>(null);
   const generationRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [resolvedTarget, setResolvedTarget] = useState<ShadowRoot | HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open || portalTarget || !anchorRef?.current) return;
+    const container = resolvePortalContainer(anchorRef.current);
+    if (container) setResolvedTarget(container);
+  }, [open, portalTarget, anchorRef]);
 
   const ready = open
     && Boolean(workspaceId)
@@ -158,7 +168,7 @@ export function WorkspaceConventionDialog({
   }, [blocked, ready, busy, workspaceId, text, draftScope, onSaved]);
 
   if (!open || !workspaceId) return null;
-  const target = portalTarget ?? (typeof document !== 'undefined' ? document.body : null);
+  const target = portalTarget ?? resolvedTarget ?? (typeof document !== 'undefined' ? document.body : null);
   if (!target) return null;
 
   return createPortal(

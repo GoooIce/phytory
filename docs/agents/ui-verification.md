@@ -90,10 +90,16 @@ Outer `dsh` host slot wrappers render `<div style="display: contents"><div class
 
 ## 4. Capture screenshots and clean up
 
-`page.screenshot({ path })` writes directly to an **absolute** path and returns that path string (it does not return a base64 buffer):
+`ego-browser` does not expose Playwright's `page.setViewportSize`; switch responsive viewports via CDP `Emulation.setDeviceMetricsOverride`, and use `Page.captureScreenshot` with `clip` for high-DPI region crops (`page.screenshot({ path })` writes a full viewport PNG directly to an **absolute** path and returns that path string):
 
 ```js
+await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
 await page.screenshot({ path: '/absolute/path/to/01-state.png' });
+const { data } = await page.cdp('Page.captureScreenshot', {
+  format: 'png',
+  clip: { x: 0, y: 0, width: 1280, height: 120, scale: 2 },
+});
+(await import('node:fs')).writeFileSync('/absolute/path/to/01-crop.png', Buffer.from(data, 'base64'));
 ```
 
 Inspect every captured screenshot with `read_file` before reporting done. During CSS polish iterations, run the fast gate (`npm --prefix workbench run build && node scripts/check_design_tokens.mjs && make workbench-lint`) between captures and save the full `make check` for once after visual verification passes. When cleaning up, finish only the temporary verification script's printed `taskSpaceId` (`keep: []`) so existing user-retained preview spaces remain untouched, terminate the background server task, and delete the `/tmp/phytory-verify-*` directories.

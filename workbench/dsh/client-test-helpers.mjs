@@ -320,6 +320,8 @@ export async function mountSidebarDirect(t, options = {}) {
     domainPackHealth,
   }
   const modeListeners = new Set()
+  const sidebarCollapsedListeners = new Set()
+  let sidebarCollapsedState = false
   const notifyMode = () => { for (const fn of modeListeners) fn() }
 
   const brand = options.brand ?? {
@@ -388,6 +390,15 @@ export async function mountSidebarDirect(t, options = {}) {
     subscribeWorkbenchMode(fn) { modeListeners.add(fn); return () => modeListeners.delete(fn) },
     readDomainPackHealth() { return { ...domainPackHealth } },
     subscribeDomainPackHealth(fn) { healthListeners.add(fn); return () => healthListeners.delete(fn) },
+    readSidebarCollapsed() { return sidebarCollapsedState },
+    setSidebarCollapsed(next) {
+      const normalized = Boolean(next)
+      calls.push({ kind: 'setSidebarCollapsed', collapsed: normalized })
+      if (sidebarCollapsedState === normalized) return
+      sidebarCollapsedState = normalized
+      for (const fn of sidebarCollapsedListeners) fn(normalized)
+    },
+    subscribeSidebarCollapsed(fn) { sidebarCollapsedListeners.add(fn); return () => sidebarCollapsedListeners.delete(fn) },
     openSettingsSection(section, category) {
       calls.push({ kind: 'openSettingsSection', section, category: category ?? null })
       if (options.openSettingsSectionResult === false) return false
@@ -767,6 +778,7 @@ export async function mountSidebarDirect(t, options = {}) {
     documentListeners,
     get activePanel() { return activePanel },
     get collapsed() { return collapsed },
+    get bridgedSidebarCollapsed() { return sidebarCollapsedState },
     setActivePanel(panelId) { activePanel = panelId; return mounted.rerender() },
     setCollapsed(next) { collapsed = next; return mounted.rerender() },
     setLocale(next) { currentLocale = next; for (const fn of localeListeners) fn(); return mounted.rerender() },

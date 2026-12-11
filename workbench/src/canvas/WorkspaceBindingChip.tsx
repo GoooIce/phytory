@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   readHostWorkspacesState,
   resolveCanvasWorkspaceBinding,
@@ -8,6 +7,9 @@ import {
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
+import { WorkspaceListPopover } from '../components/WorkspaceListPopover.tsx';
+import { restorePopoverTriggerFocus } from '../lib/popover-menu.ts';
+import { Icon } from './icons.tsx';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
@@ -18,15 +20,7 @@ function readInitialWorkspaces(): HostWorkspaceSummary[] {
   return state?.items ?? [];
 }
 
-function resolvePortalContainer(node: Node | null | undefined): ShadowRoot | HTMLElement | null {
-  if (!node) return null;
-  const root = node.getRootNode();
-  if (root instanceof ShadowRoot) return root;
-  if (root instanceof Document) return root.body;
-  return null;
-}
-
-export function WorkspaceBindingChip() {
+export function WorkspaceBindingChip({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const projectId = useWorkbench((state) => state.projectId);
   const source = useWorkbench((state) => state.source);
   const readOnly = useWorkbench((state) => state.readOnly);
@@ -36,17 +30,15 @@ export function WorkspaceBindingChip() {
   const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const locale = useWorkbench((state) => state.locale);
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [conventionDialogOpen, setConventionDialogOpen] = useState(false);
-  const [anchorRect, setAnchorRect] = useState<{ left: number; top: number } | null>(null);
-  const [portalTarget, setPortalTarget] = useState<ShadowRoot | HTMLElement | null>(null);
   const [workspaces, setWorkspaces] = useState<HostWorkspaceSummary[]>(readInitialWorkspaces);
   const [bindingTick, setBindingTick] = useState(0);
   const [conventionVersion, setConventionVersion] = useState<number | null>(null);
   const [error, setError] = useState('');
 
+  const popoverId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
 
   const editableProjectId = canWriteGraph(
     { source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
@@ -68,12 +60,6 @@ export function WorkspaceBindingChip() {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
   }, []);
-
-  // Capture ShadowRoot / body portal target once mounted (avoiding ref reads during render).
-  useLayoutEffect(() => {
-    const resolved = resolvePortalContainer(triggerRef.current);
-    if (resolved) setPortalTarget(resolved);
-  }, [editableProjectId]);
 
   // Subscribe immediately on mount so the workspace title populates without waiting for a click.
   useEffect(() => {
@@ -147,28 +133,9 @@ export function WorkspaceBindingChip() {
     });
   }, [workspaceId]);
 
-  // Dismiss binding popover on outside click or Escape.
-  useEffect(() => {
-    if (!open) return undefined;
-    const onMouseDown = (event: MouseEvent) => {
-      const path = event.composedPath();
-      if (panelRef.current && path.includes(panelRef.current)) return;
-      if (triggerRef.current && path.includes(triggerRef.current)) return;
-      setOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
-        event.preventDefault();
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onMouseDown, true);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onMouseDown, true);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
+  const handleClose = useCallback(() => {
+    setOpen(false);
+  }, []);
 
   if (!editableProjectId) return null;
 
@@ -177,30 +144,39 @@ export function WorkspaceBindingChip() {
     ? activeTitle
     : (isEn ? 'Unbound workspace' : '未绑定工作区');
   const tooltipText = workspaceId
-    ? (isEn
-      ? `Bound workspace: ${activeTitle} (click to switch or edit shared convention)`
-      : `当前画布绑定工作区「${activeTitle}」（点击切换或编辑共享约定）`)
-    : (isEn
-      ? 'Unbound workspace (click to bind a local workspace)'
-      : '当前画布未绑定工作区（点击绑定本地工作区）');
+    ? (isEn ? `Workspace: ${activeTitle}` : `画布工作区：${activeTitle}`)
+    : (isEn ? 'Bind local workspace' : '绑定本地工作区');
+  const ariaLabel = workspaceId
+    ? (isEn ? `${activeTitle} — switch canvas workspace` : `${activeTitle}，切换画布工作区`)
+    : (isEn ? 'Unbound workspace — bind local workspace' : '未绑定工作区，绑定本地工作区');
+
+  const openPopoverFromTrigger = () => {
+    refreshWorkspaces();
+    setOpen(true);
+  };
 
   const togglePopover = () => {
     if (!open) {
-      refreshWorkspaces();
-      if (triggerRef.current) {
-        const rect = triggerRef.current.getBoundingClientRect();
-        setAnchorRect({
-          left: Math.max(12, Math.min(rect.left, window.innerWidth - 360)),
-          top: rect.bottom + 6,
-        });
-        const resolved = resolvePortalContainer(triggerRef.current);
-        if (resolved) setPortalTarget(resolved);
-      }
+      openPopoverFromTrigger();
+    } else {
+      restorePopoverTriggerFocus(triggerRef.current);
+      setOpen(false);
     }
-    setOpen((prev) => !prev);
   };
 
-  const hasCurrentInList = !workspaceId || workspaces.some((item) => item.workspaceId === workspaceId);
+  const handleSelectWorkspace = (next: string): boolean => {
+    try {
+      if (next !== workspaceId) {
+        defaultWorkspaceBindingCoordinator.bindProjectWorkspace(editableProjectId, next);
+        setError('');
+        setBindingTick((tick) => tick + 1);
+      }
+      return true;
+    } catch (caught: unknown) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+      return false;
+    }
+  };
 
   return (
     <div className="wb-workspace-chip-wrap nodrag nopan">
@@ -211,156 +187,89 @@ export function WorkspaceBindingChip() {
         data-header-workspace-chip=""
         data-workspace-binding-state={workspaceId ? 'bound' : 'unbound'}
         data-tooltip={open ? undefined : tooltipText}
-        aria-label={tooltipText}
+        aria-label={ariaLabel}
         aria-expanded={open}
-        aria-haspopup="dialog"
+        aria-haspopup="menu"
+        aria-controls={open ? popoverId : undefined}
         onClick={togglePopover}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' && !open) {
+            event.preventDefault();
+            openPopoverFromTrigger();
+          }
+        }}
       >
-        <svg
-          className="wb-workspace-chip-icon"
-          width="14"
-          height="14"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h3l1.35 1.5h4.65a1.25 1.25 0 0 1 1.25 1.25v6A1.25 1.25 0 0 1 12.5 13h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" />
-        </svg>
+        <Icon name="folder" size={14} className="wb-workspace-chip-icon" />
         <span className="wb-workspace-chip-label">{chipLabel}</span>
-        <svg
-          className="wb-workspace-chip-chevron"
-          width="12"
-          height="12"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m4.5 6.25 3.5 3.5 3.5-3.5" />
-        </svg>
+        <Icon name="chevron-down" size={12} className="wb-workspace-chip-chevron" />
       </button>
 
-      {open && anchorRect && portalTarget ? createPortal(
-        <div
-          ref={panelRef}
-          className="wb-portal-popover wb-portal-popover--workspace nodrag nopan nowheel"
-          role="dialog"
-          aria-label={isEn ? 'Canvas workspace binding' : '画布工作区绑定'}
-          data-workspace-binding-popover=""
-          style={{ left: anchorRect.left, top: anchorRect.top }}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <div className="wb-portal-popover-head">
-            <span>{isEn ? 'Canvas workspace binding' : '画布工作区绑定'}</span>
-            <button type="button" className="wb-toolbar-btn" onClick={() => setOpen(false)}>
-              {isEn ? 'Close' : '关闭'}
-            </button>
-          </div>
-
-          <p className="wb-workspace-popover-desc">
-            {isEn
-              ? 'Applies only to this canvas’s @path reference sources, work-item source of truth, and new session working directory.'
-              : '仅作用于当前画布的 @path 引用资料、工作项真源与新建会话目录。'}
-          </p>
-
-          <label className="wb-workspace-popover-field">
-            <span>{isEn ? 'Bound workspace' : '绑定工作区'}</span>
-            <select
-              aria-label="绑定工作区"
-              data-workspace-binding-select=""
-              value={workspaceId}
-              onChange={(event) => {
-                const next = event.currentTarget.value;
-                try {
-                  if (next === workspaceId) return;
-                  defaultWorkspaceBindingCoordinator.bindProjectWorkspace(editableProjectId, next);
-                  setError('');
-                  setBindingTick((tick) => tick + 1);
-                } catch (caught: unknown) {
-                  setError(caught instanceof Error ? caught.message : String(caught));
-                }
-              }}
-            >
-              <option value="">{isEn ? 'Unbound workspace' : '未绑定工作区'}</option>
-              {workspaces.map((ws) => (
-                <option key={ws.workspaceId} value={ws.workspaceId}>
-                  {ws.title || ws.workspaceId}
-                </option>
-              ))}
-              {!hasCurrentInList ? (
-                <option value={workspaceId}>{activeTitle}</option>
-              ) : null}
-            </select>
-          </label>
-
+      <WorkspaceListPopover
+        open={open}
+        locale={locale}
+        triggerRef={triggerRef}
+        id={popoverId}
+        popoverDataAttr="binding"
+        className="nodrag nopan nowheel"
+        title={isEn ? 'Canvas workspace binding' : '画布工作区绑定'}
+        description={isEn
+          ? 'Applies only to this canvas’s @path reference sources, work-item source of truth, and new session working directory.'
+          : '仅作用于当前画布的 @path 引用资料、工作项真源与新建会话目录。'}
+        listAriaLabel={isEn ? 'Canvas workspace options' : '绑定工作区列表'}
+        emptyOptionLabel={isEn ? 'Unbound workspace' : '未绑定工作区'}
+        activeValue={workspaceId}
+        workspaces={workspaces}
+        fallbackActiveLabel={activeTitle}
+        createLabel={isEn ? '+ Create or select local workspace' : '+ 建立或选择本地工作区'}
+        createDataAttr="binding"
+        error={error}
+        onSelect={handleSelectWorkspace}
+        onCreate={() => {
+          useWorkbench.getState().openWorkspaceInitPrompt({
+            mode: 'onboarding',
+            command: 'workspace-onboarding',
+            reason: isEn
+              ? 'Create a local workspace directory or select an existing one, and optionally set it as your default workspace.'
+              : '新建一个本地工作区目录或选择已有本地目录，并可将其设为默认工作区。',
+          });
+        }}
+        onClose={handleClose}
+        footer={(
           <button
             type="button"
-            className="wb-toolbar-btn wb-workspace-popover-create"
-            data-workspace-binding-create=""
+            role="menuitem"
+            className="wb-workspace-convention-entry"
+            data-workspace-open-convention=""
+            disabled={!workspaceId}
             onClick={() => {
+              if (!workspaceId) return;
               setOpen(false);
-              useWorkbench.getState().openWorkspaceInitPrompt({
-                mode: 'onboarding',
-                command: 'workspace-onboarding',
-                reason: '新建一个本地工作区目录或选择已有本地目录，并可将其设为默认工作区。',
-              });
+              setConventionDialogOpen(true);
             }}
           >
-            + 建立或选择本地工作区
-          </button>
-
-          {error ? (
-            <p role="alert" className="wb-workspace-popover-error">
-              {error}
-            </p>
-          ) : null}
-
-          <div className="wb-workspace-popover-divider" aria-hidden="true" />
-
-          <div className="wb-workspace-popover-foot">
-            <button
-              type="button"
-              className="wb-workspace-convention-entry"
-              data-workspace-open-convention=""
-              disabled={!workspaceId}
-              onClick={() => {
-                if (!workspaceId) return;
-                setOpen(false);
-                setConventionDialogOpen(true);
-              }}
-            >
-              <span className="wb-workspace-convention-entry-label">
-                {workspaceId
-                  ? (isEn ? `Edit “${activeTitle}” shared convention…` : `编辑「${activeTitle}」共享约定…`)
-                  : (isEn ? 'Bind a workspace to edit shared convention' : '绑定工作区后可编辑共享约定')}
+            <span className="wb-workspace-convention-entry-label">
+              {workspaceId
+                ? (isEn ? `Edit “${activeTitle}” shared convention…` : `编辑「${activeTitle}」共享约定…`)
+                : (isEn ? 'Bind a workspace to edit shared convention' : '绑定工作区后可编辑共享约定')}
+            </span>
+            {workspaceId && conventionVersion !== null ? (
+              <span
+                className="wb-workspace-convention-badge"
+                data-workspace-convention-version={conventionVersion}
+              >
+                v{conventionVersion}
               </span>
-              {workspaceId && conventionVersion !== null ? (
-                <span
-                  className="wb-workspace-convention-badge"
-                  data-workspace-convention-version={conventionVersion}
-                >
-                  v{conventionVersion}
-                </span>
-              ) : null}
-            </button>
-          </div>
-        </div>,
-        portalTarget,
-      ) : null}
+            ) : null}
+          </button>
+        )}
+      />
 
       <WorkspaceConventionDialog
         open={conventionDialogOpen && Boolean(workspaceId)}
         workspaceId={workspaceId}
         workspaceTitle={activeTitle}
         projectId={editableProjectId}
-        portalTarget={portalTarget}
+        anchorRef={triggerRef}
         onClose={() => {
           setConventionDialogOpen(false);
           requestAnimationFrame(() => {

@@ -1765,3 +1765,68 @@ test('Q8=A & Q10=A: sidebar session rows render running/approval activity badges
   await supportedBridge.hostApi.renameSession('sess-1', '新标题')
   assert.deepEqual(renamedCalls, [{ sid: 'sess-1', source: 'workspaceOperation' }, { title: '新标题' }])
 })
+
+test('CanvasSidebar bridges live collapsed state to sidebarBridge across toggle, responsive, Presentation Mode, and deferred load, and aligns brand row to 52px (ADR-0029 T1)', async t => {
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+  })
+  assert.equal(s.bridgedSidebarCollapsed, false)
+  assert.ok(
+    s.calls.some((c) => c.kind === 'setSidebarCollapsed' && c.collapsed === false),
+    'initial expanded mount must publish collapsed=false to sidebarBridge',
+  )
+
+  // Manual toggle collapses and expands
+  findOne(s.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
+  await s.flush()
+  assert.equal(s.collapsed, true)
+  assert.equal(s.bridgedSidebarCollapsed, true)
+
+  findOne(s.tree(), n => 'data-td-sidebar-toggle' in n.props).props.onClick()
+  await s.flush()
+  assert.equal(s.collapsed, false)
+  assert.equal(s.bridgedSidebarCollapsed, false)
+
+  // Responsive host auto-collapse (<=768px) updates collapsed prop directly
+  s.setCollapsed(true)
+  await s.flush()
+  assert.equal(s.bridgedSidebarCollapsed, true)
+  s.setCollapsed(false)
+  await s.flush()
+  assert.equal(s.bridgedSidebarCollapsed, false)
+
+  // Presentation Mode collapse & restore propagate live collapsed state
+  s.setWorkbenchMode({ stagePresentation: true })
+  await s.flush()
+  assert.equal(s.collapsed, true)
+  assert.equal(s.bridgedSidebarCollapsed, true)
+  s.setWorkbenchMode({ stagePresentation: false })
+  await s.flush()
+  assert.equal(s.collapsed, false)
+  assert.equal(s.bridgedSidebarCollapsed, false)
+
+  // Deferred workbench bridge load after collapsed flipped before resolution syncs latest state
+  const deferred = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    workbenchLoadMode: 'deferred',
+  })
+  deferred.setCollapsed(true)
+  await deferred.flush()
+  assert.equal(deferred.bridgedSidebarCollapsed, false, 'before bridge resolves, mock bridge still has default false')
+  deferred.resolveWorkbench()
+  await deferred.flush()
+  assert.equal(deferred.bridgedSidebarCollapsed, true, 'once bridge resolves, latest collapsed=true must be published immediately')
+
+  // 52px cross-shell top-bar alignment in client.css (expanded 52px with bottom hairline; collapsed rail resets height & border)
+  const brandRule = clientCssText.match(/\.dsh-td-sidebar-brand\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(brandRule, /\bmin-height:\s*52px;/, '.dsh-td-sidebar-brand must use min-height: 52px')
+  assert.match(brandRule, /\bheight:\s*52px;/, '.dsh-td-sidebar-brand must use height: 52px')
+  assert.match(brandRule, /\bborder-bottom:\s*1px solid var\(--td-line\);/, '.dsh-td-sidebar-brand must align its bottom hairline with .wb-header')
+
+  const collapsedBrandRule = clientCssText.match(/\.dsh-td-sidebar\.is-collapsed\s+\.dsh-td-sidebar-brand\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(collapsedBrandRule, /\bheight:\s*auto;/, 'collapsed brand row must reset height: auto so 56px rail icons are not crushed')
+  assert.match(collapsedBrandRule, /\bborder-bottom:\s*0;/, 'collapsed brand row must clear border-bottom to avoid double border with rail actions')
+})

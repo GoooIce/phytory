@@ -365,6 +365,7 @@ function CanvasSurface() {
   const selectedId = useWorkbench((state) => state.selectedId);
   const selectedEdgeId = useWorkbench((state) => state.selectedEdgeId);
   const theme = useWorkbench((state) => state.theme);
+  const locale = useWorkbench((state) => state.locale);
   const viewport = useWorkbench((state) => state.viewport);
   const restoredViewport = useWorkbench((state) => state.restoredViewport);
   const fitRequest = useWorkbench((state) => state.fitRequest);
@@ -1728,45 +1729,115 @@ function CanvasSurface() {
         </ReactFlow>
         </ReconnectingEdge.Provider>
         <div className="wb-canvas-bottom-hud nodrag nopan" data-canvas-bottom-hud="">
-          <div className="wb-zoom-pill nodrag nopan" data-workbench-zoom-pill="" role="group" aria-label="画布缩放">
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-out" data-tooltip="缩小" aria-label="缩小" onClick={() => adjustZoom(1 / 1.2)}>−</button>
+          <div
+            className="wb-zoom-pill nodrag nopan"
+            data-workbench-zoom-pill=""
+            role="group"
+            aria-label={locale === 'en' ? 'Canvas zoom' : '画布缩放'}
+          >
+            <button
+              type="button"
+              className="wb-zoom-pill-btn"
+              data-workbench-action="zoom-out"
+              data-tooltip={locale === 'en' ? 'Zoom out' : '缩小'}
+              aria-label={locale === 'en' ? 'Zoom out' : '缩小'}
+              onClick={() => adjustZoom(1 / 1.2)}
+            >
+              −
+            </button>
             <span className="wb-zoom-pill-value" data-workbench-zoom-pct="">{Math.round(viewport.zoom * 100)}%</span>
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="zoom-in" data-tooltip="放大" aria-label="放大" onClick={() => adjustZoom(1.2)}>+</button>
-            <button type="button" className="wb-zoom-pill-btn" data-workbench-action="fit" data-tooltip="适应视图（F）" aria-label="适应视图" onClick={requestFit}>
+            <button
+              type="button"
+              className="wb-zoom-pill-btn"
+              data-workbench-action="zoom-in"
+              data-tooltip={locale === 'en' ? 'Zoom in' : '放大'}
+              aria-label={locale === 'en' ? 'Zoom in' : '放大'}
+              onClick={() => adjustZoom(1.2)}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="wb-zoom-pill-btn"
+              data-workbench-action="fit"
+              data-tooltip={locale === 'en' ? 'Fit view (F)' : '适应视图（F）'}
+              aria-label={locale === 'en' ? 'Fit view' : '适应视图'}
+              onClick={requestFit}
+            >
               <Icon name="fit" size={14} />
             </button>
             <span className="wb-zoom-pill-sep" aria-hidden="true" />
             <span
               className="wb-zoom-pill-tier"
               data-workbench-tier={tier}
-              data-tooltip={tier === 'work' ? '当前为工作档（完整正文与编辑）' : '当前为概览档（结构浏览与区域地标）'}
+              data-tooltip={tier === 'work'
+                ? (locale === 'en' ? 'Work tier (full content & editing)' : '当前为工作档（完整正文与编辑）')
+                : (locale === 'en' ? 'Overview tier (structure & frame landmarks)' : '当前为概览档（结构浏览与区域地标）')}
             >
-              {tierLabel(tier)}
+              {tierLabel(tier, locale)}
+            </span>
+          </div>
+          <div
+            className="wb-canvas-stats-pill nodrag nopan"
+            data-workbench-status=""
+            data-canvas-stats-pill=""
+          >
+            <span>
+              {locale === 'en'
+                ? `${nodes.length} nodes · ${edges.length} edges`
+                : `${nodes.length} 节点 · ${edges.length} 边`}
             </span>
           </div>
           {nodes.length > 0 ? (
-            <div className="wb-canvas-legend nodrag nopan" data-canvas-legend="" aria-label="双层画布图例">
-              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />思维节点</span>
-              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />前沿 Frontier</span>
-              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />阻塞依赖</span>
-              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />溯源引用</span>
+            <div
+              className="wb-canvas-legend nodrag nopan"
+              data-canvas-legend=""
+              aria-label={locale === 'en' ? 'Canvas legend' : '双层画布图例'}
+            >
+              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--thought" />{locale === 'en' ? 'Thought' : '思维节点'}</span>
+              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--frontier" />{locale === 'en' ? 'Frontier' : '前沿 Frontier'}</span>
+              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--dep" />{locale === 'en' ? 'Dependency' : '阻塞依赖'}</span>
+              <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--prov" />{locale === 'en' ? 'Provenance' : '溯源引用'}</span>
               {phytorySnapshot?.wikiPages?.some(page => page.derivedStale) ? (
                 <span className="wb-legend-stale" data-wiki-stale-badge="">
-                  百科待复核（{phytorySnapshot.wikiPages.filter(page => page.derivedStale).length}）
+                  {locale === 'en'
+                    ? `Wiki stale (${phytorySnapshot.wikiPages.filter(page => page.derivedStale).length})`
+                    : `百科待复核（${phytorySnapshot.wikiPages.filter(page => page.derivedStale).length}）`}
                 </span>
               ) : null}
             </div>
           ) : null}
           {lineageActive ? (
-            <div className="wb-semantic-lineage-legend nodrag nopan" data-semantic-lineage-legend="" aria-label="语义来源路径图例">
+            <div
+              className="wb-semantic-lineage-legend nodrag nopan"
+              data-semantic-lineage-legend=""
+              aria-label={locale === 'en' ? 'Semantic lineage legend' : '语义来源路径图例'}
+            >
               {lineage ? (
                 <>
-                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--carry" />会话延续链（{lineage.sessionCarryNodeIds.size}）</span>
-                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--cited" />直接引用输入（{lineage.citedInputNodeIds.size}）</span>
-                  <span className="wb-legend-item"><i className="wb-legend-dot wb-legend-dot--drift" />下游漂移波及（{lineage.driftImpactNodeIds.size}）</span>
+                  <span className="wb-legend-item">
+                    <i className="wb-legend-dot wb-legend-dot--carry" />
+                    {locale === 'en'
+                      ? `Session carry (${lineage.sessionCarryNodeIds.size})`
+                      : `会话延续链（${lineage.sessionCarryNodeIds.size}）`}
+                  </span>
+                  <span className="wb-legend-item">
+                    <i className="wb-legend-dot wb-legend-dot--cited" />
+                    {locale === 'en'
+                      ? `Cited inputs (${lineage.citedInputNodeIds.size})`
+                      : `直接引用输入（${lineage.citedInputNodeIds.size}）`}
+                  </span>
+                  <span className="wb-legend-item">
+                    <i className="wb-legend-dot wb-legend-dot--drift" />
+                    {locale === 'en'
+                      ? `Premise drift (${lineage.driftImpactNodeIds.size})`
+                      : `下游漂移波及（${lineage.driftImpactNodeIds.size}）`}
+                  </span>
                 </>
               ) : (
-                <span className="wb-legend-item">请选择节点以查看语义来源路径</span>
+                <span className="wb-legend-item">
+                  {locale === 'en' ? 'Select a node to inspect semantic lineage' : '请选择节点以查看语义来源路径'}
+                </span>
               )}
             </div>
           ) : null}
@@ -1786,13 +1857,14 @@ function CanvasSurface() {
           <GuidedTutorialStepper
             tutorialActive={tutorialActive}
             tutorialStep={tutorialStep}
+            locale={locale}
             onSetStep={setTutorialStep}
             onExit={exitGuidedTutorial}
           />
         ) : null}
         {recordPresentation ? (
           <button type="button" className="wb-presentation-exit" onClick={() => setRecordPresentation(false)} data-presentation-exit="">
-            退出演示
+            {locale === 'en' ? 'Exit presentation' : '退出演示'}
           </button>
         ) : null}
         {canvasWritable ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
