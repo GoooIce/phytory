@@ -1,12 +1,11 @@
 /**
  * First-party Phytory Electron 44 desktop shell (ADR 0039 / ADR 0040).
- * Single main window with native OS titlebar, isolated data dirs, OS credential vault,
- * privileged phytory-app:// protocol proxy, domain packs, and manual release information (ADR-0007).
+ * Thin GUI & security boundary adapter: single-instance lock, BrowserWindow/Tray/Menu/dialogs,
+ * IPC sender origin checks, and loopback WebSocket cookie injection — delegating headless
+ * engine lifecycle, vault, recovery, protocol proxy, and domain packs to DesktopEngineSession.
  */
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -18,27 +17,13 @@ import {
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
-  toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
-import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
-import { createDomainPackController } from './domain-packs/controller.mjs';
-import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
+import {
+  createDesktopEngineSession,
+  resolveDesktopBootstrapOptions,
+} from './desktop-engine-session.mjs';
 import { buildDesktopMenuTemplate } from './menu.mjs';
-import { resolveDesktopPaths } from './paths.mjs';
-import {
-  authenticateHostSession,
-  createDesktopProtocolHandler,
-  normalizeLoopbackDevOrigin,
-  privilegedSchemeSpec,
-} from './protocol-proxy.mjs';
-import { resolveManagedPythonRuntime } from './python-runtime.mjs';
-import { generateDesktopRuntimeConfig } from './runtime-overlay.mjs';
-import {
-  inspectDataCompatibility,
-  maybeCreatePreMigrationSnapshot,
-  quarantineAndRestore,
-  SchemaDowngradeBlockedError,
-} from './snapshots.mjs';
+import { privilegedSchemeSpec } from './protocol-proxy.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
 import { registerWorkspaceOpenIpcHandler } from './workspace-open-ipc.mjs';
@@ -48,6 +33,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
 const RELEASES_URL = 'https://github.com/GoooIce/phytory/releases';
+
+export { resolveDesktopBootstrapOptions };
 
 export function resolveDesktopIconPath({
   preferIco = false,
@@ -89,37 +76,6 @@ export function isAllowedOriginSender(event, mainWindow) {
   }
 }
 
-export function resolveDesktopBootstrapOptions({
-  argv = process.argv,
-  env = process.env,
-  resourcesPath = process.resourcesPath,
-  isPackaged = false,
-  appPath,
-  dirs = null,
-} = {}) {
-  const safeModeFlag = argv.includes('--safe-mode') || env?.PHYTORY_SAFE_MODE === '1';
-  const startupEnvSnapshot = { ...env };
-  const workbenchDevOrigin = !isPackaged
-    ? normalizeLoopbackDevOrigin(
-      env?.PHYTORY_WORKBENCH_DEV_ORIGIN
-      || (env?.PHYTORY_DEV_HMR === '1' ? 'http://127.0.0.1:5173' : null),
-    )
-    : null;
-  const devHmrEnabled = !isPackaged && (env?.PHYTORY_DEV_HMR === '1' || Boolean(workbenchDevOrigin));
-  const resolvedDirs = dirs ?? resolveDesktopPaths({
-    env,
-    resourcesPath: isPackaged ? resourcesPath : undefined,
-    appPath,
-  });
-  return {
-    safeModeFlag,
-    startupEnvSnapshot,
-    workbenchDevOrigin,
-    devHmrEnabled,
-    dirs: resolvedDirs,
-  };
-}
-
 export function startDesktopApp({
   domainPackController = null,
   electron = require('electron'),
@@ -128,8 +84,9 @@ export function startDesktopApp({
   resourcesPath = process.resourcesPath,
   isPackaged,
   dirs: providedDirs = null,
-  createHostSupervisor = (opts) => new DesktopHostSupervisor(opts),
-  createCredentialVault = (opts) => new CredentialVault(opts),
+  createHostSupervisor,
+  hostSupervisorFactory,
+  createCredentialVault,
   fetchFn = globalThis.fetch,
 } = {}) {
   const {
@@ -154,25 +111,13 @@ export function startDesktopApp({
   protocol.registerSchemesAsPrivileged(privilegedSchemeSpec());
 
   const packaged = typeof isPackaged === 'boolean' ? isPackaged : Boolean(app.isPackaged);
-  const {
-    safeModeFlag,
-    startupEnvSnapshot,
-    workbenchDevOrigin,
-    devHmrEnabled,
-    dirs,
-  } = resolveDesktopBootstrapOptions({
-    argv,
-    env,
-    resourcesPath,
-    isPackaged: packaged,
-    appPath: app.getAppPath(),
-    dirs: providedDirs,
-  });
+  const appPath = app.getAppPath();
+  const appVersion = app.getVersion();
 
   // Single instance lock: focus primary window on second launch
   if (!app.requestSingleInstanceLock()) {
     app.quit();
-    return;
+    return null;
   }
 
   let mainWindow = null;
@@ -180,13 +125,6 @@ export function startDesktopApp({
   let trayNoticeShown = false;
   let quitting = false;
   let skipQuitConfirmation = false;
-  let hostSupervisor = null;
-  let hostSession = null;
-  let credentialVault = null;
-  let pythonRuntime = null;
-  let recoveryContext = null;
-
-  domainPackController ??= createDomainPackController({ dirs });
 
   function pushDomainPacksStatusChanged(payload = {}) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -197,9 +135,28 @@ export function startDesktopApp({
     }
   }
 
-  domainPackController.onStatusChanged?.((payload) => {
-    pushDomainPacksStatusChanged(payload);
+  const engine = createDesktopEngineSession({
+    argv,
+    env,
+    resourcesPath,
+    isPackaged: packaged,
+    appPath,
+    appVersion,
+    dirs: providedDirs,
+    repoRoot: REPO_ROOT,
+    appRoot: APP_ROOT,
+    desktopSrcDir: __dirname,
+    shellDir: join(APP_ROOT, 'shell'),
+    cryptoAdapter: safeStorage,
+    domainPackController,
+    ...(hostSupervisorFactory ? { hostSupervisorFactory } : {}),
+    ...(createHostSupervisor ? { createHostSupervisor } : {}),
+    ...(createCredentialVault ? { createCredentialVault } : {}),
+    fetchFn,
+    onDomainPacksStatusChanged: pushDomainPacksStatusChanged,
   });
+
+  const { dirs } = engine;
 
   app.on('second-instance', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -208,138 +165,33 @@ export function startDesktopApp({
     mainWindow.focus();
   });
 
-  async function bootBackendEngine({ safeMode = safeModeFlag } = {}) {
-    await mkdir(dirs.userCoreDir, { recursive: true, mode: 0o700 });
-    await mkdir(dirs.dataDir, { recursive: true, mode: 0o700 });
-    await mkdir(dirs.dshHomeDir, { recursive: true, mode: 0o700 });
-    await mkdir(dirs.logsDir, { recursive: true, mode: 0o700 });
-
-    await inspectDataCompatibility({ dirs });
-    await maybeCreatePreMigrationSnapshot({ dirs, appVersion: app.getVersion() });
-
-    await domainPackController.prepareForBoot?.({
-      dirs,
-      appVersion: app.getVersion(),
-      safeMode,
-    });
-
-    credentialVault = createCredentialVault({
-      filePath: dirs.secretsFile,
-      cryptoAdapter: safeStorage,
-      envFallback: startupEnvSnapshot,
-    });
-    await credentialVault.initialize();
-
-    pythonRuntime = resolveManagedPythonRuntime({
-      runtimeDir: dirs.runtimeDir,
-      repoRoot: packaged ? undefined : REPO_ROOT,
-      allowDevFallback: !packaged,
-      env,
-    });
-
-    const dshNodeModulesDir = locateDshNodeModules({
-      resourcesPath: packaged ? resourcesPath : undefined,
-      homeDir: homedir(),
-      isPackaged: packaged,
-      env,
-    });
-    if (!dshNodeModulesDir) {
-      throw new Error('Could not locate bundled or cached @deepseek-ai/dsh runtime');
-    }
-
-    const packContribution = domainPackController.getOverlayContribution?.() ?? {
-      domainExtensions: [],
-      extraPatches: [],
-      domainPackBindings: {},
-    };
-    const stagedPluginPath = join(REPO_ROOT, 'workbench', 'dsh', 'index.mjs');
-    const useRepoRoot = !packaged || existsSync(stagedPluginPath);
-    const effectiveRepoRoot = useRepoRoot ? REPO_ROOT : resourcesPath;
-    const { profileDir, overlayFile } = await generateDesktopRuntimeConfig({
-      dshHomeDir: dirs.dshHomeDir,
-      repoRoot: effectiveRepoRoot,
-      dshPluginPath: useRepoRoot
-        ? stagedPluginPath
-        : join(resourcesPath, 'workbench', 'dsh', 'index.mjs'),
-      credentialsPluginPath: join(__dirname, 'dsh-credentials-plugin.mjs'),
-      dshNodeModulesDir,
-      dataDir: dirs.dataDir,
-      pythonRuntime,
-      safeMode,
-      devHmr: devHmrEnabled,
-      domainExtensions: packContribution.domainExtensions,
-      domainPackBindings: packContribution.domainPackBindings ?? {},
-      disabledDomainPackIds: packContribution.disabledDomainPackIds ?? [],
-      extraPatches: packContribution.extraPatches,
-    });
-
-    hostSupervisor = createHostSupervisor({
-      electronBin: process.execPath,
-      hostEntryPath: join(__dirname, 'host-entry.mjs'),
-      dshNodeModulesDir,
-      profileDir,
-      overlayFile,
-      dshHomeDir: dirs.dshHomeDir,
-      dataDir: dirs.dataDir,
-      credentialVault,
-      env,
-    });
-
-    const ready = await hostSupervisor.start();
-    const cookie = await authenticateHostSession(ready.url, { fetchFn });
-    hostSession = { baseUrl: ready.baseUrl, cookie };
-
-    // Start enabled domain pack Python sidecars non-blockingly (failures circuit-break without blocking canvas)
-    await domainPackController?.startSidecars?.({ pythonRuntime, hostSupervisor });
-
-    return ready;
-  }
-
   async function restartBackendEngine() {
-    hostSession = null;
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
     }
-    await domainPackController.stopAllSidecars?.();
-    if (hostSupervisor) {
-      await hostSupervisor.stop();
-      hostSupervisor = null;
-    }
-    await bootBackendEngine();
+    await engine.restart();
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
     }
   }
 
-  async function resolveWorkspaceRootById(workspaceId) {
-    if (!hostSession?.baseUrl || !workspaceId) return null;
-    try {
-      const url = new URL('/thoughtdag/api/phytory/status', hostSession.baseUrl);
-      url.searchParams.set('workspaceId', workspaceId);
-      const response = await fetchFn(url, {
-        headers: hostSession.cookie ? { cookie: hostSession.cookie } : {},
-      });
-      if (!response.ok) return null;
-      const payload = await response.json().catch(() => null);
-      return typeof payload?.workspacePath === 'string' && payload.workspacePath.trim()
-        ? payload.workspacePath.trim()
-        : null;
-    } catch {
-      return null;
-    }
-  }
-
   function registerIpcHandlers() {
+    const assertTrustedSender = (event) => {
+      if (!isAllowedOriginSender(event, mainWindow)) {
+        throw new Error('Unauthorized IPC sender');
+      }
+    };
+
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
+      assertTrustedSender(event);
       return Object.freeze({
-        currentVersion: app.getVersion(),
+        currentVersion: appVersion,
         releasesUrl: RELEASES_URL,
       });
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE, async (event, url) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
+      assertTrustedSender(event);
       // Exact allowlist: renderer input cannot expand the scheme, origin or path.
       if (url !== RELEASES_URL) return false;
       await shell.openExternal(RELEASES_URL);
@@ -347,63 +199,38 @@ export function startDesktopApp({
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.APP_INFO, (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      return {
-        name: DESKTOP_APP_NAME,
-        displayNameZh: DESKTOP_APP_DISPLAY_NAME_ZH,
-        bundleId: DESKTOP_BUNDLE_ID,
-        version: app.getVersion(),
-        hostContractVersion: DESKTOP_HOST_CONTRACT_VERSION,
-        pythonMinor: DESKTOP_PYTHON_MINOR,
-        safeMode: safeModeFlag,
-        dirs: {
-          userCoreDir: dirs.userCoreDir,
-          dataDir: dirs.dataDir,
-          packagesDir: dirs.packagesDir,
-          logsDir: dirs.logsDir,
-        },
-      };
+      assertTrustedSender(event);
+      return engine.getAppInfo();
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO, (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      return pythonRuntime
-        ? { mode: pythonRuntime.mode, pythonMinor: pythonRuntime.pythonMinor, pythonVersion: pythonRuntime.pythonVersion }
-        : null;
+      assertTrustedSender(event);
+      return engine.getPythonRuntimeInfo();
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE, async (event, ref) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      if (!credentialVault) throw new CredentialVaultUnavailableError();
-      return toSafeCredentialInfo(await credentialVault.describe(ref));
+      assertTrustedSender(event);
+      return engine.describeCredential(ref);
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET, async (event, ref, value) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      if (!credentialVault) throw new CredentialVaultUnavailableError();
-      await credentialVault.set(ref, value);
-      return toSafeCredentialInfo(await credentialVault.describe(ref));
+      assertTrustedSender(event);
+      return engine.setCredential(ref, value);
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET, async (event, ref) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      if (!credentialVault) throw new CredentialVaultUnavailableError();
-      await credentialVault.unset(ref);
-      return toSafeCredentialInfo(await credentialVault.describe(ref));
+      assertTrustedSender(event);
+      return engine.unsetCredential(ref);
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS, (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      return recoveryContext ?? {
-        title: '禾络（Phytory）恢复模式',
-        detail: '当前未触发启动故障恢复。',
-        summary: '可继续进入工作台或打开备份目录。',
-      };
+      assertTrustedSender(event);
+      return engine.getRecoveryStatus();
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_QUARANTINE_AND_RESTORE, async (event, snapshotId) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      const result = await quarantineAndRestore({ dirs, snapshotId });
+      assertTrustedSender(event);
+      const result = await engine.quarantineAndRestore({ snapshotId });
       app.relaunch();
       skipQuitConfirmation = true;
       app.quit();
@@ -411,14 +238,14 @@ export function startDesktopApp({
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_OPEN_BACKUP_DIR, async (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      await mkdir(dirs.backupsDir, { recursive: true, mode: 0o700 });
-      await shell.openPath(dirs.backupsDir);
+      assertTrustedSender(event);
+      const backupsDir = await engine.ensureBackupsDir();
+      await shell.openPath(backupsDir);
       return true;
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE, (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
+      assertTrustedSender(event);
       app.relaunch({ args: [...argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
       skipQuitConfirmation = true;
       app.quit();
@@ -429,43 +256,39 @@ export function startDesktopApp({
       ipcMain,
       isAllowedSender: (event) => isAllowedOriginSender(event, mainWindow),
       openPath: (targetPath) => shell.openPath(targetPath),
-      resolveWorkspaceRootById,
+      resolveWorkspaceRootById: engine.resolveWorkspaceRootById,
     });
 
     registerWizardSecretIpcHandlers({
       ipcMain,
       isAllowedSender: (event) => isAllowedOriginSender(event, mainWindow),
-      getCredentialVault: () => credentialVault,
+      getCredentialVault: engine.getCredentialVault,
       openExternalUrl: (url) => shell.openExternal(url),
     });
 
-    // Domain pack preload IPC delegation
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE, async (event) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
+      assertTrustedSender(event);
       await restartBackendEngine();
       return { ok: true };
     });
 
-    const domainPackChannels = [
-      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST, 'list'],
-      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_ENABLED, 'setEnabled'],
-      [DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, 'setMcpServerState'],
-    ];
-    for (const [channel, method] of domainPackChannels) {
-      ipcMain.handle(channel, async (event, arg) => {
-        if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-        const ctrl = domainPackController;
-        if (!ctrl || typeof ctrl[method] !== 'function') {
-          return { ok: false, error: 'Domain pack controller not attached' };
-        }
-        return ctrl[method](arg);
-      });
-    }
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST, async (event, arg) => {
+      assertTrustedSender(event);
+      return engine.listDomainPacks(arg);
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_ENABLED, async (event, arg) => {
+      assertTrustedSender(event);
+      return engine.setDomainPackEnabled(arg);
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, async (event, arg) => {
+      assertTrustedSender(event);
+      return engine.setDomainPackMcpServerState(arg);
+    });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_IMPORT, async (event, arg) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      const ctrl = domainPackController;
-      if (!ctrl) return { ok: false, error: 'Domain pack controller not attached' };
+      assertTrustedSender(event);
       let archivePath = arg?.archivePath;
       if (!archivePath) {
         const picked = await dialog.showOpenDialog(mainWindow ?? undefined, {
@@ -476,21 +299,15 @@ export function startDesktopApp({
         if (picked.canceled || !picked.filePaths[0]) return { ok: false, canceled: true };
         archivePath = picked.filePaths[0];
       }
-      const st = await lstat(archivePath);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        return { ok: false, error: 'Archive path must be a regular non-symlink file' };
-      }
-      return ctrl.importArchive({ ...arg, archivePath });
+      return engine.importDomainPack({ ...arg, archivePath });
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, async (event, arg) => {
-      if (!isAllowedOriginSender(event, mainWindow)) throw new Error('Unauthorized IPC sender');
-      const ctrl = domainPackController;
-      if (!ctrl) return { ok: false, error: 'Domain pack controller not attached' };
+      assertTrustedSender(event);
       let directoryPath = arg?.directoryPath;
       // Explicit `null` unbinds without opening a directory picker (ADR-0017)
       if (directoryPath === null) {
-        return ctrl.bindDataset({ ...arg, directoryPath: null });
+        return engine.bindDomainPackDataset({ ...arg, directoryPath: null });
       }
       if (directoryPath === undefined || directoryPath === '') {
         const picked = await dialog.showOpenDialog(mainWindow ?? undefined, {
@@ -500,9 +317,8 @@ export function startDesktopApp({
         if (picked.canceled || !picked.filePaths[0]) return { ok: false, canceled: true };
         directoryPath = picked.filePaths[0];
       }
-      return ctrl.bindDataset({ ...arg, directoryPath });
+      return engine.bindDomainPackDataset({ ...arg, directoryPath });
     });
-
   }
 
   async function createMainWindow() {
@@ -577,28 +393,21 @@ export function startDesktopApp({
     if (quitting) return;
     event.preventDefault();
 
-    if (hostSupervisor?.isRunning) {
-      try {
-        const inspectRes = await hostSupervisor.quitInspection();
-        if (inspectRes?.activeTasks) {
-          const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
-            type: 'warning',
-            title: DESKTOP_APP_DISPLAY_NAME_ZH,
-            message: '当前仍有运行中的研究轮次或统计计算任务，确定退出吗？',
-            buttons: ['取消退出', '仍要退出'],
-            defaultId: 0,
-            cancelId: 0,
-          });
-          if (response === 0) return;
-        }
-      } catch {
-        /* proceed cleanly if inspection fails */
-      }
+    const inspectRes = await engine.inspectActiveTasks();
+    if (inspectRes.activeTasks) {
+      const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
+        type: 'warning',
+        title: DESKTOP_APP_DISPLAY_NAME_ZH,
+        message: '当前仍有运行中的研究轮次或统计计算任务，确定退出吗？',
+        buttons: ['取消退出', '仍要退出'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response === 0) return;
     }
 
     quitting = true;
-    await domainPackController.stopAllSidecars?.();
-    await hostSupervisor?.stop();
+    await engine.stop();
     skipQuitConfirmation = true;
     app.quit();
   });
@@ -620,6 +429,7 @@ export function startDesktopApp({
     session.defaultSession.webRequest.onBeforeSendHeaders(
       { urls: ['ws://127.0.0.1/*', 'wss://127.0.0.1/*'] },
       (details, callback) => {
+        const hostSession = engine.getHostSession();
         if (!hostSession || details.webContentsId !== mainWindow?.webContents.id) {
           callback({});
           return;
@@ -657,24 +467,14 @@ export function startDesktopApp({
 
     registerIpcHandlers();
 
-    protocol.handle(
-      'phytory-app',
-      createDesktopProtocolHandler({
-        shellDir: join(APP_ROOT, 'shell'),
-        getHostSession: () => hostSession,
-        confinedAssetLookup: domainPackController.confinedAssetLookup,
-        resolveWorkspaceRootById,
-        workbenchDevOrigin,
-        fetchFn,
-      }),
-    );
+    protocol.handle('phytory-app', engine.createProtocolHandler());
 
     const menuTemplate = buildDesktopMenuTemplate({
       onAbout: () => {
         void dialog.showMessageBox(mainWindow ?? undefined, {
           type: 'info',
           title: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`,
-          message: `${DESKTOP_APP_DISPLAY_NAME_ZH} v${app.getVersion()}`,
+          message: `${DESKTOP_APP_DISPLAY_NAME_ZH} v${appVersion}`,
           detail: `契约版本：hostContractVersion ${DESKTOP_HOST_CONTRACT_VERSION} / Python ${DESKTOP_PYTHON_MINOR}`,
         });
       },
@@ -685,7 +485,11 @@ export function startDesktopApp({
         void shell.openPath(dirs.logsDir);
       },
       onRestartEngine: () => {
-        void restartBackendEngine();
+        void restartBackendEngine().catch(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            void mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`).catch(() => {});
+          }
+        });
       },
       onQuit: () => {
         app.quit();
@@ -693,7 +497,11 @@ export function startDesktopApp({
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
 
-    if (process.platform === 'darwin' && typeof app.dock?.setIcon === 'function' && typeof nativeImage?.createFromPath === 'function') {
+    if (
+      process.platform === 'darwin' &&
+      typeof app.dock?.setIcon === 'function' &&
+      typeof nativeImage?.createFromPath === 'function'
+    ) {
       const dockIconPath = resolveDesktopIconPath({ preferIco: false, resourcesPath });
       if (dockIconPath) {
         const dockImg = nativeImage.createFromPath(dockIconPath);
@@ -719,26 +527,18 @@ export function startDesktopApp({
     await createMainWindow();
 
     try {
-      await bootBackendEngine();
+      await engine.boot();
       if (mainWindow && !mainWindow.isDestroyed()) {
         await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
       }
-    } catch (error) {
-      const isDowngrade = error instanceof SchemaDowngradeBlockedError;
-      recoveryContext = {
-        title: isDowngrade ? '检测到更高版本的数据结构' : '禾络（Phytory）启动失败',
-        detail: isDowngrade
-          ? `发现高于当前支持版本的 schemaVersion（v${error.foundVersion} > v${error.expectedVersion}），为防止数据损坏已以只读安全页拦截。`
-          : error instanceof Error
-            ? error.message
-            : String(error),
-        summary: '可使用“安全模式重启”排查扩展，或“隔离异常目录并恢复迁移前快照”。',
-      };
+    } catch {
       if (mainWindow && !mainWindow.isDestroyed()) {
         await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
       }
     }
   });
+
+  return engine;
 }
 
 export function shouldAutoStartDesktopApp({

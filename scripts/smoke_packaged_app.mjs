@@ -1,26 +1,20 @@
 #!/usr/bin/env node
 /**
  * ADR-0007 pre-release smoke verification for packaged Phytory desktop builds:
- *   1. Fresh PHYTORY_DATA_DIR isolated boot of packaged Electron host (ELECTRON_RUN_AS_NODE=1)
+ *   1. Fresh PHYTORY_DATA_DIR isolated boot via DesktopEngineSession (ELECTRON_RUN_AS_NODE=1)
  *      + HTTP 200 checks on workbench bundle, skills catalog, and canvases API.
  *   2. Packaged read-only CPython 3.13 runtime smoke (stat_charts + DuckDB db-probe + 0 .pyc writes).
- *   3. Domain pack smoke using packaged Python runtime (fixtures/smoke-fixture-pack.phytorypack:
- *      import -> dataset bind -> live FastAPI /health 200 -> isolated panel -> disable/stop).
+ *   3. Domain pack smoke through real engine restart (fixtures/smoke-fixture-pack.phytorypack:
+ *      import -> restart with real hostSupervisor -> live FastAPI /health 200 -> isolated panel -> disable/stop).
  *   Signed builds also require macOS codesign / spctl / stapler or Windows Authenticode verification.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDomainPackController } from '../apps/desktop/src/domain-packs/controller.mjs';
-import { CredentialVault } from '../apps/desktop/src/credential-vault.mjs';
-import { DesktopHostSupervisor } from '../apps/desktop/src/host-supervisor.mjs';
-import { resolveDesktopPaths } from '../apps/desktop/src/paths.mjs';
-import { authenticateHostSession } from '../apps/desktop/src/protocol-proxy.mjs';
-import { resolveManagedPythonRuntime } from '../apps/desktop/src/python-runtime.mjs';
-import { generateDesktopRuntimeConfig } from '../apps/desktop/src/runtime-overlay.mjs';
+import { createDesktopEngineSession } from '../apps/desktop/src/desktop-engine-session.mjs';
 import { REPO_ROOT } from './build_python_runtime.mjs';
 import { getArtifactNames, normalizeBuildVersion } from './desktop_release_lib.mjs';
 import { runPythonRuntimeSmoke } from './smoke_python_runtime.mjs';
@@ -52,6 +46,11 @@ export async function runPackagedAppSmoke({
   if (!existsSync(layout.electronBin)) {
     throw new Error(`Packaged executable missing: ${layout.electronBin}`);
   }
+  const packagedDshNodeModulesDir = join(layout.resourcesPath, 'dsh', 'node_modules');
+  if (!existsSync(join(packagedDshNodeModulesDir, '@deepseek-ai', 'dsh', 'package.json'))) {
+    throw new Error(`Packaged @deepseek-ai/dsh runtime missing: ${packagedDshNodeModulesDir}`);
+  }
+
   // Gate 0 (signed macOS): Verify codesign, Gatekeeper spctl, and stapler on .app & .dmg
   const names = getArtifactNames(version, { unsigned });
   if (platform === 'darwin' && !unsigned) {
@@ -76,7 +75,7 @@ export async function runPackagedAppSmoke({
     `], { stdio: 'inherit' });
   }
 
-  // Gate 2 (Python 3.13 read-only): Validate packaged runtime in-place (leave writable restored? no—keep read-only clean!)
+  // Gate 2 (Python 3.13 read-only): Validate packaged runtime in-place
   const pythonSmoke = runPythonRuntimeSmoke({
     runtimeDir: join(layout.resourcesPath, 'runtime'),
     repoRoot: layout.appDir,
@@ -84,109 +83,78 @@ export async function runPackagedAppSmoke({
   });
 
   const tempDataDir = await mkdtemp(join(tmpdir(), 'phytory-packaged-smoke-'));
-  try {
-    const dirs = resolveDesktopPaths({
-      env: { ...process.env, PHYTORY_DATA_DIR: tempDataDir },
-      resourcesPath: layout.resourcesPath,
-    });
-    await mkdir(dirs.userCoreDir, { recursive: true, mode: 0o700 });
-    await mkdir(dirs.dataDir, { recursive: true, mode: 0o700 });
-    await mkdir(dirs.dshHomeDir, { recursive: true, mode: 0o700 });
-    await mkdir(dirs.logsDir, { recursive: true, mode: 0o700 });
-
-    const pythonRuntime = resolveManagedPythonRuntime({
-      runtimeDir: dirs.runtimeDir,
-      allowDevFallback: false,
-      verifyChecksums: true,
-    });
-
-    // Gate 1: Boot packaged Electron binary as phytory-desktop-host in fresh PHYTORY_DATA_DIR
-    const dshNodeModulesDir = join(layout.resourcesPath, 'dsh', 'node_modules');
-    const hostEntryPath = join(layout.appDir, 'apps', 'desktop', 'src', 'host-entry.mjs');
-    const credentialsPluginPath = join(layout.appDir, 'apps', 'desktop', 'src', 'dsh-credentials-plugin.mjs');
-    const dshPluginPath = join(layout.appDir, 'workbench', 'dsh', 'index.mjs');
-
-    const { profileDir, overlayFile } = await generateDesktopRuntimeConfig({
-      dshHomeDir: dirs.dshHomeDir,
-      repoRoot: layout.appDir,
-      dshPluginPath,
-      credentialsPluginPath,
-      dshNodeModulesDir,
-      dataDir: dirs.dataDir,
-      pythonRuntime,
-      safeMode: false,
-      devHmr: false,
-    });
-
-    const credentialVault = new CredentialVault({
-      filePath: dirs.secretsFile,
-      cryptoAdapter: {
-        isEncryptionAvailable: () => true,
-        encryptString: (plaintext) => Buffer.from(String(plaintext), 'utf8'),
-        decryptString: (buf) => Buffer.from(buf).toString('utf8'),
-      },
-      envFallback: {},
-    });
-    await credentialVault.initialize();
-
-    const supervisor = new DesktopHostSupervisor({
-      electronBin: layout.electronBin,
-      hostEntryPath,
-      dshNodeModulesDir,
-      profileDir,
-      overlayFile,
-      dshHomeDir: dirs.dshHomeDir,
-      dataDir: dirs.dataDir,
-      credentialVault,
-      readyTimeoutMs: 45_000,
-    });
-
-    let cookie;
-    let baseUrl;
-    try {
-      const ready = await supervisor.start();
-      baseUrl = ready.baseUrl;
-      cookie = await authenticateHostSession(ready.url);
-
-      const reqHeaders = { cookie, origin: baseUrl };
-      for (const routePath of ['/', '/thoughtdag/workbench.mjs', '/thoughtdag/api/skills', '/api/workbench/canvases']) {
-        const res = await fetch(`${baseUrl}${routePath}`, { headers: reqHeaders });
-        if (res.status !== 200) {
-          throw new Error(`Packaged host route ${routePath} returned HTTP ${res.status}`);
-        }
-        await res.body?.cancel?.().catch(() => {});
+  const sidecarUpdates = [];
+  const engine = createDesktopEngineSession({
+    env: { ...process.env, PHYTORY_DATA_DIR: tempDataDir },
+    resourcesPath: layout.resourcesPath,
+    appPath: layout.appDir,
+    repoRoot: layout.appDir,
+    isPackaged: true,
+    appVersion: version,
+    electronBin: layout.electronBin,
+    dshNodeModulesDir: packagedDshNodeModulesDir,
+    verifyPythonChecksums: true,
+    readyTimeoutMs: 45_000,
+    envFallback: {},
+    cryptoAdapter: {
+      isEncryptionAvailable: () => true,
+      encryptString: (plaintext) => Buffer.from(String(plaintext), 'utf8'),
+      decryptString: (buf) => Buffer.from(buf).toString('utf8'),
+    },
+    onDomainPacksStatusChanged: (ev) => {
+      if (ev?.source === 'sidecar') {
+        sidecarUpdates.push(ev);
       }
-    } finally {
-      await supervisor.stop();
+    },
+  });
+
+  try {
+    // Gate 1: Boot packaged Electron binary as phytory-desktop-host in fresh PHYTORY_DATA_DIR
+    await engine.boot();
+
+    for (const routePath of ['/', '/thoughtdag/workbench.mjs', '/thoughtdag/api/skills', '/api/workbench/canvases']) {
+      const res = await engine.fetchHost(routePath);
+      if (res.status !== 200) {
+        throw new Error(`Packaged host route ${routePath} returned HTTP ${res.status}`);
+      }
+      await res.body?.cancel?.().catch(() => {});
     }
 
-    // Gate 3: Mount neutral smoke-fixture-pack.phytorypack with packaged Python runtime
+    // Gate 3: Mount neutral smoke-fixture-pack.phytorypack via real engine restart + live hostSupervisor
     const smokePackPath = join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack.phytorypack');
-    const packCtrl = createDomainPackController({ dirs });
-    const sidecarUpdates = [];
-    const fakeHostSupervisor = {
-      async updateSidecarEndpoint(payload) {
-        sidecarUpdates.push(payload);
-        return { ok: true };
-      },
-    };
-    try {
-      await packCtrl.prepareForBoot({ dirs, appVersion: version, safeMode: false });
-      const imp = await packCtrl.importArchive({ archivePath: smokePackPath, confirmed: true });
-      if (!imp.ok) throw new Error(`Smoke pack import failed: ${imp.error}`);
-      await packCtrl.prepareForBoot({ dirs, appVersion: version, safeMode: false });
-      const started = await packCtrl.startSidecars({ pythonRuntime, hostSupervisor: fakeHostSupervisor });
-      if (!started.started.includes('smoke-fixture-pack')) {
-        throw new Error(`Smoke sidecar failed to start: ${JSON.stringify(started)}`);
-      }
-      const readyEp = sidecarUpdates.find((u) => u.packId === 'smoke-fixture-pack' && u.status === 'ready');
-      const healthRes = await fetch(`${readyEp.baseUrl}/health`);
-      if (healthRes.status !== 200) {
-        throw new Error(`Smoke sidecar /health returned HTTP ${healthRes.status}`);
-      }
-      await packCtrl.setEnabled({ packId: 'smoke-fixture-pack', enabled: false });
-    } finally {
-      await packCtrl.stopAllSidecars();
+    const imp = await engine.importDomainPack({ archivePath: smokePackPath, confirmed: true });
+    if (!imp.ok) throw new Error(`Smoke pack import failed: ${imp.error}`);
+
+    sidecarUpdates.length = 0;
+    await engine.restart();
+
+    const started = engine.getLastSidecarStartResult();
+    if (!started?.started?.includes('smoke-fixture-pack')) {
+      throw new Error(`Smoke sidecar failed to start: ${JSON.stringify(started)}`);
+    }
+    const readyEp = sidecarUpdates.find((u) => u.packId === 'smoke-fixture-pack' && u.status === 'ready');
+    if (!readyEp?.baseUrl) {
+      throw new Error(`Smoke sidecar ready endpoint missing: ${JSON.stringify(sidecarUpdates)}`);
+    }
+    const healthRes = await fetch(`${readyEp.baseUrl}/health`);
+    if (healthRes.status !== 200) {
+      throw new Error(`Smoke sidecar /health returned HTTP ${healthRes.status}`);
+    }
+    await healthRes.body?.cancel?.().catch(() => {});
+
+    // Verify isolated domain panel route via Confined Asset Route protocol handler
+    const handleProtocol = engine.createProtocolHandler();
+    const panelRes = await handleProtocol(
+      new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html'),
+    );
+    if (panelRes.status !== 200) {
+      throw new Error(`Smoke isolated panel returned HTTP ${panelRes.status}`);
+    }
+    await panelRes.body?.cancel?.().catch(() => {});
+
+    const disabled = await engine.setDomainPackEnabled({ packId: 'smoke-fixture-pack', enabled: false });
+    if (!disabled.ok) {
+      throw new Error(`Smoke pack disable failed: ${disabled.error}`);
     }
 
     return {
@@ -197,6 +165,7 @@ export async function runPackagedAppSmoke({
       pythonVersion: pythonSmoke.pythonVersion,
     };
   } finally {
+    await engine.stop();
     await rm(tempDataDir, { recursive: true, force: true });
   }
 }
