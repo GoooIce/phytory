@@ -1973,3 +1973,182 @@ test('canonical session-log decoder unifies host/live artifact card IDs and fail
     hostCards.map((c) => c.id),
   );
 });
+
+test('Workspace Report Stage preserves all 4 analysis-chart/1 renderers (flint, meta_forest, nomogram, publication_asset) and rejects unsafe/malformed charts', () => {
+  const baseProv = {
+    stat_engine: 'python',
+    script_ref: 'scripts/model.py',
+    data_sha256: 'b'.repeat(64),
+    dataset_source: 'workspace',
+    packages: ['scipy==1.15.0'],
+  };
+  const safeSvg = '<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" width="720" height="440"><rect width="720" height="440" fill="#fff"/></svg>';
+
+  const flintChart = {
+    schema_version: 'analysis-chart/1',
+    id: 'stage-flint-1',
+    title: 'Flint 趋势图',
+    renderer: 'flint',
+    flint_spec: {
+      data: { values: [{ x: 1, y: 2 }, { x: 2, y: 4 }] },
+      chart_spec: { chartType: 'Line Chart', encodings: { x: 'x', y: 'y' } },
+    },
+    provenance: baseProv,
+  };
+
+  const metaForestChart = {
+    schema_version: 'analysis-chart/1',
+    id: 'stage-meta-1',
+    title: '随机效应森林图',
+    renderer: 'meta_forest',
+    model_payload: {
+      kind: 'meta_forest',
+      mode: 'two_arm_rate',
+      effectMeasure: 'OR',
+      nullValue: 1,
+      logScale: true,
+      rows: [
+        { label: 'Trial A', effect: 0.72, ciLow: 0.51, ciHigh: 1.02, weight: 48 },
+        { label: 'Trial B', effect: 0.65, ciLow: 0.45, ciHigh: 0.94, weight: 52 },
+      ],
+      pooled: {
+        label: 'Pooled (Random)',
+        effect: 0.68,
+        ciLow: 0.54,
+        ciHigh: 0.86,
+        model: 'random',
+        i2: 14.2,
+        qStat: 1.17,
+        qP: 0.28,
+      },
+    },
+    publication_asset: { svg_path: '/tmp/stat/meta_forest.svg', svg_content: safeSvg, dpi: 300 },
+    provenance: { ...baseProv, script_content: 'if a < b:\n    print("ok")\n' },
+  };
+
+  const nomogramChart = {
+    schema_version: 'analysis-chart/1',
+    id: 'stage-nomogram-1',
+    title: 'Cox 生存列线图',
+    renderer: 'nomogram',
+    model_payload: {
+      kind: 'nomogram',
+      modelType: 'cox',
+      outcomeLabel: '总生存概率',
+      intercept: 0,
+      baselineSurvivals: [
+        { label: '1 年生存率', time: 12, baselineSurvival: 0.9 },
+      ],
+      predictors: [
+        { name: 'age', label: '年龄', kind: 'continuous', min: 30, max: 80, coefficient: 0.04, reference: 30 },
+        {
+          name: 'arm',
+          label: '分组',
+          kind: 'categorical',
+          levels: [
+            { value: 'ctrl', label: '对照', coefficient: 0 },
+            { value: 'trt', label: '干预', coefficient: -0.5 },
+          ],
+        },
+      ],
+      maxAxisPoints: 100,
+    },
+    publication_asset: { svg_path: '/tmp/stat/nomogram.svg', svg_content: safeSvg, dpi: 300 },
+    provenance: baseProv,
+  };
+
+  const publicationChart = {
+    schema_version: 'analysis-chart/1',
+    id: 'stage-pub-1',
+    title: '期刊单栏矢量图',
+    renderer: 'publication_asset',
+    publication_asset: {
+      svg_path: 'figures/fig1.svg',
+      svg_content: safeSvg,
+      dpi: 300,
+      width_mm: 89,
+      height_mm: 60,
+    },
+    data_mode: 'verified_data',
+    journal_profile: 'nature_single',
+    provenance: baseProv,
+  };
+
+  // Malformed & unsafe charts that MUST be dropped fail-closed on both host and live paths
+  const unsafeSvgPub = {
+    ...publicationChart,
+    id: 'stage-bad-svg',
+    publication_asset: { svg_content: '<svg onload="alert(1)"><script>alert(1)</script></svg>' },
+  };
+  const malformedMeta = {
+    schema_version: 'analysis-chart/1',
+    id: 'stage-bad-meta',
+    title: 'Broken Meta',
+    renderer: 'meta_forest',
+    provenance: baseProv,
+  };
+  const xssNomogram = {
+    ...nomogramChart,
+    id: 'stage-bad-xss',
+    title: '<script>alert(1)</script>',
+  };
+
+  const logText = [
+    JSON.stringify({ type: 'session', id: 'sess-renderers', cwd: '/workspace/demo' }),
+    JSON.stringify({ type: 'user/message', seq: 1, data: { content: '运行四种图表渲染' } }),
+    JSON.stringify({ type: 'tool/result', seq: 2, data: { name: 'emit_analysis_chart', output: flintChart } }),
+    // `run_statistical_chart` wraps output as `{ analysis_chart, summary, script_path, svg_path }`
+    JSON.stringify({ type: 'tool/result', seq: 3, data: { name: 'run_statistical_chart', output: { analysis_chart: metaForestChart, summary: {} } } }),
+    JSON.stringify({ type: 'tool/result', seq: 4, data: { name: 'run_statistical_chart', output: { analysis_chart: nomogramChart, summary: {} } } }),
+    JSON.stringify({ type: 'tool/result', seq: 5, data: { name: 'emit_publication_figure', output: publicationChart } }),
+    JSON.stringify({ type: 'tool/result', seq: 6, data: { name: 'emit_publication_figure', output: unsafeSvgPub } }),
+    JSON.stringify({ type: 'tool/result', seq: 7, data: { name: 'run_statistical_chart', output: { analysis_chart: malformedMeta } } }),
+    JSON.stringify({ type: 'tool/result', seq: 8, data: { name: 'run_statistical_chart', output: { analysis_chart: xssNomogram } } }),
+  ].join('\n');
+
+  const hostCards = extractSessionArtifactCards(logText);
+  assert.deepEqual(
+    hostCards.map((c) => c.id),
+    [
+      'artifact:stage-flint-1',
+      'artifact:stage-meta-1',
+      'artifact:stage-nomogram-1',
+      'artifact:stage-pub-1',
+    ],
+  );
+  assert.deepEqual(
+    hostCards.map((c) => c.chart?.renderer),
+    ['flint', 'meta_forest', 'nomogram', 'publication_asset'],
+  );
+
+  // Live path parity: extractSessionStageOutputs -> validateStageAction -> buildComposedReportArtifactCard
+  const liveEvents = extractSessionStageOutputs(logText);
+  const liveCards = liveEvents.flatMap((evt) => {
+    const validated = validateStageAction(unwrapStageActionEnvelope(evt.rawAction));
+    if (!validated.ok || validated.action.action !== 'emit_composed_report') return [];
+    const card = buildComposedReportArtifactCard(validated.action.report, {
+      sessionId: evt.sessionId,
+      kind: 'chart',
+      toolName: evt.toolName,
+      seq: evt.seq,
+    });
+    return card ? [card] : [];
+  });
+
+  assert.deepEqual(
+    liveCards.map((c) => c.id),
+    hostCards.map((c) => c.id),
+  );
+  assert.deepEqual(
+    liveCards.map((c) => c.chart?.renderer),
+    ['flint', 'meta_forest', 'nomogram', 'publication_asset'],
+  );
+
+  // Direct normalizeReportStageCard check for non-flint & unsafe charts
+  assert.ok(buildChartArtifactCard(metaForestChart, { sessionId: 's1', toolName: 'run_statistical_chart', seq: 1 }));
+  assert.ok(buildChartArtifactCard(nomogramChart, { sessionId: 's1', toolName: 'run_statistical_chart', seq: 2 }));
+  assert.ok(buildChartArtifactCard(publicationChart, { sessionId: 's1', toolName: 'emit_publication_figure', seq: 3 }));
+  assert.equal(buildChartArtifactCard(unsafeSvgPub, { sessionId: 's1', toolName: 'emit_publication_figure', seq: 4 }), null);
+  assert.equal(buildChartArtifactCard(malformedMeta, { sessionId: 's1', toolName: 'run_statistical_chart', seq: 5 }), null);
+  assert.equal(buildChartArtifactCard(xssNomogram, { sessionId: 's1', toolName: 'run_statistical_chart', seq: 6 }), null);
+});

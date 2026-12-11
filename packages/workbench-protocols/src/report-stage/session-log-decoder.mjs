@@ -4,6 +4,11 @@
  * with one canonical `artifact:...` card ID rule shared across host and workbench UI.
  */
 import {
+  ANALYSIS_CHART_SCHEMA_VERSION,
+  ANALYSIS_CHART_TOOL_NAMES,
+  extractAnalysisChartCandidates,
+} from '../analysis-chart-contract.mjs';
+import {
   PACK_STAGE_ACTION_NAME_RE,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
@@ -12,14 +17,7 @@ import {
 import { normalizeReportStageCard } from './blocks-and-cards.mjs';
 import { validateStageAction } from './actions-and-bridge.mjs';
 
-export const CHART_TOOL_NAMES = Object.freeze([
-  'emit_analysis_chart',
-  'emit_publication_figure',
-  'run_statistical_chart',
-  'render_analysis_chart',
-  'flint_chart',
-  'flint_render_chart',
-]);
+export const CHART_TOOL_NAMES = ANALYSIS_CHART_TOOL_NAMES;
 
 const CHART_TOOL_NAME_SET = new Set(CHART_TOOL_NAMES);
 
@@ -108,7 +106,7 @@ export function unwrapStageActionEnvelope(raw) {
  * with the canonical `artifact:...` card ID.
  */
 export function normalizeChartToComposedReportAction(chartPayload, meta = {}) {
-  if (!isPlainObject(chartPayload) || chartPayload.schema_version !== 'analysis-chart/1') {
+  if (!isPlainObject(chartPayload) || chartPayload.schema_version !== ANALYSIS_CHART_SCHEMA_VERSION) {
     return null;
   }
 
@@ -119,13 +117,28 @@ export function normalizeChartToComposedReportAction(chartPayload, meta = {}) {
   });
   const flintSpec = isPlainObject(chartPayload.flint_spec) ? chartPayload.flint_spec : null;
   const chartSpec = isPlainObject(flintSpec?.chart_spec) ? flintSpec.chart_spec : null;
+  const modelPayload = isPlainObject(chartPayload.model_payload) ? chartPayload.model_payload : null;
+  let fallbackTitle = '统计图表';
+  if (chartPayload.renderer === 'meta_forest') {
+    fallbackTitle = '森林图 (Meta-Analysis)';
+  } else if (chartPayload.renderer === 'nomogram') {
+    fallbackTitle = typeof modelPayload?.outcomeLabel === 'string' && modelPayload.outcomeLabel.trim()
+      ? modelPayload.outcomeLabel.trim()
+      : '列线图 (Nomogram)';
+  } else if (chartPayload.renderer === 'publication_asset') {
+    fallbackTitle = '期刊级矢量图';
+  } else if (chartSpec?.chartType) {
+    fallbackTitle = String(chartSpec.chartType);
+  }
   const title = typeof chartPayload.title === 'string' && chartPayload.title.trim()
     ? chartPayload.title.trim()
-    : String(chartSpec?.chartType || '统计图表');
+    : fallbackTitle;
   const subtitle = typeof chartPayload.subtitle === 'string' && chartPayload.subtitle.trim()
     ? chartPayload.subtitle.trim()
     : undefined;
-  const baseProvenance = isPlainObject(chartPayload.provenance) ? chartPayload.provenance : {};
+  const baseProvenance = isPlainObject(chartPayload.provenance) ? { ...chartPayload.provenance } : {};
+  // Keep full `script_content` inside `report.chart.provenance`; omit large/raw source code from summary card provenance.
+  delete baseProvenance.script_content;
 
   return {
     action: 'emit_composed_report',
@@ -133,7 +146,11 @@ export function normalizeChartToComposedReportAction(chartPayload, meta = {}) {
       id: cleanId,
       title,
       ...(subtitle ? { subtitle } : {}),
-      badge: meta?.toolName === 'run_statistical_chart' ? '统计模型图表' : '会话图表产物',
+      badge: meta?.toolName === 'run_statistical_chart'
+        ? '统计模型图表'
+        : (meta?.toolName === 'emit_publication_figure' || chartPayload.renderer === 'publication_asset'
+          ? '期刊图表产物'
+          : '会话图表产物'),
       blocks: [
         {
           id: 'chart-1',
@@ -406,31 +423,38 @@ export function extractSessionStageOutputs(eventsOrLogText, options = {}) {
   const stageEvents = [];
 
   for (const { toolName, payload, seq, turnIndex } of outputs) {
-    // 1. `analysis-chart/1` chart output
-    const isDirectChart = payload.schema_version === 'analysis-chart/1';
-    const nestedChart = CHART_TOOL_NAME_SET.has(toolName) && isPlainObject(payload.chart) ? payload.chart : null;
-    if (isDirectChart || nestedChart?.schema_version === 'analysis-chart/1') {
-      const chartObj = isDirectChart ? payload : nestedChart;
+    // 1. `analysis-chart/1` chart output (direct, `{ chart }`, `{ analysis_chart }`, or `{ analysis_charts }`)
+    const isChartTool = CHART_TOOL_NAME_SET.has(toolName)
+      || toolName.includes('flint')
+      || toolName.includes('analysis_chart');
+    const chartCandidates = extractAnalysisChartCandidates(payload, { allowWrapped: isChartTool });
+    if (chartCandidates.length > 0) {
       const effectiveToolName = toolName || 'emit_analysis_chart';
-      const composedAction = normalizeChartToComposedReportAction(chartObj, {
-        sessionId,
-        toolName: effectiveToolName,
-        seq,
-      });
-      if (composedAction) {
-        stageEvents.push({
-          id: `${sessionId || 'log'}:chart:${seq}`,
-          kind: 'analysis_chart',
-          action: 'emit_composed_report',
+      for (let idx = 0; idx < chartCandidates.length; idx += 1) {
+        const chartObj = chartCandidates[idx];
+        const effectiveSeq = chartCandidates.length === 1 ? seq : `${seq}-${idx + 1}`;
+        const composedAction = normalizeChartToComposedReportAction(chartObj, {
           sessionId,
-          turnIndex,
-          seq,
           toolName: effectiveToolName,
-          reportId: composedAction.report.id,
-          title: composedAction.report.title,
-          rawAction: composedAction,
-          chart: chartObj,
+          seq: effectiveSeq,
         });
+        if (composedAction) {
+          stageEvents.push({
+            id: chartCandidates.length === 1
+              ? `${sessionId || 'log'}:chart:${seq}`
+              : `${sessionId || 'log'}:chart:${seq}:${idx + 1}`,
+            kind: 'analysis_chart',
+            action: 'emit_composed_report',
+            sessionId,
+            turnIndex,
+            seq,
+            toolName: effectiveToolName,
+            reportId: composedAction.report.id,
+            title: composedAction.report.title,
+            rawAction: composedAction,
+            chart: chartObj,
+          });
+        }
       }
       continue;
     }

@@ -476,3 +476,51 @@ test('validateAnalysisChart supports ADR-0020 extended Flint chart aliases (heat
   });
   assert.equal(hoverIgnored, null);
 });
+
+test('validateAnalysisChart supports meta_forest/nomogram/publication_asset and rejects unsafe SVG or script injection via shared contract', () => {
+  const metaOk = validateAnalysisChart({
+    schema_version: ANALYSIS_CHART_SCHEMA_VERSION,
+    id: 'meta-check',
+    title: 'Pooled Forest',
+    renderer: 'meta_forest',
+    model_payload: {
+      kind: 'meta_forest',
+      mode: 'two_arm_rate',
+      effectMeasure: 'OR',
+      nullValue: 1,
+      logScale: true,
+      rows: [{ label: 'Study 1', effect: 0.7, ciLow: 0.5, ciHigh: 0.98, weight: 100 }],
+      pooled: { effect: 0.7, ciLow: 0.5, ciHigh: 0.98, model: 'random', i2: 0, qStat: 0, qP: 1 },
+    },
+    provenance: sampleProvenance(),
+  });
+  assert.equal(metaOk.ok, true);
+
+  const nomoOk = validateAnalysisChart({
+    schema_version: ANALYSIS_CHART_SCHEMA_VERSION,
+    id: 'nomo-check',
+    title: 'Risk Nomogram',
+    renderer: 'nomogram',
+    model_payload: {
+      kind: 'nomogram',
+      modelType: 'logistic',
+      outcomeLabel: '风险概率',
+      intercept: -2,
+      predictors: [
+        { name: 'age', label: '年龄', kind: 'continuous', min: 20, max: 80, coefficient: 0.05, reference: 20 },
+      ],
+      maxAxisPoints: 100,
+    },
+    provenance: sampleProvenance(),
+  });
+  assert.equal(nomoOk.ok, true);
+
+  // Unsafe SVG with script/onload fails closed
+  const unsafeSvg = validateAnalysisChart({
+    schema_version: ANALYSIS_CHART_SCHEMA_VERSION,
+    renderer: 'publication_asset',
+    publication_asset: { svg_content: '<svg onload="alert(1)"><script>alert(1)</script></svg>' },
+    provenance: sampleProvenance(),
+  });
+  assert.equal(unsafeSvg.ok, false);
+});

@@ -3,6 +3,10 @@
  * table/chart payload guards, and Report Stage card normalization.
  */
 import {
+  ANALYSIS_CHART_SCHEMA_VERSION,
+  validateAnalysisChartPayload,
+} from '../analysis-chart-contract.mjs';
+import {
   BLOCK_ID_RE,
   CARD_SPAN_SET,
   CONTROL_CHAR_RE,
@@ -618,11 +622,18 @@ export function validateStageBlock(rawBlock, index) {
       return { ok: false, error: `Block #${index + 1} contains unsupported field "${key}"` };
     }
   }
-  if (containsUnsafeHtmlOrScript(rawBlock)) {
+  const kind = typeof rawBlock.kind === 'string' ? rawBlock.kind.trim() : '';
+  const isAnalysisChartBlock = kind === 'chart'
+    && isPlainObject(rawBlock.payload)
+    && rawBlock.payload.schema_version === ANALYSIS_CHART_SCHEMA_VERSION;
+  if (isAnalysisChartBlock) {
+    if (containsUnsafeHtmlOrScript({ ...rawBlock, payload: undefined })) {
+      return { ok: false, error: `Block #${index + 1} contains disallowed raw HTML or script content` };
+    }
+  } else if (containsUnsafeHtmlOrScript(rawBlock)) {
     return { ok: false, error: `Block #${index + 1} contains disallowed raw HTML or script content` };
   }
 
-  const kind = typeof rawBlock.kind === 'string' ? rawBlock.kind.trim() : '';
   if (!BLOCK_KIND_SET.has(kind)) {
     return {
       ok: false,
@@ -677,6 +688,10 @@ export function validateStageBlock(rawBlock, index) {
       const dictCheck = validateVariableDictionaryBlockPayload(rawBlock.payload, rawId);
       if (!dictCheck.ok) return { ok: false, error: dictCheck.error };
       payload = dictCheck.payload;
+    } else if (isAnalysisChartBlock) {
+      const chartCheck = validateSafeChartPayload(rawBlock.payload, { requireProvenance: false });
+      if (!chartCheck.ok) return { ok: false, error: chartCheck.error };
+      payload = chartCheck.chart;
     } else {
       payload = rawBlock.payload;
     }
@@ -737,19 +752,23 @@ export function validateSafeTablePayload(rawTable) {
   };
 }
 
-export function validateSafeChartPayload(rawChart) {
+export function validateSafeChartPayload(rawChart, options = {}) {
   if (rawChart === undefined || rawChart === null) return { ok: true, chart: undefined };
-  if (!isPlainObject(rawChart) || hasUnsafeTree(rawChart, { forbidDynamicKeys: true }) || containsUnsafeHtmlOrScript(rawChart)) {
+  if (!isPlainObject(rawChart) || hasUnsafeTree(rawChart, { forbidDynamicKeys: true })) {
     return { ok: false, error: 'chart payload must be a safe plain object without HTML/script' };
   }
-  const spec = rawChart.flint_spec;
-  if (!isPlainObject(spec) || !isPlainObject(spec.data) || !Array.isArray(spec.data.values)) {
-    return { ok: false, error: 'chart.flint_spec.data.values must be an array' };
+  const checked = validateAnalysisChartPayload(rawChart, {
+    requireInlineFlintData: true,
+    requirePackages: false,
+    requireProvenance: options.requireProvenance ?? false,
+  });
+  if (!checked.ok) {
+    return {
+      ok: false,
+      error: checked.errors[0] || 'chart payload must be a valid analysis-chart/1 object',
+    };
   }
-  if (!isPlainObject(spec.chart_spec) || typeof spec.chart_spec.chartType !== 'string' || !spec.chart_spec.chartType.trim()) {
-    return { ok: false, error: 'chart.flint_spec.chart_spec.chartType must be a non-empty string' };
-  }
-  return { ok: true, chart: rawChart };
+  return { ok: true, chart: checked.value };
 }
 
 /**
@@ -760,7 +779,7 @@ export function normalizeReportStageCard(raw) {
   if (!isPlainObject(raw) || hasUnsafeTree(raw, { forbidDynamicKeys: true })) {
     return null;
   }
-  if (containsUnsafeHtmlOrScript(raw)) {
+  if (containsUnsafeHtmlOrScript({ ...raw, blocks: undefined, chart: undefined })) {
     return null;
   }
 

@@ -466,3 +466,19 @@ test('filterStandaloneAcademicArtifacts hides artifact paths already owned by li
     { kind: 'markdown', workspace_path: 'drafts/maize-n-draft.md' },
   ]);
 });
+
+test('LiteratureAuditPayloadSchema and PaperReviewPayloadSchema stay strictly aligned with shared pure-ESM protocol validators', async () => {
+  const { validateLiteratureAuditPayload, validatePaperReviewPayload } = await import('../../../../packages/workbench-protocols/src/academic-artifact-contract.mjs');
+  const lit = sampleLiteratureAudit();
+  const rev = samplePaperReview();
+  assert.deepEqual(validateLiteratureAudit(lit), validateLiteratureAuditPayload(lit));
+  assert.deepEqual(validatePaperReview(rev), validatePaperReviewPayload(rev));
+
+  const badLit = { ...lit, unexpectedKey: true };
+  assert.equal(validateLiteratureAudit(badLit).ok, false);
+  assert.equal(validateLiteratureAuditPayload(badLit).ok, false);
+
+  const badRev = { ...rev, unexpectedKey: true };
+  assert.equal(validatePaperReview(badRev).ok, false);
+  assert.equal(validatePaperReviewPayload(badRev).ok, false);
+});

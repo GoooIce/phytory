@@ -5,10 +5,15 @@
  * statistical charts stay separate from validated domain evidence ledgers.
  */
 import { createHash } from 'node:crypto'
+import {
+  ANALYSIS_CHART_DATASET_SOURCES,
+  ANALYSIS_CHART_SCHEMA_VERSION,
+  ANALYSIS_CHART_STAT_ENGINES,
+  validateAnalysisChartPayload,
+} from '../../packages/workbench-protocols/src/analysis-chart-contract.mjs'
 
-const SCHEMA_VERSION = 'analysis-chart/1'
-const ALLOWED_ENGINES = ['python', 'r', 'none']
-const ALLOWED_SOURCES = ['user_file', 'workspace', 'frozen_dataset']
+const ALLOWED_ENGINES = [...ANALYSIS_CHART_STAT_ENGINES]
+const ALLOWED_SOURCES = [...ANALYSIS_CHART_DATASET_SOURCES]
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -100,26 +105,22 @@ export function buildAnalysisChartTool() {
         throw new Error('flint_spec must be an object with data and chart_spec')
       }
       const { flint_spec: flintSpec } = args
-      if (!isRecord(flintSpec.data) || !Array.isArray(flintSpec.data.values)) {
-        throw new Error('flint_spec.data.values must be an inline array of row objects')
-      }
-      if (!isRecord(flintSpec.chart_spec) || typeof flintSpec.chart_spec.chartType !== 'string' || !flintSpec.chart_spec.chartType.trim()) {
-        throw new Error('flint_spec.chart_spec.chartType must be a non-empty string')
-      }
-      const statEngine = ALLOWED_ENGINES.includes(args.stat_engine) ? args.stat_engine : 'none'
-      const datasetSource = ALLOWED_SOURCES.includes(args.dataset_source) ? args.dataset_source : 'workspace'
+      const statEngine = args.stat_engine === undefined ? 'none' : args.stat_engine
+      const datasetSource = args.dataset_source === undefined ? 'workspace' : args.dataset_source
       const scriptRef = typeof args.script_ref === 'string' && args.script_ref.trim()
         ? args.script_ref.trim()
         : 'inline:flint-spec'
       const dataSha256 = typeof args.data_sha256 === 'string' && args.data_sha256.trim()
         ? args.data_sha256.trim()
         : sha256OfData(flintSpec)
-      const packages = Array.isArray(args.packages)
-        ? args.packages.filter(item => typeof item === 'string' && item.trim().length > 0)
-        : ['flint-chart/vegalite']
+      const packages = args.packages === undefined
+        ? ['flint-chart/vegalite']
+        : (Array.isArray(args.packages)
+          ? args.packages.filter(item => typeof item === 'string' && item.trim().length > 0)
+          : args.packages)
 
-      return {
-        schema_version: SCHEMA_VERSION,
+      const candidate = {
+        schema_version: ANALYSIS_CHART_SCHEMA_VERSION,
         ...(typeof args.id === 'string' && args.id.trim() ? { id: args.id.trim() } : {}),
         ...(typeof args.title === 'string' && args.title.trim() ? { title: args.title.trim() } : {}),
         ...(typeof args.subtitle === 'string' && args.subtitle.trim() ? { subtitle: args.subtitle.trim() } : {}),
@@ -132,8 +133,17 @@ export function buildAnalysisChartTool() {
           dataset_source: datasetSource,
           packages,
         },
-        ...(isRecord(args.map_attribution) ? { map_attribution: args.map_attribution } : {}),
+        ...(args.map_attribution !== undefined ? { map_attribution: args.map_attribution } : {}),
       }
+
+      const validated = validateAnalysisChartPayload(candidate, {
+        requireInlineFlintData: true,
+        requirePackages: true,
+      })
+      if (!validated.ok) {
+        throw new Error(`Invalid analysis-chart/1 payload: ${validated.errors.join('; ')}`)
+      }
+      return validated.value
     },
   }
 }

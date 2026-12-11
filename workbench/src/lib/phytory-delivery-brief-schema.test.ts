@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { validateDeliveryBriefPayload } from '../../../packages/workbench-protocols/src/phytory-review-delivery-contract.mjs';
 import {
   DELIVERY_BRIEF_CATALOG_ID,
   DeliveryBriefPayloadSchema,
@@ -137,4 +138,48 @@ test('buildDeliveryBriefFallbackMarkdown preserves raw Markdown or safely serial
   const withoutMd = buildDeliveryBriefFallbackMarkdown({ bad: 'payload' }, '');
   assert.match(withoutMd, /```json/);
   assert.match(withoutMd, /"bad": "payload"/);
+});
+
+test('host validateDeliveryBriefPayload and browser validateDeliveryBriefZod achieve strict single-source parity', () => {
+  const parityInputs: unknown[] = [
+    validBrief(),
+    // Host-normalized optional fields (e.g. omitted key_points / pointers / paper_review_mode / git_delivery branches)
+    validBrief({
+      summary: { view_kind: 'diff', headline: 'Minimal', content: '+ ok' },
+      evidence: { grade_s: [], grade_a: [], research_comparison: null },
+      merge_danger: {
+        door_type: 'two-way',
+        rationale: 'reversible',
+        rollback_plan: 'revert',
+        blast_radius: { scope: 'engineering', summary: 'isolated' },
+      },
+      brake_status: { brake1: 'pass', brake2: 'pass', brake2_rounds: 0 },
+      git_delivery: { is_git_repo: false },
+    }),
+    // Malformed cases that must fail identically on host & browser
+    { ...validBrief(), extraUnknownKey: true },
+    validBrief({
+      evidence: {
+        ...validBrief().evidence,
+        grade_s: [{ id: 's1', label: 'bad', detail: 'bad', workspace_path: 'dir\\backslash.png' }],
+      },
+    }),
+    validBrief({
+      git_delivery: { ...validBrief().git_delivery, base_branch_untouched: 'yes' },
+    }),
+    validBrief({
+      title: '   ',
+    }),
+  ];
+
+  for (const input of parityInputs) {
+    const hostRes = validateDeliveryBriefPayload(input);
+    const browserRes = validateDeliveryBriefZod(input);
+    assert.equal(browserRes.ok, hostRes.ok, `Parity mismatch for ${JSON.stringify(input)?.slice(0, 120)}`);
+    if (hostRes.ok && browserRes.ok) {
+      assert.deepEqual(browserRes.data, hostRes.value);
+      const revalidated = validateDeliveryBriefZod(hostRes.value);
+      assert.equal(revalidated.ok, true);
+    }
+  }
 });

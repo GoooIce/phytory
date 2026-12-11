@@ -8,6 +8,10 @@ import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import {
+  ANALYSIS_CHART_SCHEMA_VERSION,
+  validateAnalysisChartPayload,
+} from '../../packages/workbench-protocols/src/analysis-chart-contract.mjs'
 import { buildSanitizedPythonEnv, getSharedActiveTasksRegistry } from './active-tasks-registry.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -103,8 +107,33 @@ export function buildStatChartTool(options = {}) {
           maxBuffer: 10 * 1024 * 1024,
           env: buildSanitizedPythonEnv(options.env),
         })
+        let parsed
+        try {
+          parsed = JSON.parse(stdout)
+        } catch (parseErr) {
+          throw new Error(`run_statistical_chart returned invalid JSON: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`)
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('run_statistical_chart output must be a JSON object')
+        }
+        let result
+        if (parsed.schema_version === ANALYSIS_CHART_SCHEMA_VERSION) {
+          const checked = validateAnalysisChartPayload(parsed, { requirePackages: true })
+          if (!checked.ok) {
+            throw new Error(`run_statistical_chart returned invalid analysis-chart/1 payload: ${checked.errors.join('; ')}`)
+          }
+          result = checked.value
+        } else if (parsed.analysis_chart !== undefined) {
+          const checked = validateAnalysisChartPayload(parsed.analysis_chart, { requirePackages: true })
+          if (!checked.ok) {
+            throw new Error(`run_statistical_chart returned invalid analysis_chart payload: ${checked.errors.join('; ')}`)
+          }
+          result = { ...parsed, analysis_chart: checked.value }
+        } else {
+          throw new Error('run_statistical_chart output must include a valid analysis-chart/1 payload')
+        }
         registry.finish(taskId, 'completed')
-        return JSON.parse(stdout)
+        return result
       } catch (error) {
         registry.finish(taskId, 'failed')
         throw error

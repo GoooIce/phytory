@@ -271,6 +271,45 @@ test('validateDeliveryBriefPayload validates delivery-brief/1 and rejects malfor
   const badPtr = makeValidDeliveryBrief();
   badPtr.evidence.pointers[0].read_only = false;
   assert.equal(validateDeliveryBriefPayload(badPtr).ok, false);
+
+  // Unknown top-level & nested keys rejected strictly (host/browser parity)
+  assert.equal(validateDeliveryBriefPayload({ ...makeValidDeliveryBrief(), unexpectedField: 123 }).ok, false);
+  const extraInSummary = makeValidDeliveryBrief();
+  extraInSummary.summary.extra = 'no';
+  assert.equal(validateDeliveryBriefPayload(extraInSummary).ok, false);
+
+  // Path safety: backslashes, traversal, control characters rejected
+  for (const badPath of ['../secret.png', '/abs/shot.png', 'a\\b.png', 'dir/\nshot.png']) {
+    const badEvidence = makeValidDeliveryBrief();
+    badEvidence.evidence.grade_s[0].workspace_path = badPath;
+    assert.equal(validateDeliveryBriefPayload(badEvidence).ok, false, `Expected unsafe path rejected: ${badPath}`);
+  }
+
+  // Prototype pollution rejected
+  const protoRaw = JSON.parse(`{"__proto__":{"polluted":true},"schema_version":"delivery-brief/1"}`);
+  assert.equal(validateDeliveryBriefPayload(protoRaw).ok, false);
+
+  // Optional fields normalize cleanly to canonical shape
+  const omittedOptionals = makeValidDeliveryBrief({
+    summary: { view_kind: 'diff', headline: 'Headline', content: '+ ok' },
+    evidence: { grade_s: [], grade_a: [], research_comparison: null },
+    merge_danger: {
+      door_type: 'two-way',
+      rationale: 'safe',
+      rollback_plan: 'revert',
+      blast_radius: { scope: 'engineering', summary: 'narrow' },
+    },
+    brake_status: { brake1: 'pass', brake2: 'pass', brake2_rounds: 0 },
+    git_delivery: { is_git_repo: false },
+  });
+  const normalized = validateDeliveryBriefPayload(omittedOptionals);
+  assert.equal(normalized.ok, true, normalized.ok ? '' : normalized.errors.join('; '));
+  assert.deepEqual(normalized.value.summary.key_points, []);
+  assert.deepEqual(normalized.value.evidence.pointers, []);
+  assert.equal(normalized.value.evidence.research_comparison, undefined);
+  assert.equal(normalized.value.brake_status.paper_review_mode, 'off');
+  assert.equal(normalized.value.git_delivery.base_branch, null);
+  assert.equal(normalized.value.git_delivery.base_branch_untouched, true);
 });
 
 test('renderDeliveryBriefMarkdown & parseDeliveryBriefMarkdown round-trip cleanly and renderExternalPrBodyMarkdown excludes internal frontmatter', () => {

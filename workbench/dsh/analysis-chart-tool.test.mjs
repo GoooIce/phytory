@@ -48,9 +48,17 @@ test('emit_analysis_chart preserves explicit provenance and map_attribution', as
   assert.deepEqual(out.map_attribution, { mapApprovalNo: 'GS(2024)0001', source: 'official', version: 'v1' })
 })
 
-test('emit_analysis_chart rejects missing data.values or chartType', async () => {
+test('emit_analysis_chart rejects missing data.values, chartType, invalid engines, or HTML/script injection', async () => {
   const tool = buildAnalysisChartTool()
   await assert.rejects(() => tool.execute({ flint_spec: { data: {}, chart_spec: { chartType: 'Scatter Plot' } } }))
   await assert.rejects(() => tool.execute({ flint_spec: { data: { values: [] }, chart_spec: {} } }))
+  await assert.rejects(() => tool.execute({
+    stat_engine: 'invalid_engine',
+    flint_spec: { data: { values: [{ x: 1 }] }, chart_spec: { chartType: 'Bar Chart' } },
+  }))
+  await assert.rejects(() => tool.execute({
+    title: '<script>alert(1)</script>',
+    flint_spec: { data: { values: [{ x: 1 }] }, chart_spec: { chartType: 'Bar Chart' } },
+  }))
   await assert.rejects(() => tool.execute(null))
 })

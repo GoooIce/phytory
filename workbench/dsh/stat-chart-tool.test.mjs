@@ -5,6 +5,26 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { buildStatChartTool } from './stat-chart-tool.mjs'
 
+function sampleFlintEnvelope() {
+  return {
+    schema_version: 'analysis-chart/1',
+    id: 'stat-mock-1',
+    title: 'Mock Statistical Chart',
+    renderer: 'flint',
+    flint_spec: {
+      data: { values: [{ x: 1, y: 2 }] },
+      chart_spec: { chartType: 'Scatter Plot', encodings: { x: 'x', y: 'y' } },
+    },
+    provenance: {
+      stat_engine: 'python',
+      script_ref: '/tmp/mock_repro.py',
+      data_sha256: 'a'.repeat(64),
+      dataset_source: 'user_file',
+      packages: ['scipy==1.15.0'],
+    },
+  }
+}
+
 test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BIN and strips API key secrets', async () => {
   const prevEnv = {
     PHYTORY_PYTHON_BIN: process.env.PHYTORY_PYTHON_BIN,
@@ -18,6 +38,7 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
     calls.push({ bin, argv, execOpts })
     return {
       stdout: JSON.stringify({
+        analysis_chart: sampleFlintEnvelope(),
         bin,
         argv,
         env: {
@@ -55,6 +76,7 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
       chart_family: 'bland_altman',
       data_path: '/virtual/data.csv',
     })
+    assert.equal(optOut.analysis_chart.schema_version, 'analysis-chart/1')
     assert.equal(optOut.bin, optBin)
     assert.deepEqual(optOut.argv.slice(0, 4), ['-I', '-B', '-m', 'pipeline.stat_charts'])
     assert.equal(calls[0].execOpts.shell, false)
@@ -83,22 +105,76 @@ test('run_statistical_chart prioritizes options.pythonBin over PHYTORY_PYTHON_BI
   }
 })
 
-test('run_statistical_chart invokes real Python stat_charts engine and returns analysis-chart/1 payload', async () => {
+test('run_statistical_chart fails closed when subprocess stdout is invalid JSON or violates analysis-chart/1 contract', async () => {
+  const invalidJsonTool = buildStatChartTool({
+    execFileFn: async () => ({ stdout: 'not valid json', stderr: '' }),
+  })
+  await assert.rejects(
+    () => invalidJsonTool.execute({ chart_family: 'bland_altman', data_path: '/virtual/data.csv' }),
+    /invalid JSON/i,
+  )
+
+  const missingEnvelopeTool = buildStatChartTool({
+    execFileFn: async () => ({ stdout: JSON.stringify({ summary: { ok: true } }), stderr: '' }),
+  })
+  await assert.rejects(
+    () => missingEnvelopeTool.execute({ chart_family: 'bland_altman', data_path: '/virtual/data.csv' }),
+    /analysis-chart\/1/i,
+  )
+
+  const malformedChartTool = buildStatChartTool({
+    execFileFn: async () => ({
+      stdout: JSON.stringify({
+        analysis_chart: {
+          schema_version: 'analysis-chart/1',
+          renderer: 'meta_forest',
+          provenance: sampleFlintEnvelope().provenance,
+        },
+      }),
+      stderr: '',
+    }),
+  })
+  await assert.rejects(
+    () => malformedChartTool.execute({ chart_family: 'meta_forest', data_path: '/virtual/data.csv' }),
+    /model_payload|invalid analysis_chart/i,
+  )
+})
+
+test('run_statistical_chart invokes real Python stat_charts engine and validates flint + meta_forest envelopes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'stat-tool-real-'))
   try {
-    const csv = join(dir, 'ba.csv')
-    writeFileSync(csv, 'method_a,method_b\n10.2,10.0\n12.4,12.1\n14.1,13.9\n15.8,15.5\n', 'utf8')
+    const baCsv = join(dir, 'ba.csv')
+    writeFileSync(baCsv, 'method_a,method_b\n10.2,10.0\n12.4,12.1\n14.1,13.9\n15.8,15.5\n', 'utf8')
     const tool = buildStatChartTool()
-    const out = await tool.execute({
+    const baOut = await tool.execute({
       chart_family: 'bland_altman',
-      data_path: csv,
+      data_path: baCsv,
       dataset_source: 'user_file',
-      output_dir: join(dir, 'out'),
+      output_dir: join(dir, 'out-ba'),
     })
-    assert.equal(out.analysis_chart.schema_version, 'analysis-chart/1')
-    assert.equal(out.analysis_chart.renderer, 'flint')
-    assert.equal(out.analysis_chart.provenance.stat_engine, 'python')
-    assert.equal(out.analysis_chart.provenance.data_sha256.length, 64)
+    assert.equal(baOut.analysis_chart.schema_version, 'analysis-chart/1')
+    assert.equal(baOut.analysis_chart.renderer, 'flint')
+    assert.equal(baOut.analysis_chart.provenance.stat_engine, 'python')
+    assert.equal(baOut.analysis_chart.provenance.data_sha256.length, 64)
+
+    const metaCsv = join(dir, 'meta.csv')
+    writeFileSync(
+      metaCsv,
+      'study,events_t,n_t,events_c,n_c\nS1,12,50,20,50\nS2,18,60,28,60\nS3,9,40,16,40\n',
+      'utf8',
+    )
+    const metaOut = await tool.execute({
+      chart_family: 'meta_forest',
+      mode: 'two_arm_rate',
+      model: 'random',
+      data_path: metaCsv,
+      dataset_source: 'user_file',
+      output_dir: join(dir, 'out-meta'),
+    })
+    assert.equal(metaOut.analysis_chart.schema_version, 'analysis-chart/1')
+    assert.equal(metaOut.analysis_chart.renderer, 'meta_forest')
+    assert.equal(metaOut.analysis_chart.model_payload.kind, 'meta_forest')
+    assert.equal(metaOut.analysis_chart.model_payload.rows.length, 3)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
