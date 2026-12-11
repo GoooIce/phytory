@@ -1,4 +1,4 @@
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { openResearchCanvasQuestion } from '../lib/research-canvas-examples.ts';
 import type { DomainCanvasExampleSignalPanel } from '../lib/domain-extensions.ts';
 import { ResearchFigureExcerpt } from './ResearchFigureExcerpt.tsx';
@@ -14,12 +14,7 @@ export function ResearchCanvasExamplePanel({
   nodeId: string;
   panel: DomainCanvasExampleSignalPanel;
 }) {
-  const readOnly = useWorkbench((state) => Boolean(
-    state.readOnly
-    || state.presentation
-    || state.switchingProject
-    || state.nodes.find((item) => item.id === nodeId)?.data.archived,
-  ));
+  const readOnly = useWorkbench((state) => !canWriteGraph(state, 'graph-edit', { targetNodeIds: [nodeId] }).ok);
   const branch = (key: string) => {
     try {
       openResearchCanvasQuestion(nodeId, key);

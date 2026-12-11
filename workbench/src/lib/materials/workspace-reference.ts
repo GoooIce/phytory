@@ -1,5 +1,7 @@
 import type { UseStore } from 'idb-keyval';
-import { useWorkbench } from '../../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../../store.ts';
+import { canWriteGraph } from '../canvas-graph-transaction.ts';
+import type { DiskWriteCommitTarget } from '../workspace-binding-coordinator.ts';
 import {
   IMPORT_MAX_BYTES_THRESHOLD,
   IMPORT_MAX_FILE_COUNT_THRESHOLD,
@@ -171,20 +173,6 @@ export async function resolveDesktopDroppedWorkspacePath(
   }
 }
 
-function isWritableProjectCanvas(
-  state: ReturnType<typeof useWorkbench.getState>,
-  projectId: string,
-): boolean {
-  return state.ready
-    && state.source === 'project'
-    && Boolean(state.projectId)
-    && state.projectId === projectId
-    && !state.readOnly
-    && !state.presentation
-    && !state.switchingProject
-    && state.projectRecovery === null;
-}
-
 /**
  * Mount one or more bound-workspace files or directories onto the canvas as zero-copy
  * Workspace References (`sourceOrigin: 'workspace-ref'`).
@@ -203,7 +191,7 @@ export async function mountWorkspaceReferences(
   if (!projectId || !workspaceId || targets.length === 0) {
     return { count: 0, firstId: null, label: '', nodeIds: [] };
   }
-  if (!isWritableProjectCanvas(useWorkbench.getState(), projectId)) {
+  if (!canWriteGraph(useWorkbench.getState(), 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
     throw new Error('请先打开可编辑的画布');
   }
 
@@ -338,19 +326,22 @@ export async function mountWorkspaceReferences(
   }
 
   if (createdNodes.length > 0) {
-    const state = useWorkbench.getState();
-    if (!isWritableProjectCanvas(state, projectId)) {
+    const lastId = createdNodes[createdNodes.length - 1].id;
+    const tx = useWorkbench.getState().transactGraph(
+      'graph-edit',
+      { projectId, requireReady: true, requireProject: true },
+      (state) => ({
+        nodes: [...state.nodes, ...createdNodes],
+        selectedId: lastId,
+        selectedIds: [lastId],
+        recordHistory: true,
+        markDirty: true,
+        bumpRevision: true,
+      }),
+    );
+    if (!tx.ok) {
       throw new Error('请先打开可编辑的画布');
     }
-    const lastId = createdNodes[createdNodes.length - 1].id;
-    state.record();
-    useWorkbench.setState({
-      nodes: [...state.nodes, ...createdNodes],
-      selectedId: lastId,
-      selectedIds: [lastId],
-      dirty: true,
-      revision: state.revision + 1,
-    });
   }
 
   return {
@@ -390,12 +381,16 @@ export async function flushPendingImportedCopiesForProject(
     nodes?: WorkbenchNode[];
     host?: MaterialsHost;
     onNodeUpdated?: (nodeId: string, patch: Partial<WorkbenchNode['data']>) => void;
+    shouldContinue?: () => boolean;
+    commitPatch?: (target: DiskWriteCommitTarget) => Promise<void> | void;
   } = {},
 ): Promise<Map<string, string>> {
   const flushed = new Map<string, string>();
   if (!projectId || !workspaceId) return flushed;
   const initialState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
-  if (initialState && (initialState.readOnly || initialState.presentation || initialState.switchingProject)) {
+  if (options.shouldContinue) {
+    if (!options.shouldContinue()) return flushed;
+  } else if (initialState && !canWriteGraph(initialState, 'graph-edit').ok) {
     return flushed;
   }
 
@@ -406,7 +401,9 @@ export async function flushPendingImportedCopiesForProject(
 
   for (const node of targets) {
     const currentState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
-    if (currentState && (currentState.readOnly || currentState.presentation || currentState.switchingProject)) {
+    if (options.shouldContinue) {
+      if (!options.shouldContinue()) break;
+    } else if (currentState && !canWriteGraph(currentState, 'graph-edit').ok) {
       break;
     }
     const lockKey = `${projectId}:${workspaceId}:${node.id}`;
@@ -461,10 +458,14 @@ export async function flushPendingImportedCopiesForProject(
 
         flushed.set(node.id, res.relativePath);
         options.onNodeUpdated?.(node.id, patch);
-        if (typeof useWorkbench?.getState === 'function') {
+        if (options.commitPatch) {
+          await options.commitPatch({ projectId, nodeId: node.id, patch });
+        } else if (typeof useWorkbench?.getState === 'function') {
           const state = useWorkbench.getState();
           if (state.projectId === projectId || options.nodes !== undefined) {
             state.updateNodeData(node.id, patch);
+          } else {
+            await defaultWorkspaceBindingCoordinator.commitDiskWriteBack({ projectId, nodeId: node.id, patch });
           }
         }
         continue;
@@ -545,10 +546,14 @@ export async function flushPendingImportedCopiesForProject(
         const patch = diffReferenceSourceNodePatch(node, nextNode);
         flushed.set(node.id, bundleRelPath);
         options.onNodeUpdated?.(node.id, patch);
-        if (typeof useWorkbench?.getState === 'function') {
+        if (options.commitPatch) {
+          await options.commitPatch({ projectId, nodeId: node.id, patch });
+        } else if (typeof useWorkbench?.getState === 'function') {
           const state = useWorkbench.getState();
           if (state.projectId === projectId || options.nodes !== undefined) {
             state.updateNodeData(node.id, patch);
+          } else {
+            await defaultWorkspaceBindingCoordinator.commitDiskWriteBack({ projectId, nodeId: node.id, patch });
           }
         }
       }
@@ -581,15 +586,18 @@ export async function probeWorkspaceReferencePaths(
     targetNodeIds?: readonly string[];
     includeHash?: boolean;
     host?: MaterialsHost;
+    bindingEpoch?: number;
+    commitPatches?: (items: ReadonlyArray<{ nodeId: string; patch: Partial<WorkbenchNode['data']> }>) => boolean;
   } = {},
 ): Promise<ProbeWorkspacePathsResult> {
   if (!projectId || !workspaceId) {
     return { ok: false, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
   }
   const initialState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
-  if (initialState && (initialState.readOnly || initialState.presentation || initialState.switchingProject)) {
+  if (initialState && !canWriteGraph(initialState, 'graph-edit').ok) {
     return { ok: false, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
   }
+  const capturedEpoch = options.bindingEpoch ?? initialState?.bindingEpoch;
 
   const host = options.host ?? defaultMaterialsHost;
   const sourceNodes = options.nodes ?? initialState?.nodes ?? [];
@@ -606,23 +614,53 @@ export async function probeWorkspaceReferencePaths(
     return { ok: false, checkedCount: 0, missingNodeIds: [], restoredNodeIds: [], updatedNodeIds: [] };
   }
 
-  const latestState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
-  const canPatchStore = Boolean(
-    latestState
-    && !latestState.readOnly
-    && !latestState.presentation
-    && !latestState.switchingProject
-    && (options.nodes !== undefined || latestState.projectId === projectId),
-  );
+  const patchItems = report.results
+    .filter(item => Object.keys(item.patch).length > 0)
+    .map(item => ({ nodeId: item.nodeId, patch: item.patch }));
 
-  const committedUpdatedIds: string[] = [];
-  if (canPatchStore && latestState) {
-    for (const item of report.results) {
-      if (Object.keys(item.patch).length > 0) {
-        latestState.updateNodeData(item.nodeId, item.patch, false);
-        committedUpdatedIds.push(item.nodeId);
-      }
-    }
+  if (options.commitPatches) {
+    const committed = options.commitPatches(patchItems);
+    return {
+      ok: true,
+      checkedCount: report.checkedCount,
+      missingNodeIds: report.missingNodeIds,
+      restoredNodeIds: report.restoredNodeIds,
+      updatedNodeIds: committed ? patchItems.map(item => item.nodeId) : [],
+    };
+  }
+
+  const latestState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
+  if (latestState && patchItems.length > 0) {
+    const patchById = new Map(patchItems.map(item => [item.nodeId, item.patch]));
+    const committedIds: string[] = [];
+    const tx = latestState.transactGraph(
+      'graph-edit',
+      options.nodes === undefined
+        ? {
+            projectId,
+            ...(capturedEpoch !== undefined ? { bindingEpoch: capturedEpoch } : {}),
+          }
+        : undefined,
+      (state) => {
+        let anyChanged = false;
+        const nextNodes = state.nodes.map((node) => {
+          const patch = patchById.get(node.id);
+          if (!patch || node.data.archived) return node;
+          anyChanged = true;
+          committedIds.push(node.id);
+          return { ...node, data: { ...node.data, ...patch } };
+        });
+        if (!anyChanged) return null;
+        return { nodes: nextNodes, markDirty: true, bumpRevision: true };
+      },
+    );
+    return {
+      ok: true,
+      checkedCount: report.checkedCount,
+      missingNodeIds: report.missingNodeIds,
+      restoredNodeIds: report.restoredNodeIds,
+      updatedNodeIds: tx.ok ? committedIds : [],
+    };
   }
 
   return {
@@ -630,7 +668,7 @@ export async function probeWorkspaceReferencePaths(
     checkedCount: report.checkedCount,
     missingNodeIds: report.missingNodeIds,
     restoredNodeIds: report.restoredNodeIds,
-    updatedNodeIds: canPatchStore ? committedUpdatedIds : report.updatedNodeIds,
+    updatedNodeIds: latestState ? [] : report.updatedNodeIds,
   };
 }
 
@@ -661,7 +699,7 @@ export async function relocateWorkspaceReferencePath(
   } = {},
 ): Promise<RelocateWorkspacePathResult> {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject) {
+  if (!canWriteGraph(state, 'graph-edit').ok) {
     return { ok: false, error: '当前画布不可编辑，无法重新定位引用资料。' };
   }
   const checked = validateWorkspacePathDraft(rawNextPath);
@@ -678,19 +716,37 @@ export async function relocateWorkspaceReferencePath(
       error: node?.data.archived ? '已归档引用资料不可重新定位。' : '目标引用资料卡已不存在。',
     };
   }
+  const capturedProjectId = state.projectId;
+  const capturedEpoch = state.bindingEpoch;
 
   const prepared = await prepareRelocatedReferenceNode(node, rawNextPath, workspaceId, options);
   if (!prepared.ok) {
     return prepared;
   }
 
-  const latestState = useWorkbench.getState();
-  const latestNode = latestState.nodes.find(item => item.id === nodeId);
-  if (latestState.readOnly || latestState.presentation || latestState.switchingProject
-    || !latestNode || latestNode.data.kind !== 'file' || latestNode.data.archived) {
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    {
+      projectId: capturedProjectId,
+      bindingEpoch: capturedEpoch,
+      targetNodeIds: [nodeId],
+    },
+    (latestState) => {
+      const latestNode = latestState.nodes.find(item => item.id === nodeId);
+      if (!latestNode || latestNode.data.kind !== 'file' || latestNode.data.archived) return null;
+      return {
+        nodes: latestState.nodes.map(item => (
+          item.id === nodeId ? { ...item, data: { ...item.data, ...prepared.patch } } : item
+        )),
+        recordHistory: true,
+        markDirty: true,
+        bumpRevision: true,
+      };
+    },
+  );
+  if (!tx.ok || !tx.changed) {
     return { ok: false, error: '当前画布或引用资料状态已不可编辑。' };
   }
-  latestState.updateNodeData(nodeId, prepared.patch);
   return {
     ok: true,
     nodeId,

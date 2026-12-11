@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
-import { useWorkbench } from '../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { ensureGuardedProvenanceEdge } from '../lib/phytory-draft-spawn.ts';
 import { preferredScrollBehavior, resolveTablistArrowTarget } from '../lib/a11y.ts';
 import { InspectorPanel } from '../evidence/InspectorPanel.tsx';
 import { CanvasExecutionPanel } from './CanvasExecutionPanel.tsx';
@@ -60,7 +62,6 @@ import { SessionToSpecInlineTrigger } from './PhytorySpecHandoffPanel.tsx';
 import { DiagnosticLoopCard } from './nodes/DiagnosticLoopCard.tsx';
 import { createHandoffPacketApi, requestWaitWhat } from '../lib/phytory-handoff-client.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
-import { createProvenanceEdge } from '../lib/phytory-writeback.ts';
 import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
@@ -125,8 +126,10 @@ export function CanvasRightDrawer({
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
   const readOnly = useWorkbench(state => state.readOnly);
-  const presentation = useWorkbench(state => state.presentation);
+  const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
+  const projectRecovery = useWorkbench(state => state.projectRecovery);
+  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const locale = useWorkbench(state => state.locale);
   const notify = useWorkbench(state => state.notify);
   const focusNode = useWorkbench(state => state.focusNode);
@@ -225,13 +228,15 @@ export function CanvasRightDrawer({
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(node, {
       readOnly,
-      presentation,
+      recordPresentation,
       switchingProject,
+      projectRecovery,
+      tutorialActive,
       projectId,
       workspaceId: effectiveWorkspaceId,
       hasLinkedChartViewer: Boolean(linkedViewerNode),
     }),
-    [node, readOnly, presentation, switchingProject, projectId, effectiveWorkspaceId, linkedViewerNode],
+    [node, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, effectiveWorkspaceId, linkedViewerNode],
   );
 
   const [tab, setTab] = useState<RightDrawerTab>(() => resolveDrawerTab(initialTab, {
@@ -1321,6 +1326,9 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
 
   const handleConvertTriageToDiagnostic = async () => {
     if (!capabilities.canConvertTriageToDiagnostic || !phytoryWorkspaceId) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setSaving(true);
     try {
       const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
@@ -1329,25 +1337,20 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
         sourceTriageId: item.id,
       });
       const targetNodeId = workItemNodeId(res.item.id);
-      const provEdge = createProvenanceEdge(node.id, targetNodeId);
-      useWorkbench.setState((prev) => {
-        const liveNode = prev.nodes.find((n) => n.id === node.id);
-        if (prev.readOnly || prev.presentation || prev.switchingProject || !liveNode || liveNode.data.archived) {
-          return prev;
-        }
-        return {
-          edges: prev.edges.some((e) => e.source === node.id && e.target === targetNodeId && e.data.edgeRole === 'provenance')
-            ? prev.edges
-            : [...prev.edges, provEdge],
-          dirty: true,
-        };
-      });
       const latestWb = useWorkbench.getState();
-      const latestNode = latestWb.nodes.find((n) => n.id === node.id);
-      if (latestWb.readOnly || latestWb.presentation || latestWb.switchingProject || !latestNode || latestNode.data.archived) {
+      if (!canWriteGraph(latestWb, 'graph-edit', {
+        targetNodeIds: [node.id],
+        expect: { projectId: capturedProjectId, bindingEpoch: capturedEpoch },
+      }).ok) {
         return;
       }
-      latestWb.applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
+      ensureGuardedProvenanceEdge(node.id, targetNodeId, {
+        expect: { projectId: capturedProjectId, bindingEpoch: capturedEpoch },
+      });
       latestWb.select(targetNodeId);
       latestWb.focusNode(targetNodeId);
       notify('success', `已从接诊单 ${item.id} 转入故障诊断环 ${res.item.id}`);

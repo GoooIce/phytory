@@ -1,4 +1,5 @@
 import { isBuiltinGeneralPreset } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 import {
   applyCanvasDraftCommand,
   type CanvasDraftCommand,
@@ -460,6 +461,7 @@ export interface InMemoryTurnGraphSeed {
   nodes?: WorkbenchNode[];
   edges?: WorkbenchEdge[];
   readOnly?: boolean;
+  recordPresentation?: boolean;
   presentation?: boolean;
   switchingProject?: boolean;
   projectRecovery?: 'missing' | 'unreadable' | null;
@@ -505,7 +507,8 @@ export function createInMemoryTurnGraphPort(
     projectId,
     projectName,
     readOnly: seed.readOnly ?? false,
-    presentation: seed.presentation ?? false,
+    recordPresentation: seed.recordPresentation ?? seed.presentation ?? false,
+    presentation: seed.recordPresentation ?? seed.presentation ?? false,
     switchingProject: seed.switchingProject ?? false,
     projectRecovery: seed.projectRecovery ?? null,
     nodes: projects.get(projectId)!.nodes,
@@ -537,7 +540,13 @@ export function createInMemoryTurnGraphPort(
     graphUpdates,
 
     setActiveState(patch) {
-      activeCtx = { ...activeCtx, ...patch };
+      const mirroredPatch: Partial<TurnGraphContextSnapshot> = { ...patch };
+      if ('presentation' in patch && !('recordPresentation' in patch)) {
+        mirroredPatch.recordPresentation = Boolean(patch.presentation);
+      } else if ('recordPresentation' in patch && !('presentation' in patch)) {
+        mirroredPatch.presentation = Boolean(patch.recordPresentation);
+      }
+      activeCtx = { ...activeCtx, ...mirroredPatch };
       if (activeCtx.projectId && projects.has(activeCtx.projectId)) {
         const cur = projects.get(activeCtx.projectId)!;
         if (patch.nodes || patch.edges) {
@@ -602,7 +611,7 @@ export function createInMemoryTurnGraphPort(
       const current = projects.get(targetProjectId);
       if (!current) return false;
       const isActive = activeCtx.source === 'project' && activeCtx.projectId === targetProjectId;
-      if (isActive && (activeCtx.readOnly || activeCtx.presentation || activeCtx.switchingProject || activeCtx.projectRecovery !== null)) {
+      if (isActive && !canWriteGraph(activeCtx, 'graph-edit').ok) {
         return false;
       }
       const next = transform(isActive ? { ...current, nodes: activeCtx.nodes, edges: activeCtx.edges } : current);
@@ -617,13 +626,11 @@ export function createInMemoryTurnGraphPort(
 
     patchNodeDataLive(targetProjectId, nodeId, patch) {
       if (
-        !activeCtx.ready
-        || activeCtx.source !== 'project'
-        || activeCtx.projectId !== targetProjectId
-        || activeCtx.readOnly
-        || activeCtx.presentation
-        || activeCtx.switchingProject
-        || activeCtx.projectRecovery !== null
+        !canWriteGraph(activeCtx, 'graph-edit', {
+          requireReady: true,
+          requireProject: true,
+          expect: { projectId: targetProjectId },
+        }).ok
       ) {
         return false;
       }
@@ -646,7 +653,7 @@ export function createInMemoryTurnGraphPort(
     async flushPendingExcerpts(targetProjectId, workspaceId, nodes, host) {
       flushExcerptCalls += 1;
       const flushed = new Map<string, string>();
-      if (activeCtx.readOnly || activeCtx.presentation || activeCtx.switchingProject || activeCtx.projectRecovery !== null) {
+      if (!canWriteGraph(activeCtx, 'graph-edit').ok) {
         return flushed;
       }
       for (const node of nodes) {
@@ -689,7 +696,7 @@ export function createInMemoryTurnGraphPort(
       flushImportCalls += 1;
       const flushed = new Map<string, string>();
       const patches = new Map<string, Partial<WorkbenchNode['data']>>();
-      if (activeCtx.readOnly || activeCtx.presentation || activeCtx.switchingProject || activeCtx.projectRecovery !== null) {
+      if (!canWriteGraph(activeCtx, 'graph-edit').ok) {
         return { flushed, patches };
       }
       for (const node of nodes) {
@@ -737,7 +744,7 @@ export function createInMemoryTurnGraphPort(
       const current = projects.get(execution.projectId);
       if (!current) return false;
       const isActive = activeCtx.source === 'project' && activeCtx.projectId === execution.projectId;
-      if (isActive && (activeCtx.readOnly || activeCtx.presentation || activeCtx.switchingProject || activeCtx.projectRecovery !== null)) {
+      if (isActive && !canWriteGraph(activeCtx, 'graph-edit').ok) {
         return false;
       }
       const sourceGraph = isActive ? { ...current, nodes: activeCtx.nodes, edges: activeCtx.edges } : current;
@@ -780,15 +787,7 @@ export function createInMemoryTurnGraphPort(
       command: CanvasDraftCommand,
       options: { recordHistory?: boolean; focusDraftInput?: boolean; selectDraft?: boolean; now?: string } = {},
     ): DraftTransitionResult {
-      if (
-        !activeCtx.ready
-        || activeCtx.readOnly
-        || activeCtx.presentation
-        || activeCtx.switchingProject
-        || activeCtx.projectRecovery !== null
-        || activeCtx.source !== 'project'
-        || !activeCtx.projectId
-      ) {
+      if (!activeCtx.projectId || !canWriteGraph(activeCtx, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
         throw new Error('请先打开或新建一个可保存的画布。');
       }
       const projectId = activeCtx.projectId;
@@ -812,15 +811,7 @@ export function createInMemoryTurnGraphPort(
     },
 
     createRequestNode(question, options = {}) {
-      if (
-        !activeCtx.ready
-        || activeCtx.source !== 'project'
-        || !activeCtx.projectId
-        || activeCtx.readOnly
-        || activeCtx.presentation
-        || activeCtx.switchingProject
-        || activeCtx.projectRecovery !== null
-      ) {
+      if (!activeCtx.projectId || !canWriteGraph(activeCtx, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
         return '';
       }
       const projectId = activeCtx.projectId;

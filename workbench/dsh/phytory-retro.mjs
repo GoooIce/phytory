@@ -19,6 +19,7 @@
  *     or CI config updates require explicit secondary confirmation (`secondaryConfirmedIds`).
  *   - Strictly isolated from append-only human & hypothesis ledgers (ADR-0002).
  */
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -53,6 +54,10 @@ import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 const PHYTORY_RETRO_ROUTE_BASE = '/api/phytory-retro'
 
 const RETRO_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,96}$/i
+
+function sha256Text(text) {
+  return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex')
+}
 
 function validateRetroSlug(raw) {
   const slug = typeof raw === 'string' ? raw.trim() : ''
@@ -123,7 +128,7 @@ export async function listRetroReports(workspaceRoot, { workflowHooks = null } =
       const raw = await readFile(full, 'utf8').catch(() => '')
       const rel = `.phytory/artifacts/retros/${entry.name}`
       const parsed = parseRetroArtifactMarkdown(raw, rel)
-      if (parsed.ok) reports.push(parsed.report)
+      if (parsed.ok) reports.push({ ...parsed.report, etag: sha256Text(raw) })
     }
   }
   reports.sort((a, b) => (a.createdAt > b.createdAt ? -1 : a.createdAt < b.createdAt ? 1 : 0))
@@ -155,7 +160,7 @@ export async function readRetroReport(workspaceRoot, slug) {
   if (!parsed.ok) {
     fail(400, parsed.error)
   }
-  return parsed.report
+  return { ...parsed.report, etag: sha256Text(raw) }
 }
 
 /**
@@ -198,7 +203,7 @@ export async function runFreshReadOnlyRetro(workspaceRoot, input = {}, ctx = nul
   })
 
   return {
-    retro: report,
+    retro: { ...report, etag: sha256Text(markdown) },
     artifactPath: report.artifactPath,
     redaction: report.redaction,
     isGitRepo: report.isGitRepo,
@@ -231,7 +236,30 @@ export async function applyCheckedRetroProposals(workspaceRoot, slug, input = {}
   )
 
   return withSerialLock(`retro-apply:${workspaceReal}:${cleanSlug}`, async () => {
+    const relParts = ['.phytory', 'artifacts', 'retros', `${cleanSlug}.md`]
+    const { targetPath: retroPath } = await assertSafeWorkspacePath(workspaceReal, relParts)
     const report = await readRetroReport(workspaceReal, cleanSlug)
+    const expectedEtag = typeof input.expectedEtag === 'string' && input.expectedEtag.trim()
+      ? input.expectedEtag.trim()
+      : undefined
+    if (expectedEtag && report.etag && expectedEtag !== report.etag) {
+      const diskContent = await readFile(retroPath, 'utf8').catch(() => '')
+      const err = new HostRouteError(409, '磁盘文件已被外部修改，请先处理冲突')
+      err.code = 'ETAG_CONFLICT'
+      err.details = {
+        code: 'ETAG_CONFLICT',
+        workItemId: `retro:${cleanSlug}`,
+        relativePath: relParts.join('/'),
+        expectedEtag,
+        diskEtag: report.etag,
+        diskTitle: report.title,
+        diskBody: diskContent,
+        diskState: 'open',
+        diskClaimedBy: null,
+        diskContent,
+      }
+      throw err
+    }
     const gitInfo = await getWorkspaceGitInfo(workspaceReal)
     const isGitRepo = Boolean(gitInfo?.isGitRepo)
 
@@ -331,6 +359,7 @@ export async function applyCheckedRetroProposals(workspaceRoot, slug, input = {}
     report.appliedIds = [...appliedIdSet]
     const updatedMd = buildRetroArtifactMarkdown(report)
     await atomicWriteText(workspaceReal, ['.phytory', 'artifacts', 'retros', `${report.slug}.md`], updatedMd)
+    report.etag = sha256Text(updatedMd)
 
     const checksDiscovered = await discoverWorkspaceChecks(workspaceReal)
     return {

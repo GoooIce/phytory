@@ -518,7 +518,7 @@ export async function previewTicketsDraftQuiz(
 export async function commitTicketsTwoPhase(
   workspaceRoot,
   specIdOrSlug,
-  { quizConfirmed = false, planMode = 'vertical', slices = [] } = {},
+  { quizConfirmed = false, planMode = 'vertical', slices = [], expectedEtag } = {},
 ) {
   if (quizConfirmed !== true) {
     const err = new HostRouteError(409, '请先在内联切片草案 Quiz 中完成拍板确认，拍板前不会写入任何切片文件。')
@@ -532,6 +532,22 @@ export async function commitTicketsTwoPhase(
     const spec = findSpec(truth, specIdOrSlug)
     if (!spec) {
       throw new HostRouteError(404, `未找到对应的规格：${specIdOrSlug}`)
+    }
+    if (typeof expectedEtag === 'string' && expectedEtag && spec.etag && expectedEtag !== spec.etag) {
+      const err = new HostRouteError(409, '磁盘文件已被外部修改，请先处理冲突')
+      err.code = 'ETAG_CONFLICT'
+      err.details = {
+        code: 'ETAG_CONFLICT',
+        workItemId: spec.id,
+        relativePath: spec.relativePath,
+        expectedEtag,
+        diskEtag: spec.etag,
+        diskTitle: spec.title,
+        diskBody: spec.body,
+        diskState: spec.state,
+        diskClaimedBy: spec.claimedBy ?? null,
+      }
+      throw err
     }
     if (spec.state !== 'locked') {
       const err = new HostRouteError(409, `规格 ${spec.id} 当前为 ${spec.state}，必须先锁稿（locked）才能落盘执行切片。`)
@@ -743,6 +759,7 @@ function buildPhytorySpecTicketsTransportOptions(ctx, config = {}) {
           quizConfirmed: body.quizConfirmed === true,
           planMode: body.planMode ?? 'vertical',
           slices: body.slices,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
         })
         const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
         return hostJsonResponse({ ...result, snapshot }, 201)

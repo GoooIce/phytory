@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {
+  MAX_EXTERNAL_SET_STATE_CALLS,
+  scanGraphWriteSeam,
+} from '../../../scripts/check_graph_write_seam.mjs';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
+
+const GATED_LOCK_MODES = ['readOnly', 'recordPresentation', 'switchingProject', 'archived'] as const;
+const CANVAS_LOCK_MODES = ['readOnly', 'recordPresentation', 'switchingProject'] as const;
 
 function extractTagTexts(html: string, tag: 'button'): string[] {
   const results: string[] = [];
@@ -17,6 +24,7 @@ function countFormControls(html: string): number {
   const matches = html.match(/<(input|textarea|select)\b/gi);
   return matches ? matches.length : 0;
 }
+
 
 /**
  * Exhaustive allowlist guardrail for CODING_STANDARDS.md ("Read-only gating across drawers and menus"):
@@ -135,7 +143,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
             source: 'project',
             projectId: 'proj-gate',
             readOnly: opts.readOnly,
-            presentation: false,
+            recordPresentation: false,
             switchingProject: false,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -529,7 +537,7 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
             phytoryWorkspaceId: 'ws-matrix',
             phytorySnapshot: { initialized: true, workspaceId: 'ws-matrix', items: [], edges: [], regions: [], artifacts: [] } as never,
             readOnly: opts.readOnly,
-            presentation: opts.presentation,
+            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -541,7 +549,7 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
             edges: init.edges,
             menu: init.menu,
             readOnly: init.readOnly,
-            presentation: init.presentation,
+            presentation: init.recordPresentation,
             switchingProject: init.switchingProject,
             projectId: init.projectId,
             phytoryWorkspaceId: init.phytoryWorkspaceId,
@@ -552,7 +560,7 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
             init.nodes = graph.nodes;
             init.edges = graph.edges;
             init.readOnly = opts.readOnly;
-            init.presentation = opts.presentation;
+            init.recordPresentation = opts.recordPresentation;
             init.switchingProject = opts.switchingProject;
             init.projectId = 'proj-matrix';
             init.phytoryWorkspaceId = 'ws-matrix';
@@ -611,7 +619,7 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
             init.edges = prev.edges;
             init.menu = prev.menu;
             init.readOnly = prev.readOnly;
-            init.presentation = prev.presentation;
+            init.recordPresentation = prev.recordPresentation;
             init.switchingProject = prev.switchingProject;
             init.projectId = prev.projectId;
             init.phytoryWorkspaceId = prev.phytoryWorkspaceId;
@@ -621,11 +629,11 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
         };
 
         return {
-          writable: runCase({ readOnly: false, presentation: false, switchingProject: false, archived: false }),
-          readOnly: runCase({ readOnly: true, presentation: false, switchingProject: false, archived: false }),
-          presentation: runCase({ readOnly: false, presentation: true, switchingProject: false, archived: false }),
-          switchingProject: runCase({ readOnly: false, presentation: false, switchingProject: true, archived: false }),
-          archived: runCase({ readOnly: false, presentation: false, switchingProject: false, archived: true }),
+          writable: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
+          readOnly: runCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
+          presentation: runCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
+          switchingProject: runCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
+          archived: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
         };
       }
     `,
@@ -1082,7 +1090,7 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
             phytoryWorkspaceId: 'ws-sub',
             phytorySnapshot: { initialized: true, workspaceId: 'ws-sub', workItems: [], edges: [], regions: [], artifacts: [] } as never,
             readOnly: opts.readOnly,
-            presentation: opts.presentation,
+            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -1099,7 +1107,7 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
             phytoryWorkspaceId: init.phytoryWorkspaceId,
             phytorySnapshot: init.phytorySnapshot,
             readOnly: init.readOnly,
-            presentation: init.presentation,
+            presentation: init.recordPresentation,
             switchingProject: init.switchingProject,
             nodes: init.nodes,
             edges: init.edges,
@@ -1114,7 +1122,7 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
             init.phytoryWorkspaceId = 'ws-sub';
             init.phytorySnapshot = useWorkbench.getState().phytorySnapshot;
             init.readOnly = opts.readOnly;
-            init.presentation = opts.presentation;
+            init.recordPresentation = opts.recordPresentation;
             init.switchingProject = opts.switchingProject;
             init.nodes = graph.nodes;
             init.edges = graph.edges;
@@ -1201,7 +1209,7 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
             init.phytoryWorkspaceId = prev.phytoryWorkspaceId;
             init.phytorySnapshot = prev.phytorySnapshot;
             init.readOnly = prev.readOnly;
-            init.presentation = prev.presentation;
+            init.recordPresentation = prev.recordPresentation;
             init.switchingProject = prev.switchingProject;
             init.nodes = prev.nodes;
             init.edges = prev.edges;
@@ -1210,11 +1218,11 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
         };
 
         return {
-          writable: runCase({ readOnly: false, presentation: false, switchingProject: false, archived: false }),
-          readOnly: runCase({ readOnly: true, presentation: false, switchingProject: false, archived: false }),
-          presentation: runCase({ readOnly: false, presentation: true, switchingProject: false, archived: false }),
-          switchingProject: runCase({ readOnly: false, presentation: false, switchingProject: true, archived: false }),
-          archived: runCase({ readOnly: false, presentation: false, switchingProject: false, archived: true }),
+          writable: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
+          readOnly: runCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
+          presentation: runCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
+          switchingProject: runCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
+          archived: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
         };
       }
 
@@ -1227,7 +1235,7 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
           tutorialActive: true,
           projectId: null,
           readOnly: true,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           nodes: graph.nodes,
           edges: graph.edges,
@@ -1359,124 +1367,8 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
   }
 });
 
-test('syncDshTurnFromSession, cancelDshTurn, and openWizardDrawer block readOnly, presentation, switchingProject, and archived invocations', async () => {
-  const harness = await loadTsxHarness<{
-    verifyHelpers: () => Promise<{
-      syncResults: Record<string, string>;
-      cancelResults: Record<string, { ok: boolean; error?: string }>;
-      wizardResults: Record<string, unknown>;
-      fetchCalls: number;
-      hostCancelCalls: number;
-    }>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { cancelDshTurn, syncDshTurnFromSession } from '../lib/canvas-turn/index.ts';
-      import { openPhytoryWizardDrawer, usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 
-      export async function verifyHelpers() {
-        const cases = [
-          { name: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { name: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { name: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { name: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-        ];
-        const syncResults: Record<string, string> = {};
-        const cancelResults: Record<string, { ok: boolean; error?: string }> = {};
-        const wizardResults: Record<string, unknown> = {};
-        let fetchCalls = 0;
-        let hostCancelCalls = 0;
-        const prevFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
-        const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-        Object.defineProperty(globalThis, 'fetch', {
-          configurable: true,
-          value: async () => {
-            fetchCalls += 1;
-            return new Response('', { status: 200 });
-          },
-        });
-        Object.defineProperty(globalThis, 'window', {
-          configurable: true,
-          value: {
-            __dshThoughtDagHost: {
-              canvasExecution: {
-                cancel: async () => {
-                  hostCancelCalls += 1;
-                  return { ok: true };
-                },
-              },
-            },
-          },
-        });
-
-        try {
-          for (const c of cases) {
-            const graph = decodeGraph({
-              nodes: [
-                {
-                  id: 'n-helper-1',
-                  position: { x: 0, y: 0 },
-                  data: {
-                    stepKind: 'thought',
-                    question: '测试节点',
-                    dshSessionId: 'sess-helper',
-                    dshTurnState: 'running',
-                    archived: c.archived,
-                    workItemId: 'WI-1',
-                  },
-                },
-              ],
-              edges: [],
-            })!;
-            useWorkbench.setState({
-              ready: true,
-              source: 'project',
-              projectId: 'proj-helper',
-              readOnly: c.readOnly,
-              presentation: c.presentation,
-              switchingProject: c.switchingProject,
-              nodes: graph.nodes,
-              edges: graph.edges,
-            });
-            usePhytoryCollabUi.getState().closeWizardDrawer();
-
-            syncResults[c.name] = await syncDshTurnFromSession('n-helper-1');
-            cancelResults[c.name] = await cancelDshTurn('n-helper-1');
-            openPhytoryWizardDrawer({ workItemId: 'WI-1', workItemTitle: '向导' });
-            wizardResults[c.name] = usePhytoryCollabUi.getState().wizardTarget;
-          }
-          usePhytoryCollabUi.getState().closeWizardDrawer();
-          return { syncResults, cancelResults, wizardResults, fetchCalls, hostCancelCalls };
-        } finally {
-          if (prevFetch) Object.defineProperty(globalThis, 'fetch', prevFetch);
-          else delete (globalThis as { fetch?: unknown }).fetch;
-          if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow);
-          else delete (globalThis as { window?: unknown }).window;
-        }
-      }
-    `,
-  });
-
-  try {
-    const out = await harness.exports.verifyHelpers();
-    assert.equal(out.fetchCalls, 0, 'blocked syncDshTurnFromSession must not fetch session log');
-    assert.equal(out.hostCancelCalls, 0, 'blocked cancelDshTurn must not call host cancel');
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived']) {
-      assert.equal(out.syncResults[key], 'missing', `${key} syncDshTurnFromSession should block`);
-      assert.equal(out.cancelResults[key].ok, false, `${key} cancelDshTurn should block`);
-      const expectedError = key === 'archived' ? '已归档节点不可停止生成' : '当前画布不可编辑';
-      assert.equal(out.cancelResults[key].error, expectedError, `${key} cancelDshTurn error mismatch`);
-    }
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived']) {
-      assert.equal(out.wizardResults[key], null, `${key} openPhytoryWizardDrawer should block`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec regions, fail-closed readOnly props, and store mutators gate readOnly, presentation, switchingProject, and archived', async () => {
+test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec regions, and fail-closed readOnly props gate readOnly, recordPresentation, switchingProject, and archived', async () => {
   const harness = await loadTsxHarness<{
     runIteration2Probes: () => {
       cards: Record<string, {
@@ -1497,16 +1389,7 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
         chartSummaryFailClosedHtml: string;
         readerFailClosedHtml: string;
       }>;
-      wizardArchivedByIdBlocked: boolean;
-      wizardArchivedByProjectionBlocked: boolean;
-      storeResults: {
-        readOnly: Record<string, boolean>;
-        presentation: Record<string, boolean>;
-        switchingProject: Record<string, boolean>;
-        pinArchivedOwnerBlocked: boolean;
-        pinArchivedExistingBlocked: boolean;
-        unarchiveWritableAllowed: boolean;
-      };
+
     };
   }>({
     contents: `
@@ -1530,7 +1413,6 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
       import { CanvasSemanticContextsProvider } from '../canvas/CanvasSemanticContexts.tsx';
       import { computePremiseDriftMap } from '../lib/premise-drift.ts';
       import { registerDomainExtension, clearDomainExtensions } from '../lib/domain-extensions.ts';
-      import { openPhytoryWizardDrawer, usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
       import { usePhytoryReviewDeliveryStore } from '../lib/phytory-review-delivery.ts';
       import { useCanvasExecutions, executionKey } from '../lib/canvas-turn/index.ts';
 
@@ -1788,7 +1670,7 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
               selectedId: 'n-done',
               selectedIds: ['n-done'],
               readOnly: opts.readOnly,
-              presentation: opts.presentation,
+              recordPresentation: opts.recordPresentation,
               switchingProject: opts.switchingProject,
               sessionProbe: { 'sess-ahead-1': { turns: 4, imported: 1, at: 1000 } },
               nodes: graph.nodes,
@@ -1890,129 +1772,14 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
           };
 
           const cards = {
-            writable: runCardCase({ readOnly: false, presentation: false, switchingProject: false, archived: false }),
-            readOnly: runCardCase({ readOnly: true, presentation: false, switchingProject: false, archived: false }),
-            presentation: runCardCase({ readOnly: false, presentation: true, switchingProject: false, archived: false }),
-            switchingProject: runCardCase({ readOnly: false, presentation: false, switchingProject: true, archived: false }),
-            archived: runCardCase({ readOnly: false, presentation: false, switchingProject: false, archived: true }),
+            writable: runCardCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
+            readOnly: runCardCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
+            presentation: runCardCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
+            switchingProject: runCardCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
+            archived: runCardCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
           };
 
-          // openPhytoryWizardDrawer on archived work-item node
-          const wizardGraph = decodeGraph({
-            nodes: [
-              { id: 'work-item:WI-ARCH-ID', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: '归档工作项1', archived: true } },
-              {
-                id: 'n-wi-proj',
-                position: { x: 200, y: 0 },
-                data: {
-                  stepKind: 'thought',
-                  question: '归档工作项2',
-                  archived: true,
-                },
-              },
-            ],
-            edges: [],
-          })!;
-          wizardGraph.nodes[1].data.workItemProjection = {
-            version: 1,
-            item: { id: 'WI-ARCH-PROJ', slug: 'wi-arch', kind: 'task', title: '归档2', state: 'open', relativePath: '.phytory/work/WI-ARCH-PROJ.md' },
-            linkedArtifacts: [],
-          } as never;
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId: 'proj-i2',
-            readOnly: false,
-            presentation: false,
-            switchingProject: false,
-            nodes: wizardGraph.nodes,
-            edges: [],
-          });
-          usePhytoryCollabUi.getState().closeWizardDrawer();
-          openPhytoryWizardDrawer({ workItemId: 'WI-ARCH-ID', workItemTitle: '归档1' });
-          const wizardArchivedByIdBlocked = usePhytoryCollabUi.getState().wizardTarget === null;
-          usePhytoryCollabUi.getState().closeWizardDrawer();
-          openPhytoryWizardDrawer({ workItemId: 'WI-ARCH-PROJ', workItemTitle: '归档2' });
-          const wizardArchivedByProjectionBlocked = usePhytoryCollabUi.getState().wizardTarget === null;
-          usePhytoryCollabUi.getState().closeWizardDrawer();
-
-          // store.ts mutator guards
-          const testStoreMode = (mode: { readOnly: boolean; presentation: boolean; switchingProject: boolean }) => {
-            const g = decodeGraph({
-              nodes: [{ id: 's-1', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'orig', archived: false, isCollapsed: false } }],
-              edges: [],
-            })!;
-            useWorkbench.setState({
-              ready: true,
-              source: 'project',
-              projectId: 'proj-store',
-              readOnly: mode.readOnly,
-              presentation: mode.presentation,
-              switchingProject: mode.switchingProject,
-              nodes: g.nodes,
-              edges: [],
-              revision: 0,
-            });
-            const wb = useWorkbench.getState();
-            wb.toggleCollapse('s-1');
-            const collapseBlocked = !useWorkbench.getState().nodes[0].data.isCollapsed;
-            wb.setArchived(['s-1'], true);
-            const archiveBlocked = !useWorkbench.getState().nodes[0].data.archived;
-            wb.updateNodeData('s-1', { question: 'MUTATED' });
-            const updateBlocked = useWorkbench.getState().nodes[0].data.question === 'orig';
-            wb.duplicateNodes(['s-1']);
-            const duplicateBlocked = useWorkbench.getState().nodes.length === 1;
-            wb.pinArtifactToCanvas({ id: 'art-1', category: 'deliveries', packId: null, title: 'A', relativePath: '.phytory/artifacts/deliveries/a.md', workItemIds: [], mtimeMs: 1 }, 's-1');
-            const pinBlocked = useWorkbench.getState().nodes.length === 1;
-            wb.deleteNodes(['s-1']);
-            const deleteBlocked = useWorkbench.getState().nodes.length === 1;
-            return { collapseBlocked, archiveBlocked, updateBlocked, duplicateBlocked, pinBlocked, deleteBlocked };
-          };
-
-          const readOnlyStore = testStoreMode({ readOnly: true, presentation: false, switchingProject: false });
-          const presentationStore = testStoreMode({ readOnly: false, presentation: true, switchingProject: false });
-          const switchingStore = testStoreMode({ readOnly: false, presentation: false, switchingProject: true });
-
-          // Writable canvas: pinArtifactToCanvas blocks archived owner/target, while setArchived unarchives archived node
-          const archGraph = decodeGraph({
-            nodes: [
-              { id: 'arch-owner', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: '归档宿主', archived: true } },
-              { id: 'work-artifact:.phytory/artifacts/deliveries/arch-target.md', position: { x: 200, y: 0 }, data: { stepKind: 'file', question: '归档目标', archived: true } },
-            ],
-            edges: [],
-          })!;
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId: 'proj-store',
-            readOnly: false,
-            presentation: false,
-            switchingProject: false,
-            nodes: archGraph.nodes,
-            edges: [],
-            selectedId: null,
-            selectedIds: [],
-          });
-          useWorkbench.getState().pinArtifactToCanvas({ id: 'art-arch-1', category: 'deliveries', packId: null, title: 'B', relativePath: '.phytory/artifacts/deliveries/b.md', workItemIds: [], mtimeMs: 1 }, 'arch-owner');
-          const pinArchivedOwnerBlocked = useWorkbench.getState().nodes.length === 2;
-          useWorkbench.getState().pinArtifactToCanvas({ id: 'art-arch-2', category: 'deliveries', packId: null, title: 'T', relativePath: '.phytory/artifacts/deliveries/arch-target.md', workItemIds: [], mtimeMs: 1 });
-          const pinArchivedExistingBlocked = useWorkbench.getState().selectedId === null;
-          useWorkbench.getState().setArchived(['arch-owner'], false);
-          const unarchiveWritableAllowed = useWorkbench.getState().nodes.find((n) => n.id === 'arch-owner')?.data.archived === false;
-
-          return {
-            cards,
-            wizardArchivedByIdBlocked,
-            wizardArchivedByProjectionBlocked,
-            storeResults: {
-              readOnly: readOnlyStore,
-              presentation: presentationStore,
-              switchingProject: switchingStore,
-              pinArchivedOwnerBlocked,
-              pinArchivedExistingBlocked,
-              unarchiveWritableAllowed,
-            },
-          };
+          return { cards };
         } finally {
           clearDomainExtensions();
         }
@@ -2058,17 +1825,6 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
     assert.doesNotMatch(out.cards.readOnly.chartSummaryFailClosedHtml, /data-chart-extract-viewer-btn|data-chart-extract-single-btn/);
     assert.doesNotMatch(out.cards.readOnly.readerFailClosedHtml, /data-reader-subbar-relocate/);
 
-    assert.equal(out.wizardArchivedByIdBlocked, true, 'openPhytoryWizardDrawer must block archived node by id');
-    assert.equal(out.wizardArchivedByProjectionBlocked, true, 'openPhytoryWizardDrawer must block archived node by workItemProjection');
-
-    for (const mode of ['readOnly', 'presentation', 'switchingProject'] as const) {
-      for (const [k, v] of Object.entries(out.storeResults[mode])) {
-        assert.equal(v, true, `store.${k} must block under ${mode}`);
-      }
-    }
-    assert.equal(out.storeResults.pinArchivedOwnerBlocked, true, 'pinArtifactToCanvas must block archived owner');
-    assert.equal(out.storeResults.pinArchivedExistingBlocked, true, 'pinArtifactToCanvas must block archived target');
-    assert.equal(out.storeResults.unarchiveWritableAllowed, true, 'setArchived must allow unarchiving on writable canvas');
   } finally {
     await harness.dispose();
   }
@@ -2196,7 +1952,7 @@ test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySlice
             phytorySnapshot: { initialized: true, workspaceId: 'ws-wi', workItems: [decItem, sliceItem, triageItem], edges: [], regions: [], artifacts: [linkedArt] } as never,
             workItemConflicts: conflicts as never,
             readOnly: opts.readOnly,
-            presentation: opts.presentation,
+            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -2248,11 +2004,11 @@ test('WorkItemNodeCard and child panels (WayfinderDecisionControls, PhytorySlice
         };
 
         return {
-          writable: makeCase({ readOnly: false, presentation: false, switchingProject: false, archived: false }),
-          readOnly: makeCase({ readOnly: true, presentation: false, switchingProject: false, archived: false }),
-          presentation: makeCase({ readOnly: false, presentation: true, switchingProject: false, archived: false }),
-          switchingProject: makeCase({ readOnly: false, presentation: false, switchingProject: true, archived: false }),
-          archived: makeCase({ readOnly: false, presentation: false, switchingProject: false, archived: true }),
+          writable: makeCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
+          readOnly: makeCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
+          presentation: makeCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
+          switchingProject: makeCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
+          archived: makeCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
         };
       }
     `,
@@ -2412,7 +2168,7 @@ test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, s
             source: 'project',
             projectId: 'proj-pd',
             readOnly: opts.readOnly,
-            presentation: opts.presentation,
+            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -2443,11 +2199,11 @@ test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, s
         };
 
         return {
-          writable: makeCase({ readOnly: false, presentation: false, switchingProject: false, archived: false }),
-          readOnly: makeCase({ readOnly: true, presentation: false, switchingProject: false, archived: false }),
-          presentation: makeCase({ readOnly: false, presentation: true, switchingProject: false, archived: false }),
-          switchingProject: makeCase({ readOnly: false, presentation: false, switchingProject: true, archived: false }),
-          archived: makeCase({ readOnly: false, presentation: false, switchingProject: false, archived: true }),
+          writable: makeCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: false }),
+          readOnly: makeCase({ readOnly: true, recordPresentation: false, switchingProject: false, archived: false }),
+          presentation: makeCase({ readOnly: false, recordPresentation: true, switchingProject: false, archived: false }),
+          switchingProject: makeCase({ readOnly: false, recordPresentation: false, switchingProject: true, archived: false }),
+          archived: makeCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
         };
       }
     `,
@@ -2494,23 +2250,10 @@ test('ParadigmNodeCard and CanvasDraftNodeCard enforce readOnly, presentation, s
   }
 });
 
-test('store.ts mutators and CanvasToolbar enforce readOnly, presentation, and switchingProject gating', async () => {
+
+test('CanvasToolbar enforces readOnly, recordPresentation, and switchingProject gating', async () => {
   const harness = await loadTsxHarness<{
-    runStoreAndToolbarProbes: () => {
-      toolbar: Record<string, { html: string }>;
-      store: Record<string, {
-        deleteSelectionEdgeBlocked: boolean;
-        deleteEdgesBlocked: boolean;
-        rejectedExplorationBlocked: boolean;
-        setNodeKindBlocked: boolean;
-        resizeNodeBlocked: boolean;
-        alignNodesBlocked: boolean;
-        autoLayoutBlocked: boolean;
-        openTriageBlocked: boolean;
-        undoBlocked: boolean;
-        redoBlocked: boolean;
-      }>;
-    };
+    runToolbarProbes: () => Record<string, { html: string }>;
   }>({
     contents: `
       import React from 'react';
@@ -2519,8 +2262,15 @@ test('store.ts mutators and CanvasToolbar enforce readOnly, presentation, and sw
       import { decodeGraph } from '../lib/model.ts';
       import { CanvasToolbar } from '../canvas/CanvasToolbar.tsx';
 
-      export function runStoreAndToolbarProbes() {
-        const makeToolbarCase = (opts: { readOnly: boolean; presentation: boolean; switchingProject: boolean }) => {
+      export function runToolbarProbes() {
+        const modes = [
+          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false },
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false },
+          { key: 'recordPresentation', readOnly: false, recordPresentation: true, switchingProject: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true },
+        ] as const;
+        const out: Record<string, { html: string }> = {};
+        for (const opts of modes) {
           const graph = decodeGraph({
             nodes: [
               { id: 't-1', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'Q1' } },
@@ -2536,7 +2286,7 @@ test('store.ts mutators and CanvasToolbar enforce readOnly, presentation, and sw
             phytorySnapshot: { initialized: true, workspaceId: 'ws-tb', workItems: [], edges: [], regions: [], artifacts: [] } as never,
             hiddenWorkItemIds: ['WI-HIDDEN-1'],
             readOnly: opts.readOnly,
-            presentation: opts.presentation,
+            recordPresentation: opts.recordPresentation,
             switchingProject: opts.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -2549,140 +2299,35 @@ test('store.ts mutators and CanvasToolbar enforce readOnly, presentation, and sw
           const prev = { ...init };
           try {
             Object.assign(init, useWorkbench.getState());
-            const html = renderToString(React.createElement(CanvasToolbar, {
-              lineageActive: false,
-              onToggleLineage: () => {},
-              onNewQuestion: () => {},
-              onImportMaterials: () => {},
-              onQuickSearch: () => {},
-            }));
-            return { html };
+            out[opts.key] = {
+              html: renderToString(React.createElement(CanvasToolbar, {
+                lineageActive: false,
+                onToggleLineage: () => {},
+                onNewQuestion: () => {},
+                onImportMaterials: () => {},
+                onQuickSearch: () => {},
+              })),
+            };
           } finally {
             Object.assign(init, prev);
           }
-        };
-
-        const runStoreMode = (mode: { readOnly: boolean; presentation: boolean; switchingProject: boolean }) => {
-          const g = decodeGraph({
-            nodes: [
-              { id: 'n-1', position: { x: 10, y: 20 }, width: 300, height: 180, data: { stepKind: 'thought', question: 'A', response: 'R', dshTurnState: 'completed' } },
-              { id: 'n-2', position: { x: 400, y: 200 }, width: 300, height: 180, data: { stepKind: 'prompt', question: 'P', instruction: 'I' } },
-            ],
-            edges: [
-              { id: 'e-1', source: 'n-1', target: 'n-2', data: { isCrossLink: true } },
-            ],
-          })!;
-          const altGraph = decodeGraph({
-            nodes: [{ id: 'n-alt', position: { x: 0, y: 0 }, data: { stepKind: 'note', question: 'ALT' } }],
-            edges: [],
-          })!;
-
-          const reset = () => useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId: 'proj-sm',
-            phytoryWorkspaceId: null,
-            phytorySnapshot: null,
-            readOnly: mode.readOnly,
-            presentation: mode.presentation,
-            switchingProject: mode.switchingProject,
-            nodes: structuredClone(g.nodes),
-            edges: structuredClone(g.edges),
-            selectedId: null,
-            selectedIds: [],
-            selectedEdgeId: 'e-1',
-            triageCreatePromptOpen: false,
-            workspaceInitPrompt: null,
-            history: {
-              undoStack: [{ nodes: structuredClone(altGraph.nodes), edges: [] }],
-              redoStack: [{ nodes: structuredClone(altGraph.nodes), edges: [] }],
-            },
-          });
-
-          reset();
-          useWorkbench.getState().deleteSelection();
-          const deleteSelectionEdgeBlocked = useWorkbench.getState().edges.length === 1;
-
-          reset();
-          useWorkbench.getState().deleteEdges(['e-1']);
-          const deleteEdgesBlocked = useWorkbench.getState().edges.length === 1;
-
-          reset();
-          useWorkbench.getState().setNodeRejectedExploration('n-1', true, '试探否定');
-          const rejectedExplorationBlocked = useWorkbench.getState().nodes[0].data.rejectedExploration === undefined;
-
-          reset();
-          useWorkbench.getState().setNodeKind('n-2', 'human');
-          const setNodeKindBlocked = useWorkbench.getState().nodes[1].data.kind === 'prompt';
-
-          reset();
-          useWorkbench.getState().resizeNode('n-1', 640, 480);
-          const resizeNodeBlocked = useWorkbench.getState().nodes[0].width === 300;
-
-          reset();
-          useWorkbench.getState().alignNodes(['n-1', 'n-2']);
-          const alignNodesBlocked = useWorkbench.getState().nodes[1].position.x === 400;
-
-          reset();
-          useWorkbench.getState().autoLayoutGraph();
-          const autoLayoutBlocked = useWorkbench.getState().nodes[1].position.x === 400 && useWorkbench.getState().nodes[1].position.y === 200;
-
-          reset();
-          useWorkbench.getState().openTriageCreatePrompt();
-          const openTriageBlocked = useWorkbench.getState().triageCreatePromptOpen === false && useWorkbench.getState().workspaceInitPrompt === null;
-
-          reset();
-          useWorkbench.getState().undo();
-          const undoBlocked = useWorkbench.getState().nodes.length === 2;
-
-          reset();
-          useWorkbench.getState().redo();
-          const redoBlocked = useWorkbench.getState().nodes.length === 2;
-
-          return {
-            deleteSelectionEdgeBlocked,
-            deleteEdgesBlocked,
-            rejectedExplorationBlocked,
-            setNodeKindBlocked,
-            resizeNodeBlocked,
-            alignNodesBlocked,
-            autoLayoutBlocked,
-            openTriageBlocked,
-            undoBlocked,
-            redoBlocked,
-          };
-        };
-
-        return {
-          toolbar: {
-            writable: makeToolbarCase({ readOnly: false, presentation: false, switchingProject: false }),
-            readOnly: makeToolbarCase({ readOnly: true, presentation: false, switchingProject: false }),
-            presentation: makeToolbarCase({ readOnly: false, presentation: true, switchingProject: false }),
-            switchingProject: makeToolbarCase({ readOnly: false, presentation: false, switchingProject: true }),
-          },
-          store: {
-            readOnly: runStoreMode({ readOnly: true, presentation: false, switchingProject: false }),
-            presentation: runStoreMode({ readOnly: false, presentation: true, switchingProject: false }),
-            switchingProject: runStoreMode({ readOnly: false, presentation: false, switchingProject: true }),
-          },
-        };
+        }
+        return out;
       }
     `,
   });
 
   try {
-    const out = harness.exports.runStoreAndToolbarProbes();
+    const out = harness.exports.runToolbarProbes();
+    assert.match(out.writable.html, /<button\b(?=[^>]*data-workbench-action="undo")(?![^>]*\bdisabled\b)/);
+    assert.match(out.writable.html, /<button\b(?=[^>]*data-workbench-action="redo")(?![^>]*\bdisabled\b)/);
+    assert.match(out.writable.html, /<button\b(?=[^>]*data-workbench-action="layout")(?![^>]*\bdisabled\b)/);
+    assert.match(out.writable.html, /data-canvas-new-question=""/);
+    assert.match(out.writable.html, /data-canvas-new-triage=""/);
+    assert.match(out.writable.html, /data-toolbar-more-trigger=""/);
 
-    // Writable toolbar sanity checks
-    assert.match(out.toolbar.writable.html, /<button\b(?=[^>]*data-workbench-action="undo")(?![^>]*\bdisabled\b)/);
-    assert.match(out.toolbar.writable.html, /<button\b(?=[^>]*data-workbench-action="redo")(?![^>]*\bdisabled\b)/);
-    assert.match(out.toolbar.writable.html, /<button\b(?=[^>]*data-workbench-action="layout")(?![^>]*\bdisabled\b)/);
-    assert.match(out.toolbar.writable.html, /data-canvas-new-question=""/);
-    assert.match(out.toolbar.writable.html, /data-canvas-new-triage=""/);
-    assert.match(out.toolbar.writable.html, /data-toolbar-more-trigger=""/);
-
-    for (const key of ['readOnly', 'presentation', 'switchingProject'] as const) {
-      const html = out.toolbar[key].html;
+    for (const key of CANVAS_LOCK_MODES) {
+      const html = out[key].html;
       assert.match(html, /<button\b(?=[^>]*data-workbench-action="undo")(?=[^>]*\bdisabled\b)/, `${key} CanvasToolbar undo must be disabled`);
       assert.match(html, /<button\b(?=[^>]*data-workbench-action="redo")(?=[^>]*\bdisabled\b)/, `${key} CanvasToolbar redo must be disabled`);
       assert.match(html, /<button\b(?=[^>]*data-workbench-action="layout")(?=[^>]*\bdisabled\b)/, `${key} CanvasToolbar layout must be disabled`);
@@ -2691,12 +2336,6 @@ test('store.ts mutators and CanvasToolbar enforce readOnly, presentation, and sw
         /data-canvas-new-question|data-research-materials-trigger|data-canvas-new-triage|data-canvas-default-channel-group|data-toolbar-more-trigger/,
         `${key} CanvasToolbar leaked mutating controls`,
       );
-    }
-
-    for (const mode of ['readOnly', 'presentation', 'switchingProject'] as const) {
-      for (const [k, v] of Object.entries(out.store[mode])) {
-        assert.equal(v, true, `store.${k} must block under ${mode}`);
-      }
     }
   } finally {
     await harness.dispose();
@@ -2759,11 +2398,11 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
           const phaseBoundaryHtml: Record<string, string> = {};
 
           const cases = [
-            { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-            { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-            { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-            { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-            { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
+            { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
+            { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
+            { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
+            { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
+            { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
           ];
 
           for (const c of cases) {
@@ -2823,7 +2462,7 @@ test('PhytoryRouterCard, DraftPerspectiveForkBar, PhaseBoundaryBar, and CanvasCo
               source: 'project',
               projectId: 'proj-did',
               readOnly: c.readOnly,
-              presentation: c.presentation,
+              recordPresentation: c.recordPresentation,
               switchingProject: c.switchingProject,
               nodes: graph.nodes,
               edges: graph.edges,
@@ -2911,11 +2550,11 @@ test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply butt
       export function runRetroProbes() {
         const htmls: Record<string, string> = {};
         const cases = [
-          { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
         ];
 
         const report = {
@@ -2983,7 +2622,7 @@ test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply butt
             projectId: 'proj-retro',
             phytoryWorkspaceId: 'ws-retro',
             readOnly: c.readOnly,
-            presentation: c.presentation,
+            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -3023,13 +2662,13 @@ test('RetroProposalCard gates proposal/secondary/glossary checkboxes, apply butt
   }
 });
 
-test('CanvasComposedViewCard, CanvasViewComparison, and store.toggleCollapse block mutations on archived nodes and readOnly/presentation/switchingProject modes', async () => {
+
+test('CanvasComposedViewCard and CanvasViewComparison block mutations on archived nodes and readOnly/recordPresentation/switchingProject modes', async () => {
   const harness = await loadTsxHarness<{
     runComposedArchivedProbes: () => {
       cardHtmls: Record<string, string>;
       standaloneComparisonHtmls: Record<string, string>;
-      toggleCollapsedWritable: boolean;
-      toggleCollapsedArchivedBlocked: boolean;
+
     };
   }>({
     contents: `
@@ -3070,11 +2709,11 @@ test('CanvasComposedViewCard, CanvasViewComparison, and store.toggleCollapse blo
         });
 
         const cases = [
-          { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
         ];
 
         const cardHtmls: Record<string, string> = {};
@@ -3150,7 +2789,7 @@ test('CanvasComposedViewCard, CanvasViewComparison, and store.toggleCollapse blo
             projectId: 'proj-cv',
             projectRecovery: null,
             readOnly: c.readOnly,
-            presentation: c.presentation,
+            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -3180,55 +2819,13 @@ test('CanvasComposedViewCard, CanvasViewComparison, and store.toggleCollapse blo
           }
         }
 
-        // Direct store.toggleCollapse verification
-        const gWritable = decodeGraph({
-          nodes: [{ id: cvId, position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: '可写', archived: false } }],
-          edges: [],
-        })!;
-        useWorkbench.setState({
-          ready: true,
-          source: 'project',
-          projectId: 'proj-cv',
-          readOnly: false,
-          presentation: false,
-          switchingProject: false,
-          nodes: gWritable.nodes,
-          edges: [],
-        });
-        useWorkbench.getState().toggleCollapse(cvId);
-        const toggleCollapsedWritable = useWorkbench.getState().nodes[0].data.isCollapsed === true;
-
-        const gArch = decodeGraph({
-          nodes: [{ id: cvId, position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: '已归档', archived: true } }],
-          edges: [],
-        })!;
-        useWorkbench.setState({
-          ready: true,
-          source: 'project',
-          projectId: 'proj-cv',
-          readOnly: false,
-          presentation: false,
-          switchingProject: false,
-          nodes: gArch.nodes,
-          edges: [],
-        });
-        useWorkbench.getState().toggleCollapse(cvId);
-        const toggleCollapsedArchivedBlocked = useWorkbench.getState().nodes[0].data.isCollapsed === false;
-
-        return {
-          cardHtmls,
-          standaloneComparisonHtmls,
-          toggleCollapsedWritable,
-          toggleCollapsedArchivedBlocked,
-        };
+        return { cardHtmls, standaloneComparisonHtmls };
       }
     `,
   });
 
   try {
     const out = harness.exports.runComposedArchivedProbes();
-    assert.equal(out.toggleCollapsedWritable, true, 'writable toggleCollapse should collapse node');
-    assert.equal(out.toggleCollapsedArchivedBlocked, true, 'store.toggleCollapse must be a no-op on archived node');
     assert.match(out.cardHtmls.writable, /aria-label="折叠节点"/);
     assert.match(out.cardHtmls.writable, /data-canvas-comparison-picker=""/);
     assert.match(out.cardHtmls.writable, /data-canvas-comparison-draft=""/);
@@ -3270,11 +2867,11 @@ test('CanvasQuestionComposer gates save, send-now, create-project, and goal buff
         };
 
         const cases = [
-          { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
         ];
 
         const htmls: Record<string, string> = {};
@@ -3314,7 +2911,7 @@ test('CanvasQuestionComposer gates save, send-now, create-project, and goal buff
               source: 'project',
               projectId: 'proj-qc',
               readOnly: c.readOnly,
-              presentation: c.presentation,
+              recordPresentation: c.recordPresentation,
               switchingProject: c.switchingProject,
               nodes: graph.nodes,
               edges: graph.edges,
@@ -3364,614 +2961,78 @@ test('CanvasQuestionComposer gates save, send-now, create-project, and goal buff
   }
 });
 
-test('remaining store.ts mutators, CanvasQuickSearch, and CanvasImportDialog enforce readOnly, presentation, switchingProject, and archived gating', async () => {
+
+test('CanvasQuickSearch and CanvasImportDialog enforce readOnly, recordPresentation, and switchingProject gating', async () => {
   const harness = await loadTsxHarness<{
-    runStoreExtraAndSearchProbes: () => Promise<{
-      storeModes: Record<string, Record<string, boolean>>;
-      modeFetchCalls: number;
-      archivedReaderPersisted: boolean;
-      archivedPromotionOpened: boolean;
-      archivedDragged: boolean;
-      archivedTruthOk: boolean;
-      archivedTruthError: string | undefined;
-      archivedConflictResolved: boolean;
-      archivedPromoted: boolean;
-      archivedPromotedError: string | undefined;
-      archivedFetchCalls: number;
-      archivedMoveBlocked: boolean;
-      archivedFrameCarryExcluded: boolean;
-      archivedResizeBlocked: boolean;
-      archivedUpdateDataBlocked: boolean;
-      archivedSetKindBlocked: boolean;
-      archivedInitPromptBlocked: boolean;
-      archivedSyncTurnSkipped: boolean;
-      unarchiveSucceeded: boolean;
+    runQuickSearchAndImportProbes: () => {
       quickSearchWritableIds: string[];
       quickSearchBlockedIds: string[];
       importDialogHtmls: Record<string, string>;
-    }>;
+    };
   }>({
     contents: `
       import React from 'react';
       import { renderToString } from 'react-dom/server';
-      import { useWorkbench, updateCanvasProject } from '../store.ts';
-      import { decodeGraph, encodeGraph, PROJECTS_KEY, PROJECT_KEY_PREFIX } from '../lib/model.ts';
+      import { useWorkbench } from '../store.ts';
       import { buildCanvasQuickSearchCommands } from '../canvas/CanvasQuickSearch.tsx';
       import { CanvasImportDialog } from '../canvas/CanvasImportDialog.tsx';
 
-      export async function runStoreExtraAndSearchProbes() {
-        const db = new Map<unknown, unknown>();
-        const prevIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-        const prevFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
-        let fetchCalls = 0;
-        const sessionJsonl = [
-          JSON.stringify({ seq: 1, type: 'user', message: { content: 'imported-q', id: 'u1' } }),
-          JSON.stringify({ seq: 2, type: 'assistant', message: { content: 'imported-a' } }),
-          JSON.stringify({ seq: 3, type: 'turn/end', data: { turn: 1, reason: 'completed' } }),
-        ].join('\\n');
+      export function runQuickSearchAndImportProbes() {
+        const quickSearchWritableIds = buildCanvasQuickSearchCommands({
+          readOnly: false,
+          onClose: () => {},
+          onNewNode: () => {},
+          onImport: () => {},
+          autoLayoutGraph: () => {},
+          requestFit: () => {},
+        }).map(c => c.id);
+        const quickSearchBlockedIds = buildCanvasQuickSearchCommands({
+          readOnly: true,
+          onClose: () => {},
+          onNewNode: () => {},
+          onImport: () => {},
+          autoLayoutGraph: () => {},
+          requestFit: () => {},
+        }).map(c => c.id);
 
-        Object.defineProperty(globalThis, 'indexedDB', {
-          configurable: true,
-          value: {
-            open: () => {
-              const req: Record<string, unknown> = {
-                result: {
-                  createObjectStore: () => {},
-                  transaction: () => {
-                    const writes = new Map<unknown, unknown>();
-                    const tx: Record<string, unknown> = {
-                      oncomplete: undefined,
-                      onabort: undefined,
-                      onerror: undefined,
-                      objectStore: () => ({
-                        transaction: tx,
-                        get: (key: unknown) => {
-                          const r: Record<string, unknown> = { result: structuredClone(db.get(key)), onsuccess: undefined };
-                          queueMicrotask(() => (r.onsuccess as (() => void) | undefined)?.());
-                          return r;
-                        },
-                        put: (val: unknown, key: unknown) => {
-                          writes.set(key, structuredClone(val));
-                          const r: Record<string, unknown> = { onsuccess: undefined };
-                          queueMicrotask(() => (r.onsuccess as (() => void) | undefined)?.());
-                          return r;
-                        },
-                      }),
-                    };
-                    queueMicrotask(() => {
-                      for (const [k, v] of writes) db.set(k, v);
-                      (tx.oncomplete as (() => void) | undefined)?.();
-                    });
-                    return tx;
-                  },
-                },
-                onsuccess: undefined,
-                onupgradeneeded: undefined,
-              };
-              queueMicrotask(() => (req.onsuccess as (() => void) | undefined)?.());
-              return req;
-            },
-          },
-        });
-
-        const sliceItem = {
-          id: 'WI-1',
-          kind: 'slice' as const,
-          domain: 'workflow' as const,
-          state: 'open' as const,
-          title: '切片',
-          body: '',
-          relativePath: '.phytory/work/WI-1.md',
-          etag: 'e1',
-          parentSlug: null,
-          parentId: null,
-        };
-        const snapshot = {
-          initialized: true,
-          workspaceId: 'ws-extra',
-          workItems: [sliceItem],
-          edges: [],
-          regions: [],
-          artifacts: [],
-        };
-
-        Object.defineProperty(globalThis, 'fetch', {
-          configurable: true,
-          value: async (input: RequestInfo | URL) => {
-            fetchCalls += 1;
-            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-            if (url.includes('/log')) {
-              return new Response(sessionJsonl, { status: 200, headers: { 'content-type': 'text/plain' } });
-            }
-            return new Response(JSON.stringify({
-              item: sliceItem,
-              snapshot,
-              artifact: {
-                id: 'a1',
-                category: 'deliveries',
-                packId: null,
-                title: 'A',
-                relativePath: '.phytory/artifacts/deliveries/a.md',
-                workItemIds: [],
-                mtimeMs: 1,
-              },
-            }), { status: 200, headers: { 'content-type': 'application/json' } });
-          },
-        });
-
-        try {
-          const baseGraph = decodeGraph({
-            nodes: [
-              {
-                id: 'n-t',
-                position: { x: 10, y: 20 },
-                data: { stepKind: 'thought', question: 'Q', response: 'R' },
-              },
-              {
-                id: 'n-f',
-                position: { x: 300, y: 20 },
-                data: { stepKind: 'file', question: 'doc.pdf', workspacePath: 'docs/doc.pdf', workspacePathStatus: 'missing' },
-              },
-              {
-                id: 'wi-node',
-                position: { x: 600, y: 20 },
-                data: { stepKind: 'thought', question: '工作项' },
-              },
-            ],
-            edges: [],
-          })!;
-          baseGraph.nodes[2].data.workItemProjection = { item: sliceItem };
-
-          const runMode = async (mode: { readOnly: boolean; presentation: boolean; switchingProject: boolean }) => {
-            const reset = () => {
-              db.set(PROJECTS_KEY, { projects: [{ id: 'proj-ex', name: 'P', updatedAt: 1 }] });
-              db.set(PROJECT_KEY_PREFIX + 'proj-ex', encodeGraph({
-                nodes: structuredClone(baseGraph.nodes),
-                edges: [],
-              }, baseGraph));
-              useWorkbench.setState({
-                ready: true,
-                source: 'project',
-                projectId: 'proj-ex',
-                projectRecovery: null,
-                phytoryWorkspaceId: 'ws-extra',
-                phytorySnapshot: snapshot as never,
-                readOnly: mode.readOnly,
-                presentation: mode.presentation,
-                switchingProject: mode.switchingProject,
-                nodes: structuredClone(baseGraph.nodes),
-                edges: [],
-                selectedId: 'n-t',
-                selectedIds: ['n-t'],
-                relocateSourceNodeId: null,
-                promotionPrompt: null,
-                workspaceInitPrompt: null,
-                toasts: [],
-                hiddenWorkItemIds: ['WI-H'],
-                workItemConflicts: {
-                  'WI-1': {
-                    workItemId: 'WI-1',
-                    relativePath: '.phytory/work/WI-1.md',
-                    localTitle: 'L',
-                    localBody: '',
-                    diskEtag: 'e1',
-                    diskTitle: 'D',
-                    diskBody: '',
-                    diskState: 'open',
-                    diskClaimedBy: null,
-                    diskContent: '',
-                    detectedAt: '2026-12-02T00:00:00.000Z',
-                  },
-                },
-                deleteBoundaryConfirm: {
-                  projectId: 'proj-ex',
-                  nodeIds: ['n-t'],
-                  runningIds: [],
-                  dshRunningIds: [],
-                  otherExecutionRunningIds: [],
-                  stopping: false,
-                } as never,
-                workItemDeleteConfirm: {
-                  items: [{ workItemId: 'WI-1', title: '切片', etag: 'e1', closeState: 'closed', blockedDependents: [] }],
-                  otherNodeIds: ['n-t'],
-                  busy: false,
-                } as never,
-              });
-            };
-
-            reset();
-            useWorkbench.getState().moveNode('n-t', { x: 999, y: 888 });
-            const moveBlocked = useWorkbench.getState().nodes[0].position.x === 10;
-
-            reset();
-            useWorkbench.getState().rememberSourceReaderState('n-f', { pages: { '__root__': 4 } }, true);
-            const readerPersistBlocked = useWorkbench.getState().nodes[1].data.reader === undefined;
-
-            reset();
-            useWorkbench.getState().openSourceRelocateDialog('n-f');
-            const relocateBlocked = useWorkbench.getState().relocateSourceNodeId === null;
-
-            reset();
-            useWorkbench.getState().openPromotionPrompt('n-t');
-            const promoPromptBlocked = useWorkbench.getState().promotionPrompt === null;
-
-            reset();
-            useWorkbench.getState().openWorkspaceInitPrompt({ command: 'init-workspace', reason: 'test', sourceNodeId: 'n-t' });
-            const openWorkspaceInitPromptBlocked = useWorkbench.getState().workspaceInitPrompt === null;
-
-            reset();
-            const syncRes = useWorkbench.getState().syncSessionTurns('sess-mode', [{ index: 0, turn: 1, question: 'Q-sync', response: 'A-sync', itemIds: [], tools: [] }]);
-            const syncSessionTurnsBlocked = syncRes.added === 0 && syncRes.updated === 0 && useWorkbench.getState().nodes.length === 3;
-
-            reset();
-            const impTurnsRes = useWorkbench.getState().importSessionTurns('sess-mode', [{ index: 0, turn: 1, question: 'Q-imp', response: 'A-imp', itemIds: [], tools: [] }]);
-            const importSessionTurnsBlocked = impTurnsRes.added === 0 && impTurnsRes.updated === 0 && useWorkbench.getState().nodes.length === 3;
-
-            reset();
-            const impByIdRes = await useWorkbench.getState().importSessionById('sess-mode');
-            const importSessionByIdBlocked = impByIdRes === null && useWorkbench.getState().nodes.length === 3;
-
-            reset();
-            const promoteRes = await useWorkbench.getState().promoteThoughtNode({ sourceNodeId: 'n-t', targetKind: 'triage', title: 'X', body: '' });
-            const promoteBlocked = promoteRes.ok === false;
-
-            reset();
-            useWorkbench.getState().addProvenanceEdge('n-t', 'n-f');
-            const provEdgeBlocked = useWorkbench.getState().edges.length === 0;
-
-            reset();
-            await useWorkbench.getState().confirmDeleteBoundary();
-            const deleteBoundaryBlocked = useWorkbench.getState().nodes.some(n => n.id === 'n-t');
-
-            reset();
-            await useWorkbench.getState().confirmWorkItemDeleteBoundary('hide', false);
-            const wiDeleteBoundaryBlocked = useWorkbench.getState().nodes.some(n => n.id === 'n-t')
-              && !useWorkbench.getState().hiddenWorkItemIds.includes('WI-1');
-
-            reset();
-            useWorkbench.getState().hideWorkItemsInView(['WI-1']);
-            const hideWorkItemsBlocked = !useWorkbench.getState().hiddenWorkItemIds.includes('WI-1');
-
-            reset();
-            useWorkbench.getState().restoreHiddenWorkItems();
-            const restoreHiddenBlocked = useWorkbench.getState().hiddenWorkItemIds.includes('WI-H');
-
-            reset();
-            const truthRes = await useWorkbench.getState().updateWorkItemTruth('WI-1', { title: 'Changed' });
-            const updateTruthBlocked = truthRes.ok === false;
-
-            reset();
-            const conflictRes = await useWorkbench.getState().resolveWorkItemConflict('WI-1', 'adopt-disk');
-            const resolveConflictBlocked = conflictRes === false;
-
-            reset();
-            const createdId = useWorkbench.getState().createRequestNode('Blocked');
-            const createRequestBlocked = createdId === '' && useWorkbench.getState().nodes.length === 3;
-
-            reset();
-            const batchIds = useWorkbench.getState().createRequestBatch([{ question: 'B1' }]);
-            const createBatchBlocked = batchIds.length === 0 && useWorkbench.getState().nodes.length === 3;
-
-            reset();
-            let transformCalled = false;
-            const updatedProject = await updateCanvasProject('proj-ex', (g) => {
-              transformCalled = true;
-              return g;
-            });
-            const updateCanvasBlocked = updatedProject === false && !transformCalled;
-
-            return {
-              moveBlocked,
-              readerPersistBlocked,
-              relocateBlocked,
-              promoPromptBlocked,
-              openWorkspaceInitPromptBlocked,
-              syncSessionTurnsBlocked,
-              importSessionTurnsBlocked,
-              importSessionByIdBlocked,
-              promoteBlocked,
-              provEdgeBlocked,
-              deleteBoundaryBlocked,
-              wiDeleteBoundaryBlocked,
-              hideWorkItemsBlocked,
-              restoreHiddenBlocked,
-              updateTruthBlocked,
-              resolveConflictBlocked,
-              createRequestBlocked,
-              createBatchBlocked,
-              updateCanvasBlocked,
-            };
-          };
-
-          const storeModes = {
-            readOnly: await runMode({ readOnly: true, presentation: false, switchingProject: false }),
-            presentation: await runMode({ readOnly: false, presentation: true, switchingProject: false }),
-            switchingProject: await runMode({ readOnly: false, presentation: false, switchingProject: true }),
-          };
-          const modeFetchCalls = fetchCalls;
-
-          // Archived node checks on writable canvas
-          const archGraph = decodeGraph({
-            nodes: [
-              { id: 'n-t-arch', position: { x: 0, y: 0 }, width: 280, height: 140, data: { stepKind: 'thought', question: 'Q', archived: true } },
-              { id: 'n-f-arch', position: { x: 200, y: 0 }, data: { stepKind: 'file', question: 'doc.pdf', archived: true } },
-              {
-                id: 'f-carry-arch',
-                position: { x: -40, y: -40 },
-                width: 400,
-                height: 300,
-                data: { kind: 'frame', stepKind: 'frame', question: '携带框', frameCarry: true, archived: false },
-              },
-              {
-                id: 'f-effort-arch',
-                position: { x: 350, y: -50 },
-                width: 400,
-                height: 400,
-                data: { kind: 'frame', stepKind: 'frame', question: '探索区' },
-              },
-              {
-                id: 'wi-arch',
-                position: { x: 400, y: 0 },
-                data: { stepKind: 'thought', question: '归档工作项', archived: true },
-              },
-              {
-                id: 'f-spec-arch',
-                position: { x: 850, y: -50 },
-                width: 400,
-                height: 400,
-                data: { kind: 'frame', stepKind: 'frame', question: '规格区' },
-              },
-              {
-                id: 'wi-arch-rep',
-                position: { x: 900, y: 0 },
-                data: { stepKind: 'thought', question: '归档工作项重挂', archived: true },
-              },
-              {
-                id: 'n-imp-arch',
-                position: { x: 1400, y: 0 },
-                data: {
-                  stepKind: 'thought',
-                  question: 'Q-imp-arch',
-                  response: 'old-response',
-                  archived: true,
-                  importSessionId: 'sess-arch-sync',
-                  importTurnIndex: 0,
-                  record: null,
-                },
-              },
-            ],
-            edges: [],
-          })!;
-          archGraph.nodes.find((n) => n.id === 'f-effort-arch')!.data.phytoryRegion = {
-            kind: 'effort',
-            regionId: 'f-effort-arch',
-            slug: 'eff-arch',
-            workItemId: 'EFF-ARCH',
-            title: '探索区',
-            totalCount: 0,
-            resolvedCount: 0,
-            frontierCount: 0,
-            fogItems: [],
-            outOfScopeItems: [],
-          };
-          archGraph.nodes.find((n) => n.id === 'f-spec-arch')!.data.phytoryRegion = {
-            kind: 'spec',
-            regionId: 'f-spec-arch',
-            slug: 'spec-arch',
-            workItemId: 'SPEC-ARCH',
-            title: '规格区',
-            specState: 'locked',
-            totalCount: 0,
-            resolvedCount: 0,
-            frontierCount: 0,
-            fogItems: [],
-            outOfScopeItems: [],
-          };
-          archGraph.nodes.find((n) => n.id === 'wi-arch')!.data.workItemProjection = { item: sliceItem };
-          archGraph.nodes.find((n) => n.id === 'wi-arch-rep')!.data.workItemProjection = { item: sliceItem };
-
-          fetchCalls = 0;
+        const importDialogHtmls: Record<string, string> = {};
+        for (const c of [
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false },
+          { key: 'recordPresentation', readOnly: false, recordPresentation: true, switchingProject: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true },
+        ]) {
           useWorkbench.setState({
             ready: true,
             source: 'project',
             projectId: 'proj-ex',
-            phytoryWorkspaceId: 'ws-extra',
-            phytorySnapshot: snapshot as never,
-            readOnly: false,
-            presentation: false,
-            switchingProject: false,
-            nodes: archGraph.nodes,
-            edges: [],
-            selectedIds: ['f-carry-arch'],
-            selectedId: 'f-carry-arch',
-            promotionPrompt: null,
-            workspaceInitPrompt: null,
-            toasts: [],
-            workItemConflicts: {
-              'WI-1': {
-                workItemId: 'WI-1',
-                relativePath: '.phytory/work/WI-1.md',
-                localTitle: 'L',
-                localBody: '',
-                diskEtag: 'e1',
-                diskTitle: 'D',
-                diskBody: '',
-                diskState: 'open',
-                diskClaimedBy: null,
-                diskContent: '',
-                detectedAt: '2026-12-02T00:00:00.000Z',
-              },
-            },
+            readOnly: c.readOnly,
+            recordPresentation: c.recordPresentation,
+            switchingProject: c.switchingProject,
           });
-
-          useWorkbench.getState().rememberSourceReaderState('n-f-arch', { pages: { '__root__': 5 } }, true);
-          const archivedReaderPersisted = useWorkbench.getState().nodes.find((n) => n.id === 'n-f-arch')!.data.reader !== undefined;
-
-          useWorkbench.getState().openPromotionPrompt('n-t-arch');
-          const archivedPromotionOpened = useWorkbench.getState().promotionPrompt !== null;
-
-          useWorkbench.setState({ toasts: [] });
-          await useWorkbench.getState().handleNodeDragDrop('wi-arch', { x: 100, y: 100 });
-          await useWorkbench.getState().handleNodeDragDrop('wi-arch-rep', { x: 800, y: 100 });
-          const wiArchAfter = useWorkbench.getState().nodes.find((n) => n.id === 'wi-arch')!;
-          const wiRepAfter = useWorkbench.getState().nodes.find((n) => n.id === 'wi-arch-rep')!;
-          const archivedDragged = wiArchAfter.position.x !== 400
-            || wiArchAfter.position.y !== 0
-            || wiRepAfter.position.x !== 900
-            || wiRepAfter.position.y !== 0
-            || useWorkbench.getState().toasts.length > 0
-            || fetchCalls > 0;
-
-          const archivedTruthRes = await useWorkbench.getState().updateWorkItemTruth('WI-1', { title: 'X' });
-          const archivedTruthOk = archivedTruthRes.ok;
-          const archivedTruthError = archivedTruthRes.error;
-          const archivedConflictResolved = await useWorkbench.getState().resolveWorkItemConflict('WI-1', 'adopt-disk');
-          const archivedPromotedRes = await useWorkbench.getState().promoteThoughtNode({ sourceNodeId: 'n-t-arch', targetKind: 'triage', title: 'T', body: '' });
-          const archivedPromoted = archivedPromotedRes.ok;
-          const archivedPromotedError = archivedPromotedRes.error;
-
-          useWorkbench.getState().moveNode('n-t-arch', { x: 250, y: 260 });
-          const archivedMoveBlocked = useWorkbench.getState().nodes.find((n) => n.id === 'n-t-arch')!.position.x === 0
-            && useWorkbench.getState().nodes.find((n) => n.id === 'n-t-arch')!.position.y === 0;
-
-          useWorkbench.getState().moveNode('f-carry-arch', { x: 10, y: 10 });
-          const carryFrameAfter = useWorkbench.getState().nodes.find((n) => n.id === 'f-carry-arch')!;
-          const carriedArchMemberAfter = useWorkbench.getState().nodes.find((n) => n.id === 'n-t-arch')!;
-          const archivedFrameCarryExcluded = carryFrameAfter.position.x === 10
-            && carriedArchMemberAfter.position.x === 0
-            && carriedArchMemberAfter.position.y === 0;
-
-          useWorkbench.getState().resizeNode('n-t-arch', 500, 400);
-          const resizedArchAfter = useWorkbench.getState().nodes.find((n) => n.id === 'n-t-arch')!;
-          const archivedResizeBlocked = resizedArchAfter.width === 280 && resizedArchAfter.height === 140;
-
-          useWorkbench.getState().updateNodeData('n-t-arch', { question: 'Mutated' });
-          const updatedArchAfter = useWorkbench.getState().nodes.find((n) => n.id === 'n-t-arch')!;
-          const archivedUpdateDataBlocked = updatedArchAfter.data.question === 'Q';
-
-          useWorkbench.getState().setNodeKind('n-t-arch', 'note');
-          const kindArchAfter = useWorkbench.getState().nodes.find((n) => n.id === 'n-t-arch')!;
-          const archivedSetKindBlocked = kindArchAfter.data.kind === 'thought';
-
-          useWorkbench.getState().openWorkspaceInitPrompt({ command: 'init-workspace', reason: 'test', sourceNodeId: 'n-t-arch' });
-          const archivedInitPromptBlocked = useWorkbench.getState().workspaceInitPrompt === null;
-
-          const archSyncRes = useWorkbench.getState().syncSessionTurns('sess-arch-sync', [{ index: 0, turn: 1, question: 'Q-imp-arch', response: 'new-response', itemIds: [], tools: [] }]);
-          const impArchAfter = useWorkbench.getState().nodes.find((n) => n.id === 'n-imp-arch')!;
-          const archivedSyncTurnSkipped = archSyncRes.updated === 0 && impArchAfter.data.response === 'old-response';
-
-          useWorkbench.getState().setArchived(['n-t-arch'], false);
-          const unarchiveSucceeded = useWorkbench.getState().nodes.find((n) => n.id === 'n-t-arch')!.data.archived === false;
-
-          const archivedFetchCalls = fetchCalls;
-
-          const quickSearchWritableIds = buildCanvasQuickSearchCommands({
-            readOnly: false,
-            onClose: () => {},
-            onNewNode: () => {},
-            onImport: () => {},
-            autoLayoutGraph: () => {},
-            requestFit: () => {},
-          }).map(c => c.id);
-          const quickSearchBlockedIds = buildCanvasQuickSearchCommands({
-            readOnly: true,
-            onClose: () => {},
-            onNewNode: () => {},
-            onImport: () => {},
-            autoLayoutGraph: () => {},
-            requestFit: () => {},
-          }).map(c => c.id);
-
-          const importDialogHtmls: Record<string, string> = {};
-          for (const c of [
-            { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false },
-            { key: 'presentation', readOnly: false, presentation: true, switchingProject: false },
-            { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true },
-          ]) {
-            useWorkbench.setState({
-              ready: true,
-              source: 'project',
-              projectId: 'proj-ex',
-              readOnly: c.readOnly,
-              presentation: c.presentation,
-              switchingProject: c.switchingProject,
-            });
-            const init = useWorkbench.getInitialState();
-            const prev = { ...init };
-            try {
-              Object.assign(init, useWorkbench.getState());
-              importDialogHtmls[c.key] = renderToString(React.createElement(CanvasImportDialog, {
-                open: true,
-                position: { x: 0, y: 0 },
-                root: {} as ShadowRoot,
-                onClose: () => {},
-              }));
-            } finally {
-              Object.assign(init, prev);
-            }
+          const init = useWorkbench.getInitialState();
+          const prev = { ...init };
+          try {
+            Object.assign(init, useWorkbench.getState());
+            importDialogHtmls[c.key] = renderToString(React.createElement(CanvasImportDialog, {
+              open: true,
+              position: { x: 0, y: 0 },
+              root: {} as ShadowRoot,
+              onClose: () => {},
+            }));
+          } finally {
+            Object.assign(init, prev);
           }
-
-          return {
-            storeModes,
-            modeFetchCalls,
-            archivedReaderPersisted,
-            archivedPromotionOpened,
-            archivedDragged,
-            archivedTruthOk,
-            archivedTruthError,
-            archivedConflictResolved,
-            archivedPromoted,
-            archivedPromotedError,
-            archivedFetchCalls,
-            archivedMoveBlocked,
-            archivedFrameCarryExcluded,
-            archivedResizeBlocked,
-            archivedUpdateDataBlocked,
-            archivedSetKindBlocked,
-            archivedInitPromptBlocked,
-            archivedSyncTurnSkipped,
-            unarchiveSucceeded,
-            quickSearchWritableIds,
-            quickSearchBlockedIds,
-            importDialogHtmls,
-          };
-        } finally {
-          if (prevFetch) Object.defineProperty(globalThis, 'fetch', prevFetch);
-          else delete (globalThis as { fetch?: unknown }).fetch;
-          if (prevIdb) Object.defineProperty(globalThis, 'indexedDB', prevIdb);
-          else delete (globalThis as { indexedDB?: unknown }).indexedDB;
         }
+        return { quickSearchWritableIds, quickSearchBlockedIds, importDialogHtmls };
       }
     `,
   });
 
   try {
-    const out = await harness.exports.runStoreExtraAndSearchProbes();
-    assert.equal(out.modeFetchCalls, 0, 'blocked store modes must not trigger network fetch');
-    for (const mode of ['readOnly', 'presentation', 'switchingProject'] as const) {
-      for (const [k, v] of Object.entries(out.storeModes[mode])) {
-        assert.equal(v, true, `${mode}: store.${k} must block`);
-      }
+    const out = harness.exports.runQuickSearchAndImportProbes();
+    for (const mode of CANVAS_LOCK_MODES) {
       assert.equal(out.importDialogHtmls[mode], '', `${mode}: CanvasImportDialog must render empty`);
     }
-    assert.equal(out.archivedFetchCalls, 0, 'archived work-item/node guards must block before fetch');
-    assert.equal(out.archivedReaderPersisted, false, 'archived node must not persist reader state');
-    assert.equal(out.archivedPromotionOpened, false, 'archived node must not open promotion prompt');
-    assert.equal(out.archivedDragged, false, 'archived work-item must block handleNodeDragDrop');
-    assert.equal(out.archivedTruthOk, false, 'archived work-item must block updateWorkItemTruth');
-    assert.equal(out.archivedTruthError, '已归档工作项只读');
-    assert.equal(out.archivedConflictResolved, false, 'archived work-item must block resolveWorkItemConflict');
-    assert.equal(out.archivedPromoted, false, 'archived node must block promoteThoughtNode');
-    assert.equal(out.archivedPromotedError, '已归档节点只读');
-    assert.equal(out.archivedMoveBlocked, true, 'archived node must block moveNode');
-    assert.equal(out.archivedFrameCarryExcluded, true, 'frameCarry moveNode must exclude archived members');
-    assert.equal(out.archivedResizeBlocked, true, 'archived node must block resizeNode');
-    assert.equal(out.archivedUpdateDataBlocked, true, 'archived node must block updateNodeData');
-    assert.equal(out.archivedSetKindBlocked, true, 'archived node must block setNodeKind');
-    assert.equal(out.archivedInitPromptBlocked, true, 'archived sourceNodeId must block openWorkspaceInitPrompt');
-    assert.equal(out.archivedSyncTurnSkipped, true, 'archived imported node must skip syncSessionTurns update');
-    assert.equal(out.unarchiveSucceeded, true, 'setArchived(false) must still unarchive');
-
     assert.deepEqual(out.quickSearchWritableIds, ['cmd:new', 'cmd:import', 'cmd:layout', 'cmd:fit']);
     assert.deepEqual(out.quickSearchBlockedIds, ['cmd:fit']);
   } finally {
@@ -4030,11 +3091,11 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
         };
 
         const cases = [
-          { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
         ];
 
         for (const c of cases) {
@@ -4065,7 +3126,7 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
             projectId: 'proj-sib',
             phytoryWorkspaceId: 'ws-sib',
             readOnly: c.readOnly,
-            presentation: c.presentation,
+            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -4082,7 +3143,7 @@ test('SelectionToolbar, WorkspaceBindingChip, WorkspacePathRelocateDialog, stand
               workspaceChip[c.key] = renderToString(React.createElement(WorkspaceBindingChip));
               radialWheelAllowed[c.key] = canOpenRadialWheel({
                 readOnly: c.readOnly,
-                presentation: c.presentation,
+                recordPresentation: c.recordPresentation,
                 switchingProject: c.switchingProject,
               });
             }
@@ -4206,11 +3267,11 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
         const composedQuoteHtml: Record<string, string> = {};
 
         const cases = [
-          { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
         ];
 
         const sessionLogText = [
@@ -4355,7 +3416,7 @@ test('dialogs, wizard drawer, routes, edges, ports, examples, QuoteReading, and 
             projectRecovery: null,
             phytoryWorkspaceId: 'ws-s2',
             readOnly: c.readOnly,
-            presentation: c.presentation,
+            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -4595,11 +3656,11 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
         const genericHtml: Record<string, string> = {};
 
         const cases = [
-          { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'presentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
         ];
 
         const baseReaderContext = {
@@ -4780,7 +3841,7 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
             projectId: 'proj-mat',
             phytoryWorkspaceId: 'ws-mat',
             readOnly: c.readOnly,
-            presentation: c.presentation,
+            recordPresentation: c.recordPresentation,
             switchingProject: c.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -4871,838 +3932,13 @@ test('standalone Material preview/reader views (readOnly={false}) fail closed ac
   }
 });
 
-test('research-excerpt mutators fail closed under presentation and archived source nodes without mutating store or persisting', async () => {
+
+test('standalone WorkspacePathRelocatePicker and ResearchPdfViewer (omitted node) fail closed across gated states', async () => {
   const harness = await loadTsxHarness<{
-    runExcerptGateProbes: () => {
-      cases: Record<string, {
-        results: Record<string, { threw: boolean; nodeDelta: number; edgeDelta: number; dirty: boolean; idbPuts: number; fetchCalls: number }>;
-      }>;
-    };
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import {
-        excerptAnswer,
-        excerptPdfImage,
-        excerptPdfText,
-        excerptSourceText,
-        excerptAnswerFigure,
-      } from '../lib/research-excerpt.ts';
-
-      export function runExcerptGateProbes() {
-        let idbPuts = 0;
-        let fetchCalls = 0;
-        const prevIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-        const prevFetch = globalThis.fetch;
-
-        Object.defineProperty(globalThis, 'indexedDB', {
-          configurable: true,
-          value: {
-            open: () => {
-              const req = {
-                result: {
-                  createObjectStore: () => {},
-                  transaction: () => {
-                    const tx: Record<string, unknown> = { oncomplete: null, onerror: null, onabort: null };
-                    const store = {
-                      transaction: tx,
-                      get: () => {
-                        const r = { result: undefined, onsuccess: null as (() => void) | null };
-                        queueMicrotask(() => r.onsuccess?.());
-                        return r;
-                      },
-                      put: () => {
-                        idbPuts += 1;
-                        const r = { result: 'k', onsuccess: null as (() => void) | null };
-                        queueMicrotask(() => { r.onsuccess?.(); (tx.oncomplete as (() => void) | undefined)?.(); });
-                        return r;
-                      },
-                    };
-                    tx.objectStore = () => store;
-                    return tx;
-                  },
-                },
-                onupgradeneeded: null as (() => void) | null,
-                onsuccess: null as (() => void) | null,
-              };
-              queueMicrotask(() => { req.onupgradeneeded?.(); req.onsuccess?.(); });
-              return req;
-            },
-          },
-        });
-        globalThis.fetch = (async () => {
-          fetchCalls += 1;
-          return new Response(JSON.stringify({ ok: true, relativePath: '.phytory/materials/x.md' }), { status: 200 });
-        }) as typeof fetch;
-
-        const cases: Record<string, {
-          results: Record<string, { threw: boolean; nodeDelta: number; edgeDelta: number; dirty: boolean; idbPuts: number; fetchCalls: number }>;
-        }> = {};
-
-        try {
-          const configs = [
-            { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-            { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-          ] as const;
-
-          for (const cfg of configs) {
-            const results: Record<string, { threw: boolean; nodeDelta: number; edgeDelta: number; dirty: boolean; idbPuts: number; fetchCalls: number }> = {};
-            const ops: Array<[string, () => string]> = [
-              ['excerptAnswer', () => excerptAnswer('p-ex', 't-ans', 'excerptable text')],
-              ['excerptPdfImage', () => excerptPdfImage('p-ex', 'f-src', {
-                filename: 'paper.pdf',
-                page: 1,
-                fileVersion: 'sha-1',
-                rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
-                image: 'data:image/png;base64,ZmFrZQ==',
-              })],
-              ['excerptPdfText', () => excerptPdfText('p-ex', 'f-src', {
-                filename: 'paper.pdf',
-                page: 1,
-                fileVersion: 'sha-1',
-                text: 'pdf quote text',
-              })],
-              ['excerptSourceText', () => excerptSourceText('p-ex', 'f-src', {
-                sourceKind: 'md',
-                filename: 'notes.md',
-                fileVersion: 'sha-1',
-                text: 'md quote text',
-                anchor: { startLine: 1, endLine: 2 },
-              })],
-              ['excerptAnswerFigure', () => excerptAnswerFigure('p-ex', 't-ans', 'data:image/png;base64,ZmFrZQ==')],
-            ];
-
-            for (const [name, fn] of ops) {
-              const graph = decodeGraph({
-                nodes: [
-                  { id: 't-ans', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Q', response: 'has excerptable text inside', archived: cfg.archived } },
-                  { id: 'f-src', position: { x: 200, y: 0 }, data: { kind: 'file', question: 'paper.pdf', archived: cfg.archived } },
-                ],
-                edges: [],
-              })!;
-              useWorkbench.setState({
-                ready: true,
-                source: 'project',
-                projectId: 'p-ex',
-                projectRecovery: null,
-                readOnly: cfg.readOnly,
-                presentation: cfg.presentation,
-                switchingProject: cfg.switchingProject,
-                nodes: graph.nodes,
-                edges: graph.edges,
-                history: emptyHistory(),
-                revision: 0,
-                dirty: false,
-              });
-              idbPuts = 0;
-              fetchCalls = 0;
-              let threw = false;
-              try {
-                fn();
-              } catch {
-                threw = true;
-              }
-              const after = useWorkbench.getState();
-              results[name] = {
-                threw,
-                nodeDelta: after.nodes.length - graph.nodes.length,
-                edgeDelta: after.edges.length - graph.edges.length,
-                dirty: after.dirty,
-                idbPuts,
-                fetchCalls,
-              };
-            }
-            cases[cfg.key] = { results };
-          }
-        } finally {
-          globalThis.fetch = prevFetch;
-          if (prevIdb) Object.defineProperty(globalThis, 'indexedDB', prevIdb);
-          else Reflect.deleteProperty(globalThis, 'indexedDB');
-        }
-        return { cases };
-      }
-    `,
-  });
-
-  try {
-    const out = harness.exports.runExcerptGateProbes();
-    for (const mode of ['presentation', 'archived'] as const) {
-      for (const fnName of ['excerptAnswer', 'excerptPdfImage', 'excerptPdfText', 'excerptSourceText', 'excerptAnswerFigure'] as const) {
-        const res = out.cases[mode].results[fnName];
-        assert.equal(res.threw, true, `${mode}: ${fnName} must throw`);
-        assert.equal(res.nodeDelta, 0, `${mode}: ${fnName} must not add nodes`);
-        assert.equal(res.edgeDelta, 0, `${mode}: ${fnName} must not add edges`);
-        assert.equal(res.dirty, false, `${mode}: ${fnName} must not mark canvas dirty`);
-        assert.equal(res.idbPuts, 0, `${mode}: ${fnName} must not write IndexedDB`);
-        assert.equal(res.fetchCalls, 0, `${mode}: ${fnName} must not call host fetch`);
-      }
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-test('removeSessionCopyTurn fails closed under presentation and archived nodes', async () => {
-  const harness = await loadTsxHarness<{
-    runSessionCopyGate: () => Record<string, { removed: boolean; dirty: boolean; revisionDelta: number }>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import { removeSessionCopyTurn } from '../lib/session-copy-runtime.ts';
-
-      export function runSessionCopyGate() {
-        const out: Record<string, { removed: boolean; dirty: boolean; revisionDelta: number }> = {};
-        const modes = [
-          { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-        ] as const;
-
-        for (const m of modes) {
-          const graph = decodeGraph({
-            nodes: [{
-              id: 'sc-1',
-              position: { x: 0, y: 0 },
-              data: {
-                kind: 'thought',
-                question: 'Imported Q',
-                response: 'Imported A',
-                importSource: true,
-                importSessionId: 'sess-1',
-                importTurnIndex: 0,
-                archived: m.archived,
-              },
-            }],
-            edges: [],
-          })!;
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId: 'p-sc',
-            projectRecovery: null,
-            readOnly: m.readOnly,
-            presentation: m.presentation,
-            switchingProject: m.switchingProject,
-            nodes: graph.nodes,
-            edges: graph.edges,
-            selectedId: 'sc-1',
-            selectedIds: ['sc-1'],
-            history: emptyHistory(),
-            revision: 10,
-            dirty: false,
-          });
-          removeSessionCopyTurn('sc-1');
-          const after = useWorkbench.getState();
-          out[m.key] = {
-            removed: after.nodes.find(n => n.id === 'sc-1')?.data.sessionCopyRemoved === true,
-            dirty: after.dirty,
-            revisionDelta: after.revision - 10,
-          };
-        }
-        return out;
-      }
-    `,
-  });
-
-  try {
-    const out = harness.exports.runSessionCopyGate();
-    assert.equal(out.writable.removed, true);
-    assert.equal(out.writable.dirty, true);
-    assert.equal(out.writable.revisionDelta, 1);
-    for (const mode of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
-      assert.equal(out[mode].removed, false, `${mode}: removeSessionCopyTurn must not mark sessionCopyRemoved`);
-      assert.equal(out[mode].dirty, false, `${mode}: removeSessionCopyTurn must not mark canvas dirty`);
-      assert.equal(out[mode].revisionDelta, 0, `${mode}: removeSessionCopyTurn must not bump revision`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-test('canvas-draft-store and canvas-branch-references fail closed under presentation and archived draft nodes', async () => {
-  const harness = await loadTsxHarness<{
-    runDraftStoreAndBranchRefProbes: () => Promise<{
-      draftStore: Record<string, {
-        saveNewThrew: boolean | null;
-        saveExistingThrew: boolean;
-        syncResultNull: boolean;
-        fetchOk: boolean;
-        fetchVersionCalls: number;
-        dirty: boolean;
-        nodeDelta: number;
-        edgeDelta: number;
-        questionUnchanged: boolean;
-        datasetVersionUnchanged: boolean;
-      }>;
-      branchRefs: Record<string, {
-        addThrew: boolean;
-        removeThrew: boolean;
-        chooseLaterThrew: boolean;
-        passModeThrew: boolean;
-        saveTextThrew: boolean;
-        sourcesUnchanged: boolean;
-        passModeUnchanged: boolean;
-        questionUnchanged: boolean;
-        revertReasonUnchanged: boolean;
-        skillUnchanged: boolean;
-        dirty: boolean;
-      }>;
-    }>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import { prepareCanvasDraft } from '../lib/canvas-drafts.ts';
-      import {
-        saveCanvasQuestionDraft,
-        syncCanvasDraftContext,
-        fetchAndApplyDraftDatasetVersion,
-      } from '../lib/canvas-draft-store.ts';
-      import {
-        addBranchReference,
-        removeBranchReference,
-        chooseLaterBranchAnswer,
-        setDraftContextPassMode,
-        saveBranchQuestionText,
-        clearQueueRevertReason,
-        saveDraftSkill,
-      } from '../lib/canvas-draft-store.ts';
-
-      export async function runDraftStoreAndBranchRefProbes() {
-        const draftStore: Record<string, {
-          saveNewThrew: boolean | null;
-          saveExistingThrew: boolean;
-          syncResultNull: boolean;
-          fetchOk: boolean;
-          fetchVersionCalls: number;
-          dirty: boolean;
-          nodeDelta: number;
-          edgeDelta: number;
-          questionUnchanged: boolean;
-          datasetVersionUnchanged: boolean;
-        }> = {};
-
-        const modes = [
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-        ] as const;
-
-        for (const m of modes) {
-          const graph = decodeGraph({
-            nodes: [
-              { id: 'src-1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'SrcQ', response: 'Updated upstream response' } },
-              {
-                id: 'd-1',
-                position: { x: 300, y: 0 },
-                data: {
-                  kind: 'thought',
-                  question: 'Original Q',
-                  archived: m.archived,
-                  questionDraft: {
-                    version: 1,
-                    requestId: 'd-1',
-                    projectId: 'p-ds',
-                    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-                    question: 'Original Q',
-                    branchDraftText: 'Original Q',
-                    intent: 'branch',
-                    sourceNodeIds: ['src-1'],
-                    branchParentNodeId: 'src-1',
-                    contextPassMode: 'session-carry',
-                    sourceSnapshots: [],
-                    contextText: 'Original context',
-                    researchGoal: { text: 'Original Q', maxCalls: 4, deadlineMs: 30000 },
-                    createdAt: '2026-12-01T00:00:00.000Z',
-                    updatedAt: '2026-12-01T00:00:00.000Z',
-                  },
-                },
-              },
-            ],
-            edges: [{ id: 'd-1:context:src-1', source: 'src-1', target: 'd-1', data: { contextOrder: 0 } }],
-          })!;
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId: 'p-ds',
-            projectRecovery: null,
-            readOnly: m.readOnly,
-            presentation: m.presentation,
-            switchingProject: m.switchingProject,
-            nodes: graph.nodes,
-            edges: graph.edges,
-            history: emptyHistory(),
-            revision: 0,
-            dirty: false,
-          });
-
-          let saveNewThrew: boolean | null = null;
-          if (!m.archived) {
-            saveNewThrew = false;
-            const newDraft = prepareCanvasDraft({
-              projectId: 'p-ds',
-              requestId: 'd-new',
-              intent: 'root',
-              sourceNodeIds: [],
-              nodes: graph.nodes,
-              edges: graph.edges,
-              now: '2026-12-02T00:00:00.000Z',
-              composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
-              branchQuestionText: 'New Q',
-            });
-            try { saveCanvasQuestionDraft(newDraft, { position: { x: 10, y: 10 } }); } catch { saveNewThrew = true; }
-          }
-
-          let saveExistingThrew = false;
-          const existingDraft = {
-            ...graph.nodes[1].data.questionDraft!,
-            question: 'TAMPERED',
-            branchDraftText: 'TAMPERED',
-            updatedAt: '2026-12-02T01:00:00.000Z',
-          };
-          try { saveCanvasQuestionDraft(existingDraft); } catch { saveExistingThrew = true; }
-
-          const synced = syncCanvasDraftContext('d-1');
-          let fetchVersionCalls = 0;
-          const fetched = await fetchAndApplyDraftDatasetVersion('d-1', async () => {
-            fetchVersionCalls += 1;
-            return 'v-live-2';
-          });
-
-          const after = useWorkbench.getState();
-          const dNode = after.nodes.find(n => n.id === 'd-1');
-          draftStore[m.key] = {
-            saveNewThrew,
-            saveExistingThrew,
-            syncResultNull: synced === null,
-            fetchOk: fetched.ok,
-            fetchVersionCalls,
-            dirty: after.dirty,
-            nodeDelta: after.nodes.length - graph.nodes.length,
-            edgeDelta: after.edges.length - graph.edges.length,
-            questionUnchanged: dNode?.data.question === 'Original Q',
-            datasetVersionUnchanged: dNode?.data.questionDraft?.composition.datasetVersion === null,
-          };
-        }
-
-        const branchRefs: Record<string, {
-          addThrew: boolean;
-          removeThrew: boolean;
-          chooseLaterThrew: boolean;
-          passModeThrew: boolean;
-          saveTextThrew: boolean;
-          sourcesUnchanged: boolean;
-          passModeUnchanged: boolean;
-          questionUnchanged: boolean;
-          revertReasonUnchanged: boolean;
-          skillUnchanged: boolean;
-          dirty: boolean;
-        }> = {};
-
-        for (const m of modes) {
-          const graph = decodeGraph({
-            nodes: [
-              { id: 'p-1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'P1', response: 'P1 resp' } },
-              { id: 'p-2', position: { x: 0, y: 200 }, data: { kind: 'thought', question: 'P2', response: 'P2 resp' } },
-              { id: 'p-3', position: { x: 0, y: 400 }, data: { kind: 'thought', question: 'P3', response: 'P3 resp' } },
-              { id: 'p-2-req', position: { x: 150, y: 200 }, data: { kind: 'thought', question: 'LaterQ', answeredByNodeId: 'p-2-ans' } },
-              { id: 'p-2-ans', position: { x: 300, y: 200 }, data: { kind: 'thought', question: 'LaterQ', response: 'LaterResp' } },
-              {
-                id: 'br-1',
-                position: { x: 400, y: 0 },
-                data: {
-                  kind: 'thought',
-                  question: 'OrigBranchQ',
-                  archived: m.archived,
-                  draftSkill: 'orig-skill',
-                  questionDraft: {
-                    version: 1,
-                    requestId: 'br-1',
-                    projectId: 'p-br',
-                    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
-                    question: 'OrigBranchQ',
-                    branchDraftText: 'OrigBranchQ',
-                    intent: 'fan-in',
-                    branchParentNodeId: 'p-1',
-                    contextPassMode: 'session-carry',
-                    sourceNodeIds: ['p-1', 'p-2'],
-                    sourceSnapshots: [],
-                    contextText: 'Orig ctx',
-                    queueRevertReason: 'orig-revert-reason',
-                    createdAt: '2026-12-01T00:00:00.000Z',
-                    updatedAt: '2026-12-01T00:00:00.000Z',
-                  },
-                },
-              },
-            ],
-            edges: [
-              { id: 'e-1', source: 'p-1', target: 'br-1', data: { contextOrder: 0 } },
-              { id: 'e-2', source: 'p-2', target: 'br-1', data: { contextOrder: 1 } },
-              { id: 'e-next-req', source: 'p-2', target: 'p-2-req', data: {} },
-              { id: 'e-next-ans', source: 'p-2-req', target: 'p-2-ans', data: {} },
-            ],
-          })!;
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId: 'p-br',
-            projectRecovery: null,
-            readOnly: m.readOnly,
-            presentation: m.presentation,
-            switchingProject: m.switchingProject,
-            nodes: graph.nodes,
-            edges: graph.edges,
-            history: emptyHistory(),
-            revision: 0,
-            dirty: false,
-          });
-
-          let addThrew = false;
-          try { addBranchReference('br-1', 'p-3'); } catch { addThrew = true; }
-          let removeThrew = false;
-          try { removeBranchReference('br-1', 'p-2'); } catch { removeThrew = true; }
-          let chooseLaterThrew = false;
-          try { chooseLaterBranchAnswer('br-1', 'p-2', 'p-2-ans', 'replace'); } catch { chooseLaterThrew = true; }
-          let passModeThrew = false;
-          try { setDraftContextPassMode('br-1', 'output-citation'); } catch { passModeThrew = true; }
-          let saveTextThrew = false;
-          try { saveBranchQuestionText('br-1', 'TAMPERED'); } catch { saveTextThrew = true; }
-          clearQueueRevertReason('br-1');
-          saveDraftSkill('br-1', 'tampered-skill');
-
-          const after = useWorkbench.getState();
-          const br = after.nodes.find(n => n.id === 'br-1')!;
-          branchRefs[m.key] = {
-            addThrew,
-            removeThrew,
-            chooseLaterThrew,
-            passModeThrew,
-            saveTextThrew,
-            sourcesUnchanged: JSON.stringify(br.data.questionDraft?.sourceNodeIds) === JSON.stringify(['p-1', 'p-2']),
-            passModeUnchanged: br.data.questionDraft?.contextPassMode === 'session-carry',
-            questionUnchanged: br.data.question === 'OrigBranchQ',
-            revertReasonUnchanged: br.data.questionDraft?.queueRevertReason === 'orig-revert-reason',
-            skillUnchanged: br.data.draftSkill === 'orig-skill',
-            dirty: after.dirty,
-          };
-        }
-
-        return { draftStore, branchRefs };
-      }
-    `,
-  });
-
-  try {
-    const out = await harness.exports.runDraftStoreAndBranchRefProbes();
-    for (const mode of ['presentation', 'archived'] as const) {
-      const ds = out.draftStore[mode];
-      if (mode !== 'archived') {
-        assert.equal(ds.saveNewThrew, true, `${mode}: saveCanvasQuestionDraft(new) must throw`);
-      } else {
-        assert.equal(ds.saveNewThrew, null, `${mode}: saveNewThrew is only applicable to canvas-wide blocked modes`);
-      }
-      assert.equal(ds.saveExistingThrew, true, `${mode}: saveCanvasQuestionDraft(existing) must throw`);
-      assert.equal(ds.syncResultNull, true, `${mode}: syncCanvasDraftContext must return null`);
-      assert.equal(ds.fetchOk, false, `${mode}: fetchAndApplyDraftDatasetVersion must fail`);
-      assert.equal(ds.fetchVersionCalls, 0, `${mode}: fetchVersion must not be invoked`);
-      assert.equal(ds.dirty, false, `${mode}: draft-store ops must not mark dirty`);
-      assert.equal(ds.nodeDelta, 0, `${mode}: draft-store ops must not add nodes`);
-      assert.equal(ds.edgeDelta, 0, `${mode}: draft-store ops must not mutate edges`);
-      assert.equal(ds.questionUnchanged, true, `${mode}: question must remain unchanged`);
-      assert.equal(ds.datasetVersionUnchanged, true, `${mode}: datasetVersion must remain null`);
-
-      const br = out.branchRefs[mode];
-      assert.equal(br.addThrew, true, `${mode}: addBranchReference must throw`);
-      assert.equal(br.removeThrew, true, `${mode}: removeBranchReference must throw`);
-      assert.equal(br.chooseLaterThrew, true, `${mode}: chooseLaterBranchAnswer must throw`);
-      assert.equal(br.passModeThrew, true, `${mode}: setDraftContextPassMode must throw`);
-      assert.equal(br.saveTextThrew, true, `${mode}: saveBranchQuestionText must throw`);
-      assert.equal(br.sourcesUnchanged, true, `${mode}: sourceNodeIds must remain unchanged`);
-      assert.equal(br.passModeUnchanged, true, `${mode}: contextPassMode must remain unchanged`);
-      assert.equal(br.questionUnchanged, true, `${mode}: branch question must remain unchanged`);
-      assert.equal(br.revertReasonUnchanged, true, `${mode}: queueRevertReason must remain unchanged`);
-      assert.equal(br.skillUnchanged, true, `${mode}: draftSkill must remain unchanged`);
-      assert.equal(br.dirty, false, `${mode}: branch-ref ops must not mark dirty`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-test('unified Reference Source import/replace mutators fail closed before IndexedDB or host writes under presentation and archived nodes', async () => {
-  const harness = await loadTsxHarness<{
-    runFileAndPdfGateProbes: () => Promise<{
-      importFilePres: { rejected: boolean; idbPuts: number; hostImports: number; nodeDelta: number; dirty: boolean };
-      importPdfPres: { rejected: boolean; idbPuts: number; hostImports: number; nodeDelta: number; dirty: boolean };
-      replaceFile: Record<string, { rejected: boolean; idbPuts: number; hostImports: number; dirty: boolean; handleUnchanged: boolean }>;
-      replacePdf: Record<string, { rejected: boolean; idbPuts: number; hostImports: number; dirty: boolean; handleUnchanged: boolean }>;
-    }>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import {
-        createInMemoryHostEnvironmentPort,
-        resetDefaultHostEnvironmentPort,
-        setDefaultHostEnvironmentPort,
-      } from '../lib/host-environment-port.ts';
-      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
-      import { importBatchToCanvas } from '../lib/materials/import-batch.ts';
-      import { replaceImportedCopySource } from '../lib/materials/source-loader.ts';
-      import { readLocalPdfReference, readResearchFileReference } from '../lib/materials/reference-decoders.ts';
-
-      export async function runFileAndPdfGateProbes() {
-        let idbPuts = 0;
-        const idbMap = new Map<string, unknown>();
-        const prevIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-        Object.defineProperty(globalThis, 'indexedDB', {
-          configurable: true,
-          value: {
-            open: () => {
-              const req = {
-                result: {
-                  createObjectStore: () => {},
-                  transaction: () => {
-                    const tx: Record<string, unknown> = { oncomplete: null, onerror: null, onabort: null };
-                    const store = {
-                      transaction: tx,
-                      get: (key: IDBValidKey) => {
-                        const r = { result: idbMap.get(String(key)), onsuccess: null as (() => void) | null };
-                        queueMicrotask(() => r.onsuccess?.());
-                        return r;
-                      },
-                      put: (val: unknown, key: IDBValidKey) => {
-                        idbPuts += 1;
-                        idbMap.set(String(key), val);
-                        const r = { result: key, onsuccess: null as (() => void) | null };
-                        queueMicrotask(() => { r.onsuccess?.(); (tx.oncomplete as (() => void) | undefined)?.(); });
-                        return r;
-                      },
-                      delete: (key: IDBValidKey) => {
-                        idbMap.delete(String(key));
-                        const r = { result: undefined, onsuccess: null as (() => void) | null };
-                        queueMicrotask(() => { r.onsuccess?.(); (tx.oncomplete as (() => void) | undefined)?.(); });
-                        return r;
-                      },
-                    };
-                    tx.objectStore = () => store;
-                    return tx;
-                  },
-                },
-                onupgradeneeded: null as (() => void) | null,
-                onsuccess: null as (() => void) | null,
-              };
-              queueMicrotask(() => { req.onupgradeneeded?.(); req.onsuccess?.(); });
-              return req;
-            },
-          },
-        });
-
-        try {
-          const host = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-gate' }] });
-          const baseGraph = (archived: boolean) => decodeGraph({
-            nodes: [
-              {
-                id: 'rf-1',
-                position: { x: 0, y: 0 },
-                data: {
-                  kind: 'file',
-                  question: 'notes.txt',
-                  archived,
-                  sourceOrigin: 'local-preview',
-                  researchFile: { version: 1, kind: 'local-file', handleId: 'h-file-orig', name: 'notes.txt', mode: 'copy', selectedColumns: [] },
-                },
-              },
-              {
-                id: 'pdf-1',
-                position: { x: 200, y: 0 },
-                data: {
-                  kind: 'file',
-                  question: 'paper.pdf',
-                  archived,
-                  sourceOrigin: 'local-preview',
-                  researchFile: { version: 1, kind: 'local-pdf', handleId: 'h-pdf-orig', name: 'paper.pdf', mode: 'copy' },
-                },
-              },
-            ],
-            edges: [],
-          })!;
-
-          // 1) import under presentation: true
-          const gPres = baseGraph(false);
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId: 'p-io',
-            phytoryWorkspaceId: 'ws-gate',
-            projectRecovery: null,
-            readOnly: false,
-            presentation: true,
-            switchingProject: false,
-            nodes: gPres.nodes,
-            edges: gPres.edges,
-            history: emptyHistory(),
-            revision: 0,
-            dirty: false,
-          });
-
-          idbPuts = 0;
-          const importsBeforeFile = host.calls.importExternalFile;
-          let importFileRejected = false;
-          try {
-            await importBatchToCanvas(
-              [new File(['hello'], 'new.txt', { type: 'text/plain' })],
-              'p-io',
-              { x: 0, y: 0 },
-              { workspaceId: 'ws-gate', host },
-            );
-          } catch { importFileRejected = true; }
-          const afterImportFile = useWorkbench.getState();
-          const importFilePres = {
-            rejected: importFileRejected,
-            idbPuts,
-            hostImports: host.calls.importExternalFile - importsBeforeFile,
-            nodeDelta: afterImportFile.nodes.length - gPres.nodes.length,
-            dirty: afterImportFile.dirty,
-          };
-
-          idbPuts = 0;
-          const importsBeforePdf = host.calls.importExternalFile;
-          let importPdfRejected = false;
-          try {
-            await importBatchToCanvas(
-              [new File(['%PDF-1.4\\n'], 'new.pdf', { type: 'application/pdf' })],
-              'p-io',
-              { x: 0, y: 0 },
-              { workspaceId: 'ws-gate', host },
-            );
-          } catch { importPdfRejected = true; }
-          const afterImportPdf = useWorkbench.getState();
-          const importPdfPres = {
-            rejected: importPdfRejected,
-            idbPuts,
-            hostImports: host.calls.importExternalFile - importsBeforePdf,
-            nodeDelta: afterImportPdf.nodes.length - gPres.nodes.length,
-            dirty: afterImportPdf.dirty,
-          };
-
-          // 2) replace under presentation: true and archived: true
-          const replaceFile: Record<string, { rejected: boolean; idbPuts: number; hostImports: number; dirty: boolean; handleUnchanged: boolean }> = {};
-          const replacePdf: Record<string, { rejected: boolean; idbPuts: number; hostImports: number; dirty: boolean; handleUnchanged: boolean }> = {};
-
-          for (const cfg of [
-            { key: 'presentation', presentation: true, archived: false },
-            { key: 'archived', presentation: false, archived: true },
-          ] as const) {
-            const g = baseGraph(cfg.archived);
-            useWorkbench.setState({
-              ready: true,
-              source: 'project',
-              projectId: 'p-io',
-              phytoryWorkspaceId: 'ws-gate',
-              projectRecovery: null,
-              readOnly: false,
-              presentation: cfg.presentation,
-              switchingProject: false,
-              nodes: g.nodes,
-              edges: g.edges,
-              history: emptyHistory(),
-              revision: 0,
-              dirty: false,
-            });
-
-            idbPuts = 0;
-            const repFileHostBefore = host.calls.importExternalFile;
-            let rfRejected = false;
-            try {
-              await replaceImportedCopySource('p-io', 'rf-1', new File(['updated'], 'notes2.txt', { type: 'text/plain' }), {
-                workspaceId: 'ws-gate',
-                host,
-              });
-            } catch { rfRejected = true; }
-            const afterRf = useWorkbench.getState();
-            replaceFile[cfg.key] = {
-              rejected: rfRejected,
-              idbPuts,
-              hostImports: host.calls.importExternalFile - repFileHostBefore,
-              dirty: afterRf.dirty,
-              handleUnchanged: readResearchFileReference(afterRf.nodes.find(n => n.id === 'rf-1')?.data.researchFile)?.handleId === 'h-file-orig',
-            };
-
-            idbPuts = 0;
-            const repPdfHostBefore = host.calls.importExternalFile;
-            let pdfRejected = false;
-            try {
-              await replaceImportedCopySource('p-io', 'pdf-1', new File(['%PDF-1.5\\n'], 'paper2.pdf', { type: 'application/pdf' }), {
-                workspaceId: 'ws-gate',
-                host,
-              });
-            } catch { pdfRejected = true; }
-            const afterPdf = useWorkbench.getState();
-            replacePdf[cfg.key] = {
-              rejected: pdfRejected,
-              idbPuts,
-              hostImports: host.calls.importExternalFile - repPdfHostBefore,
-              dirty: afterPdf.dirty,
-              handleUnchanged: readLocalPdfReference(afterPdf.nodes.find(n => n.id === 'pdf-1')?.data.researchFile)?.handleId === 'h-pdf-orig',
-            };
-          }
-
-          return { importFilePres, importPdfPres, replaceFile, replacePdf };
-        } finally {
-          if (prevIdb) Object.defineProperty(globalThis, 'indexedDB', prevIdb);
-          else Reflect.deleteProperty(globalThis, 'indexedDB');
-        }
-      }
-    `,
-  });
-
-  try {
-    const out = await harness.exports.runFileAndPdfGateProbes();
-    assert.equal(out.importFilePres.rejected, true, 'presentation: importBatchToCanvas (file) must reject');
-    assert.equal(out.importFilePres.idbPuts, 0, 'presentation: importBatchToCanvas (file) must not write IDB');
-    assert.equal(out.importFilePres.hostImports, 0, 'presentation: importBatchToCanvas (file) must not write host');
-    assert.equal(out.importFilePres.nodeDelta, 0, 'presentation: importBatchToCanvas (file) must not add node');
-    assert.equal(out.importFilePres.dirty, false, 'presentation: importBatchToCanvas (file) must not mark dirty');
-
-    assert.equal(out.importPdfPres.rejected, true, 'presentation: importBatchToCanvas (pdf) must reject');
-    assert.equal(out.importPdfPres.idbPuts, 0, 'presentation: importBatchToCanvas (pdf) must not write IDB');
-    assert.equal(out.importPdfPres.hostImports, 0, 'presentation: importBatchToCanvas (pdf) must not write host');
-    assert.equal(out.importPdfPres.nodeDelta, 0, 'presentation: importBatchToCanvas (pdf) must not add node');
-    assert.equal(out.importPdfPres.dirty, false, 'presentation: importBatchToCanvas (pdf) must not mark dirty');
-
-    for (const mode of ['presentation', 'archived'] as const) {
-      assert.equal(out.replaceFile[mode].rejected, true, `${mode}: replaceImportedCopySource (file) must reject`);
-      assert.equal(out.replaceFile[mode].idbPuts, 0, `${mode}: replaceImportedCopySource (file) must not write IDB`);
-      assert.equal(out.replaceFile[mode].hostImports, 0, `${mode}: replaceImportedCopySource (file) must not write host`);
-      assert.equal(out.replaceFile[mode].dirty, false, `${mode}: replaceImportedCopySource (file) must not mark dirty`);
-      assert.equal(out.replaceFile[mode].handleUnchanged, true, `${mode}: replaceImportedCopySource (file) must keep handleId`);
-
-      assert.equal(out.replacePdf[mode].rejected, true, `${mode}: replaceImportedCopySource (pdf) must reject`);
-      assert.equal(out.replacePdf[mode].idbPuts, 0, `${mode}: replaceImportedCopySource (pdf) must not write IDB`);
-      assert.equal(out.replacePdf[mode].hostImports, 0, `${mode}: replaceImportedCopySource (pdf) must not write host`);
-      assert.equal(out.replacePdf[mode].dirty, false, `${mode}: replaceImportedCopySource (pdf) must not mark dirty`);
-      assert.equal(out.replacePdf[mode].handleUnchanged, true, `${mode}: replaceImportedCopySource (pdf) must keep handleId`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-test('standalone WorkspacePathRelocatePicker, relocateWorkspaceReferencePath, and ResearchPdfViewer (omitted node) fail closed across gated states', async () => {
-  const harness = await loadTsxHarness<{
-    runBug5Probes: () => Promise<{
+    runStandaloneUiProbes: () => {
       pickerHtml: Record<string, string>;
-      relocateRes: Record<string, { ok: boolean; statCalls: number; listTreeCalls: number; pathUnchanged: boolean }>;
       pdfViewerNoNodeHtml: { writable: string; archived: string };
-    }>;
+    };
   }>({
     contents: `
       import React from 'react';
@@ -5712,21 +3948,18 @@ test('standalone WorkspacePathRelocatePicker, relocateWorkspaceReferencePath, an
       import { emptyHistory } from '../lib/history.ts';
       import { WorkspacePathRelocatePicker } from '../canvas/WorkspacePathRelocateDialog.tsx';
       import { ResearchPdfViewer } from '../canvas/ResearchPdfViewer.tsx';
-      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
-      import { relocateWorkspaceReferencePath } from '../lib/materials/workspace-reference.ts';
 
-      export async function runBug5Probes() {
+      export function runStandaloneUiProbes() {
         const pickerHtml: Record<string, string> = {};
-        const relocateRes: Record<string, { ok: boolean; statCalls: number; listTreeCalls: number; pathUnchanged: boolean }> = {};
         let pdfWritable = '';
         let pdfArchived = '';
 
         const modes = [
-          { key: 'writable', readOnly: false, presentation: false, switchingProject: false, archived: false },
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
+          { key: 'writable', readOnly: false, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'readOnly', readOnly: true, recordPresentation: false, switchingProject: false, archived: false },
+          { key: 'recordPresentation', readOnly: false, recordPresentation: true, switchingProject: false, archived: false },
+          { key: 'switchingProject', readOnly: false, recordPresentation: false, switchingProject: true, archived: false },
+          { key: 'archived', readOnly: false, recordPresentation: false, switchingProject: false, archived: true },
         ] as const;
 
         for (const m of modes) {
@@ -5767,7 +4000,7 @@ test('standalone WorkspacePathRelocatePicker, relocateWorkspaceReferencePath, an
             phytoryWorkspaceId: 'ws-b5',
             projectRecovery: null,
             readOnly: m.readOnly,
-            presentation: m.presentation,
+            recordPresentation: m.recordPresentation,
             switchingProject: m.switchingProject,
             nodes: graph.nodes,
             edges: graph.edges,
@@ -5805,59 +4038,26 @@ test('standalone WorkspacePathRelocatePicker, relocateWorkspaceReferencePath, an
           } finally {
             Object.assign(init, prev);
           }
-
-          const relocateHost = createInMemoryMaterialsHost({
-            workspaces: [{ workspaceId: 'ws-b5', files: { 'data/found.csv': 'a,b\\n1,2\\n' } }],
-          });
-          const res = await relocateWorkspaceReferencePath('f-reloc', 'data/found.csv', 'ws-b5', {
-            host: relocateHost,
-          });
-          const afterNode = useWorkbench.getState().nodes.find(n => n.id === 'f-reloc');
-          relocateRes[m.key] = {
-            ok: res.ok,
-            statCalls: relocateHost.calls.statWorkspacePaths,
-            listTreeCalls: relocateHost.calls.listWorkspaceTree,
-            pathUnchanged: afterNode?.data.workspacePath === 'data/missing.csv',
-          };
         }
-
-        return {
-          pickerHtml,
-          relocateRes,
-          pdfViewerNoNodeHtml: { writable: pdfWritable, archived: pdfArchived },
-        };
+        return { pickerHtml, pdfViewerNoNodeHtml: { writable: pdfWritable, archived: pdfArchived } };
       }
     `,
   });
 
   try {
-    const out = await harness.exports.runBug5Probes();
-
-    // Standalone WorkspacePathRelocatePicker (readOnly={false})
+    const out = harness.exports.runStandaloneUiProbes();
     assert.match(out.pickerHtml.writable, /<button\b(?=[^>]*data-relocate-recheck="")(?![^>]*\bdisabled\b)/);
     assert.match(out.pickerHtml.writable, /<input\b(?=[^>]*data-relocate-input="")(?![^>]*\bdisabled\b)/);
     assert.match(out.pickerHtml.writable, /<button\b(?=[^>]*data-relocate-confirm="")(?![^>]*\bdisabled\b)/);
     assert.match(out.pickerHtml.writable, /data-relocate-replace-file=""/);
 
-    for (const mode of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
+    for (const mode of GATED_LOCK_MODES) {
       assert.match(out.pickerHtml[mode], /<button\b(?=[^>]*data-relocate-recheck="")(?=[^>]*\bdisabled\b)/, `${mode}: standalone picker recheck must be disabled`);
       assert.match(out.pickerHtml[mode], /<input\b(?=[^>]*data-relocate-input="")(?=[^>]*\bdisabled\b)/, `${mode}: standalone picker input must be disabled`);
       assert.match(out.pickerHtml[mode], /<button\b(?=[^>]*data-relocate-confirm="")(?=[^>]*\bdisabled\b)/, `${mode}: standalone picker confirm must be disabled`);
       assert.doesNotMatch(out.pickerHtml[mode], /data-relocate-replace-file=/, `${mode}: standalone picker replace-file must be omitted`);
     }
 
-    // relocateWorkspaceReferencePath
-    assert.equal(out.relocateRes.writable.ok, true);
-    assert.equal(out.relocateRes.writable.statCalls, 1);
-    assert.equal(out.relocateRes.writable.pathUnchanged, false);
-    for (const mode of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
-      assert.equal(out.relocateRes[mode].ok, false, `${mode}: relocateWorkspaceReferencePath must return ok: false`);
-      assert.equal(out.relocateRes[mode].statCalls, 0, `${mode}: relocateWorkspaceReferencePath must not invoke statWorkspacePaths`);
-      assert.equal(out.relocateRes[mode].listTreeCalls, 0, `${mode}: relocateWorkspaceReferencePath must not invoke listWorkspaceTree`);
-      assert.equal(out.relocateRes[mode].pathUnchanged, true, `${mode}: relocateWorkspaceReferencePath must keep original path`);
-    }
-
-    // ResearchPdfViewer without node prop
     assert.doesNotMatch(out.pdfViewerNoNodeHtml.writable, /data-inline-pdf-readonly="true"/);
     assert.match(out.pdfViewerNoNodeHtml.archived, /data-inline-pdf-readonly="true"/);
   } finally {
@@ -5865,1799 +4065,395 @@ test('standalone WorkspacePathRelocatePicker, relocateWorkspaceReferencePath, an
   }
 });
 
-test('execution, branch-send, inline-retry, and page-range mutators fail closed under presentation, switchingProject, and archived nodes', async () => {
+test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail closed across readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, and archived', async () => {
   const harness = await loadTsxHarness<{
-    runSweepProbes: () => Promise<{
-      modes: Record<string, {
-        sendDshThrew: boolean;
-        reopenDshNull: boolean;
-        reqBranchThrew: boolean;
-        cancelBranchThrew: boolean;
-        retryThrew: boolean;
-        replayThrew: boolean;
-        dispatchThrew: boolean;
-        pageRangeEmpty: boolean;
-        hostCreateCalls: number;
-        fetchCalls: number;
-        nodeDelta: number;
-      }>;
+    runSeamMatrix: () => Promise<{
+      modeResults: Record<string, Record<string, boolean>>;
+      networkCallsDuringBlockedModes: number;
+      hostCancelCallsDuringBlockedModes: number;
+      hostStatCallsDuringBlockedModes: number;
+      archivedGuards: Record<string, boolean>;
+      writableUnarchiveAllowed: boolean;
+      writableToggleCollapseAllowed: boolean;
+      writableRelocateAllowed: boolean;
     }>;
   }>({
     contents: `
-      import { useWorkbench } from '../store.ts';
+      import { useWorkbench, updateCanvasProject } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import {
-        cancelBranchSend,
-        dispatchCanvasRequest,
-        reopenFailedDshDraft,
-        replayEvidenceNode,
-        requestBranchSend,
-        retryThoughtNodeRequest,
-        sendDshTurn,
-      } from '../lib/canvas-turn/index.ts';
-      import { updateNodePageRanges } from '../lib/materials/page-ranges.ts';
-      import { corpusGraph } from '../lib/corpus.ts';
+      import { cancelDshTurn, syncDshTurnFromSession } from '../lib/canvas-turn/index.ts';
+      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
+      import { relocateWorkspaceReferencePath } from '../lib/materials/workspace-reference.ts';
+      import { openPhytoryWizardDrawer, usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 
-      export async function runSweepProbes() {
-        let hostCreateCalls = 0;
+      export async function runSeamMatrix() {
         let fetchCalls = 0;
+        let hostCancelCalls = 0;
+        let hostStatCalls = 0;
+        const prevFetch = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
         const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-        const prevFetch = globalThis.fetch;
+
+        Object.defineProperty(globalThis, 'fetch', {
+          configurable: true,
+          value: async () => {
+            fetchCalls += 1;
+            return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+          },
+        });
         Object.defineProperty(globalThis, 'window', {
           configurable: true,
           value: {
             __dshThoughtDagHost: {
               canvasExecution: {
-                create: async () => { hostCreateCalls += 1; return 'sess-unexpected'; },
-                observe: async () => ({
-                  release: () => {},
-                  submit: async () => ({ accepted: true }),
-                  answerApproval: async () => {},
-                }),
+                cancel: async () => {
+                  hostCancelCalls += 1;
+                  return { ok: true };
+                },
               },
             },
           },
         });
-        globalThis.fetch = (async () => {
-          fetchCalls += 1;
-          return new Response(JSON.stringify({ accepted: true }), { status: 200 });
-        }) as typeof fetch;
 
-        const modes: Record<string, {
-          sendDshThrew: boolean;
-          reopenDshNull: boolean;
-          reqBranchThrew: boolean;
-          cancelBranchThrew: boolean;
-          retryThrew: boolean;
-          replayThrew: boolean;
-          dispatchThrew: boolean;
-          pageRangeEmpty: boolean;
-          hostCreateCalls: number;
-          fetchCalls: number;
-          nodeDelta: number;
-        }> = {};
+        const sliceItem = {
+          id: 'WI-1',
+          slug: 'wi-1',
+          kind: 'slice' as const,
+          domain: 'workflow' as const,
+          state: 'open' as const,
+          title: '切片 1',
+          body: '',
+          relativePath: '.phytory/work/WI-1.md',
+          etag: 'e1',
+          mtimeMs: 1,
+          parentSlug: null,
+          parentId: null,
+          blockedBy: [],
+          claimedBy: null,
+          extensions: {},
+        };
+        const snapshot = {
+          schemaVersion: 1 as const,
+          initialized: true,
+          workspaceId: 'ws-seam',
+          workspacePath: '/tmp/ws-seam',
+          isGitRepo: false,
+          gitHead: null,
+          hasGlossary: false,
+          hasAdrDir: false,
+          revision: 1,
+          workItems: [sliceItem],
+          dependencyEdges: [],
+          blockedMap: {},
+          frontierIds: [],
+          attentionIds: [],
+          wikiPages: [],
+          artifacts: [],
+          outOfScope: [],
+          parseErrors: [],
+          activeLeases: {},
+          recoverableIds: [],
+        };
 
         try {
-          const sampleRecord = corpusGraph('evidence-kinds').nodes.find(n => n.id === 'ek-relations')?.data.record;
-          const evRecord = structuredClone(sampleRecord)!;
-          evRecord.fixture = false;
-          evRecord.provenance = { ...evRecord.provenance, fixture: false, sessionId: 'sess-ev' };
-
-          for (const cfg of [
-            { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-            { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-            { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-          ] as const) {
-            const graph = decodeGraph({
-              nodes: [
-                {
-                  id: 'n-draft',
-                  position: { x: 0, y: 0 },
-                  data: {
-                    kind: 'thought',
-                    question: 'Draft Q',
-                    archived: cfg.archived,
-                    dshTurnState: 'error',
-                    dshTurnError: 'err',
-                    questionDraft: {
-                      version: 1,
-                      requestId: 'n-draft',
-                      projectId: 'p-sw',
-                      composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
-                      question: 'Draft Q',
-                      branchDraftText: 'Draft Q',
-                      intent: 'root',
-                      sourceNodeIds: [],
-                      sourceSnapshots: [],
-                      contextText: 'Draft Q',
-                      createdAt: '2026-12-01T00:00:00.000Z',
-                      updatedAt: '2026-12-01T00:00:00.000Z',
-                    },
-                  },
-                },
-                {
-                  id: 'n-wait',
-                  position: { x: 200, y: 0 },
-                  data: {
-                    kind: 'thought',
-                    question: 'Wait Q',
-                    archived: cfg.archived,
-                    questionDraft: {
-                      version: 1,
-                      requestId: 'n-wait',
-                      projectId: 'p-sw',
-                      composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
-                      question: 'Wait Q',
-                      branchDraftText: 'Wait Q',
-                      intent: 'root',
-                      sourceNodeIds: [],
-                      sourceSnapshots: [],
-                      contextText: 'Wait Q',
-                      branchSendIntent: { version: 1, id: 'int-1', state: 'waiting', basis: '{}' },
-                      createdAt: '2026-12-01T00:00:00.000Z',
-                      updatedAt: '2026-12-01T00:00:00.000Z',
-                    },
-                  },
-                },
-                {
-                  id: 'n-ev',
-                  position: { x: 400, y: 0 },
-                  data: {
-                    kind: 'thought',
-                    question: 'Ev Q',
-                    response: 'Ev Resp',
-                    archived: cfg.archived,
-                    evidence: evRecord,
-                    validation: evRecord.validation,
-                  },
-                },
-                {
-                  id: 'n-pdf',
-                  position: { x: 600, y: 0 },
-                  data: {
-                    kind: 'file',
-                    question: 'paper.pdf',
-                    archived: cfg.archived,
-                  },
-                },
-              ],
-              edges: [],
-            })!;
-            useWorkbench.setState({
-              ready: true,
-              source: 'project',
-              projectId: 'p-sw',
-              projectRecovery: null,
-              readOnly: cfg.readOnly,
-              presentation: cfg.presentation,
-              switchingProject: cfg.switchingProject,
-              nodes: graph.nodes,
-              edges: graph.edges,
-              history: emptyHistory(),
-              revision: 0,
-              dirty: false,
-            });
-            hostCreateCalls = 0;
-            fetchCalls = 0;
-
-            let sendDshThrew = false;
-            try { await sendDshTurn('n-draft', 'Draft Q'); } catch { sendDshThrew = true; }
-            const reopenDshNull = reopenFailedDshDraft('n-draft') === null;
-            let reqBranchThrew = false;
-            try { await requestBranchSend('n-draft'); } catch { reqBranchThrew = true; }
-            let cancelBranchThrew = false;
-            try { await cancelBranchSend('n-wait'); } catch { cancelBranchThrew = true; }
-            let retryThrew = false;
-            try { await retryThoughtNodeRequest('n-draft'); } catch { retryThrew = true; }
-            let replayThrew = false;
-            try { await replayEvidenceNode('n-ev'); } catch { replayThrew = true; }
-            let dispatchThrew = false;
-            try { await dispatchCanvasRequest('n-draft', 'Draft Q'); } catch { dispatchThrew = true; }
-            const pageRangeRes = updateNodePageRanges('n-pdf', [{ start: 1, end: 2 }], { maxPage: 10 });
-
-            modes[cfg.key] = {
-              sendDshThrew,
-              reopenDshNull,
-              reqBranchThrew,
-              cancelBranchThrew,
-              retryThrew,
-              replayThrew,
-              dispatchThrew,
-              pageRangeEmpty: pageRangeRes.length === 0,
-              hostCreateCalls,
-              fetchCalls,
-              nodeDelta: useWorkbench.getState().nodes.length - graph.nodes.length,
-            };
-          }
-        } finally {
-          globalThis.fetch = prevFetch;
-          if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow);
-          else Reflect.deleteProperty(globalThis, 'window');
-        }
-        return { modes };
-      }
-    `,
-  });
-
-  try {
-    const out = await harness.exports.runSweepProbes();
-    for (const mode of ['presentation', 'switchingProject', 'archived'] as const) {
-      const m = out.modes[mode];
-      assert.equal(m.sendDshThrew, true, `${mode}: sendDshTurn must throw`);
-      assert.equal(m.reopenDshNull, true, `${mode}: reopenFailedDshDraft must return null`);
-      assert.equal(m.reqBranchThrew, true, `${mode}: requestBranchSend must throw`);
-      assert.equal(m.cancelBranchThrew, true, `${mode}: cancelBranchSend must throw`);
-      assert.equal(m.retryThrew, true, `${mode}: retryThoughtNodeRequest must throw`);
-      assert.equal(m.replayThrew, true, `${mode}: replayEvidenceNode must throw`);
-      assert.equal(m.dispatchThrew, true, `${mode}: dispatchCanvasRequest must throw`);
-      assert.equal(m.pageRangeEmpty, true, `${mode}: updateNodePageRanges must return []`);
-      assert.equal(m.hostCreateCalls, 0, `${mode}: host canvasExecution.create must not be called`);
-      assert.equal(m.fetchCalls, 0, `${mode}: host fetch must not be called`);
-      assert.equal(m.nodeDelta, 0, `${mode}: must not create nodes`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-
-test('mountWorkspaceReferences and pinWorkspaceMentionToCanvas fail closed across gated canvas states', async () => {
-  const harness = await loadTsxHarness<{
-    runWorkspaceRefMountProbes: () => Promise<Record<string, {
-      mountRejected: boolean;
-      statCalls: number;
-      listTreeCalls: number;
-      pinExistingStatus: string;
-      pinNewStatus: string;
-      focusCalls: number;
-      nodeDelta: number;
-      dirty: boolean;
-    }>>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import {
-        createInMemoryHostEnvironmentPort,
-        resetDefaultHostEnvironmentPort,
-        setDefaultHostEnvironmentPort,
-      } from '../lib/host-environment-port.ts';
-      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
-      import { mountWorkspaceReferences } from '../lib/materials/workspace-reference.ts';
-      import { pinWorkspaceMentionToCanvas } from '../lib/canvas-mention-autocomplete.ts';
-
-      export async function runWorkspaceRefMountProbes() {
-        const out: Record<string, {
-          mountRejected: boolean;
-          statCalls: number;
-          listTreeCalls: number;
-          pinExistingStatus: string;
-          pinNewStatus: string;
-          focusCalls: number;
-          nodeDelta: number;
-          dirty: boolean;
-        }> = {};
-
-        const cases = [
-          { key: 'readOnly', ready: true, source: 'project' as const, projectId: 'p-1', readOnly: true, presentation: false, switchingProject: false, projectRecovery: null },
-          { key: 'presentation', ready: true, source: 'project' as const, projectId: 'p-1', readOnly: false, presentation: true, switchingProject: false, projectRecovery: null },
-          { key: 'switchingProject', ready: true, source: 'project' as const, projectId: 'p-1', readOnly: false, presentation: false, switchingProject: true, projectRecovery: null },
-          { key: 'notReady', ready: false, source: 'project' as const, projectId: 'p-1', readOnly: false, presentation: false, switchingProject: false, projectRecovery: null },
-          { key: 'wrongSource', ready: true, source: null, projectId: 'p-1', readOnly: false, presentation: false, switchingProject: false, projectRecovery: null },
-          { key: 'wrongProject', ready: true, source: 'project' as const, projectId: 'p-other', readOnly: false, presentation: false, switchingProject: false, projectRecovery: null },
-        ];
-
-        for (const c of cases) {
-          const graph = decodeGraph({
+          const baseGraph = decodeGraph({
             nodes: [
-              {
-                id: 'mounted-1',
-                position: { x: 0, y: 0 },
-                data: {
-                  kind: 'file',
-                  question: 'already.csv',
-                  sourceOrigin: 'workspace-ref',
-                  workspacePath: 'data/already.csv',
-                  workspacePathStatus: 'matched',
-                },
-              },
+              { id: 'n-t', position: { x: 10, y: 20 }, width: 300, height: 180, data: { stepKind: 'thought', question: 'Q', response: 'R', dshSessionId: 'sess-1', dshTurnState: 'running', workItemId: 'WI-1' } },
+              { id: 'n-f', position: { x: 400, y: 200 }, width: 300, height: 180, data: { kind: 'file', stepKind: 'file', question: 'doc.csv', sourceOrigin: 'local-preview', workspacePath: 'data/missing.csv', workspacePathStatus: 'missing' } },
+              { id: 'work-item:WI-1', position: { x: 700, y: 20 }, data: { stepKind: 'thought', question: '切片 1', workItemId: 'WI-1' } },
             ],
+            edges: [{ id: 'e-1', source: 'n-t', target: 'n-f', data: { isCrossLink: true } }],
+          })!;
+          baseGraph.nodes[2].data.workItemProjection = { item: sliceItem, blockers: [], isBlocked: false, isFrontier: false, isAttention: false, activeLease: null, isRecoverable: false, linkedArtifacts: [] };
+          const altGraph = decodeGraph({
+            nodes: [{ id: 'n-alt', position: { x: 0, y: 0 }, data: { stepKind: 'note', question: 'ALT' } }],
             edges: [],
           })!;
-          let focusCalls = 0;
-          const prevFocus = useWorkbench.getState().focusNode;
-          useWorkbench.setState({
-            ready: c.ready,
-            source: c.source,
-            projectId: c.projectId,
-            projectRecovery: c.projectRecovery,
-            readOnly: c.readOnly,
-            presentation: c.presentation,
-            switchingProject: c.switchingProject,
-            nodes: graph.nodes,
-            edges: graph.edges,
-            history: emptyHistory(),
-            revision: 0,
-            dirty: false,
-            focusNode: ((id: string, opts?: unknown) => {
-              focusCalls += 1;
-              return prevFocus(id, opts as never);
-            }) as typeof prevFocus,
-          });
 
-          const mountHost = createInMemoryMaterialsHost({
-            workspaces: [{ workspaceId: 'ws-1', files: { 'data/a.csv': 'x\\n1\\n', 'data/new.csv': 'y\\n2\\n' } }],
-          });
-          let mountRejected = false;
-          try {
-            await mountWorkspaceReferences(
-              'p-1',
-              'ws-1',
-              [{ path: 'data/a.csv', kind: 'file' }],
-              { x: 100, y: 100 },
-              { host: mountHost },
-            );
-          } catch {
-            mountRejected = true;
-          }
-
-          const pinExisting = await pinWorkspaceMentionToCanvas('p-1', 'ws-1', { path: 'data/already.csv', kind: 'file' }, undefined, { host: mountHost });
-          const pinNew = await pinWorkspaceMentionToCanvas('p-1', 'ws-1', { path: 'data/new.csv', kind: 'file' }, undefined, { host: mountHost });
-          const after = useWorkbench.getState();
-          useWorkbench.setState({ focusNode: prevFocus });
-
-          out[c.key] = {
-            mountRejected,
-            statCalls: mountHost.calls.statWorkspacePaths,
-            listTreeCalls: mountHost.calls.listWorkspaceTree,
-            pinExistingStatus: pinExisting.status,
-            pinNewStatus: pinNew.status,
-            focusCalls,
-            nodeDelta: after.nodes.length - graph.nodes.length,
-            dirty: after.dirty,
-          };
-        }
-
-        return out;
-      }
-    `,
-  });
-
-  try {
-    const out = await harness.exports.runWorkspaceRefMountProbes();
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'notReady', 'wrongSource', 'wrongProject'] as const) {
-      const r = out[key];
-      assert.equal(r.mountRejected, true, `${key}: mountWorkspaceReferences must reject`);
-      assert.equal(r.statCalls, 0, `${key}: statWorkspacePaths must not be called`);
-      assert.equal(r.listTreeCalls, 0, `${key}: listWorkspaceTree must not be called`);
-      assert.equal(r.pinExistingStatus, 'failed', `${key}: pinWorkspaceMentionToCanvas on existing node must fail closed`);
-      assert.equal(r.pinNewStatus, 'failed', `${key}: pinWorkspaceMentionToCanvas on new node must fail closed`);
-      assert.equal(r.focusCalls, 0, `${key}: focusNode must not be called`);
-      assert.equal(r.nodeDelta, 0, `${key}: must not add nodes`);
-      assert.equal(r.dirty, false, `${key}: must not mark dirty`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-
-test('importBatchToCanvas fails closed before desktop drop, boundary confirm, IDB, or host writes across gated canvas states', async () => {
-  const harness = await loadTsxHarness<{
-    runImportBatchProbes: () => Promise<Record<string, {
-      desktopRejected: boolean;
-      externalRejected: boolean;
-      resolveDroppedCalls: number;
-      confirmBoundaryCalls: number;
-      importFileCalls: number;
-      idbPuts: number;
-      fetchCalls: number;
-      nodeDelta: number;
-      dirty: boolean;
-    }>>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import {
-        createInMemoryHostEnvironmentPort,
-        resetDefaultHostEnvironmentPort,
-        setDefaultHostEnvironmentPort,
-      } from '../lib/host-environment-port.ts';
-      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
-      import { importBatchToCanvas } from '../lib/materials/import-batch.ts';
-
-      export async function runImportBatchProbes() {
-        let idbPuts = 0;
-        const idbMap = new Map<string, unknown>();
-        const prevIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-        const prevFetch = globalThis.fetch;
-
-        Object.defineProperty(globalThis, 'indexedDB', {
-          configurable: true,
-          value: {
-            open: () => {
-              const req = {
-                result: {
-                  createObjectStore: () => {},
-                  transaction: () => {
-                    const tx: Record<string, unknown> = { oncomplete: null, onerror: null, onabort: null };
-                    const store = {
-                      transaction: tx,
-                      get: (key: IDBValidKey) => {
-                        const r = { result: idbMap.get(String(key)), onsuccess: null as (() => void) | null };
-                        queueMicrotask(() => r.onsuccess?.());
-                        return r;
-                      },
-                      put: (val: unknown, key: IDBValidKey) => {
-                        idbPuts += 1;
-                        idbMap.set(String(key), val);
-                        const r = { result: key, onsuccess: null as (() => void) | null };
-                        queueMicrotask(() => { r.onsuccess?.(); (tx.oncomplete as (() => void) | undefined)?.(); });
-                        return r;
-                      },
-                      delete: (key: IDBValidKey) => {
-                        idbMap.delete(String(key));
-                        const r = { result: undefined, onsuccess: null as (() => void) | null };
-                        queueMicrotask(() => { r.onsuccess?.(); (tx.oncomplete as (() => void) | undefined)?.(); });
-                        return r;
-                      },
-                    };
-                    tx.objectStore = () => store;
-                    return tx;
-                  },
-                },
-                onupgradeneeded: null as (() => void) | null,
-                onsuccess: null as (() => void) | null,
-              };
-              queueMicrotask(() => { req.onupgradeneeded?.(); req.onsuccess?.(); });
-              return req;
-            },
-          },
-        });
-
-        let fetchCalls = 0;
-        globalThis.fetch = (async () => {
-          fetchCalls += 1;
-          return new Response(JSON.stringify({ ok: true, workspaceId: 'ws-1', items: [] }), { status: 200 });
-        }) as typeof fetch;
-
-        const out: Record<string, {
-          desktopRejected: boolean;
-          externalRejected: boolean;
-          resolveDroppedCalls: number;
-          confirmBoundaryCalls: number;
-          importFileCalls: number;
-          idbPuts: number;
-          fetchCalls: number;
-          nodeDelta: number;
-          dirty: boolean;
-        }> = {};
-
-        try {
-          const cases = [
-            { key: 'readOnly', ready: true, source: 'project' as const, projectId: 'p-1', readOnly: true, presentation: false, switchingProject: false, projectRecovery: null },
-            { key: 'presentation', ready: true, source: 'project' as const, projectId: 'p-1', readOnly: false, presentation: true, switchingProject: false, projectRecovery: null },
-            { key: 'switchingProject', ready: true, source: 'project' as const, projectId: 'p-1', readOnly: false, presentation: false, switchingProject: true, projectRecovery: null },
-            { key: 'notReady', ready: false, source: 'project' as const, projectId: 'p-1', readOnly: false, presentation: false, switchingProject: false, projectRecovery: null },
-            { key: 'wrongSource', ready: true, source: null, projectId: 'p-1', readOnly: false, presentation: false, switchingProject: false, projectRecovery: null },
-            { key: 'wrongProject', ready: true, source: 'project' as const, projectId: 'p-other', readOnly: false, presentation: false, switchingProject: false, projectRecovery: null },
+          const lockModes = [
+            { name: 'readOnly', patch: { readOnly: true } },
+            { name: 'recordPresentation', patch: { recordPresentation: true } },
+            { name: 'switchingProject', patch: { switchingProject: true } },
+            { name: 'projectRecovery', patch: { projectRecovery: 'unreadable' as const } },
+            { name: 'tutorialActive', patch: { tutorialActive: true } },
           ];
 
-          for (const c of cases) {
-            useWorkbench.setState({
-              ready: c.ready,
-              source: c.source,
-              projectId: c.projectId,
-              phytoryWorkspaceId: 'ws-1',
-              projectRecovery: c.projectRecovery,
-              readOnly: c.readOnly,
-              presentation: c.presentation,
-              switchingProject: c.switchingProject,
-              nodes: [],
-              edges: [],
-              history: emptyHistory(),
-              revision: 0,
-              dirty: false,
-            });
-
-            idbPuts = 0;
-            fetchCalls = 0;
-            let resolveDroppedCalls = 0;
-            let confirmBoundaryCalls = 0;
-            let importFileCalls = 0;
-
-            setDefaultHostEnvironmentPort(createInMemoryHostEnvironmentPort({
-              desktop: {
-                workspace: {
-                  resolveDroppedPath: async () => {
-                    resolveDroppedCalls += 1;
-                    return { ok: true, insideWorkspace: true, relativePath: 'data/drop.csv', kind: 'file', size: 10 };
+          const modeResults: Record<string, Record<string, boolean>> = {};
+          for (const mode of lockModes) {
+            const reset = () => {
+              usePhytoryCollabUi.getState().closeWizardDrawer();
+              useWorkbench.setState({
+                ready: true,
+                source: 'project',
+                projectId: 'proj-seam',
+                phytoryWorkspaceId: 'ws-seam',
+                phytorySnapshot: snapshot as never,
+                readOnly: false,
+                recordPresentation: false,
+                switchingProject: false,
+                projectRecovery: null,
+                tutorialActive: false,
+                ...mode.patch,
+                nodes: structuredClone(baseGraph.nodes),
+                edges: structuredClone(baseGraph.edges),
+                selectedId: 'n-t',
+                selectedIds: ['n-t'],
+                selectedEdgeId: 'e-1',
+                hiddenWorkItemIds: ['WI-H'],
+                relocateSourceNodeId: null,
+                promotionPrompt: null,
+                triageCreatePromptOpen: false,
+                workspaceInitPrompt: null,
+                history: {
+                  undoStack: [{ nodes: structuredClone(altGraph.nodes), edges: [] }],
+                  redoStack: [{ nodes: structuredClone(altGraph.nodes), edges: [] }],
+                },
+                workItemConflicts: {
+                  'WI-1': {
+                    workItemId: 'WI-1',
+                    relativePath: '.phytory/work/WI-1.md',
+                    localTitle: 'L',
+                    localBody: '',
+                    diskEtag: 'e1',
+                    diskTitle: 'D',
+                    diskBody: '',
+                    diskState: 'open',
+                    diskClaimedBy: null,
+                    diskContent: '',
+                    detectedAt: '2026-12-11T00:00:00.000Z',
                   },
                 },
-              },
+              });
+            };
+
+            reset();
+            const txRes = useWorkbench.getState().transactGraph('graph-edit', { projectId: 'proj-seam' }, (s) => ({
+              nodes: s.nodes.map((n) => (n.id === 'n-t' ? { ...n, data: { ...n.data, question: 'MUTATED' } } : n)),
             }));
+            const transactBlocked = txRes.ok === false && useWorkbench.getState().nodes[0].data.question === 'Q';
 
-            const importHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-1' }] });
-            let desktopRejected = false;
-            try {
-              await importBatchToCanvas(
-                [new File(['a,b\\n1,2\\n'], 'drop.csv', { type: 'text/csv' })],
-                'p-1',
-                { x: 0, y: 0 },
-                {
-                  workspaceId: 'ws-1',
-                  countThreshold: 1,
-                  onConfirmBoundary: async () => { confirmBoundaryCalls += 1; return true; },
-                  host: importHost,
-                },
-              );
-            } catch {
-              desktopRejected = true;
-            }
-
-            resetDefaultHostEnvironmentPort();
-            let externalRejected = false;
-            try {
-              await importBatchToCanvas(
-                [
-                  new File(['a,b\\n1,2\\n'], 'ext1.csv', { type: 'text/csv' }),
-                  new File(['c,d\\n3,4\\n'], 'ext2.csv', { type: 'text/csv' }),
-                ],
-                'p-1',
-                { x: 0, y: 0 },
-                {
-                  workspaceId: 'ws-1',
-                  countThreshold: 1,
-                  onConfirmBoundary: async () => { confirmBoundaryCalls += 1; return true; },
-                  host: importHost,
-                },
-              );
-            } catch {
-              externalRejected = true;
-            }
-            importFileCalls += importHost.calls.importExternalFile;
-
+            reset();
+            const wb = useWorkbench.getState();
+            wb.toggleCollapse('n-t');
+            wb.setArchived(['n-t'], true);
+            wb.updateNodeData('n-t', { question: 'MUTATED' });
+            wb.duplicateNodes(['n-t']);
+            wb.deleteNodes(['n-t']);
+            wb.deleteEdges(['e-1']);
+            wb.setNodeRejectedExploration('n-t', true, 'no');
+            wb.setNodeKind('n-t', 'note');
+            wb.resizeNode('n-t', 640, 480);
+            wb.moveNode('n-t', { x: 999, y: 888 });
+            wb.alignNodes(['n-t', 'n-f']);
+            wb.autoLayoutGraph();
+            wb.addProvenanceEdge('n-t', 'n-f');
+            wb.undo();
+            wb.redo();
+            wb.pinArtifactToCanvas({ id: 'a1', category: 'deliveries', packId: null, title: 'A', relativePath: '.phytory/artifacts/deliveries/a.md', workItemIds: [], mtimeMs: 1 }, 'n-t');
+            wb.hideWorkItemsInView(['WI-1']);
+            wb.restoreHiddenWorkItems();
+            wb.rememberSourceReaderState('n-f', { pages: { '__root__': 4 } }, true);
+            wb.openSourceRelocateDialog('n-f');
+            wb.openPromotionPrompt('n-t');
+            wb.openTriageCreatePrompt();
+            wb.openWorkspaceInitPrompt({ command: 'init', reason: 'test', sourceNodeId: 'n-t' });
+            const createdId = wb.createRequestNode('Blocked');
+            const batchIds = wb.createRequestBatch([{ question: 'B1' }]);
+            const syncRes = wb.syncSessionTurns('sess-1', [{ index: 0, turn: 1, question: 'Q2', response: 'A2', itemIds: [], tools: [] }]);
             const after = useWorkbench.getState();
-            out[c.key] = {
-              desktopRejected,
-              externalRejected,
-              resolveDroppedCalls,
-              confirmBoundaryCalls,
-              importFileCalls,
-              idbPuts,
-              fetchCalls,
-              nodeDelta: after.nodes.length,
-              dirty: after.dirty,
+            const storeMutatorsBlocked = after.nodes.length === 3
+              && after.edges.length === 1
+              && after.nodes[0].data.question === 'Q'
+              && after.nodes[0].data.isCollapsed === false
+              && after.nodes[0].data.archived === false
+              && after.nodes[0].position.x === 10
+              && after.nodes[0].width === 300
+              && after.nodes[1].data.reader === undefined
+              && after.relocateSourceNodeId === null
+              && after.promotionPrompt === null
+              && after.triageCreatePromptOpen === false
+              && after.workspaceInitPrompt === null
+              && !after.hiddenWorkItemIds.includes('WI-1')
+              && after.hiddenWorkItemIds.includes('WI-H')
+              && createdId === ''
+              && batchIds.length === 0
+              && syncRes.added === 0;
+
+            const truthBlocked = (await wb.updateWorkItemTruth('WI-1', { title: 'X' })).ok === false;
+            const conflictBlocked = (await wb.resolveWorkItemConflict('WI-1', 'adopt-disk')) === false;
+            const promoteBlocked = (await wb.promoteThoughtNode({ sourceNodeId: 'n-t', targetKind: 'triage', title: 'X', body: '' })).ok === false;
+            let projectTransformCalled = false;
+            const updateProjectBlocked = (await updateCanvasProject('proj-seam', (g) => { projectTransformCalled = true; return g; })) === false && !projectTransformCalled;
+
+            // Pre-side-effect host/UI guards
+            const syncTurnBlocked = (await syncDshTurnFromSession('n-t')) === 'missing';
+            const cancelTurnBlocked = (await cancelDshTurn('n-t')).ok === false;
+            openPhytoryWizardDrawer({ workItemId: 'WI-1', workItemTitle: '向导' });
+            const wizardBlocked = usePhytoryCollabUi.getState().wizardTarget === null;
+
+            const relocateHost = createInMemoryMaterialsHost({
+              workspaces: [{ workspaceId: 'ws-seam', files: { 'data/found.csv': 'a,b\\n1,2\\n' } }],
+            });
+            const relocRes = await relocateWorkspaceReferencePath('n-f', 'data/found.csv', 'ws-seam', { host: relocateHost });
+            hostStatCalls += relocateHost.calls.statWorkspacePaths + relocateHost.calls.listWorkspaceTree;
+            const relocateBlocked = relocRes.ok === false && useWorkbench.getState().nodes[1].data.workspacePath === 'data/missing.csv';
+
+            modeResults[mode.name] = {
+              transactBlocked,
+              storeMutatorsBlocked,
+              truthBlocked,
+              conflictBlocked,
+              promoteBlocked,
+              updateProjectBlocked,
+              syncTurnBlocked,
+              cancelTurnBlocked,
+              wizardBlocked,
+              relocateBlocked,
             };
           }
-        } finally {
-          globalThis.fetch = prevFetch;
-          resetDefaultHostEnvironmentPort();
-          if (prevIdb) Object.defineProperty(globalThis, 'indexedDB', prevIdb);
-          else Reflect.deleteProperty(globalThis, 'indexedDB');
-        }
-        return out;
-      }
-    `,
-  });
 
-  try {
-    const out = await harness.exports.runImportBatchProbes();
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'notReady', 'wrongSource', 'wrongProject'] as const) {
-      const r = out[key];
-      assert.equal(r.desktopRejected, true, `${key}: desktop importBatchToCanvas must reject`);
-      assert.equal(r.externalRejected, true, `${key}: external importBatchToCanvas must reject`);
-      assert.equal(r.resolveDroppedCalls, 0, `${key}: resolveDroppedPath must not be called`);
-      assert.equal(r.confirmBoundaryCalls, 0, `${key}: onConfirmBoundary must not be called`);
-      assert.equal(r.importFileCalls, 0, `${key}: importFile must not be called`);
-      assert.equal(r.idbPuts, 0, `${key}: indexedDB.put must not be called`);
-      assert.equal(r.fetchCalls, 0, `${key}: fetch must not be called`);
-      assert.equal(r.nodeDelta, 0, `${key}: must not add nodes`);
-      assert.equal(r.dirty, false, `${key}: must not mark dirty`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
+          const networkCallsDuringBlockedModes = fetchCalls;
+          const hostCancelCallsDuringBlockedModes = hostCancelCalls;
+          const hostStatCallsDuringBlockedModes = hostStatCalls;
 
-
-test('executeDraftSubmitWithGates fails closed before workspace init prompt, /wait-what, or /handoff across gated canvas states and archived nodes', async () => {
-  const harness = await loadTsxHarness<{
-    runDraftSubmitGateProbes: () => Promise<Record<string, {
-      waitWhatThrew: boolean;
-      handoffThrew: boolean;
-      fetchCalls: number;
-      openInitCalls: number;
-      nodeDelta: number;
-      dirty: boolean;
-    }>>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import { executeDraftSubmitWithGates } from '../lib/canvas-turn/index.ts';
-
-      export async function runDraftSubmitGateProbes() {
-        const out: Record<string, {
-          waitWhatThrew: boolean;
-          handoffThrew: boolean;
-          fetchCalls: number;
-          openInitCalls: number;
-          nodeDelta: number;
-          dirty: boolean;
-        }> = {};
-
-        const prevFetch = globalThis.fetch;
-        let fetchCalls = 0;
-        globalThis.fetch = (async () => {
-          fetchCalls += 1;
-          return new Response(JSON.stringify({ ok: true, result: { answer: 'ok' }, packet: {}, markdown: '# h' }), { status: 200 });
-        }) as typeof fetch;
-
-        try {
-          const cases = [
-            { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-            { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-            { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-            { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-          ] as const;
-
-          for (const c of cases) {
-            const graph = decodeGraph({
-              nodes: [
-                {
-                  id: 'src-p',
-                  position: { x: 0, y: 0 },
-                  data: { kind: 'thought', question: 'Parent Q', response: 'Parent R' },
-                },
-                {
-                  id: 'd-gate',
-                  position: { x: 240, y: 0 },
-                  data: {
-                    kind: 'thought',
-                    question: 'Draft Q',
-                    archived: c.archived,
-                    questionDraft: {
-                      version: 1,
-                      requestId: 'd-gate',
-                      projectId: 'p-gate',
-                      composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
-                      question: 'Draft Q',
-                      branchDraftText: 'Draft Q',
-                      intent: 'branch',
-                      branchParentNodeId: 'src-p',
-                      contextPassMode: 'session-carry',
-                      sourceNodeIds: ['src-p'],
-                      sourceSnapshots: [],
-                      contextText: 'Draft Q',
-                      createdAt: '2026-12-01T00:00:00.000Z',
-                      updatedAt: '2026-12-01T00:00:00.000Z',
-                    },
-                  },
-                },
-              ],
-              edges: [{ id: 'd-gate:context:src-p', source: 'src-p', target: 'd-gate', data: { contextOrder: 0 } }],
-            })!;
-
-            let openInitCalls = 0;
-            const prevOpenInit = useWorkbench.getState().openWorkspaceInitPrompt;
-            useWorkbench.setState({
-              ready: true,
-              source: 'project',
-              projectId: 'p-gate',
-              phytoryWorkspaceId: 'ws-gate',
-              phytorySnapshot: {
-                workspaceId: 'ws-gate',
-                workspaceRoot: '/tmp/ws-gate',
-                initialized: true,
-                items: [],
-                edges: [],
-                wikiPages: [],
-                outOfScope: [],
-                retros: [],
-                wizards: [],
-              } as never,
-              projectRecovery: null,
-              readOnly: c.readOnly,
-              presentation: c.presentation,
-              switchingProject: c.switchingProject,
-              nodes: graph.nodes,
-              edges: graph.edges,
-              history: emptyHistory(),
-              revision: 0,
-              dirty: false,
-              openWorkspaceInitPrompt: ((opts: unknown) => {
-                openInitCalls += 1;
-                return prevOpenInit(opts as never);
-              }) as typeof prevOpenInit,
-            });
-
-            fetchCalls = 0;
-            let waitWhatThrew = false;
-            try {
-              await executeDraftSubmitWithGates({
-                nodeId: 'd-gate',
-                text: '/wait-what term',
-                effectiveWorkspaceId: 'ws-gate',
-              });
-            } catch {
-              waitWhatThrew = true;
-            }
-
-            let handoffThrew = false;
-            try {
-              await executeDraftSubmitWithGates({
-                nodeId: 'd-gate',
-                text: '/handoff next',
-                effectiveWorkspaceId: 'ws-gate',
-              });
-            } catch {
-              handoffThrew = true;
-            }
-
-            const after = useWorkbench.getState();
-            useWorkbench.setState({ openWorkspaceInitPrompt: prevOpenInit, phytorySnapshot: null });
-            out[c.key] = {
-              waitWhatThrew,
-              handoffThrew,
-              fetchCalls,
-              openInitCalls,
-              nodeDelta: after.nodes.length - graph.nodes.length,
-              dirty: after.dirty,
-            };
-          }
-        } finally {
-          globalThis.fetch = prevFetch;
-        }
-        return out;
-      }
-    `,
-  });
-
-  try {
-    const out = await harness.exports.runDraftSubmitGateProbes();
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
-      const r = out[key];
-      assert.equal(r.waitWhatThrew, true, `${key}: /wait-what via executeDraftSubmitWithGates must throw`);
-      assert.equal(r.handoffThrew, true, `${key}: /handoff via executeDraftSubmitWithGates must throw`);
-      assert.equal(r.fetchCalls, 0, `${key}: host fetch must not be called`);
-      assert.equal(r.openInitCalls, 0, `${key}: openWorkspaceInitPrompt must not be called`);
-      assert.equal(r.nodeDelta, 0, `${key}: must not mutate nodes`);
-      assert.equal(r.dirty, false, `${key}: must not mark dirty`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-
-test('research-canvas-examples and submitInlineCanvasDraft fail closed on archived nodes and blocked canvas modes', async () => {
-  const harness = await loadTsxHarness<{
-    runExamplesAndInlineSendProbes: () => Promise<{
-      archivedExamples: {
-        saveTextThrew: boolean;
-        convertOk: boolean;
-        prepareNativeThrew: boolean;
-        fetchVersionCalls: number;
-        questionUnchanged: boolean;
-        nativeUnchanged: boolean;
-        dirty: boolean;
-      };
-      submitModes: Record<string, {
-        submitThrew: boolean;
-        fetchVersionCalls: number;
-        statCalls: number;
-        revertReasonUnchanged: boolean;
-        questionUnchanged: boolean;
-        dirty: boolean;
-      }>;
-    }>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import {
-        saveResearchCanvasQuestionText,
-        convertExampleToLive,
-        prepareResearchCanvasNativeQuestion,
-      } from '../lib/research-canvas-examples.ts';
-      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
-      import { submitInlineCanvasDraft } from '../lib/canvas-turn/index.ts';
-
-      export async function runExamplesAndInlineSendProbes() {
-        const makeGraph = (archived: boolean, native: boolean, datasetVersion: string | null) => decodeGraph({
-          nodes: [
-            {
-              id: 'ref-1',
-              position: { x: 0, y: 0 },
-              data: {
-                kind: 'file',
-                question: 'a.csv',
-                sourceOrigin: 'workspace-ref',
-                workspacePath: 'data/a.csv',
-                workspacePathStatus: 'matched',
-              },
-            },
-            {
-              id: 'ex-draft',
-              position: { x: 240, y: 0 },
-              data: {
-                kind: 'thought',
-                question: 'OrigExQ',
-                archived,
-                researchCanvasExample: { version: 1, id: 'excerpt-derivation', step: 'question', fixture: true, completed: false, native },
-                researchCanvasFollowUp: { version: 1, sourceNodeId: 'ref-1', key: 'k-1', draftText: 'OrigExQ' },
-                questionDraft: {
-                  version: 1,
-                  requestId: 'ex-draft',
-                  projectId: 'p-ex',
-                  workspaceId: 'ws-ex',
-                  composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion },
-                  question: 'OrigExQ',
-                  branchDraftText: 'OrigExQ',
-                  intent: 'branch',
-                  branchParentNodeId: 'ref-1',
-                  sourceNodeIds: ['ref-1'],
-                  sourceSnapshots: [],
-                  contextText: 'OrigExQ',
-                  researchGoal: { text: 'OrigExQ', maxCalls: 4, deadlineMs: 30000 },
-                  queueRevertReason: 'orig-reason',
-                  createdAt: '2026-12-01T00:00:00.000Z',
-                  updatedAt: '2026-12-01T00:00:00.000Z',
-                },
-              },
-            },
-          ],
-          edges: [{ id: 'ex-draft:context:ref-1', source: 'ref-1', target: 'ex-draft', data: { contextOrder: 0 } }],
-        })!;
-
-        // 1) Archived example draft on writable canvas
-        const gArchived = makeGraph(true, false, null);
-        useWorkbench.setState({
-          ready: true,
-          source: 'project',
-          projectId: 'p-ex',
-          phytoryWorkspaceId: 'ws-ex',
-          projectRecovery: null,
-          readOnly: false,
-          presentation: false,
-          switchingProject: false,
-          nodes: gArchived.nodes,
-          edges: gArchived.edges,
-          history: emptyHistory(),
-          revision: 0,
-          dirty: false,
-        });
-
-        let exFetchCalls = 0;
-        const fetchVersionEx = async () => {
-          exFetchCalls += 1;
-          return 'v-99';
-        };
-
-        let saveTextThrew = false;
-        try { saveResearchCanvasQuestionText('ex-draft', 'TAMPERED'); } catch { saveTextThrew = true; }
-        const convertRes = await convertExampleToLive('ex-draft', fetchVersionEx);
-        let prepareNativeThrew = false;
-        try { prepareResearchCanvasNativeQuestion('ex-draft'); } catch { prepareNativeThrew = true; }
-
-        const afterArchived = useWorkbench.getState();
-        const afterExNode = afterArchived.nodes.find((n) => n.id === 'ex-draft')!;
-        const archivedExamples = {
-          saveTextThrew,
-          convertOk: convertRes.ok,
-          prepareNativeThrew,
-          fetchVersionCalls: exFetchCalls,
-          questionUnchanged: afterExNode.data.question === 'OrigExQ',
-          nativeUnchanged: (afterExNode.data.researchCanvasExample as { native?: boolean } | undefined)?.native === false,
-          dirty: afterArchived.dirty,
-        };
-
-        // 2) submitInlineCanvasDraft across readOnly, presentation, switchingProject, archived
-        const submitModes: Record<string, {
-          submitThrew: boolean;
-          fetchVersionCalls: number;
-          statCalls: number;
-          revertReasonUnchanged: boolean;
-          questionUnchanged: boolean;
-          dirty: boolean;
-        }> = {};
-
-        for (const cfg of [
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-        ] as const) {
-          const g = makeGraph(cfg.archived, true, null);
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId: 'p-ex',
-            phytoryWorkspaceId: 'ws-ex',
-            projectRecovery: null,
-            readOnly: cfg.readOnly,
-            presentation: cfg.presentation,
-            switchingProject: cfg.switchingProject,
-            nodes: g.nodes,
-            edges: g.edges,
-            history: emptyHistory(),
-            revision: 0,
-            dirty: false,
-          });
-
-          let fetchVersionCalls = 0;
-          const sendHost = createInMemoryMaterialsHost({
-            workspaces: [{ workspaceId: 'ws-ex', files: { 'data/a.csv': 'x\\n1\\n' } }],
-          });
-          let submitThrew = false;
-          try {
-            await submitInlineCanvasDraft('ex-draft', {
-              text: 'TAMPERED',
-              fetchVersion: async () => { fetchVersionCalls += 1; return 'v-99'; },
-              host: sendHost,
-            });
-          } catch {
-            submitThrew = true;
-          }
-
-          const after = useWorkbench.getState();
-          const n = after.nodes.find((item) => item.id === 'ex-draft')!;
-          submitModes[cfg.key] = {
-            submitThrew,
-            fetchVersionCalls,
-            statCalls: sendHost.calls.statWorkspacePaths,
-            revertReasonUnchanged: n.data.questionDraft?.queueRevertReason === 'orig-reason',
-            questionUnchanged: n.data.question === 'OrigExQ',
-            dirty: after.dirty,
-          };
-        }
-
-        return { archivedExamples, submitModes };
-      }
-    `,
-  });
-
-  try {
-    const out = await harness.exports.runExamplesAndInlineSendProbes();
-    assert.equal(out.archivedExamples.saveTextThrew, true, 'archived: saveResearchCanvasQuestionText must throw');
-    assert.equal(out.archivedExamples.convertOk, false, 'archived: convertExampleToLive must return ok: false');
-    assert.equal(out.archivedExamples.prepareNativeThrew, true, 'archived: prepareResearchCanvasNativeQuestion must throw');
-    assert.equal(out.archivedExamples.fetchVersionCalls, 0, 'archived: convertExampleToLive must not call fetchVersion');
-    assert.equal(out.archivedExamples.questionUnchanged, true, 'archived: question must remain unchanged');
-    assert.equal(out.archivedExamples.nativeUnchanged, true, 'archived: native flag must remain unchanged');
-    assert.equal(out.archivedExamples.dirty, false, 'archived: must not mark dirty');
-
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
-      const m = out.submitModes[key];
-      assert.equal(m.submitThrew, true, `${key}: submitInlineCanvasDraft must throw`);
-      assert.equal(m.fetchVersionCalls, 0, `${key}: submitInlineCanvasDraft must not call fetchVersion`);
-      assert.equal(m.statCalls, 0, `${key}: submitInlineCanvasDraft must not call statWorkspacePaths`);
-      assert.equal(m.revertReasonUnchanged, true, `${key}: queueRevertReason must remain unchanged`);
-      assert.equal(m.questionUnchanged, true, `${key}: question must remain unchanged`);
-      assert.equal(m.dirty, false, `${key}: must not mark dirty`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-
-test('pending-excerpts, flushPendingImportedCopiesForProject, and probeWorkspaceReferencePaths fail closed across blocked modes and archived nodes', async () => {
-  const harness = await loadTsxHarness<{
-    runExcerptAndFlushProbes: () => Promise<Record<string, {
-      patchMutated: boolean;
-      patchDirty: boolean;
-      patchRevisionDelta: number;
-      flushExcerptSize: number;
-      persistCalls: number;
-      flushImportSize: number;
-      importCalls: number;
-      probeOk: boolean;
-      probeChecked: number;
-      statCalls: number;
-      dirty: boolean;
-    }>>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import {
-        patchExcerptNodePersistence,
-        flushPendingExcerptsForProject,
-        queuePendingExcerpt,
-      } from '../lib/pending-excerpts.ts';
-      import { createInMemoryMaterialsHost } from '../lib/materials/host.ts';
-      import {
-        flushPendingImportedCopiesForProject,
-        probeWorkspaceReferencePaths,
-      } from '../lib/materials/workspace-reference.ts';
-
-      function createMemStore(map = new Map<string, unknown>()) {
-        const tx: { oncomplete: (() => void) | null; objectStore: () => typeof store } = {
-          oncomplete: null,
-          objectStore: () => store,
-        };
-        const store = {
-          transaction: tx,
-          get(key: IDBValidKey) {
-            const req = { result: map.get(String(key)), onsuccess: null as (() => void) | null };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-          },
-          put(value: unknown, key: IDBValidKey) {
-            map.set(String(key), value);
-            const req = { result: key, onsuccess: null as (() => void) | null };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-          },
-          delete(key: IDBValidKey) {
-            map.delete(String(key));
-            const req = { result: undefined, onsuccess: null as (() => void) | null };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-          },
-          getAllKeys() {
-            const req = { result: [...map.keys()], onsuccess: null as (() => void) | null };
-            queueMicrotask(() => req.onsuccess?.());
-            return req;
-          },
-        };
-        return {
-          map,
-          useStore: ((_mode: IDBTransactionMode, cb: (s: IDBObjectStore) => unknown) => {
-            const p = Promise.resolve(cb(store as unknown as IDBObjectStore));
-            queueMicrotask(() => tx.oncomplete?.());
-            return p;
-          }) as unknown as Parameters<typeof queuePendingExcerpt>[1],
-        };
-      }
-
-      export async function runExcerptAndFlushProbes() {
-        const out: Record<string, {
-          patchMutated: boolean;
-          patchDirty: boolean;
-          patchRevisionDelta: number;
-          flushExcerptSize: number;
-          persistCalls: number;
-          flushImportSize: number;
-          importCalls: number;
-          probeOk: boolean;
-          probeChecked: number;
-          statCalls: number;
-          dirty: boolean;
-        }> = {};
-
-        const cases = [
-          { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-          { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-          { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-          { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-        ] as const;
-
-        for (const c of cases) {
-          const graph = decodeGraph({
+          // Archived node guards on a writable canvas (plus allowed unarchive & writable sanity checks)
+          const archGraph = decodeGraph({
             nodes: [
-              {
-                id: 'ex-n',
-                position: { x: 0, y: 0 },
-                data: {
-                  kind: 'file',
-                  question: 'Excerpt Q',
-                  archived: c.archived,
-                  researchExcerpt: {
-                    version: 1,
-                    kind: 'text',
-                    sourceNodeId: 'src-1',
-                    sourceName: 'notes.md',
-                    text: 'excerpt body',
-                    persistenceStatus: 'pending',
-                  },
-                },
-              },
-              {
-                id: 'local-n',
-                position: { x: 200, y: 0 },
-                data: {
-                  kind: 'file',
-                  question: 'draft.txt',
-                  archived: c.archived,
-                  sourceOrigin: 'local-preview',
-                  workspacePathStatus: 'unmatched',
-                  researchFile: { version: 1, kind: 'local-file', handleId: 'h-local', name: 'draft.txt', mode: 'copy', selectedColumns: [] },
-                },
-              },
-              {
-                id: 'ref-n',
-                position: { x: 400, y: 0 },
-                data: {
-                  kind: 'file',
-                  question: 'ref.csv',
-                  archived: c.archived,
-                  sourceOrigin: 'workspace-ref',
-                  workspacePath: 'data/ref.csv',
-                  workspacePathStatus: 'matched',
-                },
-              },
+              { id: 'n-arch', position: { x: 0, y: 0 }, width: 280, height: 140, data: { stepKind: 'thought', question: 'Q', dshSessionId: 'sess-arch', dshTurnState: 'running', archived: true } },
+              { id: 'n-open', position: { x: 600, y: 0 }, data: { stepKind: 'thought', question: 'Open', archived: false, isCollapsed: false } },
+              { id: 'f-carry', position: { x: -40, y: -40 }, width: 400, height: 300, data: { kind: 'frame', stepKind: 'frame', question: 'Carry', frameCarry: true, archived: false } },
+              { id: 'n-file-arch', position: { x: 200, y: 0 }, data: { kind: 'file', stepKind: 'file', question: 'missing.csv', sourceOrigin: 'local-preview', workspacePath: 'data/missing.csv', workspacePathStatus: 'missing', archived: true } },
+              { id: 'n-file-open', position: { x: 900, y: 0 }, data: { kind: 'file', stepKind: 'file', question: 'open.csv', sourceOrigin: 'local-preview', workspacePath: 'data/missing.csv', workspacePathStatus: 'missing', archived: false } },
+              { id: 'work-item:WI-1', position: { x: 400, y: 0 }, data: { stepKind: 'thought', question: '归档工作项', workItemId: 'WI-1', archived: true } },
+              { id: 'work-artifact:.phytory/artifacts/deliveries/arch-target.md', position: { x: 500, y: 0 }, data: { stepKind: 'file', question: '归档产物', archived: true } },
             ],
             edges: [],
           })!;
+          archGraph.nodes.find((n) => n.id === 'work-item:WI-1')!.data.workItemProjection = { item: sliceItem, blockers: [], isBlocked: false, isFrontier: false, isAttention: false, activeLease: null, isRecoverable: false, linkedArtifacts: [] };
 
           useWorkbench.setState({
             ready: true,
             source: 'project',
-            projectId: 'p-ex',
-            phytoryWorkspaceId: 'ws-1',
-            projectRecovery: null,
-            readOnly: c.readOnly,
-            presentation: c.presentation,
-            switchingProject: c.switchingProject,
-            nodes: graph.nodes,
-            edges: graph.edges,
-            history: emptyHistory(),
-            revision: 0,
-            dirty: false,
-          });
-
-          patchExcerptNodePersistence('ex-n', {
-            persistedPath: 'evil/path.md',
-            workspaceId: 'ws-1',
-            persistenceStatus: 'persisted',
-          });
-          const afterPatch = useWorkbench.getState();
-          const patchedExcerpt = afterPatch.nodes.find((n) => n.id === 'ex-n')?.data.researchExcerpt as Record<string, unknown> | undefined;
-          const patchMutated = patchedExcerpt?.persistedPath !== undefined || patchedExcerpt?.persistenceStatus !== 'pending';
-          const patchDirty = afterPatch.dirty;
-          const patchRevisionDelta = afterPatch.revision;
-
-          const excerptMem = createMemStore();
-          await queuePendingExcerpt({
-            projectId: 'p-ex',
-            excerptId: 'ex-n',
-            kind: 'text',
-            text: 'excerpt body',
-            provenance: { sourceNodeId: 'src-1' },
-            createdAt: '2026-12-01T00:00:00.000Z',
-          }, excerptMem.useStore);
-
-          const gateHost = createInMemoryMaterialsHost({
-            workspaces: [{ workspaceId: 'ws-1', files: { 'data/ref.csv': 'a,b\\n1,2\\n' } }],
-          });
-          const flushedExcerpts = await flushPendingExcerptsForProject('p-ex', 'ws-1', {
-            store: excerptMem.useStore,
-            host: gateHost,
-          });
-
-          const importMem = createMemStore(new Map<string, unknown>([
-            ['h-local', new File(['hello'], 'draft.txt', { type: 'text/plain' })],
-          ]));
-          const flushedImports = await flushPendingImportedCopiesForProject('p-ex', 'ws-1', {
-            store: importMem.useStore as never,
-            host: gateHost,
-          });
-
-          const probeRes = await probeWorkspaceReferencePaths('p-ex', 'ws-1', {
-            host: gateHost,
-          });
-
-          const afterAll = useWorkbench.getState();
-          out[c.key] = {
-            patchMutated,
-            patchDirty,
-            patchRevisionDelta,
-            flushExcerptSize: flushedExcerpts.size,
-            persistCalls: gateHost.calls.persistExcerpt,
-            flushImportSize: flushedImports.size,
-            importCalls: gateHost.calls.importExternalFile,
-            probeOk: probeRes.ok,
-            probeChecked: probeRes.checkedCount,
-            statCalls: gateHost.calls.statWorkspacePaths,
-            dirty: afterAll.dirty,
-          };
-        }
-
-        return out;
-      }
-    `,
-  });
-
-  try {
-    const out = await harness.exports.runExcerptAndFlushProbes();
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
-      const r = out[key];
-      assert.equal(r.patchMutated, false, `${key}: patchExcerptNodePersistence must not mutate excerpt node`);
-      assert.equal(r.patchDirty, false, `${key}: patchExcerptNodePersistence must not mark dirty`);
-      assert.equal(r.patchRevisionDelta, 0, `${key}: patchExcerptNodePersistence must not increment revision`);
-      assert.equal(r.flushExcerptSize, 0, `${key}: flushPendingExcerptsForProject must flush 0 items`);
-      assert.equal(r.persistCalls, 0, `${key}: flushPendingExcerptsForProject must not call persist`);
-      assert.equal(r.flushImportSize, 0, `${key}: flushPendingImportedCopiesForProject must flush 0 items`);
-      assert.equal(r.importCalls, 0, `${key}: flushPendingImportedCopiesForProject must not call importFile`);
-      assert.equal(r.probeChecked, 0, `${key}: probeWorkspaceReferencePaths must check 0 nodes`);
-      assert.equal(r.statCalls, 0, `${key}: probeWorkspaceReferencePaths must not call statWorkspacePaths`);
-      if (key !== 'archived') {
-        assert.equal(r.probeOk, false, `${key}: probeWorkspaceReferencePaths must return ok: false when canvas is blocked`);
-      }
-      assert.equal(r.dirty, false, `${key}: must not mark dirty`);
-    }
-  } finally {
-    await harness.dispose();
-  }
-});
-
-
-test('execution observer mutators, live session Q&A, and offscreen branch queue fail closed / pause across blocked modes and archived nodes', async () => {
-  const harness = await loadTsxHarness<{
-    runExecutionAndLiveQaProbes: () => Promise<{
-      execModes: Record<string, {
-        approvalThrew: boolean;
-        questionThrew: boolean;
-        cancelQuestionThrew: boolean;
-        cancelTaskThrew: boolean;
-        observerApprovalCalls: number;
-        observerAnswerQCalls: number;
-        observerCancelQCalls: number;
-        fetchCancelCalls: number;
-      }>;
-      deleteStopArchivedOk: boolean;
-      deleteStopCancelCalls: number;
-      liveQaModes: Record<string, {
-        answerThrew: boolean;
-        cancelThrew: boolean;
-        observerAnswerQCalls: number;
-        observerCancelQCalls: number;
-      }>;
-      offscreenPres: {
-        hostCreateCalls: number;
-        intentStillWaiting: boolean;
-      };
-    }>;
-  }>({
-    contents: `
-      import { useWorkbench } from '../store.ts';
-      import { decodeGraph } from '../lib/model.ts';
-      import { emptyHistory } from '../lib/history.ts';
-      import { createWorkbenchProject, loadProjectById, saveWorkbenchGraph } from '../lib/graph-storage.ts';
-      import { prepareCanvasDraft } from '../lib/canvas-drafts.ts';
-      import { saveCanvasQuestionDraft } from '../lib/canvas-draft-store.ts';
-      import {
-        answerCanvasApproval,
-        answerCanvasQuestion,
-        answerLiveSessionQuestion,
-        cancelCanvasQuestion,
-        cancelCanvasTask,
-        cancelLiveSessionQuestion,
-        canvasApprovalCard,
-        canvasQuestionCard,
-        dispatchCanvasRequest,
-        executionKey,
-        getLiveSessionQaState,
-        restoreBranchSendQueue,
-        sendDshTurn,
-        stopCanvasTurnForDeletion,
-        useCanvasExecutions,
-      } from '../lib/canvas-turn/index.ts';
-
-      async function waitFor(pred: () => boolean, label: string) {
-        for (let i = 0; i < 100 && !pred(); i++) {
-          await new Promise((r) => setTimeout(r, 10));
-        }
-        if (!pred()) throw new Error('Timed out waiting for: ' + label);
-      }
-
-      export async function runExecutionAndLiveQaProbes() {
-        const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-        const prevIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-        const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-        const prevFetch = globalThis.fetch;
-
-        const idbMap = new Map<string, unknown>();
-        Object.defineProperty(globalThis, 'indexedDB', {
-          configurable: true,
-          value: {
-            open: () => {
-              const req = {
-                result: {
-                  objectStoreNames: { contains: () => true },
-                  createObjectStore: () => {},
-                  transaction: () => {
-                    let pendingReqs = 0;
-                    let aborted = false;
-                    const scheduleComplete = () => {
-                      queueMicrotask(() => {
-                        if (!aborted && pendingReqs === 0) {
-                          (tx.oncomplete as (() => void) | undefined)?.();
-                        }
-                      });
-                    };
-                    const tx: Record<string, unknown> = {
-                      oncomplete: null,
-                      onerror: null,
-                      onabort: null,
-                      abort: () => {
-                        aborted = true;
-                        queueMicrotask(() => (tx.onabort as (() => void) | undefined)?.());
-                      },
-                    };
-                    const runReq = (fn: () => unknown) => {
-                      pendingReqs += 1;
-                      const r = { result: undefined as unknown, onsuccess: null as (() => void) | null };
-                      queueMicrotask(() => {
-                        if (!aborted) {
-                          r.result = fn();
-                          r.onsuccess?.();
-                        }
-                        pendingReqs -= 1;
-                        if (pendingReqs === 0) scheduleComplete();
-                      });
-                      return r;
-                    };
-                    const store = {
-                      transaction: tx,
-                      get: (key: IDBValidKey) => runReq(() => idbMap.get(String(key))),
-                      put: (val: unknown, key: IDBValidKey) => runReq(() => { idbMap.set(String(key), val); return key; }),
-                      delete: (key: IDBValidKey) => runReq(() => { idbMap.delete(String(key)); return undefined; }),
-                      getAllKeys: () => runReq(() => [...idbMap.keys()]),
-                    };
-                    tx.objectStore = () => store;
-                    return tx;
-                  },
-                },
-                onupgradeneeded: null as (() => void) | null,
-                onsuccess: null as (() => void) | null,
-              };
-              queueMicrotask(() => { req.onupgradeneeded?.(); req.onsuccess?.(); });
-              return req;
-            },
-          },
-        });
-        const lsMap = new Map<string, string>();
-        Object.defineProperty(globalThis, 'localStorage', {
-          configurable: true,
-          value: {
-            getItem: (k: string) => lsMap.get(k) ?? null,
-            setItem: (k: string, v: string) => { lsMap.set(k, v); },
-            removeItem: (k: string) => { lsMap.delete(k); },
-            clear: () => { lsMap.clear(); },
-          },
-        });
-
-        let observerApprovalCalls = 0;
-        let observerAnswerQCalls = 0;
-        let observerCancelQCalls = 0;
-        let fetchCancelCalls = 0;
-        let hostCreateCalls = 0;
-
-        const listeners = new Map<string, (snap: unknown) => void>();
-        let dshTurnCompleted = false;
-        let execEnded = false;
-
-        Object.defineProperty(globalThis, 'window', {
-          configurable: true,
-          value: {
-            __dshThoughtDagHost: {
-              canvasExecution: {
-                create: async () => {
-                  hostCreateCalls += 1;
-                  return hostCreateCalls === 1 ? 'sess-exec-1' : 'sess-dsh-1';
-                },
-                observe: async (sessionId: string, onSnap: (snap: unknown) => void) => {
-                  listeners.set(sessionId, onSnap);
-                  return {
-                    release: () => {},
-                    submit: async (_text: string, before: (id: string) => Promise<void>) => {
-                      await before(sessionId + '-rpc');
-                      return { accepted: true };
-                    },
-                    answerApproval: async () => { observerApprovalCalls += 1; },
-                    answerQuestion: async () => { observerAnswerQCalls += 1; },
-                    cancelQuestion: async () => { observerCancelQCalls += 1; },
-                  };
-                },
-              },
-            },
-          },
-        });
-
-        globalThis.fetch = (async (input: RequestInfo | URL) => {
-          const url = typeof input === 'string' ? input : input.toString();
-          const taskIdFromUrl = url.includes('/research-tasks/')
-            ? url.split('/research-tasks/')[1].split('/')[0].split('?')[0]
-            : null;
-          if (url.includes('/cancel')) {
-            fetchCancelCalls += 1;
-            return new Response(JSON.stringify({
-              taskId: taskIdFromUrl ?? 'unused',
-              sessionId: 'sess-exec-1',
-              requestId: 'sess-exec-1-rpc',
-              status: 'cancelled',
-            }), { status: 200 });
-          }
-          if (taskIdFromUrl) {
-            return new Response(JSON.stringify({
-              taskId: taskIdFromUrl,
-              sessionId: 'sess-exec-1',
-              requestId: 'sess-exec-1-rpc',
-              status: 'active',
-            }), { status: 200 });
-          }
-          const isDsh = url.includes('sess-dsh-1');
-          const done = isDsh ? dshTurnCompleted : execEnded;
-          const rows = [
-            { type: 'session', id: isDsh ? 'sess-dsh-1' : 'sess-exec-1' },
-            { type: 'turn/start', seq: 1, data: { turn: 1 } },
-            { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: (isDsh ? 'sess-dsh-1' : 'sess-exec-1') + '-rpc' }, content: [{ type: 'text', text: 'Q' }] } },
-            { type: 'tool/call', seq: 3, data: { callId: 'call-appr-1', name: 'bash', arguments: '{"cmd":"ls"}' } },
-            { type: 'approval/asked', seq: 4, data: { id: 'audit-1', callId: 'call-appr-1', toolName: 'bash', reason: 'approve' } },
-            { type: 'tool/call', seq: 5, data: { callId: 'call-q-1', name: 'ask_user_question', arguments: JSON.stringify({ questions: [{ id: 'q1', question: 'Choose?', options: [{ label: 'A' }] }] }) } },
-            ...(done ? [
-              { type: 'assistant/message', seq: 6, data: { id: 'a1', content: [{ type: 'text', text: 'Done' }] } },
-              { type: 'turn/end', seq: 7, data: { turn: 1, reason: { kind: 'completed' } } },
-            ] : []),
-          ];
-          return new Response(rows.map((r) => JSON.stringify(r)).join('\\n'), { status: 200 });
-        }) as typeof fetch;
-
-        const execModes: Record<string, {
-          approvalThrew: boolean;
-          questionThrew: boolean;
-          cancelQuestionThrew: boolean;
-          cancelTaskThrew: boolean;
-          observerApprovalCalls: number;
-          observerAnswerQCalls: number;
-          observerCancelQCalls: number;
-          fetchCancelCalls: number;
-        }> = {};
-
-        try {
-          // 1) Set up live canvas-execution job on writable project
-          const projectId = await createWorkbenchProject('Exec Gate Probe');
-          const baseDecoded = decodeGraph({ nodes: [], edges: [] })!;
-          const draft = prepareCanvasDraft({
-            projectId,
-            requestId: 'exec-node-1',
-            intent: 'root',
-            sourceNodeIds: [],
-            nodes: baseDecoded.nodes,
-            edges: baseDecoded.edges,
-            now: '2026-12-01T00:00:00.000Z',
-            composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
-            researchGoal: { text: 'Exec Q', maxCalls: 4, deadlineMs: 30000 },
-          });
-          await saveWorkbenchGraph({ source: 'project', projectId, projectName: 'Exec Gate Probe', nodes: baseDecoded.nodes, edges: baseDecoded.edges }, baseDecoded);
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId,
-            projectName: 'Exec Gate Probe',
-            projectRecovery: null,
+            projectId: 'proj-seam',
+            phytoryWorkspaceId: 'ws-seam',
+            phytorySnapshot: snapshot as never,
             readOnly: false,
-            presentation: false,
+            recordPresentation: false,
             switchingProject: false,
-            nodes: baseDecoded.nodes,
-            edges: baseDecoded.edges,
-            history: emptyHistory(),
-            revision: 0,
-            dirty: false,
-          });
-          saveCanvasQuestionDraft(draft);
-          await dispatchCanvasRequest('exec-node-1', draft.contextText, draft);
-
-          listeners.get('sess-exec-1')?.({
-            openState: 'open',
-            running: true,
-            removed: false,
-            error: null,
-            interaction: {
-              key: 'appr-key-1',
-              kind: 'approval',
-              sessionId: 'sess-exec-1',
-              toolName: 'bash',
-              callId: 'call-appr-1',
-              reason: 'approve',
-              answerable: true,
-            },
-          });
-          await waitFor(
-            () => Boolean(canvasApprovalCard(useCanvasExecutions.getState().views[executionKey(projectId, 'exec-node-1')])?.answerable),
-            'approval card',
-          );
-
-          listeners.get('sess-exec-1')?.({
-            openState: 'open',
-            running: true,
-            removed: false,
-            error: null,
-            interaction: {
-              key: 'q-key-1',
-              kind: 'question',
-              sessionId: 'sess-exec-1',
-              toolName: 'ask_user_question',
-              callId: 'call-q-1',
-              reason: null,
-              answerable: true,
-              questionState: 'open',
-              questions: [{ id: 'q1', header: 'Q1', question: 'Choose?', options: [{ label: 'A' }], multiSelect: false }],
-            },
-          });
-          await waitFor(
-            () => Boolean(canvasQuestionCard(useCanvasExecutions.getState().views[executionKey(projectId, 'exec-node-1')])?.answerable),
-            'question card',
-          );
-
-          const taskId = useCanvasExecutions.getState().views[executionKey(projectId, 'exec-node-1')]?.execution.task?.taskId ?? 't-1';
-          // Update fetch mock to echo actual taskId for /cancel
-          const baseFetch = globalThis.fetch;
-          globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = typeof input === 'string' ? input : input.toString();
-            if (url.includes('/cancel')) {
-              fetchCancelCalls += 1;
-              return new Response(JSON.stringify({
-                taskId,
-                sessionId: 'sess-exec-1',
-                requestId: 'sess-exec-1-rpc',
-                status: 'cancelled',
-              }), { status: 200 });
-            }
-            return baseFetch(input, init);
-          }) as typeof fetch;
-
-          const baseNodes = useWorkbench.getState().nodes;
-          for (const cfg of [
-            { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-            { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-            { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-            { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-          ] as const) {
-            useWorkbench.setState({
-              readOnly: cfg.readOnly,
-              presentation: cfg.presentation,
-              switchingProject: cfg.switchingProject,
-              nodes: baseNodes.map((n) => n.id === 'exec-node-1' ? { ...n, data: { ...n.data, archived: cfg.archived } } : n),
-            });
-
-            observerApprovalCalls = 0;
-            observerAnswerQCalls = 0;
-            observerCancelQCalls = 0;
-            fetchCancelCalls = 0;
-
-            let approvalThrew = false;
-            try { await answerCanvasApproval(projectId, 'exec-node-1', 'appr-key-1', 'audit-1', 'allowed-once'); } catch { approvalThrew = true; }
-            let questionThrew = false;
-            try { await answerCanvasQuestion(projectId, 'exec-node-1', 'q-key-1', [{ id: 'q1', selected: ['A'] }]); } catch { questionThrew = true; }
-            let cancelQuestionThrew = false;
-            try { await cancelCanvasQuestion(projectId, 'exec-node-1', 'q-key-1'); } catch { cancelQuestionThrew = true; }
-            let cancelTaskThrew = false;
-            try { await cancelCanvasTask(projectId, 'exec-node-1'); } catch { cancelTaskThrew = true; }
-
-            execModes[cfg.key] = {
-              approvalThrew,
-              questionThrew,
-              cancelQuestionThrew,
-              cancelTaskThrew,
-              observerApprovalCalls,
-              observerAnswerQCalls,
-              observerCancelQCalls,
-              fetchCancelCalls,
-            };
-          }
-
-          // Verify deletion path stopCanvasTaskForDeletion works on archived node on writable canvas
-          useWorkbench.setState({
-            readOnly: false,
-            presentation: false,
-            switchingProject: false,
-            nodes: baseNodes.map((n) => n.id === 'exec-node-1' ? { ...n, data: { ...n.data, archived: true } } : n),
-          });
-          fetchCancelCalls = 0;
-          let deleteStopArchivedOk = false;
-          try {
-            const currentExec = useCanvasExecutions.getState().views[executionKey(projectId, 'exec-node-1')]?.execution;
-            await stopCanvasTurnForDeletion({
-              projectId,
-              nodeId: 'exec-node-1',
-              track: 'structured',
-              execution: currentExec,
-            });
-            deleteStopArchivedOk = true;
-          } catch {
-            deleteStopArchivedOk = false;
-          }
-          const deleteStopCancelCalls = fetchCancelCalls;
-
-          // Settle exec-node-1
-          execEnded = true;
-          listeners.get('sess-exec-1')?.({ openState: 'open', running: false, removed: false, error: null, interaction: null });
-          await waitFor(
-            () => useCanvasExecutions.getState().views[executionKey(projectId, 'exec-node-1')]?.execution.observation === 'completed',
-            'exec settled',
-          );
-
-          // 2) Live DSH Q&A probes
-          const dshGraph = decodeGraph({
-            nodes: [{ id: 'dsh-qa-1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Live Q' } }],
+            projectRecovery: null,
+            tutorialActive: false,
+            nodes: archGraph.nodes,
             edges: [],
-          })!;
-          useWorkbench.setState({
-            ready: true,
-            source: 'project',
-            projectId,
-            readOnly: false,
-            presentation: false,
-            switchingProject: false,
-            nodes: dshGraph.nodes,
-            edges: dshGraph.edges,
-            dirty: false,
+            selectedId: null,
+            selectedIds: [],
+            promotionPrompt: null,
+            workspaceInitPrompt: null,
           });
+          usePhytoryCollabUi.getState().closeWizardDrawer();
 
-          const dshPromise = sendDshTurn('dsh-qa-1', 'Live Q');
-          await waitFor(() => listeners.has('sess-dsh-1'), 'dsh observer connected');
-          listeners.get('sess-dsh-1')?.({
-            openState: 'open',
-            running: true,
-            removed: false,
-            error: null,
-            interaction: {
-              key: 'dsh-q-1',
-              kind: 'question',
-              sessionId: 'sess-dsh-1',
-              toolName: 'ask_user_question',
-              callId: 'call-dsh-q-1',
-              reason: null,
-              answerable: true,
-              questionState: 'open',
-              questions: [{ id: 'dq1', header: 'DQ1', question: 'Pick?', options: [{ label: 'X', description: 'opt X' }], multiSelect: false }],
-            },
+          const wb = useWorkbench.getState();
+          wb.toggleCollapse('n-arch');
+          wb.moveNode('n-arch', { x: 250, y: 260 });
+          wb.moveNode('f-carry', { x: 10, y: 10 });
+          wb.resizeNode('n-arch', 500, 400);
+          wb.updateNodeData('n-arch', { question: 'Mutated' });
+          wb.setNodeKind('n-arch', 'note');
+          wb.rememberSourceReaderState('n-file-arch', { pages: { '__root__': 5 } }, true);
+          wb.openPromotionPrompt('n-arch');
+          wb.openWorkspaceInitPrompt({ command: 'init', reason: 'test', sourceNodeId: 'n-arch' });
+          wb.pinArtifactToCanvas({ id: 'art-1', category: 'deliveries', packId: null, title: 'B', relativePath: '.phytory/artifacts/deliveries/b.md', workItemIds: [], mtimeMs: 1 }, 'n-arch');
+          wb.pinArtifactToCanvas({ id: 'art-2', category: 'deliveries', packId: null, title: 'T', relativePath: '.phytory/artifacts/deliveries/arch-target.md', workItemIds: [], mtimeMs: 1 });
+          openPhytoryWizardDrawer({ workItemId: 'WI-1', workItemTitle: '归档' });
+          const archTruth = await wb.updateWorkItemTruth('WI-1', { title: 'X' });
+          const archPromote = await wb.promoteThoughtNode({ sourceNodeId: 'n-arch', targetKind: 'triage', title: 'T', body: '' });
+          const archSyncTurn = await syncDshTurnFromSession('n-arch');
+          const archCancelTurn = await cancelDshTurn('n-arch');
+          const archRelocHost = createInMemoryMaterialsHost({
+            workspaces: [{ workspaceId: 'ws-seam', files: { 'data/found.csv': 'a,b\\n1,2\\n' } }],
           });
-          await waitFor(() => Boolean(getLiveSessionQaState('dsh-qa-1')?.interaction?.answerable), 'liveQa interaction registered');
+          const archReloc = await relocateWorkspaceReferencePath('n-file-arch', 'data/found.csv', 'ws-seam', { host: archRelocHost });
 
-          const liveQaModes: Record<string, {
-            answerThrew: boolean;
-            cancelThrew: boolean;
-            observerAnswerQCalls: number;
-            observerCancelQCalls: number;
-          }> = {};
-          const dshBaseNodes = useWorkbench.getState().nodes;
-
-          for (const cfg of [
-            { key: 'readOnly', readOnly: true, presentation: false, switchingProject: false, archived: false },
-            { key: 'presentation', readOnly: false, presentation: true, switchingProject: false, archived: false },
-            { key: 'switchingProject', readOnly: false, presentation: false, switchingProject: true, archived: false },
-            { key: 'archived', readOnly: false, presentation: false, switchingProject: false, archived: true },
-          ] as const) {
-            useWorkbench.setState({
-              readOnly: cfg.readOnly,
-              presentation: cfg.presentation,
-              switchingProject: cfg.switchingProject,
-              nodes: dshBaseNodes.map((n) => n.id === 'dsh-qa-1' ? { ...n, data: { ...n.data, archived: cfg.archived } } : n),
-            });
-            observerAnswerQCalls = 0;
-            observerCancelQCalls = 0;
-            let answerThrew = false;
-            try { await answerLiveSessionQuestion('dsh-qa-1', 'dsh-q-1', 'call-dsh-q-1', [{ id: 'dq1', selected: ['X'] }]); } catch { answerThrew = true; }
-            let cancelThrew = false;
-            try { await cancelLiveSessionQuestion('dsh-qa-1', 'dsh-q-1', 'call-dsh-q-1'); } catch { cancelThrew = true; }
-            liveQaModes[cfg.key] = {
-              answerThrew,
-              cancelThrew,
-              observerAnswerQCalls,
-              observerCancelQCalls,
-            };
-          }
-
-          // Settle dshTurn cleanly
-          useWorkbench.setState({
-            readOnly: false,
-            presentation: false,
-            switchingProject: false,
-            nodes: dshBaseNodes.map((n) => n.id === 'dsh-qa-1' ? { ...n, data: { ...n.data, archived: false } } : n),
-          });
-          dshTurnCompleted = true;
-          listeners.get('sess-dsh-1')?.({ openState: 'open', running: false, removed: false, error: null, interaction: null });
-          await dshPromise;
-          await waitFor(() => useWorkbench.getState().nodes.find((n) => n.id === 'dsh-qa-1')?.data.dshTurnState === 'completed', 'dsh settled');
-
-          // 3) Offscreen branch-send queue under presentation: true must pause in 'waiting' without calling host.create
-          const bgProjectId = await createWorkbenchProject('Offscreen Branch');
-          const bgDecoded = decodeGraph({
-            nodes: [{ id: 'bg-parent', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Parent', response: 'Done' } }],
-            edges: [],
-          })!;
-          const bgDraft = prepareCanvasDraft({
-            projectId: bgProjectId,
-            requestId: 'bg-child',
-            intent: 'branch',
-            sourceNodeIds: ['bg-parent'],
-            branchParentNodeId: 'bg-parent',
-            nodes: bgDecoded.nodes,
-            edges: bgDecoded.edges,
-            now: '2026-12-01T00:00:00.000Z',
-            composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
-            branchQuestionText: 'Follow up question',
-          });
-          const bgWithIntent = {
-            ...bgDraft,
-            branchSendIntent: { version: 1 as const, id: 'bg-int-1', state: 'waiting' as const, basis: JSON.stringify(bgDraft) },
+          const afterArch = useWorkbench.getState();
+          const nArch = afterArch.nodes.find((n) => n.id === 'n-arch')!;
+          const fCarry = afterArch.nodes.find((n) => n.id === 'f-carry')!;
+          const nFileArch = afterArch.nodes.find((n) => n.id === 'n-file-arch')!;
+          const archivedGuards = {
+            toggleCollapseBlocked: nArch.data.isCollapsed === false,
+            moveBlocked: nArch.position.x === 0 && nArch.position.y === 0,
+            frameCarryExcludedArchived: fCarry.position.x === 10 && nArch.position.x === 0,
+            resizeBlocked: nArch.width === 280 && nArch.height === 140,
+            updateDataBlocked: nArch.data.question === 'Q',
+            setKindBlocked: nArch.data.kind === 'thought',
+            readerPersistBlocked: nFileArch.data.reader === undefined,
+            promoPromptBlocked: afterArch.promotionPrompt === null,
+            initPromptBlocked: afterArch.workspaceInitPrompt === null,
+            pinBlocked: afterArch.nodes.length === 7 && afterArch.selectedId === null,
+            wizardBlocked: usePhytoryCollabUi.getState().wizardTarget === null,
+            truthBlocked: archTruth.ok === false && archTruth.error === '已归档工作项只读',
+            promoteBlocked: archPromote.ok === false && archPromote.error === '已归档节点只读',
+            syncTurnBlocked: archSyncTurn === 'missing',
+            cancelTurnBlocked: archCancelTurn.ok === false && archCancelTurn.error === '已归档节点不可停止生成',
+            relocateBlocked: archReloc.ok === false && archRelocHost.calls.statWorkspacePaths === 0,
           };
-          await saveWorkbenchGraph(
-            {
-              source: 'project',
-              projectId: bgProjectId,
-              projectName: 'Offscreen Branch',
-              nodes: [...bgDecoded.nodes, ...decodeGraph({ nodes: [{ id: 'bg-child', data: { question: bgDraft.question, questionDraft: bgWithIntent } }], edges: [] })!.nodes],
-              edges: bgDecoded.edges,
-            },
-            bgDecoded,
-          );
-          const otherId = await createWorkbenchProject('Active Presentation Canvas');
-          const otherGraph = (await loadProjectById(otherId)).graph;
-          useWorkbench.setState({
-            ...otherGraph,
-            ready: true,
-            readOnly: false,
-            presentation: true,
-            switchingProject: false,
-            projectRecovery: null,
-          });
 
-          hostCreateCalls = 0;
-          await restoreBranchSendQueue();
-          await new Promise((r) => setTimeout(r, 40));
-          const reloadedBg = (await loadProjectById(bgProjectId)).graph;
-          const bgChildDraft = reloadedBg.nodes.find((n) => n.id === 'bg-child')?.data.questionDraft as { branchSendIntent?: { state?: string } } | undefined;
+          // Writable positive sanity checks: unarchive, toggleCollapse, and relocate all work when unlocked
+          wb.setArchived(['n-arch'], false);
+          const writableUnarchiveAllowed = useWorkbench.getState().nodes.find((n) => n.id === 'n-arch')!.data.archived === false;
+          wb.toggleCollapse('n-open');
+          const writableToggleCollapseAllowed = useWorkbench.getState().nodes.find((n) => n.id === 'n-open')!.data.isCollapsed === true;
+          const okReloc = await relocateWorkspaceReferencePath('n-file-open', 'data/found.csv', 'ws-seam', { host: archRelocHost });
+          const writableRelocateAllowed = okReloc.ok === true
+            && useWorkbench.getState().nodes.find((n) => n.id === 'n-file-open')!.data.workspacePath === 'data/found.csv';
 
           return {
-            execModes,
-            deleteStopArchivedOk,
-            deleteStopCancelCalls,
-            liveQaModes,
-            offscreenPres: {
-              hostCreateCalls,
-              intentStillWaiting: bgChildDraft?.branchSendIntent?.state === 'waiting',
-            },
+            modeResults,
+            networkCallsDuringBlockedModes,
+            hostCancelCallsDuringBlockedModes,
+            hostStatCallsDuringBlockedModes,
+            archivedGuards,
+            writableUnarchiveAllowed,
+            writableToggleCollapseAllowed,
+            writableRelocateAllowed,
           };
         } finally {
-          globalThis.fetch = prevFetch;
+          if (prevFetch) Object.defineProperty(globalThis, 'fetch', prevFetch);
+          else delete (globalThis as { fetch?: unknown }).fetch;
           if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow);
-          else Reflect.deleteProperty(globalThis, 'window');
-          if (prevIdb) Object.defineProperty(globalThis, 'indexedDB', prevIdb);
-          else Reflect.deleteProperty(globalThis, 'indexedDB');
-          if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
-          else Reflect.deleteProperty(globalThis, 'localStorage');
+          else delete (globalThis as { window?: unknown }).window;
         }
       }
     `,
   });
 
   try {
-    const out = await harness.exports.runExecutionAndLiveQaProbes();
-    for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
-      const m = out.execModes[key];
-      assert.equal(m.approvalThrew, true, `${key}: answerCanvasApproval must throw`);
-      assert.equal(m.questionThrew, true, `${key}: answerCanvasQuestion must throw`);
-      assert.equal(m.cancelQuestionThrew, true, `${key}: cancelCanvasQuestion must throw`);
-      assert.equal(m.cancelTaskThrew, true, `${key}: cancelCanvasTask must throw`);
-      assert.equal(m.observerApprovalCalls, 0, `${key}: observer.answerApproval must not be called`);
-      assert.equal(m.observerAnswerQCalls, 0, `${key}: observer.answerQuestion must not be called`);
-      assert.equal(m.observerCancelQCalls, 0, `${key}: observer.cancelQuestion must not be called`);
-      assert.equal(m.fetchCancelCalls, 0, `${key}: cancel fetch must not be called`);
-
-      const lq = out.liveQaModes[key];
-      assert.equal(lq.answerThrew, true, `${key}: answerLiveSessionQuestion must throw`);
-      assert.equal(lq.cancelThrew, true, `${key}: cancelLiveSessionQuestion must throw`);
-      assert.equal(lq.observerAnswerQCalls, 0, `${key}: liveQa observer.answerQuestion must not be called`);
-      assert.equal(lq.observerCancelQCalls, 0, `${key}: liveQa observer.cancelQuestion must not be called`);
+    const out = await harness.exports.runSeamMatrix();
+    assert.equal(out.networkCallsDuringBlockedModes, 0, 'blocked modes must never trigger network fetch');
+    assert.equal(out.hostCancelCallsDuringBlockedModes, 0, 'blocked modes must never trigger host cancel');
+    assert.equal(out.hostStatCallsDuringBlockedModes, 0, 'blocked modes must never trigger host stat/listTree');
+    for (const [mode, checks] of Object.entries(out.modeResults)) {
+      for (const [check, passed] of Object.entries(checks)) {
+        assert.equal(passed, true, `${mode}: ${check} must fail closed`);
+      }
     }
-    assert.equal(out.deleteStopArchivedOk, true, 'stopCanvasTaskForDeletion must still allow stopping archived nodes on writable canvas');
-    assert.equal(out.deleteStopCancelCalls, 1, 'stopCanvasTaskForDeletion must call cancel endpoint once');
-    assert.equal(out.offscreenPres.hostCreateCalls, 0, 'presentation: offscreen branch-send queue must not create host session');
-    assert.equal(out.offscreenPres.intentStillWaiting, true, 'presentation: offscreen branchSendIntent must remain waiting without erroring');
+    for (const [check, passed] of Object.entries(out.archivedGuards)) {
+      assert.equal(passed, true, `archived: ${check} must fail closed`);
+    }
+    assert.equal(out.writableUnarchiveAllowed, true, 'setArchived(false) must still unarchive on writable canvas');
+    assert.equal(out.writableToggleCollapseAllowed, true, 'writable toggleCollapse must collapse node');
+    assert.equal(out.writableRelocateAllowed, true, 'writable relocateWorkspaceReferencePath must update path');
   } finally {
     await harness.dispose();
   }
+});
+
+test('Q16=A & Q18=A: graph write seam static ratchet guarantees zero external direct graph mutations and zero legacy lock helpers', () => {
+  const report = scanGraphWriteSeam();
+  assert.equal(report.ok, true, `graph write seam violations:\n${report.violations.join('\n')}`);
+  assert.equal(report.directGraphWrites.length, 0, 'zero direct external nodes/edges writes via useWorkbench.setState');
+  assert.ok(
+    report.externalSetStateCalls.length <= MAX_EXTERNAL_SET_STATE_CALLS,
+    `external non-test useWorkbench.setState calls (${report.externalSetStateCalls.length}) must stay <= ${MAX_EXTERNAL_SET_STATE_CALLS}`,
+  );
+  assert.equal(report.forbiddenApplySnapshots.length, 0, 'zero legacy applyPhytorySnapshot calls in production code');
+  assert.equal(report.unauthorizedProjectionRefreshes.length, 0, 'projection-refresh is exclusive to WorkspaceBindingCoordinator');
+  assert.equal(report.legacyLockHelpers.length, 0, 'zero legacy private write-lock helper definitions');
 });

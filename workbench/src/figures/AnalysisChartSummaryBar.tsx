@@ -9,7 +9,7 @@ import {
   findSingleChartExcerptNode,
 } from '../lib/figures/chart-node-projection.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 const MAX_COLLAPSED_ROWS = 4;
 
@@ -28,8 +28,10 @@ export function AnalysisChartSummaryBar({
 }) {
   const nodes = useWorkbench(state => state.nodes);
   const storeReadOnly = useWorkbench(state => state.readOnly);
-  const presentation = useWorkbench(state => state.presentation);
+  const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
+  const projectRecovery = useWorkbench(state => state.projectRecovery);
+  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const projectId = useWorkbench(state => (state.source === 'project' ? state.projectId : null));
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const focusNode = useWorkbench(state => state.focusNode);
@@ -44,8 +46,10 @@ export function AnalysisChartSummaryBar({
   const capabilities = sourceNode
     ? resolveNodeActionCapabilities(sourceNode, {
         readOnly: Boolean(readOnlyProp || storeReadOnly),
-        presentation,
+        recordPresentation,
         switchingProject,
+        projectRecovery,
+        tutorialActive,
         projectId,
         workspaceId: phytoryWorkspaceId,
         hasLinkedChartViewer: Boolean(viewerNode),
@@ -53,7 +57,10 @@ export function AnalysisChartSummaryBar({
     : null;
   const canExtract = capabilities
     ? capabilities.canExtractCharts && !readOnlyProp
-    : !Boolean(readOnlyProp || storeReadOnly || presentation || switchingProject);
+    : !Boolean(readOnlyProp) && canWriteGraph(
+        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+        'graph-edit',
+      ).ok;
   const canLocateViewer = Boolean(viewerNode) && (capabilities ? capabilities.canLocateLinkedChartViewer : true);
   const visibleCharts = showAll ? charts : charts.slice(0, MAX_COLLAPSED_ROWS);
   const hiddenCount = Math.max(0, charts.length - visibleCharts.length);

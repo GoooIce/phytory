@@ -7,7 +7,7 @@
 import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { openThoughtDraft } from '../lib/canvas-draft-store.ts';
 import { buildSingleSliceImplementPrompt } from '../lib/phytory-spec-tickets-flow.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { SliceExecutionStatus } from './PhytoryExecutionPanel.tsx';
 import { SliceReviewDeliveryPanel } from './PhytoryReviewDeliveryPanel.tsx';
 
@@ -31,7 +31,7 @@ export function PhytorySliceControls({
   isFrontier: boolean;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytorySnapshot = useWorkbench((state) => state.phytorySnapshot);

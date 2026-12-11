@@ -18,7 +18,7 @@ import {
   researchPreviewVersion as version,
   resolveResearchRecord,
 } from '../lib/structured-research/index.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
@@ -139,8 +139,8 @@ function QuoteReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
   const pairChoice = useContext(PairChoice);
   const nodes = useWorkbench(state => state.nodes);
   const projectId = useWorkbench(state => state.projectId);
-  const writable = useWorkbench(state => !owner.cardArchived && state.source === 'project' && state.projectId === owner.view.projectId
-    && !state.readOnly && !state.presentation && !state.switchingProject);
+  const writable = useWorkbench(state => !owner.cardArchived
+    && canWriteGraph(state, 'graph-edit', { requireProject: true, expect: { projectId: owner.view.projectId } }).ok);
   const requestId = material.requestNodeId;
   const execution = useCanvasExecutions(state => requestId ? state.views[executionKey(owner.view.projectId, requestId)] : undefined);
   type Prefill = NonNullable<Parameters<typeof ResearchVerificationBranch>[0]['prefill']>;
@@ -164,7 +164,7 @@ function QuoteReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
     const state = useWorkbench.getState();
     const fresh = resolveCanvasViewMaterial(state.nodes, owner.view, owner.receipt, component);
     const freshPair = pairChoice?.selected && requestId ? resolveCanvasViewPair(state.nodes, owner.view, owner.receipt, pairChoice.selected, requestId) : null;
-    if (!writable || owner.cardArchived || state.projectId !== owner.view.projectId || state.readOnly || state.presentation || state.switchingProject
+    if (!writable || owner.cardArchived || !canWriteGraph(state, 'graph-edit', { expect: { projectId: owner.view.projectId } }).ok
       || fresh.issue || !fresh.quote || fresh.quote.text !== text || fresh.quote.predictionCallId !== quote.predictionCallId
       || fresh.quote.publicationCallId !== quote.publicationCallId || freshPair?.issue || freshPair?.nodeId !== pair?.nodeId
       || pairIssue || start < 0 || end <= start || end > text.length) {
@@ -365,7 +365,7 @@ function GenericChecklistBlock({ markdown, payload }: { markdown?: string; paylo
 function ExtensionBlock({ component, material }: { component: Extract<CanvasViewComponent, { kind: 'extension' }>; material: CanvasViewMaterial }) {
   const blocks = useDomainComposedViewBlocks();
   const owner = useContext(Owner);
-  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = storeBlocked || Boolean(owner?.cardArchived);
   const descriptor = blocks.find((entry) => entry.extensionType === component.extension_type);
   if (descriptor) {
@@ -660,8 +660,10 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
   const readOnly = useWorkbench(state => state.readOnly);
-  const presentation = useWorkbench(state => state.presentation);
+  const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
+  const projectRecovery = useWorkbench(state => state.projectRecovery);
+  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const toggleCollapse = useWorkbench(state => state.toggleCollapse);
   const capabilities = useMemo(
@@ -669,13 +671,15 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
       { id, position: { x: 0, y: 0 }, data },
       {
         readOnly,
-        presentation,
+        recordPresentation,
         switchingProject,
+        projectRecovery,
+        tutorialActive,
         projectId,
         workspaceId: phytoryWorkspaceId,
       },
     ),
-    [id, data, readOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+    [id, data, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
   );
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);

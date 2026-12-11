@@ -458,3 +458,74 @@ test('HTTP routes under /thoughtdag/api/phytory/spec-tickets/* serve full /to-sp
   assert.equal(readyRes.json.readyForExecution, true)
   assert.deepEqual(readyRes.json.frontierIds, [commitJson.slices[0].id])
 })
+
+test('Q14=A: spec lock and tickets commit enforce optional expectedEtag with 409 ETAG_CONFLICT and zero side-effect writes', async (t) => {
+  const wsDir = await createTempWorkspace()
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+  const { effort } = await seedEffortWithDecisions(wsDir)
+  const ctx = {
+    workspaceRegistry: {
+      get: (id) => (id === 'ws-etag' ? { id, path: wsDir } : null),
+    },
+  }
+  const { handler } = createPhytorySpecTicketsHandler(ctx, {})
+  const host = createInMemoryHost(handler, { prefix: SPEC_TICKETS_API_BASE })
+  t.after(() => host.close())
+
+  const draftRes = await host.post('/specs/draft', {
+    workspaceId: 'ws-etag',
+    sourceMode: 'map',
+    effortIdOrSlug: effort.slug,
+    allowPartial: true,
+    title: 'ETag 规格测试',
+    slug: 'etag-spec',
+  })
+  assert.equal(draftRes.status, 201)
+  const spec = draftRes.json.spec
+
+  // Mismatched expectedEtag on lock -> 409 ETAG_CONFLICT, spec remains draft
+  const staleLock = await host.post(`/specs/${encodeURIComponent(spec.id)}/lock`, {
+    workspaceId: 'ws-etag',
+    verificationSeam: '测试接缝',
+    expectedEtag: 'stale-spec-etag',
+  })
+  assert.equal(staleLock.status, 409)
+  assert.equal(staleLock.json.code, 'ETAG_CONFLICT')
+  assert.equal(staleLock.json.diskEtag, spec.etag)
+
+  // Matching expectedEtag locks spec cleanly
+  const okLock = await host.post(`/specs/${encodeURIComponent(spec.id)}/lock`, {
+    workspaceId: 'ws-etag',
+    verificationSeam: '测试接缝',
+    expectedEtag: spec.etag,
+  })
+  assert.equal(okLock.status, 200)
+  const lockedSpec = okLock.json.spec
+  assert.equal(lockedSpec.state, 'locked')
+
+  // Mismatched expectedEtag on tickets commit -> 409 ETAG_CONFLICT with zero slices written
+  const staleCommit = await host.post(`/specs/${encodeURIComponent(lockedSpec.id)}/tickets/commit`, {
+    workspaceId: 'ws-etag',
+    quizConfirmed: true,
+    planMode: 'vertical',
+    expectedEtag: spec.etag, // old draft etag!
+    slices: [
+      { draftKey: 's1', title: '切片 1', delivery: '交付 1', slicePattern: 'vertical', blockedByDraftKeys: [] },
+    ],
+  })
+  assert.equal(staleCommit.status, 409)
+  assert.equal(staleCommit.json.code, 'ETAG_CONFLICT')
+  assert.equal(staleCommit.json.diskEtag, lockedSpec.etag)
+
+  const okCommit = await host.post(`/specs/${encodeURIComponent(lockedSpec.id)}/tickets/commit`, {
+    workspaceId: 'ws-etag',
+    quizConfirmed: true,
+    planMode: 'vertical',
+    expectedEtag: lockedSpec.etag,
+    slices: [
+      { draftKey: 's1', title: '切片 1', delivery: '交付 1', slicePattern: 'vertical', blockedByDraftKeys: [] },
+    ],
+  })
+  assert.equal(okCommit.status, 201)
+  assert.equal(okCommit.json.slices.length, 1)
+})

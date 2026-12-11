@@ -13,8 +13,7 @@ import {
   type DiagnosticReproKind,
 } from '../../../../packages/workbench-protocols/src/phytory-diagnostics-contract.mjs';
 import type { WorkItemRecord } from '../../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
-import { NODE_WIDTH } from '../../lib/graph.ts';
-import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
+import { canWriteGraph } from '../../lib/canvas-graph-transaction.ts';
 import {
   buildDiagnosticSideThoughtPrompt,
   performPhytoryDiagnosticAction,
@@ -22,8 +21,9 @@ import {
   type DiagnosticActionInput,
 } from '../../lib/phytory-diagnostics-client.ts';
 import { fetchDiagnosticProbesApi } from '../../lib/phytory-retro-client.ts';
+import { spawnPrefilledWorkItemThoughtDraft } from '../../lib/phytory-draft-spawn.ts';
 import type { DomainDiagnosticProbeHook } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
-import { useWorkbench } from '../../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../../store.ts';
 
 const HYPOTHESIS_STATUS_LABELS: Record<string, string> = {
   pending: '待证伪',
@@ -48,101 +48,18 @@ function spawnDiagnosticRightThoughtNode(options: {
   edgeRole: 'thought' | 'provenance';
   edgePrefix: string;
 }): string | null {
-  const state = useWorkbench.getState();
-  const projectId = state.projectId;
-  if (!projectId || state.readOnly || state.presentation || state.switchingProject) return null;
-  const source = state.nodes.find((n) => n.id === options.sourceNodeId);
-  if (!source || source.data.archived) return null;
-
-  const newId = `${options.edgePrefix}-${crypto.randomUUID().slice(0, 8)}`;
-  const now = new Date().toISOString();
-  const workspaceId = source.data.questionDraft?.workspaceId
-    ?? inheritedCanvasWorkspace(projectId, [options.sourceNodeId], state.nodes)
-    ?? state.phytoryWorkspaceId
-    ?? undefined;
-
-  const existingRightSiblings = state.edges.filter(
-    (e) => e.source === options.sourceNodeId && e.data.edgeRole !== 'dependency',
-  ).length;
-
-  const position = {
-    x: Math.round(source.position.x + NODE_WIDTH + 96),
-    y: Math.round(source.position.y + existingRightSiblings * 180),
-  };
-
-  const newNode = {
-    id: newId,
-    position,
-    data: {
-      kind: 'thought' as const,
-      question: options.prompt,
-      response: '',
-      summary: options.summary,
-      topic: options.topic,
-      isCollapsed: false,
-      archived: false,
-      tokenCount: 0,
-      branchContext: options.summary,
-      evidence: null,
-      evidenceSummary: '',
-      instruction: '',
-      linkUrl: '',
-      linkTitle: '',
-      attachmentNames: [],
-      frameColor: 'gray',
-      frameCarry: true,
-      createdAt: now,
-      modifiedAt: now,
-      highlights: [],
-      highlightCount: 0,
-      isRoot: false,
-      isBranch: true,
-      isEvaluator: false,
-      importSource: false,
-      ...(options.draftSkill ? { draftSkill: options.draftSkill } : {}),
-      dshPreset: source.data.dshPreset ?? 'standard',
-      dshModel: source.data.dshModel,
-      dshTurnState: 'draft' as const,
-      questionDraft: {
-        version: 1 as const,
-        requestId: newId,
-        projectId,
-        composition: { mode: 'entity' as const, condition: 'ln' as const, direction: 'both' as const, datasetVersion: null },
-        question: options.prompt,
-        branchDraftText: options.prompt,
-        intent: 'branch' as const,
-        branchParentNodeId: options.sourceNodeId,
-        sourceNodeIds: [options.sourceNodeId],
-        sourceSnapshots: [],
-        contextText: options.prompt,
-        ...(workspaceId ? { workspaceId } : {}),
-        createdAt: now,
-        updatedAt: now,
-      },
-    },
-  };
-
-  const newEdge = {
-    id: `${options.edgePrefix}:${options.sourceNodeId}->${newId}`,
-    source: options.sourceNodeId,
-    target: newId,
-    data: {
-      isCrossLink: options.edgeRole === 'provenance',
-      edgeRole: options.edgeRole,
-      createdAt: now,
-    },
-  };
-
-  useWorkbench.setState((current) => ({
-    nodes: [...current.nodes, newNode],
-    edges: [...current.edges, newEdge],
-    selectedIds: [newId],
-    selectedId: newId,
-    dirty: true,
-    revision: current.revision + 1,
-  }));
-  useWorkbench.getState().focusNode(newId, { draftInput: true });
-  return newId;
+  return spawnPrefilledWorkItemThoughtDraft({
+    idPrefix: options.edgePrefix,
+    sourceNodeId: options.sourceNodeId,
+    question: options.prompt,
+    summary: options.summary,
+    topic: options.topic,
+    branchContext: options.summary,
+    draftSkill: options.draftSkill,
+    edgeRole: options.edgeRole,
+    edgeIdPrefix: options.edgePrefix,
+    siblingFilter: 'non-dependency',
+  });
 }
 
 export function DiagnosticLoopCard({
@@ -154,11 +71,10 @@ export function DiagnosticLoopCard({
   item: WorkItemRecord;
   readOnly: boolean;
 }) {
-  const storeBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const storeBlocked = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const nodeArchived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((s) => s.applyPhytorySnapshot);
   const notify = useWorkbench((s) => s.notify);
 
   const diag = useMemo(() => normalizeDiagnosticState(item.diagnostic), [item.diagnostic]);
@@ -231,14 +147,9 @@ export function DiagnosticLoopCard({
     successMessage?: string,
   ): Promise<boolean> => {
     const current = useWorkbench.getState();
-    const currentBlocked = Boolean(
-      readOnly
-      || current.readOnly
-      || current.presentation
-      || current.switchingProject
-      || current.nodes.find((n) => n.id === nodeId)?.data.archived,
-    );
-    if (currentBlocked || busy) return false;
+    if (readOnly || busy || !canWriteGraph(current, 'graph-edit', { targetNodeIds: [nodeId] }).ok) {
+      return false;
+    }
     if (!phytoryWorkspaceId) {
       notify('error', '当前画布尚未绑定本地工作区，无法更新故障诊断环真源');
       return false;
@@ -246,11 +157,35 @@ export function DiagnosticLoopCard({
     setBusy(true);
     setGateNotice(null);
     try {
-      const res = await performPhytoryDiagnosticAction(phytoryWorkspaceId, item.id, {
-        ...action,
-        expectedEtag: item.etag,
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'intent',
+        suppressErrorToast: true,
+        execute: (ctx) => {
+          const freshItem = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          return performPhytoryDiagnosticAction(phytoryWorkspaceId, item.id, {
+            ...action,
+            expectedEtag: freshItem?.etag ?? item.etag,
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => {
+          const freshItem = freshSnapshot.workItems.find((w) => w.id === item.id);
+          if (!freshItem) {
+            return { retry: false, notice: `故障诊断环 ${item.id} 已被外部移除，已同步最新画布` };
+          }
+          if (freshItem.state === 'done' || freshItem.state === 'resolved') {
+            return { retry: false, notice: `故障诊断环 ${item.id} 已在磁盘结案（${freshItem.state}），已刷新状态` };
+          }
+          return { retry: true };
+        },
       });
-      applyPhytorySnapshot(res.snapshot);
+      if (!outcome.ok) {
+        setGateNotice(outcome.error);
+        notify(outcome.conflict ? 'info' : 'error', outcome.error);
+        return false;
+      }
+      const res = outcome.value;
       if (successMessage) {
         const redactSuffix = res.redaction.redactedCount > 0
           ? `（已自动脱敏 ${res.redaction.redactedCount} 处敏感信息）`
@@ -258,11 +193,6 @@ export function DiagnosticLoopCard({
         notify('success', `${successMessage}${redactSuffix}`);
       }
       return true;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setGateNotice(message);
-      notify('error', message);
-      return false;
     } finally {
       setBusy(false);
     }

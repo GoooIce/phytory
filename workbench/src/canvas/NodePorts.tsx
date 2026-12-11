@@ -1,6 +1,6 @@
 import { Handle, Position, useConnection, useNodeId, useStore } from '@xyflow/react';
 import { connectionProblem } from '../lib/graph.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { useContext, type KeyboardEvent } from 'react';
 import { ReconnectingEdge } from './ConnectionFeedback.tsx';
 
@@ -10,7 +10,7 @@ export function NodePorts({ input = true }: { input?: boolean }) {
   const dragFrom = useConnection(connection => connection.fromHandle);
   const clickFrom = useStore(state => state.connectionClickStartHandle);
   const from = dragFrom ?? clickFrom;
-  const editable = useWorkbench(state => !state.readOnly && !state.presentation && !state.switchingProject);
+  const editable = useWorkbench(state => canWriteGraph(state, 'graph-edit').ok);
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const reconnectingId = useContext(ReconnectingEdge);

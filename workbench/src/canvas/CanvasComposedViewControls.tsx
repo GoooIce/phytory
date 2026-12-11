@@ -14,15 +14,19 @@ const componentLabels: Record<string, string> = {
 export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: string; view: SavedCanvasView; node?: WorkbenchNode }) {
   const storeNode = useWorkbench(state => uniqueCanvasViewNode(state.nodes, nodeId));
   const readOnly = useWorkbench(state => state.readOnly);
-  const presentation = useWorkbench(state => state.presentation);
+  const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
+  const projectRecovery = useWorkbench(state => state.projectRecovery);
+  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const projectId = useWorkbench(state => state.projectId);
   const targetNode = node ?? storeNode;
   const writable = targetNode
     ? resolveNodeActionCapabilities(targetNode, {
         readOnly,
-        presentation,
+        recordPresentation,
         switchingProject,
+        projectRecovery,
+        tutorialActive,
         projectId,
       }).canEditComposedView
     : false;
@@ -39,8 +43,10 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
     const beforeCanEdit = currentNode
       ? resolveNodeActionCapabilities(currentNode, {
           readOnly: before.readOnly,
-          presentation: before.presentation,
+          recordPresentation: before.recordPresentation,
           switchingProject: before.switchingProject,
+          projectRecovery: before.projectRecovery,
+          tutorialActive: before.tutorialActive,
           projectId: before.projectId,
         }).canEditComposedView
       : false;
@@ -59,8 +65,10 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
         const canEditInGraph = graphNode
           ? resolveNodeActionCapabilities(graphNode, {
               readOnly: state.readOnly,
-              presentation: state.presentation,
+              recordPresentation: state.recordPresentation,
               switchingProject: state.switchingProject,
+              projectRecovery: state.projectRecovery,
+              tutorialActive: state.tutorialActive,
               projectId: state.projectId,
             }).canEditComposedView
           : false;

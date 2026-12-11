@@ -842,4 +842,42 @@ test('Sequential: resuming fused or resolving conflict on final slice merges rem
     });
   });
 });
+
+test('Q14=A: HTTP execution start routes enforce optional expectedEtag with 409 ETAG_CONFLICT on mismatch', async () => {
+  await withTempWorkspace({ initGit: false }, async (wsDir) => {
+    const { spec, slices } = await createLockedSpecWithSlices(wsDir, {
+      slug: 'http-etag-exec',
+      sliceDefs: [
+        { number: 1, title: 'ETag 切片', deliverable: 'out.txt', blockedByNumbers: [], slicePattern: 'vertical' },
+      ],
+    });
+    const ctx = createWorkspaceCtx(['ws-exec-etag', wsDir]);
+    const { handler, dispose } = createPhytoryExecutionHandler(ctx, { mountPrefix: '/thoughtdag' });
+    const host = createInMemoryHost(handler, { dispose });
+
+    try {
+      const truth = await scanPhytoryTruth(wsDir);
+      const currentSpec = truth.workItems.find((item) => item.id === spec.id);
+      const currentSlice = truth.workItems.find((item) => item.id === slices[0].id);
+
+      const staleSpecRes = await host.post(`/thoughtdag/api/phytory/execution/spec/${spec.id}/start`, {
+        workspaceId: 'ws-exec-etag',
+        expectedEtag: 'stale-spec-etag',
+      });
+      assert.equal(staleSpecRes.status, 409);
+      assert.equal(staleSpecRes.json.code, 'ETAG_CONFLICT');
+      assert.equal(staleSpecRes.json.diskEtag, currentSpec.etag);
+
+      const staleSliceRes = await host.post(`/thoughtdag/api/phytory/execution/slice/${slices[0].id}/start`, {
+        workspaceId: 'ws-exec-etag',
+        expectedEtag: 'stale-slice-etag',
+      });
+      assert.equal(staleSliceRes.status, 409);
+      assert.equal(staleSliceRes.json.code, 'ETAG_CONFLICT');
+      assert.equal(staleSliceRes.json.diskEtag, currentSlice.etag);
+    } finally {
+      await host.close();
+    }
+  });
+});
 });

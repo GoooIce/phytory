@@ -1,4 +1,4 @@
-import { recordHistory } from '../history.ts';
+import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import {
   type AnalysisChartCandidate,
   type WorkbenchEdge,
@@ -453,7 +453,7 @@ export function projectAnswerChartsToGraph(
 /** Interactive UI helper: extract all charts of a node into a canvas figure viewer card (or focus existing). */
 export function extractChartsToCanvasViewer(sourceNodeId: string): { nodeId: string; created: boolean } | null {
   const state = useWorkbench.getState();
-  if (!state.ready || state.readOnly || state.presentation || state.switchingProject) return null;
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, targetNodeIds: [sourceNodeId] }).ok) return null;
   const result = projectAnswerChartsToGraph(
     { nodes: state.nodes, edges: state.edges },
     sourceNodeId,
@@ -461,14 +461,19 @@ export function extractChartsToCanvasViewer(sourceNodeId: string): { nodeId: str
   );
   if (!result.nodeId) return null;
   if (result.created) {
-    useWorkbench.setState({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: result.nodes,
-      edges: result.edges,
-      selectedId: result.nodeId,
-      revision: state.revision + 1,
-      dirty: true,
-    });
+    const tx = state.transactGraph(
+      'graph-edit',
+      { requireReady: true, targetNodeIds: [sourceNodeId] },
+      () => ({
+        nodes: result.nodes,
+        edges: result.edges,
+        selectedId: result.nodeId,
+        recordHistory: true,
+        markDirty: true,
+        bumpRevision: true,
+      }),
+    );
+    if (!tx.ok) return null;
   } else {
     state.select(result.nodeId);
   }
@@ -483,7 +488,7 @@ export function extractSingleChartToCanvasNode(
   chartsOverride?: readonly AnalysisChartCandidate[],
 ): { nodeId: string; created: boolean } | null {
   const state = useWorkbench.getState();
-  if (!state.ready || state.readOnly || state.presentation || state.switchingProject) return null;
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, targetNodeIds: [sourceNodeId] }).ok) return null;
   const result = projectAnswerChartsToGraph(
     { nodes: state.nodes, edges: state.edges },
     sourceNodeId,
@@ -491,14 +496,19 @@ export function extractSingleChartToCanvasNode(
   );
   if (!result.nodeId) return null;
   if (result.created) {
-    useWorkbench.setState({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: result.nodes,
-      edges: result.edges,
-      selectedId: result.nodeId,
-      revision: state.revision + 1,
-      dirty: true,
-    });
+    const tx = state.transactGraph(
+      'graph-edit',
+      { requireReady: true, targetNodeIds: [sourceNodeId] },
+      () => ({
+        nodes: result.nodes,
+        edges: result.edges,
+        selectedId: result.nodeId,
+        recordHistory: true,
+        markDirty: true,
+        bumpRevision: true,
+      }),
+    );
+    if (!tx.ok) return null;
   } else {
     state.select(result.nodeId);
   }

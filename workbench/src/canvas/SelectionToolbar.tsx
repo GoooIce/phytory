@@ -1,8 +1,8 @@
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 
 export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
-  const readOnly = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const nodes = useWorkbench((state) => state.nodes);
   const alignNodes = useWorkbench((state) => state.alignNodes);

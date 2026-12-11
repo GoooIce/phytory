@@ -80,8 +80,10 @@ export function NodeContextMenu({
   const [titleDraft, setTitleDraft] = useState('');
   const titleComposingRef = useRef(false);
   const readOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const projectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const agentPreset = useWorkbench((state) => state.agentPreset);
@@ -197,8 +199,10 @@ export function NodeContextMenu({
 
   const capabilities = resolveNodeActionCapabilities(node, {
     readOnly,
-    presentation,
+    recordPresentation,
     switchingProject,
+    projectRecovery,
+    tutorialActive,
     projectId,
     workspaceId: phytoryWorkspaceId,
   });

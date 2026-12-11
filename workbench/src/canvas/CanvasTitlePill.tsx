@@ -7,7 +7,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 
 function resolvePortalContainer(node: Node | null | undefined): ShadowRoot | HTMLElement | null {
@@ -28,7 +28,7 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
   const source = useWorkbench((state) => state.source);
   const readOnly = useWorkbench((state) => state.readOnly);
   const tutorialActive = useWorkbench((state) => state.tutorialActive);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const locale = useWorkbench((state) => state.locale);
@@ -37,13 +37,11 @@ export function CanvasTitlePill({ currentTitle }: { currentTitle: string }) {
   const regenerateCanvasTitle = useWorkbench((state) => state.regenerateCanvasTitle);
   const notify = useWorkbench((state) => state.notify);
 
-  const editable = source === 'project'
-    && projectId !== null
-    && !readOnly
-    && !tutorialActive
-    && !presentation
-    && projectRecovery === null
-    && !switchingProject;
+  const editable = canWriteGraph(
+    { source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+    'graph-edit',
+    { requireProject: true },
+  ).ok;
 
   const isEn = locale === 'en';
   const [editing, setEditing] = useState(false);

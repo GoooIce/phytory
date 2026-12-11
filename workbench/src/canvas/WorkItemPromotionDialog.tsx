@@ -3,7 +3,7 @@ import {
   buildPromotionDraftFromNode,
   type PromotionTargetKind,
 } from '../lib/phytory-writeback.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 const TARGET_OPTIONS: ReadonlyArray<{
   kind: PromotionTargetKind;
@@ -36,7 +36,7 @@ export function WorkItemPromotionDialog() {
   const prompt = useWorkbench((state) => state.promotionPrompt);
   const nodes = useWorkbench((state) => state.nodes);
   const snapshot = useWorkbench((state) => state.phytorySnapshot);
-  const canvasBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const closePromotionPrompt = useWorkbench((state) => state.closePromotionPrompt);
   const promoteThoughtNode = useWorkbench((state) => state.promoteThoughtNode);
 
@@ -82,7 +82,7 @@ export function WorkItemPromotionDialog() {
   const handleSubmit = async () => {
     const live = useWorkbench.getState();
     const liveSource = prompt ? live.nodes.find((node) => node.id === prompt.sourceNodeId) ?? null : null;
-    if (!effectiveOpen || !prompt || !sourceNode || live.readOnly || live.presentation || live.switchingProject || liveSource?.data.archived) return;
+    if (!effectiveOpen || !prompt || !sourceNode || !canWriteGraph(live, 'graph-edit').ok || liveSource?.data.archived) return;
     if (!title.trim()) {
       setError('请输入升格后的标题');
       return;

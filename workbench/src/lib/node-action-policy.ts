@@ -1,5 +1,6 @@
 import { validateCanvasReplayContext } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { canvasViewOrder, savedCanvasView, type SavedCanvasView } from './canvas-composed-view.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 import type { MaterialSourceOrigin, SourceReaderDegradationReport } from './materials/types.ts';
 import { isCompletedThoughtNode, type WorkbenchNode } from './model.ts';
 import { isWorkItemProjectionNode } from './phytory-projection.ts';
@@ -16,10 +17,16 @@ export interface NodeActionSourceTarget {
 export interface NodeActionPolicyContext {
   /** Canvas read-only flag (including Guided Tutorial Canvas and shared snapshots). */
   readOnly: boolean;
-  /** Presentation mode enforces the same non-mutating boundary as readOnly. */
+  /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
+  recordPresentation?: boolean;
+  /** @deprecated Use `recordPresentation`. Kept temporarily during Q17 migration. */
   presentation?: boolean;
   /** Project transition state blocks all canvas and host mutations. */
   switchingProject?: boolean;
+  /** Project recovery state blocks all canvas and host mutations. */
+  projectRecovery?: 'missing' | 'unreadable' | null;
+  /** Guided Tutorial Canvas active flag blocks all canvas and host mutations. */
+  tutorialActive?: boolean;
   /** Writable project ID (`null` when read-only or not backed by a writable project). */
   projectId?: string | null;
   /** Bound local Phytory workspace ID (`null`/`undefined` when unbound). */
@@ -122,9 +129,12 @@ function isFolderNode(node: WorkbenchNode, sourceTarget?: NodeActionSourceTarget
  * Single pure policy mapping `(node, context)` to every allowed node action across
  * `CanvasRightDrawer`, `NodeContextMenu`, `ContentNodeCard`, and `SourceReaderPanel`.
  *
- * Invariants (CODING_STANDARDS.md & ADR-0009/0011/0012):
- * - When `readOnly`, `presentation`, or `switchingProject` is true, all graph-mutating,
- *   work-item-mutating, lifecycle, and host-triggering actions are blocked.
+ * Invariants (CODING_STANDARDS.md & ADR-0009/0011/0012/0027):
+ * - Canvas-level writability (`!canvasReadOnly`) and node-level mutability (`canMutateNode`)
+ *   are derived exclusively from `canWriteGraph(state, 'graph-edit', ...)`.
+ * - When `readOnly`, `recordPresentation`, `switchingProject`, `projectRecovery`, or
+ *   `tutorialActive` blocks edits, all graph-mutating, work-item-mutating, lifecycle, and
+ *   host-triggering actions are blocked.
  * - When `node.data.archived` is true on a writable canvas, all mutating and host-triggering
  *   actions are blocked while read-only inspection and explicit unarchive/delete remain allowed.
  */
@@ -186,9 +196,16 @@ export function resolveNodeActionCapabilities(
   node: WorkbenchNode,
   context: NodeActionPolicyContext,
 ): NodeActionCapabilities {
-  const canvasReadOnly = Boolean(context.readOnly || context.presentation || context.switchingProject);
+  const lockState = {
+    readOnly: context.readOnly,
+    recordPresentation: context.recordPresentation ?? context.presentation ?? false,
+    switchingProject: context.switchingProject ?? false,
+    projectRecovery: context.projectRecovery ?? null,
+    tutorialActive: context.tutorialActive ?? false,
+  };
+  const canvasReadOnly = !canWriteGraph(lockState, 'graph-edit').ok;
   const isArchived = Boolean(node.data.archived);
-  const canMutateNode = !canvasReadOnly && !isArchived;
+  const canMutateNode = canWriteGraph(lockState, 'graph-edit', { targetArchived: isArchived }).ok;
 
   const { data } = node;
   const isFrame = data.kind === 'frame';

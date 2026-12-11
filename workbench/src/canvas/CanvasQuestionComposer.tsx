@@ -1,11 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useWorkbench } from '../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { VerificationScopeControl } from './VerificationScopeControl.tsx';
 import { ResearchComposer, useResearchComposer } from '../evidence/ResearchComposer.tsx';
 import { inspectCanvasDraft, prepareCanvasDraft, type CanvasQuestionDraft } from '../lib/canvas-drafts.ts';
 import { commitComposerDraft, type ComposerCommitMode } from '../lib/canvas-turn/index.ts';
 import { ResearchWorkspaceSelector } from './ResearchWorkspaceSelector.tsx';
-import { inheritedCanvasWorkspace, rememberCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
+import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import type { ExecutionIntent } from '../lib/execution-context.ts';
 import type { CanvasComposerEntry } from './canvas-draft-actions.tsx';
 import {
@@ -93,7 +94,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   const projectId = useWorkbench(state => state.projectId);
   const sourceLabels = useMemo(() => new Map(nodes.map(node => [node.id, researchNodeIdentity(node, nodes, projectId).sourceLabel])), [nodes, projectId]);
   const source = useWorkbench(state => state.source);
-  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const targetDraftNode = entry.draftId ? nodes.find(node => node.id === entry.draftId) : undefined;
   const readOnly = storeReadOnly || Boolean(targetDraftNode?.data.archived);
   const saveError = useWorkbench(state => state.saveError);
@@ -249,7 +250,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
   const save = async (mode: ComposerCommitMode) => {
     const latest = useWorkbench.getState();
     const latestArchived = entry.draftId ? Boolean(latest.nodes.find(node => node.id === entry.draftId)?.data.archived) : false;
-    if (saveDisabled || saveLock.current || latest.readOnly || latest.presentation || latest.switchingProject || latestArchived) return;
+    if (saveDisabled || saveLock.current || !canWriteGraph(latest, 'graph-edit').ok || latestArchived) return;
     saveLock.current = true; setSavingMode(mode); setError(null);
     try {
       await commitComposerWithWorkspaceGate({
@@ -366,12 +367,7 @@ export function CanvasQuestionComposer({ entry, onClose, onSaved, onGoalChange }
       if (readOnly) return;
       try {
         if (ownerProjectId) {
-          rememberCanvasWorkspace(ownerProjectId, value);
-          if (value) {
-            void import('../lib/pending-excerpts.ts').then(({ flushPendingExcerptsForProject }) =>
-              flushPendingExcerptsForProject(ownerProjectId, value),
-            );
-          }
+          defaultWorkspaceBindingCoordinator.bindProjectWorkspace(ownerProjectId, value);
         }
         workspaceTouched.current = true;
         setWorkspaceId(value);

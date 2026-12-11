@@ -1,3 +1,4 @@
+import { canWriteGraph, isRecordPresentationActive } from '../canvas-graph-transaction.ts';
 import type { CanvasViewReceipt } from '../canvas-composed-view.ts';
 import type {
   BranchDispatchMode,
@@ -107,9 +108,12 @@ export interface TurnGraphContextSnapshot {
   projectId: string | null;
   projectName: string | null;
   readOnly: boolean;
-  presentation: boolean;
+  recordPresentation?: boolean;
+  /** @deprecated Use `recordPresentation` (Q17=A). */
+  presentation?: boolean;
   switchingProject: boolean;
   projectRecovery: 'missing' | 'unreadable' | null;
+  tutorialActive?: boolean;
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   phytoryWorkspaceId: string | null;
@@ -462,12 +466,21 @@ export function isTurnContextWritable(
   const isTargetActive = !options.targetProjectId
     || (ctx.source === 'project' && ctx.projectId === options.targetProjectId);
   if (isTargetActive) {
-    return ctx.source === 'project'
-      && (!requireProjectId || Boolean(ctx.projectId))
-      && !ctx.readOnly
-      && !ctx.presentation
-      && !ctx.switchingProject
-      && ctx.projectRecovery === null;
+    if (ctx.source !== 'project') return false;
+    return canWriteGraph(
+      {
+        ready: ctx.ready,
+        source: ctx.source,
+        projectId: ctx.projectId,
+        readOnly: ctx.readOnly,
+        recordPresentation: isRecordPresentationActive(ctx),
+        switchingProject: ctx.switchingProject,
+        projectRecovery: ctx.projectRecovery,
+        tutorialActive: Boolean(ctx.tutorialActive),
+      },
+      'graph-edit',
+      { requireReady: true, requireProject: requireProjectId },
+    ).ok;
   }
   if (!options.allowOffscreenProject || ctx.source === 'share') return false;
   return !ctx.readOnly && !ctx.switchingProject && ctx.projectRecovery === null;

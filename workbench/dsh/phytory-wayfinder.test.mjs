@@ -244,3 +244,77 @@ test('concurrently dispatches research and AFK task tickets via host subagent qu
   assert.match(mapRaw, /DuckDB 零拷贝扫描/)
   assert.match(mapRaw, /research\//)
 })
+
+test('Q14=A: wayfinder fog and ticket mutations honor optional expectedEtag with 409 ETAG_CONFLICT on mismatch', async (t) => {
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-wf-etag-' })
+  await initPhytoryWorkspace(dir)
+  const host = await startWayfinderHost(dir)
+  registerLifoAfter(t, () => host.close())
+
+  const created = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/wayfinder/efforts', {
+    method: 'POST',
+    body: {
+      workspaceId: host.workspaceId,
+      title: 'ETag 校验探索',
+      slug: 'etag-check',
+      destination: '验证乐观锁',
+      fogItems: [{ id: 'fog-etag-1', text: '模糊项 A' }],
+      initialTickets: [{ title: '决策票 1', decisionType: 'grilling' }],
+    },
+  })
+  assert.equal(created.status, 201)
+  const effort = created.data.effort
+  const ticket = created.data.tickets[0]
+
+  // Mismatched expectedEtag on fog graduation -> 409 ETAG_CONFLICT
+  const staleGrad = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/wayfinder/fog/graduate', {
+    method: 'POST',
+    body: {
+      workspaceId: host.workspaceId,
+      effortId: effort.id,
+      fogItemId: 'fog-etag-1',
+      decisionType: 'grilling',
+      expectedEtag: 'stale-etag-000',
+    },
+  })
+  assert.equal(staleGrad.status, 409)
+  assert.equal(staleGrad.data.code, 'ETAG_CONFLICT')
+  assert.equal(staleGrad.data.diskEtag, effort.etag)
+
+  // Matching expectedEtag succeeds
+  const okGrad = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/wayfinder/fog/graduate', {
+    method: 'POST',
+    body: {
+      workspaceId: host.workspaceId,
+      effortId: effort.id,
+      fogItemId: 'fog-etag-1',
+      decisionType: 'grilling',
+      expectedEtag: effort.etag,
+    },
+  })
+  assert.equal(okGrad.status, 201)
+
+  // Mismatched expectedEtag on ticket claim -> 409 ETAG_CONFLICT
+  const staleClaim = await apiJson(host.baseUrl, `/thoughtdag/api/phytory/wayfinder/tickets/${ticket.id}/claim`, {
+    method: 'POST',
+    body: {
+      workspaceId: host.workspaceId,
+      sessionId: 'sess-etag-1',
+      expectedEtag: 'wrong-ticket-etag',
+    },
+  })
+  assert.equal(staleClaim.status, 409)
+  assert.equal(staleClaim.data.code, 'ETAG_CONFLICT')
+  assert.equal(staleClaim.data.diskEtag, ticket.etag)
+
+  // Matching expectedEtag claims ticket cleanly
+  const okClaim = await apiJson(host.baseUrl, `/thoughtdag/api/phytory/wayfinder/tickets/${ticket.id}/claim`, {
+    method: 'POST',
+    body: {
+      workspaceId: host.workspaceId,
+      sessionId: 'sess-etag-1',
+      expectedEtag: ticket.etag,
+    },
+  })
+  assert.equal(okClaim.status, 200)
+})

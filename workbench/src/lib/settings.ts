@@ -51,6 +51,8 @@ export interface WorkbenchSettings {
   agentReasoningEffort: string;
   executionBudget: ExecutionBudget;
   agentRole: AgentRoleChoice | null;
+  recordPresentation: boolean;
+  /** @deprecated Alias for `recordPresentation`. */
   presentation: boolean;
   tutorialDone: boolean;
   paper: 'plain' | 'grid';
@@ -264,13 +266,15 @@ export function loadSettings(): WorkbenchSettings {
   const cardInteractiveViewEnabled = rawCardViewEnabled === null
     ? DEFAULT_CARD_VIEW_ENABLED
     : rawCardViewEnabled !== 'off' && rawCardViewEnabled !== '0' && rawCardViewEnabled !== 'false';
+  const recordPresentation = read(PRESENTATION_KEY) === 'on';
   return {
     agentModel: read(AGENT_MODEL_KEY) ?? DEFAULT_AGENT_MODEL,
     agentPreset: read(AGENT_PRESET_KEY) ?? DEFAULT_AGENT_PRESET,
     agentReasoningEffort: read(AGENT_REASONING_EFFORT_KEY)?.trim() ?? DEFAULT_AGENT_REASONING_EFFORT,
     executionBudget: loadExecutionBudget(),
     agentRole: loadAgentRole(),
-    presentation: read(PRESENTATION_KEY) === 'on',
+    recordPresentation,
+    presentation: recordPresentation,
     tutorialDone: read(TUTORIAL_KEY) === '1',
     paper: read(PAPER_KEY) === 'grid' ? 'grid' : 'plain',
     theme: normalizeWorkbenchTheme(read(THEME_KEY)),
@@ -314,8 +318,12 @@ export function saveAgentRole(role: AgentRoleChoice | null): void {
   }
 }
 
-export function savePresentation(on: boolean): void {
+export function saveRecordPresentation(on: boolean): void {
   write(PRESENTATION_KEY, on ? 'on' : 'off');
+}
+
+export function savePresentation(on: boolean): void {
+  saveRecordPresentation(on);
 }
 
 export function saveTutorialDone(done: boolean): void {

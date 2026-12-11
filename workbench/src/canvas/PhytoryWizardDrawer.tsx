@@ -32,8 +32,8 @@ import {
   submitPhytoryWizardSecret,
   type WizardBundleResponse,
 } from '../lib/phytory-wizard-client.ts';
-import { fetchPhytorySnapshot } from '../lib/phytory-work-client.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 function buildDefaultWizardDraft(workItemId?: string | null, workItemTitle?: string | null): WizardDefinitionInput {
   return {
@@ -87,9 +87,8 @@ export function PhytoryWizardDrawer() {
   const closeWizardDrawer = usePhytoryCollabUi((state) => state.closeWizardDrawer);
 
   const workspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const canvasBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodes = useWorkbench((state) => state.nodes);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
 
   const targetArchived = Boolean(
@@ -100,7 +99,7 @@ export function PhytoryWizardDrawer() {
   const blocked = canvasBlocked || targetArchived;
   const isLiveBlocked = () => {
     const live = useWorkbench.getState();
-    if (live.readOnly || live.presentation || live.switchingProject) return true;
+    if (!canWriteGraph(live, 'graph-edit').ok) return true;
     if (!target?.workItemId) return false;
     return live.nodes.some((node) => node.data.archived && (
       node.data.workItemId === target.workItemId || node.data.workItemProjection?.item.id === target.workItemId
@@ -187,8 +186,7 @@ export function PhytoryWizardDrawer() {
   const refreshWorkspaceSnapshot = async () => {
     if (!workspaceId) return;
     try {
-      const snap = await fetchPhytorySnapshot(workspaceId);
-      applyPhytorySnapshot(snap);
+      await defaultWorkspaceBindingCoordinator.refreshActiveSnapshot();
     } catch {
       /* ignore */
     }

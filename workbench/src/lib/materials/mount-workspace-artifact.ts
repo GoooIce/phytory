@@ -1,7 +1,7 @@
 import { useWorkbench } from '../../store.ts';
+import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import type { CanvasMaterialPreview } from '../canvas-material-import.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
-import { recordHistory } from '../history.ts';
 import { defaultMaterialsHost } from '../host-bridge.ts';
 import type { WorkbenchNode } from '../model.ts';
 import { parseDelimitedPreview, parseDelimitedProfile } from './delimited-parser.ts';
@@ -206,8 +206,7 @@ export async function mountWorkspaceArtifactCard(
   const host = options.host ?? defaultMaterialsHost;
   const normalizedPath = validateRequiredWorkspacePath(artifact.workspace_path);
   const initialState = useWorkbench.getState();
-  if (!initialState.ready || initialState.source !== 'project' || !initialState.projectId
-    || initialState.readOnly || initialState.presentation || initialState.switchingProject) {
+  if (!canWriteGraph(initialState, 'graph-edit', { requireReady: true, requireProject: true }).ok || !initialState.projectId) {
     throw new Error('请先打开可编辑的画布');
   }
   const projectId = initialState.projectId;
@@ -268,8 +267,7 @@ export async function mountWorkspaceArtifactCard(
   }
 
   const latest = useWorkbench.getState();
-  if (latest.projectId !== projectId || latest.source !== 'project' || latest.readOnly
-    || latest.presentation || latest.switchingProject) {
+  if (!canWriteGraph(latest, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
     throw new Error('画布状态已变化，请重试挂载');
   }
   const existingAfterFetch = findMountedWorkspaceArtifactNode(latest.nodes, normalizedPath);
@@ -287,13 +285,20 @@ export async function mountWorkspaceArtifactCard(
     { existingNodes: latest.nodes },
   );
 
-  useWorkbench.setState({
-    history: recordHistory(latest.history, { nodes: latest.nodes, edges: latest.edges }),
-    nodes: [...latest.nodes, fileNode],
-    selectedId: fileNode.id,
-    revision: latest.revision + 1,
-    dirty: true,
-  });
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId, requireReady: true, requireProject: true },
+    (current) => ({
+      nodes: [...current.nodes, fileNode],
+      selectedId: fileNode.id,
+      recordHistory: true,
+      markDirty: true,
+      bumpRevision: true,
+    }),
+  );
+  if (!tx.ok) {
+    throw new Error('画布状态已变化，请重试挂载');
+  }
 
   return { nodeId: fileNode.id, alreadyMounted: false };
 }

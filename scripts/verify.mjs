@@ -143,6 +143,7 @@ export function buildStageCatalog({
       steps: [
         { command: nodeBin, args: ['scripts/check_base_compliance.mjs'], cwd: repoRoot, env: sharedEnv },
         { command: nodeBin, args: ['scripts/check_design_tokens.mjs'], cwd: repoRoot, env: sharedEnv },
+        { command: nodeBin, args: ['scripts/check_graph_write_seam.mjs'], cwd: repoRoot, env: sharedEnv },
         {
           command: nodeBin,
           args: ['--test', `--test-concurrency=${concurrency}`, '--test-timeout=30000', ...scriptTests],

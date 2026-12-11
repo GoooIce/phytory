@@ -8,6 +8,7 @@ import { defaultMaterialsHost } from '../host-bridge.ts';
 import { deleteStoredMaterialHandles, storeMaterialBatch } from '../local-material-storage.ts';
 import type { WorkbenchNode } from '../model.ts';
 import { useWorkbench } from '../../store.ts';
+import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import type { MaterialsHost } from './host.ts';
 import {
   buildReferenceSourceNode,
@@ -114,20 +115,6 @@ async function resolveFolderWorkspaceRootFromFirstItem(
   return null;
 }
 
-function isWritableProjectCanvas(
-  state: ReturnType<typeof useWorkbench.getState>,
-  projectId: string,
-): boolean {
-  return state.ready
-    && state.source === 'project'
-    && Boolean(state.projectId)
-    && state.projectId === projectId
-    && !state.readOnly
-    && !state.presentation
-    && !state.switchingProject
-    && state.projectRecovery === null;
-}
-
 export async function importBatchToCanvas(
   input: File[] | DropMaterialBatch[],
   projectId: string,
@@ -135,7 +122,7 @@ export async function importBatchToCanvas(
   options?: ImportBatchOptions,
 ): Promise<ImportBatchResult> {
   const initialState = useWorkbench.getState();
-  if (!isWritableProjectCanvas(initialState, projectId)) {
+  if (!canWriteGraph(initialState, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
     throw new Error('请先打开可编辑的画布');
   }
   const batches = normalizeImportBatches(input);
@@ -232,7 +219,7 @@ export async function importBatchToCanvas(
   }
 
   // 4. Persist external files atomically to local IDB (rolled back on any failure).
-  if (!isWritableProjectCanvas(useWorkbench.getState(), projectId)) {
+  if (!canWriteGraph(useWorkbench.getState(), 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
     throw new Error('请先打开可编辑的画布');
   }
   const allFiles: File[] = [];
@@ -544,19 +531,22 @@ export async function importBatchToCanvas(
     }
 
     if (createdNodes.length > 0) {
-      const state = useWorkbench.getState();
-      if (!isWritableProjectCanvas(state, projectId)) {
+      const lastId = createdNodes[createdNodes.length - 1].id;
+      const tx = useWorkbench.getState().transactGraph(
+        'graph-edit',
+        { projectId, requireReady: true, requireProject: true },
+        (state) => ({
+          nodes: [...state.nodes, ...createdNodes],
+          selectedId: lastId,
+          selectedIds: [lastId],
+          recordHistory: true,
+          markDirty: true,
+          bumpRevision: true,
+        }),
+      );
+      if (!tx.ok) {
         throw new Error('请先打开可编辑的画布');
       }
-      const lastId = createdNodes[createdNodes.length - 1].id;
-      state.record();
-      useWorkbench.setState({
-        nodes: [...state.nodes, ...createdNodes],
-        selectedId: lastId,
-        selectedIds: [lastId],
-        dirty: true,
-        revision: state.revision + 1,
-      });
     }
     return {
       count: workspaceRefCount + externalBatches.length,

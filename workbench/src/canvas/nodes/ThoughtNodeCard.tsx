@@ -107,8 +107,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const toggleCollapse = useWorkbench((state) => state.toggleCollapse);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const focusNode = useWorkbench((state) => state.focusNode);
   const probeSessionTurns = useWorkbench((state) => state.probeSessionTurns);
@@ -145,12 +147,14 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(syntheticNode, {
       readOnly: storeReadOnly,
-      presentation,
+      recordPresentation,
       switchingProject,
+      projectRecovery,
+      tutorialActive,
       projectId,
       workspaceId: effectiveWorkspaceId,
     }),
-    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, effectiveWorkspaceId],
+    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, effectiveWorkspaceId],
   );
   const canMutate = capabilities.canMutateNode;
   const domainReceipts = data.domainDocReceipts ?? [];

@@ -1,4 +1,5 @@
 import { persistActiveCanvas, placeCanvasNodes, updateCanvasProject, useWorkbench } from '../../store.ts';
+import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import {
   applyCanvasDraftCommand,
   type CanvasDraftCommand,
@@ -86,9 +87,11 @@ export function snapshotWorkbenchContext(): TurnGraphContextSnapshot {
     projectId: state.projectId,
     projectName: state.projectName,
     readOnly: state.readOnly,
-    presentation: state.presentation,
+    recordPresentation: state.recordPresentation,
+    presentation: state.recordPresentation,
     switchingProject: state.switchingProject,
     projectRecovery: state.projectRecovery,
+    tutorialActive: state.tutorialActive,
     nodes: state.nodes,
     edges: state.edges,
     phytoryWorkspaceId: state.phytoryWorkspaceId,
@@ -118,27 +121,27 @@ export function createWorkbenchTurnGraphPort(): TurnGraphPersistencePort {
     },
 
     patchNodeDataLive(projectId, nodeId, patch) {
-      const current = useWorkbench.getState();
-      if (
-        !current.ready
-        || current.source !== 'project'
-        || current.projectId !== projectId
-        || current.readOnly
-        || current.presentation
-        || current.switchingProject
-        || current.projectRecovery !== null
-      ) {
-        return false;
-      }
-      const target = current.nodes.find(item => item.id === nodeId);
-      if (!target || target.data.archived) return false;
-      useWorkbench.setState({
-        nodes: current.nodes.map(item => (item.id === nodeId
-          ? { ...item, data: { ...item.data, ...patch, modifiedAt: new Date().toISOString() } }
-          : item)),
-        revision: current.revision + 1,
-      });
-      return true;
+      const tx = useWorkbench.getState().transactGraph(
+        'graph-edit',
+        {
+          projectId,
+          requireReady: true,
+          requireProject: true,
+          targetNodeIds: [nodeId],
+        },
+        (current) => {
+          const target = current.nodes.find(item => item.id === nodeId);
+          if (!target || target.data.archived) return null;
+          return {
+            nodes: current.nodes.map(item => (item.id === nodeId
+              ? { ...item, data: { ...item.data, ...patch, modifiedAt: new Date().toISOString() } }
+              : item)),
+            markDirty: false,
+            bumpRevision: true,
+          };
+        },
+      );
+      return tx.ok && tx.changed;
     },
 
     persistActiveCanvas() {
@@ -182,7 +185,7 @@ export function createWorkbenchTurnGraphPort(): TurnGraphPersistencePort {
       options: { recordHistory?: boolean; focusDraftInput?: boolean; selectDraft?: boolean; now?: string } = {},
     ): DraftTransitionResult {
       const state = useWorkbench.getState();
-      if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) {
+      if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok || !state.projectId) {
         throw new Error('请先打开或新建一个可保存的画布。');
       }
       const result = applyCanvasDraftCommand(
@@ -195,18 +198,23 @@ export function createWorkbenchTurnGraphPort(): TurnGraphPersistencePort {
         },
       );
       if (result.noOp) return result;
-      if (options.recordHistory !== false) {
-        state.record();
-      }
       const selectId = (options.selectDraft ?? true) ? result.draftId : undefined;
-      useWorkbench.setState({
-        nodes: [...result.graph.nodes],
-        edges: [...result.graph.edges],
-        dirty: true,
-        revision: state.revision + 1,
-        ...(selectId ? { selectedId: selectId, selectedIds: [selectId], selectedEdgeId: null } : {}),
-        ...(result.selectedEdgeId !== undefined && !selectId ? { selectedEdgeId: result.selectedEdgeId } : {}),
-      });
+      const tx = useWorkbench.getState().transactGraph(
+        'graph-edit',
+        { projectId: state.projectId, requireProject: true },
+        () => ({
+          nodes: [...result.graph.nodes],
+          edges: [...result.graph.edges],
+          recordHistory: options.recordHistory !== false,
+          markDirty: true,
+          bumpRevision: true,
+          ...(selectId ? { selectedId: selectId, selectedIds: [selectId], selectedEdgeId: null } : {}),
+          ...(result.selectedEdgeId !== undefined && !selectId ? { selectedEdgeId: result.selectedEdgeId } : {}),
+        }),
+      );
+      if (!tx.ok) {
+        throw new Error('请先打开或新建一个可保存的画布。');
+      }
       if (result.draftId && (options.focusDraftInput ?? result.focusDraftInput)) {
         useWorkbench.getState().focusNode(result.draftId, { draftInput: true });
       }

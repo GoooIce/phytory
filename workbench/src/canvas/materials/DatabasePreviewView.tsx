@@ -20,7 +20,7 @@ import type {
 } from '../../lib/materials/types.ts';
 import { readReferenceSourceMetadata } from '../../lib/materials/reference-lifecycle.ts';
 import { formatByteSize, resolveNodeWorkspacePath } from '../../lib/materials/workspace-match.ts';
-import { useWorkbench } from '../../store.ts';
+import { canWriteGraph, useWorkbench } from '../../store.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 
 function selectedColumnsForTable(
@@ -61,7 +61,7 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
   const engine = cachedMeta?.engine ?? engineForDatabaseFormat(format);
 
   const nodes = useWorkbench(state => state.nodes);
-  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const [workspaceNonce, setWorkspaceNonce] = useState(0);
   useEffect(() => {
@@ -127,7 +127,7 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
       setLoading(false);
       if (readOnly) return;
       const store = useWorkbench.getState();
-      if (store.readOnly || store.presentation || store.switchingProject) return;
+      if (!canWriteGraph(store, 'graph-edit').ok) return;
       const latestNode = store.nodes.find(item => item.id === props.nodeId);
       if (!latestNode || latestNode.data.archived) return;
       if (entryId && Array.isArray(latestNode.data.entries)) {
@@ -185,7 +185,7 @@ export function DatabasePreviewView(props: MaterialPreviewProps) {
   const persistSelections = (nextSelections: DatabaseTableSelection[]) => {
     if (readOnly) return;
     const store = useWorkbench.getState();
-    if (store.readOnly || store.presentation || store.switchingProject) return;
+    if (!canWriteGraph(store, 'graph-edit').ok) return;
     const latestNode = store.nodes.find(item => item.id === props.nodeId);
     if (!latestNode || latestNode.data.archived) return;
     const normalized = nextSelections.length > 0 ? nextSelections : undefined;

@@ -15,7 +15,7 @@
  */
 import { useMemo, useState } from 'react';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-draft-store.ts';
 import { resolveArtifactWorkspaceId } from '../lib/materials/mount-workspace-artifact.ts';
 import {
@@ -130,7 +130,7 @@ function ValidatedPeerReviewChecklistCard({
   const persistedMap = useWorkbench(
     state => state.nodes.find(node => node.id === nodeId)?.data.paperReviewState?.[stateKey],
   );
-  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const archived = useWorkbench(state => Boolean(state.nodes.find(node => node.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   const notify = useWorkbench(state => state.notify);

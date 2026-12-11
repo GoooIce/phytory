@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { getDomainCanvasExamples, useDomainExtensions } from '../lib/domain-extensions.ts';
 import { installResearchCanvasExample, startResearchCanvasFigureFromExcerpt, type ResearchCanvasExampleId } from '../lib/research-canvas-examples.ts';
 
@@ -7,7 +7,7 @@ export function ResearchCanvasExamples() {
   useDomainExtensions();
   const domainExamples = getDomainCanvasExamples();
   const excerptExamples = domainExamples.filter((entry) => entry.supportsExcerptStart);
-  const disabled = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject || !state.ready);
+  const disabled = useWorkbench((state) => !canWriteGraph(state, 'graph-edit', { requireReady: true }).ok);
   const selectedExcerpt = useWorkbench((state) => state.source === 'project' && state.nodes.some((node) => node.id === state.selectedId
     && !node.data.archived && Boolean(node.data.researchExcerpt)));
   const [busy, setBusy] = useState(false);
@@ -24,7 +24,7 @@ export function ResearchCanvasExamples() {
           const value = event.target.value;
           if (!value) return;
           const live = useWorkbench.getState();
-          if (live.readOnly || live.presentation || live.switchingProject || !live.ready) return;
+          if (!canWriteGraph(live, 'graph-edit', { requireReady: true }).ok) return;
           setBusy(true);
           try {
             const state = useWorkbench.getState();
