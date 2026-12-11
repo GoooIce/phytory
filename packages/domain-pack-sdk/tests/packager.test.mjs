@@ -10,6 +10,7 @@ import {
   buildStandardDomainPack,
   extractEsmImportSpecifiers,
   packageExistingPackDirectory,
+  renderSdkMcpRuntimeDevStub,
   validateMcpModuleImports,
 } from '../src/packager.mjs';
 import { parseZipArchive } from '../src/zip-writer.mjs';
@@ -150,7 +151,6 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
       declaredDatasetSlots: ['demo-slot'],
       outDir,
       reportPath: join(outDir, 'packaging-report.json'),
-      selfVerifyWithBase: validateAndVerifyPackEntries,
       buildManifest: ({ version }) => ({
         packId: 'demo-neutral-pack',
         name: 'Demo Neutral Pack',
@@ -216,7 +216,7 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
     assert.ok(report.counts.strippedJunkArtifacts >= 2);
   });
 
-  it('rejects panel CDN (including fonts.googleapis.com), localStorage, opaque-origin, syntax error, <script type="module">, inline <script>, non-deferred <script src>, reserved skill "forma", and symlink', async (t) => {
+  it('rejects panel CDN (including fonts.googleapis.com), localStorage, opaque-origin, syntax error, <script type="module">, inline <script>, non-deferred <script src>, reserved base skill, and symlink', async (t) => {
     const root = await createMinimalStandardPackFixture();
     t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -268,10 +268,10 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
 
     await writeText(root, 'pack/panel/index.html', '<!doctype html><script defer src="./panel.js"></script>\n');
 
-    // 5. Reserved skill name "forma"
-    await writeText(root, 'pack/skills/forma/SKILL.md', '---\nname: forma\ndescription: Collides with reserved companion skill.\n---\n');
+    // 5. Reserved MIT Base skill name "lit-review" (while "forma" is no longer companion-reserved per Q3=A)
+    await writeText(root, 'pack/skills/lit-review/SKILL.md', '---\nname: lit-review\ndescription: Collides with base skill.\n---\n');
     await assert.rejects(() => runBuild(), (err) => err instanceof PackagerError && err.code === 'ERR_RESERVED_SKILL_NAME');
-    await rm(join(root, 'pack/skills/forma'), { recursive: true, force: true });
+    await rm(join(root, 'pack/skills/lit-review'), { recursive: true, force: true });
 
     // 6. Symlink inside panel
     await symlink(join(root, 'pack/quick-tasks.json'), join(root, 'pack/panel/link.json'));
@@ -336,10 +336,10 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
     const built = await packageExistingPackDirectory({
       sourceDir: src,
       outputPath: outPath,
-      selfVerifyWithBase: validateAndVerifyPackEntries,
     });
     assert.ok(built.archiveSha256);
     const parsed = parseZipArchive(await readFile(outPath));
+    assert.equal(validateAndVerifyPackEntries(parsed).manifest.packId, 'existing-pack');
     assert.equal(parsed.some((e) => e.path === '.DS_Store'), false);
     assert.equal(parsed.some((e) => e.path === 'mcp/lib.mjs'), true);
     assert.equal(parsed.some((e) => e.path === 'integrity.sha256'), true);
@@ -365,7 +365,6 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
         mcpEntry: 'server.mjs',
         declaredDatasetSlots: ['demo-slot'],
         outDir,
-        selfVerifyWithBase: validateAndVerifyPackEntries,
         buildManifest: ({ version }) => ({
           packId: 'demo-runtime-pack',
           name: 'Demo Runtime Pack',
@@ -400,8 +399,49 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
     const built = await runBuild(join(root, 'out-ok'));
     const entries = parseZipArchive(built.archiveBuffer);
     assert.equal(entries.some((e) => e.path === 'mcp/mcp-stdio-runtime.mjs'), true);
+    assert.equal(validateAndVerifyPackEntries(entries).manifest.packId, 'demo-runtime-pack');
 
-    // If a drifted mcp-stdio-runtime.mjs exists alongside server.mjs, packager fails closed
+    // Q5=A: 1-line dev re-export stub is skipped during source collection & canonical runtime bytes are injected
+    await writeText(root, 'src/mcp/mcp-stdio-runtime.mjs', renderSdkMcpRuntimeDevStub());
+    const stubBuilt = await buildStandardDomainPack({
+      packId: 'demo-runtime-pack',
+      version: '1.0.0',
+      packDir: join(root, 'pack'),
+      mcpDir: join(root, 'src', 'mcp'),
+      mcpFiles: null,
+      mcpEntry: 'server.mjs',
+      declaredDatasetSlots: ['demo-slot'],
+      outDir: join(root, 'out-stub'),
+      buildManifest: ({ version }) => ({
+        packId: 'demo-runtime-pack',
+        name: 'Demo Runtime Pack',
+        version,
+        compatibleHostContract: '^2.0.0',
+        dataRequirements: [{ id: 'demo-slot', required: false, description: 'Optional demo slot' }],
+        isolatedPanels: [{ id: 'demo-panel', entry: 'panel/index.html' }],
+        skillsIndex: 'indexes/skills.json',
+        quickTasksIndex: 'indexes/quick-tasks.json',
+        mcpServers: [
+          {
+            serverName: 'demo_rt',
+            transport: 'stdio',
+            runtime: 'node',
+            entry: 'mcp/server.mjs',
+            readOnly: true,
+            description: 'Uses SDK mcp-stdio-runtime sibling.',
+            declaredTools: [{ name: 'demo_ping', readOnly: true, summary: 'Ping' }],
+          },
+        ],
+      }),
+    });
+    const stubEntries = parseZipArchive(stubBuilt.archiveBuffer);
+    const packagedRuntime = stubEntries.find((e) => e.path === 'mcp/mcp-stdio-runtime.mjs');
+    assert.ok(packagedRuntime);
+    assert.match(packagedRuntime.content.toString('utf8'), /createStdioMcpServer/);
+    assert.doesNotMatch(packagedRuntime.content.toString('utf8'), /\.\.\/\.\.\/vendor\//);
+    assert.equal(validateAndVerifyPackEntries(stubEntries).manifest.packId, 'demo-runtime-pack');
+
+    // If a drifted non-stub mcp-stdio-runtime.mjs exists alongside server.mjs, packager still fails closed
     await writeText(root, 'src/mcp/mcp-stdio-runtime.mjs', 'export function createStdioMcpServer() {}\n');
     await assert.rejects(
       () =>
@@ -448,7 +488,6 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
         mcpEntry: 'server.mjs',
         declaredDatasetSlots: ['demo-slot'],
         outDir: join(root, outSub),
-        selfVerifyWithBase: validateAndVerifyPackEntries,
         buildManifest: ({ version }) => ({
           packId: 'bridge-demo-pack',
           name: 'Bridge Demo Pack',
@@ -474,6 +513,275 @@ describe('Domain Pack SDK: buildStandardDomainPack & packageExistingPackDirector
     await assert.rejects(
       () => runBuild('out-drift'),
       (err) => err instanceof PackagerError && err.code === 'ERR_PANEL_BRIDGE_DRIFT',
+    );
+  });
+
+  it('Q1/Q2/Q3 admission parity invariant: SDK build <=> host validateAndVerifyPackEntries (optional entrySkill, desc<=300, per-pack >15 budget warning + strictBudget, 64-char public name hard limit, unreserved forma)', async (t) => {
+    const root = await createMinimalStandardPackFixture();
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    // Add a skill named "forma" (allowed under Q3=A)
+    await writeText(
+      root,
+      'pack/skills/forma/SKILL.md',
+      '---\nname: forma\ndescription: Neutral geometry helper skill.\n---\n\n# Forma\n',
+    );
+
+    // Quick task omitting optional entrySkill + 300-char description (allowed by host + SDK with lint warning)
+    await writeText(
+      root,
+      'pack/quick-tasks.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        quickTasks: [
+          {
+            id: 'qt-optional-entry',
+            group: 'core',
+            groupLabel: '核心流程',
+            title: '省略主技能任务',
+            description: 'd'.repeat(300),
+            displayPrompt: '走两阶段动态挂载的任务。',
+            inputMode: 'data',
+          },
+        ],
+      }),
+    );
+
+    const makeTools = (prefix, count) =>
+      Array.from({ length: count }, (_, idx) => ({
+        name: `${prefix}_tool_${idx + 1}`,
+        readOnly: true,
+        summary: `Neutral tool ${idx + 1}`,
+      }));
+
+    await writeText(root, 'src/mcp/server_b.mjs', 'export const OK = true;\n');
+
+    const buildWith = ({ strictBudget = false, mcpServers, outSub = 'out' } = {}) =>
+      buildStandardDomainPack({
+        packId: 'parity-pack',
+        version: '1.0.0',
+        packDir: join(root, 'pack'),
+        mcpDir: join(root, 'src', 'mcp'),
+        mcpFiles: ['server.mjs', 'helper.mjs', 'server_b.mjs'],
+        mcpEntry: 'server.mjs',
+        outDir: join(root, outSub),
+        reportPath: join(root, outSub, 'report.json'),
+        strictBudget,
+        buildManifest: ({ version }) => ({
+          packId: 'parity-pack',
+          name: 'Parity Pack',
+          version,
+          compatibleHostContract: '^2.0.0',
+          isolatedPanels: [{ id: 'demo-panel', entry: 'panel/index.html' }],
+          skillsIndex: 'indexes/skills.json',
+          quickTasksIndex: 'indexes/quick-tasks.json',
+          mcpServers,
+        }),
+      });
+
+    // 1. Two MCP servers with 9 + 9 = 18 tools -> default build succeeds with warning & passes host validation identically
+    const overBudgetServers = [
+      {
+        serverName: 'srv_alpha',
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/server.mjs',
+        readOnly: true,
+        declaredTools: makeTools('a', 9),
+      },
+      {
+        serverName: 'srv_beta',
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/server_b.mjs',
+        readOnly: true,
+        declaredTools: makeTools('b', 9),
+      },
+    ];
+    const builtWarn = await buildWith({ strictBudget: false, mcpServers: overBudgetServers, outSub: 'out-warn' });
+    assert.equal(builtWarn.warnings.some((w) => w.code === 'mcp_tool_budget_exceeded'), true);
+    const warnReport = JSON.parse(await readFile(builtWarn.reportPath, 'utf8'));
+    assert.equal(warnReport.diagnostics.warnings.some((w) => w.code === 'WARN_QUICK_TASK_MISSING_ENTRY_SKILL'), true);
+    assert.equal(warnReport.diagnostics.warnings.some((w) => w.code === 'mcp_tool_budget_exceeded'), true);
+
+    const hostVerified = validateAndVerifyPackEntries(parseZipArchive(builtWarn.archiveBuffer));
+    assert.equal(hostVerified.manifest.packId, 'parity-pack');
+    assert.equal(hostVerified.resolvedSkills.some((s) => s.name === 'forma'), true);
+    assert.equal(hostVerified.resolvedQuickTasks[0].entrySkill, undefined);
+    assert.equal(hostVerified.warnings.some((w) => w.code === 'mcp_tool_budget_exceeded'), true);
+
+    // 2. Same 9 + 9 = 18 tools with strictBudget: true -> fails closed with ERR_MCP_TOOL_BUDGET
+    await assert.rejects(
+      () => buildWith({ strictBudget: true, mcpServers: overBudgetServers, outSub: 'out-strict' }),
+      (err) => err instanceof PackagerError && err.code === 'ERR_MCP_TOOL_BUDGET',
+    );
+
+    // 3. >64-char public MCP tool name fails closed at SDK build time (matching host)
+    const tooLongToolServers = [
+      {
+        serverName: 's'.repeat(32),
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/server.mjs',
+        readOnly: true,
+        declaredTools: [{ name: 't'.repeat(26), readOnly: true, summary: 'Too long public tool name' }],
+      },
+    ];
+    await assert.rejects(
+      () => buildWith({ mcpServers: tooLongToolServers, outSub: 'out-long-tool' }),
+      (err) => err instanceof PackagerError && err.code === 'ERR_MCP_PUBLIC_NAME_TOO_LONG',
+    );
+
+    // 4. Quick task description > 300 chars fails closed at SDK build time (matching host)
+    await writeText(
+      root,
+      'pack/quick-tasks.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        quickTasks: [
+          {
+            id: 'qt-desc-301',
+            group: 'core',
+            groupLabel: '核心流程',
+            title: '超长描述',
+            description: 'd'.repeat(301),
+            displayPrompt: '超长描述应拦截',
+            inputMode: 'topic',
+          },
+        ],
+      }),
+    );
+    await assert.rejects(
+      () => buildWith({ mcpServers: [], outSub: 'out-long-desc' }),
+      (err) => err instanceof PackagerError && err.code === 'ERR_INVALID_QUICK_TASK' && /300/.test(err.message),
+    );
+  });
+
+  it('Q4 multi-source skillSources[] & quickTaskSources[] enforces duplicate skill rejection and fail-closed additive group redactionGate', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'sdk-multi-src-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+
+    await writeText(root, 'src-a/skills/skill-a/SKILL.md', '---\nname: skill-a\ndescription: Skill A\n---\n# 技能 A\n');
+    await writeText(root, 'src-a/skills/excluded-one/SKILL.md', '---\nname: excluded-one\ndescription: Excluded\n---\n');
+    await writeText(root, 'src-b/skills/skill-b/SKILL.md', '---\nname: skill-b\ndescription: Skill B\n---\n# 技能 B\n');
+    await writeText(root, 'panel/index.html', '<!doctype html><html><body><script defer src="./panel.js"></script></body></html>\n');
+    await writeText(root, 'panel/panel.js', '(function () {})();\n');
+
+    const built = await buildStandardDomainPack({
+      packId: 'multi-source-pack',
+      version: '1.0.0',
+      panelDir: join(root, 'panel'),
+      skillSources: [
+        {
+          id: 'src-a',
+          dir: join(root, 'src-a', 'skills'),
+          group: 'sensitive-group',
+          groupLabel: '敏感分组',
+          redactionGate: true,
+          exclude: ['excluded-one'],
+        },
+        {
+          id: 'src-b',
+          dir: join(root, 'src-b', 'skills'),
+          group: 'general-group',
+          groupLabel: '常规分组',
+        },
+      ],
+      quickTaskSources: [
+        {
+          group: 'sensitive-group',
+          groupLabel: '敏感分组',
+          redactionGate: true,
+          quickTasks: [
+            {
+              id: 'qt-sensitive-default',
+              title: '敏感默认门禁',
+              displayPrompt: '执行敏感核查',
+              inputMode: 'data',
+              entrySkill: 'skill-a',
+            },
+            {
+              id: 'qt-sensitive-false-attempt',
+              title: '尝试关闭门禁',
+              displayPrompt: '敏感分组不允许关闭门禁',
+              inputMode: 'data',
+              entrySkill: 'skill-a',
+              redactionGate: false,
+            },
+          ],
+        },
+        {
+          group: 'general-group',
+          groupLabel: '常规分组',
+          quickTasks: [
+            {
+              id: 'qt-general-opt-in',
+              title: '常规任务主动开启门禁',
+              displayPrompt: '常规分组任务可主动开启门禁',
+              inputMode: 'data',
+              entrySkill: 'skill-b',
+              redactionGate: true,
+            },
+            {
+              id: 'qt-general-plain',
+              title: '普通任务',
+              displayPrompt: '普通常规任务',
+              inputMode: 'topic',
+              entrySkill: 'skill-b',
+            },
+          ],
+        },
+      ],
+      outDir: join(root, 'dist'),
+      reportPath: join(root, 'dist', 'report.json'),
+      buildManifest: ({ version }) => ({
+        packId: 'multi-source-pack',
+        name: 'Multi Source Pack',
+        version,
+        compatibleHostContract: '^2.0.0',
+        isolatedPanels: [{ id: 'multi-panel', entry: 'panel/index.html' }],
+        skillsIndex: 'indexes/skills.json',
+        quickTasksIndex: 'indexes/quick-tasks.json',
+      }),
+    });
+
+    const verified = validateAndVerifyPackEntries(parseZipArchive(built.archiveBuffer));
+    assert.deepEqual(verified.resolvedSkills.map((s) => s.name), ['skill-a', 'skill-b']);
+    const qtById = new Map(verified.resolvedQuickTasks.map((qt) => [qt.id, qt]));
+    assert.equal(qtById.get('qt-sensitive-default').redactionGate, true);
+    assert.equal(
+      qtById.get('qt-sensitive-false-attempt').redactionGate,
+      true,
+      'Task redactionGate: false MUST NOT disable group-level redactionGate: true',
+    );
+    assert.equal(qtById.get('qt-general-opt-in').redactionGate, true);
+    assert.equal('redactionGate' in qtById.get('qt-general-plain'), false);
+
+    // Duplicate skill across two sources fails closed with ERR_DUPLICATE_SKILL
+    await writeText(root, 'src-b/skills/skill-a/SKILL.md', '---\nname: skill-a\ndescription: Duplicate\n---\n');
+    await assert.rejects(
+      () =>
+        buildStandardDomainPack({
+          packId: 'multi-source-pack',
+          version: '1.0.0',
+          panelDir: join(root, 'panel'),
+          skillSources: [
+            { id: 'src-a', dir: join(root, 'src-a', 'skills'), group: 'g1', groupLabel: 'G1' },
+            { id: 'src-b', dir: join(root, 'src-b', 'skills'), group: 'g2', groupLabel: 'G2' },
+          ],
+          quickTaskSources: [],
+          outDir: join(root, 'dist-dup'),
+          buildManifest: ({ version }) => ({
+            packId: 'multi-source-pack',
+            name: 'Multi Source Pack',
+            version,
+            compatibleHostContract: '^2.0.0',
+            isolatedPanels: [{ id: 'multi-panel', entry: 'panel/index.html' }],
+            skillsIndex: 'indexes/skills.json',
+            quickTasksIndex: 'indexes/quick-tasks.json',
+          }),
+        }),
+      (err) => err instanceof PackagerError && err.code === 'ERR_DUPLICATE_SKILL',
     );
   });
 });

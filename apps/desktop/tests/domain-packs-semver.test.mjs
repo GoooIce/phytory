@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  DESKTOP_HOST_CONTRACT_VERSION,
+  DESKTOP_PYTHON_MINOR,
+} from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  DEFAULT_HOST_CONTRACT_VERSION,
+  DEFAULT_PYTHON_MINOR,
+  SEMVER_RE,
   checkPackCompatibility,
   compareSemver,
   parseSemver,
   satisfiesSemverRange,
 } from '../src/domain-packs/semver-contract.mjs';
+
+test('semver-contract defaults match desktop-ipc-contract constants and export SEMVER_RE', () => {
+  assert.equal(DEFAULT_HOST_CONTRACT_VERSION, DESKTOP_HOST_CONTRACT_VERSION);
+  assert.equal(DEFAULT_PYTHON_MINOR, DESKTOP_PYTHON_MINOR);
+  assert.equal(SEMVER_RE.test('2.0.0'), true);
+  assert.equal(SEMVER_RE.test('v2.0.0'), false);
+});
 
 test('parseSemver parses valid SemVer 2.0 strings and rejects invalid ones', () => {
   assert.deepEqual(parseSemver('1.2.3'), {

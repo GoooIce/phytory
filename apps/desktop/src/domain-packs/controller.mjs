@@ -261,6 +261,11 @@ export function createDomainPackController({
         : Array.isArray(record.optionalCredentials)
           ? record.optionalCredentials
           : [];
+      const warnings = Array.isArray(runtime?.warnings)
+        ? [...runtime.warnings]
+        : Array.isArray(record.warnings)
+          ? [...record.warnings]
+          : [];
       list.push({
         packId,
         name: runtime?.manifest?.name || record.name || packId,
@@ -276,6 +281,7 @@ export function createDomainPackController({
         mcpServers,
         optionalCredentials,
         optionalDataMismatches: runtime?.optionalMismatches ? [...runtime.optionalMismatches] : [],
+        warnings,
         sidecarStatus: sidecarSupervisor?.getStatus?.(packId) || null,
       });
     }
@@ -414,6 +420,7 @@ export function createDomainPackController({
         resolvedSkills,
         resolvedMcpServers,
         resolvedOptionalCredentials,
+        warnings: manifestWarnings = [],
         versionDir: resolvedVersionDir,
       } = installedMeta;
 
@@ -539,6 +546,15 @@ export function createDomainPackController({
           message: `Domain pack "${manifest.name || packId}" optional dataset "${mismatch.requirementId}" failed validation and was excluded: ${mismatch.reason}`,
         });
       }
+      for (const warning of manifestWarnings) {
+        if (!warning || typeof warning.code !== 'string' || typeof warning.message !== 'string') continue;
+        bootBanners.push({
+          packId,
+          level: 'warning',
+          code: warning.code,
+          message: warning.message,
+        });
+      }
 
       domainPackBindings[packId] = validatedBindings;
 
@@ -553,6 +569,7 @@ export function createDomainPackController({
         bindings: packBindings,
         validatedBindings,
         optionalMismatches,
+        warnings: Array.isArray(manifestWarnings) ? [...manifestWarnings] : [],
         skipSidecar,
       });
 
@@ -766,6 +783,7 @@ export function createDomainPackController({
       mcpServers: mcpServersUi,
       mcpServerState: nextMcpServerState,
       optionalCredentials: optionalCredentialsUi,
+      warnings: [...manifestWarnings],
     };
     await savePacksState(dirs.packagesDir, state);
     emitStatusChanged({ source: 'import', packId: manifest.packId });

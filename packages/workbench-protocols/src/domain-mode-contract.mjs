@@ -23,8 +23,12 @@ export const DOMAIN_QUICK_TASK_INPUT_MODES = Object.freeze(['topic', 'data']);
 export const DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS = 2000;
 export const DOMAIN_SKILL_MAX_ROUTE_SUMMARY_CHARS = 240;
 export const DOMAIN_SKILL_MAX_DESCRIPTION_CHARS = 4000;
+export const DOMAIN_QUICK_TASK_MAX_GROUP_LABEL_CHARS = 80;
+export const DOMAIN_QUICK_TASK_MAX_TITLE_CHARS = 120;
+export const DOMAIN_QUICK_TASK_MAX_DESCRIPTION_CHARS = 300;
 export const DOMAIN_QUICK_TASK_MAX_DISPLAY_PROMPT_CHARS = 4000;
 export const DOMAIN_QUICK_TASK_MAX_WHEN_CHARS = 300;
+export const DOMAIN_MCP_TOOL_MAX_SUMMARY_CHARS = 240;
 export const DOMAIN_INDEX_MAX_BYTES = 16 * 1024 * 1024;
 
 export const DOMAIN_MCP_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
@@ -476,6 +480,113 @@ export function validateDomainPackSkillsIndex(rawIndex, { declaredDatasetSlots =
 }
 
 /**
+ * Validate a parsed `SKILL.md` YAML frontmatter object (shared single source of
+ * truth for both host `validateSkillFrontmatterConsistency` and Domain Pack SDK
+ * skill frontmatter validation).
+ */
+export function validateSkillFrontmatterObject(frontmatter, label = 'SKILL.md') {
+  if (!isPlainObject(frontmatter)) {
+    return {
+      ok: false,
+      errorCode: 'invalid_frontmatter',
+      error: `${label} frontmatter must be a YAML mapping`,
+    };
+  }
+
+  for (const [legacyKey, canonicalKey] of [
+    ['disableModelInvocation', 'disable-model-invocation'],
+    ['modelInvocable', 'disable-model-invocation'],
+    ['userInvocable', 'user-invocable'],
+  ]) {
+    if (Object.hasOwn(frontmatter, legacyKey)) {
+      return {
+        ok: false,
+        errorCode: 'invalid_frontmatter',
+        error: `${label} frontmatter field "${legacyKey}" is unsupported; use "${canonicalKey}"`,
+      };
+    }
+  }
+
+  if (typeof frontmatter.name !== 'string') {
+    return {
+      ok: false,
+      errorCode: 'invalid_skill_name',
+      error: `${label} frontmatter name must be a non-empty kebab-case string`,
+    };
+  }
+  const name = frontmatter.name.trim();
+  if (!name || name.length > 64 || !DOMAIN_SKILL_NAME_RE.test(name)) {
+    return {
+      ok: false,
+      errorCode: 'invalid_skill_name',
+      error: `${label} invalid frontmatter skill name "${name}" (must be kebab-case <= 64 chars matching ${DOMAIN_SKILL_NAME_RE.source})`,
+    };
+  }
+
+  if (
+    typeof frontmatter.description !== 'string' ||
+    !frontmatter.description.trim() ||
+    frontmatter.description.includes('\0') ||
+    frontmatter.description.trim().length > DOMAIN_SKILL_MAX_DESCRIPTION_CHARS
+  ) {
+    return {
+      ok: false,
+      errorCode: 'invalid_frontmatter',
+      error: `${label} frontmatter must declare a non-empty description (<= ${DOMAIN_SKILL_MAX_DESCRIPTION_CHARS} chars)`,
+    };
+  }
+  const description = frontmatter.description.trim();
+
+  const fmDisableCheck = parseOptionalFrontmatterBoolean(frontmatter, 'disable-model-invocation', label);
+  if (!fmDisableCheck.ok) {
+    return { ok: false, errorCode: 'invalid_frontmatter', error: fmDisableCheck.error };
+  }
+  const disableModelInvocation = fmDisableCheck.value === true;
+
+  const fmUserInvocableCheck = parseOptionalFrontmatterBoolean(frontmatter, 'user-invocable', label);
+  if (!fmUserInvocableCheck.ok) {
+    return { ok: false, errorCode: 'invalid_frontmatter', error: fmUserInvocableCheck.error };
+  }
+  if (fmUserInvocableCheck.value === false) {
+    return {
+      ok: false,
+      errorCode: 'invalid_frontmatter',
+      error: `${label} frontmatter "user-invocable" cannot be false for domain pack skills`,
+    };
+  }
+
+  const invocationPolicy = disableModelInvocation ? 'user-only' : 'composable';
+  if (
+    Object.hasOwn(frontmatter, 'invocationPolicy') &&
+    frontmatter.invocationPolicy !== undefined &&
+    frontmatter.invocationPolicy !== null
+  ) {
+    if (typeof frontmatter.invocationPolicy !== 'string' || !INVOCATION_POLICY_SET.has(frontmatter.invocationPolicy)) {
+      return {
+        ok: false,
+        errorCode: 'invalid_frontmatter',
+        error: `${label} frontmatter invocationPolicy must be "user-only" or "composable"`,
+      };
+    }
+    if (frontmatter.invocationPolicy !== invocationPolicy) {
+      return {
+        ok: false,
+        errorCode: 'invalid_frontmatter',
+        error: `${label} frontmatter invocationPolicy ("${frontmatter.invocationPolicy}") conflicts with disable-model-invocation (${disableModelInvocation})`,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    name,
+    description,
+    disableModelInvocation,
+    invocationPolicy,
+  };
+}
+
+/**
  * Enforce exact consistency between a declared skill entry and the actual
  * `skills/<name>/SKILL.md` YAML frontmatter (`name`, `description`,
  * `disable-model-invocation`, `invocationPolicy`).
@@ -494,73 +605,32 @@ export function validateSkillFrontmatterConsistency(declaredSkill, rawSkillMarkd
     };
   }
   const fm = parsed.frontmatter || {};
-
-  for (const [legacyKey, canonicalKey] of [
-    ['disableModelInvocation', 'disable-model-invocation'],
-    ['modelInvocable', 'disable-model-invocation'],
-    ['userInvocable', 'user-invocable'],
-  ]) {
-    if (Object.hasOwn(fm, legacyKey)) {
-      return {
-        ok: false,
-        error: `${label} frontmatter field "${legacyKey}" is unsupported; use "${canonicalKey}"`,
-      };
-    }
+  const fmCheck = validateSkillFrontmatterObject(fm, label);
+  if (!fmCheck.ok) {
+    return { ok: false, error: fmCheck.error };
   }
 
-  if (typeof fm.name !== 'string' || fm.name.trim() !== skill.name) {
+  if (fmCheck.name !== skill.name) {
     return {
       ok: false,
       error: `${label} frontmatter name (${JSON.stringify(fm.name)}) does not match declared skill name "${skill.name}"`,
     };
   }
 
-  if (typeof fm.description !== 'string' || !fm.description.trim()) {
-    return {
-      ok: false,
-      error: `${label} frontmatter must declare a non-empty description`,
-    };
-  }
-  if (fm.description.trim() !== skill.description.trim()) {
+  if (fmCheck.description !== skill.description.trim()) {
     return {
       ok: false,
       error: `${label} frontmatter description does not match declared metadata for "${skill.name}"`,
     };
   }
 
-  const fmDisableCheck = parseOptionalFrontmatterBoolean(fm, 'disable-model-invocation', label);
-  if (!fmDisableCheck.ok) return fmDisableCheck;
-  const fmDisableModel = fmDisableCheck.value === true;
-
-  const fmUserInvocableCheck = parseOptionalFrontmatterBoolean(fm, 'user-invocable', label);
-  if (!fmUserInvocableCheck.ok) return fmUserInvocableCheck;
-  if (fmUserInvocableCheck.value === false) {
+  if (
+    skill.disableModelInvocation !== fmCheck.disableModelInvocation ||
+    skill.invocationPolicy !== fmCheck.invocationPolicy
+  ) {
     return {
       ok: false,
-      error: `${label} frontmatter "user-invocable" cannot be false for domain pack skills`,
-    };
-  }
-
-  const expectedPolicy = fmDisableModel ? 'user-only' : 'composable';
-  if (Object.hasOwn(fm, 'invocationPolicy') && fm.invocationPolicy !== undefined && fm.invocationPolicy !== null) {
-    if (typeof fm.invocationPolicy !== 'string' || !INVOCATION_POLICY_SET.has(fm.invocationPolicy)) {
-      return {
-        ok: false,
-        error: `${label} frontmatter invocationPolicy must be "user-only" or "composable"`,
-      };
-    }
-    if (fm.invocationPolicy !== expectedPolicy) {
-      return {
-        ok: false,
-        error: `${label} frontmatter invocationPolicy ("${fm.invocationPolicy}") conflicts with disable-model-invocation (${fmDisableModel})`,
-      };
-    }
-  }
-
-  if (skill.disableModelInvocation !== fmDisableModel || skill.invocationPolicy !== expectedPolicy) {
-    return {
-      ok: false,
-      error: `${label} frontmatter invocation policy (${expectedPolicy}, disable-model-invocation=${fmDisableModel}) does not match declared metadata (${skill.invocationPolicy}, disableModelInvocation=${skill.disableModelInvocation})`,
+      error: `${label} frontmatter invocation policy (${fmCheck.invocationPolicy}, disable-model-invocation=${fmCheck.disableModelInvocation}) does not match declared metadata (${skill.invocationPolicy}, disableModelInvocation=${skill.disableModelInvocation})`,
     };
   }
 
@@ -568,8 +638,8 @@ export function validateSkillFrontmatterConsistency(declaredSkill, rawSkillMarkd
     ok: true,
     skill: {
       ...skill,
-      invocationPolicy: expectedPolicy,
-      disableModelInvocation: fmDisableModel,
+      invocationPolicy: fmCheck.invocationPolicy,
+      disableModelInvocation: fmCheck.disableModelInvocation,
     },
     body: parsed.body,
   };
@@ -630,13 +700,23 @@ export function validateDomainPackQuickTasksIndex(
     }
     const group = raw.group.trim();
 
-    if (typeof raw.groupLabel !== 'string' || !raw.groupLabel.trim() || raw.groupLabel.includes('\0') || raw.groupLabel.trim().length > 80) {
-      return { ok: false, error: `${label}.groupLabel must be a non-empty plain string (<= 80 chars)` };
+    if (
+      typeof raw.groupLabel !== 'string' ||
+      !raw.groupLabel.trim() ||
+      raw.groupLabel.includes('\0') ||
+      raw.groupLabel.trim().length > DOMAIN_QUICK_TASK_MAX_GROUP_LABEL_CHARS
+    ) {
+      return { ok: false, error: `${label}.groupLabel must be a non-empty plain string (<= ${DOMAIN_QUICK_TASK_MAX_GROUP_LABEL_CHARS} chars)` };
     }
     const groupLabel = raw.groupLabel.trim();
 
-    if (typeof raw.title !== 'string' || !raw.title.trim() || raw.title.includes('\0') || raw.title.trim().length > 120) {
-      return { ok: false, error: `${label}.title must be a non-empty plain string (<= 120 chars)` };
+    if (
+      typeof raw.title !== 'string' ||
+      !raw.title.trim() ||
+      raw.title.includes('\0') ||
+      raw.title.trim().length > DOMAIN_QUICK_TASK_MAX_TITLE_CHARS
+    ) {
+      return { ok: false, error: `${label}.title must be a non-empty plain string (<= ${DOMAIN_QUICK_TASK_MAX_TITLE_CHARS} chars)` };
     }
     const title = raw.title.trim();
 
@@ -660,8 +740,13 @@ export function validateDomainPackQuickTasksIndex(
 
     let description;
     if (raw.description !== undefined && raw.description !== null) {
-      if (typeof raw.description !== 'string' || !raw.description.trim() || raw.description.includes('\0') || raw.description.trim().length > 300) {
-        return { ok: false, error: `${label}.description must be a non-empty plain string (<= 300 chars)` };
+      if (
+        typeof raw.description !== 'string' ||
+        !raw.description.trim() ||
+        raw.description.includes('\0') ||
+        raw.description.trim().length > DOMAIN_QUICK_TASK_MAX_DESCRIPTION_CHARS
+      ) {
+        return { ok: false, error: `${label}.description must be a non-empty plain string (<= ${DOMAIN_QUICK_TASK_MAX_DESCRIPTION_CHARS} chars)` };
       }
       description = raw.description.trim();
     }
@@ -1088,10 +1173,15 @@ export function validateDomainPackMcpServerEntry(raw) {
       }
       let summary;
       if (rawTool.summary !== undefined && rawTool.summary !== null) {
-        if (typeof rawTool.summary !== 'string' || !rawTool.summary.trim() || rawTool.summary.includes('\0') || rawTool.summary.trim().length > 240) {
+        if (
+          typeof rawTool.summary !== 'string' ||
+          !rawTool.summary.trim() ||
+          rawTool.summary.includes('\0') ||
+          rawTool.summary.trim().length > DOMAIN_MCP_TOOL_MAX_SUMMARY_CHARS
+        ) {
           return {
             ok: false,
-            error: `${label}.declaredTools[${toolName}].summary must be a non-empty plain string (<= 240 chars)`,
+            error: `${label}.declaredTools[${toolName}].summary must be a non-empty plain string (<= ${DOMAIN_MCP_TOOL_MAX_SUMMARY_CHARS} chars)`,
           };
         }
         summary = rawTool.summary.trim();

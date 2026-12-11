@@ -55,9 +55,14 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
     assert.equal(typeof vendoredIndex.createPanelClientBridge, 'function');
     assert.equal(typeof vendoredIndex.resolveConfinedAssetUrl, 'function');
     assert.equal(typeof vendoredIndex.readPanelClientBridgeBuffer, 'function');
+    assert.equal(typeof vendoredIndex.validateDomainPackQuickTasksIndex, 'function');
+    assert.equal(typeof vendoredIndex.validateDomainPackMcpServers, 'function');
+    assert.equal(typeof vendoredIndex.parseSemver, 'function');
+    assert.equal(typeof vendoredIndex.isValidSemverRange, 'function');
     assert.ok(vendoredIndex.readPanelClientBridgeBuffer().length > 100);
     assert.deepEqual(vendoredIndex.BASE_RESERVED_SYMBOLS, MIT_BASE_RESERVED_SYMBOLS);
-    assert.equal(vendoredIndex.isReservedBaseSkillName('forma'), true);
+    assert.equal('RESERVED_COMPANION_SKILLS' in vendoredIndex, false);
+    assert.equal(vendoredIndex.isReservedBaseSkillName('forma'), false);
     assert.equal(vendoredIndex.isReservedBaseSkillName('lit-review'), true);
     assert.equal(vendoredIndex.isReservedBaseSkillName('ask-something'), true);
     assert.equal(vendoredIndex.isReservedBaseSkillName('neutral-custom-skill'), false);
@@ -68,10 +73,11 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
         domainMode: { presetId: 'standard' },
         dshPlugin: { tools: ['emit_stage_action'] },
       },
-      skills: [{ name: 'forma' }],
+      skills: [{ name: 'lit-review' }, { name: 'forma' }],
     });
     assert.equal(col.ok, false);
     assert.equal(col.collisions.length, 3);
+    assert.equal(col.collisions.some((c) => c.symbol === 'forma'), false);
   });
 
   it('fails --check on single-byte modification, missing file, or extra unlisted file in vendor/phytory-pack-sdk', async (t) => {
@@ -109,7 +115,7 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
     assert.equal(afterResync.ok, true, JSON.stringify(afterResync.drift));
   });
 
-  it('auto-syncs and drift-checks sibling src/mcp/mcp-stdio-runtime.mjs when a pack MCP server imports it', async (t) => {
+  it('auto-syncs and drift-checks single-line dev stub src/mcp/mcp-stdio-runtime.mjs when a pack MCP server imports it', async (t) => {
     const packDir = await mkdtemp(join(tmpdir(), 'sdk-sync-mcprt-'));
     t.after(() => rm(packDir, { recursive: true, force: true }));
 
@@ -122,11 +128,18 @@ describe('Domain Pack SDK: deterministic vendored snapshot sync & drift check', 
 
     const synced = await syncVendoredSdk({ targetPackDir: packDir, baseRoot: BASE_ROOT });
     assert.equal(synced.syncedMcpRuntimePath, 'src/mcp/mcp-stdio-runtime.mjs');
+    const runtimePath = join(packDir, 'src', 'mcp', 'mcp-stdio-runtime.mjs');
+    const stubText = await readFile(runtimePath, 'utf8');
+    assert.equal(stubText, "export * from '../../vendor/phytory-pack-sdk/mcp-stdio-runtime.mjs';\n");
+
+    // Importing demo_mcp.mjs offline resolves through the 1-line dev stub into vendor/phytory-pack-sdk/
+    const demoMod = await import(pathToFileURL(join(packDir, 'src', 'mcp', 'demo_mcp.mjs')).href);
+    assert.equal(typeof demoMod.fn, 'function');
+
     const okCheck = await checkVendoredSdk({ targetPackDir: packDir, baseRoot: BASE_ROOT });
     assert.equal(okCheck.ok, true, JSON.stringify(okCheck.drift));
 
     // Tamper with src/mcp/mcp-stdio-runtime.mjs -> checkVendoredSdk must catch drift
-    const runtimePath = join(packDir, 'src', 'mcp', 'mcp-stdio-runtime.mjs');
     await writeFile(runtimePath, '// tampered\n', 'utf8');
     const drifted = await checkVendoredSdk({ targetPackDir: packDir, baseRoot: BASE_ROOT });
     assert.equal(drifted.ok, false);

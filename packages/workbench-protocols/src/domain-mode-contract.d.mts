@@ -134,8 +134,12 @@ export declare const DOMAIN_QUICK_TASK_INPUT_MODES: readonly DomainQuickTaskInpu
 export declare const DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS: 2000;
 export declare const DOMAIN_SKILL_MAX_ROUTE_SUMMARY_CHARS: 240;
 export declare const DOMAIN_SKILL_MAX_DESCRIPTION_CHARS: 4000;
+export declare const DOMAIN_QUICK_TASK_MAX_GROUP_LABEL_CHARS: 80;
+export declare const DOMAIN_QUICK_TASK_MAX_TITLE_CHARS: 120;
+export declare const DOMAIN_QUICK_TASK_MAX_DESCRIPTION_CHARS: 300;
 export declare const DOMAIN_QUICK_TASK_MAX_DISPLAY_PROMPT_CHARS: 4000;
 export declare const DOMAIN_QUICK_TASK_MAX_WHEN_CHARS: 300;
+export declare const DOMAIN_MCP_TOOL_MAX_SUMMARY_CHARS: 240;
 export declare const DOMAIN_INDEX_MAX_BYTES: number;
 export declare const DOMAIN_MCP_SERVER_NAME_RE: RegExp;
 export declare const DOMAIN_MCP_TOOL_NAME_RE: RegExp;
@@ -204,6 +208,23 @@ export declare function validateDomainPackSkillsIndex(
 ):
   | { ok: true; schemaVersion: number; skills: DomainPackSkillIndexEntry[] }
   | { ok: false; error: string };
+
+export declare function validateSkillFrontmatterObject(
+  frontmatter: unknown,
+  label?: string,
+):
+  | {
+      ok: true;
+      name: string;
+      description: string;
+      disableModelInvocation: boolean;
+      invocationPolicy: 'user-only' | 'composable';
+    }
+  | {
+      ok: false;
+      errorCode: 'invalid_frontmatter' | 'invalid_skill_name';
+      error: string;
+    };
 
 export declare function validateSkillFrontmatterConsistency(
   declaredSkill: unknown,

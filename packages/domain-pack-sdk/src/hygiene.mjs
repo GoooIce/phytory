@@ -9,10 +9,13 @@ import { extname, join, relative, resolve } from 'node:path';
 
 import { parseMarkdownFrontmatter } from './frontmatter.mjs';
 import {
+  DEFAULT_VENDOR_SDK_REL_DIR,
   PANEL_CDN_RE,
   PANEL_LOCALSTORAGE_RE,
   PANEL_OPAQUE_ORIGIN_BUG_RE,
+  SDK_MCP_STDIO_RUNTIME_FILENAME,
   checkScriptSyntax,
+  renderSdkMcpRuntimeDevStub,
   validateMcpModuleImports,
   validatePanelHtmlScripts,
 } from './packager.mjs';
@@ -23,7 +26,7 @@ import {
   sha256Hex,
 } from './zip-writer.mjs';
 
-export const DEFAULT_VENDOR_SDK_REL_DIR = 'vendor/phytory-pack-sdk';
+export { DEFAULT_VENDOR_SDK_REL_DIR };
 
 export const DEFAULT_HYGIENE_CONFIG = Object.freeze({
   syntaxScanDirs: Object.freeze(['src', 'scripts', 'tests', 'pack', DEFAULT_VENDOR_SDK_REL_DIR]),
@@ -524,7 +527,9 @@ export function runPackHygieneCheck({
     }
   }
 
-  // 8. Archive-scoped sibling MCP import check (rejects escapes & external npm deps)
+  // 8. Archive-scoped sibling MCP import check (rejects escapes & external npm deps;
+  //    exempts the canonical 1-line dev re-export stub for `mcp-stdio-runtime.mjs`
+  //    which is replaced by canonical runtime bytes at packaging time per ADR-0024)
   for (const relMcpDir of mcpScanDirs) {
     const absMcpDir = join(root, relMcpDir);
     if (!existsSync(absMcpDir) || !statSync(absMcpDir).isDirectory()) continue;
@@ -533,11 +538,28 @@ export function runPackHygieneCheck({
       return ext === '.mjs' || ext === '.js';
     });
     const normMcpDir = toPosix(relMcpDir).replace(/^\/+|\/+$/g, '');
-    const entries = mcpFiles.map(({ rel, full }) => ({
-      path: `mcp/${rel.slice(normMcpDir.length + 1)}`,
-      repoRel: rel,
-      content: readFileSync(full),
-    }));
+    const runtimeRelPath = `${normMcpDir}/${SDK_MCP_STDIO_RUNTIME_FILENAME}`;
+    const expectedStubBuf = normVendorSdkDir
+      ? Buffer.from(
+          renderSdkMcpRuntimeDevStub({
+            vendorRelDir: normVendorSdkDir,
+            mcpRuntimeRelPath: runtimeRelPath,
+          }),
+          'utf8',
+        )
+      : null;
+    const entries = mcpFiles.map(({ rel, full }) => {
+      const rawBuf = readFileSync(full);
+      const isExpectedDevStub =
+        rel === runtimeRelPath &&
+        expectedStubBuf !== null &&
+        Buffer.compare(rawBuf, expectedStubBuf) === 0;
+      return {
+        path: `mcp/${rel.slice(normMcpDir.length + 1)}`,
+        repoRel: rel,
+        content: isExpectedDevStub ? Buffer.alloc(0) : rawBuf,
+      };
+    });
     const repoRelByArchive = new Map(entries.map((e) => [e.path, e.repoRel]));
     const importErrors = validateMcpModuleImports(entries, { scopePrefix: 'mcp' });
     for (const err of importErrors) {
@@ -551,7 +573,7 @@ export function runPackHygieneCheck({
     }
   }
 
-  // 9. Vendored SDK snapshot manifest self-consistency check + sibling MCP runtime parity
+  // 9. Vendored SDK snapshot manifest self-consistency check + sibling MCP runtime dev stub parity
   let checkedVendoredSdkFiles = 0;
   if (normVendorSdkDir) {
     const absVendorSdkDir = join(root, normVendorSdkDir);
@@ -568,30 +590,35 @@ export function runPackHygieneCheck({
           });
         }
       }
-      const vendoredMcpRuntimePath = join(absVendorSdkDir, 'mcp-stdio-runtime.mjs');
+      const vendoredMcpRuntimePath = join(absVendorSdkDir, SDK_MCP_STDIO_RUNTIME_FILENAME);
       if (existsSync(vendoredMcpRuntimePath) && statSync(vendoredMcpRuntimePath).isFile()) {
-        const expectedSha = sha256Hex(readFileSync(vendoredMcpRuntimePath));
         for (const relMcpDir of mcpScanDirs) {
           const normMcpDir = toPosix(relMcpDir).replace(/^\/+|\/+$/g, '');
-          const siblingRuntimePath = join(root, normMcpDir, 'mcp-stdio-runtime.mjs');
+          const runtimeRelPath = `${normMcpDir}/${SDK_MCP_STDIO_RUNTIME_FILENAME}`;
+          const siblingRuntimePath = join(root, runtimeRelPath);
           if (!existsSync(siblingRuntimePath)) continue;
           const siblingLst = lstatSync(siblingRuntimePath);
           if (siblingLst.isSymbolicLink() || !siblingLst.isFile()) {
             violations.push({
               rule: 'mcp-runtime-drift',
-              file: `${normMcpDir}/mcp-stdio-runtime.mjs`,
+              file: runtimeRelPath,
               line: 1,
-              message: `Sibling MCP runtime must be a regular file synced from ${normVendorSdkDir}/mcp-stdio-runtime.mjs`,
+              message: `Sibling MCP runtime must be a regular dev stub file re-exporting ${normVendorSdkDir}/${SDK_MCP_STDIO_RUNTIME_FILENAME}`,
             });
             continue;
           }
+          const expectedStubText = renderSdkMcpRuntimeDevStub({
+            vendorRelDir: normVendorSdkDir,
+            mcpRuntimeRelPath: runtimeRelPath,
+          });
+          const expectedSha = sha256Hex(Buffer.from(expectedStubText, 'utf8'));
           const actualSha = sha256Hex(readFileSync(siblingRuntimePath));
           if (actualSha !== expectedSha) {
             violations.push({
               rule: 'mcp-runtime-drift',
-              file: `${normMcpDir}/mcp-stdio-runtime.mjs`,
+              file: runtimeRelPath,
               line: 1,
-              message: `Sibling ${normMcpDir}/mcp-stdio-runtime.mjs differs from ${normVendorSdkDir}/mcp-stdio-runtime.mjs (re-sync via sync-sdk.mjs)`,
+              message: `Sibling ${runtimeRelPath} must match the canonical 1-line dev re-export stub pointing to ${normVendorSdkDir}/${SDK_MCP_STDIO_RUNTIME_FILENAME} (re-sync via sync-sdk.mjs)`,
             });
           }
         }

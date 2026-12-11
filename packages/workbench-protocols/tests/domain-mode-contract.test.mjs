@@ -23,6 +23,7 @@ import {
   validateDomainPackQuickTasksIndex,
   validateDomainPackSkillsIndex,
   validateSkillFrontmatterConsistency,
+  validateSkillFrontmatterObject,
 } from '../src/domain-mode-contract.mjs';
 import {
   RETIRED_SKILL_NAMES,
@@ -605,4 +606,87 @@ test('validateDomainPackMcpServers enforces managed runtime allowlist, URL class
   }
   const reqTrue = validateDomainPackOptionalCredentials([{ envVar: 'PUBLIC_DB_API_KEY', label: 'Key', required: true }]);
   assert.equal(reqTrue.ok, false);
+});
+
+test('validateSkillFrontmatterObject validates canonical frontmatter and rejects legacy keys, invalid names, and >4000-char descriptions', () => {
+  const valid = validateSkillFrontmatterObject(
+    {
+      name: 'neutral-check',
+      description: 'Valid neutral skill.',
+      'disable-model-invocation': true,
+      invocationPolicy: 'user-only',
+    },
+    'skills/neutral-check/SKILL.md',
+  );
+  assert.equal(valid.ok, true);
+  assert.equal(valid.name, 'neutral-check');
+  assert.equal(valid.disableModelInvocation, true);
+  assert.equal(valid.invocationPolicy, 'user-only');
+
+  const legacy = validateSkillFrontmatterObject({
+    name: 'neutral-check',
+    description: 'Legacy field.',
+    disableModelInvocation: true,
+  });
+  assert.equal(legacy.ok, false);
+  assert.equal(legacy.errorCode, 'invalid_frontmatter');
+
+  const badName = validateSkillFrontmatterObject({
+    name: 'Bad_Name',
+    description: 'Invalid name.',
+  });
+  assert.equal(badName.ok, false);
+  assert.equal(badName.errorCode, 'invalid_skill_name');
+
+  const longDesc = validateSkillFrontmatterObject({
+    name: 'neutral-check',
+    description: 'x'.repeat(4001),
+  });
+  assert.equal(longDesc.ok, false);
+  assert.equal(longDesc.errorCode, 'invalid_frontmatter');
+
+  const notUserInvocable = validateSkillFrontmatterObject({
+    name: 'neutral-check',
+    description: 'Hidden skill.',
+    'user-invocable': false,
+  });
+  assert.equal(notUserInvocable.ok, false);
+  assert.equal(notUserInvocable.errorCode, 'invalid_frontmatter');
+});
+
+test('validateDomainPackQuickTasksIndex enforces 300-char description bound and optional entrySkill', () => {
+  const ok = validateDomainPackQuickTasksIndex(
+    [
+      {
+        id: 'qt-no-entry',
+        group: 'diagnostics',
+        groupLabel: '诊断核查',
+        title: '无主技能快捷任务',
+        description: 'a'.repeat(300),
+        displayPrompt: '执行两阶段动态挂载任务',
+        inputMode: 'data',
+      },
+    ],
+    { declaredSkillNames: [] },
+  );
+  assert.equal(ok.ok, true);
+  assert.equal(ok.quickTasks[0].entrySkill, undefined);
+  assert.equal(ok.quickTasks[0].description.length, 300);
+
+  const tooLong = validateDomainPackQuickTasksIndex(
+    [
+      {
+        id: 'qt-long-desc',
+        group: 'diagnostics',
+        groupLabel: '诊断核查',
+        title: '超长描述',
+        description: 'a'.repeat(301),
+        displayPrompt: '执行任务',
+        inputMode: 'topic',
+      },
+    ],
+    { declaredSkillNames: [] },
+  );
+  assert.equal(tooLong.ok, false);
+  assert.match(tooLong.error, /300/);
 });

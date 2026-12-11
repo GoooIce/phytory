@@ -25,18 +25,48 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { dirname, extname, join, posix as pathPosix, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
+import {
+  DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS,
+  DOMAIN_MCP_SERVER_NAME_RE,
+  DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD,
+  DOMAIN_MCP_TOOL_MAX_SUMMARY_CHARS,
+  DOMAIN_MCP_TOOL_NAME_RE,
+  DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS,
+  DOMAIN_QUICK_TASK_ID_RE,
+  DOMAIN_QUICK_TASK_INPUT_MODES,
+  DOMAIN_QUICK_TASK_MAX_DESCRIPTION_CHARS,
+  DOMAIN_QUICK_TASK_MAX_DISPLAY_PROMPT_CHARS,
+  DOMAIN_QUICK_TASK_MAX_TITLE_CHARS,
+  DOMAIN_QUICK_TASK_MAX_WHEN_CHARS,
+  DOMAIN_SKILL_MAX_DESCRIPTION_CHARS,
+  DOMAIN_SKILL_MAX_ROUTE_SUMMARY_CHARS,
+  DOMAIN_SKILL_NAME_RE,
+  DOMAIN_SUBDOMAIN_GROUP_RE,
+  formatMcpPublicToolName,
+  getReservedSkillNameReason,
+  validateDomainModeConfig,
+  validateDomainPackMcpServers,
+  validateDomainPackOptionalCredentials,
+  validateDomainPackQuickTasksIndex,
+  validateDomainPackSkillsIndex,
+  validateSkillFrontmatterConsistency,
+  validateSkillFrontmatterObject,
+} from './domain-mode-contract.mjs';
 import { parseMarkdownFrontmatter } from './frontmatter.mjs';
 import {
   PANEL_CLIENT_BRIDGE_ASSET_FILENAME,
   PANEL_CLIENT_BRIDGE_SOURCE_PATH,
   readPanelClientBridgeBuffer,
 } from './panel-client-bridge.mjs';
+import { detectBaseSymbolCollisions } from './reserved-symbols.mjs';
 import {
-  detectBaseSymbolCollisions,
-  isReservedBaseSkillName,
-} from './reserved-symbols.mjs';
+  SEMVER_RE,
+  isValidSemverRange,
+  manifestRequiresPython,
+  parseSemver,
+} from './semver-contract.mjs';
 import {
   buildIntegrityManifest,
   comparePosixCodePoint,
@@ -46,24 +76,26 @@ import {
   validateArchiveEntryPath,
 } from './zip-writer.mjs';
 
-export const SEMVER_RE =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
-export const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const QUICK_TASK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-export const SUBDOMAIN_GROUP_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export { SEMVER_RE };
+export const PACK_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const SKILL_NAME_RE = DOMAIN_SKILL_NAME_RE;
+export const QUICK_TASK_ID_RE = DOMAIN_QUICK_TASK_ID_RE;
+export const SUBDOMAIN_GROUP_RE = DOMAIN_SUBDOMAIN_GROUP_RE;
 export const INVOCATION_POLICY_SET = Object.freeze(new Set(['user-only', 'composable']));
-export const INPUT_MODE_SET = Object.freeze(new Set(['topic', 'data']));
+export const INPUT_MODE_SET = Object.freeze(new Set(DOMAIN_QUICK_TASK_INPUT_MODES));
 
-export const MAX_SKILL_DESCRIPTION_CHARS = 4000;
-export const MAX_ROUTE_SUMMARY_CHARS = 240;
+export const MAX_SKILL_DESCRIPTION_CHARS = DOMAIN_SKILL_MAX_DESCRIPTION_CHARS;
+export const MAX_ROUTE_SUMMARY_CHARS = DOMAIN_SKILL_MAX_ROUTE_SUMMARY_CHARS;
 export const MAX_TITLE_ZH_CHARS = 120;
-export const MAX_QUICK_TASK_TITLE_CHARS = 120;
-export const MAX_QUICK_TASK_PROMPT_CHARS = 4000;
-export const MAX_QUICK_TASK_WHEN_CHARS = 300;
+export const MAX_QUICK_TASK_TITLE_CHARS = DOMAIN_QUICK_TASK_MAX_TITLE_CHARS;
+export const MAX_QUICK_TASK_DESCRIPTION_CHARS = DOMAIN_QUICK_TASK_MAX_DESCRIPTION_CHARS;
+export const MAX_QUICK_TASK_PROMPT_CHARS = DOMAIN_QUICK_TASK_MAX_DISPLAY_PROMPT_CHARS;
+export const MAX_QUICK_TASK_WHEN_CHARS = DOMAIN_QUICK_TASK_MAX_WHEN_CHARS;
 export const MAX_QUICK_TASK_LIST_ITEM_CHARS = 240;
 export const MAX_QUICK_TASK_LIST_ITEMS = 16;
-export const MAX_DECLARED_TOOL_SUMMARY_CHARS = 240;
-export const MAX_ENVIRONMENT_NOTE_CHARS = 2000;
+export const MAX_DECLARED_TOOL_SUMMARY_CHARS = DOMAIN_MCP_TOOL_MAX_SUMMARY_CHARS;
+export const MAX_ENVIRONMENT_NOTE_CHARS = DOMAIN_MODE_MAX_ENVIRONMENT_NOTE_CHARS;
+export const MCP_TOOL_BUDGET_WARNING_THRESHOLD = DOMAIN_MCP_TOOL_BUDGET_WARNING_THRESHOLD;
 
 export const PANEL_CDN_RE =
   /https?:\/\/(?:cdn\.|unpkg\.com|esm\.sh|jsdelivr\.net|cdnjs\.|fonts\.googleapis\.com|fonts\.gstatic\.com)/i;
@@ -135,6 +167,36 @@ export function validatePanelHtmlScripts(htmlText) {
 export const DEFAULT_STRIPPED_FILE_NAMES = Object.freeze(new Set(['.DS_Store', 'Thumbs.db']));
 export const DEFAULT_STRIPPED_DIR_NAMES = Object.freeze(new Set(['.git', '.omc', '__pycache__']));
 export const SDK_MCP_STDIO_RUNTIME_FILENAME = 'mcp-stdio-runtime.mjs';
+export const DEFAULT_VENDOR_SDK_REL_DIR = 'vendor/phytory-pack-sdk';
+export const DEFAULT_MCP_RUNTIME_REL_PATH = 'src/mcp/mcp-stdio-runtime.mjs';
+export const SDK_MCP_RUNTIME_DEV_STUB_RE =
+  /^\s*export\s+\*\s+from\s+['"](?:\.\.\/)+[^'"\r\n]*\/mcp-stdio-runtime\.mjs['"]\s*;?\s*$/;
+
+/**
+ * Render the canonical single-line dev re-export stub for
+ * `src/mcp/mcp-stdio-runtime.mjs` pointing to `vendor/phytory-pack-sdk/mcp-stdio-runtime.mjs`.
+ * During packaging, `collectMcpServerFiles` skips this dev stub so
+ * `ensureSdkMcpRuntimeSibling` injects the canonical runtime bytes into the archive.
+ */
+export function renderSdkMcpRuntimeDevStub({
+  vendorRelDir = DEFAULT_VENDOR_SDK_REL_DIR,
+  mcpRuntimeRelPath = DEFAULT_MCP_RUNTIME_REL_PATH,
+} = {}) {
+  const normVendor = String(vendorRelDir).split('\\').join('/').replace(/^\/+|\/+$/g, '');
+  const normRuntime = String(mcpRuntimeRelPath).split('\\').join('/').replace(/^\/+/, '');
+  const fromDir = pathPosix.dirname(normRuntime);
+  const targetPath = `${normVendor}/${SDK_MCP_STDIO_RUNTIME_FILENAME}`;
+  let relSpec = pathPosix.relative(fromDir === '.' ? '' : fromDir, targetPath);
+  if (!relSpec.startsWith('./') && !relSpec.startsWith('../')) {
+    relSpec = `./${relSpec}`;
+  }
+  return `export * from '${relSpec}';\n`;
+}
+
+export function isSdkMcpRuntimeDevStub(content) {
+  const text = Buffer.isBuffer(content) ? content.toString('utf8') : String(content ?? '');
+  return SDK_MCP_RUNTIME_DEV_STUB_RE.test(text);
+}
 
 async function loadCanonicalSdkMcpRuntimeBuffer() {
   const runtimePath = fileURLToPath(new URL(`./${SDK_MCP_STDIO_RUNTIME_FILENAME}`, import.meta.url));
@@ -288,24 +350,41 @@ export function normalizeDeclaredMcpTools(
   rawTools,
   {
     serverLabel = 'MCP server',
-    maxTools = 15,
+    serverName = null,
     maxSummaryChars = MAX_DECLARED_TOOL_SUMMARY_CHARS,
   } = {},
 ) {
   if (!Array.isArray(rawTools) || rawTools.length === 0) {
     throw new PackagerError('ERR_MCP_METADATA_INVALID', `${serverLabel} declaredTools must be non-empty`);
   }
-  if (maxTools > 0 && rawTools.length > maxTools) {
-    throw new PackagerError(
-      'ERR_MCP_TOOL_BUDGET',
-      `${serverLabel} declaredTools count (${rawTools.length}) exceeds budget (${maxTools})`,
-    );
-  }
+  const effectiveServerName =
+    typeof serverName === 'string' && serverName.trim()
+      ? serverName.trim()
+      : DOMAIN_MCP_SERVER_NAME_RE.test(String(serverLabel).trim())
+        ? String(serverLabel).trim()
+        : null;
+  const seenNames = new Set();
   return rawTools.map((tool) => {
     const name = typeof tool?.name === 'string' ? tool.name.trim() : '';
     const summary = typeof tool?.summary === 'string' ? tool.summary.trim() : '';
-    if (!name || name.includes('\0')) {
-      throw new PackagerError('ERR_MCP_METADATA_INVALID', `${serverLabel} contains tool with invalid name`);
+    if (!name || !DOMAIN_MCP_TOOL_NAME_RE.test(name)) {
+      throw new PackagerError(
+        'ERR_MCP_METADATA_INVALID',
+        `${serverLabel} declaredTools[].name "${String(tool?.name)}" must match ${DOMAIN_MCP_TOOL_NAME_RE.source}`,
+      );
+    }
+    if (seenNames.has(name)) {
+      throw new PackagerError('ERR_MCP_METADATA_INVALID', `${serverLabel} declaredTools has duplicate tool "${name}"`);
+    }
+    seenNames.add(name);
+    if (effectiveServerName) {
+      const publicName = formatMcpPublicToolName(effectiveServerName, name);
+      if (publicName.length > DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS) {
+        throw new PackagerError(
+          'ERR_MCP_PUBLIC_NAME_TOO_LONG',
+          `${serverLabel} declaredTools[${name}] public name "${publicName}" exceeds ${DOMAIN_MCP_PUBLIC_NAME_MAX_CHARS} characters`,
+        );
+      }
     }
     if (!summary || summary.includes('\0') || summary.length > maxSummaryChars) {
       throw new PackagerError(
@@ -322,123 +401,28 @@ export function normalizeDeclaredMcpTools(
 }
 
 export function validateSkillFrontmatter(frontmatter, contextLabel) {
-  if (!isPlainObject(frontmatter)) {
-    return { ok: false, code: 'ERR_INVALID_FRONTMATTER', error: `${contextLabel}: frontmatter must be a YAML mapping` };
-  }
-
-  for (const [legacyKey, canonicalKey] of [
-    ['disableModelInvocation', 'disable-model-invocation'],
-    ['modelInvocable', 'disable-model-invocation'],
-    ['userInvocable', 'user-invocable'],
-  ]) {
-    if (Object.hasOwn(frontmatter, legacyKey)) {
-      return {
-        ok: false,
-        code: 'ERR_INVALID_FRONTMATTER',
-        error: `${contextLabel}: unsupported frontmatter key "${legacyKey}" (use "${canonicalKey}")`,
-      };
-    }
-  }
-
-  if (typeof frontmatter.name !== 'string') {
-    return { ok: false, code: 'ERR_INVALID_SKILL_NAME', error: `${contextLabel}: frontmatter.name must be a string` };
-  }
-  const name = frontmatter.name.trim();
-  if (!name || name.length > 64 || !SKILL_NAME_RE.test(name)) {
+  const fmCheck = validateSkillFrontmatterObject(frontmatter, contextLabel);
+  if (!fmCheck.ok) {
     return {
       ok: false,
-      code: 'ERR_INVALID_SKILL_NAME',
-      error: `${contextLabel}: invalid skill name "${name}" (must be kebab-case <= 64 chars matching ${SKILL_NAME_RE.source})`,
+      code: fmCheck.errorCode === 'invalid_skill_name' ? 'ERR_INVALID_SKILL_NAME' : 'ERR_INVALID_FRONTMATTER',
+      error: fmCheck.error,
     };
   }
-
-  if (isReservedBaseSkillName(name)) {
+  const reservedReason = getReservedSkillNameReason(fmCheck.name);
+  if (reservedReason !== null) {
     return {
       ok: false,
       code: 'ERR_RESERVED_SKILL_NAME',
-      error: `${contextLabel}: skill name "${name}" collides with reserved base Phytory namespace`,
+      error: `${contextLabel}: ${reservedReason}`,
     };
   }
-
-  if (
-    typeof frontmatter.description !== 'string' ||
-    !frontmatter.description.trim() ||
-    frontmatter.description.includes('\0') ||
-    frontmatter.description.trim().length > MAX_SKILL_DESCRIPTION_CHARS
-  ) {
-    return {
-      ok: false,
-      code: 'ERR_INVALID_FRONTMATTER',
-      error: `${contextLabel}: frontmatter.description must be a non-empty plain string (<= ${MAX_SKILL_DESCRIPTION_CHARS} chars)`,
-    };
-  }
-  const description = frontmatter.description.trim();
-
-  let disableModelInvocation = false;
-  if (
-    Object.hasOwn(frontmatter, 'disable-model-invocation') &&
-    frontmatter['disable-model-invocation'] !== undefined &&
-    frontmatter['disable-model-invocation'] !== null
-  ) {
-    if (typeof frontmatter['disable-model-invocation'] !== 'boolean') {
-      return {
-        ok: false,
-        code: 'ERR_INVALID_FRONTMATTER',
-        error: `${contextLabel}: frontmatter "disable-model-invocation" must be boolean`,
-      };
-    }
-    disableModelInvocation = frontmatter['disable-model-invocation'];
-  }
-
-  if (
-    Object.hasOwn(frontmatter, 'user-invocable') &&
-    frontmatter['user-invocable'] !== undefined &&
-    frontmatter['user-invocable'] !== null
-  ) {
-    if (typeof frontmatter['user-invocable'] !== 'boolean') {
-      return {
-        ok: false,
-        code: 'ERR_INVALID_FRONTMATTER',
-        error: `${contextLabel}: frontmatter "user-invocable" must be boolean`,
-      };
-    }
-    if (frontmatter['user-invocable'] === false) {
-      return {
-        ok: false,
-        code: 'ERR_INVALID_FRONTMATTER',
-        error: `${contextLabel}: frontmatter "user-invocable" cannot be false for domain pack skills`,
-      };
-    }
-  }
-
-  const expectedPolicy = disableModelInvocation ? 'user-only' : 'composable';
-  if (
-    Object.hasOwn(frontmatter, 'invocationPolicy') &&
-    frontmatter.invocationPolicy !== undefined &&
-    frontmatter.invocationPolicy !== null
-  ) {
-    if (typeof frontmatter.invocationPolicy !== 'string' || !INVOCATION_POLICY_SET.has(frontmatter.invocationPolicy)) {
-      return {
-        ok: false,
-        code: 'ERR_INVALID_FRONTMATTER',
-        error: `${contextLabel}: frontmatter invocationPolicy must be "user-only" or "composable"`,
-      };
-    }
-    if (frontmatter.invocationPolicy !== expectedPolicy) {
-      return {
-        ok: false,
-        code: 'ERR_INVALID_FRONTMATTER',
-        error: `${contextLabel}: frontmatter invocationPolicy ("${frontmatter.invocationPolicy}") conflicts with disable-model-invocation (${disableModelInvocation})`,
-      };
-    }
-  }
-
   return {
     ok: true,
-    name,
-    description,
-    disableModelInvocation,
-    invocationPolicy: expectedPolicy,
+    name: fmCheck.name,
+    description: fmCheck.description,
+    disableModelInvocation: fmCheck.disableModelInvocation,
+    invocationPolicy: fmCheck.invocationPolicy,
   };
 }
 
@@ -1127,6 +1111,13 @@ export async function collectMcpServerFiles({
     });
     errors.push(...dirWalk.errors);
     for (const f of dirWalk.files) {
+      if (
+        f.relativePath === SDK_MCP_STDIO_RUNTIME_FILENAME &&
+        includeSdkMcpRuntime !== false &&
+        isSdkMcpRuntimeDevStub(f.content)
+      ) {
+        continue;
+      }
       if (checkSyntax && /\.(?:mjs|js)$/i.test(f.relativePath)) {
         const syn = checkScriptSyntax(f.absPath, { nodeBin });
         if (!syn.ok) {
@@ -1193,6 +1184,13 @@ export async function collectMcpServerFiles({
       }
     }
     const content = await readFile(absPath);
+    if (
+      cleanRel === SDK_MCP_STDIO_RUNTIME_FILENAME &&
+      includeSdkMcpRuntime !== false &&
+      isSdkMcpRuntimeDevStub(content)
+    ) {
+      continue;
+    }
     const mode = entryFile && cleanRel === entryFile ? 0o755 : (lst.mode & 0o111) !== 0 ? 0o755 : 0o644;
     collected.push({ path: archivePath, content, mode });
   }
@@ -1207,9 +1205,29 @@ export async function collectMcpServerFiles({
   return { files: collected, errors };
 }
 
+function classifyQuickTaskValidationError(errorMessage) {
+  if (/references undeclared dataset slot/i.test(errorMessage)) {
+    return 'ERR_DANGLING_DATASET_SLOT';
+  }
+  if (/references undeclared skill|\.(?:entrySkill|conditionalSkills)/i.test(errorMessage)) {
+    return 'ERR_DANGLING_QUICK_TASK_REF';
+  }
+  if (/duplicate quickTask id/i.test(errorMessage)) {
+    return 'ERR_DUPLICATE_QUICK_TASK';
+  }
+  return 'ERR_INVALID_QUICK_TASK';
+}
+
 /**
- * Validate and normalize `quickTasks[]` entries, checking skill and dataset-slot
- * references and preserving `redactionGate` consistently.
+ * Validate and normalize `quickTasks[]` entries via MIT Base's canonical
+ * `validateDomainPackQuickTasksIndex` (`domain-mode-contract.mjs`):
+ *   - Enforces identical host limits (including `description <= 300`, `title <= 120`,
+ *     `groupLabel <= 80`, `displayPrompt <= 4000`, `when <= 300`).
+ *   - Allows omitting optional `entrySkill` just like the host, emitting a non-blocking
+ *     `WARN_QUICK_TASK_MISSING_ENTRY_SKILL` lint warning; provided `entrySkill` values
+ *     must still exist in `packagedSkillNames` (fail-closed `ERR_DANGLING_QUICK_TASK_REF`).
+ *   - Applies fail-closed additive group `redactionGate` (tasks in a `redactionGate: true`
+ *     group cannot disable it with `redactionGate: false`).
  */
 export function validateAndNormalizeQuickTasks(
   rawList,
@@ -1218,116 +1236,167 @@ export function validateAndNormalizeQuickTasks(
     declaredDatasetSlots = [],
     preserveFalseRedactionGate = false,
     resolveRedactionGate = null,
+    redactionGatedGroups = null,
+    forceRedactionGate = false,
+    defaultGroup = null,
+    defaultGroupLabel = null,
+    deduplicateConditionalSkills = false,
+    seenIds = null,
+    meta = null,
   } = {},
 ) {
-  const skillSet = packagedSkillNames instanceof Set ? packagedSkillNames : new Set(packagedSkillNames || []);
-  const slotSet = declaredDatasetSlots instanceof Set ? declaredDatasetSlots : new Set(declaredDatasetSlots || []);
-  const seenIds = new Set();
+  const skillList = packagedSkillNames instanceof Set
+    ? [...packagedSkillNames]
+    : Array.isArray(packagedSkillNames)
+      ? [...packagedSkillNames]
+      : [];
+  const skillSet = new Set(skillList);
+  const slotList = declaredDatasetSlots instanceof Set
+    ? [...declaredDatasetSlots]
+    : Array.isArray(declaredDatasetSlots)
+      ? [...declaredDatasetSlots]
+      : [];
+  const gatedGroupSet = redactionGatedGroups instanceof Set
+    ? redactionGatedGroups
+    : new Set(Array.isArray(redactionGatedGroups) ? redactionGatedGroups : []);
+  const activeSeenIds = seenIds instanceof Set ? seenIds : new Set();
   const quickTasks = [];
   const errors = [];
+  const warnings = [];
 
   if (!Array.isArray(rawList)) {
-    errors.push({ code: 'ERR_QUICK_TASKS_INVALID', message: 'quick-tasks.json must contain a "quickTasks" array' });
-    return { quickTasks, errors };
+    errors.push({
+      ...(meta || {}),
+      code: 'ERR_QUICK_TASKS_INVALID',
+      message: 'quick-tasks.json must contain a "quickTasks" array',
+    });
+    return { quickTasks, errors, warnings };
   }
 
   for (const raw of rawList) {
-    const id = typeof raw?.id === 'string' ? raw.id.trim() : '';
-    if (!id || !QUICK_TASK_ID_RE.test(id) || seenIds.has(id)) {
-      errors.push({ code: 'ERR_INVALID_QUICK_TASK', message: `Invalid or duplicate quickTask id "${String(raw?.id)}"` });
-      continue;
-    }
-    const group = typeof raw.group === 'string' ? raw.group.trim() : '';
-    const groupLabel = typeof raw.groupLabel === 'string' ? raw.groupLabel.trim() : '';
-    const title = typeof raw.title === 'string' ? raw.title.trim() : '';
-    const displayPrompt = typeof raw.displayPrompt === 'string' ? raw.displayPrompt.trim() : '';
-    const inputMode = raw.inputMode;
-    if (
-      !SUBDOMAIN_GROUP_RE.test(group) ||
-      !groupLabel ||
-      !title ||
-      title.includes('\0') ||
-      title.length > MAX_QUICK_TASK_TITLE_CHARS ||
-      !displayPrompt ||
-      displayPrompt.includes('\0') ||
-      displayPrompt.length > MAX_QUICK_TASK_PROMPT_CHARS ||
-      !INPUT_MODE_SET.has(inputMode)
-    ) {
-      errors.push({ code: 'ERR_INVALID_QUICK_TASK', message: `QuickTask "${id}" has invalid core metadata` });
-      continue;
-    }
-
-    const entrySkill = typeof raw.entrySkill === 'string' ? raw.entrySkill.trim() : '';
-    if (!entrySkill || !skillSet.has(entrySkill)) {
+    if (!isPlainObject(raw)) {
       errors.push({
-        code: 'ERR_DANGLING_QUICK_TASK_REF',
-        message: `QuickTask "${id}".entrySkill "${entrySkill}" does not exist in packaged skills`,
-      });
-      continue;
-    }
-
-    const conditionalSkills = [];
-    let condOk = true;
-    for (const cond of Array.isArray(raw.conditionalSkills) ? raw.conditionalSkills : []) {
-      const cSkill = typeof cond?.skill === 'string' ? cond.skill.trim() : '';
-      const cWhen = typeof cond?.when === 'string' ? cond.when.trim() : '';
-      if (!cSkill || !skillSet.has(cSkill) || cSkill === entrySkill || !cWhen || cWhen.length > MAX_QUICK_TASK_WHEN_CHARS) {
-        errors.push({
-          code: 'ERR_DANGLING_QUICK_TASK_REF',
-          message: `QuickTask "${id}" has invalid or dangling conditionalSkill "${cSkill}"`,
-        });
-        condOk = false;
-        break;
-      }
-      conditionalSkills.push({ skill: cSkill, when: cWhen });
-    }
-    if (!condOk) continue;
-
-    const dataReqs = normalizeStringList(raw.dataRequirements, `quickTasks[${id}].dataRequirements`);
-    const deliverables = normalizeStringList(raw.deliverables, `quickTasks[${id}].deliverables`);
-    const stopConditions = normalizeStringList(raw.stopConditions, `quickTasks[${id}].stopConditions`);
-    if (!dataReqs.ok || !deliverables.ok || !stopConditions.ok) {
-      errors.push({
+        ...(meta || {}),
         code: 'ERR_INVALID_QUICK_TASK',
-        message: dataReqs.error || deliverables.error || stopConditions.error,
+        message: 'Each quickTask entry must be a JSON object',
       });
       continue;
     }
-    for (const slotId of dataReqs.values) {
-      if (!slotSet.has(slotId)) {
-        errors.push({
-          code: 'ERR_DANGLING_DATASET_SLOT',
-          message: `QuickTask "${id}" references undeclared dataset slot "${slotId}"`,
-        });
-        condOk = false;
-        break;
-      }
+
+    const candidateId = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (candidateId && activeSeenIds.has(candidateId)) {
+      errors.push({
+        ...(meta || {}),
+        code: 'ERR_DUPLICATE_QUICK_TASK',
+        taskId: candidateId,
+        message: `Duplicate quickTask id "${candidateId}"`,
+      });
+      continue;
     }
-    if (!condOk) continue;
 
-    const redactionGate = typeof resolveRedactionGate === 'function'
-      ? Boolean(resolveRedactionGate(raw))
-      : raw.redactionGate === true;
+    const candidate = {
+      ...raw,
+      ...(raw.group === undefined && defaultGroup ? { group: defaultGroup } : {}),
+      ...(raw.groupLabel === undefined && defaultGroupLabel ? { groupLabel: defaultGroupLabel } : {}),
+    };
 
-    seenIds.add(id);
-    quickTasks.push({
-      id,
-      group,
-      groupLabel,
-      title,
-      ...(typeof raw.description === 'string' && raw.description.trim() ? { description: raw.description.trim() } : {}),
-      displayPrompt,
-      inputMode,
-      entrySkill,
-      ...(conditionalSkills.length > 0 ? { conditionalSkills } : {}),
-      ...(dataReqs.values.length > 0 ? { dataRequirements: dataReqs.values } : {}),
-      ...(deliverables.values.length > 0 ? { deliverables: deliverables.values } : {}),
-      ...(stopConditions.values.length > 0 ? { stopConditions: stopConditions.values } : {}),
-      ...(redactionGate ? { redactionGate: true } : preserveFalseRedactionGate ? { redactionGate: false } : {}),
+    if (deduplicateConditionalSkills && Array.isArray(candidate.conditionalSkills)) {
+      const entrySkillName = typeof candidate.entrySkill === 'string' ? candidate.entrySkill.trim() : '';
+      const seenCond = new Set();
+      const deduped = [];
+      for (const rawCond of candidate.conditionalSkills) {
+        const condSkill = isPlainObject(rawCond) && typeof rawCond.skill === 'string' ? rawCond.skill.trim() : '';
+        const condWhen = isPlainObject(rawCond) && typeof rawCond.when === 'string' ? rawCond.when.trim() : '';
+        if (
+          condSkill &&
+          skillSet.has(condSkill) &&
+          condWhen &&
+          !condWhen.includes('\0') &&
+          condWhen.length <= MAX_QUICK_TASK_WHEN_CHARS &&
+          (condSkill === entrySkillName || seenCond.has(condSkill))
+        ) {
+          warnings.push({
+            ...(meta || {}),
+            code: 'WARN_DUPLICATE_CONDITIONAL_SKILL',
+            taskId: candidateId,
+            skill: condSkill,
+            message: `Deduplicated repeated conditionalSkill "${condSkill}" on quick task "${candidateId}"`,
+          });
+          continue;
+        }
+        if (condSkill) seenCond.add(condSkill);
+        deduped.push(rawCond);
+      }
+      candidate.conditionalSkills = deduped;
+    }
+
+    const check = validateDomainPackQuickTasksIndex([candidate], {
+      declaredSkillNames: skillList,
+      declaredDatasetSlots: slotList,
     });
+    if (!check.ok) {
+      errors.push({
+        ...(meta || {}),
+        ...(candidateId ? { taskId: candidateId } : {}),
+        code: classifyQuickTaskValidationError(check.error),
+        message: check.error,
+      });
+      continue;
+    }
+
+    const normalized = check.quickTasks[0];
+    if (normalized.entrySkill === undefined) {
+      warnings.push({
+        ...(meta || {}),
+        code: 'WARN_QUICK_TASK_MISSING_ENTRY_SKILL',
+        taskId: normalized.id,
+        message: `QuickTask "${normalized.id}" omits optional entrySkill (will rely on ADR-0018 two-stage dynamic mounting)`,
+      });
+    }
+
+    const groupEnforcesGate = Boolean(forceRedactionGate) || gatedGroupSet.has(normalized.group);
+    const taskRequestedGate = typeof resolveRedactionGate === 'function'
+      ? Boolean(resolveRedactionGate(raw, normalized))
+      : normalized.redactionGate === true;
+    const effectiveRedactionGate = groupEnforcesGate || taskRequestedGate;
+    if (groupEnforcesGate && raw.redactionGate === false) {
+      warnings.push({
+        ...(meta || {}),
+        code: 'WARN_REDACTION_GATE_FORCED_BY_GROUP',
+        taskId: normalized.id,
+        group: normalized.group,
+        message: `QuickTask "${normalized.id}" in redaction-gated group "${normalized.group}" cannot disable redactionGate (enforced as true)`,
+      });
+    }
+
+    const finalTask = { ...normalized };
+    if (effectiveRedactionGate) {
+      finalTask.redactionGate = true;
+    } else if (preserveFalseRedactionGate) {
+      finalTask.redactionGate = false;
+    } else {
+      delete finalTask.redactionGate;
+    }
+
+    activeSeenIds.add(finalTask.id);
+    quickTasks.push(finalTask);
   }
 
-  return { quickTasks, errors };
+  if (errors.length === 0 && quickTasks.length > 0) {
+    const wholeCheck = validateDomainPackQuickTasksIndex(quickTasks, {
+      declaredSkillNames: skillList,
+      declaredDatasetSlots: slotList,
+    });
+    if (!wholeCheck.ok) {
+      errors.push({
+        ...(meta || {}),
+        code: classifyQuickTaskValidationError(wholeCheck.error),
+        message: wholeCheck.error,
+      });
+    }
+  }
+
+  return { quickTasks, errors, warnings };
 }
 
 export async function writeReportIfRequested(reportPath, payload) {
@@ -1338,27 +1407,341 @@ export async function writeReportIfRequested(reportPath, payload) {
   return absReport;
 }
 
-async function resolveMitBaseValidator(selfVerifyWithBase) {
-  if (!selfVerifyWithBase) return null;
-  if (typeof selfVerifyWithBase === 'function') return selfVerifyWithBase;
-
-  let validatorPath = null;
-  if (selfVerifyWithBase === true) {
-    const candidate = resolve(dirname(fileURLToPath(import.meta.url)), '../../../apps/desktop/src/domain-packs/manifest-validator.mjs');
-    if (existsSync(candidate)) validatorPath = candidate;
-  } else if (isPlainObject(selfVerifyWithBase) && typeof selfVerifyWithBase.baseDir === 'string') {
-    const candidate = join(resolve(selfVerifyWithBase.baseDir), 'apps/desktop/src/domain-packs/manifest-validator.mjs');
-    if (existsSync(candidate)) validatorPath = candidate;
+function assertArchiveEntryPresent(entryMap, rawPath, label) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new PackagerError('ERR_MANIFEST_INVALID', `${label} must be a non-empty relative path`);
   }
-  if (!validatorPath) return null;
-  const mod = await import(pathToFileURL(validatorPath).href);
-  return typeof mod.validateAndVerifyPackEntries === 'function' ? mod.validateAndVerifyPackEntries : null;
+  const clean = validateArchiveEntryPath(rawPath.trim());
+  if (!entryMap.has(clean)) {
+    throw new PackagerError('ERR_MANIFEST_INVALID', `${label} references missing archive file: ${clean}`);
+  }
+  return clean;
+}
+
+/**
+ * Validate a domain pack manifest and archive entries directly against MIT Base's
+ * authoritative `domain-mode-contract.mjs`, `semver-contract.mjs`, and
+ * `reserved-symbols.mjs` (Q1–Q3 single source of truth; works identically in
+ * MIT Base and offline vendored snapshots with zero external dependencies).
+ */
+export function validateManifestContractForPackaging({
+  manifest,
+  entries = [],
+  skills = null,
+  quickTasks = null,
+  strictBudget = false,
+} = {}) {
+  if (!isPlainObject(manifest)) {
+    throw new PackagerError('ERR_MANIFEST_INVALID', 'manifest.json must be a JSON object');
+  }
+  if (typeof manifest.packId !== 'string' || !PACK_ID_RE.test(manifest.packId)) {
+    throw new PackagerError(
+      'ERR_MANIFEST_INVALID',
+      `Invalid packId "${String(manifest.packId)}": must match ${PACK_ID_RE.source}`,
+    );
+  }
+  if (typeof manifest.name !== 'string' || !manifest.name.trim()) {
+    throw new PackagerError('ERR_MANIFEST_INVALID', 'manifest.name must be a non-empty string');
+  }
+  if (typeof manifest.version !== 'string' || !parseSemver(manifest.version)) {
+    throw new PackagerError('ERR_INVALID_VERSION', `Invalid SemVer pack version "${String(manifest.version)}"`);
+  }
+  if (
+    typeof manifest.compatibleHostContract !== 'string' ||
+    !isValidSemverRange(manifest.compatibleHostContract)
+  ) {
+    throw new PackagerError(
+      'ERR_MANIFEST_INVALID',
+      `Invalid compatibleHostContract range "${String(manifest.compatibleHostContract)}"`,
+    );
+  }
+
+  if (manifest.pythonMinor !== undefined && manifest.pythonMinor !== null) {
+    if (typeof manifest.pythonMinor !== 'string' || !/^\d+\.\d+$/.test(manifest.pythonMinor.trim())) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', `Invalid pythonMinor "${String(manifest.pythonMinor)}"`);
+    }
+  } else if (manifestRequiresPython(manifest)) {
+    throw new PackagerError(
+      'ERR_MANIFEST_INVALID',
+      'pythonMinor is required when manifest declares a sidecar or a runtime="python" MCP server',
+    );
+  }
+
+  if (manifest.minAppVersion !== undefined && manifest.minAppVersion !== null) {
+    if (typeof manifest.minAppVersion !== 'string' || !parseSemver(manifest.minAppVersion)) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', `Invalid minAppVersion "${String(manifest.minAppVersion)}"`);
+    }
+  }
+
+  if (manifest.domainMode !== undefined && manifest.domainMode !== null) {
+    if (
+      typeof manifest.domainMode.environmentNote === 'string' &&
+      manifest.domainMode.environmentNote.length > MAX_ENVIRONMENT_NOTE_CHARS
+    ) {
+      throw new PackagerError(
+        'ERR_ENV_NOTE_TOO_LONG',
+        `domainMode.environmentNote exceeds ${MAX_ENVIRONMENT_NOTE_CHARS} chars`,
+      );
+    }
+    const dmCheck = validateDomainModeConfig(manifest.domainMode);
+    if (!dmCheck.ok) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', dmCheck.error);
+    }
+  }
+
+  const entryMap = new Map();
+  for (const entry of entries) {
+    entryMap.set(entry.path, entry);
+  }
+
+  if (manifest.dshPlugin !== undefined && manifest.dshPlugin !== null) {
+    if (!isPlainObject(manifest.dshPlugin)) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', 'dshPlugin must be an object');
+    }
+    if (entryMap.size > 0) {
+      assertArchiveEntryPresent(entryMap, manifest.dshPlugin.entry, 'dshPlugin.entry');
+    }
+  }
+
+  if (manifest.sidecar !== undefined && manifest.sidecar !== null) {
+    if (!isPlainObject(manifest.sidecar)) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', 'sidecar must be an object');
+    }
+    if (!manifest.sidecar.entry && !manifest.sidecar.module) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', 'sidecar must declare either entry or module');
+    }
+    if (manifest.sidecar.entry && entryMap.size > 0) {
+      assertArchiveEntryPresent(entryMap, manifest.sidecar.entry, 'sidecar.entry');
+    }
+  }
+
+  if (manifest.isolatedPanels !== undefined && manifest.isolatedPanels !== null) {
+    if (!Array.isArray(manifest.isolatedPanels)) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', 'isolatedPanels must be an array');
+    }
+    for (const panel of manifest.isolatedPanels) {
+      if (!isPlainObject(panel) || typeof panel.id !== 'string' || !panel.id.trim()) {
+        throw new PackagerError('ERR_MANIFEST_INVALID', 'Each isolatedPanel requires an id');
+      }
+      if (panel.entry && entryMap.size > 0) {
+        assertArchiveEntryPresent(entryMap, panel.entry, `isolatedPanels[${panel.id}].entry`);
+      }
+    }
+  }
+
+  if (manifest.examples !== undefined && manifest.examples !== null) {
+    if (!Array.isArray(manifest.examples)) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', 'examples must be an array');
+    }
+    for (const ex of manifest.examples) {
+      if (!isPlainObject(ex) || typeof ex.id !== 'string' || !ex.id.trim()) {
+        throw new PackagerError('ERR_MANIFEST_INVALID', 'Each example requires an id');
+      }
+      if (ex.path && entryMap.size > 0) {
+        assertArchiveEntryPresent(entryMap, ex.path, `examples[${ex.id}].path`);
+      }
+    }
+  }
+
+  const declaredDatasetSlots = [];
+  if (manifest.dataRequirements !== undefined && manifest.dataRequirements !== null) {
+    if (!Array.isArray(manifest.dataRequirements)) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', 'dataRequirements must be an array');
+    }
+    const seenSlots = new Set();
+    for (const req of manifest.dataRequirements) {
+      if (!isPlainObject(req) || typeof req.id !== 'string' || !req.id.trim()) {
+        throw new PackagerError('ERR_MANIFEST_INVALID', 'Each dataRequirement must declare a non-empty id');
+      }
+      const cleanId = req.id.trim();
+      if (seenSlots.has(cleanId)) {
+        throw new PackagerError('ERR_MANIFEST_INVALID', `Duplicate dataRequirement id "${cleanId}"`);
+      }
+      seenSlots.add(cleanId);
+      declaredDatasetSlots.push(cleanId);
+    }
+  }
+
+  if (manifest.workbenchExtensions !== undefined && manifest.workbenchExtensions !== null) {
+    if (!isPlainObject(manifest.workbenchExtensions)) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', 'workbenchExtensions must be an object');
+    }
+    if (
+      Object.hasOwn(manifest.workbenchExtensions, 'presets') &&
+      manifest.workbenchExtensions.presets !== undefined
+    ) {
+      throw new PackagerError(
+        'ERR_MANIFEST_INVALID',
+        'workbenchExtensions.presets is removed in hostContractVersion 2.0.0; declare top-level manifest.domainMode instead',
+      );
+    }
+    if (manifest.workbenchExtensions.extensionModule && entryMap.size > 0) {
+      assertArchiveEntryPresent(
+        entryMap,
+        manifest.workbenchExtensions.extensionModule,
+        'workbenchExtensions.extensionModule',
+      );
+    }
+  }
+
+  const hasSkillsIndex = manifest.skillsIndex !== undefined && manifest.skillsIndex !== null;
+  const hasInlineSkills = manifest.skills !== undefined && manifest.skills !== null;
+  if (hasSkillsIndex && hasInlineSkills) {
+    throw new PackagerError('ERR_MANIFEST_INVALID', 'manifest cannot declare both skillsIndex and inline skills[]');
+  }
+
+  let resolvedSkills = [];
+  if (hasSkillsIndex) {
+    let rawSkillsPayload = skills;
+    if (entryMap.size > 0) {
+      const cleanPath = assertArchiveEntryPresent(entryMap, manifest.skillsIndex, 'skillsIndex');
+      const idxEntry = entryMap.get(cleanPath);
+      rawSkillsPayload = JSON.parse(
+        Buffer.isBuffer(idxEntry.content) ? idxEntry.content.toString('utf8') : String(idxEntry.content ?? ''),
+      );
+    }
+    if (rawSkillsPayload !== undefined && rawSkillsPayload !== null) {
+      const idxCheck = validateDomainPackSkillsIndex(rawSkillsPayload, { declaredDatasetSlots });
+      if (!idxCheck.ok) {
+        throw new PackagerError('ERR_MANIFEST_INVALID', idxCheck.error);
+      }
+      resolvedSkills = idxCheck.skills;
+    }
+  } else if (hasInlineSkills) {
+    const idxCheck = validateDomainPackSkillsIndex(manifest.skills, { declaredDatasetSlots });
+    if (!idxCheck.ok) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', idxCheck.error);
+    }
+    resolvedSkills = idxCheck.skills;
+  } else if (Array.isArray(skills)) {
+    const idxCheck = validateDomainPackSkillsIndex(skills, { declaredDatasetSlots });
+    if (!idxCheck.ok) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', idxCheck.error);
+    }
+    resolvedSkills = idxCheck.skills;
+  }
+
+  if (entryMap.size > 0 && resolvedSkills.length > 0) {
+    for (const skill of resolvedSkills) {
+      const cleanPath = assertArchiveEntryPresent(entryMap, skill.path, `skills[${skill.name}].path`);
+      const skillEntry = entryMap.get(cleanPath);
+      const mdText = Buffer.isBuffer(skillEntry.content)
+        ? skillEntry.content.toString('utf8')
+        : String(skillEntry.content ?? '');
+      const mdCheck = validateSkillFrontmatterConsistency(skill, mdText);
+      if (!mdCheck.ok) {
+        throw new PackagerError('ERR_MANIFEST_INVALID', mdCheck.error);
+      }
+    }
+  }
+
+  const hasQuickTasksIndex = manifest.quickTasksIndex !== undefined && manifest.quickTasksIndex !== null;
+  const hasInlineQuickTasks = manifest.quickTasks !== undefined && manifest.quickTasks !== null;
+  if (hasQuickTasksIndex && hasInlineQuickTasks) {
+    throw new PackagerError(
+      'ERR_MANIFEST_INVALID',
+      'manifest cannot declare both quickTasksIndex and inline quickTasks[]',
+    );
+  }
+
+  const declaredSkillNames = resolvedSkills.map((s) => s.name);
+  if (hasQuickTasksIndex) {
+    let rawQtPayload = quickTasks;
+    if (entryMap.size > 0) {
+      const cleanPath = assertArchiveEntryPresent(entryMap, manifest.quickTasksIndex, 'quickTasksIndex');
+      const qtEntry = entryMap.get(cleanPath);
+      rawQtPayload = JSON.parse(
+        Buffer.isBuffer(qtEntry.content) ? qtEntry.content.toString('utf8') : String(qtEntry.content ?? ''),
+      );
+    }
+    if (rawQtPayload !== undefined && rawQtPayload !== null) {
+      const qtCheck = validateDomainPackQuickTasksIndex(rawQtPayload, {
+        declaredSkillNames,
+        declaredDatasetSlots,
+      });
+      if (!qtCheck.ok) {
+        throw new PackagerError(classifyQuickTaskValidationError(qtCheck.error), qtCheck.error);
+      }
+    }
+  } else if (hasInlineQuickTasks) {
+    const qtCheck = validateDomainPackQuickTasksIndex(manifest.quickTasks, {
+      declaredSkillNames,
+      declaredDatasetSlots,
+    });
+    if (!qtCheck.ok) {
+      throw new PackagerError(classifyQuickTaskValidationError(qtCheck.error), qtCheck.error);
+    }
+  }
+
+  const warnings = [];
+  let totalDeclaredMcpTools = 0;
+  let readOnlyMcpToolCount = 0;
+  if (manifest.mcpServers !== undefined && manifest.mcpServers !== null) {
+    const mcpCheck = validateDomainPackMcpServers(manifest.mcpServers);
+    if (!mcpCheck.ok) {
+      const errCode = /exceeds\s+64\s+characters/i.test(mcpCheck.error)
+        ? 'ERR_MCP_PUBLIC_NAME_TOO_LONG'
+        : 'ERR_MANIFEST_INVALID';
+      throw new PackagerError(errCode, mcpCheck.error);
+    }
+    totalDeclaredMcpTools = mcpCheck.totalDeclaredTools;
+    readOnlyMcpToolCount = mcpCheck.readOnlyToolCount;
+    warnings.push(...mcpCheck.warnings);
+    if (entryMap.size > 0) {
+      for (const srv of mcpCheck.mcpServers) {
+        if (srv.transport === 'stdio' && srv.entry) {
+          assertArchiveEntryPresent(entryMap, srv.entry, `mcpServers[${srv.serverName}].entry`);
+        }
+      }
+    }
+    if (strictBudget === true) {
+      const budgetWarn = mcpCheck.warnings.find((w) => w.code === 'mcp_tool_budget_exceeded');
+      if (budgetWarn) {
+        throw new PackagerError('ERR_MCP_TOOL_BUDGET', budgetWarn.message, {
+          errors: [{ code: 'ERR_MCP_TOOL_BUDGET', message: budgetWarn.message }],
+          warnings: mcpCheck.warnings,
+        });
+      }
+    }
+  }
+
+  if (manifest.optionalCredentials !== undefined && manifest.optionalCredentials !== null) {
+    const credCheck = validateDomainPackOptionalCredentials(
+      manifest.optionalCredentials,
+      'manifest.optionalCredentials',
+    );
+    if (!credCheck.ok) {
+      throw new PackagerError('ERR_MANIFEST_INVALID', credCheck.error);
+    }
+  }
+
+  const collisions = detectBaseSymbolCollisions({
+    manifest,
+    skills: resolvedSkills,
+  });
+  if (!collisions.ok) {
+    const first = collisions.collisions[0];
+    throw new PackagerError(
+      'ERR_RESERVED_SYMBOL_COLLISION',
+      `Pack declares reserved MIT Base symbol (${first.kind}: "${first.symbol}")`,
+      { errors: collisions.collisions, warnings },
+    );
+  }
+
+  return {
+    ok: true,
+    resolvedSkills,
+    totalDeclaredMcpTools,
+    readOnlyMcpToolCount,
+    warnings,
+  };
 }
 
 /**
  * Assemble deterministic archive entries (`manifest.json`, optional indexes,
- * `integrity.sha256`), verify reserved-symbol compliance & optional MIT Base
- * `validateAndVerifyPackEntries`, and write the `.phytorypack` + optional report.
+ * `integrity.sha256`), verify admission contract via vendored MIT Base
+ * `domain-mode-contract.mjs` & `semver-contract.mjs`, and write the `.phytorypack`
+ * + optional report.
  */
 export async function assembleDeterministicPack({
   entries,
@@ -1371,7 +1754,7 @@ export async function assembleDeterministicPack({
   reportPath = null,
   buildReport = null,
   compress = true,
-  selfVerifyWithBase = false,
+  strictBudget = false,
 } = {}) {
   const nonIntegrity = [...entries].filter((e) => e.path !== 'integrity.sha256');
   const existingPaths = new Set(nonIntegrity.map((e) => e.path));
@@ -1416,19 +1799,25 @@ export async function assembleDeterministicPack({
       if (Array.isArray(parsedIdx?.skills)) effectiveSkills = parsedIdx.skills;
     }
   }
-  if (effectiveManifest) {
-    const collisions = detectBaseSymbolCollisions({
-      manifest: effectiveManifest,
-      skills: effectiveSkills,
-    });
-    if (!collisions.ok) {
-      const first = collisions.collisions[0];
-      throw new PackagerError(
-        'ERR_RESERVED_SYMBOL_COLLISION',
-        `Pack declares reserved MIT Base symbol (${first.kind}: "${first.symbol}")`,
-        { errors: collisions.collisions, warnings: [] },
-      );
+  let effectiveQuickTasks = quickTasksIndex?.quickTasks ?? null;
+  if (!effectiveQuickTasks) {
+    const qtEntry = nonIntegrity.find((e) => e.path === 'indexes/quick-tasks.json');
+    if (qtEntry) {
+      const parsedQt = JSON.parse(qtEntry.content.toString('utf8'));
+      if (Array.isArray(parsedQt?.quickTasks)) effectiveQuickTasks = parsedQt.quickTasks;
     }
+  }
+
+  let contractWarnings = [];
+  if (effectiveManifest) {
+    const contractCheck = validateManifestContractForPackaging({
+      manifest: effectiveManifest,
+      entries: nonIntegrity,
+      skills: effectiveSkills,
+      quickTasks: effectiveQuickTasks,
+      strictBudget,
+    });
+    contractWarnings = contractCheck.warnings;
   }
 
   const integrityContent = buildIntegrityManifest(nonIntegrity);
@@ -1440,11 +1829,6 @@ export async function assembleDeterministicPack({
       mode: 0o644,
     },
   ];
-
-  const validatorFn = await resolveMitBaseValidator(selfVerifyWithBase);
-  if (validatorFn) {
-    validatorFn(finalEntries);
-  }
 
   const uncompressedBytes = finalEntries.reduce(
     (sum, e) => sum + (Buffer.isBuffer(e.content) ? e.content.length : Buffer.byteLength(String(e.content ?? ''), 'utf8')),
@@ -1472,7 +1856,9 @@ export async function assembleDeterministicPack({
     entryCount: finalEntries.length,
     uncompressedBytes,
   };
-  const report = typeof buildReport === 'function' ? buildReport({ archiveMeta, finalEntries, manifest: effectiveManifest }) : null;
+  const report = typeof buildReport === 'function'
+    ? buildReport({ archiveMeta, finalEntries, manifest: effectiveManifest, warnings: contractWarnings })
+    : null;
   const resolvedReportPath = report ? await writeReportIfRequested(reportPath, report) : null;
 
   return {
@@ -1485,25 +1871,35 @@ export async function assembleDeterministicPack({
     manifest: effectiveManifest,
     skillsIndex,
     quickTasksIndex,
+    warnings: contractWarnings,
     reportPath: resolvedReportPath,
     report,
   };
 }
 
 /**
- * High-level builder for standard `pack/`-layout Domain Packs (`pack/skills/*`,
- * `pack/quick-tasks.json`, `pack/panel/**`, and `src/mcp/*.mjs`).
+ * High-level builder for Domain Packs supporting BOTH:
+ *   - Single `packDir` layout (`pack/skills/*`, `pack/quick-tasks.json`, `pack/panel/**`)
+ *   - Declarative multi-source `skillSources[]` & `quickTaskSources[]` layout (Q4=A)
+ *     with per-source group metadata, exclusion filters, additive group-level
+ *     `redactionGate: true`, and cross-source `ERR_DUPLICATE_SKILL` detection.
  */
 export async function buildStandardDomainPack({
   packId,
   compatibleHostContract = '^2.0.0',
   version = '1.0.0',
-  packDir,
+  packDir = null,
+  panelDir = undefined,
+  skillSources = null,
+  quickTaskSources = null,
+  excludedSkills = [],
+  excludedSkillReasons = {},
+  requireSkillDirNameMatch = true,
   mcpDir = null,
   mcpFiles = null,
   mcpEntry = null,
   includeSdkMcpRuntime = 'auto',
-  outDir,
+  outDir = null,
   reportPath = null,
   skillGroupMap = {},
   defaultSkillGroup = { group: 'core', groupLabel: 'Core' },
@@ -1512,37 +1908,164 @@ export async function buildStandardDomainPack({
   requiredPanelFiles = [{ path: 'panel/index.html', code: 'ERR_PANEL_ENTRY_MISSING', message: 'Missing required isolated panel entry: panel/index.html' }],
   bundlePanelClientBridge = 'auto',
   preserveFalseRedactionGate = false,
+  resolveRedactionGate = null,
+  skipInvalid = false,
+  strictBudget = false,
+  initialDiagnostics = null,
   buildManifest,
   buildReport = null,
-  selfVerifyWithBase = false,
+  buildFailReport = null,
   checkSyntax = true,
   nodeBin = process.execPath,
 } = {}) {
-  const absPackDir = resolve(packDir);
-  if (!existsSync(absPackDir)) {
+  const absPackDir = packDir ? resolve(packDir) : null;
+  if (absPackDir && !existsSync(absPackDir)) {
     throw new PackagerError('ERR_PACK_DIR_MISSING', `Pack source directory does not exist: ${absPackDir}`);
   }
-  const cleanVersion = typeof version === 'string' ? version.trim() : '';
-  if (!SEMVER_RE.test(cleanVersion)) {
-    throw new PackagerError('ERR_INVALID_VERSION', `Invalid SemVer pack version "${String(version)}"`);
+  if (!absPackDir && !Array.isArray(skillSources)) {
+    throw new PackagerError('ERR_PACK_DIR_MISSING', 'Either packDir or skillSources[] must be provided');
   }
 
-  const diagnostics = { errors: [], warnings: [] };
+  const cleanVersion = typeof version === 'string' ? version.trim() : '';
+  if (!parseSemver(cleanVersion)) {
+    throw new PackagerError('ERR_INVALID_VERSION', `Invalid SemVer pack version "${String(version)}"`);
+  }
+  if (!isValidSemverRange(compatibleHostContract)) {
+    throw new PackagerError(
+      'ERR_MANIFEST_INVALID',
+      `Invalid compatibleHostContract range "${String(compatibleHostContract)}"`,
+    );
+  }
+
+  const diagnostics = {
+    errors: [...(initialDiagnostics?.errors || [])],
+    warnings: [...(initialDiagnostics?.warnings || [])],
+    ...(skipInvalid || initialDiagnostics?.skipped ? { skipped: [...(initialDiagnostics?.skipped || [])] } : {}),
+  };
+  const recordSkippableError = (diag) => {
+    diagnostics.errors.push(diag);
+    if (skipInvalid && Array.isArray(diagnostics.skipped)) {
+      diagnostics.skipped.push(diag);
+    }
+  };
+
+  const counters = {
+    rawSkillsDiscovered: 0,
+    duplicateSkills: 0,
+    invalidSkills: 0,
+    invalidQuickTasks: 0,
+    danglingQuickTaskRefs: 0,
+    symlinksDetected: 0,
+    nativeBinariesDetected: 0,
+    utf8NonAsciiSkillFiles: 0,
+  };
   const strippedJunk = [];
+  const excludedSkillsLog = [];
   const archiveEntries = [];
+  const panelArchiveEntries = [];
 
-  // Stage 1: Skills (`pack/skills/*/SKILL.md`)
-  const skillsRoot = join(absPackDir, 'skills');
-  const seenSkills = new Set();
+  const effectiveSkillSources = Array.isArray(skillSources)
+    ? skillSources
+    : [
+        {
+          dir: join(absPackDir, 'skills'),
+          requireDirNameMatch: requireSkillDirNameMatch,
+          allowEmpty: false,
+        },
+      ];
+  const effectiveQuickTaskSources = Array.isArray(quickTaskSources)
+    ? quickTaskSources
+    : absPackDir
+      ? [{ path: join(absPackDir, 'quick-tasks.json') }]
+      : [];
+  const effectivePanelDir = panelDir !== undefined ? panelDir : absPackDir ? join(absPackDir, 'panel') : null;
+
+  const topExcludedSkillSet = new Set(Array.isArray(excludedSkills) ? excludedSkills : []);
+  const redactionGatedGroups = new Set();
+  for (const src of effectiveSkillSources) {
+    if (src?.redactionGate === true && typeof src.group === 'string' && src.group.trim()) {
+      redactionGatedGroups.add(src.group.trim());
+    }
+  }
+  for (const qSrc of effectiveQuickTaskSources) {
+    if (qSrc?.redactionGate === true && typeof qSrc.group === 'string' && qSrc.group.trim()) {
+      redactionGatedGroups.add(qSrc.group.trim());
+    }
+  }
+
+  // Stage 1: Skills across all `skillSources[]` (single `packDir` is the 1-source default)
+  const seenSkills = new Map();
   const packagedSkills = [];
+  const sourceReports = [];
+  const sourceReportByGroup = new Map();
 
-  if (!existsSync(skillsRoot)) {
-    diagnostics.errors.push({ code: 'ERR_SKILLS_MISSING', message: `Missing skills directory: ${skillsRoot}` });
-  } else {
+  for (const src of effectiveSkillSources) {
+    if (src.group !== undefined && src.group !== null && !DOMAIN_SUBDOMAIN_GROUP_RE.test(String(src.group))) {
+      throw new PackagerError('ERR_INVALID_SUBDOMAIN', `Invalid subdomain group slug: "${String(src.group)}"`);
+    }
+    const sourceReport = {
+      id: src.id ?? null,
+      group: src.group ?? null,
+      groupLabel: src.groupLabel ?? null,
+      rawSkillCount: 0,
+      packagedSkillCount: 0,
+      quickTaskCount: 0,
+    };
+    sourceReports.push(sourceReport);
+    if (src.group) {
+      sourceReportByGroup.set(src.group, sourceReport);
+    }
+
+    if (src.sourceRootDir) {
+      if (!existsSync(src.sourceRootDir)) {
+        recordSkippableError({
+          ...(src.meta || {}),
+          code: src.missingCode || 'ERR_MISSING_SOURCE_DIR',
+          message: src.missingMessage || `Configured source directory not found: ${src.sourceRootDir}`,
+        });
+        continue;
+      }
+      const rootLst = await lstat(src.sourceRootDir);
+      if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+        if (rootLst.isSymbolicLink()) counters.symlinksDetected += 1;
+        recordSkippableError({
+          ...(src.meta || {}),
+          code: rootLst.isSymbolicLink() ? 'ERR_SYMLINK' : (src.notDirCode || 'ERR_SOURCE_NOT_DIR'),
+          message: `Source entry must be a regular directory: ${src.sourceRootDir}`,
+        });
+        continue;
+      }
+    }
+
+    const skillsRoot = resolve(src.dir);
+    if (!existsSync(skillsRoot)) {
+      if (src.allowEmpty !== true) {
+        recordSkippableError({
+          ...(src.meta || {}),
+          code: src.missingCode || 'ERR_SKILLS_MISSING',
+          message: `Missing skills directory: ${skillsRoot}`,
+        });
+      }
+      continue;
+    }
+
+    const sourceExcludeSet = new Set([
+      ...topExcludedSkillSet,
+      ...(Array.isArray(src.exclude) || src.exclude instanceof Set ? src.exclude : []),
+    ]);
+    const mustMatchDirName = src.requireDirNameMatch !== undefined
+      ? Boolean(src.requireDirNameMatch)
+      : Boolean(requireSkillDirNameMatch);
+    const sourceSkillRecords = [];
+
     const skillDirNames = (await readdir(skillsRoot)).sort(comparePosixCodePoint);
     for (const dirName of skillDirNames) {
       if (DEFAULT_STRIPPED_FILE_NAMES.has(dirName)) {
-        strippedJunk.push({ relativePath: `skills/${dirName}`, reason: 'OS metadata stripped' });
+        strippedJunk.push({
+          ...(src.meta || {}),
+          relativePath: `skills/${dirName}`,
+          reason: 'OS/editor junk file stripped during packaging',
+        });
         continue;
       }
       if (DEFAULT_STRIPPED_DIR_NAMES.has(dirName) || dirName.startsWith('.')) continue;
@@ -1550,120 +2073,277 @@ export async function buildStandardDomainPack({
       const skillDirPath = join(skillsRoot, dirName);
       const dirLst = await lstat(skillDirPath);
       if (dirLst.isSymbolicLink()) {
-        diagnostics.errors.push({ code: 'ERR_SYMLINK', message: `Skill directory is a symlink: skills/${dirName}` });
+        counters.symlinksDetected += 1;
+        counters.invalidSkills += 1;
+        recordSkippableError({
+          ...(src.meta || {}),
+          code: 'ERR_SYMLINK',
+          sourceDir: dirName,
+          message: `Skill directory is a symlink: skills/${dirName}`,
+        });
         continue;
       }
       if (!dirLst.isDirectory()) continue;
 
+      sourceReport.rawSkillCount += 1;
+      counters.rawSkillsDiscovered += 1;
+
       const skillMdPath = join(skillDirPath, 'SKILL.md');
       if (!existsSync(skillMdPath)) {
-        diagnostics.errors.push({ code: 'ERR_MISSING_SKILL_MD', message: `Missing SKILL.md in skills/${dirName}` });
+        counters.invalidSkills += 1;
+        recordSkippableError({
+          ...(src.meta || {}),
+          code: 'ERR_MISSING_SKILL_MD',
+          sourceDir: dirName,
+          message: `Missing SKILL.md in skills/${dirName}`,
+        });
         continue;
       }
+      const skillMdLst = await lstat(skillMdPath);
+      if (skillMdLst.isSymbolicLink() || !skillMdLst.isFile()) {
+        if (skillMdLst.isSymbolicLink()) counters.symlinksDetected += 1;
+        counters.invalidSkills += 1;
+        recordSkippableError({
+          ...(src.meta || {}),
+          code: skillMdLst.isSymbolicLink() ? 'ERR_SYMLINK' : 'ERR_INVALID_SKILL_MD',
+          sourceDir: dirName,
+          message: `SKILL.md must be a regular file: skills/${dirName}/SKILL.md`,
+        });
+        continue;
+      }
+
       const rawSkillMd = await readFile(skillMdPath, 'utf8');
       const parsed = parseMarkdownFrontmatter(rawSkillMd);
       if (!parsed.ok) {
-        diagnostics.errors.push({
+        counters.invalidSkills += 1;
+        recordSkippableError({
+          ...(src.meta || {}),
           code: 'ERR_INVALID_FRONTMATTER',
+          sourceDir: dirName,
           message: `Invalid YAML frontmatter in skills/${dirName}/SKILL.md (line ${parsed.error?.line ?? 1}): ${parsed.error?.message}`,
         });
         continue;
       }
-      const fmCheck = validateSkillFrontmatter(parsed.frontmatter, `skills/${dirName}/SKILL.md`);
-      if (!fmCheck.ok) {
-        diagnostics.errors.push({ code: fmCheck.code, message: fmCheck.error });
+
+      const rawName = typeof parsed.frontmatter?.name === 'string' ? parsed.frontmatter.name.trim() : '';
+      if (rawName && sourceExcludeSet.has(rawName)) {
+        excludedSkillsLog.push({
+          name: rawName,
+          ...(src.meta || {}),
+          sourceDir: dirName,
+          reason:
+            (src.excludeReasons && src.excludeReasons[rawName]) ||
+            excludedSkillReasons[rawName] ||
+            'Excluded by explicit exclusion list',
+        });
         continue;
       }
-      if (fmCheck.name !== dirName) {
-        diagnostics.errors.push({
+
+      const contextLabel = src.id ? `${src.id}/skills/${dirName}/SKILL.md` : `skills/${dirName}/SKILL.md`;
+      const fmCheck = validateSkillFrontmatter(parsed.frontmatter, contextLabel);
+      if (!fmCheck.ok) {
+        counters.invalidSkills += 1;
+        recordSkippableError({
+          ...(src.meta || {}),
+          code: fmCheck.code,
+          sourceDir: dirName,
+          message: fmCheck.error,
+        });
+        continue;
+      }
+      if (mustMatchDirName && fmCheck.name !== dirName) {
+        counters.invalidSkills += 1;
+        recordSkippableError({
+          ...(src.meta || {}),
           code: 'ERR_SKILL_DIR_MISMATCH',
+          sourceDir: dirName,
           message: `Skill directory "${dirName}" does not match frontmatter name "${fmCheck.name}"`,
         });
         continue;
       }
       if (seenSkills.has(fmCheck.name)) {
-        diagnostics.errors.push({ code: 'ERR_DUPLICATE_SKILL', message: `Duplicate skill "${fmCheck.name}"` });
+        const prev = seenSkills.get(fmCheck.name);
+        counters.duplicateSkills += 1;
+        counters.invalidSkills += 1;
+        recordSkippableError({
+          ...(src.meta || {}),
+          code: 'ERR_DUPLICATE_SKILL',
+          skill: fmCheck.name,
+          sourceDir: dirName,
+          firstSeen: prev,
+          message: `Duplicate skill name "${fmCheck.name}" (first seen in ${prev.sourceId ? `${prev.sourceId}/` : ''}skills/${prev.sourceDir})`,
+        });
         continue;
       }
 
+      const strippedForSkill = [];
       const collected = await collectSkillDirectoryFiles({
         skillDirPath,
         skillName: fmCheck.name,
-        strippedJunk,
+        strippedJunk: strippedForSkill,
+        meta: src.meta ? { ...src.meta, skill: fmCheck.name } : null,
       });
       if (collected.errors.length > 0) {
-        diagnostics.errors.push(...collected.errors);
+        counters.invalidSkills += 1;
+        for (const err of collected.errors) {
+          if (err.code === 'ERR_SYMLINK') counters.symlinksDetected += 1;
+          if (err.code === 'ERR_NATIVE_BINARY') counters.nativeBinariesDetected += 1;
+          recordSkippableError(err);
+        }
         continue;
       }
 
-      seenSkills.add(fmCheck.name);
+      strippedJunk.push(...strippedForSkill);
+      seenSkills.set(fmCheck.name, { sourceId: src.id ?? null, sourceDir: dirName, group: src.group ?? null });
+
       for (const f of collected.files) {
-        archiveEntries.push({ path: f.path, content: f.content, mode: f.mode });
+        if (/[^\x00-\x7f]/.test(f.path)) {
+          counters.utf8NonAsciiSkillFiles += 1;
+        }
       }
 
-      const groupInfo = skillGroupMap[fmCheck.name] || defaultSkillGroup;
-      const titleZh = extractHeadingTitle(parsed.body);
-      const reqSlots = typeof skillRequiredDatasetSlots === 'function'
-        ? skillRequiredDatasetSlots(fmCheck.name)
-        : Array.isArray(skillRequiredDatasetSlots)
-          ? skillRequiredDatasetSlots
+      const groupInfo = src.group
+        ? { group: src.group, groupLabel: src.groupLabel || src.group }
+        : (skillGroupMap[fmCheck.name] || defaultSkillGroup);
+      const customTitleZh = typeof src.resolveTitleZh === 'function'
+        ? src.resolveTitleZh(fmCheck.name, parsed.body, src)
+        : undefined;
+      const titleZh = customTitleZh || extractHeadingTitle(parsed.body);
+      const reqSlotResolver = src.requiredDatasetSlots !== undefined ? src.requiredDatasetSlots : skillRequiredDatasetSlots;
+      const reqSlots = typeof reqSlotResolver === 'function'
+        ? reqSlotResolver(fmCheck.name)
+        : Array.isArray(reqSlotResolver)
+          ? reqSlotResolver
           : null;
 
-      packagedSkills.push({
-        name: fmCheck.name,
-        path: `skills/${fmCheck.name}/SKILL.md`,
-        role: 'research-action',
-        description: fmCheck.description,
-        invocationPolicy: fmCheck.invocationPolicy,
-        disableModelInvocation: fmCheck.disableModelInvocation,
-        group: groupInfo.group,
-        groupLabel: groupInfo.groupLabel,
-        routeSummary: buildRouteSummary(fmCheck.description),
-        ...(titleZh ? { titleZh } : {}),
-        ...(Array.isArray(reqSlots) && reqSlots.length > 0 ? { requiredDatasetSlots: reqSlots } : {}),
+      sourceSkillRecords.push({
+        entry: {
+          name: fmCheck.name,
+          path: `skills/${fmCheck.name}/SKILL.md`,
+          role: 'research-action',
+          description: fmCheck.description,
+          invocationPolicy: fmCheck.invocationPolicy,
+          disableModelInvocation: fmCheck.disableModelInvocation,
+          group: groupInfo.group,
+          groupLabel: groupInfo.groupLabel,
+          routeSummary: buildRouteSummary(fmCheck.description),
+          ...(titleZh ? { titleZh } : {}),
+          ...(Array.isArray(reqSlots) && reqSlots.length > 0 ? { requiredDatasetSlots: reqSlots } : {}),
+        },
+        files: collected.files,
       });
     }
-  }
-  packagedSkills.sort((a, b) => comparePosixCodePoint(a.name, b.name));
 
-  // Stage 2: Offline isolated panel (`pack/panel/**`)
-  const panelRoot = join(absPackDir, 'panel');
-  const collectedPanel = await collectPanelAssets({
-    panelDirPath: panelRoot,
-    strippedJunk,
-    requiredFiles: requiredPanelFiles,
-    bundlePanelClientBridge,
-    checkSyntax,
-    nodeBin,
-  });
-  if (collectedPanel.errors.length > 0) {
-    diagnostics.errors.push(...collectedPanel.errors);
-  } else {
-    for (const f of collectedPanel.files) {
-      archiveEntries.push({ path: f.path, content: f.content, mode: f.mode });
+    sourceSkillRecords.sort((a, b) => comparePosixCodePoint(a.entry.name, b.entry.name));
+    for (const rec of sourceSkillRecords) {
+      packagedSkills.push(rec.entry);
+      for (const f of rec.files) {
+        archiveEntries.push({ path: f.path, content: f.content, mode: f.mode });
+      }
+    }
+    sourceReport.packagedSkillCount = sourceSkillRecords.length;
+  }
+
+  // Stage 2: Offline isolated panel (`panelDir` or `pack/panel/**`)
+  const fatalErrors = [];
+  if (effectivePanelDir) {
+    const collectedPanel = await collectPanelAssets({
+      panelDirPath: resolve(effectivePanelDir),
+      strippedJunk,
+      requiredFiles: requiredPanelFiles,
+      bundlePanelClientBridge,
+      checkSyntax,
+      nodeBin,
+    });
+    if (collectedPanel.errors.length > 0) {
+      for (const err of collectedPanel.errors) {
+        if (err.code === 'ERR_SYMLINK') counters.symlinksDetected += 1;
+        if (err.code === 'ERR_NATIVE_BINARY') counters.nativeBinariesDetected += 1;
+        diagnostics.errors.push(err);
+        fatalErrors.push(err);
+      }
+    } else {
+      for (const f of collectedPanel.files) {
+        const entry = { path: f.path, content: f.content, mode: f.mode };
+        panelArchiveEntries.push(entry);
+        archiveEntries.push(entry);
+      }
     }
   }
 
-  // Stage 3: Quick tasks (`pack/quick-tasks.json`)
-  const quickTasksPath = join(absPackDir, 'quick-tasks.json');
-  let packagedQuickTasks = [];
-  if (!existsSync(quickTasksPath)) {
-    diagnostics.errors.push({ code: 'ERR_QUICK_TASKS_MISSING', message: `Missing quick-tasks.json: ${quickTasksPath}` });
-  } else {
-    let rawQt = null;
-    try {
-      rawQt = JSON.parse(await readFile(quickTasksPath, 'utf8'));
-    } catch (err) {
-      diagnostics.errors.push({ code: 'ERR_QUICK_TASKS_INVALID', message: `Failed to parse quick-tasks.json: ${err.message}` });
+  // Stage 3: Quick tasks across `quickTaskSources[]` (single `pack/quick-tasks.json` is the 1-source default)
+  const seenSkillNameSet = new Set(seenSkills.keys());
+  const seenQuickTaskIds = new Set();
+  const packagedQuickTasks = [];
+
+  for (const qSrc of effectiveQuickTaskSources) {
+    if (Array.isArray(qSrc.preErrors)) {
+      for (const preErr of qSrc.preErrors) {
+        counters.invalidQuickTasks += 1;
+        recordSkippableError(preErr);
+      }
     }
-    if (rawQt !== null) {
-      const qtRes = validateAndNormalizeQuickTasks(rawQt?.quickTasks, {
-        packagedSkillNames: seenSkills,
-        declaredDatasetSlots,
-        preserveFalseRedactionGate,
-      });
-      packagedQuickTasks = qtRes.quickTasks;
-      diagnostics.errors.push(...qtRes.errors);
+    if (Array.isArray(qSrc.preWarnings)) {
+      diagnostics.warnings.push(...qSrc.preWarnings);
+    }
+
+    let rawList = null;
+    if (Array.isArray(qSrc.quickTasks)) {
+      rawList = qSrc.quickTasks;
+    } else if (typeof qSrc.path === 'string') {
+      const quickTasksPath = resolve(qSrc.path);
+      if (!existsSync(quickTasksPath)) {
+        if (qSrc.optional !== true) {
+          counters.invalidQuickTasks += 1;
+          recordSkippableError({
+            ...(qSrc.meta || {}),
+            code: 'ERR_QUICK_TASKS_MISSING',
+            message: `Missing quick-tasks.json: ${quickTasksPath}`,
+          });
+        }
+        continue;
+      }
+      try {
+        const parsedQt = JSON.parse(await readFile(quickTasksPath, 'utf8'));
+        rawList = Array.isArray(parsedQt) ? parsedQt : parsedQt?.quickTasks;
+      } catch (err) {
+        counters.invalidQuickTasks += 1;
+        recordSkippableError({
+          ...(qSrc.meta || {}),
+          code: 'ERR_QUICK_TASKS_INVALID',
+          message: `Failed to parse quick-tasks.json: ${err.message}`,
+        });
+        continue;
+      }
+    } else {
+      continue;
+    }
+
+    const qtRes = validateAndNormalizeQuickTasks(rawList, {
+      packagedSkillNames: seenSkillNameSet,
+      declaredDatasetSlots,
+      preserveFalseRedactionGate,
+      resolveRedactionGate: qSrc.resolveRedactionGate ?? resolveRedactionGate,
+      redactionGatedGroups,
+      forceRedactionGate: qSrc.redactionGate === true,
+      defaultGroup: qSrc.group ?? null,
+      defaultGroupLabel: qSrc.groupLabel ?? null,
+      deduplicateConditionalSkills: qSrc.deduplicateConditionalSkills === true,
+      seenIds: seenQuickTaskIds,
+      meta: qSrc.meta ?? null,
+    });
+    for (const qt of qtRes.quickTasks) {
+      packagedQuickTasks.push(qt);
+      const reportTarget = sourceReportByGroup.get(qt.group);
+      if (reportTarget) reportTarget.quickTaskCount += 1;
+    }
+    diagnostics.warnings.push(...qtRes.warnings);
+    for (const err of qtRes.errors) {
+      counters.invalidQuickTasks += 1;
+      if (err.code === 'ERR_DANGLING_QUICK_TASK_REF') {
+        counters.danglingQuickTaskRefs += 1;
+      }
+      recordSkippableError(err);
     }
   }
 
@@ -1678,14 +2358,18 @@ export async function buildStandardDomainPack({
       nodeBin,
     });
     if (mcpRes.errors.length > 0) {
-      diagnostics.errors.push(...mcpRes.errors);
+      for (const err of mcpRes.errors) {
+        diagnostics.errors.push(err);
+        fatalErrors.push(err);
+      }
     } else {
       archiveEntries.push(...mcpRes.files);
     }
   }
 
-  if (diagnostics.errors.length > 0) {
-    const failReport = {
+  const shouldFailClosed = fatalErrors.length > 0 || (!skipInvalid && diagnostics.errors.length > 0);
+  if (shouldFailClosed) {
+    const defaultFailReport = {
       schemaVersion: 1,
       status: 'failed',
       packId,
@@ -1695,8 +2379,18 @@ export async function buildStandardDomainPack({
       archive: null,
       diagnostics,
     };
+    const failReport = typeof buildFailReport === 'function'
+      ? buildFailReport({
+          version: cleanVersion,
+          counters,
+          sourceReports,
+          excludedSkills: excludedSkillsLog,
+          strippedJunk,
+          diagnostics,
+        })
+      : defaultFailReport;
     await writeReportIfRequested(reportPath, failReport);
-    const first = diagnostics.errors[0];
+    const first = fatalErrors[0] || diagnostics.errors[0];
     throw new PackagerError(
       first.code || 'ERR_PACKAGING_FAILED',
       `Packaging failed closed with ${diagnostics.errors.length} error(s): ${first.message}`,
@@ -1711,77 +2405,124 @@ export async function buildStandardDomainPack({
     packagedSkills,
     packagedQuickTasks,
     diagnostics,
+    counters,
+    sourceReports,
+    excludedSkills: excludedSkillsLog,
+    strippedJunk,
   });
-
-  if (
-    typeof manifest?.domainMode?.environmentNote === 'string' &&
-    manifest.domainMode.environmentNote.length > MAX_ENVIRONMENT_NOTE_CHARS
-  ) {
-    throw new PackagerError(
-      'ERR_ENV_NOTE_TOO_LONG',
-      `domainMode.environmentNote exceeds ${MAX_ENVIRONMENT_NOTE_CHARS} chars`,
-    );
-  }
 
   const archiveFilename = `${manifest.packId}-${cleanVersion}.phytorypack`;
-  const defaultBuildReport = ({ archiveMeta }) => ({
-    schemaVersion: 1,
-    status: 'ok',
-    packId: manifest.packId,
-    version: cleanVersion,
-    compatibleHostContract: manifest.compatibleHostContract || compatibleHostContract,
-    builtAt: new Date().toISOString(),
-    archive: archiveMeta,
-    counts: {
-      skillsPackaged: packagedSkills.length,
-      quickTasksPackaged: packagedQuickTasks.length,
-      redactionGatedQuickTasks: packagedQuickTasks.filter((t) => t.redactionGate === true).length,
-      declaredMcpServers: Array.isArray(manifest.mcpServers) ? manifest.mcpServers.length : 0,
-      declaredMcpTools: Array.isArray(manifest.mcpServers)
-        ? manifest.mcpServers.reduce((n, s) => n + (Array.isArray(s.declaredTools) ? s.declaredTools.length : 0), 0)
-        : 0,
-      isolatedPanels: Array.isArray(manifest.isolatedPanels) ? manifest.isolatedPanels.length : 0,
-      reportPresets: Array.isArray(manifest.workbenchExtensions?.reportPresets)
-        ? manifest.workbenchExtensions.reportPresets.length
-        : 0,
-      stageActions: Array.isArray(manifest.workbenchExtensions?.stageActions)
-        ? manifest.workbenchExtensions.stageActions.length
-        : 0,
-      dataRequirements: Array.isArray(manifest.dataRequirements) ? manifest.dataRequirements.length : 0,
-      strippedJunkArtifacts: strippedJunk.length,
-    },
-    strippedJunk,
-    diagnostics,
-  });
+  const defaultBuildReport = ({ archiveMeta, warnings: contractWarnings = [] }) => {
+    const mergedWarnings = [...diagnostics.warnings];
+    for (const w of contractWarnings) {
+      if (!mergedWarnings.some((existing) => existing.code === w.code && existing.message === w.message)) {
+        mergedWarnings.push(w);
+      }
+    }
+    return {
+      schemaVersion: 1,
+      status: skipInvalid && diagnostics.errors.length > 0 ? 'ok_with_skipped' : 'ok',
+      packId: manifest.packId,
+      version: cleanVersion,
+      compatibleHostContract: manifest.compatibleHostContract || compatibleHostContract,
+      builtAt: new Date().toISOString(),
+      archive: archiveMeta,
+      counts: {
+        skillsPackaged: packagedSkills.length,
+        quickTasksPackaged: packagedQuickTasks.length,
+        redactionGatedQuickTasks: packagedQuickTasks.filter((t) => t.redactionGate === true).length,
+        declaredMcpServers: Array.isArray(manifest.mcpServers) ? manifest.mcpServers.length : 0,
+        declaredMcpTools: Array.isArray(manifest.mcpServers)
+          ? manifest.mcpServers.reduce((n, s) => n + (Array.isArray(s.declaredTools) ? s.declaredTools.length : 0), 0)
+          : 0,
+        isolatedPanels: Array.isArray(manifest.isolatedPanels) ? manifest.isolatedPanels.length : 0,
+        reportPresets: Array.isArray(manifest.workbenchExtensions?.reportPresets)
+          ? manifest.workbenchExtensions.reportPresets.length
+          : 0,
+        stageActions: Array.isArray(manifest.workbenchExtensions?.stageActions)
+          ? manifest.workbenchExtensions.stageActions.length
+          : 0,
+        dataRequirements: Array.isArray(manifest.dataRequirements) ? manifest.dataRequirements.length : 0,
+        strippedJunkArtifacts: strippedJunk.length,
+      },
+      strippedJunk,
+      diagnostics: {
+        ...diagnostics,
+        warnings: mergedWarnings,
+      },
+    };
+  };
 
-  return assembleDeterministicPack({
-    entries: archiveEntries,
-    manifest,
-    skillsIndex,
-    quickTasksIndex,
-    outDir,
-    archiveFilename,
-    reportPath,
-    buildReport: ({ archiveMeta, finalEntries }) =>
-      typeof buildReport === 'function'
-        ? buildReport({
-            archiveMeta,
-            finalEntries,
-            manifest,
-            packagedSkills,
-            packagedQuickTasks,
+  try {
+    return await assembleDeterministicPack({
+      entries: archiveEntries,
+      manifest,
+      skillsIndex,
+      quickTasksIndex,
+      outDir,
+      archiveFilename,
+      reportPath,
+      strictBudget,
+      buildReport: ({ archiveMeta, finalEntries, warnings: contractWarnings = [] }) => {
+        for (const w of contractWarnings) {
+          if (!diagnostics.warnings.some((existing) => existing.code === w.code && existing.message === w.message)) {
+            diagnostics.warnings.push(w);
+          }
+        }
+        return typeof buildReport === 'function'
+          ? buildReport({
+              archiveMeta,
+              finalEntries,
+              manifest,
+              packagedSkills,
+              packagedQuickTasks,
+              panelArchiveEntries,
+              sourceReports,
+              counters,
+              excludedSkills: excludedSkillsLog,
+              strippedJunk,
+              diagnostics,
+              warnings: contractWarnings,
+            })
+          : defaultBuildReport({ archiveMeta, warnings: contractWarnings });
+      },
+    });
+  } catch (err) {
+    if (reportPath && err instanceof PackagerError) {
+      const failDiagnostics = {
+        ...diagnostics,
+        errors: [...diagnostics.errors, { code: err.code, message: err.message }],
+        warnings: [...diagnostics.warnings, ...(err.diagnostics?.warnings || [])],
+      };
+      const failReport = typeof buildFailReport === 'function'
+        ? buildFailReport({
+            version: cleanVersion,
+            counters,
+            sourceReports,
+            excludedSkills: excludedSkillsLog,
             strippedJunk,
-            diagnostics,
+            diagnostics: failDiagnostics,
           })
-        : defaultBuildReport({ archiveMeta }),
-    selfVerifyWithBase,
-  });
+        : {
+            schemaVersion: 1,
+            status: 'failed',
+            packId: manifest?.packId || packId,
+            version: cleanVersion,
+            compatibleHostContract,
+            builtAt: new Date().toISOString(),
+            archive: null,
+            diagnostics: failDiagnostics,
+          };
+      await writeReportIfRequested(reportPath, failReport);
+    }
+    throw err;
+  }
 }
 
 /**
  * Package an already laid-out `.phytorypack` source directory (such as MIT Base's
  * `fixtures/smoke-fixture-pack/`) with full hygiene, panel, skill, MCP-import,
- * deterministic ZIP, and optional MIT Base self-verification.
+ * host-contract admission, and deterministic ZIP assembly.
  */
 export async function packageExistingPackDirectory({
   sourceDir,
@@ -1789,7 +2530,7 @@ export async function packageExistingPackDirectory({
   includeSdkMcpRuntime = 'auto',
   bundlePanelClientBridge = 'auto',
   checkSyntax = true,
-  selfVerifyWithBase = true,
+  strictBudget = false,
   nodeBin = process.execPath,
 } = {}) {
   const absSource = resolve(sourceDir);
@@ -1807,6 +2548,15 @@ export async function packageExistingPackDirectory({
   });
   const errors = [...collected.errors];
 
+  const filteredFiles = collected.files.filter(
+    (f) =>
+      !(
+        f.path === `mcp/${SDK_MCP_STDIO_RUNTIME_FILENAME}` &&
+        includeSdkMcpRuntime !== false &&
+        isSdkMcpRuntimeDevStub(f.content)
+      ),
+  );
+
   // Validate panel files (and auto-bundle SDK offline panel bridge when referenced) if `panel/` exists
   const panelDir = join(absSource, 'panel');
   const injectedPanelEntries = [];
@@ -1818,7 +2568,7 @@ export async function packageExistingPackDirectory({
       nodeBin,
     });
     errors.push(...panelCheck.errors);
-    const collectedPaths = new Set(collected.files.map((f) => f.path));
+    const collectedPaths = new Set(filteredFiles.map((f) => f.path));
     for (const pf of panelCheck.files) {
       if (!collectedPaths.has(pf.path)) {
         injectedPanelEntries.push({
@@ -1831,7 +2581,7 @@ export async function packageExistingPackDirectory({
   }
 
   // Validate packaged skills frontmatter & reserved names if `skills/` exists
-  for (const f of collected.files) {
+  for (const f of filteredFiles) {
     if (/^skills\/[^/]+\/SKILL\.md$/.test(f.path)) {
       const parsed = parseMarkdownFrontmatter(f.content.toString('utf8'));
       if (!parsed.ok) {
@@ -1850,7 +2600,7 @@ export async function packageExistingPackDirectory({
   }
 
   // Validate packaged `mcp/**` sibling imports & syntax (auto-bundling canonical SDK mcp-stdio-runtime.mjs if referenced)
-  const mcpEntries = collected.files.filter((f) => f.path.startsWith('mcp/'));
+  const mcpEntries = filteredFiles.filter((f) => f.path.startsWith('mcp/'));
   const extraEntries = [];
   if (mcpEntries.length > 0) {
     if (checkSyntax) {
@@ -1888,7 +2638,7 @@ export async function packageExistingPackDirectory({
   }
 
   const entries = [
-    ...collected.files.map((f) => ({
+    ...filteredFiles.map((f) => ({
       path: f.path,
       content: f.content,
       mode: f.mode,
@@ -1900,6 +2650,6 @@ export async function packageExistingPackDirectory({
   return assembleDeterministicPack({
     entries,
     outputPath,
-    selfVerifyWithBase,
+    strictBudget,
   });
 }

@@ -9,6 +9,14 @@ const resolveDir = dirname(fileURLToPath(import.meta.url));
 interface SettingsPacksHarness {
   renderSettingsDesktopCard: () => string;
   renderDesktopPacksWithMcp: () => string;
+  renderPackWarnings: () => string;
+  renderEmptyPackWarnings: () => string;
+  exercisePackWarningsController: () => Promise<{
+    sameSnapshotRef: boolean;
+    packWarnings: ReadonlyArray<{ code: string; message: string }>;
+    importWarnings: ReadonlyArray<{ code: string; message: string }>;
+    packMessage: string | null;
+  }>;
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -25,6 +33,8 @@ const harnessPromise = (async () => {
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
       import { DesktopPackMcpAndCredentialsPanel, SettingsRoute } from '../evidence/SettingsRoute.tsx';
+      import { DesktopPackWarningsList } from '../evidence/settings/DesktopPacksSection.tsx';
+      import { createDesktopPacksController } from './settings-slices/desktop-packs-slice.ts';
       import { resetWorkbenchStore } from '../store.ts';
       import { emptyHistory } from './history.ts';
       import { createInMemoryHostEnvironmentPort } from './host-environment-port.ts';
@@ -81,6 +91,94 @@ const harnessPromise = (async () => {
             onClearCredential: () => {},
           }),
         );
+      }
+
+      export function renderPackWarnings() {
+        return renderToStaticMarkup(
+          React.createElement(DesktopPackWarningsList, {
+            packId: 'over-budget-pack',
+            warnings: [
+              {
+                code: 'mcp_tool_budget_exceeded',
+                totalDeclaredTools: 18,
+                budget: 15,
+                message: 'Domain pack declares 18 MCP tools across mcpServers (recommended budget <= 15)',
+              },
+            ],
+          }),
+        );
+      }
+
+      export function renderEmptyPackWarnings() {
+        return renderToStaticMarkup(
+          React.createElement(DesktopPackWarningsList, {
+            packId: 'clean-pack',
+            warnings: [],
+          }),
+        );
+      }
+
+      export async function exercisePackWarningsController() {
+        const budgetWarning = {
+          code: 'mcp_tool_budget_exceeded',
+          totalDeclaredTools: 18,
+          budget: 15,
+          message: 'Domain pack declares 18 MCP tools across mcpServers (recommended budget <= 15)',
+        };
+        const env = createInMemoryHostEnvironmentPort({
+          desktop: {
+            domainPacks: {
+              list: async () => ({
+                ok: true,
+                packs: [
+                  {
+                    packId: 'over-budget-pack',
+                    name: 'Over Budget Pack',
+                    activeVersion: '1.0.0',
+                    enabled: true,
+                    status: 'ready',
+                    warnings: [budgetWarning],
+                  } as Record<string, unknown>,
+                ],
+                banners: [
+                  {
+                    packId: 'over-budget-pack',
+                    level: 'warning',
+                    code: 'mcp_tool_budget_exceeded',
+                    message: budgetWarning.message,
+                  },
+                ],
+              }),
+              importArchive: async (_archivePath, confirmed) => (
+                confirmed
+                  ? { ok: true, confirmed: true, packId: 'over-budget-pack', warnings: [budgetWarning] }
+                  : {
+                      ok: true,
+                      confirmed: false,
+                      packId: 'over-budget-pack',
+                      archivePath: '/tmp/over-budget-pack.phytorypack',
+                      compatibility: { compatible: true, reasons: [], warnings: [] },
+                      warnings: [budgetWarning],
+                    }
+              ),
+              setEnabled: async () => ({ ok: true }),
+              bindDataset: async () => ({ ok: true }),
+              restartEngine: async () => ({ ok: true }),
+              onStatusChanged: () => () => {},
+            },
+          },
+        });
+        const controller = createDesktopPacksController(env, { loadRelease: false });
+        const snapA = controller.getSnapshot();
+        const snapB = controller.getSnapshot();
+        await controller.importPack();
+        const after = controller.getSnapshot();
+        return {
+          sameSnapshotRef: snapA === snapB,
+          packWarnings: after.packs[0]?.warnings ?? [],
+          importWarnings: after.lastImportWarnings,
+          packMessage: after.packMessage,
+        };
       }
 
       export function renderSettingsDesktopCard() {
@@ -142,4 +240,23 @@ test('DesktopPackMcpAndCredentialsPanel renders per-server toggles, remote HTTPS
   assert.match(html, /type="password"/);
   assert.match(html, /data-desktop-pack-cred-save="smoke-fixture-pack:SMOKE_OPTIONAL_API_KEY"/);
   assert.match(html, /data-desktop-pack-cred-clear="smoke-fixture-pack:SMOKE_OPTIONAL_API_KEY"/);
+});
+
+test('DesktopPackWarningsList and DesktopPacksController surface mcp_tool_budget_exceeded warnings from list() and importArchive()', async () => {
+  const harness = await harnessPromise;
+  const html = harness.renderPackWarnings();
+  assert.match(html, /data-desktop-pack-warnings="over-budget-pack"/);
+  assert.match(html, /data-desktop-pack-warning="over-budget-pack:mcp_tool_budget_exceeded"/);
+  assert.match(html, /MCP 工具预算告警/);
+  assert.match(html, /18 MCP tools/);
+
+  assert.equal(harness.renderEmptyPackWarnings(), '');
+
+  const result = await harness.exercisePackWarningsController();
+  assert.equal(result.sameSnapshotRef, true, 'useSyncExternalStore getSnapshot must remain referentially stable');
+  assert.equal(result.packWarnings.length, 1);
+  assert.equal(result.packWarnings[0]?.code, 'mcp_tool_budget_exceeded');
+  assert.equal(result.importWarnings.length, 1);
+  assert.equal(result.importWarnings[0]?.code, 'mcp_tool_budget_exceeded');
+  assert.match(String(result.packMessage), /18 MCP tools/);
 });

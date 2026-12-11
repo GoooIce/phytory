@@ -750,3 +750,86 @@ test('getOverlayContribution propagates declaredDatasetSlots from manifest.dataR
   assert.deepEqual(withSlotsEntry.declaredDatasetSlots, ['primary-atlas', 'optional-ref']);
   assert.deepEqual(noSlotsEntry.declaredDatasetSlots, []);
 });
+
+test('DomainPackController persists and surfaces mcp_tool_budget_exceeded warnings across import, list, and boot', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'd6-budget-warn-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = makeTestPackDirs(root);
+
+  const makeTools = (prefix, count) =>
+    Array.from({ length: count }, (_, idx) => ({
+      name: `${prefix}_${idx + 1}`,
+      readOnly: true,
+      summary: `Tool ${idx + 1}`,
+    }));
+
+  const manifest = {
+    packId: 'multi-mcp-warn-pack',
+    name: 'Multi MCP Warn Pack',
+    version: '1.0.0',
+    compatibleHostContract: '^2.0.0',
+    mcpServers: [
+      {
+        serverName: 'srv_a',
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/a.mjs',
+        readOnly: true,
+        declaredTools: makeTools('alpha', 9),
+      },
+      {
+        serverName: 'srv_b',
+        transport: 'stdio',
+        runtime: 'node',
+        entry: 'mcp/b.mjs',
+        readOnly: true,
+        declaredTools: makeTools('beta', 9),
+      },
+    ],
+  };
+
+  const archivePath = join(root, 'multi-mcp-warn-1.0.0.phytorypack');
+  await writeFile(
+    archivePath,
+    buildDomainPackArchive(manifest, {
+      includeDefaultPlugin: false,
+      includeDefaultPanel: false,
+      extraFiles: {
+        'mcp/a.mjs': 'process.stdin.resume();\n',
+        'mcp/b.mjs': 'process.stdin.resume();\n',
+      },
+    }),
+  );
+
+  const ctrl = createDomainPackController({ dirs });
+  await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+
+  const dryRun = await ctrl.importArchive({ archivePath, confirmed: false });
+  assert.equal(dryRun.ok, true);
+  assert.equal(dryRun.warnings.length, 1);
+  assert.equal(dryRun.warnings[0].code, 'mcp_tool_budget_exceeded');
+  assert.equal(dryRun.warnings[0].totalDeclaredTools, 18);
+
+  const imported = await ctrl.importArchive({ archivePath, confirmed: true });
+  assert.equal(imported.ok, true);
+  assert.equal(imported.warnings.length, 1);
+  assert.equal(imported.warnings[0].code, 'mcp_tool_budget_exceeded');
+
+  // Persisted immediately in list() before restart
+  const preBootList = await ctrl.list();
+  const preBootPack = preBootList.packs.find((p) => p.packId === 'multi-mcp-warn-pack');
+  assert.ok(preBootPack);
+  assert.equal(preBootPack.warnings.length, 1);
+  assert.equal(preBootPack.warnings[0].code, 'mcp_tool_budget_exceeded');
+
+  // Re-derived on boot in both pack summary and boot banners
+  const boot = await ctrl.prepareForBoot({ dirs, appVersion: '0.1.0', safeMode: false });
+  const bootedPack = boot.packs.find((p) => p.packId === 'multi-mcp-warn-pack');
+  assert.equal(bootedPack.status, 'ready');
+  assert.equal(bootedPack.warnings.length, 1);
+  assert.equal(bootedPack.warnings[0].code, 'mcp_tool_budget_exceeded');
+  assert.equal(
+    boot.banners.some((b) => b.packId === 'multi-mcp-warn-pack' && b.code === 'mcp_tool_budget_exceeded'),
+    true,
+  );
+});
