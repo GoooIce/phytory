@@ -5,7 +5,7 @@ import type {
   ReportFilterValue,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { CanvasExecution } from './canvas-execution-state.ts';
-import type { ExecutionObservation } from './execution-observation.ts';
+import type { ExecutionObservation } from './structured-research/index.ts';
 import { canonicalJson } from './evidence/audit.ts';
 import { decodeGraph, type WorkbenchGraph, type WorkbenchNode } from './model.ts';
 

@@ -5,10 +5,9 @@ import { completedBranchAnswer, type BranchAnswerNotice } from '../branch-notifi
 import { attachCanvasViews } from '../canvas-composed-view.ts';
 import type { CanvasExecution } from '../canvas-execution-state.ts';
 import { attachInvestigationArtifacts } from '../canvas-investigation.ts';
-import { attachCanvasPredictions } from '../canvas-view-prediction.ts';
+import { attachCanvasPredictions, type ExecutionObservation } from '../structured-research/index.ts';
 import { extractDomainReceiptsFromLog, mergeDomainReceipts } from '../domain-model-session.ts';
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
-import type { ExecutionObservation } from '../execution-observation.ts';
 import { extractAnalysisChartsFromTurn } from '../figures/analysis-chart.ts';
 import { detectChartExtractionIntent, projectAnswerChartsToGraph } from '../figures/chart-node-projection.ts';
 import type { CanvasHostLiveAnswer } from '../host-bridge.ts';

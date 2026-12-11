@@ -18,7 +18,7 @@ import { compileExecutionContext } from '../execution-context.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph, encodeGraph } from '../model.ts';
 import { submitInlineCanvasDraft } from '../canvas-turn/index.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { createInMemoryMaterialsHost } from './host.ts';

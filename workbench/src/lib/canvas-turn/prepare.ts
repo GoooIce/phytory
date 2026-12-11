@@ -31,7 +31,7 @@ import {
   prepareResearchSubmission,
   type ResearchSubmissionAttachment,
   type ResearchSubmissionSnapshot,
-} from '../research-submission.ts';
+} from '../structured-research/index.ts';
 import {
   buildTurnProvenanceSnapshot,
   type DispatchableTurnStrategy,

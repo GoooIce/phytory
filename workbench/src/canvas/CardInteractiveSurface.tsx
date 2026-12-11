@@ -39,9 +39,9 @@ import {
 import {
   ChildListSchema,
   SurfaceCatalog,
-  createResearchPreviewProcessor,
+  SurfaceProcessor,
   researchPreviewVersion,
-} from '../lib/research-preview-surface.ts';
+} from '../lib/structured-research/index.ts';
 import { Icon } from './icons.tsx';
 
 const CARD_VIEW_SURFACE_ID = 'card-interactive-view';
@@ -679,7 +679,7 @@ export function CardInteractiveSurface({
     if (!resolvedSlots) {
       return { processor: null, surface: null };
     }
-    const nextProcessor = createResearchPreviewProcessor(cardInteractiveCatalog);
+    const nextProcessor = new SurfaceProcessor([cardInteractiveCatalog]);
     try {
       const slotIds = resolvedSlots.map((_, index) => `slot${index}`);
       nextProcessor.processMessages({

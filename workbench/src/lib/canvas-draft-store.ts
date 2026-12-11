@@ -1,6 +1,6 @@
 import { placeCanvasNodes, useWorkbench } from '../store.ts';
 import { isCompletedThoughtNode, isContentKind, type ContextPassMode, type RejectedExplorationState } from './model.ts';
-import type { ResearchRevision } from './research-revision.ts';
+import type { ResearchRevision } from './structured-research/index.ts';
 import {
   applyCanvasDraftCommand,
   draftWireRejectionReason,

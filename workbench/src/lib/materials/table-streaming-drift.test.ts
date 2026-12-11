@@ -18,7 +18,7 @@ import type { MaterialEntry, TableSheetProfile } from './types.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph } from '../model.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { useWorkbench } from '../../store.ts';
 

@@ -8,18 +8,18 @@ import type {
   CanvasExecution,
   ResearchQuestionAnswer,
 } from '../canvas-execution-state.ts';
-import { readCanvasPredictions } from '../canvas-view-prediction.ts';
+import {
+  evaluateResearchRevision,
+  observeExecution,
+  projectStructuredTurnArtifacts,
+  reconcileResearchTaskStatus,
+} from '../structured-research/index.ts';
 import {
   evaluateRedactionDispatchPreflight,
   sealLocalRedactionDispatchEnvelope,
 } from '../local-redaction-policy.ts';
-import { observeExecution } from '../execution-observation.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
-import { projectResearchInvestigation } from '../research-investigation.ts';
-import { researchRevisionIssue } from '../research-revision.ts';
-import { reconcileResearchTaskStatus } from '../research-task-status.ts';
 import { recordCanvasSession, sameRepairIdentity } from '../session-associations.ts';
-import { publicCriterionReplayIssue } from '../verification-criterion.ts';
 import {
   createDefaultTurnLifecyclePorts,
   readSessionExecutionLog,
@@ -192,10 +192,10 @@ async function readJob(job: Job) {
       await saveJob(job);
     }
     job.approval = reconcileApprovalDecision(job.approval, observed, job.host);
-    if (job.execution.task?.protocol === 'investigation.v1') job.investigation = await projectResearchInvestigation(job);
+    const { investigation, predictions } = await projectStructuredTurnArtifacts(job);
+    if (job.execution.task?.protocol === 'investigation.v1') job.investigation = investigation;
     if (turn && !job.orphaned) {
       const declarations = readCanvasViewReceipts(job.log, job.execution, observed);
-      const predictions = readCanvasPredictions(job.log, job.execution, observed);
       const finalized = await finalizeStructuredTurnCompletion(
         {
           execution: job.execution,
@@ -345,7 +345,7 @@ export async function executeStructuredTurnInternal(
     const priorView = useCanvasExecutions.getState().views[executionKey(r.projectId, r.nodeId)];
     const prior = priorView?.execution
       ?? (state.projectId === r.projectId ? state.nodes.find(item => item.id === r.nodeId)?.data.canvasExecution : undefined);
-    const issue = researchRevisionIssue(r, prior) ?? publicCriterionReplayIssue(r, priorView);
+    const { issue } = evaluateResearchRevision(r, { priorExecution: prior, priorView });
     if (issue) throw new Error(issue);
   }
 

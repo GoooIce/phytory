@@ -4,9 +4,6 @@ import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, supportsBranchFollowUp } from '../lib/canvas-drafts.ts';
 import { fetchAndApplyDraftDatasetVersion, openBranchDraft, openPanelRevisionDraft, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
 import { cancelBranchSend, requestBranchSend } from '../lib/canvas-turn/index.ts';
-import { CONDITION_LABEL, entityText } from '../lib/research.ts';
-import { readHypothesisScope } from '../lib/hypothesis-goal-scope.ts';
-import { researchNodeIdentity } from '../lib/evidence/verification-reference.ts';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
 import { answerCanvasApproval, cancelCanvasTask, dispatchCanvasRequest, executionKey, refreshCanvasExecution, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
@@ -14,24 +11,28 @@ import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
 import { canvasApprovalCard } from '../lib/canvas-turn/index.ts';
 import { canvasQuestionCard } from '../lib/canvas-turn/index.ts';
 import { ResearchQuestionPanel } from './ResearchQuestionPanel.tsx';
-import { researchLookups } from '../lib/research-observation.ts';
 import { ResearchInvestigationPanel } from './ResearchInvestigationPanel.tsx';
 import { ResearchVerificationBranch } from './ResearchVerificationBranch.tsx';
-import { resolveVerificationPredictionSource, verificationPredictionGoal, type VerificationPredictionRequest } from '../lib/research-verification.ts';
-import { researchRevisionIssue, verificationContext } from '../lib/research-revision.ts';
-import { matchesVerificationRecovery, readVerificationRecoveryRecords, verificationRecovery, verificationRecoveryReadTarget } from '../lib/verification-recovery.ts';
-import { publicCriterionReplayIssue, verificationCriterionIssue, verificationCriterionLabel } from '../lib/verification-criterion.ts';
 import { MethodCandidatePanel } from '../evidence/MethodCandidatePanel.tsx';
 import { ResearchExplanationsPanel } from './ResearchExplanationsPanel.tsx';
-import { investigationForObservation } from '../lib/research-explanations.ts';
 import { ResearchPreview } from './ResearchPreview.tsx';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { ReturnToVerification, VerificationSourceLinks } from './VerificationSourceNavigation.tsx';
-import { previewInvestigation } from '../lib/research-preview.ts';
-import { investigationRecordTarget, matchesResearchLocatorOwner,
-  resolveCurrentResearchLocator, resolveResearchRecord, resolveResearchRecordRequest, type ResearchEvidenceLocator,
-  type SavedResearchRecord } from '../lib/research-evidence-locator.ts';
+import {
+  inspectStructuredResearchNode,
+  inspectVerificationRecoveryTarget,
+  loadVerificationRecovery,
+  prepareVerificationPredictionRevision,
+  resolveCurrentResearchLocator,
+  resolveResearchRecord,
+  resolveResearchRecordSession,
+  resolveVerificationRecovery,
+  verificationRecoveryNeedsCriterion,
+  type ResearchEvidenceLocator,
+  type StructuredRecordTargetInput,
+  type VerificationPredictionRequest,
+} from '../lib/structured-research/index.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import type { ResearchLocatorControls } from './ResearchEvidenceLocator.tsx';
 
@@ -77,8 +78,6 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
     : !Boolean(readOnlyProp || storeReadOnly || presentation || switchingProject);
   const readOnly = !canMutate;
   const draft = node?.data.questionDraft;
-  const researchIdentity = useMemo(() => draft && node ? researchNodeIdentity(node, nodes, projectId) : null,
-    [draft, node, nodes, projectId]);
   const view = projectId && selectedId ? views[executionKey(projectId, selectedId)] : undefined;
   const execution = view?.execution ?? node?.data.canvasExecution;
   const attemptId = execution?.attemptId ?? null;
@@ -129,11 +128,11 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
     if (!visit?.recoveryKey || !nodeId || focusNonce === undefined || visit.branchId !== nodeId || focusId !== nodeId
       || recoveryFocusHandled.current === focusNonce) return;
     const current = useWorkbench.getState();
-    if (!matchesVerificationRecovery(visit, verificationRecovery(current, useCanvasExecutions.getState().views, nodeId))) return;
+    if (!resolveVerificationRecovery(current, useCanvasExecutions.getState().views, nodeId, { visit })) return;
     const frame = requestAnimationFrame(() => {
       const latest = useWorkbench.getState();
       if (latest.focusRequest?.nonce !== focusNonce || latest.selectedId !== nodeId
-        || !matchesVerificationRecovery(visit, verificationRecovery(latest, useCanvasExecutions.getState().views, nodeId))) return;
+        || !resolveVerificationRecovery(latest, useCanvasExecutions.getState().views, nodeId, { visit })) return;
       if (!verificationRetryButton.current) return;
       recoveryFocusHandled.current = focusNonce;
       verificationRetryButton.current.focus({ preventScroll: true });
@@ -142,12 +141,44 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
     return () => cancelAnimationFrame(frame);
   }, [nodeId, focusId, focusNonce, visit, views, readOnly]);
   const orphans = Object.values(views).filter(item => item.orphaned);
-  if (!draft || !node || !projectId || !researchIdentity) return recoveryError || orphans.length ? <aside className="wb-canvas-execution" aria-label="执行恢复">
+  if (!draft || !node || !projectId) return recoveryError || orphans.length ? <aside className="wb-canvas-execution" aria-label="执行恢复">
     {recoveryError ? <p role="alert">{recoveryError}；未重新发送任何请求。</p> : null}
     {orphans.map(item => <div key={item.execution.attemptId}><p>原画布或请求已删除，结果没有转放到当前画布。</p>
       {item.execution.sessionId ? <button type="button" className="wb-toolbar-btn" onClick={() => openDshSession(item.execution.sessionId!)}>在宿主查看原执行</button> : null}</div>)}
   </aside> : null;
   const inspection = inspectCanvasDraft(draft, { projectId, requestId: node.id, nodes, edges });
+  const structured = inspectStructuredResearchNode({
+    node,
+    nodes,
+    projectId,
+    selectedId,
+    views,
+    reconciliationIssuesCount: inspection.reconciliation.length,
+    locatorRestore,
+  });
+  if (!structured) return null;
+  const {
+    identity: researchIdentity,
+    lookups,
+    investigation,
+    previewOwner,
+    preview,
+    recordTargets,
+    locatorIssues,
+    matchedLocatorRestore,
+    revision,
+    revisionIssue,
+    replayIssue,
+    criterionIssue,
+    criterionAttribution,
+    criterionCard: criterion,
+    verificationInterrupted,
+    investigationStoppedBeforeRead,
+    hasLedgerScope,
+    scopeLabel,
+    canCancel,
+  } = structured;
+  const verification = researchIdentity.verification;
   const upstreamStale = inspection.upstreamUpdated && inspection.blockingIssues.length === 0;
   const parentWaiting = hasWaitingBranchSource(draft, nodes);
   const branchSend = supportsBranchFollowUp(draft) && (draft.sourceNodeIds.length > 0 || Boolean(draft.branchParentNodeId));
@@ -158,81 +189,18 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   if (!execution && !draft.researchGoal && draft.branchDraftText !== undefined && (draft.intent === 'root' || draft.draftOrigin === 'thought')) return null;
   const pending = canvasApprovalCard(view);
   const question = canvasQuestionCard(view);
-  const lookups = draft.researchGoal ? researchLookups(view) : [];
-  const investigation = view?.investigation ? investigationForObservation(view.investigation, view) : undefined;
   const owner = view?.execution;
-  const requestAvailable = resolveResearchRecordRequest(owner, view, { projectId, selectedId, nodes }).ok;
-  const previewOwner = requestAvailable && owner?.task && owner.sessionId && owner.requestId
-    ? JSON.stringify([projectId, node.id, owner.attemptId, owner.task.taskId, owner.sessionId, owner.requestId]) : null;
   const recordOwner = { projectId, requestNodeId: node.id, attemptId: execution?.attemptId ?? '' };
-  const openRecord = (target: SavedResearchRecord | undefined) => {
+  const openRecord = (target: StructuredRecordTargetInput) => {
     const current = useWorkbench.getState();
     const now = useCanvasExecutions.getState().views[executionKey(projectId, node.id)];
     const result = resolveResearchRecord(target, execution, now, current);
     if (result.ok) current.focusNode(result.nodeId, { savedEvidence: true });
     else if (matchesLiveAttempt(attemptId)) setFailure({ attemptId, message: result.message });
   };
-  const revision = draft.researchRevision;
-  const previousView = revision ? views[executionKey(revision.projectId, revision.nodeId)] : undefined;
-  const previous = revision ? previousView?.execution
-    ?? nodes.find(item => item.id === revision.nodeId)?.data.canvasExecution : undefined;
-  const replayIssue = execution ? null : publicCriterionReplayIssue(revision, previousView);
-  const revisionIssue = researchRevisionIssue(revision, previous) ?? replayIssue;
-  const verification = researchIdentity.verification;
-  const verificationInterrupted = Boolean(revision?.verification && execution?.endReason === 'error'
-    && execution.endSeq !== undefined && execution.delivery === 'accepted' && execution.observation === 'ended'
-    && execution.taskStatus?.status === 'no_result' && !node.data.answeredByNodeId);
-  const nativeTurn = view?.observation?.turn;
-  const artifactIds = node.data.researchArtifactIds;
-  // A missing investigation end control is not a scientific empty result.
-  // Only an attributed native error plus two explicit zero-call readings can
-  // establish that this investigation stopped before reading any data.
-  const investigationStoppedBeforeRead = Boolean(requestAvailable && !view?.readError && !view?.orphaned
-    && draft.researchGoal?.protocol === 'investigation.v1' && !revision?.verification
-    && execution?.task?.protocol === 'investigation.v1'
-    && execution.delivery === 'accepted' && execution.observation === 'ended' && execution.endReason === 'error'
-    && execution.endSeq !== undefined && execution.sessionId && execution.requestId && execution.userMessageId
-    && execution.taskStatus?.status === 'no_result' && execution.taskStatus.calls === 0
-    && execution.taskStatus.taskId === execution.task.taskId && execution.taskStatus.sessionId === execution.sessionId
-    && execution.taskStatus.requestId === execution.requestId
-    && view?.observation?.status === 'ended' && view.observation.sessionId === execution.sessionId
-    && nativeTurn?.requestId === execution.requestId && nativeTurn.userMessageId === execution.userMessageId
-    && nativeTurn.turn === execution.turn && nativeTurn.startSeq === execution.turnSeq
-    && nativeTurn.endSeq === execution.endSeq && nativeTurn.endReason === 'error'
-    && Array.isArray(nativeTurn.tools) && nativeTurn.tools.length === 0
-    && !node.data.answeredByNodeId && !investigation?.artifacts.length
-    && (artifactIds === undefined || Array.isArray(artifactIds) && artifactIds.length === 0)
-    && !nodes.some(item => {
-      const record = item.data.record;
-      if (!record || !['validated', 'repaired'].includes(record.validation?.state ?? '')) return false;
-      return item.id === node.id || record.provenance.sessionId === execution.sessionId
-        && (record.provenance.research?.requestId === execution.requestId
-          || record.provenance.itemIds?.includes(execution.userMessageId!));
-    }));
-  const criterionIssue = revision?.verification ? verificationCriterionIssue(revision, nodes) : null;
-  const criterion = revision?.verification && !revisionIssue && !inspection.reconciliation.length ? {
-    owner: JSON.stringify([projectId, node.id, revision.attemptId, revision.requestId, revision.verification.sourceNodeId]),
-    value: { kind: 'criterion' as const, statement: revision.verification.statement, gap: revision.verification.gap, source: revision.requestId,
-      attribution: verificationCriterionLabel(revision, nodes) },
-  } : undefined;
-  const ledgerScope = readHypothesisScope(draft.composition).scope;
-  const { src, dst, mode, condition } = draft.composition;
-  const target = (ledgerScope || !draft.researchGoal) && src
-    ? [entityText(src), ...(mode === 'pair' && dst ? [entityText(dst)] : [])].join(' → ') : '';
-  const scopeLabel = verification?.label ?? (target ? `${CONDITION_LABEL[condition]}（${condition}） · ${target}` : '');
-  const selection = previewOwner && owner?.task && owner.requestId ? {
-    owner: { projectId, requestNodeId: node.id },
-    task: { taskId: owner.task.taskId, attemptId: owner.attemptId, requestId: owner.requestId },
-    datasetVersion: owner.task.datasetVersion,
-    revision: revisionIssue === null ? revision?.taskId : undefined, readFailed: Boolean(view?.readError),
-  } : undefined;
-  const preview = selection && investigation ? previewInvestigation(investigation, selection) : undefined;
   const previewLinks = new Map<string, () => void>();
-  const linkPreviewSource = (id: string, target: SavedResearchRecord) => {
-    if (resolveResearchRecord(target, owner, view, { projectId, selectedId, nodes }).ok) previewLinks.set(id, () => openRecord(target));
-  };
-  if (preview) {
-    for (const artifact of investigation?.artifacts ?? []) linkPreviewSource(artifact.identity.publicationCallId, investigationRecordTarget(recordOwner, artifact));
+  for (const [sourceId, target] of recordTargets) {
+    previewLinks.set(sourceId, () => openRecord(target));
   }
   const readLocator = (locator: ResearchEvidenceLocator) => {
     const current = useWorkbench.getState();
@@ -242,13 +210,9 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   const openPreviewSession = () => {
     const current = useWorkbench.getState();
     const now = useCanvasExecutions.getState().views[executionKey(projectId, node.id)];
-    if (resolveResearchRecordRequest(owner, now, current).ok && now?.execution.sessionId) openDshSession(now.execution.sessionId);
+    const resolved = resolveResearchRecordSession(owner, now, current);
+    if (resolved.ok && resolved.sessionId) openDshSession(resolved.sessionId);
   };
-  const locatorIssues: string[] = [];
-  const uncertain = investigation?.state === 'unknown' ? investigation : null;
-  if (uncertain) locatorIssues.push(...(uncertain.issues.length ? uncertain.issues : ['当前原生记录无法核对。']));
-  else if (view?.readError) locatorIssues.push('当前原生记录无法核对。');
-  if (preview?.data.scope.absences.some(item => item.cause === 'version_mismatch')) locatorIssues.push('引用与当前数据版本不匹配。');
   const locatorControls: ResearchLocatorControls | undefined = preview?.locators?.length ? {
     references: new Map(preview.locators.map(locator => [locator.id, locator])),
     read: readLocator,
@@ -258,11 +222,9 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
       return result;
     },
     openNativeSession: openPreviewSession,
-    restore: locatorRestore && preview.locators.some(locator => locator.id === locatorRestore.locator.id)
-      && matchesResearchLocatorOwner(locatorRestore.locator, owner) ? locatorRestore : undefined,
+    restore: matchedLocatorRestore,
   } : undefined;
-  const canCancel = execution?.taskStatus?.status === 'active' && execution.endSeq === undefined;
-  const canFetchVersionInPlace = Boolean(versionIssue && !readOnly && !ledgerScope && !revision?.verification);
+  const canFetchVersionInPlace = Boolean(versionIssue && !readOnly && !hasLedgerScope && !revision?.verification);
   const fetchVersionAndContinue = async () => {
     if (!ownsAttempt() || busy.current?.attemptId === attemptId || fetchingVersion || readOnly || !canFetchVersionInPlace) return;
     const operation = { attemptId };
@@ -343,16 +305,17 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
           || canvas.projectId !== projectId || canvas.selectedId !== node.id || readOnly
           || canvas.nodes.find(item => item.id === node.id)?.data.archived) throw new Error('画布或当前调查已变化，请重新选择补写来源。');
         const current = useCanvasExecutions.getState().views[executionKey(projectId, node.id)];
-        const resolved = resolveVerificationPredictionSource(prediction, current, canvas, canvas.edges);
         const originalGoal = canvas.nodes.find(item => item.id === node.id)?.data.questionDraft?.researchGoal;
+        const resolved = prepareVerificationPredictionRevision({
+          request: prediction,
+          view: current,
+          context: canvas,
+          edges: canvas.edges,
+          originalGoal,
+          expectedOriginNodeId: node.id,
+        });
         if (!resolved.ok) throw new Error(resolved.issue);
-        if (!originalGoal || resolved.origin.nodeId !== node.id) throw new Error('原调查目标或预算无法核对，请重新读取来源。');
-        compose({ intent: 'branch', researchMode: 'evidence', sourceNodeIds: [resolved.sourceNodeId],
-          initialGoal: verificationPredictionGoal(prediction, prediction.gap),
-          initialComposition: { mode: 'pair', src: prediction.src, dst: prediction.dst,
-            condition: prediction.sourceCondition, direction: 'out', datasetVersion: prediction.datasetVersion },
-          initialLimits: { maxCalls: originalGoal.maxCalls, deadlineMs: originalGoal.deadlineMs },
-          researchRevision: { version: 1, ...resolved.origin, at: new Date().toISOString() } });
+        compose(resolved.composerInput!);
         return;
       }
       if (canCancel) await cancelCanvasTask(projectId, node.id);
@@ -374,7 +337,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
       || canvas.nodes.find(item => item.id === node.id)?.data.archived || canvas.projectId !== projectId
       || canvas.selectedId !== node.id || canvas.selectedIds.length !== 1 || !ownsAttempt()) return;
     const focusNonce = canvas.focusRequest?.nonce ?? null;
-    const target = verificationRecoveryReadTarget(canvas, node.id);
+    const target = inspectVerificationRecoveryTarget(canvas, node.id);
     const feedback = (phase: 'loading' | 'loaded' | 'error', message: string) =>
       setVerificationRead({ attemptId, focusNonce, phase, message });
     setError(null);
@@ -388,18 +351,18 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
       const now = useWorkbench.getState();
       return verificationReadFlight.current === flight && !flight.controller.signal.aborted && ownsAttempt()
         && now.selectedIds.length === 1 && (now.focusRequest?.nonce ?? null) === focusNonce
-        && verificationRecoveryReadTarget(now, node.id)?.ownerKey === target.ownerKey;
+        && inspectVerificationRecoveryTarget(now, node.id)?.ownerKey === target.ownerKey;
     };
     try {
-      let recovery = verificationRecovery(canvas, useCanvasExecutions.getState().views, node.id);
+      let recovery = resolveVerificationRecovery(canvas, useCanvasExecutions.getState().views, node.id);
       if (!recovery) {
         feedback('loading', '正在只读加载中断记录和绑定的原调查；不会重新发送。');
-        const loaded = await readVerificationRecoveryRecords(target, { signal: flight.controller.signal, isCurrent,
+        const loaded = await loadVerificationRecovery(target, { signal: flight.controller.signal, isCurrent,
           onProgress: message => { if (isCurrent()) feedback('loading', message); } });
         if (!isCurrent()) return;
         const current = useWorkbench.getState();
-        const views = { ...useCanvasExecutions.getState().views, ...loaded };
-        recovery = verificationRecovery(current, views, node.id);
+        const nextViews = { ...useCanvasExecutions.getState().views, ...loaded };
+        recovery = resolveVerificationRecovery(current, nextViews, node.id);
         if (!recovery) throw new Error('两份原生记录已读回，但保存的配对、冻结版本、目标条件、缺口或实际输入未能通过核对。未代选其他范围。');
         // Publish a read-only in-memory projection; no graph/journal write or
         // generic refresh path, and no re-admission of the stopped request.
@@ -408,9 +371,10 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
       if (!isCurrent()) return;
       const current = useWorkbench.getState();
       const saved = target.draft, origin = target.revision;
-      const { issue } = verificationContext(origin, saved.composition, current.nodes, saved.sourceNodeIds, { requireCriterion: true });
-      const needsCriterion = issue || publicCriterionReplayIssue(origin, useCanvasExecutions.getState().views[executionKey(projectId, origin.nodeId)])
-        || canvasDraftVersionIssue(saved) || inspectCanvasDraft(saved, { nodes: current.nodes, edges: current.edges, requestId: node.id, projectId }).reconciliation.length;
+      const originView = useCanvasExecutions.getState().views[executionKey(projectId, origin.nodeId)];
+      const needsCriterion = verificationRecoveryNeedsCriterion(target, current.nodes, originView)
+        || Boolean(canvasDraftVersionIssue(saved))
+        || inspectCanvasDraft(saved, { nodes: current.nodes, edges: current.edges, requestId: node.id, projectId }).reconciliation.length > 0;
       feedback('loaded', '中断记录与绑定的原调查已读回并核对；原目标、预算和历史尝试保留，尚未执行新请求。');
       if (needsCriterion) {
         current.focusNode(recovery.origin.nodeId, { verificationVisit: recovery.visit });
@@ -445,9 +409,9 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
       <p className="wb-research-note">{draft.researchGoal ? '本地证据研究' : draft.composition.condition} · dataset {draft.composition.datasetVersion ?? 'not_recorded'}</p>
       {!execution && draft.researchGoal ? <p className="wb-research-note" data-canvas-execution-budget="">执行预算：最多 {draft.researchGoal.maxCalls} 次工具调用 / {draft.researchGoal.deadlineMs / 1000} 秒</p> : null}
       {!execution && criterion && <CanvasResearchSurface {...criterion} />}
-      {!execution && criterionIssue && revision?.verification ? <CanvasResearchSurface
+      {!execution && criterionIssue && revision?.verification && criterionAttribution ? <CanvasResearchSurface
         owner={JSON.stringify(['legacy-criterion', projectId, node.id, revision.requestId])}
-        value={{ kind: 'criterionSource', text: revision.verification.statement, source: verificationCriterionLabel(revision, nodes) }} /> : null}
+        value={{ kind: 'criterionSource', text: revision.verification.statement, source: criterionAttribution }} /> : null}
       {revision?.verification && <VerificationSourceLinks branchId={node.id} />}
       <CanvasContextSources owner={JSON.stringify(['request-context-sources', projectId, node.id, execution ? 'saved' : 'preview'])}
         sources={execution || criterionIssue || replayIssue ? draft.sourceSnapshots : inspection.compilation.sources}
@@ -531,7 +495,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
         {investigation ? <ResearchInvestigationPanel projection={investigation}
           verificationAction={!readOnly && view && <ResearchVerificationBranch key={execution.attemptId}
             view={view} context={{ projectId, selectedId, nodes }} onPrepareRevision={target => { void revise(target); }} />}
-          onOpenArtifact={artifact => openRecord(investigationRecordTarget(recordOwner, artifact))} /> : null}
+          onOpenArtifact={artifact => openRecord({ owner: recordOwner, artifact })} /> : null}
         {investigation?.explanations ? <ResearchExplanationsPanel projection={investigation.explanations} /> : null}
         {lookups.length ? <details data-research-lookups="" open={lookups.some(lookup => lookup.state !== 'one_candidate')}><summary>Agent 的实体检索 · {lookups.length} 次</summary>
           {lookups.map((lookup, i) => <section key={i} data-research-lookup-state={lookup.state}>

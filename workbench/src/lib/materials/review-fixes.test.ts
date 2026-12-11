@@ -6,7 +6,7 @@ import type { UseStore } from 'idb-keyval';
 import { useWorkbench } from '../../store.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph } from '../model.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { installFakeIndexedDB } from '../test-adapters.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { createInMemoryMaterialsHost } from './host.ts';

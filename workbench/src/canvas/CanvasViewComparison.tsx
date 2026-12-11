@@ -5,7 +5,7 @@ import { uniqueCanvasViewNode } from '../lib/canvas-composed-view.ts';
 import { canvasViewComparisonMaterials, changeCanvasViewComparisons, createCanvasComparisonReference,
   prepareCanvasComparisonDraft, type CanvasComparisonReference } from '../lib/canvas-view-comparison.ts';
 import { canonicalJson } from '../lib/evidence/audit.ts';
-import { researchNodeIdentity } from '../lib/evidence/verification-reference.ts';
+import { researchNodeIdentity } from '../lib/structured-research/index.ts';
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
 import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
 

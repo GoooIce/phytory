@@ -4,8 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { evidenceAnatomy } from './anatomy.ts';
 import { evidenceFromTools, normalizeEvidenceRecord, recordFromAnswer } from './record.ts';
 import { evidenceForTurn, identityForTurn, type SessionTurn } from '../session-turns.ts';
-import { verificationReference } from './verification-reference.ts';
-import { createVerificationScope, type ResearchRevision } from '../research-revision.ts';
+import { verificationReference, createVerificationScope, type ResearchRevision } from '../structured-research/index.ts';
 import { prepareCanvasDraft } from '../canvas-drafts.ts';
 import { decodeGraph } from '../model.ts';
 

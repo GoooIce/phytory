@@ -6,9 +6,8 @@ import type { CanvasExecution } from './canvas-execution-state.ts';
 import { canvasViewFigure, resolveCanvasViewMaterial, resolveCanvasViewPair } from './canvas-view-material.ts';
 import { recordFromAnswer } from './evidence/record.ts';
 import { evidenceAnatomy } from './evidence/anatomy.ts';
-import { observeExecution } from './execution-observation.ts';
+import { observeExecution, createVerificationScope, verificationContext, type ResearchRevision } from './structured-research/index.ts';
 import { decodeGraph } from './model.ts';
-import { createVerificationScope, verificationContext, type ResearchRevision } from './research-revision.ts';
 import type { CanvasQuestionDraft } from './canvas-drafts.ts';
 
 const run: CanvasExecution = { version: 1, projectId: 'canvas', nodeId: 'request', attemptId: 'attempt',

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { hypothesisFilterKey, hypothesisQueryKey, resolveHypothesisGoalScope, hypothesisScopeKey,
   hypothesisScopeComposition, hypothesisScopeHeader, hypothesisScopedGoal, hypothesisGoalBody, readHypothesisScope,
   type HypothesisGoalFilters, type HypothesisScopeQueryResponse } from './hypothesis-goal-scope.ts';
-import { goalBufferKey, readGoalBuffer, writeGoalBuffer, clearGoalBuffer } from './research-goal-buffer.ts';
+import { goalBufferKey, readGoalBuffer, writeGoalBuffer, clearGoalBuffer } from './structured-research/index.ts';
 import { inspectCanvasDraft, prepareCanvasDraft } from './canvas-drafts.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
 

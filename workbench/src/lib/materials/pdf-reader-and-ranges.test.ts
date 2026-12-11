@@ -12,7 +12,7 @@ import {
 } from '../research-excerpt.ts';
 import { readLocalPdfReference } from './reference-decoders.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import {
   countPagesInRanges,

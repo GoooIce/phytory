@@ -22,7 +22,7 @@ import {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { WorkbenchGraph, WorkbenchNode } from './model.ts';
 import type { WorkbenchRoute } from './ui-slice.ts';
-import type { ResearchEntity } from './research.ts';
+import type { ResearchEntity } from './structured-research/index.ts';
 import {
   normalizeStaticCapabilities,
   type DomainModeSummary,

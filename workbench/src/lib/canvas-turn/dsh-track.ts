@@ -6,7 +6,7 @@ import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
 import { localizePresetLabel, localizeReasoningEffortLabel } from '../execution-channel.ts';
-import { observeExecution } from '../execution-observation.ts';
+import { observeExecution } from '../structured-research/index.ts';
 import type {
   CanvasHostObserver,
 } from '../host-bridge.ts';

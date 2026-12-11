@@ -18,12 +18,7 @@ import {
   type CopilotKitContextValue,
 } from '@copilotkit/react-core/v2/context';
 import type { z } from 'zod';
-import type {
-  SurfaceComponentApi,
-  SurfaceComponentNode,
-  SurfaceDataModel,
-  SurfaceModel,
-} from './research-preview-surface.ts';
+import type { SurfaceComponentApi, SurfaceComponentNode, SurfaceDataModel, SurfaceModel } from './structured-research/index.ts';
 
 export interface CopilotComponentContext {
   surfaceId: string;

@@ -1,40 +1,77 @@
 import { z } from 'zod';
-import type { ResearchPreviewData } from './research-preview.ts';
-import { researchScopeSchema } from './research-scope.ts';
-import { canonicalJson } from './evidence/audit.ts';
+import { isAbsenceCause, type AbsenceCause } from '../evidence/absence.ts';
+import { canonicalJson } from '../evidence/audit.ts';
+import {
+  researchPreviewVersion,
+  type CreateSurfacePayload,
+  type ProcessableMessage,
+  type ResearchPreviewData,
+  type ResearchScope,
+  type SurfaceComponentApi,
+  type SurfaceComponentNode,
+  type UpdateDataModelPayload,
+} from './types.ts';
 
-export const researchPreviewVersion = 'v1.0' as const;
+// ---------------------------------------------------------------------------
+// Internal Research Scope Schema & Factory
+// ---------------------------------------------------------------------------
 
-export const ChildListSchema = z.array(z.string().min(1));
+const scopeText = z.string().refine(value => value.trim().length > 0);
+const optionalScopeText = scopeText.nullable();
+const scopeCount = z.number().int().safe().nonnegative().nullable();
 
-export interface SurfaceComponentApi {
-  name: string;
-  schema: z.ZodTypeAny;
+export const researchScopeSchema = z.object({
+  target: z.object({ type: optionalScopeText, id: optionalScopeText, label: optionalScopeText }).strict(),
+  task: z.object({ taskId: scopeText, requestId: scopeText, attemptId: scopeText }).strict().nullable(),
+  condition: optionalScopeText,
+  datasetVersion: optionalScopeText,
+  material: optionalScopeText,
+  analysisId: optionalScopeText,
+  revision: optionalScopeText,
+  confirmed: z.boolean().nullable(),
+  filters: z.array(scopeText),
+  coverage: optionalScopeText,
+  thresholdP: z.number().gt(0).lte(1).nullable(),
+  counts: z.object({
+    unit: optionalScopeText,
+    loaded: scopeCount,
+    total: scopeCount,
+    effectiveN: z.number().int().safe().positive().nullable(),
+  }).strict(),
+  absences: z.array(z.object({ cause: z.custom<AbsenceCause>(isAbsenceCause), subject: scopeText }).strict()),
+}).strict().refine(({ counts: { loaded, total } }) => loaded === null || total === null || loaded <= total, {
+  path: ['counts', 'loaded'],
+  message: '已加载数超过记录总数',
+});
+
+export function createResearchScope(fields: Partial<ResearchScope> = {}): ResearchScope {
+  return {
+    target: { type: null, id: null, label: null },
+    task: null,
+    condition: null,
+    datasetVersion: null,
+    material: null,
+    analysisId: null,
+    revision: null,
+    confirmed: null,
+    filters: [],
+    coverage: null,
+    thresholdP: null,
+    counts: { unit: null, loaded: null, total: null, effectiveN: null },
+    absences: [],
+    ...fields,
+  };
 }
 
-export interface SurfaceComponentNode {
-  id: string;
-  component: string;
-  properties: Record<string, unknown>;
+// ---------------------------------------------------------------------------
+// Validated Surface Data Model, Catalog, & Processor
+// ---------------------------------------------------------------------------
+
+function parsePointer(path: string): string[] {
+  if (path === '' || path === '/') return [];
+  if (!path.startsWith('/')) throw new Error(`无效的数据路径：${path}`);
+  return path.slice(1).split('/').map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
 }
-
-export type CreateSurfacePayload = {
-  surfaceId: string;
-  catalogId: string;
-  components: Array<{ id: string; component: string } & Record<string, unknown>>;
-};
-
-export type UpdateDataModelPayload = {
-  surfaceId: string;
-  path: string;
-  value: unknown;
-};
-
-export type ProcessableMessage =
-  | { version: string; createSurface: CreateSurfacePayload }
-  | { version: string; updateDataModel: UpdateDataModelPayload }
-  | { version: string; deleteSurface: { surfaceId: string } }
-  | ({ version: string } & Record<string, unknown>);
 
 /** JSON Pointer style reactive store scoped to a single validated surface. */
 export class SurfaceDataModel {
@@ -93,12 +130,6 @@ export class SurfaceDataModel {
   clear(): void {
     this.listeners.clear();
   }
-}
-
-function parsePointer(path: string): string[] {
-  if (path === '' || path === '/') return [];
-  if (!path.startsWith('/')) throw new Error(`无效的数据路径：${path}`);
-  return path.slice(1).split('/').map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
 }
 
 export class SurfaceCatalog<T extends SurfaceComponentApi = SurfaceComponentApi> {
@@ -209,39 +240,47 @@ export class SurfaceProcessor<T extends SurfaceComponentApi = SurfaceComponentAp
   }
 }
 
-/** Preview messages can create and update a view. The processor has no outbound handler. */
-export function createResearchPreviewProcessor<T extends SurfaceComponentApi>(catalog: SurfaceCatalog<T>): SurfaceProcessor<T> {
-  return new SurfaceProcessor<T>([catalog]);
-}
-
 const recorded = z.string().refine(value => value.trim().length > 0);
 const locatorIds = z.array(recorded).optional();
-const entry = z.object({ id: recorded, label: recorded, notes: z.array(z.string()), locatorIds }).strict();
+const entrySchema = z.object({ id: recorded, label: recorded, notes: z.array(z.string()), locatorIds }).strict();
 const previewSchema = z.object({
   kind: z.enum(['investigation']),
   scope: researchScopeSchema,
   status: recorded,
-  steps: z.array(entry), sources: z.array(entry),
+  steps: z.array(entrySchema),
+  sources: z.array(entrySchema),
   questions: z.array(z.object({ prompt: recorded, reason: recorded, sourceId: recorded, locatorIds }).strict()).max(3),
   figures: z.array(z.object({ sourceId: recorded, label: recorded, issue: recorded.optional() }).strict()).optional(),
 }).strict();
 
 /** The selected record owns its data model. Publication is atomic across the catalog. */
 export function researchPreviewKey(owner: string, { kind, scope }: ResearchPreviewData): string {
-  return JSON.stringify([owner, kind, scope.task?.taskId, scope.task?.requestId, scope.task?.attemptId,
-    scope.target.type, scope.target.id, scope.condition, scope.datasetVersion]);
+  return JSON.stringify([
+    owner,
+    kind,
+    scope.task?.taskId,
+    scope.task?.requestId,
+    scope.task?.attemptId,
+    scope.target.type,
+    scope.target.id,
+    scope.condition,
+    scope.datasetVersion,
+  ]);
 }
 
 type NativeSelection = { owner: string; data: ResearchPreviewData };
 const sourceSnapshot = (data: ResearchPreviewData) => canonicalJson(data.sources);
 const locatorPlacements = (data: ResearchPreviewData) => canonicalJson([
-  data.steps.filter(step => step.locatorIds?.length), data.questions.filter(question => question.locatorIds?.length),
+  data.steps.filter(step => step.locatorIds?.length),
+  data.questions.filter(question => question.locatorIds?.length),
 ]);
 
 export function createResearchPreviewSurface<T extends SurfaceComponentApi>(
-  catalog: SurfaceCatalog<T>, definition: CreateSurfacePayload, selectedNativeRecord: () => NativeSelection,
+  catalog: SurfaceCatalog<T>,
+  definition: CreateSurfacePayload,
+  selectedNativeRecord: () => NativeSelection,
 ) {
-  const processor = createResearchPreviewProcessor(catalog);
+  const processor = new SurfaceProcessor<T>([catalog]);
   const initial = selectedNativeRecord();
   const selected = researchPreviewKey(initial.owner, initial.data);
   const surfaceId = definition.surfaceId;
@@ -264,7 +303,10 @@ export function createResearchPreviewSurface<T extends SurfaceComponentApi>(
         if ([...data.questions, ...(data.figures ?? [])].some(item => !sourceIds.has(item.sourceId))) {
           throw new Error('研究引用超出当前范围');
         }
-        processor.processMessages({ version: researchPreviewVersion, updateDataModel: { surfaceId, path: '/preview', value: data } });
+        processor.processMessages({
+          version: researchPreviewVersion,
+          updateDataModel: { surfaceId, path: '/preview', value: data },
+        });
       },
       dispose: () => processor.dispose(),
     };

@@ -2,8 +2,7 @@ import { create } from 'zustand';
 import { hasOpenModalDialog } from './lib/a11y.ts';
 import { GUIDED_TUTORIAL_STEPS, buildGuidedTutorialGraph } from './lib/guided-tutorial.ts';
 import type { SourceHighlightTarget, SourceReaderCardMemory } from './lib/materials/types.ts';
-import type { ResearchLocatorNavigation } from './lib/research-evidence-locator.ts';
-import type { VerificationVisit } from './lib/verification-sources.ts';
+import type { ResearchLocatorNavigation, VerificationVisit } from './lib/structured-research/index.ts';
 import { assignUnassignedChatDraft, chatDraftKey, queueChatHandoff } from './lib/chat-drafts.ts';
 import {
   DEFAULT_VIEWPORT,

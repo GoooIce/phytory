@@ -11,15 +11,18 @@ import {
 import { ForestPlot } from '../figures/ForestPlot.tsx';
 import { AbsenceNote } from '../evidence/AbsenceNote.tsx';
 import { writeClipboardText } from '../lib/browser-compat.ts';
-import type { ResearchPreviewData, ResearchPreviewEntry, ResearchPreviewFigure, ResearchPreviewFigureRef } from '../lib/research-preview.ts';
 import {
   ChildListSchema,
   SurfaceCatalog,
   createResearchPreviewSurface,
   researchPreviewKey,
   researchPreviewVersion as version,
-} from '../lib/research-preview-surface.ts';
-import type { ResearchScope } from '../lib/research-scope.ts';
+  type ResearchPreviewData,
+  type ResearchPreviewEntry,
+  type ResearchPreviewFigure,
+  type ResearchPreviewFigureRef,
+  type ResearchScope,
+} from '../lib/structured-research/index.ts';
 import type { CanvasViewAction } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
 import { EvidenceLocatorLinks, type ResearchLocatorControls } from './ResearchEvidenceLocator.tsx';
 

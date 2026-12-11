@@ -15,7 +15,7 @@ import { createHttpMaterialsHost } from '../host-bridge.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph } from '../model.ts';
 import { persistExcerptToHost } from '../pending-excerpts.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { useWorkbench } from '../../store.ts';
 import { createInMemoryMaterialsHost } from './host.ts';
 import { syncCompanionMarkdownCache } from './ooxml-cache.ts';

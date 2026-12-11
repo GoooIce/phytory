@@ -12,7 +12,7 @@ import {
   type PendingExcerptRecord,
 } from '../pending-excerpts.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { createInMemoryMaterialsHost } from './host.ts';
 
 function createMemoryUseStore(map = new Map<string, unknown>()): UseStore {

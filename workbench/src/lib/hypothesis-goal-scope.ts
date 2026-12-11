@@ -1,5 +1,5 @@
 import type { CanvasQuestionDraft, ResearchComposition } from './canvas-drafts.ts';
-import { CONDITION_LABEL, type ResearchCondition, type ResearchEntity } from './research.ts';
+import { CONDITION_LABEL, type ResearchCondition, type ResearchEntity } from './structured-research/index.ts';
 
 export interface HypothesisScopeQueryResponse {
   scope: 'current' | 'all' | string;

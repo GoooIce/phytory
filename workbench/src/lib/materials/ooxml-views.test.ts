@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { classifyImportedFile } from '../canvas-material-import.ts';
 import { decodeGraph } from '../model.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { parseDocx } from './docx-parser.ts';
 import { buildTestZip } from './ooxml-test-zip.ts';

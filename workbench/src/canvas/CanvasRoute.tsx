@@ -36,7 +36,7 @@ import {
 } from '../lib/lineage-path.ts';
 import { computePremiseDriftMap } from '../lib/premise-drift.ts';
 import { CanvasSemanticContextsProvider } from './CanvasSemanticContexts.tsx';
-import { verificationPathEdges } from '../lib/verification-sources.ts';
+import { verificationPathEdges } from '../lib/structured-research/index.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import {
   EXIT_OVERVIEW_ZOOM,

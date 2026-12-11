@@ -12,19 +12,17 @@ import { canvasViewFigure, resolveCanvasViewMaterial, resolveCanvasViewPair, typ
 import {
   ChildListSchema,
   SurfaceCatalog,
-  createResearchPreviewProcessor,
+  SurfaceProcessor,
+  investigationVerification,
+  projectComposedViewResearchPreview,
   researchPreviewVersion as version,
-} from '../lib/research-preview-surface.ts';
+  resolveResearchRecord,
+} from '../lib/structured-research/index.ts';
 import { useWorkbench } from '../store.ts';
 import { nodeDisplayTitle } from '../lib/model.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
-import { investigationVerification } from '../lib/research-verification.ts';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
-import { investigationForObservation } from '../lib/research-explanations.ts';
-import { previewInvestigation } from '../lib/research-preview.ts';
-import { investigationRecordTarget, resolveResearchRecord, resolveResearchRecordRequest,
-  type SavedResearchRecord } from '../lib/research-evidence-locator.ts';
 import { evidenceAnatomy } from '../lib/evidence/anatomy.ts';
 import type { EvidenceRecord } from '../lib/evidence/types.ts';
 import { useCurrentRelationReading } from '../evidence/CurrentRelationReading.tsx';
@@ -209,22 +207,16 @@ function PresetReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
     ? <EvidenceSpecimen record={material.record} answerNodeId={material.nodeId} variant="full" savedEvidence actions={component.actions}
       relationIndex={pairChoice.index} onRelationChange={pairChoice.choose} />
     : <p role="status">{material.status ?? '尚无可核对的完整证据卡。'}</p>;
-  const context = { projectId: owner.view.projectId, selectedId: native?.execution.nodeId ?? null, nodes };
-  if (!native || !resolveResearchRecordRequest(native.execution, native, context).ok) {
-    return <p role="status">无法核对此预设对应的原请求与执行尝试。</p>;
-  }
-  const run = native.execution;
-  if (!run.task || !run.requestId) return <p role="status">此预设所需的研究任务尚未记录。</p>;
-  const selection = { owner: { projectId: owner.view.projectId, requestNodeId: run.nodeId },
-    task: { taskId: run.task.taskId, attemptId: run.attemptId, requestId: run.requestId },
-    datasetVersion: run.task.datasetVersion, readFailed: Boolean(native.readError) };
-  const investigation = native.investigation ? investigationForObservation(native.investigation, native) : undefined;
-  const preview = investigation ? previewInvestigation(investigation, selection) : null;
-  if (!preview) return <p role="status">此预设所需的研究记录尚未接收。</p>;
+  const projected = projectComposedViewResearchPreview({
+    projectId: owner.view.projectId,
+    view: native,
+    nodes,
+    allowSourceLinks: allows(component, 'source'),
+  });
+  if (!projected.ok) return <p role="status">{projected.status}</p>;
+  const { run, preview, recordTargets } = projected;
   const sources = new Map<string, () => void>();
-  const recordOwner = { projectId: owner.view.projectId, requestNodeId: run.nodeId, attemptId: run.attemptId };
-  function link(sourceId: string, target: SavedResearchRecord) {
-    if (!allows(component, 'source') || !resolveResearchRecord(target, run, native, context).ok) return;
+  for (const [sourceId, target] of recordTargets) {
     sources.set(sourceId, () => {
       const state = useWorkbench.getState();
       if (state.projectId !== owner.view.projectId || state.source !== 'project' || state.switchingProject) return;
@@ -233,7 +225,6 @@ function PresetReading({ slot, ownerKey }: { slot: Slot; ownerKey: string }) {
       if (resolved.ok) state.focusNode(resolved.nodeId, { savedEvidence: target.kind === 'scientific' });
     });
   }
-  for (const artifact of investigation?.artifacts ?? []) link(artifact.identity.publicationCallId, investigationRecordTarget(recordOwner, artifact));
   return <ResearchPreview owner={ownerKey} data={preview.data} figures={preview.figures} sources={sources}
     preset={preset === 'InvestigationPreview' ? undefined : preset} actions={component.actions} />;
 }
@@ -581,7 +572,7 @@ function ComposedSurface({ view, receipt, cardArchived }: { view: SavedCanvasVie
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
   const { processor, surface, issue } = useMemo(() => {
-    const nextProcessor = createResearchPreviewProcessor(catalog);
+    const nextProcessor = new SurfaceProcessor([catalog]);
     try {
       nextProcessor.processMessages({ version, createSurface: { surfaceId, catalogId, components: [
         { id: 'root', component: receipt.declaration.layout === 'row' ? 'ViewRow' : 'ViewColumn',

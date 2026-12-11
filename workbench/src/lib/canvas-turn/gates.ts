@@ -38,7 +38,7 @@ import {
   researchCanvasExample,
   sendResearchCanvasExample,
 } from '../research-canvas-examples.ts';
-import { researchQuestionIdentityIssues } from '../research-identity.ts';
+import { researchQuestionIdentityIssues } from '../structured-research/index.ts';
 import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
 import { executeDshTurnInternal, stopDshTurnForDeletion } from './dsh-track.ts';
 import { reconcileAndGateReferenceSources } from './prepare.ts';

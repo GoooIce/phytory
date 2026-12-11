@@ -15,7 +15,7 @@ import { Icon } from '../canvas/icons.tsx';
 import { EvidenceSpecimen } from './EvidenceSpecimen.tsx';
 import { ReturnToVerification } from '../canvas/VerificationSourceNavigation.tsx';
 import { ReturnToEvidenceLocator, useLocatedResearchRecord, useResearchLocationFocus } from '../canvas/ResearchEvidenceLocator.tsx';
-import { acceptedAnswerReading, researchNodeIdentity } from '../lib/evidence/verification-reference.ts';
+import { acceptedAnswerReading, researchNodeIdentity } from '../lib/structured-research/index.ts';
 import { getDomainApiBase } from '../lib/domain-extensions.ts';
 
 type CheckState =

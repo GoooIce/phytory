@@ -1,7 +1,7 @@
 import { CanvasResearchSurface, type CanvasContextSourceReading, type CanvasResearchReading } from './CanvasResearchSurface.tsx';
 import { canvasDraftSource, type ExecutionContextSource } from '../lib/execution-context.ts';
 import { canonicalJson } from '../lib/evidence/audit.ts';
-import { researchNodeIdentity, savedAnswerRequest } from '../lib/evidence/verification-reference.ts';
+import { researchNodeIdentity, savedAnswerRequest } from '../lib/structured-research/index.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
 import { beginSessionCopyVisit } from '../lib/session-copies.ts';
 import { useWorkbench } from '../store.ts';

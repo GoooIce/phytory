@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readCanvasViewReceipts, attachCanvasViews, canvasViewNodeId, savedCanvasView, canvasViewOrder, editCanvasView } from './canvas-composed-view.ts';
 import { decodeGraph, encodeGraph, type WorkbenchGraph } from './model.ts';
-import { observeExecution } from './execution-observation.ts';
+import { observeExecution } from './structured-research/index.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
 
 const execution: CanvasExecution = { version: 1, projectId: 'canvas', nodeId: 'request', attemptId: 'attempt',

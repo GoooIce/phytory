@@ -2,7 +2,7 @@ import { writeClipboardText } from './browser-compat.ts';
 // Explicit delivery to the dsh host; never pick a replacement session or retry.
 import type { WorkbenchNodeData } from './model.ts';
 import { followupSession, hostRejected, openDshSession, openHostChat } from './host-bridge.ts';
-import { researchQuestionIdentityIssues } from './research-identity.ts';
+import { researchQuestionIdentityIssues } from './structured-research/index.ts';
 
 export type RequestTarget =
   | { kind: 'session'; session: { id: string; title: string | null } }

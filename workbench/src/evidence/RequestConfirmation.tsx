@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { listLiveSessions, type HostSession } from '../lib/host-bridge.ts';
 import { sessionLabel } from '../lib/session-label.ts';
 import type { RequestTarget } from '../lib/request-handoff.ts';
-import { researchQuestionIdentityIssues } from '../lib/research-identity.ts';
+import { researchQuestionIdentityIssues } from '../lib/structured-research/index.ts';
 import { CanvasResearchSurface, type CanvasResearchReading } from '../canvas/CanvasResearchSurface.tsx';
 
 export interface RequestConfirmationOptions {

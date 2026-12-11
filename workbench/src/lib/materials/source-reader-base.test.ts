@@ -11,7 +11,7 @@ import {
   formatSourceExcerptAnchorLabel,
   readSourceExcerptProvenance,
 } from '../research-excerpt.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 
 const MATERIALS_DIR = dirname(fileURLToPath(import.meta.url));

@@ -3,7 +3,7 @@ import { decodeGraph, type WorkbenchNode } from './model.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
 import { datasetVersion } from './host-bridge.ts';
-import { DEFAULT_RESEARCH_LIMITS } from './research-task.ts';
+import { DEFAULT_RESEARCH_LIMITS } from './structured-research/index.ts';
 import {
   getDomainCanvasExamples,
   type DomainCanvasExampleDescriptor,

@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { CONDITION_LABEL, DIRECTION_LABEL, type ResearchCondition, type ResearchDirection, type ResearchEntity, type ResearchMode } from '../lib/research.ts';
+import {
+  CONDITION_LABEL,
+  DIRECTION_LABEL,
+  getResearchExampleLabel,
+  researchIdentityIssues,
+  resolveResearchExample,
+  type ResearchCondition,
+  type ResearchDirection,
+  type ResearchEntity,
+  type ResearchMode,
+} from '../lib/structured-research/index.ts';
 import { compositionQuestion, type ResearchComposition } from '../lib/canvas-drafts.ts';
 import { datasetVersion, searchEntities } from '../lib/host-bridge.ts';
 import { Icon } from '../canvas/icons.tsx';
-import { getResearchExampleLabel, resolveResearchExample } from '../lib/research-example.ts';
 import { useDomainExtensions } from '../lib/domain-extensions.ts';
-import { researchIdentityIssues } from '../lib/research-identity.ts';
 import { isImeComposing } from '../lib/a11y.ts';
 
 export type EntityType = 'gene' | 'metabolite' | 'microbe' | 'root_trait' | 'variant';

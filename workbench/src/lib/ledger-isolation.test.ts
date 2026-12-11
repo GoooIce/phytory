@@ -10,7 +10,7 @@ import {
   saveBranchQuestionText,
 } from './canvas-draft-store.ts';
 import { submitInlineCanvasDraft } from './canvas-turn/index.ts';
-import { validateResearchGoal } from './research-task.ts';
+import { validateResearchGoal } from './structured-research/index.ts';
 import { groupAndFilterSlashSkills } from './canvas-slash-skills.ts';
 
 /**

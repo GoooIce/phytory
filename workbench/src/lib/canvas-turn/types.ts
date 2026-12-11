@@ -11,8 +11,7 @@ import type {
   ResearchQuestionAnswer,
   ResearchQuestionReply,
 } from '../canvas-execution-state.ts';
-import type { CanvasPredictionReceipt } from '../canvas-view-prediction.ts';
-import type { ExecutionObservation } from '../execution-observation.ts';
+import type { CanvasPredictionReceipt, ExecutionObservation, ResearchInvestigationProjection, ResearchSubmissionAttachment, ResearchSubmissionSnapshot } from '../structured-research/index.ts';
 import type {
   CanvasHostObserver,
   CanvasHostSnapshot,
@@ -24,11 +23,6 @@ import type { MaterialsHost } from '../materials/host.ts';
 import type { ReferenceSourceGateReport } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchEdge, WorkbenchGraph, WorkbenchNode } from '../model.ts';
 import type { DeliveryResult } from '../request-handoff.ts';
-import type { ResearchInvestigationProjection } from '../research-investigation.ts';
-import type {
-  ResearchSubmissionAttachment,
-  ResearchSubmissionSnapshot,
-} from '../research-submission.ts';
 import type { ParsedSession, SessionTurn } from '../session-turns.ts';
 import type { SessionQaRound } from '../session-qa-rounds.ts';
 import type { AgentRoleChoice } from '../settings.ts';
