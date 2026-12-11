@@ -5,7 +5,7 @@ import { edgeKind, isContentKind, type WorkbenchEdgeData } from '../lib/model.ts
 import { canReconnectEdge, mergeOrder } from '../lib/graph.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { clampZoom } from '../lib/zoom.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 import type { WorkbenchFlowEdge } from './types.ts';
 import { removeBranchReference } from '../lib/canvas-draft-store.ts';
@@ -50,7 +50,7 @@ export function ThoughtEdgeView({
   const nodes = useWorkbench((state) => state.nodes);
   const edges = useWorkbench((state) => state.edges);
   const deleteEdges = useWorkbench((state) => state.deleteEdges);
-  const editable = useWorkbench(state => !state.readOnly && !state.presentation && !state.switchingProject);
+  const editable = useWorkbench(state => canWriteGraph(state, 'graph-edit').ok);
   const zoom = useWorkbench(state => state.viewport.zoom);
   const tier = useZoomTier();
   const sourceInternal = useInternalNode(source);

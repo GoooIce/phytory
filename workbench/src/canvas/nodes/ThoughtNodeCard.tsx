@@ -17,7 +17,7 @@ import { Icon } from '../icons.tsx';
 import { KIND_LABEL, TYPE_BADGE, VALIDATION_LABEL, statusTitle } from '../node-meta.ts';
 import { OverviewCardShell } from './OverviewCardShell.tsx';
 import type { WorkbenchCardProps } from '../types.ts';
-import { researchQuestionIdentityIssues } from '../../lib/research-identity.ts';
+import { researchQuestionIdentityIssues, type ResearchSubmissionSnapshot } from '../../lib/structured-research/index.ts';
 import { useCanvasDraftComposer } from '../canvas-draft-actions.tsx';
 import { ResearchCanvasQuestions } from '../ResearchCanvasQuestions.tsx';
 import { ResearchCanvasSourceReturns } from '../ResearchCanvasSourceReturns.tsx';
@@ -30,7 +30,6 @@ import { ResearchAnswerExcerpt } from '../ResearchAnswerExcerpt.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from '../ResearchSubmissionSnapshot.tsx';
 import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
 import { summarizeMaterialContext } from '../../lib/materials/context-summary.ts';
-import type { ResearchSubmissionSnapshot } from '../../lib/research-submission.ts';
 import { overviewCardSummary, resolveThoughtOverviewStatus, sessionCardLayoutState } from '../../lib/canvas-card-layout.ts';
 import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
@@ -108,8 +107,10 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const toggleCollapse = useWorkbench((state) => state.toggleCollapse);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const focusNode = useWorkbench((state) => state.focusNode);
   const probeSessionTurns = useWorkbench((state) => state.probeSessionTurns);
@@ -146,12 +147,14 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(syntheticNode, {
       readOnly: storeReadOnly,
-      presentation,
+      recordPresentation,
       switchingProject,
+      projectRecovery,
+      tutorialActive,
       projectId,
       workspaceId: effectiveWorkspaceId,
     }),
-    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, effectiveWorkspaceId],
+    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, effectiveWorkspaceId],
   );
   const canMutate = capabilities.canMutateNode;
   const domainReceipts = data.domainDocReceipts ?? [];

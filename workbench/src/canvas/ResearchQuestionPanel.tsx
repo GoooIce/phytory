@@ -7,12 +7,12 @@ import {
   hasAnyRoundRecommendation,
   resolveQuestionRecommendation,
 } from '../lib/session-qa-rounds.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 export function ResearchQuestionPanel({ card, projectId, nodeId, readOnly: readOnlyProp = false }: {
   card: NonNullable<ReturnType<typeof canvasQuestionCard>>; projectId: string; nodeId: string; readOnly?: boolean;
 }) {
-  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const archived = useWorkbench(state => Boolean(state.nodes.find(node => node.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   const storageKey = `phytory.question-draft:${card.key}`;

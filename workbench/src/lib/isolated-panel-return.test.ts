@@ -77,7 +77,7 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
     ready: true,
     source: 'project',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     route: 'session',
     locale: 'zh',
@@ -686,7 +686,7 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
     ready: true,
     source: 'project',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     route: 'session',
     locale: 'zh',
@@ -719,7 +719,7 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
   assert.equal(coordinator.getPresentationState().active, true);
   assert.equal(coordinator.getPresentationState().notice, '演示态 · 仅用于结构展示');
   assert.equal(presenting.focusedReportId, 'mini-topology');
-  assert.equal(useWorkbench.getState().presentation, false, 'Canvas read-only presentation must remain untouched');
+  assert.equal(useWorkbench.getState().recordPresentation, false, 'Canvas read-only presentation must remain untouched');
 
   // buildIsolatedPanelInitPayload carries presentationMode without breaking readOnly
   const initPayload = buildIsolatedPanelInitPayload({

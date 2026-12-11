@@ -13,7 +13,7 @@ import type {
 } from '../../lib/materials/types.ts';
 import { formatByteSize } from '../../lib/materials/workspace-match.ts';
 import { readLocalPdfReference, type ResearchLocalPdf } from '../../lib/materials/reference-decoders.ts';
-import { useWorkbench } from '../../store.ts';
+import { canWriteGraph, useWorkbench } from '../../store.ts';
 import { InlinePdfReader } from '../InlinePdfReader.tsx';
 import { DatabasePreviewView } from './DatabasePreviewView.tsx';
 import { DocxPreviewView } from './DocxPreviewView.tsx';
@@ -29,7 +29,7 @@ import { TextReaderView } from './TextReaderView.tsx';
 export { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 
 function FolderPreviewView(props: MaterialPreviewProps) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const entries = props.entries ?? readFolderEntries(props.node);
   const activeEntry = props.entry;
@@ -96,7 +96,7 @@ function FolderPreviewView(props: MaterialPreviewProps) {
 }
 
 function ImagePreviewBody(props: MaterialPreviewProps) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const preview = props.node.data.materialPreview as { title?: string; imageDataUrl?: string } | undefined;
   const desc = resolveSourceTargetDescriptor({
@@ -193,7 +193,7 @@ function MediaPreviewBody({
   kind: 'audio' | 'video';
   props: MaterialPreviewProps;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
@@ -394,7 +394,7 @@ function PdfCardBody({
 }
 
 function PdfPreviewView(props: MaterialPreviewProps) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({
@@ -472,7 +472,7 @@ function PdfPreviewView(props: MaterialPreviewProps) {
 }
 
 function GenericFilePreviewView(props: MaterialPreviewProps) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(props.readOnly || storeBlocked || props.node.data.archived);
   const workspaceId = props.workspaceId ?? props.readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({

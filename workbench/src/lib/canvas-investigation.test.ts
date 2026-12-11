@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evidenceForInvestigation, attachInvestigationArtifacts, investigationArtifactId } from './canvas-investigation.ts';
-import type { InvestigationArtifactCandidate, ResearchInvestigationProjection } from './research-investigation.ts';
+import {
+  investigationVerification,
+  VERIFICATION_GOAL,
+  goalBufferKey,
+  type InvestigationArtifactCandidate,
+  type ResearchInvestigationProjection,
+} from './structured-research/index.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
 import { inspectCanvasDraft, prepareCanvasDraft } from './canvas-drafts.ts';
 import type { CanvasExecution } from './canvas-execution-state.ts';
-import { investigationVerification, VERIFICATION_GOAL } from './research-verification.ts';
-import { goalBufferKey } from './research-goal-buffer.ts';
 
 function artifact(call = 'publish-a', answer: Record<string, unknown> = { answer_type: 'entity_relations', entity: { type: 'gene', id: 'g' }, relations: [], caveats: [], dataset_version: 'frozen', tool_trace: [{ tool: 'query_edges', params: { src_type: 'gene', src_id: 'g', condition: 'ln', limit: 5 } }] }): InvestigationArtifactCandidate {
   const identity = { protocol: 'investigation.v1' as const, taskId: 'task', sessionId: 's', requestId: 'rpc', userMessageId: 'user', turn: 1,

@@ -143,7 +143,7 @@ test('首次执行回执写入被拒绝时不创建会话，恢复后可编辑�
   const graph = decodeGraph({ nodes: [{ id: 'parent', data: { question: '来源', response: '完整回答' } }], edges: [] })!;
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: '回执存储失败', ...graph }, graph);
   useWorkbench.setState({ ...graph, source: 'project', projectId, projectName: '回执存储失败', ready: true,
-    readOnly: false, presentation: false, projectRecovery: null, switchingProject: false });
+    readOnly: false, recordPresentation: false, projectRecovery: null, switchingProject: false });
   const draft = prepareCanvasDraft({ projectId, requestId: 'receipt-denied', intent: 'branch', sourceNodeIds: ['parent'],
     branchParentNodeId: 'parent', nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' }, branchQuestionText: '原始问题' });
@@ -188,7 +188,7 @@ test('预宿主写入回执后失去确认时保留锁定，不因错误自动�
   const graph = decodeGraph({ nodes: [{ id: 'parent', data: { question: '来源', response: '回答' } }], edges: [] })!;
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: '回执写入不明', ...graph }, graph);
   useWorkbench.setState({ ...graph, source: 'project', projectId, projectName: '回执写入不明', ready: true,
-    readOnly: false, presentation: false, projectRecovery: null, switchingProject: false });
+    readOnly: false, recordPresentation: false, projectRecovery: null, switchingProject: false });
   const draft = prepareCanvasDraft({ projectId, requestId: 'receipt-uncertain', intent: 'branch', sourceNodeIds: ['parent'],
     branchParentNodeId: 'parent', nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' }, branchQuestionText: '问题' });
@@ -212,7 +212,7 @@ test('预宿主回执索引不可读时不能假定没有旧尝试', async () =>
   const graph = decodeGraph({ nodes: [{ id: 'parent', data: { question: '来源', response: '回答' } }], edges: [] })!;
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: '回执不可读', ...graph }, graph);
   useWorkbench.setState({ ...graph, source: 'project', projectId, projectName: '回执不可读', ready: true,
-    readOnly: false, presentation: false, projectRecovery: null, switchingProject: false });
+    readOnly: false, recordPresentation: false, projectRecovery: null, switchingProject: false });
   const draft = prepareCanvasDraft({ projectId, requestId: 'receipt-unreadable', intent: 'branch', sourceNodeIds: ['parent'],
     branchParentNodeId: 'parent', nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' }, branchQuestionText: '问题' });
@@ -235,7 +235,7 @@ test('宿主创建调用一旦开始即使报错也保持原尝试，不能自�
   const graph = decodeGraph({ nodes: [{ id: 'parent', data: { question: '来源', response: '回答' } }], edges: [] })!;
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: '宿主创建不明', ...graph }, graph);
   useWorkbench.setState({ ...graph, source: 'project', projectId, projectName: '宿主创建不明', ready: true,
-    readOnly: false, presentation: false, projectRecovery: null, switchingProject: false });
+    readOnly: false, recordPresentation: false, projectRecovery: null, switchingProject: false });
   const draft = prepareCanvasDraft({ projectId, requestId: 'host-uncertain', intent: 'branch', sourceNodeIds: ['parent'],
     branchParentNodeId: 'parent', nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' }, branchQuestionText: '问题' });
@@ -262,7 +262,7 @@ test('引用摘录后立即发送，输入和实际快照保留材料原文', as
   ], edges: [] })!;
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: '摘录发送', ...graph }, graph);
   useWorkbench.setState({ ...graph, source: 'project', projectId, projectName: '摘录发送', ready: true,
-    readOnly: false, presentation: false, projectRecovery: null, switchingProject: false });
+    readOnly: false, recordPresentation: false, projectRecovery: null, switchingProject: false });
   const draft = prepareCanvasDraft({ projectId, requestId: 'with-excerpt', intent: 'branch', sourceNodeIds: ['parent'],
     branchParentNodeId: 'parent', nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
@@ -298,7 +298,7 @@ test('宿主适配器缺失时保留草稿并解除发送锁，不自动重发',
   const graph = decodeGraph({ nodes: [{ id: 'parent', data: { question: '来源', response: '完整回答' } }], edges: [] })!;
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: '无宿主', ...graph }, graph);
   useWorkbench.setState({ ...graph, source: 'project', projectId, projectName: '无宿主', ready: true,
-    readOnly: false, presentation: false, projectRecovery: null, switchingProject: false });
+    readOnly: false, recordPresentation: false, projectRecovery: null, switchingProject: false });
   const draft = prepareCanvasDraft({ projectId, requestId: 'no-adapter', intent: 'branch', sourceNodeIds: ['parent'],
     branchParentNodeId: 'parent', nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' },
@@ -320,7 +320,7 @@ test('已有执行回执时预检失败仍视为结果不明，不能解除锁�
   const graph = decodeGraph({ nodes: [{ id: 'parent', data: { question: '来源', response: '回答' } }], edges: [] })!;
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: '已有尝试', ...graph }, graph);
   useWorkbench.setState({ ...graph, source: 'project', projectId, projectName: '已有尝试', ready: true,
-    readOnly: false, presentation: false, projectRecovery: null, switchingProject: false });
+    readOnly: false, recordPresentation: false, projectRecovery: null, switchingProject: false });
   const draft = prepareCanvasDraft({ projectId, requestId: 'ambiguous-receipt', intent: 'branch', sourceNodeIds: ['parent'],
     branchParentNodeId: 'parent', nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' }, branchQuestionText: '问题' });

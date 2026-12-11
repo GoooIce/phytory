@@ -1,176 +1,116 @@
 /**
  * ADR 0038 — Structured academic card contracts (`literature-review/1`,
- * `paper-review/1`), fail-closed Zod validators, completed-turn extraction,
- * tiered citation guardrails, and downstream draft prompt compilation.
+ * `paper-review/1`), completed-turn extraction, tiered citation guardrails,
+ * and downstream draft prompt compilation.
  *
- * Strictly separate from frozen Relation Agent `EvidenceRecord` and
- * `/api/human-records`: external literature and review checklists never enter
- * the frozen scientific evidence ledger.
+ * Structural payload validation delegates directly to the single-source pure-ESM
+ * protocol contract in `packages/workbench-protocols/src/academic-artifact-contract.mjs`.
+ * Strictly isolated from frozen `EvidenceRecord` ledgers and never writes to
+ * `/api/human-records` or `/api/human-decisions`.
  */
 import { z } from 'zod';
+import {
+  CITATION_AUDIT_STATUSES,
+  LITERATURE_ARTIFACT_KINDS,
+  LITERATURE_AUDIT_SCHEMA_VERSION,
+  PAPER_REVIEW_SCHEMA_VERSION,
+  REVIEW_DECISION_STATES,
+  REVIEW_DIMENSIONS,
+  REVIEW_SCOPES,
+  REVIEW_SEVERITIES,
+  isSafeRelativeWorkspacePath,
+  validateLiteratureAuditPayload,
+  validatePaperReviewPayload,
+  type CitationAuditStatus,
+  type LiteratureArtifactKind,
+  type LiteratureAuditArtifact,
+  type LiteratureAuditItem,
+  type LiteratureAuditPayload,
+  type LiteratureAuditProvenance,
+  type LiteratureAuditValidationResult,
+  type LiteraturePrismaCounts,
+  type LiteratureUnavailableSource,
+  type PaperReviewArtifact,
+  type PaperReviewItem,
+  type PaperReviewPayload,
+  type PaperReviewSummary,
+  type PaperReviewValidationResult,
+  type ReviewDecisionState,
+  type ReviewDimension,
+  type ReviewScope,
+  type ReviewSeverity,
+} from '../../../../packages/workbench-protocols/src/academic-artifact-contract.mjs';
 import type { SessionTool, SessionTurn } from '../session-turns.ts';
 import { formatDshFileMention } from '../materials/mention.ts';
 
-export const LITERATURE_AUDIT_SCHEMA_VERSION = 'literature-review/1' as const;
-export const PAPER_REVIEW_SCHEMA_VERSION = 'paper-review/1' as const;
+export {
+  LITERATURE_AUDIT_SCHEMA_VERSION,
+  PAPER_REVIEW_SCHEMA_VERSION,
+  type CitationAuditStatus,
+  type LiteratureArtifactKind,
+  type LiteratureAuditArtifact,
+  type LiteratureAuditItem,
+  type LiteratureAuditPayload,
+  type LiteratureAuditProvenance,
+  type LiteratureAuditValidationResult,
+  type LiteraturePrismaCounts,
+  type LiteratureUnavailableSource,
+  type PaperReviewArtifact,
+  type PaperReviewItem,
+  type PaperReviewPayload,
+  type PaperReviewSummary,
+  type PaperReviewValidationResult,
+  type ReviewDecisionState,
+  type ReviewDimension,
+  type ReviewScope,
+  type ReviewSeverity,
+};
 
 export const EXTERNAL_LITERATURE_BOUNDARY_HEADER = '外部文献参考 · 非冻结证据库记录' as const;
 export const RETRACTED_RISK_TAG = '[RETRACTED — 禁止作为正面支持引文]' as const;
 export const ABSTRACT_ONLY_RISK_TAG = '[ABSTRACT_ONLY — 仅限主题综述，不得引用具体实验数值或方法细节]' as const;
 export const UNVERIFIED_RISK_TAG = '[UNVERIFIED — 仅限派生补核验分支，禁止直通写作]' as const;
 
-const MAX_WORKSPACE_PATH_LENGTH = 1024;
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+export const CitationAuditStatusSchema = z.enum(CITATION_AUDIT_STATUSES);
+export const LiteratureArtifactKindSchema = z.enum(LITERATURE_ARTIFACT_KINDS);
+export const ReviewSeveritySchema = z.enum(REVIEW_SEVERITIES);
+export const ReviewDimensionSchema = z.enum(REVIEW_DIMENSIONS);
+export const ReviewDecisionStateSchema = z.enum(REVIEW_DECISION_STATES);
+export const ReviewScopeSchema = z.enum(REVIEW_SCOPES);
 
-function isSafeRelativeWorkspacePath(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_WORKSPACE_PATH_LENGTH) return false;
-  if (trimmed.includes('\0') || trimmed.includes('\\') || /^[A-Za-z]:/.test(trimmed) || trimmed.startsWith('/')) {
-    return false;
-  }
-  if (CONTROL_CHAR_RE.test(trimmed)) return false;
-  const segments = trimmed.split('/');
-  return !segments.some(seg => seg === '' || seg === '.' || seg === '..');
-}
-
-const SafeRelativeWorkspacePathSchema = z
-  .string()
-  .min(1)
-  .refine(isSafeRelativeWorkspacePath, {
-    message: 'workspace_path 必须为安全的工作区相对路径，禁止包含 ..、反斜杠或绝对路径前缀',
+/**
+ * Zod adapter backed directly by the single-source pure-ESM
+ * `validateLiteratureAuditPayload` contract validator.
+ */
+export const LiteratureAuditPayloadSchema: z.ZodType<LiteratureAuditPayload, z.ZodTypeDef, unknown> = z
+  .unknown()
+  .transform((val, ctx) => {
+    const res = validateLiteratureAuditPayload(val);
+    if (!res.ok) {
+      for (const message of res.errors) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+      }
+      return z.NEVER;
+    }
+    return res.value;
   });
 
-export const CitationAuditStatusSchema = z.enum([
-  'verified_fulltext',
-  'abstract_only',
-  'retracted',
-  'unverified',
-]);
-export type CitationAuditStatus = z.infer<typeof CitationAuditStatusSchema>;
-
-export const LiteratureArtifactKindSchema = z.enum(['markdown', 'bibtex', 'json']);
-export type LiteratureArtifactKind = z.infer<typeof LiteratureArtifactKindSchema>;
-
-export const LiteratureAuditItemSchema = z.object({
-  id: z.string().min(1),
-  title: z.string().min(1),
-  authors: z.array(z.string().min(1)),
-  year: z.number().int().nullable(),
-  venue: z.string().optional(),
-  doi: z.string().optional(),
-  url: z.string().optional(),
-  source: z.string().min(1),
-  status: CitationAuditStatusSchema,
-  retraction_note: z.string().optional(),
-  abstract_snippet: z.string().optional(),
-  local_pdf_path: SafeRelativeWorkspacePathSchema.optional(),
-}).strict();
-export type LiteratureAuditItem = z.infer<typeof LiteratureAuditItemSchema>;
-
-export const LiteratureAuditArtifactSchema = z.object({
-  kind: LiteratureArtifactKindSchema,
-  workspace_path: SafeRelativeWorkspacePathSchema,
-}).strict();
-export type LiteratureAuditArtifact = z.infer<typeof LiteratureAuditArtifactSchema>;
-
-export const LiteratureAuditPayloadSchema = z.object({
-  schema_version: z.literal(LITERATURE_AUDIT_SCHEMA_VERSION),
-  topic: z.string().min(1),
-  query_summary: z.string().min(1),
-  sources_queried: z.array(z.string().min(1)),
-  sources_unavailable: z.array(
-    z.object({
-      source: z.string().min(1),
-      reason: z.string().min(1),
-    }).strict(),
-  ),
-  prisma: z.object({
-    identified: z.number().int().nonnegative(),
-    deduplicated: z.number().int().nonnegative(),
-    screened: z.number().int().nonnegative(),
-    included: z.number().int().nonnegative(),
-  }).strict(),
-  items: z.array(LiteratureAuditItemSchema),
-  artifacts: z.array(LiteratureAuditArtifactSchema),
-  provenance: z.object({
-    evidence_boundary: z.literal('external_not_evidence'),
-    fetched_at: z.string().min(1),
-    script_ref: z.string().min(1),
-  }).strict(),
-}).strict();
-export type LiteratureAuditPayload = z.infer<typeof LiteratureAuditPayloadSchema>;
-
-export const ReviewSeveritySchema = z.enum(['major', 'minor', 'polish']);
-export type ReviewSeverity = z.infer<typeof ReviewSeveritySchema>;
-
-export const ReviewDimensionSchema = z.enum([
-  'evidence_boundary',
-  'methods_stats',
-  'narrative_structure',
-  'prose_humanizer',
-]);
-export type ReviewDimension = z.infer<typeof ReviewDimensionSchema>;
-
-export const ReviewDecisionStateSchema = z.enum(['pending', 'accept', 'partial', 'reject']);
-export type ReviewDecisionState = z.infer<typeof ReviewDecisionStateSchema>;
-
-export const ReviewScopeSchema = z.enum([
-  'four_dimension',
-  'evidence_boundary',
-  'methods_stats',
-  'narrative_structure',
-  'prose_humanizer',
-]);
-export type ReviewScope = z.infer<typeof ReviewScopeSchema>;
-
-export const PaperReviewItemSchema = z.object({
-  id: z.string().min(1),
-  dimension: ReviewDimensionSchema,
-  severity: ReviewSeveritySchema,
-  location: z.string().min(1),
-  issue: z.string().min(1),
-  claim_boundary_flag: z.boolean(),
-  suggestion: z.string().min(1),
-}).strict();
-export type PaperReviewItem = z.infer<typeof PaperReviewItemSchema>;
-
-export const PaperReviewPayloadSchema = z.object({
-  schema_version: z.literal(PAPER_REVIEW_SCHEMA_VERSION),
-  draft_path: SafeRelativeWorkspacePathSchema,
-  audit_source_path: SafeRelativeWorkspacePathSchema.optional(),
-  review_scope: ReviewScopeSchema,
-  read_only: z.literal(true),
-  summary: z.object({
-    major: z.number().int().nonnegative(),
-    minor: z.number().int().nonnegative(),
-    polish: z.number().int().nonnegative(),
-  }).strict(),
-  items: z.array(PaperReviewItemSchema),
-  artifacts: z.array(
-    z.object({
-      kind: z.literal('review_memo'),
-      workspace_path: SafeRelativeWorkspacePathSchema,
-    }).strict(),
-  ),
-}).strict().superRefine((payload, ctx) => {
-  const counts = { major: 0, minor: 0, polish: 0 };
-  for (const item of payload.items) {
-    counts[item.severity] += 1;
-  }
-  if (
-    payload.summary.major !== counts.major
-    || payload.summary.minor !== counts.minor
-    || payload.summary.polish !== counts.polish
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['summary'],
-      message: `summary 计数 (${payload.summary.major}/${payload.summary.minor}/${payload.summary.polish}) 与 items 严重度统计 (${counts.major}/${counts.minor}/${counts.polish}) 不一致`,
-    });
-  }
-});
-export type PaperReviewPayload = z.infer<typeof PaperReviewPayloadSchema>;
+/**
+ * Zod adapter backed directly by the single-source pure-ESM
+ * `validatePaperReviewPayload` contract validator.
+ */
+export const PaperReviewPayloadSchema: z.ZodType<PaperReviewPayload, z.ZodTypeDef, unknown> = z
+  .unknown()
+  .transform((val, ctx) => {
+    const res = validatePaperReviewPayload(val);
+    if (!res.ok) {
+      for (const message of res.errors) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+      }
+      return z.NEVER;
+    }
+    return res.value;
+  });
 
 export interface AcademicArtifactRef {
   kind: string;
@@ -188,57 +128,20 @@ export interface PaperReviewItemDecision {
   note?: string;
 }
 
-export type LiteratureAuditValidationResult =
-  | { ok: true; value: LiteratureAuditPayload }
-  | { ok: false; errors: string[]; rawTopic?: string };
-
-export type PaperReviewValidationResult =
-  | { ok: true; value: PaperReviewPayload }
-  | { ok: false; errors: string[]; rawDraftPath?: string };
-
-function formatZodIssues(issues: readonly z.ZodIssue[]): string[] {
-  return issues.map(issue => {
-    const loc = issue.path.length > 0 ? issue.path.join('.') : 'root';
-    return `${loc}: ${issue.message}`;
-  });
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 }
 
-/** Fail-closed Zod validator for `literature-review/1`. Never throws, never parses free Markdown. */
+/** Fail-closed validator for `literature-review/1`. Never throws, never parses free Markdown. */
 export function validateLiteratureAudit(input: unknown): LiteratureAuditValidationResult {
-  const record = asRecord(input);
-  const rawTopic = typeof record?.topic === 'string' && record.topic.trim() ? record.topic.trim() : undefined;
-  const parsed = LiteratureAuditPayloadSchema.safeParse(input);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      errors: formatZodIssues(parsed.error.issues),
-      ...(rawTopic ? { rawTopic } : {}),
-    };
-  }
-  return { ok: true, value: parsed.data };
+  return validateLiteratureAuditPayload(input);
 }
 
-/** Fail-closed Zod validator for `paper-review/1`. Never throws, never parses free Markdown. */
+/** Fail-closed validator for `paper-review/1`. Never throws, never parses free Markdown. */
 export function validatePaperReview(input: unknown): PaperReviewValidationResult {
-  const record = asRecord(input);
-  const rawDraftPath = typeof record?.draft_path === 'string' && record.draft_path.trim()
-    ? record.draft_path.trim()
-    : undefined;
-  const parsed = PaperReviewPayloadSchema.safeParse(input);
-  if (!parsed.success) {
-    return {
-      ok: false,
-      errors: formatZodIssues(parsed.error.issues),
-      ...(rawDraftPath ? { rawDraftPath } : {}),
-    };
-  }
-  return { ok: true, value: parsed.data };
+  return validatePaperReviewPayload(input);
 }
 
 function tryParseJson(raw: string): unknown {
@@ -382,7 +285,7 @@ function collectExplicitArtifactMarkers(text: string, rawArtifacts: AcademicArti
  * `[artifact: <kind> | <workspace_path>]` markers.
  * Never parses free Markdown prose (`turn.response`) into structured audit/review cards.
  * Malformed payloads emitted by `emit_literature_audit` / `emit_paper_review`
- * are preserved so the CopilotKit surface can fail closed with diagnostics.
+ * are preserved so the UI surface can fail closed with diagnostics.
  */
 export function extractAcademicCardsFromTurn(turn: SessionTurn): ExtractedAcademicTurnCards {
   const literatureAudits: Record<string, unknown>[] = [];

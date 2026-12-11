@@ -41,6 +41,7 @@ export const BRAKE3_SIGNOFF_ACTIONS = Object.freeze([
 ]);
 export const DUAL_AXIS_COLUMN_ORDER = Object.freeze(['standards', 'spec']);
 export const BRAKE2_FINDING_SEVERITIES = Object.freeze(['blocking', 'warning', 'note']);
+export const BRAKE_OUTCOMES = Object.freeze(['pass', 'fail', 'not_run']);
 
 const SUMMARY_VIEW_LABELS = Object.freeze({
   file_tree: '文件树（File Tree）',
@@ -57,25 +58,129 @@ const POINTER_KIND_SET = new Set(DELIVERY_POINTER_KINDS);
 const DOMAIN_MODE_SET = new Set(DELIVERY_DOMAIN_MODES);
 const PAPER_REVIEW_MODE_SET = new Set(PAPER_REVIEW_MODES);
 const FINDING_SEVERITY_SET = new Set(BRAKE2_FINDING_SEVERITIES);
-const BRAKE_STATUS_SET = new Set(['pass', 'fail', 'not_run']);
+const BRAKE_STATUS_SET = new Set(BRAKE_OUTCOMES);
+
+const MAX_DELIVERY_PATH_LEN = 1024;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+const DELIVERY_BRIEF_ROOT_KEYS = new Set([
+  'schema_version',
+  'slug',
+  'title',
+  'target_kind',
+  'target_id',
+  'domain_mode',
+  'summary',
+  'evidence',
+  'merge_danger',
+  'brake_status',
+  'git_delivery',
+]);
+const DELIVERY_SUMMARY_KEYS = new Set(['view_kind', 'headline', 'content', 'key_points']);
+const DELIVERY_EVIDENCE_KEYS = new Set(['grade_s', 'grade_a', 'research_comparison', 'pointers']);
+const DELIVERY_EVIDENCE_ITEM_KEYS = new Set([
+  'id',
+  'label',
+  'detail',
+  'workspace_path',
+  'before_path',
+  'after_path',
+  'command',
+]);
+const DELIVERY_POINTER_KEYS = new Set(['kind', 'id', 'label', 'ref', 'read_only', 'frozen', 'sha256']);
+const DELIVERY_RESEARCH_COMPARISON_KEYS = new Set(['metric_changes', 'chart_before_after']);
+const DELIVERY_METRIC_CHANGE_KEYS = new Set(['metric', 'before', 'after', 'delta']);
+const DELIVERY_CHART_DIFF_KEYS = new Set(['label', 'before_ref', 'after_ref']);
+const DELIVERY_MERGE_DANGER_KEYS = new Set(['door_type', 'rationale', 'rollback_plan', 'blast_radius']);
+const DELIVERY_BLAST_RADIUS_KEYS = new Set([
+  'scope',
+  'engineering_consumers',
+  'downstream_claims',
+  'downstream_charts',
+  'analysis_scripts',
+  'summary',
+]);
+const DELIVERY_BRAKE_STATUS_KEYS = new Set(['brake1', 'brake2', 'brake2_rounds', 'paper_review_mode']);
+const DELIVERY_GIT_DELIVERY_KEYS = new Set([
+  'is_git_repo',
+  'base_branch',
+  'integration_branch',
+  'slice_branch',
+  'head_sha',
+  'base_branch_untouched',
+]);
 
 const PAYLOAD_FENCE_START = '<!-- phytory:delivery-brief/1:start -->';
 const PAYLOAD_FENCE_END = '<!-- phytory:delivery-brief/1:end -->';
 
 function isRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasUnsafePrototypeKeys(root, { maxDepth = 12, maxNodes = 20_000 } = {}) {
+  const stack = [{ value: root, depth: 0 }];
+  let visited = 0;
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop();
+    visited += 1;
+    if (visited > maxNodes || depth > maxDepth) return true;
+    if (typeof value === 'function' || typeof value === 'symbol') return true;
+    if (value && typeof value === 'object') {
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+          stack.push({ value: value[i], depth: depth + 1 });
+        }
+      } else {
+        if (!isRecord(value)) return true;
+        for (const key of Object.getOwnPropertyNames(value)) {
+          if (FORBIDDEN_PROTO_KEYS.has(key)) return true;
+          stack.push({ value: value[key], depth: depth + 1 });
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function assertAllowedKeys(obj, allowed, pathPrefix) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      throw new Error(`${pathPrefix ? `${pathPrefix}.` : ''}${key} 是未声明的字段`);
+    }
+  }
 }
 
 function asNonEmptyString(value) {
   if (typeof value !== 'string') return null;
+  if (value.includes('\0')) return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function asOptionalNullableString(value, fieldName) {
+  if (value === undefined || value === null) return null;
+  const text = asNonEmptyString(value);
+  if (!text) {
+    throw new Error(`${fieldName} 必须为非空字符串或 null`);
+  }
+  return text;
+}
+
 function asSafeRelativePath(raw) {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim().replaceAll('\\', '/');
-  if (!trimmed || trimmed.includes('\0') || trimmed.startsWith('/') || /^[a-zA-Z]:\//.test(trimmed)) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_DELIVERY_PATH_LEN) return null;
+  if (
+    trimmed.includes('\0')
+    || trimmed.includes('\\')
+    || /^[A-Za-z]:/.test(trimmed)
+    || trimmed.startsWith('/')
+    || CONTROL_CHAR_RE.test(trimmed)
+  ) {
     return null;
   }
   const parts = trimmed.split('/');
@@ -355,54 +460,58 @@ export function shouldAutoTriggerBrake2({
 }
 
 function validateEvidenceEntry(raw, grade, idx) {
+  const prefix = `evidence.grade_${grade.toLowerCase()}[${idx}]`;
   if (!isRecord(raw)) {
-    throw new Error(`evidence.grade_${grade.toLowerCase()}[${idx}] 必须是对象`);
+    throw new Error(`${prefix} 必须是对象`);
   }
+  assertAllowedKeys(raw, DELIVERY_EVIDENCE_ITEM_KEYS, prefix);
   const id = asNonEmptyString(raw.id);
   const label = asNonEmptyString(raw.label);
   const detail = asNonEmptyString(raw.detail);
   if (!id || !label || !detail) {
-    throw new Error(`evidence.grade_${grade.toLowerCase()}[${idx}] 缺少 id / label / detail`);
+    throw new Error(`${prefix} 缺少 id / label / detail`);
   }
   const out = { id, label, detail };
   if (raw.workspace_path !== undefined) {
     const safe = asSafeRelativePath(raw.workspace_path);
-    if (!safe) throw new Error(`evidence.grade_${grade.toLowerCase()}[${idx}].workspace_path 不是安全工作区相对路径`);
+    if (!safe) throw new Error(`${prefix}.workspace_path 不是安全工作区相对路径`);
     out.workspace_path = safe;
   }
   if (raw.before_path !== undefined) {
     const safe = asSafeRelativePath(raw.before_path);
-    if (!safe) throw new Error(`evidence.grade_${grade.toLowerCase()}[${idx}].before_path 不是安全工作区相对路径`);
+    if (!safe) throw new Error(`${prefix}.before_path 不是安全工作区相对路径`);
     out.before_path = safe;
   }
   if (raw.after_path !== undefined) {
     const safe = asSafeRelativePath(raw.after_path);
-    if (!safe) throw new Error(`evidence.grade_${grade.toLowerCase()}[${idx}].after_path 不是安全工作区相对路径`);
+    if (!safe) throw new Error(`${prefix}.after_path 不是安全工作区相对路径`);
     out.after_path = safe;
   }
   if (raw.command !== undefined) {
     const cmd = asNonEmptyString(raw.command);
-    if (!cmd) throw new Error(`evidence.grade_${grade.toLowerCase()}[${idx}].command 必须是非空字符串`);
+    if (!cmd) throw new Error(`${prefix}.command 必须是非空字符串`);
     out.command = cmd;
   }
   return out;
 }
 
 function validatePointer(raw, idx) {
+  const prefix = `evidence.pointers[${idx}]`;
   if (!isRecord(raw)) {
-    throw new Error(`evidence.pointers[${idx}] 必须是对象`);
+    throw new Error(`${prefix} 必须是对象`);
   }
+  assertAllowedKeys(raw, DELIVERY_POINTER_KEYS, prefix);
   if (!POINTER_KIND_SET.has(raw.kind)) {
-    throw new Error(`evidence.pointers[${idx}].kind 非法：${String(raw.kind)}`);
+    throw new Error(`${prefix}.kind 非法：${String(raw.kind)}`);
   }
   const id = asNonEmptyString(raw.id);
   const label = asNonEmptyString(raw.label);
   const ref = asNonEmptyString(raw.ref);
   if (!id || !label || !ref) {
-    throw new Error(`evidence.pointers[${idx}] 缺少 id / label / ref`);
+    throw new Error(`${prefix} 缺少 id / label / ref`);
   }
   if (raw.read_only !== true) {
-    throw new Error(`evidence.pointers[${idx}].read_only 必须严格为 true（只读跳转指针）`);
+    throw new Error(`${prefix}.read_only 必须严格为 true（只读跳转指针）`);
   }
   const out = {
     kind: raw.kind,
@@ -413,13 +522,13 @@ function validatePointer(raw, idx) {
   };
   if (raw.frozen !== undefined) {
     if (typeof raw.frozen !== 'boolean') {
-      throw new Error(`evidence.pointers[${idx}].frozen 必须是布尔值`);
+      throw new Error(`${prefix}.frozen 必须是布尔值`);
     }
     out.frozen = raw.frozen;
   }
   if (raw.sha256 !== undefined) {
     if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(raw.sha256.trim())) {
-      throw new Error(`evidence.pointers[${idx}].sha256 必须是 64 位十六进制摘要`);
+      throw new Error(`${prefix}.sha256 必须是 64 位十六进制摘要`);
     }
     out.sha256 = raw.sha256.trim().toLowerCase();
   }
@@ -427,13 +536,16 @@ function validatePointer(raw, idx) {
 }
 
 /**
- * Strictly validate a `delivery-brief/1` payload (host-side mirror of the browser Zod schema).
+ * Single-source strict validator & normalizer for `delivery-brief/1` shared by
+ * both the host (`workbench/dsh/phytory-review-delivery.mjs`) and the browser
+ * (`workbench/src/lib/phytory-delivery-brief-schema.ts`).
  */
 export function validateDeliveryBriefPayload(raw) {
   try {
-    if (!isRecord(raw)) {
-      return { ok: false, errors: ['delivery-brief/1 载荷必须是 JSON 对象'] };
+    if (!isRecord(raw) || hasUnsafePrototypeKeys(raw)) {
+      return { ok: false, errors: ['delivery-brief/1 载荷必须是安全的 JSON 对象'] };
     }
+    assertAllowedKeys(raw, DELIVERY_BRIEF_ROOT_KEYS, '');
     if (raw.schema_version !== DELIVERY_BRIEF_SCHEMA_VERSION) {
       return {
         ok: false,
@@ -462,6 +574,7 @@ export function validateDeliveryBriefPayload(raw) {
     if (!isRecord(raw.summary)) {
       return { ok: false, errors: ['summary 必须是对象'] };
     }
+    assertAllowedKeys(raw.summary, DELIVERY_SUMMARY_KEYS, 'summary');
     if (!SUMMARY_VIEW_SET.has(raw.summary.view_kind)) {
       return {
         ok: false,
@@ -481,14 +594,18 @@ export function validateDeliveryBriefPayload(raw) {
     if (!isRecord(raw.evidence)) {
       return { ok: false, errors: ['evidence 必须是对象'] };
     }
+    assertAllowedKeys(raw.evidence, DELIVERY_EVIDENCE_KEYS, 'evidence');
     if (!Array.isArray(raw.evidence.grade_s) || !Array.isArray(raw.evidence.grade_a)) {
       return { ok: false, errors: ['evidence.grade_s 与 evidence.grade_a 必须是数组'] };
     }
     const grade_s = raw.evidence.grade_s.map((e, i) => validateEvidenceEntry(e, 'S', i));
     const grade_a = raw.evidence.grade_a.map((e, i) => validateEvidenceEntry(e, 'A', i));
-    const pointers = Array.isArray(raw.evidence.pointers)
-      ? raw.evidence.pointers.map((p, i) => validatePointer(p, i))
-      : [];
+    if (raw.evidence.pointers !== undefined && !Array.isArray(raw.evidence.pointers)) {
+      return { ok: false, errors: ['evidence.pointers 必须是数组'] };
+    }
+    const pointers = raw.evidence.pointers === undefined
+      ? []
+      : raw.evidence.pointers.map((p, i) => validatePointer(p, i));
 
     let research_comparison;
     if (raw.evidence.research_comparison !== undefined && raw.evidence.research_comparison !== null) {
@@ -496,22 +613,32 @@ export function validateDeliveryBriefPayload(raw) {
       if (!isRecord(rc)) {
         return { ok: false, errors: ['evidence.research_comparison 必须是对象'] };
       }
-      const metric_changes = Array.isArray(rc.metric_changes)
-        ? rc.metric_changes.map((m, i) => {
+      assertAllowedKeys(rc, DELIVERY_RESEARCH_COMPARISON_KEYS, 'evidence.research_comparison');
+      if (rc.metric_changes !== undefined && !Array.isArray(rc.metric_changes)) {
+        return { ok: false, errors: ['evidence.research_comparison.metric_changes 必须是数组'] };
+      }
+      const metric_changes = rc.metric_changes === undefined
+        ? []
+        : rc.metric_changes.map((m, i) => {
             if (!isRecord(m)) throw new Error(`metric_changes[${i}] 必须是对象`);
+            assertAllowedKeys(m, DELIVERY_METRIC_CHANGE_KEYS, `evidence.research_comparison.metric_changes[${i}]`);
             const metric = asNonEmptyString(m.metric);
-            const before = asNonEmptyString(String(m.before ?? ''));
-            const after = asNonEmptyString(String(m.after ?? ''));
-            const delta = asNonEmptyString(String(m.delta ?? ''));
+            const before = asNonEmptyString(m.before);
+            const after = asNonEmptyString(m.after);
+            const delta = asNonEmptyString(m.delta);
             if (!metric || !before || !after || !delta) {
               throw new Error(`metric_changes[${i}] 缺少 metric / before / after / delta`);
             }
             return { metric, before, after, delta };
-          })
-        : [];
-      const chart_before_after = Array.isArray(rc.chart_before_after)
-        ? rc.chart_before_after.map((c, i) => {
+          });
+      if (rc.chart_before_after !== undefined && !Array.isArray(rc.chart_before_after)) {
+        return { ok: false, errors: ['evidence.research_comparison.chart_before_after 必须是数组'] };
+      }
+      const chart_before_after = rc.chart_before_after === undefined
+        ? []
+        : rc.chart_before_after.map((c, i) => {
             if (!isRecord(c)) throw new Error(`chart_before_after[${i}] 必须是对象`);
+            assertAllowedKeys(c, DELIVERY_CHART_DIFF_KEYS, `evidence.research_comparison.chart_before_after[${i}]`);
             const label = asNonEmptyString(c.label);
             const before_ref = asNonEmptyString(c.before_ref);
             const after_ref = asNonEmptyString(c.after_ref);
@@ -519,8 +646,7 @@ export function validateDeliveryBriefPayload(raw) {
               throw new Error(`chart_before_after[${i}] 缺少 label / before_ref / after_ref`);
             }
             return { label, before_ref, after_ref };
-          })
-        : [];
+          });
       research_comparison = { metric_changes, chart_before_after };
     }
 
@@ -528,6 +654,7 @@ export function validateDeliveryBriefPayload(raw) {
     if (!isRecord(raw.merge_danger)) {
       return { ok: false, errors: ['merge_danger 必须是对象'] };
     }
+    assertAllowedKeys(raw.merge_danger, DELIVERY_MERGE_DANGER_KEYS, 'merge_danger');
     if (!DOOR_TYPE_SET.has(raw.merge_danger.door_type)) {
       return { ok: false, errors: ['merge_danger.door_type 必须为 one-way 或 two-way'] };
     }
@@ -540,6 +667,7 @@ export function validateDeliveryBriefPayload(raw) {
       return { ok: false, errors: ['merge_danger.blast_radius 必须是对象'] };
     }
     const br = raw.merge_danger.blast_radius;
+    assertAllowedKeys(br, DELIVERY_BLAST_RADIUS_KEYS, 'merge_danger.blast_radius');
     if (!DOMAIN_MODE_SET.has(br.scope)) {
       return { ok: false, errors: ['merge_danger.blast_radius.scope 必须为 engineering、research 或 hybrid'] };
     }
@@ -560,6 +688,7 @@ export function validateDeliveryBriefPayload(raw) {
     if (!isRecord(raw.brake_status)) {
       return { ok: false, errors: ['brake_status 必须是对象'] };
     }
+    assertAllowedKeys(raw.brake_status, DELIVERY_BRAKE_STATUS_KEYS, 'brake_status');
     if (!BRAKE_STATUS_SET.has(raw.brake_status.brake1) || !BRAKE_STATUS_SET.has(raw.brake_status.brake2)) {
       return { ok: false, errors: ['brake_status.brake1 与 brake2 必须为 pass | fail | not_run'] };
     }
@@ -569,7 +698,9 @@ export function validateDeliveryBriefPayload(raw) {
     if (brake2_rounds < 0 || brake2_rounds > BRAKE2_MAX_REPAIR_ROUNDS) {
       return { ok: false, errors: [`brake_status.brake2_rounds 必须是 0..${BRAKE2_MAX_REPAIR_ROUNDS} 的整数`] };
     }
-    const paper_review_mode = raw.brake_status.paper_review_mode ?? 'off';
+    const paper_review_mode = raw.brake_status.paper_review_mode === undefined
+      ? 'off'
+      : raw.brake_status.paper_review_mode;
     if (!PAPER_REVIEW_MODE_SET.has(paper_review_mode)) {
       return { ok: false, errors: ['brake_status.paper_review_mode 必须为 off | overlay | switch'] };
     }
@@ -578,16 +709,23 @@ export function validateDeliveryBriefPayload(raw) {
     if (!isRecord(raw.git_delivery)) {
       return { ok: false, errors: ['git_delivery 必须是对象'] };
     }
+    assertAllowedKeys(raw.git_delivery, DELIVERY_GIT_DELIVERY_KEYS, 'git_delivery');
     if (typeof raw.git_delivery.is_git_repo !== 'boolean') {
       return { ok: false, errors: ['git_delivery.is_git_repo 必须是布尔值'] };
     }
+    if (
+      raw.git_delivery.base_branch_untouched !== undefined
+      && typeof raw.git_delivery.base_branch_untouched !== 'boolean'
+    ) {
+      return { ok: false, errors: ['git_delivery.base_branch_untouched 必须是布尔值'] };
+    }
     const git_delivery = {
       is_git_repo: raw.git_delivery.is_git_repo,
-      base_branch: asNonEmptyString(raw.git_delivery.base_branch),
-      integration_branch: asNonEmptyString(raw.git_delivery.integration_branch),
-      slice_branch: asNonEmptyString(raw.git_delivery.slice_branch),
-      head_sha: asNonEmptyString(raw.git_delivery.head_sha),
-      base_branch_untouched: raw.git_delivery.base_branch_untouched !== false,
+      base_branch: asOptionalNullableString(raw.git_delivery.base_branch, 'git_delivery.base_branch'),
+      integration_branch: asOptionalNullableString(raw.git_delivery.integration_branch, 'git_delivery.integration_branch'),
+      slice_branch: asOptionalNullableString(raw.git_delivery.slice_branch, 'git_delivery.slice_branch'),
+      head_sha: asOptionalNullableString(raw.git_delivery.head_sha, 'git_delivery.head_sha'),
+      base_branch_untouched: raw.git_delivery.base_branch_untouched ?? true,
     };
 
     return {

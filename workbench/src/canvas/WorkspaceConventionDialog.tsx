@@ -6,7 +6,7 @@ import {
   readConventionDraft,
   writeConventionDraft,
 } from '../lib/workspace-conventions.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
 
 export interface WorkspaceConventionDialogProps {
@@ -58,7 +58,7 @@ export function WorkspaceConventionDialog({
   onClose,
   onSaved,
 }: WorkspaceConventionDialogProps) {
-  const canvasBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const blocked = Boolean(readOnly || canvasBlocked);
   const draftScope = projectId && projectId.trim() ? projectId : 'global';
   const displayTitle = workspaceTitle.trim() || workspaceId;
@@ -131,7 +131,7 @@ export function WorkspaceConventionDialog({
 
   const save = useCallback(async () => {
     const live = useWorkbench.getState();
-    if (blocked || live.readOnly || live.presentation || live.switchingProject || !ready || busy || !workspaceId) return;
+    if (blocked || !canWriteGraph(live, 'graph-edit').ok || !ready || busy || !workspaceId) return;
     const currentGeneration = generationRef.current;
     setBusy(true);
     try {

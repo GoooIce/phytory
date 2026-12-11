@@ -35,17 +35,11 @@ import {
 } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs'
 import {
   HostRouteError,
-  failHostRoute as fail,
-  fence,
-  readJsonBody as readHostJsonBody,
+  createDualTransportHandlers,
+  hostJsonResponse,
+  normalizeMountPrefix,
   resolveSafeWorkspaceFile,
-  resolveWorkspace,
-  safeService,
-  sendJson as send,
-  trustedHostSet,
-  validateWorkspaceId,
 } from './host-utils.mjs'
-import { rebuildPhytoryIndex } from './phytory-index.mjs'
 import {
   assertSafeWorkspacePath,
   createWorkItem,
@@ -57,8 +51,10 @@ import {
   withSerialLock,
 } from './phytory-store.mjs'
 import { inspectEffortReadiness } from './phytory-wayfinder.mjs'
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 
 const MAX_JSON_BODY = 1024 * 1024
+const SPEC_TICKETS_ROUTE_BASE = '/api/phytory/spec-tickets'
 
 function toPosix(relPath) {
   return relPath.split(sep).join('/')
@@ -522,7 +518,7 @@ export async function previewTicketsDraftQuiz(
 export async function commitTicketsTwoPhase(
   workspaceRoot,
   specIdOrSlug,
-  { quizConfirmed = false, planMode = 'vertical', slices = [] } = {},
+  { quizConfirmed = false, planMode = 'vertical', slices = [], expectedEtag } = {},
 ) {
   if (quizConfirmed !== true) {
     const err = new HostRouteError(409, '请先在内联切片草案 Quiz 中完成拍板确认，拍板前不会写入任何切片文件。')
@@ -536,6 +532,22 @@ export async function commitTicketsTwoPhase(
     const spec = findSpec(truth, specIdOrSlug)
     if (!spec) {
       throw new HostRouteError(404, `未找到对应的规格：${specIdOrSlug}`)
+    }
+    if (typeof expectedEtag === 'string' && expectedEtag && spec.etag && expectedEtag !== spec.etag) {
+      const err = new HostRouteError(409, '磁盘文件已被外部修改，请先处理冲突')
+      err.code = 'ETAG_CONFLICT'
+      err.details = {
+        code: 'ETAG_CONFLICT',
+        workItemId: spec.id,
+        relativePath: spec.relativePath,
+        expectedEtag,
+        diskEtag: spec.etag,
+        diskTitle: spec.title,
+        diskBody: spec.body,
+        diskState: spec.state,
+        diskClaimedBy: spec.claimedBy ?? null,
+      }
+      throw err
     }
     if (spec.state !== 'locked') {
       const err = new HostRouteError(409, `规格 ${spec.id} 当前为 ${spec.state}，必须先锁稿（locked）才能落盘执行切片。`)
@@ -672,142 +684,129 @@ export async function inspectSpecExecutionReadiness(workspaceRoot, specIdOrSlug)
   }
 }
 
-const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY)
+function buildPhytorySpecTicketsTransportOptions(ctx, config = {}) {
+  const mountPrefix = normalizeMountPrefix(config.mountPrefix)
+  const prefix = `${mountPrefix}${SPEC_TICKETS_ROUTE_BASE}`
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
 
-export function createPhytorySpecTicketsHandler(ctx, config = {}) {
-  const mountPrefix = typeof config.mountPrefix === 'string' && config.mountPrefix.startsWith('/')
-    ? config.mountPrefix.replace(/\/+$/, '')
-    : '/thoughtdag'
-  const prefix = `${mountPrefix}/api/phytory/spec-tickets`
-  const trusted = trustedHostSet(config.trustedHosts)
-
-  const handler = async function handlePhytorySpecTickets(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost')
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname
-      fence(req, trusted, { requireOriginForNonGet: true })
-
-      // POST /inspect-effort
-      if (req.method === 'POST' && subpath === '/inspect-effort') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const prepared = await prepareSpecFromEffort(workspace.path, {
+  const routes = [
+    {
+      path: '/inspect-effort',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory spec-tickets inspect effort',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        return prepareSpecFromEffort(workspacePath, {
           effortIdOrSlug: body.effortIdOrSlug ?? body.effortId ?? body.effortSlug,
           allowPartial: Boolean(body.allowPartial),
           prototypeExcerpts: body.prototypeExcerpts,
         })
-        return send(res, 200, prepared)
-      }
-
-      // POST /specs/draft
-      if (req.method === 'POST' && subpath === '/specs/draft') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await createDraftSpec(workspace.path, body)
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId)
-        return send(res, 201, { ...result, snapshot })
-      }
-
-      // POST /specs/:id/lock
-      const lockMatch = /^\/specs\/([^/]+)\/lock$/.exec(subpath)
-      if (req.method === 'POST' && lockMatch) {
-        const specId = decodeURIComponent(lockMatch[1])
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await confirmSpecVerificationSeamAndLock(workspace.path, specId, {
+      },
+    },
+    {
+      path: '/specs/draft',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory spec-tickets create draft',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const result = await createDraftSpec(workspacePath, body)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return hostJsonResponse({ ...result, snapshot }, 201)
+      },
+    },
+    {
+      path: '/specs/:id/lock',
+      methods: ['POST'],
+      label: 'phytory spec-tickets lock spec',
+      async handle({ params, readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const result = await confirmSpecVerificationSeamAndLock(workspacePath, params.id, {
           verificationSeam: body.verificationSeam,
           verificationNotes: body.verificationNotes,
           expectedEtag: body.expectedEtag,
         })
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId)
-        return send(res, 200, { ...result, snapshot })
-      }
-
-      // POST /specs/:id/tickets/preview
-      const previewMatch = /^\/specs\/([^/]+)\/tickets\/preview$/.exec(subpath)
-      if (req.method === 'POST' && previewMatch) {
-        const specId = decodeURIComponent(previewMatch[1])
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const quiz = await previewTicketsDraftQuiz(workspace.path, specId, {
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return { ...result, snapshot }
+      },
+    },
+    {
+      path: '/specs/:id/tickets/preview',
+      methods: ['POST'],
+      label: 'phytory spec-tickets preview quiz',
+      async handle({ params, readBody }) {
+        const body = await readBody()
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const quiz = await previewTicketsDraftQuiz(workspacePath, params.id, {
           planMode: body.planMode ?? 'vertical',
           slices: body.slices,
         })
-        return send(res, 200, { quiz })
-      }
-
-      // POST /specs/:id/tickets/commit
-      const commitMatch = /^\/specs\/([^/]+)\/tickets\/commit$/.exec(subpath)
-      if (req.method === 'POST' && commitMatch) {
-        const specId = decodeURIComponent(commitMatch[1])
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await commitTicketsTwoPhase(workspace.path, specId, {
+        return { quiz }
+      },
+    },
+    {
+      path: '/specs/:id/tickets/commit',
+      methods: ['POST'],
+      label: 'phytory spec-tickets commit slices',
+      async handle({ params, readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const result = await commitTicketsTwoPhase(workspacePath, params.id, {
           quizConfirmed: body.quizConfirmed === true,
           planMode: body.planMode ?? 'vertical',
           slices: body.slices,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
         })
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId)
-        return send(res, 201, { ...result, snapshot })
-      }
-
-      // GET /specs/:id/readiness
-      const readinessMatch = /^\/specs\/([^/]+)\/readiness$/.exec(subpath)
-      if (req.method === 'GET' && readinessMatch) {
-        const specId = decodeURIComponent(readinessMatch[1])
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const readiness = await inspectSpecExecutionReadiness(workspace.path, specId)
-        return send(res, 200, readiness)
-      }
-
-      fail(404, '未找到对应的规格与切片接口')
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
-          },
-          error.headers,
-        )
-      }
-      return send(res, 500, { error: '规格与切片编排服务处理失败' })
-    }
-  }
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return hostJsonResponse({ ...result, snapshot }, 201)
+      },
+    },
+    {
+      path: '/specs/:id/readiness',
+      methods: ['GET'],
+      label: 'phytory spec-tickets readiness',
+      async handle({ params, searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
+        return inspectSpecExecutionReadiness(workspacePath, params.id)
+      },
+    },
+  ]
 
   return {
-    handler,
+    hub,
+    prefix,
+    options: {
+      basePath: SPEC_TICKETS_ROUTE_BASE,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      maxBodyBytes: MAX_JSON_BODY,
+      notFoundMessage: '未找到对应的规格与切片接口',
+      onUnexpectedError: () => ({ status: 500, body: { error: '规格与切片编排服务处理失败' } }),
+      webServerLabel: 'phytory spec & tickets orchestration',
+    },
+  }
+}
+
+export function createPhytorySpecTicketsHandler(ctx, config = {}) {
+  const { prefix, options } = buildPhytorySpecTicketsTransportOptions(ctx, config)
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options)
+  return {
+    handler: nodeHandler,
+    fetchHandler,
     prefix,
     dispose() {},
   }
 }
 
 export function registerPhytorySpecTickets(ctx, config = {}) {
-  const webServer = safeService(ctx, 'webServer')
-  if (!webServer || typeof webServer.register !== 'function') {
-    return () => {}
-  }
-  const { handler, prefix, dispose } = createPhytorySpecTicketsHandler(ctx, config)
-  const mount = () => {
-    const unregister = webServer.register({ kind: 'prefix', path: prefix, handler })
-    return () => {
-      dispose()
-      if (typeof unregister === 'function') unregister()
-    }
-  }
-  if (typeof ctx?.effect === 'function') {
-    return ctx.effect(mount, 'phytory spec & tickets orchestration')
-  }
-  return mount()
+  const { hub, options } = buildPhytorySpecTicketsTransportOptions(ctx, config)
+  const mounted = hub.mountRouteModule(options)
+  return mounted.dispose
 }
 
 export { SPEC_TICKETS_API_BASE }

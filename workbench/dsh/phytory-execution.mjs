@@ -39,17 +39,12 @@ import {
 } from '../../packages/workbench-protocols/src/phytory-execution-contract.mjs';
 import {
   HostRouteError,
-  failHostRoute as fail,
-  fence,
-  readJsonBody as readHostJsonBody,
-  resolveWorkspace,
+  createDualTransportHandlers,
+  hostJsonResponse,
+  normalizeMountPrefix,
   safeService,
-  sendJson as send,
-  trustedHostSet,
-  validateWorkspaceId,
 } from './host-utils.mjs';
 import { runBrake1Guardrails } from './phytory-brake1.mjs';
-import { rebuildPhytoryIndex } from './phytory-index.mjs';
 import {
   acquireExecutionLease,
   heartbeatExecutionLease,
@@ -66,9 +61,11 @@ import {
   updateWorkItem,
   withSerialLock,
 } from './phytory-store.mjs';
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_JSON_BODY = 1024 * 1024;
+const EXECUTION_ROUTE_BASE = '/api/phytory/execution';
 const GIT_TIMEOUT_MS = 20_000;
 const GIT_COMMIT_ENV = {
   GIT_AUTHOR_NAME: 'Phytory Execution',
@@ -422,12 +419,39 @@ async function mergeNonGitSliceIntoWorkspace({
   });
 }
 
+function assertOptionalExecutionEtag(item, expectedEtag) {
+  if (typeof expectedEtag !== 'string' || !expectedEtag || !item?.etag || expectedEtag === item.etag) {
+    return;
+  }
+  const err = new HostRouteError(409, '磁盘文件已被外部修改，请先处理冲突');
+  err.code = 'ETAG_CONFLICT';
+  err.details = {
+    code: 'ETAG_CONFLICT',
+    workItemId: item.id,
+    relativePath: item.relativePath,
+    expectedEtag,
+    diskEtag: item.etag,
+    diskTitle: item.title,
+    diskBody: item.body,
+    diskState: item.state,
+    diskClaimedBy: item.claimedBy ?? null,
+  };
+  throw err;
+}
+
 /**
  * Roll back a non-Git merged slice using its pre-merge backup snapshot.
  */
-export async function rollbackNonGitSliceMerge(workspaceRoot, runId, sliceId) {
+export async function rollbackNonGitSliceMerge(workspaceRoot, runId, sliceId, options = {}) {
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot);
   return withSerialLock(`nongit-merge:${workspaceReal}`, async () => {
+    if (typeof options.expectedEtag === 'string' && options.expectedEtag) {
+      const truth = await scanPhytoryTruth(workspaceReal);
+      const slice = truth.workItems.find((w) => w.id === sliceId);
+      if (slice) {
+        assertOptionalExecutionEtag(slice, options.expectedEtag);
+      }
+    }
     const backupRelParts = ['.phytory', 'runtime', 'runs', runId, 'backups', sliceId];
     const manifestPath = join(workspaceReal, ...backupRelParts, 'manifest.json');
     if (!existsSync(manifestPath)) {
@@ -1045,6 +1069,7 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
   }
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot);
   const readiness = await inspectSpecExecutionReadiness(workspaceReal, specIdOrSlug);
+  assertOptionalExecutionEtag(readiness.spec, options.expectedEtag);
 
   if (readiness.spec.state !== 'locked') {
     throw new HostRouteError(409, `规格「${readiness.spec.title}」当前为 ${readiness.spec.state}，必须先锁定规格后才能启动 /implement-spec。`);
@@ -1146,6 +1171,7 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
   if (!slice) {
     throw new HostRouteError(404, `未找到执行切片：${sliceId}`);
   }
+  assertOptionalExecutionEtag(slice, options.expectedEtag);
   const parentSpec = truth.workItems.find(
     (w) => w.kind === 'spec' && (w.id === slice.parentId || w.slug === slice.parentSlug),
   ) ?? null;
@@ -1277,6 +1303,7 @@ export async function triggerUserOnlySliceSkill(workspaceRoot, runId, sliceId, o
   if (!slice) {
     throw new HostRouteError(404, `未找到工作项切片：${sliceId}`);
   }
+  assertOptionalExecutionEtag(slice, options.expectedEtag);
 
   sliceState.dispatchMode = 'top-level-fresh';
   sliceState.manualStartReady = false;
@@ -1363,6 +1390,7 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
   if (!slice) {
     throw new HostRouteError(404, `未找到工作项切片：${sliceId}`);
   }
+  assertOptionalExecutionEtag(slice, options.expectedEtag);
 
   if (action === 'top-level-session') {
     sliceState.dispatchMode = 'top-level-fresh';
@@ -1516,6 +1544,7 @@ export async function resumePausedSlice(workspaceRoot, runId, sliceId, options =
   if (!slice) {
     throw new HostRouteError(404, `未找到工作项切片：${sliceId}`);
   }
+  assertOptionalExecutionEtag(slice, options.expectedEtag);
 
   const cwd = run.track === 'git-worktree'
     ? (sliceState.worktreePath ? join(workspaceReal, sliceState.worktreePath) : workspaceReal)
@@ -1594,14 +1623,10 @@ export async function cleanupSpecExecutionRun(workspaceRoot, runId, options = {}
   return persistRunState(workspaceReal, run);
 }
 
-const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY);
-
-export function createPhytoryExecutionHandler(ctx, config = {}) {
-  const mountPrefix = typeof config.mountPrefix === 'string' && config.mountPrefix.startsWith('/')
-    ? config.mountPrefix.replace(/\/+$/, '')
-    : '/thoughtdag';
-  const prefix = `${mountPrefix}/api/phytory/execution`;
-  const trusted = trustedHostSet(config.trustedHosts);
+function buildPhytoryExecutionTransportOptions(ctx, config = {}) {
+  const mountPrefix = normalizeMountPrefix(config.mountPrefix);
+  const prefix = `${mountPrefix}${EXECUTION_ROUTE_BASE}`;
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config);
   const platform = config.platform ?? process.platform;
   const defaultExecutor = typeof config.sliceExecutor === 'function' ? config.sliceExecutor : undefined;
   const explicitDomainValidators = Array.isArray(config.domainValidators) ? config.domainValidators : [];
@@ -1621,71 +1646,66 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
   const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : undefined;
   const gitExecFn = typeof config.gitExecFn === 'function' ? config.gitExecFn : undefined;
 
-  const handler = async function handlePhytoryExecution(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost');
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname;
-      fence(req, trusted, { requireOriginForNonGet: true });
-
-      // GET /runs?workspaceId=...&specId=...&trackMode=...
-      if (req.method === 'GET' && subpath === '/runs') {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const specId = url.searchParams.get('specId') || null;
-        const requestedTrack = url.searchParams.get('trackMode') || 'auto';
-        const gitInfo = await getWorkspaceGitInfo(workspace.path, execFileFn ? { execFileFn } : undefined);
+  const routes = [
+    {
+      path: '/runs',
+      methods: ['GET'],
+      label: 'phytory execution list runs',
+      async handle({ searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'));
+        const specId = searchParams.get('specId') || null;
+        const requestedTrack = searchParams.get('trackMode') || 'auto';
+        const gitInfo = await getWorkspaceGitInfo(workspacePath, execFileFn ? { execFileFn } : undefined);
         const trackInfo = resolveExecutionTrack({
           isGitRepo: gitInfo.isGitRepo,
           requestedTrack: requestedTrack === 'git-worktree' && !gitInfo.isGitRepo ? 'auto' : requestedTrack,
           platform,
         });
-        const runs = await listExecutionRuns(workspace.path, { specIdOrSlug: specId });
-        return send(res, 200, {
-          runs,
-          trackInfo,
-        });
-      }
-
-      // GET /runs/:runId?workspaceId=...
-      const getRunMatch = /^\/runs\/([^/]+)$/.exec(subpath);
-      if (req.method === 'GET' && getRunMatch) {
-        const runId = decodeURIComponent(getRunMatch[1]);
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const run = await getExecutionRunState(workspace.path, runId);
-        return send(res, 200, { run, summary: summarizeSpecExecutionRun(run) });
-      }
-
-      // POST /spec/:specId/start
-      const specStartMatch = /^\/spec\/([^/]+)\/start$/.exec(subpath);
-      if (req.method === 'POST' && specStartMatch) {
-        const specId = decodeURIComponent(specStartMatch[1]);
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const run = await startSpecExecution(workspace.path, specId, {
+        const runs = await listExecutionRuns(workspacePath, { specIdOrSlug: specId });
+        return { runs, trackInfo };
+      },
+    },
+    {
+      path: '/runs/:runId',
+      methods: ['GET'],
+      label: 'phytory execution get run',
+      async handle({ params, searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'));
+        const run = await getExecutionRunState(workspacePath, params.runId);
+        return { run, summary: summarizeSpecExecutionRun(run) };
+      },
+    },
+    {
+      path: '/spec/:specId/start',
+      methods: ['POST'],
+      label: 'phytory execution start spec',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const run = await startSpecExecution(workspacePath, params.specId, {
           ctx,
           workspaceId,
           platform: body.platform ?? platform,
           trackMode: body.trackMode ?? 'auto',
           sliceIds: body.sliceIds,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
           gitExecFn,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 201, { run, summary: summarizeSpecExecutionRun(run), snapshot });
-      }
-
-      // POST /slice/:sliceId/start
-      const sliceStartMatch = /^\/slice\/([^/]+)\/start$/.exec(subpath);
-      if (req.method === 'POST' && sliceStartMatch) {
-        const sliceId = decodeURIComponent(sliceStartMatch[1]);
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const run = await startSingleSliceExecution(workspace.path, sliceId, {
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return hostJsonResponse({ run, summary: summarizeSpecExecutionRun(run), snapshot }, 201);
+      },
+    },
+    {
+      path: '/slice/:sliceId/start',
+      methods: ['POST'],
+      label: 'phytory execution start slice',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const run = await startSingleSliceExecution(workspacePath, params.sliceId, {
           ctx,
           workspaceId,
           platform: body.platform ?? platform,
@@ -1693,144 +1713,140 @@ export function createPhytoryExecutionHandler(ctx, config = {}) {
           branchMode: body.branchMode ?? 'current',
           boundSkill: body.boundSkill,
           userConfirmed: body.userConfirmed === true,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
           gitExecFn,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 201, { run, summary: summarizeSpecExecutionRun(run), snapshot });
-      }
-
-      // POST /runs/:runId/slices/:sliceId/trigger-user-skill
-      const triggerSkillMatch = /^\/runs\/([^/]+)\/slices\/([^/]+)\/trigger-user-skill$/.exec(subpath);
-      if (req.method === 'POST' && triggerSkillMatch) {
-        const runId = decodeURIComponent(triggerSkillMatch[1]);
-        const sliceId = decodeURIComponent(triggerSkillMatch[2]);
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const run = await triggerUserOnlySliceSkill(workspace.path, runId, sliceId, {
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return hostJsonResponse({ run, summary: summarizeSpecExecutionRun(run), snapshot }, 201);
+      },
+    },
+    {
+      path: '/runs/:runId/slices/:sliceId/trigger-user-skill',
+      methods: ['POST'],
+      label: 'phytory execution trigger user skill',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const run = await triggerUserOnlySliceSkill(workspacePath, params.runId, params.sliceId, {
           ctx,
           userConfirmed: body.userConfirmed === true,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
           gitExecFn,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 200, { run, summary: summarizeSpecExecutionRun(run), snapshot });
-      }
-
-      // POST /runs/:runId/slices/:sliceId/resolve-conflict
-      const resolveConflictMatch = /^\/runs\/([^/]+)\/slices\/([^/]+)\/resolve-conflict$/.exec(subpath);
-      if (req.method === 'POST' && resolveConflictMatch) {
-        const runId = decodeURIComponent(resolveConflictMatch[1]);
-        const sliceId = decodeURIComponent(resolveConflictMatch[2]);
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const run = await resolveSliceConflict(workspace.path, runId, sliceId, {
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return { run, summary: summarizeSpecExecutionRun(run), snapshot };
+      },
+    },
+    {
+      path: '/runs/:runId/slices/:sliceId/resolve-conflict',
+      methods: ['POST'],
+      label: 'phytory execution resolve conflict',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const run = await resolveSliceConflict(workspacePath, params.runId, params.sliceId, {
           ctx,
           action: body.action,
           codeChecks: body.codeChecks,
           researchChecks: body.researchChecks,
           declaredOutputs: body.declaredOutputs,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
           gitExecFn,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 200, { run, summary: summarizeSpecExecutionRun(run), snapshot });
-      }
-
-      // POST /runs/:runId/slices/:sliceId/resume
-      const resumeMatch = /^\/runs\/([^/]+)\/slices\/([^/]+)\/resume$/.exec(subpath);
-      if (req.method === 'POST' && resumeMatch) {
-        const runId = decodeURIComponent(resumeMatch[1]);
-        const sliceId = decodeURIComponent(resumeMatch[2]);
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const run = await resumePausedSlice(workspace.path, runId, sliceId, {
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return { run, summary: summarizeSpecExecutionRun(run), snapshot };
+      },
+    },
+    {
+      path: '/runs/:runId/slices/:sliceId/resume',
+      methods: ['POST'],
+      label: 'phytory execution resume slice',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const run = await resumePausedSlice(workspacePath, params.runId, params.sliceId, {
           ctx,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
           gitExecFn,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 200, { run, summary: summarizeSpecExecutionRun(run), snapshot });
-      }
-
-      // POST /runs/:runId/slices/:sliceId/rollback
-      const rollbackMatch = /^\/runs\/([^/]+)\/slices\/([^/]+)\/rollback$/.exec(subpath);
-      if (req.method === 'POST' && rollbackMatch) {
-        const runId = decodeURIComponent(rollbackMatch[1]);
-        const sliceId = decodeURIComponent(rollbackMatch[2]);
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const result = await rollbackNonGitSliceMerge(workspace.path, runId, sliceId);
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 200, { ...result, snapshot });
-      }
-
-      // POST /runs/:runId/cleanup
-      const cleanupMatch = /^\/runs\/([^/]+)\/cleanup$/.exec(subpath);
-      if (req.method === 'POST' && cleanupMatch) {
-        const runId = decodeURIComponent(cleanupMatch[1]);
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const run = await cleanupSpecExecutionRun(workspace.path, runId, { execFileFn, gitExecFn });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 200, { run, snapshot });
-      }
-
-      fail(404, '未找到对应的双轨执行接口');
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
-          },
-          error.headers,
-        );
-      }
-      return send(res, 500, { error: error instanceof Error ? error.message : '双轨执行编排服务处理失败' });
-    }
-  };
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return { run, summary: summarizeSpecExecutionRun(run), snapshot };
+      },
+    },
+    {
+      path: '/runs/:runId/slices/:sliceId/rollback',
+      methods: ['POST'],
+      label: 'phytory execution rollback slice',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const result = await rollbackNonGitSliceMerge(workspacePath, params.runId, params.sliceId, {
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
+        });
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return { ...result, snapshot };
+      },
+    },
+    {
+      path: '/runs/:runId/cleanup',
+      methods: ['POST'],
+      label: 'phytory execution cleanup run',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const run = await cleanupSpecExecutionRun(workspacePath, params.runId, { execFileFn, gitExecFn });
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return { run, snapshot };
+      },
+    },
+  ];
 
   return {
-    handler,
+    hub,
+    prefix,
+    options: {
+      basePath: EXECUTION_ROUTE_BASE,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      maxBodyBytes: MAX_JSON_BODY,
+      notFoundMessage: '未找到对应的双轨执行接口',
+      onUnexpectedError: (error) => ({
+        status: 500,
+        body: { error: error instanceof Error ? error.message : '双轨执行编排服务处理失败' },
+      }),
+      webServerLabel: 'phytory dual-track execution orchestrator',
+    },
+  };
+}
+
+export function createPhytoryExecutionHandler(ctx, config = {}) {
+  const { prefix, options } = buildPhytoryExecutionTransportOptions(ctx, config);
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options);
+  return {
+    handler: nodeHandler,
+    fetchHandler,
     prefix,
     dispose() {},
   };
 }
 
 export function registerPhytoryExecution(ctx, config = {}) {
-  const webServer = safeService(ctx, 'webServer');
-  if (!webServer || typeof webServer.register !== 'function') {
-    return () => {};
-  }
-  const { handler, prefix, dispose } = createPhytoryExecutionHandler(ctx, config);
-  const mount = () => {
-    const unregister = webServer.register({ kind: 'prefix', path: prefix, handler });
-    return () => {
-      dispose();
-      if (typeof unregister === 'function') unregister();
-    };
-  };
-  if (typeof ctx?.effect === 'function') {
-    return ctx.effect(mount, 'phytory dual-track execution orchestrator');
-  }
-  return mount();
+  const { hub, options } = buildPhytoryExecutionTransportOptions(ctx, config);
+  const mounted = hub.mountRouteModule(options);
+  return mounted.dispose;
 }
 
 export { EXECUTION_API_BASE };

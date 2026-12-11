@@ -12,7 +12,7 @@ import {
 } from '../lib/provenance-types.ts';
 import { buildSourceHighlightFromExcerpt, readSourceExcerptProvenance } from '../lib/research-excerpt.ts';
 import type { ResearchMaterialSnapshot } from '../lib/research-material-snapshot.ts';
-import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
+import type { ResearchSubmissionSnapshot } from '../lib/structured-research/index.ts';
 import { useWorkbench } from '../store.ts';
 
 /** Focus and select an upstream canvas node from the provenance panel. */

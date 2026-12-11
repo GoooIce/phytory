@@ -11,7 +11,7 @@ import {
   formatSourceExcerptAnchorLabel,
   readSourceExcerptProvenance,
 } from '../research-excerpt.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 
 const MATERIALS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -82,7 +82,7 @@ beforeEach(() => {
     projectId: 'p-reader-base',
     projectName: '阅读器底座测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-reader',
@@ -326,7 +326,7 @@ test('SSR UI contracts: light summary cards, single-instance Source Reader drawe
           source: 'project',
           projectId: 'p-ssr',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
         });
         const wrap = (el: React.ReactElement) => renderToString(React.createElement(ReactFlowProvider, null, el));
 

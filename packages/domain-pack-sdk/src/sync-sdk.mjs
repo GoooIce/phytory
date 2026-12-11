@@ -25,6 +25,11 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
+  DEFAULT_MCP_RUNTIME_REL_PATH,
+  DEFAULT_VENDOR_SDK_REL_DIR,
+  renderSdkMcpRuntimeDevStub,
+} from './packager.mjs';
+import {
   comparePosixCodePoint,
   sha256Hex,
 } from './zip-writer.mjs';
@@ -32,11 +37,13 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 export const DEFAULT_BASE_ROOT = resolve(__dirname, '../../..');
-export const DEFAULT_VENDOR_REL_DIR = 'vendor/phytory-pack-sdk';
+export const DEFAULT_VENDOR_REL_DIR = DEFAULT_VENDOR_SDK_REL_DIR;
 
 const SNAPSHOT_VERBATIM_SOURCES = Object.freeze([
   { target: 'frontmatter.mjs', sourceRel: 'packages/workbench-protocols/src/frontmatter.mjs' },
+  { target: 'domain-mode-contract.mjs', sourceRel: 'packages/workbench-protocols/src/domain-mode-contract.mjs' },
   { target: 'confined-asset-contract.mjs', sourceRel: 'packages/workbench-protocols/src/confined-asset-contract.mjs' },
+  { target: 'semver-contract.mjs', sourceRel: 'apps/desktop/src/domain-packs/semver-contract.mjs' },
   { target: 'zip-archive.mjs', sourceRel: 'apps/desktop/src/domain-packs/zip-archive.mjs' },
   { target: 'zip-writer.mjs', sourceRel: 'packages/domain-pack-sdk/src/zip-writer.mjs' },
   { target: 'packager.mjs', sourceRel: 'packages/domain-pack-sdk/src/packager.mjs' },
@@ -48,7 +55,7 @@ const SNAPSHOT_VERBATIM_SOURCES = Object.freeze([
   { target: 'index.mjs', sourceRel: 'packages/domain-pack-sdk/src/index.mjs' },
 ]);
 
-export const DEFAULT_MCP_RUNTIME_REL_PATH = 'src/mcp/mcp-stdio-runtime.mjs';
+export { DEFAULT_MCP_RUNTIME_REL_PATH, renderSdkMcpRuntimeDevStub };
 
 function formatFrozenArray(values) {
   return `Object.freeze(${JSON.stringify([...values], null, 2)})`;
@@ -67,56 +74,59 @@ function formatFrozenSymbolMap(map) {
 }
 
 /**
- * Deterministically render a zero-import vendored `reserved-symbols.mjs` snapshot
- * derived directly from MIT Base's live `reserved-symbols.mjs` exports.
+ * Deterministically render a zero-import vendored `phytory-skills-catalog.mjs`
+ * data snapshot so verbatim `domain-mode-contract.mjs` works identically offline
+ * inside `vendor/phytory-pack-sdk/` with zero external dependencies (ADR-0024).
  */
-export function renderVendoredReservedSymbolsModule(liveSymbols) {
+export function renderVendoredPhytorySkillsCatalogModule(liveSymbols) {
   return `/**
- * Frozen MIT Base reserved-symbol snapshot generated deterministically by
- * \`packages/domain-pack-sdk/src/sync-sdk.mjs\` (ADR-0024).
+ * Frozen MIT Base reserved-skill catalog snapshot generated deterministically by
+ * \`packages/domain-pack-sdk/src/sync-sdk.mjs\` (ADR-0008 / ADR-0024).
  *
- * Do not edit manually; re-run sync-sdk.mjs from MIT Base when base symbols change.
+ * Do not edit manually; re-run sync-sdk.mjs from MIT Base when base skills change.
  */
 
-export const BASE_RESERVED_SYMBOLS = ${formatFrozenSymbolMap(liveSymbols.BASE_RESERVED_SYMBOLS)};
-
-export const BASE_PHYTORY_SLASH_COMMANDS = BASE_RESERVED_SYMBOLS.slashCommands;
+export const BASE_PHYTORY_SLASH_COMMANDS = ${formatFrozenArray(liveSymbols.BASE_PHYTORY_SLASH_COMMANDS)};
 
 export const RETIRED_SKILL_NAMES = ${formatFrozenArray(liveSymbols.RETIRED_SKILL_NAMES)};
 
 export const EXCLUDED_UPSTREAM_MISC_SKILLS = ${formatFrozenArray(liveSymbols.EXCLUDED_UPSTREAM_MISC_SKILLS)};
+`;
+}
 
-export const RESERVED_COMPANION_SKILLS = ${formatFrozenArray(liveSymbols.RESERVED_COMPANION_SKILLS)};
+/**
+ * Deterministically render a vendored `reserved-symbols.mjs` snapshot derived
+ * directly from MIT Base's authoritative reserved catalog (ADR-0008 / ADR-0024).
+ */
+export function renderVendoredReservedSymbolsModule(liveSymbols) {
+  return `/**
+ * Frozen MIT Base reserved-symbol snapshot generated deterministically by
+ * \`packages/domain-pack-sdk/src/sync-sdk.mjs\` (ADR-0008 / ADR-0024).
+ *
+ * Do not edit manually; re-run sync-sdk.mjs from MIT Base when base symbols change.
+ */
+import {
+  formatMcpPublicToolName,
+  getReservedSkillNameReason,
+} from './domain-mode-contract.mjs';
+import {
+  BASE_PHYTORY_SLASH_COMMANDS,
+  EXCLUDED_UPSTREAM_MISC_SKILLS,
+  RETIRED_SKILL_NAMES,
+} from './phytory-skills-catalog.mjs';
 
-const BASE_SLASH_SET = new Set(BASE_RESERVED_SYMBOLS.slashCommands);
-const RETIRED_SKILL_SET = new Set(RETIRED_SKILL_NAMES);
-const EXCLUDED_MISC_SKILL_SET = new Set(EXCLUDED_UPSTREAM_MISC_SKILLS);
-const COMPANION_SKILL_SET = new Set(RESERVED_COMPANION_SKILLS);
+export const BASE_RESERVED_SYMBOLS = ${formatFrozenSymbolMap(liveSymbols.BASE_RESERVED_SYMBOLS)};
+
+export {
+  BASE_PHYTORY_SLASH_COMMANDS,
+  EXCLUDED_UPSTREAM_MISC_SKILLS,
+  RETIRED_SKILL_NAMES,
+  getReservedSkillNameReason,
+};
 
 export const RESERVED_BASE_SKILL_NAMES = ${formatFrozenArray(liveSymbols.RESERVED_BASE_SKILL_NAMES)};
 
 export const RESERVED_BASE_SKILLS = Object.freeze(new Set(RESERVED_BASE_SKILL_NAMES));
-
-export function getReservedSkillNameReason(rawName) {
-  const name = typeof rawName === 'string' ? rawName.trim().toLowerCase() : '';
-  if (!name) return 'Skill name is empty';
-  if (BASE_SLASH_SET.has(name)) {
-    return \`Skill "\${name}" collides with a reserved base Phytory skill\`;
-  }
-  if (name.startsWith('ask-')) {
-    return \`Skill "\${name}" uses reserved "ask-*" router namespace\`;
-  }
-  if (RETIRED_SKILL_SET.has(name)) {
-    return \`Skill "\${name}" collides with a retired Phytory skill name\`;
-  }
-  if (EXCLUDED_MISC_SKILL_SET.has(name)) {
-    return \`Skill "\${name}" collides with an excluded reserved skill name\`;
-  }
-  if (COMPANION_SKILL_SET.has(name)) {
-    return \`Skill "\${name}" collides with a reserved host companion skill namespace\`;
-  }
-  return null;
-}
 
 export function isReservedBaseSkillName(rawName) {
   return getReservedSkillNameReason(rawName) !== null;
@@ -251,7 +261,7 @@ function extractDeclaredSymbols(manifest, { skills = null } = {}) {
       if (Array.isArray(srv.declaredTools)) {
         for (const t of srv.declaredTools) {
           if (isPlainObject(t) && typeof t.name === 'string' && t.name.trim()) {
-            tools.add(\`mcp__\${serverName}__\${t.name.trim()}\`);
+            tools.add(formatMcpPublicToolName(serverName, t.name.trim()));
           }
         }
       }
@@ -328,6 +338,8 @@ export async function buildVendoredSdkSnapshot({ baseRoot = DEFAULT_BASE_ROOT } 
     throw new Error(`Missing MIT Base reserved-symbols module: ${liveReservedPath}`);
   }
   const liveReservedMod = await import(pathToFileURL(liveReservedPath).href);
+  const skillsCatalogSource = renderVendoredPhytorySkillsCatalogModule(liveReservedMod);
+  files.set('phytory-skills-catalog.mjs', Buffer.from(skillsCatalogSource, 'utf8'));
   const reservedSource = renderVendoredReservedSymbolsModule(liveReservedMod);
   files.set('reserved-symbols.mjs', Buffer.from(reservedSource, 'utf8'));
 
@@ -464,7 +476,11 @@ export async function syncVendoredSdk({
       }
     }
     await mkdir(dirname(runtimeDest), { recursive: true });
-    await writeFile(runtimeDest, snapshot.files.get('mcp-stdio-runtime.mjs'));
+    const stubBuf = Buffer.from(
+      renderSdkMcpRuntimeDevStub({ vendorRelDir, mcpRuntimeRelPath: runtimeTargetRel }),
+      'utf8',
+    );
+    await writeFile(runtimeDest, stubBuf);
     syncedMcpRuntimePath = runtimeTargetRel;
   }
 
@@ -574,12 +590,15 @@ export async function checkVendoredSdk({
         : null;
   if (runtimeTargetRel) {
     const runtimeDest = join(absTarget, runtimeTargetRel);
-    const expectedRuntimeBuf = snapshot.files.get('mcp-stdio-runtime.mjs');
+    const expectedRuntimeBuf = Buffer.from(
+      renderSdkMcpRuntimeDevStub({ vendorRelDir, mcpRuntimeRelPath: runtimeTargetRel }),
+      'utf8',
+    );
     if (!existsSync(runtimeDest)) {
       drift.push({
         kind: 'missing',
         path: runtimeTargetRel,
-        message: `Missing synced sibling MCP runtime: ${runtimeTargetRel}`,
+        message: `Missing synced sibling MCP runtime dev stub: ${runtimeTargetRel}`,
       });
     } else {
       const rLst = await lstat(runtimeDest);
@@ -587,7 +606,7 @@ export async function checkVendoredSdk({
         drift.push({
           kind: 'symlink',
           path: runtimeTargetRel,
-          message: `Sibling MCP runtime must be a regular file: ${runtimeTargetRel}`,
+          message: `Sibling MCP runtime dev stub must be a regular file: ${runtimeTargetRel}`,
         });
       } else {
         const actualRuntimeBuf = await readFile(runtimeDest);
@@ -595,7 +614,7 @@ export async function checkVendoredSdk({
           drift.push({
             kind: 'modified',
             path: runtimeTargetRel,
-            message: `Byte drift detected in ${runtimeTargetRel} (expected sha256=${sha256Hex(expectedRuntimeBuf).slice(0, 12)}, got ${sha256Hex(actualRuntimeBuf).slice(0, 12)})`,
+            message: `Byte drift detected in ${runtimeTargetRel} (expected canonical 1-line dev stub sha256=${sha256Hex(expectedRuntimeBuf).slice(0, 12)}, got ${sha256Hex(actualRuntimeBuf).slice(0, 12)})`,
           });
         }
       }

@@ -1,4 +1,17 @@
-import { composeQuestion, type ResearchMode, type ResearchEntity, type ResearchCondition, type ResearchDirection } from './research.ts';
+import {
+  DEFAULT_RESEARCH_LIMITS,
+  composeQuestion,
+  researchIdentityIssues,
+  researchRevisionShape,
+  validateResearchGoal,
+  verificationContext,
+  type ResearchCondition,
+  type ResearchDirection,
+  type ResearchEntity,
+  type ResearchGoal,
+  type ResearchMode,
+  type ResearchRevision,
+} from './structured-research/index.ts';
 import {
   CONFIRMED_QUEUED_REDACTION_EDIT_LOCK_ERROR,
   isConfirmedQueuedRedactionDraftLocked,
@@ -9,9 +22,6 @@ export type { CanvasDraftSource } from './execution-context.ts';
 import { decodeGraph, isCompletedThoughtNode, isContentKind, isContextEdge, resolveEdgeContextPassMode, type ContextPassMode, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
 import { buildCanvasContextTopology } from './canvas-context-topology.ts';
 import { hypothesisScopeReconciliation } from './hypothesis-goal-scope.ts';
-import { researchIdentityIssues } from './research-identity.ts';
-import { DEFAULT_RESEARCH_LIMITS, validateResearchGoal, type ResearchGoal } from './research-task.ts';
-import { researchRevisionShape, verificationContext, type ResearchRevision } from './research-revision.ts';
 import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
 
 export type CanvasDraftOrigin = 'thought' | 'branch' | 'fan-in' | 'panel-revision' | 'replay';

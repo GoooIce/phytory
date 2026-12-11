@@ -46,17 +46,12 @@ import {
 import { slugifyWorkItemTitle } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import {
   HostRouteError,
-  failHostRoute as fail,
-  fence,
-  readJsonBody as readHostJsonBody,
-  resolveWorkspace,
+  createDualTransportHandlers,
+  hostJsonResponse,
+  normalizeMountPrefix,
   safeService,
-  sendJson as send,
-  trustedHostSet,
-  validateWorkspaceId,
 } from './host-utils.mjs';
 import { cleanupSpecExecutionRun, getExecutionRunState, listExecutionRuns } from './phytory-execution.mjs';
-import { rebuildPhytoryIndex } from './phytory-index.mjs';
 import {
   assertSafeWorkspacePath,
   atomicWriteText,
@@ -67,9 +62,11 @@ import {
   updateWorkItem,
   withSerialLock,
 } from './phytory-store.mjs';
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_JSON_BODY = 1024 * 1024;
+const REVIEW_DELIVERY_ROUTE_BASE = '/api/phytory/review-delivery';
 const GIT_TIMEOUT_MS = 20_000;
 const GIT_COMMIT_ENV = {
   GIT_AUTHOR_NAME: 'Phytory Delivery',
@@ -923,9 +920,12 @@ export async function completeBrake3Signoff(workspaceRoot, options = {}) {
 
 /**
  * dsh tool definition for `emit_delivery_brief` (`delivery-brief/1`).
- * Validates the payload strictly and atomically persists `.phytory/artifacts/deliveries/<slug>.md`.
+ * Validates the payload strictly, atomically persists `.phytory/artifacts/deliveries/<slug>.md`,
+ * and propagates the mutation through the shared `.phytory/` workspace truth hub so
+ * `.phytory/runtime/index.sqlite` and active SSE subscribers update immediately.
  */
-export function buildDeliveryBriefTool({ resolveWorkspaceRoot } = {}) {
+export function buildDeliveryBriefTool({ resolveWorkspaceRoot, ctx = null, hub = null, config = {} } = {}) {
+  const activeHub = hub ?? (ctx ? getOrCreatePhytoryWorkspaceHub(ctx, config) : null);
   return {
     name: DELIVERY_BRIEF_TOOL_NAME,
     description: [
@@ -1036,10 +1036,30 @@ export function buildDeliveryBriefTool({ resolveWorkspaceRoot } = {}) {
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, context) {
-      const wsRoot = typeof resolveWorkspaceRoot === 'function'
-        ? resolveWorkspaceRoot(context)
-        : (typeof context?.cwd === 'string' && context.cwd.trim() ? context.cwd.trim() : process.cwd());
+      let wsRoot;
+      let resolvedWorkspaceId = typeof context?.workspaceId === 'string' && context.workspaceId.trim()
+        ? context.workspaceId.trim()
+        : null;
+      if (typeof resolveWorkspaceRoot === 'function') {
+        wsRoot = resolveWorkspaceRoot(context);
+      } else if (activeHub) {
+        const resolved = activeHub.resolveToolWorkspace({
+          workspaceId: resolvedWorkspaceId,
+          cwd: context?.cwd,
+          defaultCwd: config?.defaultCwd ?? process.cwd(),
+          allowUnregisteredPath: true,
+        });
+        wsRoot = resolved.workspacePath;
+        resolvedWorkspaceId = resolved.workspaceId;
+      } else {
+        wsRoot = typeof context?.cwd === 'string' && context.cwd.trim() ? context.cwd.trim() : process.cwd();
+      }
       const persisted = await emitDeliveryBrief(wsRoot, args);
+      const notifyHub = activeHub ?? getOrCreatePhytoryWorkspaceHub(null);
+      await notifyHub.notifyMutationByPath(wsRoot, {
+        workspaceId: resolvedWorkspaceId,
+        reclaimLeases: false,
+      });
       return {
         ...persisted.payload,
         artifactPath: persisted.relativePath,
@@ -1049,46 +1069,42 @@ export function buildDeliveryBriefTool({ resolveWorkspaceRoot } = {}) {
   };
 }
 
-const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY);
+function buildPhytoryReviewDeliveryTransportOptions(ctx, config = {}) {
+  const mountPrefix = normalizeMountPrefix(config.mountPrefix);
+  const prefix = `${mountPrefix}${REVIEW_DELIVERY_ROUTE_BASE}`;
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config);
 
-export function createPhytoryReviewDeliveryHandler(ctx, config = {}) {
-  const mountPrefix = typeof config.mountPrefix === 'string' && config.mountPrefix.startsWith('/')
-    ? config.mountPrefix.replace(/\/+$/, '')
-    : '/thoughtdag';
-  const prefix = `${mountPrefix}/api/phytory/review-delivery`;
-  const trusted = trustedHostSet(config.trustedHosts);
-
-  const handler = async function handlePhytoryReviewDelivery(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost');
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname;
-      fence(req, trusted, { requireOriginForNonGet: true });
-
-      // GET /status?workspaceId=...&runId=...&targetId=...
-      if (req.method === 'GET' && subpath === '/status') {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const runId = url.searchParams.get('runId') || null;
-        const targetId = url.searchParams.get('targetId') || null;
-        const reviews = await listBrake2Reviews(workspace.path, { runId, targetId });
-        const briefs = await listDeliveryBriefs(workspace.path, { targetId });
-        const gitInfo = await getWorkspaceGitInfo(workspace.path);
-        const currentBranch = gitInfo.isGitRepo ? await getCurrentGitBranch(workspace.path) : null;
-        return send(res, 200, {
+  const routes = [
+    {
+      path: '/status',
+      methods: ['GET'],
+      label: 'phytory review-delivery status',
+      async handle({ searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'));
+        const runId = searchParams.get('runId') || null;
+        const targetId = searchParams.get('targetId') || null;
+        const reviews = await listBrake2Reviews(workspacePath, { runId, targetId });
+        const briefs = await listDeliveryBriefs(workspacePath, { targetId });
+        const gitInfo = await getWorkspaceGitInfo(workspacePath);
+        const currentBranch = gitInfo.isGitRepo ? await getCurrentGitBranch(workspacePath) : null;
+        return {
           reviews,
           latestReview: reviews[0] ?? null,
           briefs,
           latestBrief: briefs[0] ?? null,
           git: { isGitRepo: gitInfo.isGitRepo, currentBranch },
-        });
-      }
-
-      // POST /brake2/run
-      if (req.method === 'POST' && subpath === '/brake2/run') {
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const result = await runBrake2DualAxisReview(workspace.path, {
+        };
+      },
+    },
+    {
+      path: '/brake2/run',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory review-delivery brake2 run',
+      async handle({ readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const result = await runBrake2DualAxisReview(workspacePath, {
           runId: body.runId,
           targetKind: body.targetKind,
           targetId: body.targetId,
@@ -1103,16 +1119,19 @@ export function createPhytoryReviewDeliveryHandler(ctx, config = {}) {
           repairRunner: config.repairRunner,
           paperReviewer: config.paperReviewer,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 200, { ...result, snapshot });
-      }
-
-      // POST /brake2/resume
-      if (req.method === 'POST' && subpath === '/brake2/resume') {
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const result = await resumeFusedBrake2Review(workspace.path, {
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return { ...result, snapshot };
+      },
+    },
+    {
+      path: '/brake2/resume',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory review-delivery brake2 resume',
+      async handle({ readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const result = await resumeFusedBrake2Review(workspacePath, {
           reviewId: body.reviewId,
           runId: body.runId,
           targetKind: body.targetKind,
@@ -1125,47 +1144,55 @@ export function createPhytoryReviewDeliveryHandler(ctx, config = {}) {
           repairRunner: config.repairRunner,
           paperReviewer: config.paperReviewer,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 200, { ...result, snapshot });
-      }
-
-      // POST /brief/emit (manual `/pr` refresh or explicit structured emission)
-      if (req.method === 'POST' && subpath === '/brief/emit') {
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const brief = await emitDeliveryBrief(workspace.path, body.payload, {
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return { ...result, snapshot };
+      },
+    },
+    {
+      path: '/brief/emit',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory review-delivery emit brief',
+      async handle({ readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const brief = await emitDeliveryBrief(workspacePath, body.payload, {
           signedOff: body.signedOff === true,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 201, { brief, snapshot });
-      }
-
-      // GET /briefs?workspaceId=...&targetId=...
-      if (req.method === 'GET' && subpath === '/briefs') {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const targetId = url.searchParams.get('targetId') || null;
-        const briefs = await listDeliveryBriefs(workspace.path, { targetId });
-        return send(res, 200, { briefs });
-      }
-
-      // GET /briefs/:slug?workspaceId=...
-      const getBriefMatch = /^\/briefs\/([^/]+)$/.exec(subpath);
-      if (req.method === 'GET' && getBriefMatch) {
-        const slug = decodeURIComponent(getBriefMatch[1]);
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const brief = await readDeliveryBrief(workspace.path, slug);
-        return send(res, 200, { brief });
-      }
-
-      // POST /brake3/signoff
-      if (req.method === 'POST' && subpath === '/brake3/signoff') {
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const result = await completeBrake3Signoff(workspace.path, {
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return hostJsonResponse({ brief, snapshot }, 201);
+      },
+    },
+    {
+      path: '/briefs',
+      methods: ['GET'],
+      label: 'phytory review-delivery list briefs',
+      async handle({ searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'));
+        const targetId = searchParams.get('targetId') || null;
+        const briefs = await listDeliveryBriefs(workspacePath, { targetId });
+        return { briefs };
+      },
+    },
+    {
+      path: '/briefs/:slug',
+      methods: ['GET'],
+      label: 'phytory review-delivery get brief',
+      async handle({ params, searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'));
+        const brief = await readDeliveryBrief(workspacePath, params.slug);
+        return { brief };
+      },
+    },
+    {
+      path: '/brake3/signoff',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory review-delivery brake3 signoff',
+      async handle({ readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const result = await completeBrake3Signoff(workspacePath, {
           slug: body.slug,
           runId: body.runId,
           targetKind: body.targetKind,
@@ -1175,52 +1202,49 @@ export function createPhytoryReviewDeliveryHandler(ctx, config = {}) {
           baseBranch: body.baseBranch,
           sourceBranch: body.sourceBranch,
         });
-        const snapshot = await rebuildPhytoryIndex(workspace.path, workspaceId);
-        return send(res, 200, { ...result, snapshot });
-      }
-
-      fail(404, '未找到对应的刹车 2/3 复核与交付接口');
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
-          },
-          error.headers,
-        );
-      }
-      return send(res, 500, {
-        error: error instanceof Error ? error.message : '复核与交付服务处理失败',
-      });
-    }
-  };
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return { ...result, snapshot };
+      },
+    },
+  ];
 
   return {
-    handler,
+    hub,
+    prefix,
+    options: {
+      basePath: REVIEW_DELIVERY_ROUTE_BASE,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      maxBodyBytes: MAX_JSON_BODY,
+      notFoundMessage: '未找到对应的刹车 2/3 复核与交付接口',
+      onUnexpectedError: (error) => ({
+        status: 500,
+        body: { error: error instanceof Error ? error.message : '复核与交付服务处理失败' },
+      }),
+      webServerLabel: 'phytory review & delivery orchestrator',
+    },
+  };
+}
+
+export function createPhytoryReviewDeliveryHandler(ctx, config = {}) {
+  const { prefix, options } = buildPhytoryReviewDeliveryTransportOptions(ctx, config);
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options);
+  return {
+    handler: nodeHandler,
+    fetchHandler,
     prefix,
     dispose() {},
   };
 }
 
 export function registerPhytoryReviewDelivery(ctx, config = {}) {
+  const { hub, options } = buildPhytoryReviewDeliveryTransportOptions(ctx, config);
   const disposers = [];
 
   const tools = safeService(ctx, 'tools');
   if (tools && typeof tools.register === 'function') {
-    const resolveWorkspaceRoot = (context) => {
-      if (typeof context?.cwd === 'string' && context.cwd.trim()) return context.cwd.trim();
-      const workingDir = safeService(ctx, 'workingDirectory');
-      if (typeof workingDir?.defaultDirectory === 'string' && workingDir.defaultDirectory.trim()) {
-        return workingDir.defaultDirectory.trim();
-      }
-      if (typeof config?.defaultCwd === 'string' && config.defaultCwd.trim()) return config.defaultCwd.trim();
-      return process.cwd();
-    };
-    const toolDef = buildDeliveryBriefTool({ resolveWorkspaceRoot });
+    const toolDef = buildDeliveryBriefTool({ ctx, hub, config });
     const mountTool = () => {
       const disposeTool = tools.register(toolDef);
       return () => {
@@ -1230,20 +1254,8 @@ export function registerPhytoryReviewDelivery(ctx, config = {}) {
     disposers.push(typeof ctx?.effect === 'function' ? ctx.effect(mountTool, 'phytory delivery brief tool') : mountTool());
   }
 
-  const webServer = safeService(ctx, 'webServer');
-  if (webServer && typeof webServer.register === 'function') {
-    const { handler, prefix, dispose } = createPhytoryReviewDeliveryHandler(ctx, config);
-    const mountHttp = () => {
-      const unregister = webServer.register({ kind: 'prefix', path: prefix, handler });
-      return () => {
-        dispose();
-        if (typeof unregister === 'function') unregister();
-      };
-    };
-    disposers.push(
-      typeof ctx?.effect === 'function' ? ctx.effect(mountHttp, 'phytory review & delivery orchestrator') : mountHttp(),
-    );
-  }
+  const mounted = hub.mountRouteModule(options);
+  disposers.push(mounted.dispose);
 
   return () => {
     for (const d of disposers.reverse()) {

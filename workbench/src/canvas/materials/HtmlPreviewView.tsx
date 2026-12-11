@@ -34,7 +34,7 @@ import type {
 } from '../../lib/materials/types.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';
-import { useWorkbench } from '../../store.ts';
+import { canWriteGraph, useWorkbench } from '../../store.ts';
 
 const MAX_READER_HTML_BYTES = 512 * 1024;
 
@@ -307,7 +307,7 @@ function readLineRange(container: HTMLElement, sel: Selection): { startLine?: nu
 
 export function HtmlPreviewView(props: MaterialPreviewProps) {
   const { node, entry, readOnly: readOnlyProp, readerContext } = props;
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const desc = resolveSourceTargetDescriptor({ node, entry, workspaceId });

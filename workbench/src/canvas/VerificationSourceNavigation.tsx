@@ -1,10 +1,14 @@
 import { useLayoutEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useWorkbench } from '../store.ts';
-import { matchesVerificationVisit, verificationSources, type VerificationSource } from '../lib/verification-sources.ts';
+import {
+  matchesVerificationVisit,
+  resolveVerificationRecovery,
+  verificationSources,
+  type VerificationSource,
+} from '../lib/structured-research/index.ts';
 import { CanvasResearchSurface, VerificationSourceActions } from './CanvasResearchSurface.tsx';
 import { useCanvasExecutions } from '../lib/canvas-turn/index.ts';
-import { matchesVerificationRecovery, verificationRecovery } from '../lib/verification-recovery.ts';
 
 function useSourceCanvas() {
   return useWorkbench(useShallow(state => ({
@@ -47,7 +51,7 @@ export function ReturnToVerification() {
     && canvas.projectId === visit.projectId && canvas.source === 'project' && !canvas.switchingProject;
   const sources = atSource ? verificationSources(canvas, visit.branchId) : null;
   const valid = !!visit && matchesVerificationVisit(visit, sources)
-    && (!visit.recoveryKey || matchesVerificationRecovery(visit, verificationRecovery(canvas, views, visit.branchId)));
+    && (!visit.recoveryKey || Boolean(resolveVerificationRecovery(canvas, views, visit.branchId, { visit })));
   useLayoutEffect(() => {
     if (atSource && valid && !visit?.recoveryKey) button.current?.focus();
   }, [atSource, valid, canvas.focus?.nonce, visit?.recoveryKey]);
@@ -58,7 +62,7 @@ export function ReturnToVerification() {
       const now = useWorkbench.getState();
       if (now.selectedId !== visit.targetId || now.focusRequest?.nonce !== canvas.focus?.nonce
         || !matchesVerificationVisit(visit, verificationSources(now, visit.branchId))
-        || (visit.recoveryKey && !matchesVerificationRecovery(visit, verificationRecovery(now, useCanvasExecutions.getState().views, visit.branchId)))) {
+        || (visit.recoveryKey && !resolveVerificationRecovery(now, useCanvasExecutions.getState().views, visit.branchId, { visit }))) {
         now.notify('info', '来时的核验节点已变化，请从时间线重新选择。');
         return;
       }

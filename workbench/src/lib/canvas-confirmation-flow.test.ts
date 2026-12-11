@@ -152,7 +152,7 @@ async function mountProject(name: string, nodes: Record<string, unknown>[], edge
     projectName: name,
     ready: true,
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     projectRecovery: null,
     switchingProject: false,
     selectedId: null,

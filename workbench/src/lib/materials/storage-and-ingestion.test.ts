@@ -133,7 +133,7 @@ beforeEach(() => {
     projectId: 'p-materials',
     projectName: '材料测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],

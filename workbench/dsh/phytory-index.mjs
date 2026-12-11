@@ -6,6 +6,7 @@
  * or the entire `.phytory/runtime/` directory triggers a 100% deterministic rebuild from the
  * Markdown truth files under `.phytory/`.
  */
+import { existsSync } from 'node:fs'
 import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -225,6 +226,57 @@ function writeDerivedSqlite(dbPath, snapshot) {
 }
 
 /**
+ * Read the last persisted monotonic `revision` from `.phytory/runtime/index.sqlite`
+ * strictly read-only (never creates directories or database files). Returns `0` when
+ * the index does not exist or cannot be read.
+ */
+export function readPersistedIndexRevision(workspaceRoot) {
+  if (typeof workspaceRoot !== 'string' || !workspaceRoot.trim()) return 0
+  const dbPath = join(workspaceRoot, '.phytory', 'runtime', 'index.sqlite')
+  if (!existsSync(dbPath)) return 0
+  let db = null
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true })
+    const row = db.prepare("SELECT value FROM index_meta WHERE key = 'revision'").get()
+    const parsed = Number.parseInt(String(row?.value ?? ''), 10)
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : 0
+  } catch {
+    return 0
+  } finally {
+    try {
+      db?.close()
+    } catch {
+      // Ignore close error on malformed or missing DB
+    }
+  }
+}
+
+/**
+ * Persist an already-derived snapshot into `.phytory/runtime/index.sqlite` under the
+ * per-workspace index serial lock. Automatically recreates `.phytory/runtime/` if deleted.
+ */
+export async function persistPhytorySnapshotIndex(workspaceReal, snapshot) {
+  if (!snapshot?.initialized) return snapshot
+  return withSerialLock(`index:${workspaceReal}`, async () => {
+    const runtimeDir = join(workspaceReal, '.phytory', 'runtime')
+    await mkdir(runtimeDir, { recursive: true, mode: 0o755 })
+    await mkdir(join(runtimeDir, 'locks'), { recursive: true, mode: 0o755 })
+
+    const dbPath = join(runtimeDir, 'index.sqlite')
+    try {
+      writeDerivedSqlite(dbPath, snapshot)
+    } catch {
+      // If an older or corrupt sqlite file exists, remove and rebuild cleanly from truth.
+      await unlink(dbPath).catch(() => {})
+      await unlink(`${dbPath}-wal`).catch(() => {})
+      await unlink(`${dbPath}-shm`).catch(() => {})
+      writeDerivedSqlite(dbPath, snapshot)
+    }
+    return snapshot
+  })
+}
+
+/**
  * Rebuild `.phytory/runtime/index.sqlite` deterministically from disk truth files.
  * Automatically recreates `.phytory/runtime/` if it was deleted.
  */
@@ -237,9 +289,11 @@ export async function rebuildPhytoryIndex(
     hostInstanceId = 'host-default',
     now = () => Date.now(),
     isSessionAlive = () => false,
+    truth: preloadedTruth = null,
+    leaseState: preloadedLeaseState = null,
   } = {},
 ) {
-  const truth = await scanPhytoryTruth(workspaceRoot)
+  const truth = preloadedTruth ?? await scanPhytoryTruth(workspaceRoot)
   if (!truth.initialized) {
     return deriveSnapshotFromTruth(workspaceId, truth, { activeLeases: {}, recoverableIds: [] }, revision)
   }
@@ -249,9 +303,9 @@ export async function rebuildPhytoryIndex(
     await mkdir(runtimeDir, { recursive: true, mode: 0o755 })
     await mkdir(join(runtimeDir, 'locks'), { recursive: true, mode: 0o755 })
 
-    const leaseState = reclaimLeases
+    const leaseState = preloadedLeaseState ?? (reclaimLeases
       ? await reclaimExpiredLeases(truth.workspacePath, { hostInstanceId, now, isSessionAlive })
-      : await listExecutionLeases(truth.workspacePath)
+      : await listExecutionLeases(truth.workspacePath))
 
     const snapshot = deriveSnapshotFromTruth(workspaceId, truth, leaseState, revision)
     const dbPath = join(runtimeDir, 'index.sqlite')

@@ -366,8 +366,11 @@ export function WorkspaceReportStage({
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
   const canvasNodes = useWorkbench((state) => state.nodes);
+  const workbenchRoute = useWorkbench((state) => state.route);
+  const activeSessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const slice = useSessionStageStore((state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE);
   const loadWorkspaceStage = useSessionStageStore((state) => state.loadWorkspaceStage);
+  const flushPendingRefresh = useSessionStageStore((state) => state.flushPendingRefresh);
   const queryVariableDictionary = useSessionStageStore((state) => state.queryVariableDictionary);
   const queryReportCard = useSessionStageStore((state) => state.queryReportCard);
   const setCategory = useSessionStageStore((state) => state.setCategory);
@@ -414,6 +417,14 @@ export function WorkspaceReportStage({
   useEffect(() => {
     void loadWorkspaceStage(workspaceId);
   }, [workspaceId, loadWorkspaceStage]);
+
+  const isStageVisible = workbenchRoute === 'session'
+    && stageWorkspaceKey(activeSessionModeWorkspaceId) === wsKey;
+
+  useEffect(() => {
+    if (!isStageVisible || !slice.pendingRefresh) return;
+    void flushPendingRefresh(workspaceId);
+  }, [isStageVisible, slice.pendingRefresh, workspaceId, flushPendingRefresh]);
 
   // Merge hydrated stageViews with registered domain stageViews before `/list` settles
   const stageViews = useMemo<HydratedStageViewDef[]>(() => {

@@ -10,14 +10,16 @@ import {
   applyPhytoryRetroApi,
   buildRetroApplyPayload,
   computeRetroSelectionSummary,
+  readPhytoryRetroApi,
   upsertRetroCanvasNode,
   verifyRetroBrake1Api,
   type RetroBrake1VerifyResponse,
   type RetroProposalCardData,
 } from '../lib/phytory-retro-client.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
-import { useWorkbench } from '../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import type { WorkbenchCardProps } from './types.ts';
 
@@ -59,23 +61,30 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
   const payload = data.retroProposal as RetroProposalCardData | undefined;
   const storeReadOnly = useWorkbench((s) => s.readOnly);
-  const presentation = useWorkbench((s) => s.presentation);
+  const recordPresentation = useWorkbench((s) => s.recordPresentation);
   const switchingProject = useWorkbench((s) => s.switchingProject);
+  const projectRecovery = useWorkbench((s) => s.projectRecovery);
+  const tutorialActive = useWorkbench((s) => s.tutorialActive);
   const projectId = useWorkbench((s) => s.projectId);
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
   const notify = useWorkbench((s) => s.notify);
+  const conflictKey = payload?.report?.slug ? `retro:${payload.report.slug}` : '';
+  const conflict = useWorkbench((s) => (conflictKey ? s.workItemConflicts[conflictKey] : undefined));
+  const resolveWorkItemConflict = useWorkbench((s) => s.resolveWorkItemConflict);
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(
       { id, position: { x: 0, y: 0 }, data },
       {
         readOnly: storeReadOnly,
-        presentation,
+        recordPresentation,
         switchingProject,
+        projectRecovery,
+        tutorialActive,
         projectId,
         workspaceId: phytoryWorkspaceId,
       },
     ),
-    [id, data, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+    [id, data, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
   );
   const readOnly = !capabilities.canMutateNode;
 
@@ -103,15 +112,18 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
 
   const syncReport = (nextReport: RetroProposalCardData['report']) => {
     if (readOnly) return;
-    useWorkbench.setState((state) => {
-      if (state.readOnly || state.presentation || state.switchingProject) return state;
-      if (state.nodes.find((node) => node.id === id)?.data.archived) return state;
-      return {
-        nodes: upsertRetroCanvasNode(state.nodes, workspaceId, nextReport),
-        dirty: true,
-        revision: state.revision + 1,
-      };
-    });
+    useWorkbench.getState().transactGraph(
+      'graph-edit',
+      { targetNodeIds: [id] },
+      (state) => {
+        if (state.nodes.find((node) => node.id === id)?.data.archived) return null;
+        return {
+          nodes: upsertRetroCanvasNode(state.nodes, workspaceId, nextReport),
+          markDirty: true,
+          bumpRevision: true,
+        };
+      },
+    );
   };
 
   const toggleChecked = (propId: string) => {
@@ -137,11 +149,7 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
 
   const handleApplyChecked = async () => {
     const current = useWorkbench.getState();
-    const currentBlocked = current.readOnly
-      || current.presentation
-      || current.switchingProject
-      || Boolean(current.nodes.find((node) => node.id === id)?.data.archived);
-    if (busyApply || readOnly || currentBlocked) return;
+    if (busyApply || readOnly || !canWriteGraph(current, 'graph-edit', { targetNodeIds: [id] }).ok) return;
     const reqPayload = buildRetroApplyPayload({
       workspaceId,
       proposals,
@@ -154,18 +162,13 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
       return;
     }
 
-    setBusyApply(true);
-    try {
-      const res = await applyPhytoryRetroApi(report.slug, reqPayload);
+    const applyResultUi = (res: Awaited<ReturnType<typeof applyPhytoryRetroApi>>) => {
       syncReport(res.retro);
-
       const nextBlocked: Record<string, { code: string; error: string }> = {};
       for (const b of res.blocked) {
         nextBlocked[b.id] = { code: b.code, error: b.error };
       }
       setBlockedById(nextBlocked);
-
-      // Clear checkmarks on applied items
       setCheckedMap((prev) => {
         const copy = { ...prev };
         for (const item of res.applied) {
@@ -173,7 +176,6 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
         }
         return copy;
       });
-
       if (res.applied.length > 0 && res.blocked.length === 0) {
         notify('success', `已原子回写 ${res.applied.length} 条复盘提案；未勾选条目保持未改动。`);
       } else if (res.applied.length > 0 && res.blocked.length > 0) {
@@ -181,8 +183,53 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
       } else if (res.blocked.length > 0) {
         notify('error', `未执行写入：${res.blocked[0].error}`);
       }
+    };
+
+    setBusyApply(true);
+    try {
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId,
+        workItemId: conflictKey,
+        conflictClass: 'content',
+        execute: () => applyPhytoryRetroApi(report.slug, {
+          ...reqPayload,
+          ...(report.etag ? { expectedEtag: report.etag } : {}),
+        }),
+        describeContentConflict: () => ({
+          conflictKey,
+          origin: 'retro-apply',
+          workItemId: conflictKey,
+          relativePath: report.artifactPath,
+          localTitle: report.title,
+          localSummary: `已勾选 ${reqPayload.approvedIds.length} 条复盘提案待回写`,
+          retryOverwrite: async (diskEtag) => {
+            const retried = await applyPhytoryRetroApi(report.slug, {
+              ...reqPayload,
+              ...(diskEtag ? { expectedEtag: diskEtag } : {}),
+            });
+            applyResultUi(retried);
+            return { ok: true };
+          },
+        }),
+      });
+      if (outcome.ok) {
+        applyResultUi(outcome.value);
+      }
+    } finally {
+      setBusyApply(false);
+    }
+  };
+
+  const handleAdoptDiskRetro = async () => {
+    if (readOnly || busyApply) return;
+    setBusyApply(true);
+    try {
+      const fresh = await readPhytoryRetroApi(workspaceId, report.slug);
+      syncReport(fresh.retro);
+      defaultWorkspaceBindingCoordinator.clearContentConflict(conflictKey);
+      notify('info', '已按磁盘最新复盘文件刷新提案卡');
     } catch (error) {
-      notify('error', error instanceof Error ? error.message : '复盘提案回写失败');
+      notify('error', error instanceof Error ? error.message : '读取磁盘最新复盘记录失败');
     } finally {
       setBusyApply(false);
     }
@@ -250,6 +297,35 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
       <div className="wb-retro-policy-note">
         仅对逐条勾选批准的提案执行原子回写；机械性检查优先落盘 <code>.phytory/checks/</code> 并接入刹车 1 只读沙箱，绝不静默改写 <code>.git/hooks/</code> 或全局配置。
       </div>
+
+      {conflict ? (
+        <div className="wb-work-conflict-box" data-work-conflict-card={conflictKey} role="alert">
+          <div className="wb-work-conflict-title">磁盘复盘文件已外部变更（内容冲突待决）</div>
+          <div className="wb-work-conflict-meta">
+            {conflict.localSummary || '本地勾选提案尚未落盘，请确认采用磁盘版本或覆盖写回。'}
+          </div>
+          <div className="wb-work-conflict-actions">
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              disabled={readOnly || busyApply}
+              data-work-conflict-action="adopt-disk"
+              onClick={() => void handleAdoptDiskRetro()}
+            >
+              采用磁盘版本
+            </button>
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              disabled={readOnly || busyApply}
+              data-work-conflict-action="overwrite-local"
+              onClick={() => void resolveWorkItemConflict(conflictKey, 'overwrite-local')}
+            >
+              以本次勾选覆盖写回
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {proposals.length === 0 ? (
         <div className="wb-retro-empty" data-retro-empty="">

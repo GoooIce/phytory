@@ -6,13 +6,43 @@ import type {
   HostEnvironmentPort,
 } from '../../lib/host-environment-port.ts';
 import type { WorkbenchLocale } from '../../lib/settings.ts';
-import { useDesktopPacksController } from '../../lib/settings-slices/desktop-packs-slice.ts';
+import {
+  useDesktopPacksController,
+  type DesktopPackWarning,
+} from '../../lib/settings-slices/desktop-packs-slice.ts';
 
 export type {
   DesktopCredentialStatusInfo,
   DesktopPackMcpServerSummary,
   DesktopPackOptionalCredentialSummary,
+  DesktopPackWarning,
 };
+
+export function DesktopPackWarningsList({
+  packId,
+  warnings,
+}: {
+  packId: string;
+  warnings?: readonly DesktopPackWarning[];
+}) {
+  const list = Array.isArray(warnings) ? warnings : [];
+  if (list.length === 0) return null;
+  return (
+    <ul className="wb-runs-root-list" role="status" data-desktop-pack-warnings={packId}>
+      {list.map((warning, idx) => (
+        <li
+          key={`${warning.code}-${idx}`}
+          className="wb-index-warning"
+          data-desktop-pack-warning={`${packId}:${warning.code}`}
+        >
+          {warning.code === 'mcp_tool_budget_exceeded'
+            ? `MCP 工具预算告警：${warning.message}`
+            : `${warning.code}：${warning.message}`}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export interface DesktopPackMcpAndCredentialsPanelProps {
   pack: Pick<DesktopPackSummary, 'packId' | 'name' | 'mcpServers' | 'optionalCredentials'>;
@@ -278,6 +308,7 @@ export function DesktopPacksAndReleaseSection({
                         })}
                       </ul>
                     ) : null}
+                    <DesktopPackWarningsList packId={pack.packId} warnings={pack.warnings} />
                     <DesktopPackMcpAndCredentialsPanel
                       pack={pack}
                       credentialStatuses={snapshot.credentialStatuses}
@@ -294,6 +325,21 @@ export function DesktopPacksAndReleaseSection({
             </ul>
           )}
           {snapshot.packMessage ? <div className="wb-index-note" data-desktop-pack-message="">{snapshot.packMessage}</div> : null}
+          {snapshot.lastImportWarnings.length > 0 ? (
+            <ul className="wb-runs-root-list" role="status" data-desktop-pack-import-warnings="">
+              {snapshot.lastImportWarnings.map((warning, idx) => (
+                <li
+                  key={`${warning.code}-${idx}`}
+                  className="wb-index-warning"
+                  data-desktop-pack-import-warning={warning.code}
+                >
+                  {warning.code === 'mcp_tool_budget_exceeded'
+                    ? `MCP 工具预算告警：${warning.message}`
+                    : `${warning.code}：${warning.message}`}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </section>
       ) : null}
       {showRelease && snapshot.hasReleaseInfoBridge ? (

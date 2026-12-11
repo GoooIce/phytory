@@ -158,7 +158,7 @@ function resetStores(workspaceId: string): void {
     ready: true,
     source: 'project',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     route: 'session',
     locale: 'zh',
@@ -225,6 +225,7 @@ const ssrHarnessPromise = (async () => {
       import { emptyHistory } from './history.ts';
       import { replayNodeViewInSessionMode } from './session-canvas-handoff.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
+      import { sessionTurnRegistry } from './session-turn-registry.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 
       async function withSsrEnv<T>(workspaceId: string, run: () => Promise<T>): Promise<T> {
@@ -280,7 +281,7 @@ const ssrHarnessPromise = (async () => {
             ready: true,
             source: 'project',
             readOnly: false,
-            presentation: false,
+            recordPresentation: false,
             switchingProject: false,
             route: 'session',
             locale: 'zh',
@@ -316,15 +317,21 @@ const ssrHarnessPromise = (async () => {
             },
           });
 
+          sessionTurnRegistry.reset();
+          sessionTurnRegistry.seedSessionSnapshot(null, {
+            workspaceId: input.workspaceId,
+            stageContextPreviewOpen: true,
+          });
           const archetypeASessionHtml = withStoreSync(() =>
             renderToStaticMarkup(
               React.createElement(
                 WorkbenchCopilotProvider,
                 null,
-                React.createElement(SessionModeRoute, { initialStageContextPreviewOpen: true }),
+                React.createElement(SessionModeRoute),
               ),
             ),
           );
+          sessionTurnRegistry.reset();
 
           // Canvas frozen Composed View card + Right Drawer showing index-diff callout & Replay CTA
           stage.seedStageState(input.workspaceId, {
@@ -416,15 +423,21 @@ const ssrHarnessPromise = (async () => {
             sharedFilters: { tier: 'T1' },
             focusedEntity: { key: 'feature_id', value: 'FEAT-101', label: '特征 FEAT-101' },
           });
+          sessionTurnRegistry.reset();
+          sessionTurnRegistry.seedSessionSnapshot(useWorkbench.getState().sessionModeSessionId, {
+            workspaceId: wsB,
+            stageContextPreviewOpen: true,
+          });
           const archetypeBSessionHtml = withStoreSync(() =>
             renderToStaticMarkup(
               React.createElement(
                 WorkbenchCopilotProvider,
                 null,
-                React.createElement(SessionModeRoute, { initialStageContextPreviewOpen: true }),
+                React.createElement(SessionModeRoute),
               ),
             ),
           );
+          sessionTurnRegistry.reset();
 
           return {
             archetypeASessionHtml,

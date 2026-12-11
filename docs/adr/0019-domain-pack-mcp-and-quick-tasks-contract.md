@@ -38,5 +38,13 @@ status: accepted
 
 - **桌面宿主与校验层（`apps/desktop/src/domain-packs/`、`packages/workbench-protocols/src/`）**：`manifest-validator.mjs` 需新增 `mcpServers`（受管 `runtime: "node" | "python"`、验签 `entry`、本地/远端判定、`serverName` 碰撞检测、工具数预算提示、`optionalCredentials` 校验）与 `quickTasks`（结构与技能引用闭合校验），并将 `pythonMinor` 校验条件收敛为「声明 `sidecar` 或 `runtime: "python"` MCP 时必填」；`controller.mjs` 需透传 `mcpServers` 与 `quickTasks` 描述符至宿主。
 - **`dsh` 桥接与审批层（`workbench/dsh/`）**：需新增领域中立的领域模式 MCP 生命周期管理器（响应领域模式启停动态挂载/销毁 `@deepseek-ai/dsh-mcp-client`、启动前经 `ctx.credentials` 注入可选写只写凭证）、`tools/pre-execute` 读写分级审批守卫（并将只读调用纳入**实读回执**），以及 `quickTasks` 窄池技能路由通道。
-- **双模式工作台与下游原型（`workbench/src/`）**：设置页与领域模式面板需支持远端 `https://` MCP 显式授权、单服务启停及可选写只写凭证填写；双模式快捷任务入口与发送后三态动效条的呈现细节由下游 UI 原型进一步实景验证。
+- **双模式工作台与下游原型（`workbench/src/`）**：设置页与领域模式面板需支持远端 `https://` MCP 显式授权、单服务启停、可选写只写凭证填写以及领域包导入/启动告警（如 `mcp_tool_budget_exceeded`）展示；双模式快捷任务入口与发送后三态动效条的呈现细节由下游 UI 原型进一步实景验证。
 - **术语一致性**：新术语**领域快捷任务（Domain Quick Task）**与**领域包 MCP 服务（Domain Pack MCP Server）**已同步录入根目录 [GLOSSARY.md](../../GLOSSARY.md)。
+
+## 修订记录（2026-12-11：宿主与 SDK 准入口径统一）
+
+为消除宿主导入期与**领域包开发套件（Domain Pack SDK）**打包期之间的校验漂移，本契约补充确立以下双侧一致规则（保持 `hostContractVersion ^2.0.0` 向后兼容）：
+
+1. **按单包合计的 MCP 工具预算告警与打包期严格开关**：宿主与 SDK 均严格按单包全部 `manifest.mcpServers[]` 合计声明工具数 `> 15` 判定，默认发出非阻断 `mcp_tool_budget_exceeded` 告警，并在宿主 `DomainPackController`（导入结果、`list()` 与启动横幅）及设置页领域包卡片（`DesktopPacksSection.tsx`）中显式展示；同时在 SDK 与各包构建脚本提供可选 `strictBudget: true` / `--strict-budget` 开关，允许包作者在 CI 中将预算告警升级为构建失败（`ERR_MCP_TOOL_BUDGET`），宿主导入期准入语义保持非阻断不变。
+2. **64 字符 MCP 公有名双侧硬错误**：`formatMcpPublicToolName(serverName, toolName)`（`mcp__<serverName>__<toolName>`）长度上限 64 字符与 `DOMAIN_MCP_TOOL_NAME_RE` 由宿主与 SDK 共同调用 `domain-mode-contract.mjs` 作为硬错误强制拦截，杜绝打包放行但宿主导入失败。
+3. **领域快捷任务可选 `entrySkill` 与 300 字符描述上限双侧一致**：SDK 打包期直接复用宿主 `validateDomainPackQuickTasksIndex`，与宿主同样允许省略可选 `entrySkill`（缺省时仅在 SDK 构建报告发出非阻断 lint 告警 `WARN_QUICK_TASK_MISSING_ENTRY_SKILL`，若显式声明则仍 fail-closed 核验目标技能存在），并双侧统一强制 `description <= 300` 字符上限。

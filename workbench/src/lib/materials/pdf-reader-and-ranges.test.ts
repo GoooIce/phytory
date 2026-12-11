@@ -12,7 +12,7 @@ import {
 } from '../research-excerpt.ts';
 import { readLocalPdfReference } from './reference-decoders.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import {
   countPagesInRanges,
@@ -73,7 +73,7 @@ beforeEach(() => {
     projectId: 'p-pdf-102',
     projectName: 'PDF 测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-pdf',
@@ -357,7 +357,7 @@ test('workspace-ref PDF supports text/image excerpting, jump-back highlight & dr
           source: 'project',
           projectId: 'p-ssr',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           phytoryWorkspaceId: 'ws-1',
         });
         const wsPdfNode = {

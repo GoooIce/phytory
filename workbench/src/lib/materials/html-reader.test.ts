@@ -32,7 +32,7 @@ beforeEach(() => {
     projectId: 'p-html-test',
     projectName: 'HTML 测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],
@@ -347,7 +347,7 @@ test('SSR UI contracts: HtmlPreviewView renders ADR-0005 static sanitized view, 
           source: 'project',
           projectId: 'p-ssr-html',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
         });
 
         const doc = sanitizeHtmlToDocument(

@@ -1,5 +1,5 @@
 import { isContentKind, nodeDisplayTitle, type WorkbenchNode, type WorkbenchEdge } from './model.ts';
-import { researchQuestionIdentityIssues } from './research-identity.ts';
+import { researchQuestionIdentityIssues } from './structured-research/index.ts';
 import { defaultMaterialRegistry } from './materials/registry.ts';
 import { formatDshFileMention } from './materials/mention.ts';
 import { formatExcerptProvenance } from './materials/reference-submission-gate.ts';

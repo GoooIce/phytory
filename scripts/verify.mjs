@@ -10,11 +10,15 @@
  *   - `full`: all 9 independent verification/build stages in parallel
  *   - `live`: explicit real-runtime integration smoke tests (Electron / FastAPI)
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  locateDshNodeModules,
+  resolveManagedPythonBin,
+} from '../packages/workbench-protocols/src/host-runtime-env.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_REPO_ROOT = resolve(__dirname, '..');
@@ -54,54 +58,39 @@ export function resolveStageParallelism({
 export function resolvePythonBin({
   repoRoot = DEFAULT_REPO_ROOT,
   env = process.env,
+  platform = process.platform,
   existsSyncFn = existsSync,
-  execGitFn = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(),
+  execGitFn = null,
+  gitCommonDirResolver = null,
 } = {}) {
-  if (typeof env.PHYTORY_PYTHON_BIN === 'string' && env.PHYTORY_PYTHON_BIN.trim() !== '') {
-    return resolve(env.PHYTORY_PYTHON_BIN.trim());
-  }
-  if (typeof env.PYTHON === 'string' && env.PYTHON.trim() !== '') {
-    return resolve(repoRoot, env.PYTHON.trim());
-  }
-  const localVenv = join(repoRoot, '.venv', 'bin', 'python');
-  if (existsSyncFn(localVenv)) return localVenv;
-
-  try {
-    const commonDir = execGitFn(['rev-parse', '--git-common-dir'], repoRoot);
-    if (commonDir) {
-      const mainWorktree = resolve(repoRoot, commonDir, '..');
-      const sharedVenv = join(mainWorktree, '.venv', 'bin', 'python');
-      if (existsSyncFn(sharedVenv)) return sharedVenv;
-    }
-  } catch {
-    /* non-git directory or git unavailable */
-  }
-  return 'python3';
+  return resolveManagedPythonBin({
+    repoRoot,
+    env,
+    platform,
+    allowGenericPythonEnv: true,
+    existsSyncFn,
+    execGitFn,
+    gitCommonDirResolver,
+  });
 }
 
 export function resolveDshNodeModules({
   repoRoot = DEFAULT_REPO_ROOT,
   env = process.env,
   existsSyncFn = existsSync,
-  execGitFn = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(),
+  execGitFn = null,
+  gitCommonDirResolver = null,
 } = {}) {
-  if (typeof env.PHYTORY_DSH_NODE_MODULES === 'string' && env.PHYTORY_DSH_NODE_MODULES.trim() !== '') {
-    return resolve(env.PHYTORY_DSH_NODE_MODULES.trim());
-  }
-  const localDir = join(repoRoot, '.build', 'dsh-runtime', 'node_modules');
-  if (existsSyncFn(localDir)) return localDir;
-
-  try {
-    const commonDir = execGitFn(['rev-parse', '--git-common-dir'], repoRoot);
-    if (commonDir) {
-      const mainWorktree = resolve(repoRoot, commonDir, '..');
-      const sharedDir = join(mainWorktree, '.build', 'dsh-runtime', 'node_modules');
-      if (existsSyncFn(sharedDir)) return sharedDir;
-    }
-  } catch {
-    /* non-git directory or git unavailable */
-  }
-  return null;
+  return locateDshNodeModules({
+    repoRoot,
+    env,
+    includeNpxCache: false,
+    requirePackageMarker: false,
+    verifyExplicitEnv: false,
+    existsSyncFn,
+    execGitFn,
+    gitCommonDirResolver,
+  });
 }
 
 export function discoverTestFiles(dirPath, { readdirSyncFn = readdirSync, existsSyncFn = existsSync } = {}) {
@@ -154,6 +143,7 @@ export function buildStageCatalog({
       steps: [
         { command: nodeBin, args: ['scripts/check_base_compliance.mjs'], cwd: repoRoot, env: sharedEnv },
         { command: nodeBin, args: ['scripts/check_design_tokens.mjs'], cwd: repoRoot, env: sharedEnv },
+        { command: nodeBin, args: ['scripts/check_graph_write_seam.mjs'], cwd: repoRoot, env: sharedEnv },
         {
           command: nodeBin,
           args: ['--test', `--test-concurrency=${concurrency}`, '--test-timeout=30000', ...scriptTests],

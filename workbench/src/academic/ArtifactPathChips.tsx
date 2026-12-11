@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import {
   findMountedWorkspaceArtifactNode,
   mountWorkspaceArtifactCard,
@@ -24,7 +24,7 @@ export function ArtifactPathChips({
   readOnly?: boolean;
 }) {
   const nodes = useWorkbench(state => state.nodes);
-  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const sourceArchived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === sourceNodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || sourceArchived);
   const notify = useWorkbench(state => state.notify);

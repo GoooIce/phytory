@@ -3,8 +3,13 @@ import { useWorkbench } from '../store.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import { evidenceAnatomy } from '../lib/evidence/anatomy.ts';
-import { resolveCurrentResearchLocator, resolveResearchLocatorOrigin, type ResearchEvidenceLocator, type ResearchLocatorNavigation,
-  type ResearchLocatorResult } from '../lib/research-evidence-locator.ts';
+import {
+  resolveCurrentResearchLocator,
+  resolveResearchLocatorOrigin,
+  type ResearchEvidenceLocator,
+  type ResearchLocatorNavigation,
+  type ResearchLocatorResult,
+} from '../lib/structured-research/index.ts';
 
 export interface ResearchLocatorControls {
   references: ReadonlyMap<string, ResearchEvidenceLocator>;

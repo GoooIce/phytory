@@ -2,13 +2,13 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ensureWorkspaceDirectory,
   fetchDefaultWorkspaceDirectory,
-  rememberCanvasWorkspace,
   setDefaultWorkspaceId,
   setWorkspaceOnboardingDismissed,
 } from '../lib/canvas-workspace-selection.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { initPhytoryWorkspaceApi } from '../lib/phytory-work-client.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
-import { useWorkbench } from '../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 interface RegisteredWorkspace {
   workspaceId: string;
@@ -45,7 +45,7 @@ export async function executeWorkspaceInitCreateOrAdopt(
   input: WorkspaceInitCreateInput,
 ): Promise<string | null> {
   const live = useWorkbench.getState();
-  if (live.readOnly || live.presentation || live.switchingProject) return null;
+  if (!canWriteGraph(live, 'graph-edit').ok) return null;
   if (!defaultMaterialsHost.canCreateWorkspace()) {
     throw new Error('当前运行环境暂不支持直接创建工作区，请先在左侧工作区栏添加本地目录。');
   }
@@ -65,9 +65,7 @@ export async function executeWorkspaceInitCreateOrAdopt(
     live.setSidebarWorkspaceFilter(workspaceId);
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(workspaceId);
-      if (useWorkbench.getState().phytoryWorkspaceId === workspaceId) {
-        useWorkbench.getState().applyPhytorySnapshot(snapshot);
-      }
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(workspaceId, snapshot);
     }
   } else {
     let targetProjectId = live.projectId;
@@ -80,15 +78,15 @@ export async function executeWorkspaceInitCreateOrAdopt(
       });
     }
     if (targetProjectId) {
-      rememberCanvasWorkspace(targetProjectId, workspaceId);
+      defaultWorkspaceBindingCoordinator.bindProjectWorkspace(targetProjectId, workspaceId);
     }
     live.setSidebarWorkspaceFilter(workspaceId);
-    if (live.route !== 'session' || !live.phytoryWorkspaceId) {
+    if ((live.route !== 'session' || !useWorkbench.getState().phytoryWorkspaceId) && useWorkbench.getState().phytoryWorkspaceId !== workspaceId) {
       live.setPhytoryWorkspaceId(workspaceId);
     }
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(workspaceId);
-      live.applyPhytorySnapshot(snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(workspaceId, snapshot);
     }
   }
 
@@ -106,16 +104,14 @@ export async function executeWorkspaceInitBindExisting(
   input: WorkspaceInitBindExistingInput,
 ): Promise<boolean> {
   const live = useWorkbench.getState();
-  if (!input.selectedWorkspaceId || live.readOnly || live.presentation || live.switchingProject) return false;
+  if (!input.selectedWorkspaceId || !canWriteGraph(live, 'graph-edit').ok) return false;
   const preserveCanvasBinding = input.preserveActiveCanvasBinding === true;
 
   if (preserveCanvasBinding) {
     live.setSidebarWorkspaceFilter(input.selectedWorkspaceId);
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(input.selectedWorkspaceId);
-      if (useWorkbench.getState().phytoryWorkspaceId === input.selectedWorkspaceId) {
-        useWorkbench.getState().applyPhytorySnapshot(snapshot);
-      }
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(input.selectedWorkspaceId, snapshot);
       live.notify('success', '已切换工作区视角并初始化 .phytory/ 目录与 .gitignore');
     } else {
       live.notify('success', '已切换工作区视角');
@@ -126,13 +122,15 @@ export async function executeWorkspaceInitBindExisting(
     }
     if (live.route !== 'session' || !live.phytoryWorkspaceId) {
       if (live.projectId) {
-        rememberCanvasWorkspace(live.projectId, input.selectedWorkspaceId);
+        defaultWorkspaceBindingCoordinator.bindProjectWorkspace(live.projectId, input.selectedWorkspaceId);
       }
-      live.setPhytoryWorkspaceId(input.selectedWorkspaceId);
+      if (useWorkbench.getState().phytoryWorkspaceId !== input.selectedWorkspaceId) {
+        live.setPhytoryWorkspaceId(input.selectedWorkspaceId);
+      }
     }
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(input.selectedWorkspaceId);
-      live.applyPhytorySnapshot(snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(input.selectedWorkspaceId, snapshot);
       live.notify('success', '已绑定本地工作区并初始化 .phytory/ 目录与 .gitignore');
     } else {
       live.notify('success', '已绑定本地工作区');
@@ -145,7 +143,7 @@ export async function executeWorkspaceInitBindExisting(
 export function WorkspaceInitDialog() {
   const prompt = useWorkbench(state => state.workspaceInitPrompt);
   const boundWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
-  const canvasBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const canvasBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const closeWorkspaceInitPrompt = useWorkbench(state => state.closeWorkspaceInitPrompt);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -238,7 +236,7 @@ export function WorkspaceInitDialog() {
 
   const handleCreateOrAdoptWorkspace = async () => {
     const live = useWorkbench.getState();
-    if (busy || live.readOnly || live.presentation || live.switchingProject) return;
+    if (busy || !canWriteGraph(live, 'graph-edit').ok) return;
     setBusy(true);
     setError(null);
     try {
@@ -259,7 +257,7 @@ export function WorkspaceInitDialog() {
 
   const handleBindExisting = async () => {
     const live = useWorkbench.getState();
-    if (!selectedWs || busy || live.readOnly || live.presentation || live.switchingProject) return;
+    if (!selectedWs || busy || !canWriteGraph(live, 'graph-edit').ok) return;
     setBusy(true);
     setError(null);
     try {

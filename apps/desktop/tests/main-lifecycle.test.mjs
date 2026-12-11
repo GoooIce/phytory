@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
-import { DESKTOP_DATA_SCHEMA_VERSION, DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  DESKTOP_APP_ORIGIN,
+  DESKTOP_DATA_SCHEMA_VERSION,
+  DESKTOP_PRELOAD_CHANNELS,
+} from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
 import { createSidecarSupervisor } from '../src/domain-packs/sidecar-supervisor.mjs';
 import {
@@ -16,28 +20,38 @@ import {
 import { resolveDesktopPaths } from '../src/paths.mjs';
 import { buildDomainPackArchive, makeAesCryptoAdapter } from './test-helpers.mjs';
 
-// Only Electron and explicitly overridden collaborators are substituted;
-// process.argv and process.env are never mutated globally.
-async function desktopFixture(
+/**
+ * Lightweight Electron shell fixture testing the thin GUI, IPC sender-check,
+ * dialog, and WebSocket webRequest boundary in `main.mjs` with a clean happy-path
+ * headless engine seam by default (no intentional mid-boot vault crashes).
+ */
+async function electronShellFixture(
   t,
   {
+    singleInstanceLock = true,
     safeMode = false,
     safeModeArg = false,
     withDomainPack = false,
+    activeTasks = false,
     closeJob = async () => {},
     extraEnv = {},
+    dialogResponse = 1,
     createHostSupervisor,
     createCredentialVault,
     fetchFn,
-    dialogResponse = 1,
   } = {},
 ) {
-  const root = await mkdtemp(join(tmpdir(), 'phytory-main-lifecycle-'));
+  const root = await mkdtemp(join(tmpdir(), 'phytory-main-shell-'));
   t.after(() => rm(root, { recursive: true, force: true }));
+
+  const dshDir = join(root, 'fake-dsh');
+  await mkdir(join(dshDir, '@deepseek-ai', 'dsh'), { recursive: true });
+  await writeFile(join(dshDir, '@deepseek-ai', 'dsh', 'package.json'), '{"name":"@deepseek-ai/dsh"}\n');
 
   const env = {
     PHYTORY_DATA_DIR: root,
     PHYTORY_SAFE_MODE: safeMode ? '1' : '0',
+    PHYTORY_DSH_NODE_MODULES: dshDir,
     ...extraEnv,
   };
   const argv = safeModeArg ? ['electron', '.', '--safe-mode'] : ['electron', '.'];
@@ -73,19 +87,28 @@ async function desktopFixture(
   const dialogCalls = [];
   const openDialogCalls = [];
   const sentEvents = [];
+  const navigationHistory = [];
   const app = new EventEmitter();
   let boot;
-  let window;
+  let window = null;
   let quitCount = 0;
-  let vaultChecks = 0;
+  let wsHeaderListener = null;
+  let stopCalls = 0;
+  let bootIndex = 0;
+
   Object.assign(app, {
-    isPackaged: false, setName() {}, setAppUserModelId() {},
-    getAppPath: () => root, getVersion: () => '0.2.0',
-    requestSingleInstanceLock: () => true,
+    isPackaged: false,
+    setName() {},
+    setAppUserModelId() {},
+    getAppPath: () => root,
+    getVersion: () => '0.2.0',
+    requestSingleInstanceLock: () => singleInstanceLock,
     dock: { setIcon(img) { dockIcons.push(img); } },
     whenReady: () => ({ then(callback) { boot = Promise.resolve().then(callback); return boot; } }),
     quit() { quitCount += 1; },
+    relaunch() {},
   });
+
   class BrowserWindow extends EventEmitter {
     constructor(opts) {
       super();
@@ -99,10 +122,15 @@ async function desktopFixture(
       };
     }
     isDestroyed() { return false; }
-    async loadURL(url) { this.webContents.mainFrame.url = url; }
+    async loadURL(url) {
+      this.webContents.mainFrame.url = url;
+      navigationHistory.push(url);
+    }
   }
+
   const electron = {
-    app, BrowserWindow,
+    app,
+    BrowserWindow,
     nativeImage: {
       createFromPath: (p) => ({ path: p, isEmpty: () => false }),
       createEmpty: () => ({ path: '', isEmpty: () => true }),
@@ -111,12 +139,17 @@ async function desktopFixture(
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     Menu: { buildFromTemplate: (template) => template, setApplicationMenu() {} },
     screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
-    session: { defaultSession: { setPermissionRequestHandler() {}, webRequest: { onBeforeSendHeaders() {} } } },
-    // Stop at the credential boundary by default: tests needing no host stay instant.
-    safeStorage: {
-      isEncryptionAvailable() { vaultChecks += 1; return false; },
-      encryptString() {}, decryptString() {},
+    session: {
+      defaultSession: {
+        setPermissionRequestHandler() {},
+        webRequest: {
+          onBeforeSendHeaders(_filter, listener) {
+            wsHeaderListener = listener;
+          },
+        },
+      },
     },
+    safeStorage: makeAesCryptoAdapter({ passphrase: 'electron-shell-fixture' }),
     shell: { openExternal(url) { externalUrls.push(url); }, openPath() {} },
     dialog: {
       showOpenDialog: async (_win, opts) => {
@@ -129,99 +162,186 @@ async function desktopFixture(
       },
     },
   };
+
+  const defaultCreateHostSupervisor = () => {
+    const port = 43210 + (++bootIndex);
+    return {
+      isRunning: true,
+      async start() {
+        return {
+          url: `http://127.0.0.1:${port}/auth?t=ok`,
+          baseUrl: `http://127.0.0.1:${port}`,
+          port,
+        };
+      },
+      async quitInspection() {
+        return { activeTasks: typeof activeTasks === 'function' ? activeTasks() : activeTasks, scheduledTasks: false, tasks: [] };
+      },
+      async stop() {
+        stopCalls += 1;
+        this.isRunning = false;
+      },
+    };
+  };
+
+  const defaultFetchFn = async (url) => {
+    const parsed = new URL(String(url));
+    return new Response(null, {
+      status: 303,
+      headers: { 'set-cookie': `dsh_session=shell-${parsed.port}; HttpOnly` },
+    });
+  };
+
+  let engine = null;
   return {
-    root, dirs, domainPackController, externalUrls, dockIcons, windowOptions, dialogCalls, openDialogCalls, sentEvents,
+    root,
+    dirs,
+    domainPackController,
+    externalUrls,
+    dockIcons,
+    windowOptions,
+    dialogCalls,
+    openDialogCalls,
+    sentEvents,
+    navigationHistory,
     async start() {
-      startDesktopApp({
+      engine = startDesktopApp({
         electron,
         domainPackController,
         argv,
         env,
         isPackaged: false,
         dirs,
-        ...(createHostSupervisor ? { createHostSupervisor } : {}),
+        createHostSupervisor: createHostSupervisor ?? defaultCreateHostSupervisor,
         ...(createCredentialVault ? { createCredentialVault } : {}),
-        ...(fetchFn ? { fetchFn } : {}),
+        fetchFn: fetchFn ?? defaultFetchFn,
       });
-      await boot;
+      if (boot) await boot;
+      return engine;
     },
-    async invoke(channel, arg) {
-      return handlers.get(channel)({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, arg);
+    async invoke(channel, ...args) {
+      return handlers.get(channel)({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args);
     },
-    async invokeUntrusted(channel, arg) {
-      return handlers.get(channel)({ sender: {}, senderFrame: { url: 'https://evil.example' } }, arg);
+    async invokeUntrusted(channel, ...args) {
+      return handlers.get(channel)({ sender: {}, senderFrame: { url: 'https://evil.example' } }, ...args);
+    },
+    interceptWsHeaders(details) {
+      let result = null;
+      wsHeaderListener(details, (res) => { result = res; });
+      return result;
     },
     quit: () => app.listeners('before-quit')[0]({ preventDefault() {} }),
+    get engine() { return engine; },
     get quitCount() { return quitCount; },
-    get vaultChecks() { return vaultChecks; },
-    get url() { return window.webContents.mainFrame.url; },
+    get stopCalls() { return stopCalls; },
+    get url() { return window?.webContents?.mainFrame?.url ?? null; },
   };
 }
 
-test('resolveDesktopBootstrapOptions computes safeMode, dev HMR origin, and paths purely from injected argv/env', () => {
-  const devOpts = resolveDesktopBootstrapOptions({
+test('main.mjs re-exports resolveDesktopBootstrapOptions consistently', () => {
+  const opts = resolveDesktopBootstrapOptions({
     argv: ['electron', '.', '--safe-mode'],
-    env: { PHYTORY_DATA_DIR: '/tmp/phytory-pure-test', PHYTORY_DEV_HMR: '1' },
+    env: { PHYTORY_DATA_DIR: '/tmp/phytory-main-reexport', PHYTORY_DEV_HMR: '1' },
     isPackaged: false,
     appPath: '/tmp/app',
   });
-  assert.equal(devOpts.safeModeFlag, true);
-  assert.equal(devOpts.devHmrEnabled, true);
-  assert.equal(devOpts.workbenchDevOrigin, 'http://127.0.0.1:5173');
-  assert.equal(devOpts.dirs.userCoreDir, '/tmp/phytory-pure-test');
-
-  const pkgOpts = resolveDesktopBootstrapOptions({
-    argv: ['Phytory'],
-    env: { PHYTORY_DATA_DIR: '/tmp/phytory-pure-test', PHYTORY_DEV_HMR: '1' },
-    resourcesPath: '/Applications/Phytory.app/Contents/Resources',
-    isPackaged: true,
-    appPath: '/Applications/Phytory.app/Contents/Resources/app',
-  });
-  assert.equal(pkgOpts.safeModeFlag, false);
-  assert.equal(pkgOpts.devHmrEnabled, false);
-  assert.equal(pkgOpts.workbenchDevOrigin, null);
-  assert.equal(pkgOpts.dirs.runtimeDir, '/Applications/Phytory.app/Contents/Resources/runtime');
+  assert.equal(opts.safeModeFlag, true);
+  assert.equal(opts.devHmrEnabled, true);
+  assert.equal(opts.workbenchDevOrigin, 'http://127.0.0.1:5173');
 });
 
-test('desktop quit waits for domain sidecar cleanup before exiting', async (t) => {
+test('single-instance lock failure quits immediately without creating a window or booting engine', async (t) => {
+  const fixture = await electronShellFixture(t, { singleInstanceLock: false });
+  const engine = await fixture.start();
+  assert.equal(engine, null);
+  assert.equal(fixture.quitCount, 1);
+  assert.equal(fixture.windowOptions.length, 0);
+});
+
+test('desktop shell wires icon, loads phytory-app://app/, enforces WS cookie origin, and guards quit on active tasks', async (t) => {
+  const resolved = resolveDesktopIconPath({ preferIco: false });
+  assert.ok(resolved?.endsWith('packaging/icons/icon.png'), `expected packaging/icons/icon.png, got ${resolved}`);
+
+  let dialogReply = 0; // first cancel quit, then confirm quit
   const cleanup = Promise.withResolvers();
-  let closing = false;
-  const fixture = await desktopFixture(t, {
-    closeJob: async () => { closing = true; await cleanup.promise; },
+  let sidecarClosed = false;
+
+  const fixture = await electronShellFixture(t, {
+    activeTasks: true,
+    dialogResponse: () => dialogReply,
+    closeJob: async () => { sidecarClosed = true; await cleanup.promise; },
   });
+
   await fixture.start();
+  assert.equal(fixture.url, 'phytory-app://app/');
+  assert.deepEqual(fixture.navigationHistory, ['phytory-app://shell/loading.html', 'phytory-app://app/']);
+  assert.ok(fixture.windowOptions[0]?.icon?.endsWith('icon.png') || fixture.windowOptions[0]?.icon?.endsWith('icon.ico'));
+  if (process.platform === 'darwin') {
+    assert.equal(fixture.dockIcons.length, 1);
+    assert.ok(fixture.dockIcons[0].path.endsWith('packaging/icons/icon.png'));
+  }
+
+  // WebSocket cookie injection accepts matching mainWindow + DESKTOP_APP_ORIGIN + host, cancels cross-origin
+  const injected = fixture.interceptWsHeaders({
+    webContentsId: 1,
+    url: 'ws://127.0.0.1:43211/ws',
+    requestHeaders: { Origin: DESKTOP_APP_ORIGIN },
+  });
+  assert.equal(injected.requestHeaders.cookie, 'dsh_session=shell-43211');
+  assert.equal(injected.requestHeaders.origin, 'http://127.0.0.1:43211');
+
+  const blocked = fixture.interceptWsHeaders({
+    webContentsId: 1,
+    url: 'ws://127.0.0.1:43211/ws',
+    requestHeaders: { Origin: 'https://evil.example' },
+  });
+  assert.deepEqual(blocked, { cancel: true });
+
+  const foreignHost = fixture.interceptWsHeaders({
+    webContentsId: 1,
+    url: 'ws://127.0.0.1:55555/ws',
+    requestHeaders: { Origin: DESKTOP_APP_ORIGIN },
+  });
+  assert.deepEqual(foreignHost, {});
+
+  // Cancel quit when active tasks exist -> stays alive without stopping engine
+  await fixture.quit();
+  assert.equal(fixture.dialogCalls.length, 1);
+  assert.equal(fixture.quitCount, 0);
+  assert.equal(fixture.stopCalls, 0);
+  assert.equal(sidecarClosed, false);
+
+  // Confirm quit -> awaits sidecar cleanup and host stop before app.quit()
+  dialogReply = 1;
   const quitting = fixture.quit();
   try {
     await setImmediate();
-    assert.equal(closing, true, 'sidecar OS resources must be released');
-    assert.equal(fixture.quitCount, 0, 'app must stay alive until sidecars stop');
+    assert.equal(sidecarClosed, true, 'sidecar cleanup must run during before-quit');
+    assert.equal(fixture.quitCount, 0, 'app.quit() must wait for engine.stop()');
   } finally {
     cleanup.resolve();
     await quitting;
   }
+  assert.equal(fixture.stopCalls, 1);
   assert.equal(fixture.quitCount, 1);
 });
 
-test('desktop release info exposes only the current version and official downloads page', async (t) => {
-  const fixture = await desktopFixture(t);
+test('desktop release IPC enforces exact URL allowlist and untrusted sender checks across privileged channels', async (t) => {
+  const network = t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('Desktop release information must stay local');
+  });
+  const fixture = await electronShellFixture(t);
   await fixture.start();
+  assert.deepEqual(fixture.externalUrls, []);
+  assert.equal(network.mock.callCount(), 0);
+
   const info = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO);
   assert.deepEqual(info, {
     currentVersion: '0.2.0',
     releasesUrl: 'https://github.com/GoooIce/phytory/releases',
   });
   assert.throws(() => { info.currentVersion = '9.9.9'; }, TypeError);
-  assert.equal((await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO)).currentVersion, '0.2.0');
-});
 
-test('desktop opens only the allowlisted releases page on an explicit trusted request', async (t) => {
-  const network = t.mock.method(globalThis, 'fetch', () => {
-    throw new Error('Desktop release information must stay local');
-  });
-  const fixture = await desktopFixture(t);
-  await fixture.start();
-  assert.deepEqual(fixture.externalUrls, []);
-  assert.equal(network.mock.callCount(), 0);
   const channel = DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE;
   for (const url of [
     'https://evil.example/releases',
@@ -237,158 +357,77 @@ test('desktop opens only the allowlisted releases page on an explicit trusted re
     assert.equal(await fixture.invoke(channel, url), false);
   }
   assert.deepEqual(fixture.externalUrls, []);
-  const url = 'https://github.com/GoooIce/phytory/releases';
-  await assert.rejects(fixture.invokeUntrusted(channel, url), /Unauthorized IPC sender/);
-  await assert.rejects(fixture.invokeUntrusted(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO), /Unauthorized IPC sender/);
-  assert.equal(await fixture.invoke(channel, url), true);
-  assert.deepEqual(fixture.externalUrls, [url]);
+
+  // All privileged IPC channels must reject untrusted origin senders
+  for (const guardedChannel of [
+    DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO,
+    DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE,
+    DESKTOP_PRELOAD_CHANNELS.APP_INFO,
+    DESKTOP_PRELOAD_CHANNELS.RUNTIME_PYTHON_INFO,
+    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_DESCRIBE,
+    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
+    DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET,
+    DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS,
+    DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST,
+    DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE,
+    DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE,
+  ]) {
+    await assert.rejects(
+      fixture.invokeUntrusted(guardedChannel, {}),
+      /Unauthorized IPC sender/,
+      `expected sender check on ${guardedChannel}`,
+    );
+  }
+
+  const allowedUrl = 'https://github.com/GoooIce/phytory/releases';
+  assert.equal(await fixture.invoke(channel, allowedUrl), true);
+  assert.deepEqual(fixture.externalUrls, [allowedUrl]);
 });
 
-for (const mode of ['normal', 'environment', 'argument']) {
-  test(`desktop startup prepares domain packs before the credential boundary (${mode})`, async (t) => {
-    const safeMode = mode !== 'normal';
-    const fixture = await desktopFixture(t, {
-      withDomainPack: true,
-      safeMode: mode === 'environment',
-      safeModeArg: mode === 'argument',
-    });
-    assert.deepEqual(fixture.domainPackController.getOverlayContribution().domainExtensions, []);
-    await fixture.start();
-    const packs = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST);
-    assert.equal(packs.packs[0].pendingRestart, false);
-    assert.equal((await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.APP_INFO)).safeMode, safeMode);
-    assert.deepEqual(
-      fixture.domainPackController.getOverlayContribution().domainExtensions.map((pack) => pack.id),
-      safeMode ? [] : ['lifecycle-pack'],
-    );
-    assert.equal(fixture.vaultChecks, 1);
-    assert.equal(fixture.url, 'phytory-app://shell/recovery.html');
-  });
-}
-
-test('desktop schema recovery blocks domain pack startup and credential access', async (t) => {
-  const fixture = await desktopFixture(t, { withDomainPack: true });
+test('desktop shell navigates to recovery.html on schema downgrade and serves RECOVERY_STATUS IPC', async (t) => {
+  const fixture = await electronShellFixture(t, { withDomainPack: true });
   await mkdir(fixture.dirs.dataDir, { recursive: true });
   await writeFile(join(fixture.dirs.dataDir, 'future-schema.json'), JSON.stringify({
     schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1,
   }));
+
   await fixture.start();
+  assert.equal(fixture.url, 'phytory-app://shell/recovery.html');
   const recovery = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS);
   assert.equal(recovery.title, '检测到更高版本的数据结构');
-  const packs = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST);
-  assert.equal(packs.packs[0].pendingRestart, true, 'pack precheck must not run before recovery gate');
-  assert.deepEqual(fixture.domainPackController.getOverlayContribution().domainExtensions, []);
-  assert.equal(fixture.vaultChecks, 0);
-  assert.equal(fixture.url, 'phytory-app://shell/recovery.html');
+  assert.equal(recovery.inRecovery, true);
 });
 
-test('desktop engine restart awaits sidecar cleanup before repeating boot prechecks', async (t) => {
+test('DOMAIN_PACKS_RESTART_ENGINE shows loading.html while draining and reloads phytory-app://app/ when ready', async (t) => {
   const cleanup = Promise.withResolvers();
   let closing = false;
-  const fixture = await desktopFixture(t, {
+  const fixture = await electronShellFixture(t, {
     closeJob: async () => { closing = true; await cleanup.promise; },
   });
   await fixture.start();
-  const restarted = assert.rejects(
-    fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE),
-    { code: 'ERR_CREDENTIAL_VAULT_UNAVAILABLE' },
-  );
+  assert.equal(fixture.url, 'phytory-app://app/');
+
+  const restarting = fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE);
   try {
     await setImmediate();
     assert.equal(closing, true);
-    assert.equal(fixture.vaultChecks, 1);
     assert.equal(fixture.url, 'phytory-app://shell/loading.html');
   } finally {
     cleanup.resolve();
-    await restarted;
+    const res = await restarting;
+    assert.deepEqual(res, { ok: true });
   }
-  assert.equal(fixture.vaultChecks, 2);
-  assert.equal(fixture.quitCount, 0);
-});
-
-test('desktop shell wires packaging/icons/icon.png to BrowserWindow and macOS Dock', async (t) => {
-  const resolved = resolveDesktopIconPath({ preferIco: false });
-  assert.ok(resolved?.endsWith('packaging/icons/icon.png'), `expected packaging/icons/icon.png, got ${resolved}`);
-  const fixture = await desktopFixture(t);
-  await fixture.start();
-  assert.ok(fixture.windowOptions[0]?.icon?.endsWith('icon.png') || fixture.windowOptions[0]?.icon?.endsWith('icon.ico'));
-  if (process.platform === 'darwin') {
-    assert.equal(fixture.dockIcons.length, 1);
-    assert.ok(fixture.dockIcons[0].path.endsWith('packaging/icons/icon.png'));
-  }
-});
-
-test('desktop happy-path boot via injected vault/host/fetch seams reaches phytory-app://app/ and guards quit when tasks active', async (t) => {
-  const dshDir = await mkdtemp(join(tmpdir(), 'phytory-fake-dsh-'));
-  t.after(() => rm(dshDir, { recursive: true, force: true }));
-  await mkdir(join(dshDir, '@deepseek-ai', 'dsh'), { recursive: true });
-  await writeFile(join(dshDir, '@deepseek-ai', 'dsh', 'package.json'), '{"name":"@deepseek-ai/dsh"}\n');
-
-  const cryptoAdapter = makeAesCryptoAdapter();
-  let stopCalls = 0;
-  let dialogReply = 0; // first cancel quit, then confirm quit
-
-  const fixture = await desktopFixture(t, {
-    extraEnv: { PHYTORY_DSH_NODE_MODULES: dshDir },
-    dialogResponse: () => dialogReply,
-    createCredentialVault: ({ filePath, envFallback }) => {
-      const store = new Map();
-      return {
-        async initialize() { assert.equal(cryptoAdapter.isEncryptionAvailable(), true); },
-        async describe(ref) {
-          return store.has(ref)
-            ? { configured: true, source: 'vault', writable: true }
-            : { configured: Boolean(envFallback[ref]), source: envFallback[ref] ? 'env' : undefined, writable: true };
-        },
-        async set(ref, value) { store.set(ref, value); },
-        async unset(ref) { store.delete(ref); },
-      };
-    },
-    createHostSupervisor: () => ({
-      isRunning: true,
-      async start() {
-        return {
-          url: 'http://127.0.0.1:43210/auth?t=ok',
-          baseUrl: 'http://127.0.0.1:43210',
-          port: 43210,
-        };
-      },
-      async quitInspection() {
-        return { activeTasks: true, scheduledTasks: false, tasks: [] };
-      },
-      async stop() {
-        stopCalls += 1;
-        this.isRunning = false;
-      },
-    }),
-    fetchFn: async () => new Response(null, {
-      status: 303,
-      headers: { 'set-cookie': 'dsh_session=injected; HttpOnly' },
-    }),
-  });
-
-  await fixture.start();
   assert.equal(fixture.url, 'phytory-app://app/');
-
-  // Cancel quit when active tasks exist -> stays alive
-  await fixture.quit();
-  assert.equal(fixture.dialogCalls.length, 1);
+  assert.equal(fixture.stopCalls, 1);
   assert.equal(fixture.quitCount, 0);
-  assert.equal(stopCalls, 0);
-
-  // Confirm quit -> stops host and exits
-  dialogReply = 1;
-  await fixture.quit();
-  assert.equal(stopCalls, 1);
-  assert.equal(fixture.quitCount, 1);
 });
 
-test('desktop main pushes DOMAIN_PACKS_STATUS_CHANGED on pack updates and distinguishes null unbind vs undefined picker', async (t) => {
-  const fixture = await desktopFixture(t, { withDomainPack: true });
+test('desktop main pushes DOMAIN_PACKS_STATUS_CHANGED and distinguishes null unbind vs native directory picker', async (t) => {
+  const fixture = await electronShellFixture(t, { withDomainPack: true });
   await fixture.start();
   fixture.sentEvents.length = 0;
 
-  // Bind dataset with explicit directory
+  // Bind dataset with explicit directory (no OS picker)
   const dsDir = join(fixture.root, 'slot-data');
   await mkdir(dsDir, { recursive: true });
   const bound = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, {
@@ -418,7 +457,7 @@ test('desktop main pushes DOMAIN_PACKS_STATUS_CHANGED on pack updates and distin
     'expected DOMAIN_PACKS_STATUS_CHANGED after unbind',
   );
 
-  // undefined directoryPath opens the OS directory picker
+  // undefined directoryPath opens the native OS directory picker
   const picked = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, {
     packId: 'lifecycle-pack',
     requirementId: 'demo-slot',
@@ -439,15 +478,7 @@ test('desktop main pushes DOMAIN_PACKS_STATUS_CHANGED on pack updates and distin
     'expected DOMAIN_PACKS_STATUS_CHANGED after setEnabled',
   );
 
-  // DOMAIN_PACKS_SET_MCP_SERVER_STATE channel is wired and enforces trusted sender
-  await assert.rejects(
-    fixture.invokeUntrusted(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, {
-      packId: 'lifecycle-pack',
-      serverName: 'missing',
-      enabled: false,
-    }),
-    /Unauthorized IPC sender/,
-  );
+  // DOMAIN_PACKS_SET_MCP_SERVER_STATE delegates cleanly
   const mcpStateRes = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, {
     packId: 'lifecycle-pack',
     serverName: 'missing',

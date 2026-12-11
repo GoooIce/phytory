@@ -82,6 +82,7 @@ const harnessPromise = (async () => {
         setSessionComposerDraft,
       } from './session-draft-store.ts';
       import { splitUserCitedPrefix, useSessionStageStore } from './session-stage-store.ts';
+      import { sessionTurnRegistry } from './session-turn-registry.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
 
@@ -160,7 +161,7 @@ const harnessPromise = (async () => {
           ready: true,
           source: 'project',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           route: 'session',
           locale: 'zh',
@@ -458,24 +459,28 @@ const harnessPromise = (async () => {
             JSON.stringify({ type: 'assistant/message', seq: 9, data: { message: { id: 'a1', content: [{ type: 'text', text: '已核对 data/metrics.csv 并聚焦到左侧报表。' }] } } }),
           ].join('\\n');
 
+          sessionTurnRegistry.reset();
+          sessionTurnRegistry.seedSessionSnapshot('sess-2', {
+            workspaceId: 'ws-neutral',
+            logText: sampleLog,
+            approvals: [
+              {
+                id: 'appr-1',
+                kind: 'confirm',
+                toolName: 'run_python',
+                callId: 'call-py-1',
+                reason: '需要运行只读统计检验脚本',
+                name: 'run_python',
+                query: 'python3 analyze.py --readonly',
+                arguments: '{"script":"analyze.py"}',
+              },
+            ],
+          });
           const chatWithReceiptsAndApprovalHtml = renderRoute(
-            {
-              initialSessionLog: sampleLog,
-              initialApprovals: [
-                {
-                  id: 'appr-1',
-                  kind: 'confirm',
-                  toolName: 'run_python',
-                  callId: 'call-py-1',
-                  reason: '需要运行只读统计检验脚本',
-                  name: 'run_python',
-                  query: 'python3 analyze.py --readonly',
-                  arguments: '{"script":"analyze.py"}',
-                },
-              ],
-            },
+            {},
             { sessionModeWorkspaceId: 'ws-neutral', sessionModeSessionId: 'sess-2' },
           );
+          sessionTurnRegistry.reset();
 
           // Scenario 6: IsolatedDomainPanel rejects cross-origin URL fail-closed
           const isolatedPanelUnsafeUrlHtml = renderToStaticMarkup(
@@ -935,10 +940,15 @@ const harnessPromise = (async () => {
             analysisIndexFingerprint: 'duckdb-fp-9988aabb',
           });
 
+          sessionTurnRegistry.seedSessionSnapshot('sess-t3', {
+            workspaceId: wsT3,
+            stageContextPreviewOpen: true,
+          });
           const stageContextPreviewHtml = renderRoute(
-            { initialStageContextPreviewOpen: true },
+            {},
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
+          sessionTurnRegistry.reset();
 
           useSessionStageStore.getState().dismissStageContextForTurn(wsT3);
           const stageContextDismissedHtml = renderRoute(
@@ -1003,10 +1013,16 @@ const harnessPromise = (async () => {
           ].join('\\n');
           useSessionStageStore.getState().ingestSessionLogEvents(wsT3, extendedLog, { autoRefresh: false });
 
+          sessionTurnRegistry.seedSessionSnapshot('sess-t3', {
+            workspaceId: wsT3,
+            logText: extendedLog,
+            ingestStageEvents: false,
+          });
           const extendedStageActionsHtml = renderRoute(
-            { initialSessionLog: extendedLog },
+            {},
             { sessionModeWorkspaceId: wsT3, sessionModeSessionId: 'sess-t3' },
           );
+          sessionTurnRegistry.reset();
 
           useSessionStageStore.getState().focusReport(wsT3, 'mini-net-card');
           const focusedIsolatedPanelHtml = renderRoute(
@@ -1050,7 +1066,7 @@ const harnessPromise = (async () => {
           // WorkbenchApp shell reflects data-stage-presentation="on" while keeping Canvas presentation="off"
           const presentationAppShellHtml = renderAppShell({
             route: 'session',
-            presentation: false,
+            recordPresentation: false,
             sessionModeWorkspaceId: wsT3,
             sessionModeSessionId: 'sess-t3',
           });
@@ -1392,7 +1408,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-chat-new=""/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-chat-fork=""/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-chat-more=""/);
-  assert.match(chatWithReceiptsAndApprovalHtml, /data-session-title-locked=/);
+  assert.doesNotMatch(chatWithReceiptsAndApprovalHtml, /data-session-title-locked=/, 'Q10=A removes unconsumed session title lock icon UI');
   assert.match(chatWithReceiptsAndApprovalHtml, /data-session-turn-receipt="0"/);
   assert.match(chatWithReceiptsAndApprovalHtml, /实读回执/);
   assert.match(chatWithReceiptsAndApprovalHtml, /data\/metrics\.csv/);

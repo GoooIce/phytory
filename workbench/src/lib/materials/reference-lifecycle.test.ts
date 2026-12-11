@@ -518,7 +518,7 @@ test('Slice 4: relocateWorkspaceReferencePath clears stale skeleton fields befor
     projectId: 'p-reloc',
     phytoryWorkspaceId: 'ws-reloc',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [oldDocxWithStale, oldMd],
@@ -557,7 +557,7 @@ test('Slice 4: relocateWorkspaceReferencePath clears stale skeleton fields befor
 
   // 3. Fail-closed under readOnly/presentation without calling host
   const callsBefore = host.calls.statWorkspacePaths + host.calls.listWorkspaceTree;
-  useWorkbench.setState({ presentation: true });
+  useWorkbench.setState({ recordPresentation: true });
   const blockedRes = await relocateWorkspaceReferencePath('n-reloc-md', 'notes/plain.txt', 'ws-reloc', { host });
   assert.equal(blockedRes.ok, false);
   assert.equal(host.calls.statWorkspacePaths + host.calls.listWorkspaceTree, callsBefore);
@@ -651,7 +651,7 @@ test('Slice 5: replaceImportedCopySource handles PDF and cross-format replacemen
     projectId: 'p-rep',
     phytoryWorkspaceId: 'ws-rep',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [pdfNode, excerptNode, docxNode, wsRefNode],
@@ -706,7 +706,7 @@ test('Slice 5: replaceImportedCopySource handles PDF and cross-format replacemen
 
   const idbSizeBefore = idbBacking.size;
   const hostImportsBefore = host.calls.importExternalFile;
-  useWorkbench.setState({ presentation: true });
+  useWorkbench.setState({ recordPresentation: true });
   await assert.rejects(
     replaceImportedCopySource('p-rep', 'imp-pdf-1', newPdfFile, { workspaceId: 'ws-rep', idbStore, host }),
     /不可编辑/,
@@ -763,7 +763,7 @@ test('Slice 6: resolveReferenceCardPosition and mount/detach/import transitions 
     projectId: 'p-place',
     phytoryWorkspaceId: 'ws-place',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [occupied[0]],

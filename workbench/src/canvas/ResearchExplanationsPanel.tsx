@@ -1,4 +1,4 @@
-import { comparisonNextStep, comparisonReadState, type ResearchExplanationsProjection } from '../lib/research-explanations.ts';
+import { comparisonNextStep, comparisonReadState, type ResearchExplanationsProjection } from '../lib/structured-research/index.ts';
 
 export interface ResearchExplanationsPanelProps { projection: ResearchExplanationsProjection }
 const candidateNames: Record<string, string> = { adjustment_robust: '调整后关联仍可观察', adjustment_sensitive: '调整后结果不再满足已有检验' };

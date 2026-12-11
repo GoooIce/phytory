@@ -250,7 +250,7 @@ const harnessPromise = (async () => {
             edges: [],
             history: emptyHistory(),
             readOnly: false,
-            presentation: false,
+            recordPresentation: false,
             switchingProject: false,
           });
 
@@ -708,7 +708,7 @@ test('ADR-0022 E2E (1): smoke-fixture-pack panel/index.html executes under opaqu
     ready: true,
     source: 'project',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     route: 'canvas',
     locale: 'zh',
@@ -773,7 +773,7 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
     ready: true,
     source: 'project',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     route: 'canvas',
     locale: 'zh',
@@ -834,7 +834,7 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
 
     // Session Mode active, Presentation Mode active, outer sidebar bridge notified
     assert.equal(useWorkbench.getState().route, 'session');
-    assert.equal(useWorkbench.getState().presentation, false, 'Canvas read-only presentation must stay false');
+    assert.equal(useWorkbench.getState().recordPresentation, false, 'Canvas read-only presentation must stay false');
     const sliceAfter = stageStore.getState().getWorkspaceSlice(wsId);
     const presentationAfter = workbenchPanelCoordinator.getPresentationState();
     assert.equal(presentationAfter.active, true);
@@ -882,7 +882,7 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
     // Guard states fail closed for presentation replay as well
     useWorkbench.setState({ readOnly: true });
     assert.equal((await replayNodeViewInPresentationMode(canvasNode.id, { stageStore })).reason, 'read-only');
-    useWorkbench.setState({ readOnly: false, presentation: true });
+    useWorkbench.setState({ readOnly: false, recordPresentation: true });
     assert.equal((await replayNodeViewInPresentationMode(canvasNode.id, { stageStore })).reason, 'presentation');
   } finally {
     unsubscribe();

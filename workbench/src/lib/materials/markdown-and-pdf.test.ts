@@ -53,7 +53,7 @@ beforeEach(() => {
     projectId: 'p-md-pdf',
     projectName: 'MD/PDF 测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],

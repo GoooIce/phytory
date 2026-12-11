@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { locateDshPackageJson } from '../../packages/workbench-protocols/src/host-runtime-env.mjs'
 import {
   createDomainPackHostRuntime,
   createDomainPacksSkillProvider,
@@ -465,28 +466,7 @@ test('GET /thoughtdag/api/workbench/extensions returns zero-process static capab
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-function locateDshHarnessPkg() {
-  const candidates = []
-  if (typeof process.env.PHYTORY_DSH_NODE_MODULES === 'string' && process.env.PHYTORY_DSH_NODE_MODULES.trim()) {
-    candidates.push(join(resolve(process.env.PHYTORY_DSH_NODE_MODULES.trim()), '@deepseek-ai', 'dsh', 'package.json'))
-  }
-  candidates.push(join(REPO_ROOT, '.build', 'dsh-runtime', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
-  const npx = join(homedir(), '.npm', '_npx')
-  if (existsSync(npx)) {
-    for (const dir of readdirSync(npx)) {
-      candidates.push(join(npx, dir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
-    }
-  }
-  for (const pkg of candidates) {
-    if (!existsSync(pkg)) continue
-    try {
-      if (JSON.parse(readFileSync(pkg, 'utf8')).name === '@deepseek-ai/dsh') return pkg
-    } catch { /* ignore */ }
-  }
-  return null
-}
-
-const dshHarnessPkg = locateDshHarnessPkg()
+const dshHarnessPkg = locateDshPackageJson({ repoRoot: REPO_ROOT })
 
 test(
   'real @deepseek-ai/dsh-skill + dsh-skill-filesystem + dsh-system-prompt validate zero-copy SkillProvider, workspace .dsh/skills override, 0-token dynamic skills, and isolated prompt ordering',

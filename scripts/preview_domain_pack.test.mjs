@@ -162,6 +162,31 @@ test('prepareDomainPackPreview imports smoke-fixture-pack, validates Markdown da
   });
   assert.ok(cmd.args.includes('--patch'));
   assert.ok(cmd.args.includes('3098'));
+
+  // Verify injected local-substitutable override, worktree .bin, and npx fallback paths
+  const explicitCmd = resolvePreviewDshCommand({
+    repoRoot: '/wt',
+    dshBin: '/opt/dsh-cli',
+    overlayFile: '/tmp/overlay.json',
+    port: 3099,
+    env: {},
+    existsSyncFn: () => false,
+    gitCommonDirResolver: () => null,
+  });
+  assert.equal(explicitCmd.command, '/opt/dsh-cli');
+
+  const worktreeDshDir = '/main/.build/dsh-runtime/node_modules';
+  const worktreeCmd = resolvePreviewDshCommand({
+    repoRoot: '/wt',
+    overlayFile: '/tmp/overlay.json',
+    port: 3099,
+    platform: 'darwin',
+    env: {},
+    existsSyncFn: (p) => p === worktreeDshDir || p === join(worktreeDshDir, '.bin', 'dsh'),
+    gitCommonDirResolver: () => '/main/.git',
+  });
+  assert.equal(worktreeCmd.command, join(worktreeDshDir, '.bin', 'dsh'));
+  assert.equal(worktreeCmd.dshNodeModules, worktreeDshDir);
 });
 
 test('prepareDomainPackPreview fails closed on undeclared dataset slot or missing archive', async (t) => {

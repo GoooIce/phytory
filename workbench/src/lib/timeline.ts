@@ -3,7 +3,7 @@
 // secondary signal. Undated nodes stay at the head in graph order.
 
 import type { WorkbenchNode } from './model.ts';
-import { researchNodeIdentity } from './evidence/verification-reference.ts';
+import { researchNodeIdentity } from './structured-research/index.ts';
 
 export const DOT_COLOR: Record<string, string> = {
   ruleout: '#a62626',

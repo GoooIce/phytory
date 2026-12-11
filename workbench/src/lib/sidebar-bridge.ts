@@ -17,6 +17,11 @@ import {
   isPresentationActiveForContext,
 } from './isolated-panel-coordinator.ts';
 import { sessionLabel } from './session-label.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
+import {
+  sessionTurnRegistry,
+  type SidebarSessionActivityStatus,
+} from './session-turn-registry.ts';
 import { readSessionAssociationViews, referenceCanvasSession,
   subscribeSessionAssociations as subscribeIdentityAssociations, type SessionAssociationView } from './session-associations.ts';
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
@@ -304,7 +309,7 @@ export function subscribeDomainPackHealth(listener: () => void): () => void {
 /** Open the dual-platform WorkspaceInitDialog from the sidebar switcher without touching the current route. */
 export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions): boolean {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject) return false;
+  if (!canWriteGraph(state, 'graph-edit').ok) return false;
   const mode = options?.mode ?? 'onboarding';
   const defaultReason = state.locale === 'en'
     ? 'Create a new local workspace directory or select an existing local directory for canvases, sessions, and reports.'
@@ -326,6 +331,25 @@ export function openSettingsSection(section: string, category?: SettingsCategory
   if (state.readOnly) return false;
   state.openSettingsSection(section, category);
   return true;
+}
+
+export function readSidebarSessionActivities(): Readonly<Record<string, SidebarSessionActivityStatus>> {
+  return sessionTurnRegistry.getSidebarSessionStatuses();
+}
+
+export function subscribeSidebarSessionActivities(listener: () => void): () => void {
+  let last = sessionTurnRegistry.getSidebarSessionStatuses();
+  return sessionTurnRegistry.subscribe(() => {
+    const next = sessionTurnRegistry.getSidebarSessionStatuses();
+    if (next !== last) {
+      last = next;
+      listener();
+    }
+  });
+}
+
+export async function notifySidebarSessionRenamed(sessionId: string, title?: string | null): Promise<void> {
+  await sessionTurnRegistry.handleHostSessionRenamed(sessionId, title);
 }
 
 export function readWorkbenchMode(): WorkbenchModeSnapshot {
@@ -602,6 +626,9 @@ export const sidebarBridge = {
   subscribeSidebarSearchFocus,
   readWorkbenchMode,
   subscribeWorkbenchMode,
+  readSessionActivities: readSidebarSessionActivities,
+  subscribeSessionActivities: subscribeSidebarSessionActivities,
+  notifySessionRenamed: notifySidebarSessionRenamed,
   readTheme: readWorkbenchTheme,
   setTheme: setWorkbenchTheme,
   subscribeTheme: subscribeWorkbenchTheme,

@@ -9,7 +9,7 @@
  * - `ok === true`: concise pass pill.
  */
 import { useMemo } from 'react';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { parseRevisionInvarianceCheck } from '../lib/academic/revision-invariance.ts';
 import type { AcademicCardVariant } from './LiteratureAuditCard.tsx';
 
@@ -25,7 +25,7 @@ export function RevisionInvarianceBanner({
   readOnly?: boolean;
 }) {
   const parsed = useMemo(() => parseRevisionInvarianceCheck(check), [check]);
-  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const archived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   const notify = useWorkbench(state => state.notify);

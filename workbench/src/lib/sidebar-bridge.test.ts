@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  notifySidebarSessionRenamed,
+  readSidebarSessionActivities,
+  subscribeSidebarSessionActivities,
+} from './sidebar-bridge.ts';
+import {
+  resolveSessionDisplayTitle,
+  sessionTurnRegistry,
+} from './session-turn-registry.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
@@ -509,7 +518,7 @@ const harnessPromise = (async () => {
             ready: true,
             source: 'project',
             readOnly: false,
-            presentation: false,
+            recordPresentation: false,
             switchingProject: false,
             projectId: 'proj-1',
             projectName: '测试画布',
@@ -731,7 +740,7 @@ const harnessPromise = (async () => {
             ready: true,
             source: 'project',
             readOnly: false,
-            presentation: false,
+            recordPresentation: false,
             switchingProject: false,
             projectId: 'proj-open',
             projectName: '正在研究的画布',
@@ -1018,4 +1027,58 @@ test('sidebar WorkspaceInitDialog preserves existing open canvas binding and doe
     canvasBinding: 'ws-created-3',
     phytoryWorkspaceId: 'ws-created-3',
   });
+});
+
+test('Q8=A & Q10=A: sidebar-bridge exposes reactive sessionActivities channel and syncs sidebar session renames', async () => {
+  sessionTurnRegistry.reset();
+  try {
+    assert.deepEqual(readSidebarSessionActivities(), {});
+
+    let activityNotifies = 0;
+    const offActivity = subscribeSidebarSessionActivities(() => { activityNotifies += 1; });
+
+    // Running turn updates sessionActivities & notifies subscriber
+    sessionTurnRegistry.seedSessionSnapshot('sess-run-1', { workspaceId: 'ws-1', sending: true, streamText: 'a' });
+    assert.deepEqual(readSidebarSessionActivities(), { 'sess-run-1': 'running' });
+    assert.equal(activityNotifies, 1);
+
+    // Pure stream-text update on same running session does NOT spam sidebar notifications
+    sessionTurnRegistry.seedSessionSnapshot('sess-run-1', { workspaceId: 'ws-1', sending: true, streamText: 'ab' });
+    assert.equal(activityNotifies, 1);
+
+    // Approval upgrades badge from running -> approval and notifies
+    sessionTurnRegistry.seedSessionSnapshot('sess-run-1', {
+      workspaceId: 'ws-1',
+      sending: true,
+      approvals: [
+        {
+          id: 'appr-sb-1',
+          kind: 'confirm',
+          name: 'bash',
+          toolName: 'bash',
+          callId: 'call-sb-1',
+          reason: '需要确认命令',
+          query: 'ls',
+          arguments: null,
+        },
+      ],
+    });
+    assert.deepEqual(readSidebarSessionActivities(), { 'sess-run-1': 'approval' });
+    assert.equal(activityNotifies, 2);
+
+    // Sidebar session rename syncs host-truth title in sessionTurnRegistry
+    sessionTurnRegistry.seedSessionSnapshot('sess-rename-1', {
+      workspaceId: 'ws-1',
+      localFallbackTitle: '旧未同步名',
+      titleSyncStatus: 'local-only',
+    });
+    await notifySidebarSessionRenamed('sess-rename-1', '侧边栏最新标题');
+    const renamedSnap = sessionTurnRegistry.getSessionSnapshot('sess-rename-1');
+    assert.equal(renamedSnap.titleSyncStatus, 'synced');
+    assert.equal(resolveSessionDisplayTitle(renamedSnap, 'sess-rename-1', 'zh'), '侧边栏最新标题');
+
+    offActivity();
+  } finally {
+    sessionTurnRegistry.reset();
+  }
 });

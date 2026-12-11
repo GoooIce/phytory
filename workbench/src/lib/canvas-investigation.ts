@@ -1,5 +1,5 @@
 import type { CanvasExecution } from './canvas-execution-state.ts';
-import type { InvestigationArtifactCandidate, ResearchInvestigationProjection } from './research-investigation.ts';
+import type { InvestigationArtifactCandidate, ResearchInvestigationProjection } from './structured-research/index.ts';
 import { decodeGraph, type WorkbenchGraph } from './model.ts';
 import { diffAnswers, recordFromAnswer, validationFromAttempts } from './evidence/record.ts';
 import type { EvidenceAttempt, EvidenceRecord } from './evidence/types.ts';

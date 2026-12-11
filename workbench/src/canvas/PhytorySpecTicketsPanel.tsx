@@ -23,7 +23,8 @@ import {
   buildSpecImplementAllPrompt,
   evaluateSliceQuizPreview,
 } from '../lib/phytory-spec-tickets-flow.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { SpecExecutionBar } from './PhytoryExecutionPanel.tsx';
 
 const SPEC_STATE_LABELS: Record<string, string> = {
@@ -53,7 +54,7 @@ export function SpecRegionHeader({
   onToggleQuiz: () => void;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodes = useWorkbench((state) => state.nodes);
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodes.find((n) => n.id === region.regionId)?.data.archived);
   const phytorySnapshot = useWorkbench((state) => state.phytorySnapshot);
@@ -215,15 +216,21 @@ export function SpecRegionWorkflowPanel({
   onCloseQuiz: () => void;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
 
   const specState = region.specState ?? 'draft';
   const specRef = region.workItemId || region.slug;
+  const specConflictKey = region.workItemId || specRef;
+  const specConflict = useWorkbench((state) => state.workItemConflicts[specConflictKey]);
+  const resolveWorkItemConflict = useWorkbench((state) => state.resolveWorkItemConflict);
+
+  const findSpecRecord = (snapshot: ReturnType<typeof useWorkbench.getState>['phytorySnapshot']) => (
+    snapshot?.workItems.find((w) => w.kind === 'spec' && (w.id === specRef || w.slug === specRef))
+  );
 
   // Single-round Verification Seam lock state
   const [seamText, setSeamText] = useState(
@@ -253,17 +260,44 @@ export function SpecRegionWorkflowPanel({
     if (readOnly || !phytoryWorkspaceId || locking || !seamText.trim()) return;
     setLocking(true);
     setServerError(null);
+    const trimmedSeam = seamText.trim();
+    const trimmedNotes = seamNotes.trim() || undefined;
     try {
-      const res = await lockSpecVerificationSeamApi(phytoryWorkspaceId, specRef, {
-        verificationSeam: seamText.trim(),
-        verificationNotes: seamNotes.trim() || undefined,
+      const currentSpec = findSpecRecord(useWorkbench.getState().phytorySnapshot);
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: specConflictKey,
+        conflictClass: 'content',
+        suppressErrorToast: true,
+        execute: () => lockSpecVerificationSeamApi(phytoryWorkspaceId, specRef, {
+          verificationSeam: trimmedSeam,
+          verificationNotes: trimmedNotes,
+          ...(currentSpec?.etag ? { expectedEtag: currentSpec.etag } : {}),
+        }),
+        describeContentConflict: () => ({
+          conflictKey: specConflictKey,
+          origin: 'spec-lock',
+          workItemId: currentSpec?.id ?? specConflictKey,
+          relativePath: currentSpec?.relativePath,
+          localTitle: currentSpec?.title ?? region.title,
+          localBody: currentSpec?.body,
+          localSummary: `待确认验证接缝：${trimmedSeam}`,
+          retryOverwrite: async (diskEtag) => {
+            const retried = await lockSpecVerificationSeamApi(phytoryWorkspaceId, specRef, {
+              verificationSeam: trimmedSeam,
+              verificationNotes: trimmedNotes,
+              expectedEtag: diskEtag,
+            });
+            return { ok: true, snapshot: retried.snapshot };
+          },
+        }),
       });
-      applyPhytorySnapshot(res.snapshot);
-      notify('success', `验证接缝已确认，规格 ${res.spec.id} 已从 draft 冻结为 locked。`);
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      setServerError(msg);
-      notify('error', msg);
+      if (!outcome.ok) {
+        setServerError(outcome.error);
+        notify('error', outcome.conflict ? '磁盘规格文件已外部修改，请在下方选择采用磁盘版本或覆盖写回' : outcome.error);
+        return;
+      }
+      notify('success', `验证接缝已确认，规格 ${outcome.value.spec.id} 已从 draft 冻结为 locked。`);
     } finally {
       setLocking(false);
     }
@@ -352,25 +386,80 @@ export function SpecRegionWorkflowPanel({
     setCommitting(true);
     setServerError(null);
     try {
-      const res = await commitTicketsTwoPhaseApi(phytoryWorkspaceId, specRef, {
-        quizConfirmed: true,
-        planMode,
-        slices: drafts,
+      const currentSpec = findSpecRecord(useWorkbench.getState().phytorySnapshot);
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: specConflictKey,
+        conflictClass: 'content',
+        suppressErrorToast: true,
+        execute: () => commitTicketsTwoPhaseApi(phytoryWorkspaceId, specRef, {
+          quizConfirmed: true,
+          planMode,
+          slices: drafts,
+          ...(currentSpec?.etag ? { expectedEtag: currentSpec.etag } : {}),
+        }),
+        describeContentConflict: () => ({
+          conflictKey: specConflictKey,
+          origin: 'spec-tickets-commit',
+          workItemId: currentSpec?.id ?? specConflictKey,
+          relativePath: currentSpec?.relativePath,
+          localTitle: currentSpec?.title ?? region.title,
+          localBody: currentSpec?.body,
+          localSummary: `待落盘 ${drafts.length} 张切片草案（${planMode}）`,
+          retryOverwrite: async (diskEtag) => {
+            const retried = await commitTicketsTwoPhaseApi(phytoryWorkspaceId, specRef, {
+              quizConfirmed: true,
+              planMode,
+              slices: drafts,
+              expectedEtag: diskEtag,
+            });
+            onCloseQuiz();
+            return { ok: true, snapshot: retried.snapshot };
+          },
+        }),
       });
-      applyPhytorySnapshot(res.snapshot);
+      if (!outcome.ok) {
+        setServerError(outcome.error);
+        notify('error', outcome.conflict ? '规格文件在落盘前已被外部修改，请先核对冲突再提交切片' : outcome.error);
+        return;
+      }
+      const res = outcome.value;
       onCloseQuiz();
       notify(
         'success',
         `Quiz 拍板完成：两阶段原子落盘 ${res.slices.length} 张执行切片与 ${res.phase2Edges.length} 条阻塞边（前沿 ${res.snapshot.frontierIds.length}）。`,
       );
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      setServerError(msg);
-      notify('error', msg);
     } finally {
       setCommitting(false);
     }
   };
+
+  const renderSpecConflictBanner = () => (specConflict ? (
+    <div className="wb-work-conflict-box" data-work-conflict-card={specConflictKey} role="alert">
+      <div className="wb-work-conflict-title">磁盘规格文件已外部修改（内容冲突待决）</div>
+      <div className="wb-work-conflict-meta">
+        {specConflict.localSummary || '本地待提交内容尚未写盘，请确认采用磁盘版本或强制覆盖写回。'}
+      </div>
+      <div className="wb-work-conflict-actions">
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-work-conflict-action="adopt-disk"
+          onClick={() => void resolveWorkItemConflict(specConflictKey, 'adopt-disk')}
+        >
+          采用磁盘版本
+        </button>
+        <button
+          type="button"
+          className="wb-toolbar-btn wb-toolbar-btn--primary"
+          data-work-conflict-action="overwrite-local"
+          onClick={() => void resolveWorkItemConflict(specConflictKey, 'overwrite-local')}
+        >
+          以本次内容覆盖写回
+        </button>
+      </div>
+    </div>
+  ) : null);
 
   // Stage 1: Draft spec -> ONLY single-round Verification Seam confirmation before locking
   if (specState === 'draft') {
@@ -408,6 +497,7 @@ export function SpecRegionWorkflowPanel({
             onChange={(event) => setSeamNotes(event.target.value)}
           />
         </label>
+        {renderSpecConflictBanner()}
         {serverError ? <p className="wb-spec-error" role="alert">{serverError}</p> : null}
         <div className="wb-spec-panel-actions">
           <button
@@ -438,6 +528,7 @@ export function SpecRegionWorkflowPanel({
             收起
           </button>
         </div>
+        {renderSpecConflictBanner()}
 
         <div className="wb-quiz-mode-row" role="radiogroup" aria-label="切片切分模式">
           <button
@@ -561,6 +652,7 @@ export function SpecRegionWorkflowPanel({
           </div>
         )}
 
+        {renderSpecConflictBanner()}
         {serverError ? <p className="wb-spec-error" role="alert">{serverError}</p> : null}
 
         <div className="wb-spec-panel-actions">

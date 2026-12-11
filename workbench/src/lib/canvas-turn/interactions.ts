@@ -3,7 +3,7 @@ import type {
   ResearchQuestionAnswer,
   ResearchQuestionReply,
 } from '../canvas-execution-state.ts';
-import type { ExecutionObservation } from '../execution-observation.ts';
+import type { ExecutionObservation } from '../structured-research/index.ts';
 import type { CanvasHostSnapshot } from '../host-bridge.ts';
 import { extractSessionQaRounds, type SessionQaRound } from '../session-qa-rounds.ts';
 import {

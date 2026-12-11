@@ -19,7 +19,7 @@ import {
   SurfaceProcessor,
   researchPreviewVersion,
   type SurfaceModel,
-} from '../lib/research-preview-surface.ts';
+} from '../lib/structured-research/index.ts';
 import {
   validateAnalysisChart,
   type AnalysisChartPayload,

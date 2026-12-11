@@ -19,6 +19,7 @@
  *     or CI config updates require explicit secondary confirmation (`secondaryConfirmedIds`).
  *   - Strictly isolated from append-only human & hypothesis ledgers (ADR-0002).
  */
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -32,14 +33,10 @@ import {
 } from '../../packages/workbench-protocols/src/phytory-retro-contract.mjs'
 import {
   HostRouteError,
+  createDualTransportHandlers,
   failHostRoute as fail,
-  fence,
-  readJsonBody,
-  resolveWorkspace,
+  hostJsonResponse,
   safeService,
-  sendJson as send,
-  trustedHostSet,
-  validateWorkspaceId,
 } from './host-utils.mjs'
 import { discoverWorkspaceChecks, runBrake1Guardrails } from './phytory-brake1.mjs'
 import { writeWorkspaceWikiDigest } from './phytory-wiki.mjs'
@@ -52,8 +49,15 @@ import {
   isPhytoryInitialized,
   withSerialLock,
 } from './phytory-store.mjs'
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
+
+const PHYTORY_RETRO_ROUTE_BASE = '/api/phytory-retro'
 
 const RETRO_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,96}$/i
+
+function sha256Text(text) {
+  return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex')
+}
 
 function validateRetroSlug(raw) {
   const slug = typeof raw === 'string' ? raw.trim() : ''
@@ -124,7 +128,7 @@ export async function listRetroReports(workspaceRoot, { workflowHooks = null } =
       const raw = await readFile(full, 'utf8').catch(() => '')
       const rel = `.phytory/artifacts/retros/${entry.name}`
       const parsed = parseRetroArtifactMarkdown(raw, rel)
-      if (parsed.ok) reports.push(parsed.report)
+      if (parsed.ok) reports.push({ ...parsed.report, etag: sha256Text(raw) })
     }
   }
   reports.sort((a, b) => (a.createdAt > b.createdAt ? -1 : a.createdAt < b.createdAt ? 1 : 0))
@@ -156,7 +160,7 @@ export async function readRetroReport(workspaceRoot, slug) {
   if (!parsed.ok) {
     fail(400, parsed.error)
   }
-  return parsed.report
+  return { ...parsed.report, etag: sha256Text(raw) }
 }
 
 /**
@@ -199,7 +203,7 @@ export async function runFreshReadOnlyRetro(workspaceRoot, input = {}, ctx = nul
   })
 
   return {
-    retro: report,
+    retro: { ...report, etag: sha256Text(markdown) },
     artifactPath: report.artifactPath,
     redaction: report.redaction,
     isGitRepo: report.isGitRepo,
@@ -232,7 +236,30 @@ export async function applyCheckedRetroProposals(workspaceRoot, slug, input = {}
   )
 
   return withSerialLock(`retro-apply:${workspaceReal}:${cleanSlug}`, async () => {
+    const relParts = ['.phytory', 'artifacts', 'retros', `${cleanSlug}.md`]
+    const { targetPath: retroPath } = await assertSafeWorkspacePath(workspaceReal, relParts)
     const report = await readRetroReport(workspaceReal, cleanSlug)
+    const expectedEtag = typeof input.expectedEtag === 'string' && input.expectedEtag.trim()
+      ? input.expectedEtag.trim()
+      : undefined
+    if (expectedEtag && report.etag && expectedEtag !== report.etag) {
+      const diskContent = await readFile(retroPath, 'utf8').catch(() => '')
+      const err = new HostRouteError(409, '磁盘文件已被外部修改，请先处理冲突')
+      err.code = 'ETAG_CONFLICT'
+      err.details = {
+        code: 'ETAG_CONFLICT',
+        workItemId: `retro:${cleanSlug}`,
+        relativePath: relParts.join('/'),
+        expectedEtag,
+        diskEtag: report.etag,
+        diskTitle: report.title,
+        diskBody: diskContent,
+        diskState: 'open',
+        diskClaimedBy: null,
+        diskContent,
+      }
+      throw err
+    }
     const gitInfo = await getWorkspaceGitInfo(workspaceReal)
     const isGitRepo = Boolean(gitInfo?.isGitRepo)
 
@@ -332,6 +359,7 @@ export async function applyCheckedRetroProposals(workspaceRoot, slug, input = {}
     report.appliedIds = [...appliedIdSet]
     const updatedMd = buildRetroArtifactMarkdown(report)
     await atomicWriteText(workspaceReal, ['.phytory', 'artifacts', 'retros', `${report.slug}.md`], updatedMd)
+    report.etag = sha256Text(updatedMd)
 
     const checksDiscovered = await discoverWorkspaceChecks(workspaceReal)
     return {
@@ -360,91 +388,108 @@ export async function verifyWorkspaceBrake1Guardrails(workspaceRoot, { workflowH
   })
 }
 
-export function createPhytoryRetroHandler(ctx, config = {}) {
+function buildPhytoryRetroTransportOptions(ctx, config = {}) {
   const prefix = phytoryRetroBasePath(config.mountPrefix)
-  const trusted = trustedHostSet(config.trustedHosts)
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
   const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
 
-  const handler = async function handlePhytoryRetro(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost')
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname
-      fence(req, trusted, { requireOriginForNonGet: true })
-
-      // GET /list?workspaceId=...
-      if (req.method === 'GET' && (subpath === '/list' || subpath === '/' || subpath === '')) {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await listRetroReports(workspace.path, { workflowHooks })
-        return send(res, 200, { workspaceId, ...result })
-      }
-
-      // POST /run
-      if (req.method === 'POST' && subpath === '/run') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await runFreshReadOnlyRetro(workspace.path, body, ctx)
-        return send(res, 201, { workspaceId, ...result })
-      }
-
-      // POST /verify-brake1
-      if (req.method === 'POST' && subpath === '/verify-brake1') {
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await verifyWorkspaceBrake1Guardrails(workspace.path, { workflowHooks })
-        return send(res, 200, { workspaceId, ...result })
-      }
-
-      // POST /:slug/apply
-      const applyMatch = /^\/([^/]+)\/apply$/.exec(subpath)
-      if (req.method === 'POST' && applyMatch) {
-        const slug = decodeURIComponent(applyMatch[1])
-        const body = await readJsonBody(req)
-        const workspaceId = validateWorkspaceId(body.workspaceId)
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const result = await applyCheckedRetroProposals(workspace.path, slug, body)
-        return send(res, 200, { workspaceId, ...result })
-      }
-
-      // GET /:slug?workspaceId=...
-      const itemMatch = /^\/([^/]+)$/.exec(subpath)
-      if (req.method === 'GET' && itemMatch) {
-        const slug = decodeURIComponent(itemMatch[1])
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'))
-        const workspace = resolveWorkspace(ctx, workspaceId)
-        const retro = await readRetroReport(workspace.path, slug)
-        return send(res, 200, { workspaceId, retro })
-      }
-
-      fail(404, '未找到对应的复盘接口')
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
-          },
-          error.headers,
-        )
-      }
-      return send(res, 500, { error: '复盘服务处理失败' })
-    }
+  const listHandler = async ({ searchParams }) => {
+    const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
+    const result = await listRetroReports(workspacePath, { workflowHooks })
+    return { workspaceId, ...result }
   }
 
-  return { handler, prefix }
+  const routes = [
+    {
+      path: '/',
+      methods: ['GET'],
+      label: 'phytory retro list root',
+      handle: listHandler,
+    },
+    {
+      path: '/list',
+      methods: ['GET'],
+      label: 'phytory retro list',
+      handle: listHandler,
+    },
+    {
+      path: '/run',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory retro run',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const result = await runFreshReadOnlyRetro(workspacePath, body, ctx)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return hostJsonResponse({ workspaceId, ...result, snapshot }, 201)
+      },
+    },
+    {
+      path: '/verify-brake1',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory retro verify brake1',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const result = await verifyWorkspaceBrake1Guardrails(workspacePath, { workflowHooks })
+        return { workspaceId, ...result }
+      },
+    },
+    {
+      path: '/:slug/apply',
+      methods: ['POST'],
+      label: 'phytory retro apply',
+      async handle({ params, readBody }) {
+        const body = await readBody()
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
+        const result = await applyCheckedRetroProposals(workspacePath, params.slug, body)
+        const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false })
+        return { workspaceId, ...result, snapshot }
+      },
+    },
+    {
+      path: '/:slug',
+      methods: ['GET'],
+      label: 'phytory retro read',
+      async handle({ params, searchParams }) {
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))
+        const retro = await readRetroReport(workspacePath, params.slug)
+        return { workspaceId, retro }
+      },
+    },
+  ]
+
+  return {
+    hub,
+    prefix,
+    options: {
+      basePath: PHYTORY_RETRO_ROUTE_BASE,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      notFoundMessage: '未找到对应的复盘接口',
+      onUnexpectedError: () => ({ status: 500, body: { error: '复盘服务处理失败' } }),
+      webServerLabel: 'phytory retro proposal and brake1 guardrail persistence',
+    },
+  }
+}
+
+export function createPhytoryRetroHandler(ctx, config = {}) {
+  const { prefix, options } = buildPhytoryRetroTransportOptions(ctx, config)
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options)
+  return { handler: nodeHandler, fetchHandler, prefix }
 }
 
 /**
  * `dsh` tool so Fresh read-only `/retro` sessions emit severity-sorted diff proposals
  * through the exact same host redaction & `.phytory/artifacts/retros/` persistence pipeline
- * (strictly read-only on target files until human checkbox approval).
+ * (strictly read-only on target files until human checkbox approval), updating the shared
+ * workspace truth hub immediately.
  */
-export function buildPhytoryRetroTool(ctx) {
+export function buildPhytoryRetroTool(ctx, config = {}) {
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
   return {
     name: 'phytory_retro_propose',
     description:
@@ -465,35 +510,39 @@ export function buildPhytoryRetroTool(ctx) {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
-    async execute(args) {
-      const workspace = resolveWorkspace(ctx, validateWorkspaceId(args?.workspaceId))
-      return runFreshReadOnlyRetro(workspace.path, args ?? {}, ctx)
+    async execute(args, context) {
+      const resolved = hub.resolveToolWorkspace({
+        workspaceId: args?.workspaceId,
+        cwd: context?.cwd,
+        allowUnregisteredPath: false,
+      })
+      const result = await runFreshReadOnlyRetro(resolved.workspacePath, args ?? {}, ctx)
+      await hub.refreshAndBroadcast(resolved.workspaceId, resolved.workspacePath, { reclaimLeases: false })
+      return result
     },
   }
 }
 
 export function registerPhytoryRetro(ctx, config = {}) {
-  const webServer = safeService(ctx, 'webServer')
+  const { hub, options } = buildPhytoryRetroTransportOptions(ctx, config)
+  const disposers = []
+  const mounted = hub.mountRouteModule(options)
+  disposers.push(mounted.dispose)
+
   const tools = safeService(ctx, 'tools')
-  const { handler, prefix } = createPhytoryRetroHandler(ctx, config)
-  const mount = () => {
-    const disposers = []
-    if (webServer && typeof webServer.register === 'function') {
-      disposers.push(webServer.register({ kind: 'prefix', path: prefix, handler }))
-    }
-    if (tools && typeof tools.register === 'function') {
-      disposers.push(tools.register(buildPhytoryRetroTool(ctx)))
-    }
-    return () => {
-      for (const dispose of disposers.reverse()) {
-        if (typeof dispose === 'function') dispose()
-      }
+  if (tools && typeof tools.register === 'function') {
+    const def = buildPhytoryRetroTool(ctx, config)
+    const mountTool = () => tools.register(def)
+    disposers.push(
+      typeof ctx?.effect === 'function' ? ctx.effect(mountTool, 'phytory retro tool') : mountTool(),
+    )
+  }
+
+  return () => {
+    for (const dispose of disposers.reverse()) {
+      if (typeof dispose === 'function') dispose()
     }
   }
-  if (typeof ctx?.effect === 'function') {
-    return ctx.effect(mount, 'phytory retro proposal and brake1 guardrail persistence')
-  }
-  return mount()
 }
 
 export { PHYTORY_RETRO_API_BASE }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { savedCanvasPredictions, type CanvasPredictionReceipt } from './canvas-view-prediction.ts';
+import { savedCanvasPredictions, type CanvasPredictionReceipt } from './structured-research/index.ts';
 import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 import { decodeGraph, encodeGraph, type WorkbenchGraph } from './model.ts';
 import { parseUiSlice } from './ui-slice.ts';

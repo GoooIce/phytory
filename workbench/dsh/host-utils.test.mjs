@@ -11,6 +11,9 @@ import {
   assertSafeTree,
   buildSystemOpenCommand,
   createDualTransportHandlers,
+  failHostRoute,
+  formatHostRouteErrorBody,
+  hostJsonResponse,
   mountDualTransportRoutes,
   openWithSystemDefault,
   readFetchJsonBody,
@@ -356,4 +359,145 @@ test('resolveSafeWorkspaceFile defaults to reject-all, permits explicit allow-co
     }),
     (err) => err instanceof HostRouteError && err.status === 403,
   )
+})
+
+test('createDualTransportHandlers supports parameterized subpaths, custom statuses, structured HostRouteError payloads, and legacy server.route fallback', async () => {
+  const routes = [
+    {
+      path: '/',
+      methods: ['GET'],
+      handle: () => ({ list: true }),
+    },
+    {
+      path: '/',
+      methods: ['POST'],
+      handle: async ({ readBody }) => hostJsonResponse({ created: await readBody() }, 201, { 'x-demo': 'yes' }),
+    },
+    {
+      path: '/items/:id',
+      methods: ['PATCH'],
+      handle: async ({ params, readBody }) => {
+        const body = await readBody()
+        if (body.conflict) {
+          failHostRoute(409, 'version mismatch', {
+            code: 'ETAG_CONFLICT',
+            details: { expected: body.expected, actual: 'etag-2' },
+            headers: { 'x-conflict': '1' },
+          })
+        }
+        return hostJsonResponse({ id: params.id, patched: body }, 202)
+      },
+    },
+    {
+      path: '/items/:id',
+      methods: ['DELETE'],
+      handle: ({ params }) => ({ deleted: params.id }),
+    },
+    {
+      path: '/items/special',
+      methods: ['GET'],
+      handle: () => ({ special: true }),
+    },
+  ]
+
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers({
+    basePath: '/api/demo',
+    routes,
+    mountPrefix: '/thoughtdag',
+    notFoundMessage: 'custom not found',
+  })
+
+  // Multiple methods on root path with & without trailing slash
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('GET', '/thoughtdag/api/demo'))).status, 200)
+  assert.equal((await callNodeHandler(nodeHandler, makeNodeReq('GET', '/thoughtdag/api/demo/'))).status, 200)
+  const created = await callNodeHandler(nodeHandler, makeNodeReq('POST', '/thoughtdag/api/demo', { title: 'a' }))
+  assert.equal(created.status, 201)
+  assert.equal(created.headers['x-demo'], 'yes')
+  assert.deepEqual(created.body, { created: { title: 'a' } })
+
+  // Exact static path beats parameterized `:id`
+  const special = await callNodeHandler(nodeHandler, makeNodeReq('GET', '/thoughtdag/api/demo/items/special'))
+  assert.equal(special.status, 200)
+  assert.deepEqual(special.body, { special: true })
+
+  // Parameterized PATCH (202) + DELETE (200) + 405 merged Allow header + structured 409 error
+  const patched = await callNodeHandler(nodeHandler, makeNodeReq('PATCH', '/thoughtdag/api/demo/items/item%201', { ok: true }))
+  assert.equal(patched.status, 202)
+  assert.deepEqual(patched.body, { id: 'item 1', patched: { ok: true } })
+
+  const deleted = await fetchHandler(makeFetchReq('DELETE', '/api/demo/items/item-2'))
+  assert.equal(deleted.status, 200)
+  assert.deepEqual(await deleted.json(), { deleted: 'item-2' })
+
+  const wrongMethod = await callNodeHandler(nodeHandler, makeNodeReq('POST', '/thoughtdag/api/demo/items/item-1', {}))
+  assert.equal(wrongMethod.status, 405)
+  assert.equal(wrongMethod.headers.allow, 'PATCH, DELETE')
+
+  const conflictNode = await callNodeHandler(
+    nodeHandler,
+    makeNodeReq('PATCH', '/thoughtdag/api/demo/items/item-1', { conflict: true, expected: 'etag-1' }),
+  )
+  assert.equal(conflictNode.status, 409)
+  assert.equal(conflictNode.headers['x-conflict'], '1')
+  assert.deepEqual(conflictNode.body, {
+    error: 'version mismatch',
+    code: 'ETAG_CONFLICT',
+    expected: 'etag-1',
+    actual: 'etag-2',
+  })
+
+  const conflictFetch = await fetchHandler(
+    makeFetchReq('PATCH', '/api/demo/items/item-1', { conflict: true, expected: 'etag-1' }),
+  )
+  assert.equal(conflictFetch.status, 409)
+  assert.deepEqual(await conflictFetch.json(), formatHostRouteErrorBody(new HostRouteError(409, 'version mismatch', {
+    code: 'ETAG_CONFLICT',
+    details: { expected: 'etag-1', actual: 'etag-2' },
+  })))
+
+  // Not found preserves custom message
+  const missing = await callNodeHandler(nodeHandler, makeNodeReq('GET', '/thoughtdag/api/demo/unknown'))
+  assert.equal(missing.status, 404)
+  assert.deepEqual(missing.body, { error: 'custom not found' })
+
+  // mountDualTransportRoutes merges methods per static path on connection.fetch and skips `:param` routes
+  const fetchRegs = []
+  const webRegs = []
+  const legacyRegs = []
+  const realishCtx = {
+    webServer: { register: (r) => { webRegs.push(r); return () => {} } },
+    connection: { fetch: { register: (r) => { fetchRegs.push(r); return () => {} } } },
+    server: { route: (p, h) => { legacyRegs.push([p, h]); return () => {} } },
+  }
+  const disposeReal = mountDualTransportRoutes(realishCtx, {
+    basePath: '/api/demo',
+    routes,
+    mountPrefix: '/thoughtdag',
+  })
+  assert.deepEqual(fetchRegs.map(r => [r.path, r.methods]), [
+    ['/api/demo', ['GET', 'POST']],
+    ['/api/demo/items/special', ['GET']],
+  ])
+  assert.equal(webRegs.length, 1)
+  assert.equal(legacyRegs.length, 0, 'legacy ctx.server.route must NOT be used when webServer/connection exist')
+  disposeReal()
+
+  // Legacy minimal mock host with ONLY ctx.server.route falls back cleanly
+  const legacyOnlyRegs = new Map()
+  const legacyCtx = {
+    server: {
+      route: (path, handler) => {
+        legacyOnlyRegs.set(path, handler)
+        return () => legacyOnlyRegs.delete(path)
+      },
+    },
+  }
+  const disposeLegacy = mountDualTransportRoutes(legacyCtx, {
+    basePath: '/api/demo',
+    routes,
+    mountPrefix: '/thoughtdag',
+  })
+  assert.deepEqual([...legacyOnlyRegs.keys()], ['/thoughtdag/api/demo'])
+  disposeLegacy()
+  assert.equal(legacyOnlyRegs.size, 0)
 })

@@ -79,7 +79,7 @@ test('逐条引用甲乙丙并去重，手动发送一次携带三份完整问�
   ], edges: [] })!;
   await saveWorkbenchGraph({ source: 'project', projectId, projectName: '三条分支汇总', ...graph }, graph);
   useWorkbench.setState({ ...graph, source: 'project', projectId, projectName: '三条分支汇总', ready: true,
-    readOnly: false, presentation: false, projectRecovery: null, switchingProject: false, history: emptyHistory() });
+    readOnly: false, recordPresentation: false, projectRecovery: null, switchingProject: false, history: emptyHistory() });
   const draft = prepareCanvasDraft({ projectId, requestId: 'three-reference-draft', intent: 'branch', sourceNodeIds: ['parent'],
     branchParentNodeId: 'parent', nodes: graph.nodes, edges: graph.edges, now: '2026-11-25T00:00:00Z',
     composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v1' }, branchQuestionText: '请汇总这三条线索' });

@@ -23,7 +23,7 @@ test('从已有回答新建分支时继承来源工作区，其他新分支继�
       question: '问题', intent: 'root', sourceNodeIds: [], sourceSnapshots: [], contextText: '问题',
       createdAt: 'today', updatedAt: 'today', workspaceId: 'source-workspace' };
     useWorkbench.setState({ ...graph, source: 'project', projectId: 'workspace-canvas', ready: true, readOnly: false,
-      presentation: false, projectRecovery: null, switchingProject: false, history: emptyHistory() });
+      recordPresentation: false, projectRecovery: null, switchingProject: false, history: emptyHistory() });
     rememberCanvasWorkspace('workspace-canvas', 'canvas-workspace');
     const branch = openBranchDraft(source.id);
     assert.equal(useWorkbench.getState().nodes.find(node => node.id === branch)?.data.questionDraft?.workspaceId, 'source-workspace');

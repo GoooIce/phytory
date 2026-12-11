@@ -10,7 +10,7 @@ import {
   saveBranchQuestionText,
 } from './canvas-draft-store.ts';
 import { submitInlineCanvasDraft } from './canvas-turn/index.ts';
-import { validateResearchGoal } from './research-task.ts';
+import { validateResearchGoal } from './structured-research/index.ts';
 import { groupAndFilterSlashSkills } from './canvas-slash-skills.ts';
 
 /**
@@ -76,7 +76,7 @@ test('Phytory Skills discovery and canvas inline draft execution never touch /ap
     projectId: 'proj-ledger-iso',
     projectName: '账本隔离测试画布',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,

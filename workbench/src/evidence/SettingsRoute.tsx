@@ -100,7 +100,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const agentRole = useWorkbench((state) => state.agentRole);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const executionBudget = useWorkbench((state) => state.executionBudget);
   const setExecutionBudget = useWorkbench((state) => state.setExecutionBudget);
   const paper = useWorkbench((state) => state.paper);
@@ -109,7 +109,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const setAgentRole = useWorkbench((state) => state.setAgentRole);
-  const setPresentation = useWorkbench((state) => state.setPresentation);
+  const setRecordPresentation = useWorkbench((state) => state.setRecordPresentation);
   const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const tutorialDone = useWorkbench((state) => state.tutorialDone);
   const setTutorialDone = useWorkbench((state) => state.setTutorialDone);
@@ -141,7 +141,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   } = useHostDiagnosticsController(activeEnv);
 
   const enterPresentation = () => {
-    setPresentation(true);
+    setRecordPresentation(true);
     setRoute('canvas');
     requestFit();
   };
@@ -485,8 +485,8 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
               <button type="button" className="wb-toolbar-btn" onClick={enterPresentation} data-enter-presentation="">
                 <Icon name="book" />进入演示模式
               </button>
-              {presentation ? (
-                <button type="button" className="wb-toolbar-btn" onClick={() => setPresentation(false)} data-exit-presentation="">
+              {recordPresentation ? (
+                <button type="button" className="wb-toolbar-btn" onClick={() => setRecordPresentation(false)} data-exit-presentation="">
                   退出演示
                 </button>
               ) : null}

@@ -44,8 +44,8 @@ interface P2Harness {
     keyboardUpWrap: number;
   };
   runSessionChatScenarios: () => {
-    persistedLockAfterRemountHtml: string;
-    unlockedAfterToggleHtml: string;
+    hostTitleSyncedHtml: string;
+    unsyncedLocalTitleHtml: string;
     streamingGuardHtml: string;
     composerWithDomainHtml: string;
   };
@@ -91,6 +91,7 @@ const harnessPromise = (async () => {
         withHostEnvironmentPort,
       } from './host-environment-port.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
+      import { sessionTurnRegistry } from './session-turn-registry.ts';
 
       function withFakeHostEnv<T>(opts: { withDesktop?: boolean }, fn: (env: ReturnType<typeof createInMemoryHostEnvironmentPort>) => T): T {
         const env = createInMemoryHostEnvironmentPort({
@@ -282,7 +283,7 @@ const harnessPromise = (async () => {
             projectName: '不应该出现在设置顶栏的画布名',
             readOnly: false,
             tutorialActive: false,
-            presentation: false,
+            recordPresentation: false,
             nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Q', response: 'A' } }],
             edges: [],
             history: emptyHistory(),
@@ -398,18 +399,20 @@ const harnessPromise = (async () => {
 
           const stageStore = useSessionStageStore;
           stageStore.getState().reset();
-          stageStore.getState().setSessionTitleLocked('sess-persist-1', true);
+          sessionTurnRegistry.reset();
 
-          const stInit = stageStore.getInitialState() as Record<string, unknown>;
-          const prevLocked = stInit.lockedTitleBySession;
-          stInit.lockedTitleBySession = stageStore.getState().lockedTitleBySession;
-          let persistedLockAfterRemountHtml = '';
-          let unlockedAfterToggleHtml = '';
+          let hostTitleSyncedHtml = '';
+          let unsyncedLocalTitleHtml = '';
           let streamingGuardHtml = '';
           let composerWithDomainHtml = '';
           try {
-            // Simulate remounting SessionChatPane after switching Canvas <-> Session
-            persistedLockAfterRemountHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+            // Q10=A: Host metadata is the single source of truth for session titles (dead lock icon removed)
+            sessionTurnRegistry.seedSessionSnapshot('sess-persist-1', {
+              workspaceId: 'ws-1',
+              hostSessionMeta: { id: 'sess-persist-1', title: '宿主真实标题' },
+              titleSyncStatus: 'synced',
+            });
+            hostTitleSyncedHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
               renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-1',
@@ -421,13 +424,18 @@ const harnessPromise = (async () => {
               ),
             );
 
-            stageStore.getState().toggleSessionTitleLocked('sess-persist-1');
-            stInit.lockedTitleBySession = stageStore.getState().lockedTitleBySession;
-            unlockedAfterToggleHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
+            // Q10=A: Host rename failure / unsupported surfaces explicit local-only sync badge
+            sessionTurnRegistry.seedSessionSnapshot('sess-unsynced-1', {
+              workspaceId: 'ws-1',
+              localFallbackTitle: '本地未同步标题',
+              titleSyncStatus: 'local-only',
+              titleSyncError: 'host rename unavailable',
+            });
+            unsyncedLocalTitleHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
               renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-1',
-                  sessionId: 'sess-persist-1',
+                  sessionId: 'sess-unsynced-1',
                   locale: 'zh',
                   onSelectSession: () => {},
                   onSendTurnToCanvas: () => {},
@@ -435,6 +443,12 @@ const harnessPromise = (async () => {
               ),
             );
 
+            // Q11=A: Seed streaming & confirm-new state via headless sessionTurnRegistry (no initial* props)
+            sessionTurnRegistry.seedSessionSnapshot('sess-stream-1', {
+              workspaceId: 'ws-1',
+              sending: true,
+              confirmNewWhileStreaming: true,
+            });
             streamingGuardHtml = withWorkbenchPatch({ agentPreset: 'standard' }, () =>
               renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
@@ -443,8 +457,6 @@ const harnessPromise = (async () => {
                   locale: 'zh',
                   onSelectSession: () => {},
                   onSendTurnToCanvas: () => {},
-                  initialSending: true,
-                  initialConfirmNewWhileStreaming: true,
                 }),
               ),
             );
@@ -461,15 +473,15 @@ const harnessPromise = (async () => {
               ),
             );
           } finally {
-            stInit.lockedTitleBySession = prevLocked;
+            sessionTurnRegistry.reset();
             stageStore.getState().reset();
             clearDomainExtensions();
             resetWorkbenchStore();
           }
 
           return {
-            persistedLockAfterRemountHtml,
-            unlockedAfterToggleHtml,
+            hostTitleSyncedHtml,
+            unsyncedLocalTitleHtml,
             streamingGuardHtml,
             composerWithDomainHtml,
           };
@@ -532,7 +544,7 @@ const harnessPromise = (async () => {
 
         const thoughtMenuNoReplayHtml = withWorkbenchPatch({
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',
@@ -544,7 +556,7 @@ const harnessPromise = (async () => {
 
         const thoughtMenuWithReplayHtml = withWorkbenchPatch({
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',
@@ -556,7 +568,7 @@ const harnessPromise = (async () => {
 
         const drawerHtml = withWorkbenchPatch({
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           source: 'project',
           projectId: 'proj-ctx',
@@ -732,13 +744,17 @@ test('#F11 DomainQuickTasksPopover supports subdomain/inputMode facet filtering 
   assert.equal(out.keyboardUpWrap, 2);
 });
 
-test('#F11 SessionChatPane persists lockedTitleBySession in store, structures 2-row composer, guards streaming new session, and closes overflow menu on outside/Escape', async () => {
+test('#F11 SessionChatPane uses host-truth session titles without dead lock icon, structures 2-row composer, guards streaming new session, and closes overflow menu on outside/Escape', async () => {
   const harness = await harnessPromise;
   const out = harness.runSessionChatScenarios();
 
-  // 1. Title lock survives unmount/remount via useSessionStageStore
-  assert.match(out.persistedLockAfterRemountHtml, /data-session-title-locked="true"/);
-  assert.match(out.unlockedAfterToggleHtml, /data-session-title-locked="false"/);
+  // 1. Q10=A: Host metadata is the single title source of truth; unconsumed lock icon is removed; unsynced fallback shows explicit status
+  assert.match(out.hostTitleSyncedHtml, /宿主真实标题/);
+  assert.doesNotMatch(out.hostTitleSyncedHtml, /data-session-title-locked=/);
+  assert.doesNotMatch(out.hostTitleSyncedHtml, /data-session-title-sync-status=/);
+  assert.match(out.unsyncedLocalTitleHtml, /本地未同步标题/);
+  assert.match(out.unsyncedLocalTitleHtml, /data-session-title-sync-status="local-only"/);
+  assert.match(out.unsyncedLocalTitleHtml, /仅本机显示 · 未同步/);
 
   // 2. Streaming new-session boundary confirmation guard
   assert.match(out.streamingGuardHtml, /data-session-new-streaming-guard=""/);

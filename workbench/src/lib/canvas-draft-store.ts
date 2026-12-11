@@ -1,6 +1,7 @@
 import { placeCanvasNodes, useWorkbench } from '../store.ts';
+import { canWriteGraph, isRecordPresentationActive } from './canvas-graph-transaction.ts';
 import { isCompletedThoughtNode, isContentKind, type ContextPassMode, type RejectedExplorationState } from './model.ts';
-import type { ResearchRevision } from './research-revision.ts';
+import type { ResearchRevision } from './structured-research/index.ts';
 import {
   applyCanvasDraftCommand,
   draftWireRejectionReason,
@@ -39,7 +40,7 @@ export function commitCanvasDraftCommand(
   } = {},
 ): DraftTransitionResult {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) {
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok || !state.projectId) {
     throw new Error('请先打开或新建一个可保存的画布。');
   }
   const result = applyCanvasDraftCommand(
@@ -52,18 +53,23 @@ export function commitCanvasDraftCommand(
     },
   );
   if (result.noOp) return result;
-  if (options.recordHistory !== false) {
-    state.record();
-  }
   const selectId = (options.selectDraft ?? true) ? result.draftId : undefined;
-  useWorkbench.setState({
-    nodes: [...result.graph.nodes],
-    edges: [...result.graph.edges],
-    dirty: true,
-    revision: state.revision + 1,
-    ...(selectId ? { selectedId: selectId, selectedIds: [selectId], selectedEdgeId: null } : {}),
-    ...(result.selectedEdgeId !== undefined && !selectId ? { selectedEdgeId: result.selectedEdgeId } : {}),
-  });
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId: state.projectId, requireProject: true },
+    () => ({
+      nodes: [...result.graph.nodes],
+      edges: [...result.graph.edges],
+      recordHistory: options.recordHistory !== false,
+      markDirty: true,
+      bumpRevision: true,
+      ...(selectId ? { selectedId: selectId, selectedIds: [selectId], selectedEdgeId: null } : {}),
+      ...(result.selectedEdgeId !== undefined && !selectId ? { selectedEdgeId: result.selectedEdgeId } : {}),
+    }),
+  );
+  if (!tx.ok) {
+    throw new Error('请先打开或新建一个可保存的画布。');
+  }
   if (result.draftId && (options.focusDraftInput ?? result.focusDraftInput)) {
     useWorkbench.getState().focusNode(result.draftId, { draftInput: true });
   }
@@ -77,7 +83,7 @@ export function saveCanvasQuestionDraft(
   options: { position?: { x: number; y: number }; focusDraftInput?: boolean } = {},
 ): void {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId || state.projectId !== draft.projectId) {
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true, expect: { projectId: draft.projectId } }).ok) {
     throw new Error('请先打开或新建一个可保存的画布。');
   }
   commitCanvasDraftCommand(
@@ -89,7 +95,7 @@ export function saveCanvasQuestionDraft(
 /** Start an inline root thought card directly on the canvas. */
 export function openThoughtDraft(options: { position?: { x: number; y: number }; initialText?: string } = {}): string {
   const state = useWorkbench.getState();
-  if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) {
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
     throw new Error('请先打开或新建一个可编辑的画布');
   }
   const res = commitCanvasDraftCommand(
@@ -141,7 +147,7 @@ export function openBranchDraft(
   } = {},
 ): string {
   const state = useWorkbench.getState();
-  if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) {
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
     throw new Error('请先选择可用的回答或引用资料');
   }
   const res = commitCanvasDraftCommand(
@@ -169,7 +175,7 @@ export function openPanelRevisionDraft(
   } = {},
 ): string {
   const state = useWorkbench.getState();
-  if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) {
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
     throw new Error('请先打开或新建一个可编辑的画布');
   }
   const res = commitCanvasDraftCommand(
@@ -191,7 +197,7 @@ export function openFanInDraft(
   options: { position?: { x: number; y: number }; initialGoal?: string } = {},
 ): string {
   const state = useWorkbench.getState();
-  if (!state.ready || state.source !== 'project' || !state.projectId || state.readOnly || state.presentation || state.switchingProject) {
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
     throw new Error('请先打开或新建一个可编辑的画布');
   }
   const res = commitCanvasDraftCommand(
@@ -210,7 +216,7 @@ export function openFanInDraft(
  * unsent draft while preserving the user's handwritten question verbatim. */
 export function syncCanvasDraftContext(nodeId: string): CanvasQuestionDraft | null {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) {
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     return null;
   }
   const res = commitCanvasDraftCommand(
@@ -230,7 +236,7 @@ export async function fetchAndApplyDraftDatasetVersion(
 ): Promise<{ ok: true; datasetVersion: string; draft: CanvasQuestionDraft } | { ok: false; error: string }> {
   const graphPort = options?.ports?.graph;
   const initial = graphPort ? graphPort.getActiveContext() : useWorkbench.getState();
-  if (initial.readOnly || initial.presentation || initial.switchingProject || initial.projectRecovery !== null || initial.source !== 'project' || !initial.projectId) {
+  if (initial.readOnly || isRecordPresentationActive(initial) || initial.switchingProject || initial.projectRecovery !== null || initial.source !== 'project' || !initial.projectId) {
     return { ok: false, error: '当前画布不可编辑，无法更新数据版本。' };
   }
   const initialProjectId = initial.projectId;
@@ -264,7 +270,7 @@ export async function fetchAndApplyDraftDatasetVersion(
   }
 
   const latest = graphPort ? graphPort.getActiveContext() : useWorkbench.getState();
-  if (latest.readOnly || latest.presentation || latest.switchingProject || latest.projectRecovery !== null || latest.source !== 'project' || latest.projectId !== initialProjectId) {
+  if (latest.readOnly || isRecordPresentationActive(latest) || latest.switchingProject || latest.projectRecovery !== null || latest.source !== 'project' || latest.projectId !== initialProjectId) {
     return { ok: false, error: '画布已切换，未修改原草稿。' };
   }
   const node = latest.nodes.find(item => item.id === nodeId);
@@ -309,7 +315,7 @@ export function wireReferenceToFollowUp(
   sourceId: string,
 ): { status: 'duplicate' | 'attached'; draftId?: string } {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) {
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     throw new Error('请先打开或新建一个可保存的画布。');
   }
   const existing = state.nodes.find(node =>
@@ -333,7 +339,7 @@ export { wireReferenceToFollowUpInGraph };
 /** Toggle an unsent draft between Session Carry (`session-carry`) and Output Citation (`output-citation`), syncing its incoming edges losslessly. */
 export function setDraftContextPassMode(nodeId: string, mode: ContextPassMode): void {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) {
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
   const res = commitCanvasDraftCommand(
@@ -351,7 +357,7 @@ export function addBranchReference(nodeId: string, sourceId: string): void {
   const draft = node?.data.questionDraft;
   if (!draft || !node) throw new Error('草稿已不存在');
   if (node.data.archived || node.data.canvasExecution || node.data.researchDelivery
-    || state.readOnly || state.presentation || state.switchingProject) {
+    || !canWriteGraph(state, 'graph-edit').ok) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
   const wireRejection = draftWireRejectionReason(draft);
@@ -394,7 +400,7 @@ export function removeBranchReference(nodeId: string, sourceId: string): void {
   const draft = node?.data.questionDraft;
   if (!draft || !draft.sourceNodeIds.includes(sourceId)) throw new Error('待发送的引用已不存在');
   if (!node || node.data.archived || node.data.canvasExecution || node.data.researchDelivery
-    || state.readOnly || state.presentation || state.switchingProject) {
+    || !canWriteGraph(state, 'graph-edit').ok) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
   replaceDraftSourcesInStore(nodeId, draft.sourceNodeIds.filter(id => id !== sourceId));
@@ -407,7 +413,7 @@ export function chooseLaterBranchAnswer(nodeId: string, sourceId: string, laterI
   const state = useWorkbench.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!node || node.data.archived || state.readOnly || state.presentation || state.switchingProject) {
+  if (!node || node.data.archived || !canWriteGraph(state, 'graph-edit').ok) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
   if (!draft || !draft.sourceNodeIds.slice(1).includes(sourceId)
@@ -419,7 +425,7 @@ export function chooseLaterBranchAnswer(nodeId: string, sourceId: string, laterI
 
 export function saveBranchQuestionText(nodeId: string, text: string): void {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) {
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     throw new Error('这张草稿不可编辑');
   }
   commitCanvasDraftCommand(
@@ -430,7 +436,7 @@ export function saveBranchQuestionText(nodeId: string, text: string): void {
 
 export function clearQueueRevertReason(nodeId: string): void {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) return;
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) return;
   commitCanvasDraftCommand(
     { type: 'clear-queue-revert-reason', nodeId },
     { recordHistory: false, selectDraft: false, focusDraftInput: false },
@@ -439,7 +445,7 @@ export function clearQueueRevertReason(nodeId: string): void {
 
 export function saveDraftSkill(nodeId: string, skillId: string | undefined): void {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject || state.source !== 'project' || !state.projectId) return;
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) return;
   commitCanvasDraftCommand(
     { type: 'set-draft-skill', nodeId, skillId },
     { recordHistory: false, selectDraft: false, focusDraftInput: false },
@@ -466,7 +472,7 @@ export function openComparativeReplayDraft(
   options: ComparativeReplayOptions = {},
 ): string {
   const state = useWorkbench.getState();
-  if (!state.projectId || state.source !== 'project' || state.readOnly || state.presentation || state.switchingProject) {
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     throw new Error('请先打开或新建一个可编辑的画布');
   }
   const res = commitCanvasDraftCommand(

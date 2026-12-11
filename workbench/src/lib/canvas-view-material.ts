@@ -1,5 +1,4 @@
 import type { CanvasViewComponent } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
-import { canvasPredictionLocation, savedCanvasPredictions } from './canvas-view-prediction.ts';
 import type { CanvasViewReceipt, SavedCanvasView } from './canvas-composed-view.ts';
 import { canvasViewRequest, uniqueCanvasViewNode } from './canvas-composed-view.ts';
 import { canonicalJson } from './evidence/audit.ts';
@@ -7,12 +6,18 @@ import { evidenceAnatomy } from './evidence/anatomy.ts';
 import { normalizeEvidenceRecord } from './evidence/record.ts';
 import { declaredForest } from './figures/forest.ts';
 import type { EvidenceRecord } from './evidence/types.ts';
-import { savedAnswerRequest, verificationReference } from './evidence/verification-reference.ts';
 import { nodeLabel, type WorkbenchNode } from './model.ts';
-import { verificationCriterionIssue, verificationCriterionLabel } from './verification-criterion.ts';
-import { researchRevisionIssue } from './research-revision.ts';
 import { executionLabel } from './canvas-execution-state.ts';
-import type { ResearchEntity } from './research.ts';
+import {
+  canvasPredictionLocation,
+  evaluateResearchRevision,
+  savedAnswerRequest,
+  savedCanvasPredictions,
+  verificationCriterionIssue,
+  verificationCriterionLabel,
+  verificationReference,
+  type ResearchEntity,
+} from './structured-research/index.ts';
 
 export interface CanvasViewMaterial {
   nodeId?: string;
@@ -156,7 +161,7 @@ function verificationMaterial(nodes: WorkbenchNode[], view: SavedCanvasView, rec
     if (!revision?.verification || verificationCriterionIssue(revision, nodes)) return false;
     if (key !== null) return verificationKey(node) === key;
     const citation = revision.verification.criterion;
-    return revision.nodeId === request.id && !researchRevisionIssue(revision, request.data.canvasExecution)
+    return revision.nodeId === request.id && !evaluateResearchRevision(revision, { priorExecution: request.data.canvasExecution, skipReplayCheck: true }).issue
       && citation?.kind === 'canvas-prediction' && quotedCalls.has(citation.callId);
   });
   if (!compatible.length) return verificationAttemptMaterial(nodes, view.projectId, request);

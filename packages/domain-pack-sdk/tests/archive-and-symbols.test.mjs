@@ -17,10 +17,10 @@ import {
 } from '../../workbench-protocols/src/phytory-skills-catalog.mjs';
 
 import { parseMarkdownFrontmatter, serializeMarkdownFrontmatter } from '../src/frontmatter.mjs';
+import * as reservedSymbolsMod from '../src/reserved-symbols.mjs';
 import {
   BASE_RESERVED_SYMBOLS,
   RESERVED_BASE_SKILLS,
-  RESERVED_COMPANION_SKILLS,
   detectBaseSymbolCollisions,
   getReservedSkillNameReason,
   isReservedBaseSkillName,
@@ -136,8 +136,9 @@ describe('Domain Pack SDK: deterministic zip-writer & caps', () => {
 });
 
 describe('Domain Pack SDK: reserved-symbols exact parity with MIT Base', () => {
-  it('matches MIT Base BASE_RESERVED_SYMBOLS, retired/excluded skills, ask-*, and includes forma', () => {
+  it('matches MIT Base BASE_RESERVED_SYMBOLS, retired/excluded skills, and ask-* with zero companion-skill overrides', () => {
     assert.deepEqual(BASE_RESERVED_SYMBOLS, MIT_BASE_RESERVED_SYMBOLS);
+    assert.equal('RESERVED_COMPANION_SKILLS' in reservedSymbolsMod, false);
 
     for (const sym of [...BASE_PHYTORY_SLASH_COMMANDS, ...RETIRED_SKILL_NAMES, ...EXCLUDED_UPSTREAM_MISC_SKILLS]) {
       assert.equal(isReservedBaseSkillName(sym), true, `Expected ${sym} to be reserved`);
@@ -146,8 +147,10 @@ describe('Domain Pack SDK: reserved-symbols exact parity with MIT Base', () => {
       assert.notEqual(getReservedSkillNameReason(sym), null);
     }
 
-    assert.ok(RESERVED_COMPANION_SKILLS.includes('forma'));
-    assert.equal(isReservedBaseSkillName('forma'), true);
+    // Q3=A: companion skill "forma" is NOT reserved until it enters MIT Base's authoritative catalog
+    assert.equal(isReservedBaseSkillName('forma'), false);
+    assert.equal(mitBaseReservedSkillReason('forma'), null);
+    assert.equal(getReservedSkillNameReason('forma'), null);
     assert.equal(isReservedBaseSkillName('ask-custom'), true);
     assert.equal(isReservedBaseSkillName('neutral-domain-skill'), false);
     assert.equal(getReservedSkillNameReason('neutral-domain-skill'), null);
@@ -166,7 +169,7 @@ describe('Domain Pack SDK: reserved-symbols exact parity with MIT Base', () => {
     assert.ok(kinds.has('preset:standard'));
     assert.ok(kinds.has('dsh_tool:emit_stage_action'));
     assert.ok(kinds.has('nav_slot:canvas'));
-    assert.ok(kinds.has('slash_command:forma'));
+    assert.ok(!kinds.has('slash_command:forma'));
     assert.ok(kinds.has('slash_command:lit-review'));
   });
 });

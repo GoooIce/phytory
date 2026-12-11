@@ -21,16 +21,65 @@ export interface DegradedDesktopPack {
   readonly label: string;
 }
 
+export interface DesktopPackWarning {
+  readonly code: string;
+  readonly message: string;
+  readonly totalDeclaredTools?: number;
+  readonly budget?: number;
+}
+
+export type DesktopPackSummaryWithWarnings = DesktopPackSummary & {
+  readonly warnings?: readonly DesktopPackWarning[];
+};
+
+const EMPTY_PACK_WARNINGS: readonly DesktopPackWarning[] = Object.freeze([]);
+
+export function normalizeDesktopPackWarnings(raw: unknown): readonly DesktopPackWarning[] {
+  if (!Array.isArray(raw) || raw.length === 0) return EMPTY_PACK_WARNINGS;
+  const normalized: DesktopPackWarning[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const code = typeof rec.code === 'string' ? rec.code.trim() : '';
+    const message = typeof rec.message === 'string' ? rec.message.trim() : '';
+    if (!code || !message) continue;
+    normalized.push(Object.freeze({
+      code,
+      message,
+      ...(typeof rec.totalDeclaredTools === 'number' && Number.isFinite(rec.totalDeclaredTools)
+        ? { totalDeclaredTools: rec.totalDeclaredTools }
+        : {}),
+      ...(typeof rec.budget === 'number' && Number.isFinite(rec.budget)
+        ? { budget: rec.budget }
+        : {}),
+    }));
+  }
+  return normalized.length > 0 ? Object.freeze(normalized) : EMPTY_PACK_WARNINGS;
+}
+
+function normalizeDesktopPackSummary(pack: DesktopPackSummary): DesktopPackSummaryWithWarnings {
+  const rawWarnings = (pack as DesktopPackSummaryWithWarnings).warnings;
+  const warnings = normalizeDesktopPackWarnings(rawWarnings);
+  if (warnings.length === 0 && rawWarnings === undefined) {
+    return pack as DesktopPackSummaryWithWarnings;
+  }
+  return Object.freeze({
+    ...pack,
+    warnings,
+  });
+}
+
 export interface DesktopPacksSnapshot {
   readonly hasBridge: boolean;
   readonly hasDomainPacksBridge: boolean;
   readonly hasReleaseInfoBridge: boolean;
-  readonly packs: readonly DesktopPackSummary[];
+  readonly packs: readonly DesktopPackSummaryWithWarnings[];
   readonly banners: readonly DesktopPackBanner[];
   readonly degradedPacks: readonly DegradedDesktopPack[];
   readonly releaseInfo: DesktopReleaseInfo | null;
   readonly releaseError: string | null;
   readonly packMessage: string | null;
+  readonly lastImportWarnings: readonly DesktopPackWarning[];
   readonly credentialStatuses: Readonly<Record<string, DesktopCredentialStatusInfo>>;
   readonly credentialDrafts: Readonly<Record<string, string>>;
 }
@@ -214,6 +263,7 @@ export function createDesktopPacksController(
     releaseInfo: null,
     releaseError: null,
     packMessage: null,
+    lastImportWarnings: EMPTY_PACK_WARNINGS,
     credentialStatuses: Object.freeze({}),
     credentialDrafts: Object.freeze({}),
   });
@@ -274,7 +324,9 @@ export function createDesktopPacksController(
     if (!list) return;
     try {
       const res = await list();
-      const nextPacks = Array.isArray(res?.packs) ? Object.freeze([...res.packs]) : snapshot.packs;
+      const nextPacks = Array.isArray(res?.packs)
+        ? Object.freeze(res.packs.map(normalizeDesktopPackSummary))
+        : snapshot.packs;
       const nextBanners = Array.isArray(res?.banners) ? Object.freeze([...res.banners]) : snapshot.banners;
       const nextDegraded = Object.freeze(deriveDegradedDesktopPacks(nextPacks, nextBanners));
       patchSnapshot({
@@ -343,10 +395,17 @@ export function createDesktopPacksController(
       : (typeof previewSummary?.packId === 'string' ? previewSummary.packId : '');
     const confirmed = await domainPacks?.importArchive?.(archivePath, true);
     const installedId = typeof confirmed?.packId === 'string' ? confirmed.packId : previewPackId;
+    const importWarnings = confirmed?.ok
+      ? normalizeDesktopPackWarnings(confirmed.warnings ?? preview.warnings)
+      : EMPTY_PACK_WARNINGS;
+    const warningSuffix = importWarnings.length > 0
+      ? `；告警：${importWarnings.map((w) => w.message).join('；')}`
+      : '';
     patchSnapshot({
       packMessage: confirmed?.ok
-        ? `已安装 ${installedId}（需重启后台引擎生效）`
+        ? `已安装 ${installedId}（需重启后台引擎生效）${warningSuffix}`
         : String(confirmed?.error || '安装失败'),
+      lastImportWarnings: importWarnings,
     });
     await refreshPacks();
   };

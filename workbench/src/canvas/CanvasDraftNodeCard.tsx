@@ -2,11 +2,10 @@ import { useMemo } from 'react';
 import { CanvasResearchSurface } from './CanvasResearchSurface.tsx';
 import { CanvasContextSources } from './CanvasContextSources.tsx';
 import { savedResearchGoal, hypothesisScopeKey } from '../lib/hypothesis-goal-scope.ts';
-import { CONDITION_LABEL } from '../lib/research.ts';
+import { CONDITION_LABEL, verificationSummary, type ResearchSubmissionSnapshot } from '../lib/structured-research/index.ts';
 import { NodePorts } from './NodePorts.tsx';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import type { WorkbenchCardProps } from './types.ts';
-import { verificationSummary } from '../lib/research-revision.ts';
 import { VerificationDraftRecovery } from './VerificationDraftRecovery.tsx';
 import { Icon } from './icons.tsx';
 import { ResearchCanvasDraftInput } from './ResearchCanvasDraftInput.tsx';
@@ -34,7 +33,6 @@ import {
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import { useDomainDraftForms } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
-import type { ResearchSubmissionSnapshot } from '../lib/research-submission.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
@@ -53,7 +51,7 @@ function DraftRetryChannelStrip({
   dshReasoningEffort?: string;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const archived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || archived);
   const agentPreset = useWorkbench(state => state.agentPreset);
@@ -178,7 +176,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const nodes = useWorkbench(state => state.nodes);
   const topology = useCanvasTopology();
   const projectId = useWorkbench(state => state.projectId);
-  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = storeBlocked || Boolean(data.archived);
   const draft = data.questionDraft!;
   const sent = Boolean(data.researchDelivery || data.canvasExecution);

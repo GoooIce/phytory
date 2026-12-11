@@ -4,7 +4,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { WORKBENCH_PANEL_ID } from './client-src/host-bridge.mjs'
+import { WORKBENCH_PANEL_ID, createHostBridge } from './client-src/host-bridge.mjs'
 import {
   WORKBENCH_LOCALE_DICTS,
   applyHostPhytoryTheme,
@@ -1670,4 +1670,98 @@ test('i18n guardrail: workbench/dsh/client-src/*.mjs contains zero hardcoded CJK
     [],
     `hardcoded CJK string literals must live in sidebar-locale.mjs:\n${violations.join('\n')}`,
   )
+})
+
+test('Q8=A & Q10=A: sidebar session rows render running/approval activity badges (excluding archived) and dispatch wb-session-renamed on rename', async (t) => {
+  const now = Date.now()
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    workspaces: [{ workspaceId: 'ws-1', title: '实验工作区', path: '/tmp/ws-1', sessionIds: ['sess-run', 'sess-appr', 'sess-arch'] }],
+    defaultWorkspaceId: 'ws-1',
+    sessions: {
+      ids: ['sess-run', 'sess-appr', 'sess-arch'],
+      byId: {
+        'sess-run': { id: 'sess-run', title: '流式分析会话', updatedAt: now - 1000, cwd: '/tmp/ws-1' },
+        'sess-appr': { id: 'sess-appr', title: '等待审批会话', updatedAt: now - 2000, cwd: '/tmp/ws-1' },
+        'sess-arch': { id: 'sess-arch', title: '已归档会话', updatedAt: now - 3000, cwd: '/tmp/ws-1' },
+      },
+    },
+    archivedSessionIds: ['sess-arch'],
+  })
+
+  // Initially no badges
+  assert.equal(findOne(s.tree(), n => 'data-td-session-activity-badge' in n.props), null)
+
+  // Push running & approval activity statuses from workbenchMode
+  s.setWorkbenchMode({
+    sessionActivities: {
+      'sess-run': 'running',
+      'sess-appr': 'approval',
+      'sess-arch': 'running',
+    },
+  })
+  await s.flush()
+
+  const runRow = findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-run')
+  const apprRow = findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-appr')
+  assert.equal(runRow?.props['data-td-session-activity'], 'running')
+  assert.equal(apprRow?.props['data-td-session-activity'], 'approval')
+
+  const runBadge = findOne(runRow, n => n.props?.['data-td-session-activity-badge'] === 'running')
+  const apprBadge = findOne(apprRow, n => n.props?.['data-td-session-activity-badge'] === 'approval')
+  assert.ok(runBadge && hasClass(runBadge, 'dsh-td-ws-activity-badge') && hasClass(runBadge, 'is-running'))
+  assert.ok(apprBadge && hasClass(apprBadge, 'dsh-td-ws-activity-badge') && hasClass(apprBadge, 'is-approval'))
+  assert.equal(textOf(runBadge), '运行中')
+  assert.equal(textOf(apprBadge), '待审批')
+
+  // English localization check
+  s.setLocale('en')
+  await s.flush()
+  const runRowEn = findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-run')
+  const apprRowEn = findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-appr')
+  assert.equal(textOf(findOne(runRowEn, n => n.props?.['data-td-session-activity-badge'] === 'running')), 'Running')
+  assert.equal(textOf(findOne(apprRowEn, n => n.props?.['data-td-session-activity-badge'] === 'approval')), 'Approval')
+
+  // Archived row never displays an active badge
+  const archToggle = findOne(s.tree(), n => 'data-td-archived-toggle' in n.props)
+  archToggle?.props.onClick()
+  await s.flush()
+  const archRow = findOne(s.tree(), n => n.props?.['data-td-session'] === 'sess-arch')
+  assert.ok(archRow)
+  assert.equal(archRow.props['data-td-session-activity'], undefined)
+  assert.equal(findOne(archRow, n => 'data-td-session-activity-badge' in n.props), null)
+
+  // Clearing activities removes badges cleanly
+  s.setWorkbenchMode({ sessionActivities: {} })
+  await s.flush()
+  assert.equal(findOne(s.tree(), n => 'data-td-session-activity-badge' in n.props), null)
+
+  // host-bridge renameSession sets both code & unsupported when sessions.using is absent, and forwards rename when present
+  const unsupportedBridge = createHostBridge({ sessions: {} })
+  await assert.rejects(
+    () => unsupportedBridge.hostApi.renameSession('sess-1', '新标题'),
+    (err) => err?.code === 'HOST_SESSION_RENAME_UNSUPPORTED' && err?.unsupported === true,
+  )
+  const renamedCalls = []
+  const supportedBridge = createHostBridge({
+    sessions: {
+      using: async (sid, opts, fn) => {
+        renamedCalls.push({ sid, source: opts?.source })
+        return fn({
+          binding: {
+            session: {
+              rename: async (title) => {
+                renamedCalls.push({ title })
+                return { ok: true }
+              },
+            },
+          },
+        })
+      },
+    },
+  })
+  await supportedBridge.hostApi.renameSession('sess-1', '新标题')
+  assert.deepEqual(renamedCalls, [{ sid: 'sess-1', source: 'workspaceOperation' }, { title: '新标题' }])
 })

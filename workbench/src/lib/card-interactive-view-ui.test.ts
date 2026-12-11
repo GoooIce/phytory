@@ -388,7 +388,7 @@ test('local state updates never mutate response or trigger Premise Drift, and op
       source: 'project',
       projectId: 'proj-card-view-ui-test',
       readOnly: false,
-      presentation: false,
+      recordPresentation: false,
       switchingProject: false,
       nodes: graph.nodes,
       edges: graph.edges,
@@ -439,7 +439,7 @@ test('local state updates never mutate response or trigger Premise Drift, and op
       source: prevState.source,
       projectId: prevState.projectId,
       readOnly: prevState.readOnly,
-      presentation: prevState.presentation,
+      recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       nodes: prevState.nodes,
       edges: prevState.edges,
@@ -708,7 +708,7 @@ test('SafeMarkdownView and CanvasRightDrawer attach data-card-anchor and is-card
           source: init.source,
           projectId: init.projectId,
           readOnly: init.readOnly,
-          presentation: init.presentation,
+          recordPresentation: init.recordPresentation,
           switchingProject: init.switchingProject,
           nodes: init.nodes,
           edges: init.edges,
@@ -752,7 +752,7 @@ test('SafeMarkdownView and CanvasRightDrawer attach data-card-anchor and is-card
           init.source = 'project';
           init.projectId = 'proj-menu-test';
           init.readOnly = false;
-          init.presentation = false;
+          init.recordPresentation = false;
           init.switchingProject = false;
           init.nodes = graph.nodes;
           init.edges = [];
@@ -766,7 +766,7 @@ test('SafeMarkdownView and CanvasRightDrawer attach data-card-anchor and is-card
           init.source = prev.source;
           init.projectId = prev.projectId;
           init.readOnly = prev.readOnly;
-          init.presentation = prev.presentation;
+          init.recordPresentation = prev.recordPresentation;
           init.switchingProject = prev.switchingProject;
           init.nodes = prev.nodes;
           init.edges = prev.edges;

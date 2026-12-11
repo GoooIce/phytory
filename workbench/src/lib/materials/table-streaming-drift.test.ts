@@ -18,7 +18,7 @@ import type { MaterialEntry, TableSheetProfile } from './types.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph } from '../model.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { useWorkbench } from '../../store.ts';
 
@@ -81,7 +81,7 @@ beforeEach(() => {
     projectId: 'p-104',
     projectName: 'Slice 104',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],
@@ -608,7 +608,7 @@ test('Slice 4: TablePreviewView SSR renders drift banner, encoding chip, sampled
           source: 'project',
           projectId: 'p-104-ui',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
         });
 
         const sheet1 = {

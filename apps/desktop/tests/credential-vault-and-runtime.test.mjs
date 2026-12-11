@@ -15,8 +15,10 @@ import {
   forwardToLoopbackHost,
   normalizeLoopbackDevOrigin,
 } from '../src/protocol-proxy.mjs';
+import { locateDshNodeModules } from '../src/host-supervisor.mjs';
 import {
   buildManagedPythonEnv,
+  isSecretEnvVariable,
   resolveManagedPythonRuntime,
   spawnManagedPython,
 } from '../src/python-runtime.mjs';
@@ -198,7 +200,7 @@ test('dsh-credentials-plugin proxies ctx.credentials over IPC without reading di
   }
 });
 
-test('python-runtime strips secrets, caps BLAS, and tracks tasks', async () => {
+test('python-runtime strips secrets, caps BLAS, tracks tasks, and host-supervisor locates .build/dsh-runtime & worktrees', async () => {
   const root = await mkdtemp(join(tmpdir(), 'phytory-pyrt-'));
   try {
     const env = buildManagedPythonEnv({
@@ -206,14 +208,51 @@ test('python-runtime strips secrets, caps BLAS, and tracks tasks', async () => {
         PATH: '/usr/bin:/bin',
         DEEPSEEK_API_KEY: 'secret-ds',
         OPENAI_API_KEY: 'secret-oa',
+        MAGPIE_GATEWAY_KEY: 'secret-mg',
+        GEMINI_API_KEY: 'secret-gem',
+        GOOGLE_API_KEY: 'secret-goog',
+        SSH_PRIVATE_KEY: 'secret-priv',
         CUSTOM_TOKEN: 'secret-tok',
       },
     });
+    assert.equal(isSecretEnvVariable('MAGPIE_GATEWAY_KEY'), true);
+    assert.equal(isSecretEnvVariable('GEMINI_API_KEY'), true);
+    assert.equal(isSecretEnvVariable('SSH_PRIVATE_KEY'), true);
+    assert.equal(isSecretEnvVariable('PHYTORY_DATASET_BINDINGS'), false);
     assert.equal(env.DEEPSEEK_API_KEY, undefined);
     assert.equal(env.OPENAI_API_KEY, undefined);
+    assert.equal(env.MAGPIE_GATEWAY_KEY, undefined);
+    assert.equal(env.GEMINI_API_KEY, undefined);
+    assert.equal(env.GOOGLE_API_KEY, undefined);
+    assert.equal(env.SSH_PRIVATE_KEY, undefined);
     assert.equal(env.CUSTOM_TOKEN, undefined);
     assert.equal(env.PYTHONDONTWRITEBYTECODE, '1');
     assert.equal(env.OMP_NUM_THREADS, '2');
+
+    // host-supervisor locateDshNodeModules discovers local .build/dsh-runtime and secondary worktree copies
+    const localDsh = '/wt/.build/dsh-runtime/node_modules';
+    const mainDsh = '/main/.build/dsh-runtime/node_modules';
+    assert.equal(
+      locateDshNodeModules({
+        isPackaged: false,
+        repoRoot: '/wt',
+        homeDir: '',
+        env: {},
+        existsSyncFn: (p) => p === join(localDsh, '@deepseek-ai', 'dsh', 'package.json'),
+      }),
+      localDsh,
+    );
+    assert.equal(
+      locateDshNodeModules({
+        isPackaged: false,
+        repoRoot: '/wt',
+        homeDir: '',
+        env: {},
+        existsSyncFn: (p) => p === join(mainDsh, '@deepseek-ai', 'dsh', 'package.json'),
+        gitCommonDirResolver: () => '/main/.git',
+      }),
+      mainDsh,
+    );
 
     // Read-only python check with .venv if present
     const runtime = resolveManagedPythonRuntime({ repoRoot: REPO_ROOT });

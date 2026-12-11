@@ -6,9 +6,14 @@ import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { validateAndVerifyPackEntries } from '../../../apps/desktop/src/domain-packs/manifest-validator.mjs';
 import { runPackHygieneCheck, verifyVendoredSdkIntegrity } from '../src/hygiene.mjs';
-import { collectPanelAssets, packageExistingPackDirectory } from '../src/packager.mjs';
-import { sha256Hex } from '../src/zip-writer.mjs';
+import {
+  collectPanelAssets,
+  packageExistingPackDirectory,
+  renderSdkMcpRuntimeDevStub,
+} from '../src/packager.mjs';
+import { parseZipArchive, sha256Hex } from '../src/zip-writer.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -106,7 +111,7 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
       writeText(dir, 'src/leak.mjs', 'export const p = "/Users/realperson/secret";\nexport const h = "http://192.168.1.10/api";\n');
       writeText(dir, 'src/native.dylib', 'fake-bin');
       writeText(dir, 'dist/sample.phytorypack', 'zip');
-      writeText(dir, 'pack/skills/forma/SKILL.md', '---\nname: forma\ndescription: Collides with base companion\n---\n');
+      writeText(dir, 'pack/skills/lit-review/SKILL.md', '---\nname: lit-review\ndescription: Collides with base skill\n---\n');
       writeText(dir, 'src/mcp/escape.mjs', 'import { x } from "../leak.mjs";\nimport _ from "lodash";\nexport const y = [x, _];\n');
       writeText(dir, 'vendor/phytory-pack-sdk/sample.mjs', 'export const TAMPERED = true;\n');
       writeText(dir, 'vendor/phytory-pack-sdk/sdk-manifest.sha256', `${'0'.repeat(64)}  sample.mjs\n`);
@@ -174,17 +179,22 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
     }
   });
 
-  it('catches sibling src/mcp/mcp-stdio-runtime.mjs drift against vendor/phytory-pack-sdk/mcp-stdio-runtime.mjs', () => {
+  it('accepts canonical 1-line dev stub src/mcp/mcp-stdio-runtime.mjs and catches drift against vendor/phytory-pack-sdk/mcp-stdio-runtime.mjs', () => {
     const { dir, env } = initTempGitRepo('sdk-hygiene-mcprt-');
     try {
       const canonical = 'export function createStdioMcpServer() { return 1; }\n';
       writeText(dir, 'package.json', JSON.stringify({ name: 'demo', type: 'module', dependencies: {} }));
       writeText(dir, 'vendor/phytory-pack-sdk/mcp-stdio-runtime.mjs', canonical);
       writeText(dir, 'vendor/phytory-pack-sdk/sdk-manifest.sha256', `${sha256Hex(canonical)}  mcp-stdio-runtime.mjs\n`);
-      writeText(dir, 'src/mcp/mcp-stdio-runtime.mjs', 'export function createStdioMcpServer() { return 2; }\n');
+      writeText(dir, 'src/mcp/mcp-stdio-runtime.mjs', renderSdkMcpRuntimeDevStub());
       writeText(dir, 'src/mcp/server.mjs', "import { createStdioMcpServer } from './mcp-stdio-runtime.mjs';\nexport const f = createStdioMcpServer;\n");
       execFileSync('git', ['add', '.'], { cwd: dir, env });
 
+      const cleanRes = runPackHygieneCheck({ repoRoot: dir, requireVendoredSdk: true });
+      assert.equal(cleanRes.ok, true, JSON.stringify(cleanRes.violations));
+
+      // Drifted / copied runtime file instead of canonical 1-line dev stub must fail hygiene
+      writeText(dir, 'src/mcp/mcp-stdio-runtime.mjs', 'export function createStdioMcpServer() { return 2; }\n');
       const res = runPackHygieneCheck({ repoRoot: dir, requireVendoredSdk: true });
       assert.equal(res.ok, false);
       assert.ok(res.violations.some((v) => v.rule === 'mcp-runtime-drift' && v.file === 'src/mcp/mcp-stdio-runtime.mjs'));
@@ -221,9 +231,10 @@ describe('Domain Pack SDK: unified hygiene gate', () => {
     const packaged = await packageExistingPackDirectory({
       sourceDir: smokePackRoot,
       includeSdkMcpRuntime: true,
-      selfVerifyWithBase: true,
     });
     assert.equal(packaged.manifest?.packId, 'smoke-fixture-pack');
     assert.ok(packaged.archiveSha256);
+    const verified = validateAndVerifyPackEntries(parseZipArchive(packaged.archiveBuffer));
+    assert.equal(verified.manifest.packId, 'smoke-fixture-pack');
   });
 });

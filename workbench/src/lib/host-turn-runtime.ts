@@ -142,6 +142,7 @@ export interface HostTurnRuntimePort {
   supportsNativeSessionTurn?(): boolean;
   supportsFork?(): boolean;
   supportsCancel?(): boolean;
+  supportsRename?(): boolean;
   createSession(input: {
     track: 'dsh' | 'structured';
     agentPreset?: string;
@@ -158,6 +159,7 @@ export interface HostTurnRuntimePort {
   forkSession?(input: { sessionId: string; atSeq?: number }): Promise<string>;
   forkSessionFallback?(sessionId: string, afterTurn?: number | null): Promise<string>;
   renameSession?(sessionId: string, title: string): Promise<void>;
+  readSessionMeta?(sessionId: string): Promise<HostSession | null>;
   openNativeSession?(sessionId: string): boolean;
   observeSession(
     sessionId: string,
@@ -469,6 +471,22 @@ async function discoverHostSkills(input?: {
   return { skills: [], workspaceSignals: [], status: 'unavailable', cacheable: false };
 }
 
+export class HostSessionRenameUnsupportedError extends Error {
+  readonly unsupported = true;
+  readonly code = 'HOST_SESSION_RENAME_UNSUPPORTED' as const;
+  constructor(message = '当前宿主不支持会话重命名') {
+    super(message);
+    this.name = 'HostSessionRenameUnsupportedError';
+  }
+}
+
+export function isHostSessionRenameUnsupportedError(error: unknown): boolean {
+  if (error instanceof HostSessionRenameUnsupportedError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const rec = error as { unsupported?: unknown; code?: unknown };
+  return rec.unsupported === true || rec.code === 'HOST_SESSION_RENAME_UNSUPPORTED';
+}
+
 export function createProductionHostTurnPort(): HostTurnRuntimePort {
   return {
     isAvailable() {
@@ -486,6 +504,11 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
 
     supportsCancel() {
       return typeof getLiveHostCanvasExecution()?.cancel === 'function';
+    },
+
+    supportsRename() {
+      const hostRename = (getLiveHost() as { renameSession?: unknown } | undefined)?.renameSession;
+      return typeof hostRename === 'function';
     },
 
     async createSession(input) {
@@ -534,8 +557,18 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
 
     async renameSession(sessionId, title) {
       const hostRename = (getLiveHost() as { renameSession?: (id: string, nextTitle: string) => Promise<void> | void } | undefined)?.renameSession;
-      if (typeof hostRename === 'function') {
-        await hostRename(sessionId, title);
+      if (typeof hostRename !== 'function') {
+        throw new HostSessionRenameUnsupportedError();
+      }
+      await hostRename(sessionId, title);
+    },
+
+    async readSessionMeta(sessionId) {
+      try {
+        const listed = await listSessions();
+        return listed.sessions.find((item) => item.id === sessionId) ?? null;
+      } catch {
+        return null;
       }
     },
 
@@ -706,6 +739,381 @@ export function createTestHostTurnPort(
       return '';
     },
     ...overrides,
+  };
+}
+
+export interface InMemoryHostTurnPortSeed {
+  available?: boolean;
+  supportsNativeSessionTurn?: boolean;
+  supportsFork?: boolean;
+  supportsCancel?: boolean;
+  supportsRename?: boolean;
+  sessionLogs?: Record<string, string>;
+  sessionEvents?: Record<string, Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>>;
+  sessionHeaders?: Record<string, Record<string, unknown>>;
+  sessionMeta?: Record<string, HostSession>;
+  presets?: DshPresetOption[];
+  modelCatalog?: HostModelCatalog;
+  skills?: HostSkillsFetchResult | ((input?: {
+    sessionId?: string;
+    workspaceId?: string;
+    agentPreset?: string;
+  }) => Promise<HostSkillsFetchResult> | HostSkillsFetchResult);
+  onCreateSession?: (input: Parameters<HostTurnRuntimePort['createSession']>[0]) => Promise<string>;
+  onSelectSessionPreset?: (sessionId: string, agentPreset: string) => Promise<{ ok: boolean; preset?: string; error?: string }>;
+  onForkSession?: (input: { sessionId: string; atSeq?: number }) => Promise<string>;
+  onRenameSession?: (sessionId: string, title: string) => Promise<void>;
+  onSubmitPrompt?: (input: {
+    sessionId: string;
+    prompt: string;
+    requestId: string;
+    options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean };
+  }) => Promise<{ accepted: boolean; rejected?: boolean; error?: string }>;
+  onCancelSession?: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
+  onAnswerApproval?: (input: {
+    sessionId: string;
+    key: string;
+    callId: string;
+    decision: 'allowed-once' | 'rejected';
+  }) => Promise<void>;
+  onAnswerQuestion?: (input: {
+    sessionId: string;
+    key: string;
+    callId: string;
+    answers: Array<{ id: string; selected: string[]; custom?: string }>;
+  }) => Promise<void>;
+  onAnswerApprovalFallback?: (id: string, body: { outcome?: string; answers?: unknown[] }) => Promise<void>;
+  onMountDynamicDomainSkills?: (request: DynamicSkillMountRequest) => Promise<DynamicSkillMountResult>;
+  onStreamTurnFallback?: (options: HostStreamTurnRequest) => Promise<AgentRunResult>;
+}
+
+export interface InMemoryHostTurnPort extends HostTurnRuntimePort {
+  readonly createCalls: Array<Parameters<HostTurnRuntimePort['createSession']>[0]>;
+  readonly renameCalls: Array<{ sessionId: string; title: string }>;
+  readonly cancelCalls: string[];
+  readonly logReads: string[];
+  readonly submittedPrompts: Array<{
+    sessionId: string;
+    prompt: string;
+    requestId: string;
+    options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean };
+  }>;
+  readonly approvalCalls: Array<{
+    via: 'observer' | 'fallback';
+    id: string;
+    sessionId?: string;
+    callId?: string;
+    outcome?: string;
+    answers?: unknown[];
+  }>;
+  setSessionLog(sessionId: string, log: string): void;
+  setSessionEvents(
+    sessionId: string,
+    events: Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>,
+    header?: Record<string, unknown>,
+  ): void;
+  appendSessionEvents(
+    sessionId: string,
+    events: Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>,
+  ): void;
+  setSessionMeta(sessionId: string, meta: HostSession | null): void;
+  getSessionMeta(sessionId: string): HostSession | null;
+  emitSnapshot(sessionId: string, snapshot: CanvasHostSnapshot): void;
+  hasActiveObserver(sessionId: string): boolean;
+}
+
+/**
+ * First-class in-memory `HostTurnRuntimePort` adapter paired with `createProductionHostTurnPort()`.
+ * Drives headless session turns, incremental polling, approvals, cancellation, and host metadata
+ * without touching `window` or HTTP endpoints (Q11=A).
+ */
+export function createInMemoryHostTurnPort(
+  seed: InMemoryHostTurnPortSeed = {},
+): InMemoryHostTurnPort {
+  let seqCounter = 0;
+  const sessionLogs = new Map<string, string>(Object.entries(seed.sessionLogs ?? {}));
+  const sessionEvents = new Map<string, Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>>(
+    Object.entries(seed.sessionEvents ?? {}),
+  );
+  const sessionHeaders = new Map<string, Record<string, unknown>>(Object.entries(seed.sessionHeaders ?? {}));
+  const sessionMeta = new Map<string, HostSession>(Object.entries(seed.sessionMeta ?? {}));
+  const listenersBySession = new Map<string, Set<(snapshot: CanvasHostSnapshot) => void>>();
+
+  const createCalls: InMemoryHostTurnPort['createCalls'] = [];
+  const renameCalls: InMemoryHostTurnPort['renameCalls'] = [];
+  const cancelCalls: string[] = [];
+  const logReads: string[] = [];
+  const submittedPrompts: InMemoryHostTurnPort['submittedPrompts'] = [];
+  const approvalCalls: InMemoryHostTurnPort['approvalCalls'] = [];
+
+  return {
+    createCalls,
+    renameCalls,
+    cancelCalls,
+    logReads,
+    submittedPrompts,
+    approvalCalls,
+
+    isAvailable() {
+      return seed.available ?? true;
+    },
+
+    supportsNativeSessionTurn() {
+      return seed.supportsNativeSessionTurn ?? (seed.available ?? true);
+    },
+
+    supportsFork() {
+      return seed.supportsFork ?? true;
+    },
+
+    supportsCancel() {
+      return seed.supportsCancel ?? true;
+    },
+
+    supportsRename() {
+      return seed.supportsRename ?? true;
+    },
+
+    setSessionLog(sessionId, log) {
+      sessionLogs.set(sessionId, log);
+    },
+
+    setSessionEvents(sessionId, events, header) {
+      sessionEvents.set(sessionId, [...events]);
+      if (header) sessionHeaders.set(sessionId, header);
+    },
+
+    appendSessionEvents(sessionId, events) {
+      const existing = sessionEvents.get(sessionId) ?? [];
+      sessionEvents.set(sessionId, [...existing, ...events]);
+    },
+
+    setSessionMeta(sessionId, meta) {
+      if (meta === null) sessionMeta.delete(sessionId);
+      else sessionMeta.set(sessionId, { ...meta });
+    },
+
+    getSessionMeta(sessionId) {
+      return sessionMeta.get(sessionId) ?? null;
+    },
+
+    emitSnapshot(sessionId, snapshot) {
+      const listeners = listenersBySession.get(sessionId);
+      if (!listeners) return;
+      for (const listener of [...listeners]) {
+        listener(snapshot);
+      }
+    },
+
+    hasActiveObserver(sessionId) {
+      return (listenersBySession.get(sessionId)?.size ?? 0) > 0;
+    },
+
+    async createSession(input) {
+      createCalls.push(input);
+      if (seed.onCreateSession) return seed.onCreateSession(input);
+      seqCounter += 1;
+      const id = `mem-session-${seqCounter}`;
+      if (!sessionMeta.has(id)) {
+        sessionMeta.set(id, {
+          id,
+          title: null,
+          cwd: input.cwd ?? null,
+          createdAt: Date.now(),
+          mtime: null,
+          seq: 0,
+          live: true,
+        });
+      }
+      return id;
+    },
+
+    async selectSessionPreset(sessionId, agentPreset) {
+      if (seed.onSelectSessionPreset) return seed.onSelectSessionPreset(sessionId, agentPreset);
+      return { ok: true, preset: agentPreset };
+    },
+
+    async forkSession(input) {
+      if (seed.onForkSession) return seed.onForkSession(input);
+      seqCounter += 1;
+      return `mem-fork-${seqCounter}`;
+    },
+
+    async renameSession(sessionId, title) {
+      if (seed.supportsRename === false) {
+        throw new HostSessionRenameUnsupportedError();
+      }
+      renameCalls.push({ sessionId, title });
+      if (seed.onRenameSession) {
+        await seed.onRenameSession(sessionId, title);
+      }
+      const existing = sessionMeta.get(sessionId);
+      sessionMeta.set(sessionId, {
+        id: sessionId,
+        title,
+        cwd: existing?.cwd ?? null,
+        createdAt: existing?.createdAt ?? Date.now(),
+        mtime: Date.now(),
+        seq: existing?.seq ?? null,
+        live: existing?.live ?? true,
+      });
+    },
+
+    async readSessionMeta(sessionId) {
+      return sessionMeta.get(sessionId) ?? null;
+    },
+
+    openNativeSession() {
+      return true;
+    },
+
+    async observeSession(sessionId, listener) {
+      let set = listenersBySession.get(sessionId);
+      if (!set) {
+        set = new Set();
+        listenersBySession.set(sessionId, set);
+      }
+      set.add(listener);
+      return {
+        release() {
+          set?.delete(listener);
+        },
+        async cancel() {
+          cancelCalls.push(sessionId);
+          if (seed.onCancelSession) return seed.onCancelSession(sessionId);
+          return { ok: true };
+        },
+        async submit(text, beforePrompt, _task, _materials, options) {
+          const requestId = `mem-rpc-${++seqCounter}`;
+          await beforePrompt(requestId);
+          submittedPrompts.push({
+            sessionId,
+            prompt: text,
+            requestId,
+            ...(options ? { options } : {}),
+          });
+          if (seed.onSubmitPrompt) {
+            return seed.onSubmitPrompt({ sessionId, prompt: text, requestId, options });
+          }
+          return { accepted: true };
+        },
+        async answerApproval(key, callId, decision) {
+          approvalCalls.push({ via: 'observer', id: key, sessionId, callId, outcome: decision });
+          if (seed.onAnswerApproval) {
+            await seed.onAnswerApproval({ sessionId, key, callId, decision });
+          }
+        },
+        async answerQuestion(key, callId, answers) {
+          approvalCalls.push({ via: 'observer', id: key, sessionId, callId, answers });
+          if (seed.onAnswerQuestion) {
+            await seed.onAnswerQuestion({ sessionId, key, callId, answers });
+          }
+        },
+      };
+    },
+
+    async cancelSession(sessionId) {
+      cancelCalls.push(sessionId);
+      if (seed.onCancelSession) return seed.onCancelSession(sessionId);
+      return { ok: true };
+    },
+
+    async readSessionEventsSince(sessionId, sinceSeq) {
+      if (!sessionEvents.has(sessionId)) {
+        return {
+          ok: false,
+          status: 404,
+          sessionId,
+          events: [],
+          nextSeq: sinceSeq,
+          totalTokens: 0,
+          smartZone: 'normal',
+        };
+      }
+      const all = sessionEvents.get(sessionId) ?? [];
+      const delta = all.filter((ev) => typeof ev.seq === 'number' && ev.seq > sinceSeq);
+      const nextSeq = all.reduce(
+        (max, ev) => (typeof ev.seq === 'number' && ev.seq > max ? ev.seq : max),
+        sinceSeq,
+      );
+      const header = sessionHeaders.get(sessionId);
+      return {
+        ok: true,
+        status: 200,
+        sessionId,
+        ...(header ? { header } : {}),
+        events: delta,
+        nextSeq,
+        totalTokens: 0,
+        smartZone: 'normal',
+        live: true,
+      };
+    },
+
+    async readSessionLog(sessionId) {
+      logReads.push(sessionId);
+      if (sessionLogs.has(sessionId)) return sessionLogs.get(sessionId) ?? '';
+      const evs = sessionEvents.get(sessionId);
+      if (evs) {
+        const header = sessionHeaders.get(sessionId);
+        return [...(header ? [header] : []), ...evs].map((ev) => JSON.stringify(ev)).join('\n');
+      }
+      return '';
+    },
+
+    async readSessionLogWithMeta(sessionId) {
+      logReads.push(sessionId);
+      let logText = sessionLogs.get(sessionId) ?? '';
+      if (!logText && sessionEvents.has(sessionId)) {
+        const header = sessionHeaders.get(sessionId);
+        const evs = sessionEvents.get(sessionId) ?? [];
+        logText = [...(header ? [header] : []), ...evs].map((ev) => JSON.stringify(ev)).join('\n');
+      }
+      return {
+        logText,
+        session: sessionMeta.get(sessionId) ?? null,
+      };
+    },
+
+    async mountDynamicDomainSkills(request) {
+      if (seed.onMountDynamicDomainSkills) return seed.onMountDynamicDomainSkills(request);
+      return {
+        ok: true,
+        phase: 'none',
+        routeKind: 'two_stage',
+        agentPreset: request.agentPreset,
+        mountedSkills: [],
+        decisionDurationMs: 1,
+        reasonCode: 'no_match',
+        driver: 'local',
+      };
+    },
+
+    async listSkills(input) {
+      if (typeof seed.skills === 'function') return seed.skills(input);
+      if (seed.skills) return seed.skills;
+      return { skills: [], workspaceSignals: [], status: 'ok' };
+    },
+
+    async listPresets() {
+      return seed.presets ?? [];
+    },
+
+    async getModelCatalog() {
+      return seed.modelCatalog ?? { models: [], defaultSelection: null };
+    },
+
+    async streamTurnFallback(options) {
+      if (seed.onStreamTurnFallback) return seed.onStreamTurnFallback(options);
+      throw new Error('In-memory host turn port has no streamTurnFallback handler configured');
+    },
+
+    async answerApprovalFallback(id, body) {
+      approvalCalls.push({ via: 'fallback', id, outcome: body.outcome, answers: body.answers });
+      if (seed.onAnswerApprovalFallback) {
+        await seed.onAnswerApprovalFallback(id, body);
+      }
+    },
   };
 }
 
@@ -1397,11 +1805,29 @@ export async function forkRuntimeSession(
 export async function renameRuntimeSession(
   sessionId: string,
   title: string,
-  host: Pick<HostTurnRuntimePort, 'renameSession'> = getDefaultHostTurnPort(),
+  host: Pick<HostTurnRuntimePort, 'renameSession' | 'supportsRename'> = getDefaultHostTurnPort(),
 ): Promise<void> {
-  if (typeof host.renameSession === 'function') {
-    await host.renameSession(sessionId, title);
+  if (host.supportsRename && !host.supportsRename()) {
+    throw new HostSessionRenameUnsupportedError();
   }
+  if (typeof host.renameSession !== 'function') {
+    throw new HostSessionRenameUnsupportedError();
+  }
+  await host.renameSession(sessionId, title);
+}
+
+export async function readRuntimeSessionMeta(
+  sessionId: string,
+  host: Pick<HostTurnRuntimePort, 'readSessionMeta' | 'readSessionLogWithMeta'> = getDefaultHostTurnPort(),
+): Promise<HostSession | null> {
+  if (typeof host.readSessionMeta === 'function') {
+    return host.readSessionMeta(sessionId);
+  }
+  if (typeof host.readSessionLogWithMeta === 'function') {
+    const loaded = await host.readSessionLogWithMeta(sessionId);
+    return loaded.session;
+  }
+  return null;
 }
 
 export function openRuntimeNativeSession(

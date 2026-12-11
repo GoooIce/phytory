@@ -113,7 +113,7 @@ beforeEach(() => {
     projectId: 'p-loader',
     projectName: '加载器测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-live',

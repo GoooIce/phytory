@@ -17,7 +17,7 @@ import {
   type ExternalImportConfirmationNeed,
   type WorkspaceReferenceTarget,
 } from '../lib/materials/workspace-reference.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 export { importBatchToCanvas } from '../lib/materials/import-batch.ts';
 
@@ -433,8 +433,8 @@ export function CanvasImportDialog({
   const folderRef = useRef<HTMLInputElement>(null);
   const storeWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const workspaceId = propWorkspaceId !== undefined ? propWorkspaceId : storeWorkspaceId;
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
-  const projectId = useWorkbench(state => (state.source === 'project' && !state.readOnly && !state.presentation && !state.switchingProject ? state.projectId : null));
+  const readOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
+  const projectId = useWorkbench(state => (canWriteGraph(state, 'graph-edit', { requireProject: true }).ok ? state.projectId : null));
 
   const [activeTab, setActiveTab] = useState<ImportDialogTab>(workspaceId ? 'workspace' : 'external');
   const [busy, setBusy] = useState(false);

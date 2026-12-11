@@ -91,7 +91,7 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
     useWorkbench.setState({
       workspaceInitPrompt: null,
       phytoryWorkspaceId: null,
-      presentation: false,
+      recordPresentation: false,
       readOnly: false,
     });
   });
@@ -102,7 +102,7 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
   hostWorkspaces = [{ workspaceId: 'ws-default', title: '默认工作区', sessionIds: [] }];
   hostPhase = 'ready';
   await setDefaultWorkspaceId('ws-default');
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, presentation: false, readOnly: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, recordPresentation: false, readOnly: false });
 
   const inheritedCanvasId = await useWorkbench.getState().createCanvas('继承默认画布');
   assert.ok(inheritedCanvasId);
@@ -153,13 +153,13 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
   assert.deepEqual(useWorkbench.getState().workspaceInitPrompt, existingPrompt);
 
   // 6. Never prompt in presentation mode or when host researchMaterials bridge is absent
-  useWorkbench.setState({ workspaceInitPrompt: null, presentation: true });
+  useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: true });
   const presentationCanvasId = await useWorkbench.getState().createCanvas('演示画布');
   assert.ok(presentationCanvasId);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
 
   hasResearchMaterials = false;
-  useWorkbench.setState({ workspaceInitPrompt: null, presentation: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, recordPresentation: false });
   const headlessCanvasId = await useWorkbench.getState().createCanvas('无宿主桥接画布');
   assert.ok(headlessCanvasId);
   assert.equal(useWorkbench.getState().workspaceInitPrompt, null);
@@ -169,7 +169,7 @@ test('createCanvas auto-inherits valid default workspace and lands directly on e
   hostPhase = 'loading';
   hostWorkspaces = [];
   await setDefaultWorkspaceId('ws-late');
-  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, presentation: false, readOnly: false });
+  useWorkbench.setState({ workspaceInitPrompt: null, phytoryWorkspaceId: null, recordPresentation: false, readOnly: false });
 
   const lateInheritCanvasId = await useWorkbench.getState().createCanvas('延迟继承默认画布');
   assert.ok(lateInheritCanvasId);

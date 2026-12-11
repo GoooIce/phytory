@@ -62,8 +62,8 @@ import {
   trustedHostSet,
   validateWorkspaceId,
 } from './host-utils.mjs'
-import { deriveSnapshotFromTruth } from './phytory-index.mjs'
-import { atomicWriteText, scanPhytoryTruth } from './phytory-store.mjs'
+import { atomicWriteText } from './phytory-store.mjs'
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 import {
   DB_PROBE_EXTENSIONS,
   REPORT_DATA_EXTENSIONS,
@@ -684,14 +684,9 @@ async function buildDbProbeCards(workspacePath, config, warnings) {
   return cards
 }
 
-async function buildWorkspaceProgressCard(workspaceId, workspacePath) {
-  const phytoryDir = join(workspacePath, '.phytory')
-  const lst = await lstat(phytoryDir).catch(() => null)
-  if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) return null
-
-  const truth = await scanPhytoryTruth(workspacePath).catch(() => null)
-  if (!truth) return null
-  const snapshot = deriveSnapshotFromTruth(workspaceId, truth, null)
+async function buildWorkspaceProgressCard(workspaceId, workspacePath, phytoryHub) {
+  const snapshot = await phytoryHub.getReadOnlySnapshot(workspaceId, workspacePath)
+  if (!snapshot) return null
 
   const stateCounts = {}
   for (const item of snapshot.workItems) {
@@ -1271,6 +1266,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
     domainRuntime: config.domainRuntime,
     ctx,
   })
+  const phytoryHub = getOrCreatePhytoryWorkspaceHub(ctx, config)
   const packBindingsGetter = resolvePackBindingsGetter({
     domainRuntime,
     ctx,
@@ -1523,7 +1519,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       }
 
       // 4. `.phytory/` work-item frontier & delivery summary card if `.phytory/` exists
-      const progressCard = await buildWorkspaceProgressCard(workspaceId, workspace.path)
+      const progressCard = await buildWorkspaceProgressCard(workspaceId, workspace.path, phytoryHub)
       if (progressCard) cards.push(progressCard)
     }
 

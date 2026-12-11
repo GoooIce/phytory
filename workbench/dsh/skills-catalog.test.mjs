@@ -1,44 +1,16 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { locateDshPackageJson } from '../../packages/workbench-protocols/src/host-runtime-env.mjs'
 import { PHYTORY_SKILLS_CATALOG } from '../../packages/workbench-protocols/src/phytory-skills-catalog.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-function isDshPackageJson(pkgPath) {
-  if (!existsSync(pkgPath)) return false
-  try {
-    return JSON.parse(readFileSync(pkgPath, 'utf8')).name === '@deepseek-ai/dsh'
-  } catch {
-    return false
-  }
-}
-
-function installedHarness() {
-  const candidates = []
-  if (typeof process.env.PHYTORY_DSH_NODE_MODULES === 'string' && process.env.PHYTORY_DSH_NODE_MODULES.trim()) {
-    candidates.push(join(resolve(process.env.PHYTORY_DSH_NODE_MODULES.trim()), '@deepseek-ai', 'dsh', 'package.json'))
-  }
-  candidates.push(join(REPO_ROOT, '.build', 'dsh-runtime', 'node_modules', '@deepseek-ai', 'dsh', 'package.json'))
-
-  for (const pkg of candidates) {
-    if (isDshPackageJson(pkg)) return pkg
-  }
-
-  const npx = join(homedir(), '.npm', '_npx')
-  if (!existsSync(npx)) return null
-  for (const directory of readdirSync(npx)) {
-    const pkg = join(npx, directory, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
-    if (isDshPackageJson(pkg)) return pkg
-  }
-  return null
-}
-
-const harness = installedHarness()
+const harness = locateDshPackageJson({ repoRoot: REPO_ROOT })
 
 test(
   'real dsh-skill-filesystem discovers, parses, and loads every canonical Phytory skill with matching invocation policy',

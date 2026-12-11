@@ -155,8 +155,10 @@ export function SourceReaderPanel({
   onClearHighlight,
 }: SourceReaderPanelProps) {
   const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const storeProjectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
   const projectId = projectIdProp !== undefined ? projectIdProp : storeProjectId;
   const notify = useWorkbench((state) => state.notify);
@@ -203,8 +205,10 @@ export function SourceReaderPanel({
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(node, {
       readOnly: Boolean(readOnlyProp || storeReadOnly),
-      presentation,
+      recordPresentation,
       switchingProject,
+      projectRecovery,
+      tutorialActive,
       projectId,
       workspaceId,
       sourceTarget: {
@@ -220,8 +224,10 @@ export function SourceReaderPanel({
       node,
       readOnlyProp,
       storeReadOnly,
-      presentation,
+      recordPresentation,
       switchingProject,
+      projectRecovery,
+      tutorialActive,
       projectId,
       workspaceId,
       isFolder,

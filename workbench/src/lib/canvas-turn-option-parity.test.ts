@@ -193,7 +193,7 @@ beforeEach(() => {
   useWorkbench.setState({
     ready: true,
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     source: 'project',

@@ -1,6 +1,5 @@
 import { useCallback, useEffect } from 'react';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import type { AgentApproval } from '../lib/host-turn-runtime.ts';
 import {
   usePresentationMode,
   type IsolatedPanelCanvasHandoffResult,
@@ -12,6 +11,7 @@ import {
 } from '../lib/session-stage-store.ts';
 import type { SessionTurn } from '../lib/session-turns.ts';
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 import { SessionChatPane } from './SessionChatPane.tsx';
 import { WorkspaceReportStage } from './WorkspaceReportStage.tsx';
@@ -21,20 +21,11 @@ export interface SessionModeRouteProps {
   onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
   /** Optional override for turn-to-canvas handoff (defaults to `sendSessionTurnToCanvas`). */
   onSendTurnToCanvas?: (turn: SessionTurn, sessionId: string | null) => void;
-  /** Optional initial session log JSONL for deterministic SSR/UI testing. */
-  initialSessionLog?: string;
-  /** Optional initial inline Runtime Host Approval cards for SSR/UI testing. */
-  initialApprovals?: readonly AgentApproval[];
-  /** Optional initial expanded state for the Stage Context preview popover (SSR/UI testing). */
-  initialStageContextPreviewOpen?: boolean;
 }
 
 export function SessionModeRoute({
   onSendReportToCanvas,
   onSendTurnToCanvas,
-  initialSessionLog,
-  initialApprovals,
-  initialStageContextPreviewOpen,
 }: SessionModeRouteProps = {}) {
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
   const sessionModeSessionId = useWorkbench((state) => state.sessionModeSessionId);
@@ -45,9 +36,7 @@ export function SessionModeRoute({
   const openWorkspaceInitPrompt = useWorkbench((state) => state.openWorkspaceInitPrompt);
   const notify = useWorkbench((state) => state.notify);
   const locale = useWorkbench((state) => state.locale);
-  const readOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
+  const canSendToCanvas = useWorkbench((state) => canWriteGraph(state, 'graph-edit').ok);
   const canvasNodes = useWorkbench((state) => state.nodes);
   const lastCanvasHandoff = useSessionStageStore((state) => state.lastCanvasHandoff);
   const recordCanvasHandoff = useSessionStageStore((state) => state.recordCanvasHandoff);
@@ -70,7 +59,6 @@ export function SessionModeRoute({
   }, [stageWsKey]);
 
   const isEn = locale === 'en';
-  const canSendToCanvas = !readOnly && !presentation && !switchingProject;
 
   const openCanvasNode = useCallback((nodeId: string) => {
     enterCanvasMode();
@@ -206,9 +194,6 @@ export function SessionModeRoute({
         onSelectSession={(nextId) => setSessionModeSession(nextId)}
         onSendTurnToCanvas={handleSendTurnToCanvas}
         onOpenCanvasNode={openCanvasNode}
-        initialLogText={initialSessionLog}
-        initialApprovals={initialApprovals}
-        initialStageContextPreviewOpen={initialStageContextPreviewOpen}
       />
     </div>
   );

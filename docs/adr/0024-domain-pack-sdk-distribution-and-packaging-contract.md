@@ -33,3 +33,12 @@ status: accepted
 - **MIT 底座（`packages/domain-pack-sdk/`、`scripts/`、`fixtures/smoke-fixture-pack/`）**：需在 MIT 底座建立纯领域中立的 `packages/domain-pack-sdk/`（涵盖打包/归档/卫生校验、离线面板客户端桥接、零依赖 Node `stdio` MCP 运行时与 Tier-2 夹具）及确定性同步/漂移校验命令；`fixtures/smoke-fixture-pack/` 切换为第 4 个消费者适配器并同步更新其 `-32602` 未知工具断言。
 - **外部领域包仓**：各外部仓引入受 SHA 校验的 `vendor/phytory-pack-sdk/` 快照并删除重复打包/卫生代码与重复 MCP/桥接循环，统一补齐离线 CI 与经典面板脚本约束，消除跨文件重复 schema 分叉。
 - **术语同步**：根目录 [GLOSSARY.md](../../GLOSSARY.md) 已同步新增**领域包开发套件（Domain Pack SDK）**术语。
+
+## 修订记录（2026-12-11：唯一准入真源、多来源构建与运行时开发态存根）
+
+为彻底消除宿主与 SDK 双份校验实现漂移、收拢多子域外部包适配器复杂度并消除跨仓 945 行 MCP 运行时噪声副本，修订补充以下四项边界：
+
+1. **宿主契约模块原样快照与准入唯一真源**：`sync-sdk.mjs` 将 MIT 底座权威 `domain-mode-contract.mjs` 与零导入 `semver-contract.mjs` 逐字节原样快照至 `vendor/phytory-pack-sdk/`，并确定性渲染零外部导入数据模块 `phytory-skills-catalog.mjs`；SDK `packager.mjs` 直接调用 `validateDomainModeConfig`、`validateSkillFrontmatterObject`、`validateSkillFrontmatterConsistency`、`validateDomainPackSkillsIndex`、`validateDomainPackQuickTasksIndex`、`validateDomainPackMcpServers` 与 `parseSemver`/`isValidSemverRange`，删除重复 `SEMVER_RE` 及离线快照下始终为空的 `selfVerifyWithBase` 相对路径动态导入，保证「SDK 打包通过 ⇒ 宿主 `validateAndVerifyPackEntries` 通过」可验证不变量。
+2. **移除 SDK 独有伴生保留名**：从 `reserved-symbols.mjs` 与 `sync-sdk.mjs` 移除 `RESERVED_COMPANION_SKILLS`，保留技能名清单完全派生自 MIT 底座权威技能目录（ADR-0008），保证宿主与 SDK 保留名拦截完全对称。
+3. **唯一入口 `buildStandardDomainPack` 扩展声明式多来源 `skillSources[]` / `quickTaskSources[]`**：在保留单 `packDir` 作为 1 来源默认形态的前提下，支持多来源目录、显式排除清单与跨来源 `ERR_DUPLICATE_SKILL` 失败关闭检测；组级 `redactionGate: true` 采用**失败关闭叠加（fail-closed additive）**语义——敏感组内任务只能追加不能通过 `redactionGate: false` 关闭脱敏门禁。
+4. **开发态单行 MCP 运行时重导出存根（「归档 ≠ 源码」的唯一受控例外）**：外部领域包仓内 `src/mcp/mcp-stdio-runtime.mjs` 改为单行开发态重导出存根（`export * from '../../vendor/phytory-pack-sdk/mcp-stdio-runtime.mjs';`），由 `sync-sdk.mjs` 写入并由 `sync-sdk --check` 与 `hygiene.mjs` 逐字节校验。打包阶段 `collectMcpServerFiles` 自动跳过该开发存根，由 `ensureSdkMcpRuntimeSibling` 向归档 `mcp/mcp-stdio-runtime.mjs` 注入规范零依赖运行时字节（非存根篡改副本仍以 `ERR_MCP_RUNTIME_DRIFT` 失败关闭）。该文件是本契约中「归档字节 ≠ 源码字节」的唯一受控例外。

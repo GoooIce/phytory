@@ -18,7 +18,7 @@ import { compileExecutionContext } from '../execution-context.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph, encodeGraph } from '../model.ts';
 import { submitInlineCanvasDraft } from '../canvas-turn/index.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { createInMemoryMaterialsHost } from './host.ts';
@@ -107,7 +107,7 @@ beforeEach(() => {
     projectId: 'p-107',
     projectName: 'Ticket 107 集成测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     phytoryWorkspaceId: 'ws-107',
@@ -1087,7 +1087,7 @@ test('Slice 3: SSR UI contracts render @ dual-source menu, inline pin chip, pre-
           projectId: 'p-ssr-107',
           projectName: 'SSR 107',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           projectRecovery: null,
           phytoryWorkspaceId: 'ws-107',

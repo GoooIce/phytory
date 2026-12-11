@@ -20,7 +20,8 @@ import {
   usePhytoryExecutionStore,
 } from '../lib/phytory-execution.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { SpecReviewDeliveryPanel } from './PhytoryReviewDeliveryPanel.tsx';
 
 const CHECK_STATUS_LABEL: Record<string, string> = {
@@ -42,11 +43,10 @@ export function SpecExecutionBar({
   region: PhytoryRegionFrameMeta;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
 
   const specRef = region.workItemId || region.slug;
@@ -76,16 +76,36 @@ export function SpecExecutionBar({
     if (readOnly || !phytoryWorkspaceId || busy) return;
     setBusy(true);
     try {
-      const res = await startSpecExecution(phytoryWorkspaceId, specRef, {
-        trackMode,
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: region.workItemId ?? specRef,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const snap = ctx.freshSnapshot ?? useWorkbench.getState().phytorySnapshot;
+          const spec = snap?.workItems.find((w) => w.kind === 'spec' && (w.id === specRef || w.slug === specRef));
+          return startSpecExecution(phytoryWorkspaceId, specRef, {
+            trackMode,
+            ...(spec?.etag ? { expectedEtag: spec.etag } : {}),
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => {
+          const spec = freshSnapshot.workItems.find((w) => w.kind === 'spec' && (w.id === specRef || w.slug === specRef));
+          if (!spec) {
+            return { retry: false, notice: '规格已不存在，已同步最新工作区快照' };
+          }
+          if (spec.state !== 'locked') {
+            return { retry: false, notice: `规格状态已变为 ${spec.state}，已中止自动重试` };
+          }
+          return { retry: true };
+        },
       });
-      applyPhytorySnapshot(res.snapshot);
-      notify(
-        'success',
-        `已启动 /implement-spec 按前沿顺序执行（${res.run.track === 'git-worktree' ? `集成分支 ${res.run.integrationBranch}` : '非 Git 沙箱 cwd'}）`,
-      );
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      if (outcome.ok) {
+        const res = outcome.value;
+        notify(
+          'success',
+          `已启动 /implement-spec 按前沿顺序执行（${res.run.track === 'git-worktree' ? `集成分支 ${res.run.integrationBranch}` : '非 Git 沙箱 cwd'}）`,
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -93,10 +113,16 @@ export function SpecExecutionBar({
 
   const handleCleanupRun = async () => {
     if (readOnly || !phytoryWorkspaceId || !banner.runId || busy) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setBusy(true);
     try {
       const res = await cleanupExecutionRun(phytoryWorkspaceId, banner.runId);
-      applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
       notify('info', '已清理临时 worktree/沙箱目录');
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -212,11 +238,10 @@ export function SliceExecutionStatus({
   isBlocked: boolean;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === workItemNodeId(item.id))?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
 
   const run = usePhytoryExecutionStore((state) => selectSliceRun(state, item.id));
@@ -235,18 +260,57 @@ export function SliceExecutionStatus({
     [item, sliceState, run],
   );
 
+  const verifySliceLockHolder = (
+    freshSnapshot: NonNullable<ReturnType<typeof useWorkbench.getState>['phytorySnapshot']>,
+    expectedHolder: string | null,
+    expectedLeaseRunId: string | null,
+    requireOpen = false,
+  ): { retry: true } | { retry: false; notice: string } => {
+    const freshSlice = freshSnapshot.workItems.find((w) => w.id === item.id);
+    if (!freshSlice) {
+      return { retry: false, notice: `执行切片 ${item.id} 已被外部移除，已刷新画布` };
+    }
+    if (requireOpen && freshSlice.state !== 'open') {
+      return { retry: false, notice: `执行切片 ${item.id} 状态已变为 ${freshSlice.state}，已中止重试` };
+    }
+    if ((freshSlice.claimedBy ?? null) !== expectedHolder) {
+      return { retry: false, notice: `执行切片 ${item.id} 锁持有者已变更为 ${freshSlice.claimedBy ?? '无'}，已取消自动重试` };
+    }
+    const freshLease = freshSnapshot.activeLeases?.[item.id];
+    const freshLeaseHolder = freshLease?.runId ?? null;
+    if (expectedLeaseRunId !== freshLeaseHolder) {
+      return { retry: false, notice: `执行切片 ${item.id} 租约已变更（${freshLeaseHolder ?? '已释放'}），已取消自动重试` };
+    }
+    return { retry: true };
+  };
+
+  const currentLeaseRunId = () => (
+    useWorkbench.getState().phytorySnapshot?.activeLeases?.[item.id]?.runId ?? null
+  );
+
   const handleRunSingleSlice = async () => {
     if (readOnly || !phytoryWorkspaceId || busy) return;
+    const expectedHolder = item.claimedBy ?? null;
+    const expectedLease = currentLeaseRunId();
     setBusy(true);
     try {
       const branchMode: SingleSliceBranchMode = useSliceBranch ? 'slice-branch' : 'current';
-      const res = await startSingleSliceExecution(phytoryWorkspaceId, item.id, {
-        branchMode,
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const freshSlice = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          return startSingleSliceExecution(phytoryWorkspaceId, item.id, {
+            branchMode,
+            expectedEtag: freshSlice?.etag ?? item.etag,
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => verifySliceLockHolder(freshSnapshot, expectedHolder, expectedLease, true),
       });
-      applyPhytorySnapshot(res.snapshot);
-      notify('success', `切片 ${item.id} 已完成单票 /implement 调度`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      if (outcome.ok) {
+        notify('success', `切片 ${item.id} 已完成单票 /implement 调度`);
+      }
     } finally {
       setBusy(false);
     }
@@ -254,18 +318,30 @@ export function SliceExecutionStatus({
 
   const handleTriggerUserSkill = async () => {
     if (readOnly || !phytoryWorkspaceId || busy) return;
+    const expectedHolder = item.claimedBy ?? null;
+    const expectedLease = currentLeaseRunId();
     setBusy(true);
     try {
-      const res = vm.runId
-        ? await triggerUserOnlySkill(phytoryWorkspaceId, vm.runId, item.id)
-        : await startSingleSliceExecution(phytoryWorkspaceId, item.id, {
-            userConfirmed: true,
-            branchMode: useSliceBranch ? 'slice-branch' : 'current',
-          });
-      applyPhytorySnapshot(res.snapshot);
-      notify('success', `已按人工点击在顶层 Fresh 会话触发 /${vm.awaitingUserSkill ?? vm.boundSkill}`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const freshSlice = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          const expectedEtag = freshSlice?.etag ?? item.etag;
+          return vm.runId
+            ? triggerUserOnlySkill(phytoryWorkspaceId, vm.runId, item.id, { expectedEtag })
+            : startSingleSliceExecution(phytoryWorkspaceId, item.id, {
+                userConfirmed: true,
+                branchMode: useSliceBranch ? 'slice-branch' : 'current',
+                expectedEtag,
+              });
+        },
+        reverifyOnConflict: (freshSnapshot) => verifySliceLockHolder(freshSnapshot, expectedHolder, expectedLease),
+      });
+      if (outcome.ok) {
+        notify('success', `已按人工点击在顶层 Fresh 会话触发 /${vm.awaitingUserSkill ?? vm.boundSkill}`);
+      }
     } finally {
       setBusy(false);
     }
@@ -273,13 +349,26 @@ export function SliceExecutionStatus({
 
   const handleResolveConflict = async (action: ConflictResolutionAction) => {
     if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
+    const expectedHolder = item.claimedBy ?? null;
+    const expectedLease = currentLeaseRunId();
+    const runId = vm.runId;
     setBusy(true);
     try {
-      const res = await resolveSliceConflict(phytoryWorkspaceId, vm.runId, item.id, action);
-      applyPhytorySnapshot(res.snapshot);
-      notify('info', `切片 ${item.id} 已执行冲突处理：${CONFLICT_ACTION_LABELS[action]}`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const freshSlice = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          return resolveSliceConflict(phytoryWorkspaceId, runId, item.id, action, {
+            expectedEtag: freshSlice?.etag ?? item.etag,
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => verifySliceLockHolder(freshSnapshot, expectedHolder, expectedLease),
+      });
+      if (outcome.ok) {
+        notify('info', `切片 ${item.id} 已执行冲突处理：${CONFLICT_ACTION_LABELS[action]}`);
+      }
     } finally {
       setBusy(false);
     }
@@ -287,13 +376,26 @@ export function SliceExecutionStatus({
 
   const handleResumeFused = async () => {
     if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
+    const expectedHolder = item.claimedBy ?? null;
+    const expectedLease = currentLeaseRunId();
+    const runId = vm.runId;
     setBusy(true);
     try {
-      const res = await resumePausedSlice(phytoryWorkspaceId, vm.runId, item.id);
-      applyPhytorySnapshot(res.snapshot);
-      notify('info', `切片 ${item.id} 已重新进入顶层验证流程`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const freshSlice = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          return resumePausedSlice(phytoryWorkspaceId, runId, item.id, {
+            expectedEtag: freshSlice?.etag ?? item.etag,
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => verifySliceLockHolder(freshSnapshot, expectedHolder, expectedLease),
+      });
+      if (outcome.ok) {
+        notify('info', `切片 ${item.id} 已重新进入顶层验证流程`);
+      }
     } finally {
       setBusy(false);
     }
@@ -301,13 +403,27 @@ export function SliceExecutionStatus({
 
   const handleRollback = async () => {
     if (readOnly || !phytoryWorkspaceId || !vm.runId || busy) return;
+    const expectedHolder = item.claimedBy ?? null;
+    const expectedLease = currentLeaseRunId();
+    const runId = vm.runId;
     setBusy(true);
     try {
-      const res = await rollbackNonGitSlice(phytoryWorkspaceId, vm.runId, item.id);
-      applyPhytorySnapshot(res.snapshot);
-      notify('info', `已从合入前备份回滚切片 ${item.id}（恢复 ${res.restoredCount} 项，清理 ${res.removedCount} 项）`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const freshSlice = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          return rollbackNonGitSlice(phytoryWorkspaceId, runId, item.id, {
+            expectedEtag: freshSlice?.etag ?? item.etag,
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => verifySliceLockHolder(freshSnapshot, expectedHolder, expectedLease),
+      });
+      if (outcome.ok) {
+        const res = outcome.value;
+        notify('info', `已从合入前备份回滚切片 ${item.id}（恢复 ${res.restoredCount} 项，清理 ${res.removedCount} 项）`);
+      }
     } finally {
       setBusy(false);
     }

@@ -6,9 +6,13 @@ import { forestRowsFromRecord, figureMeta } from '../lib/figures/forest.ts';
 import { ForestPlot } from '../figures/ForestPlot.tsx';
 import { Icon } from '../canvas/icons.tsx';
 import { useWorkbench } from '../store.ts';
-import { verificationReference, verificationNodeSummary } from '../lib/evidence/verification-reference.ts';
+import {
+  verificationCriterionLabel,
+  verificationNodeSummary,
+  verificationReference,
+  type ResearchEvidenceRow,
+} from '../lib/structured-research/index.ts';
 import { CanvasResearchSurface } from '../canvas/CanvasResearchSurface.tsx';
-import { verificationCriterionLabel } from '../lib/verification-criterion.ts';
 import { useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { relationCoverageForCard } from '../lib/evidence/relation-coverage.ts';
 import { useCurrentRelationReading } from './CurrentRelationReading.tsx';
@@ -154,7 +158,7 @@ export function EvidenceSpecimen({
   answerNodeId?: string;
   savedEvidence?: boolean;
   showOriginalQuestion?: boolean;
-  locatedRow?: import('../lib/research-evidence-locator.ts').ResearchEvidenceRow;
+  locatedRow?: ResearchEvidenceRow;
   onCopyCitation?: () => void;
   onExport?: () => void;
   actions?: readonly CanvasViewAction[];

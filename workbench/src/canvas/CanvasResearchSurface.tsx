@@ -9,11 +9,13 @@ import {
 } from '../lib/copilotkit-bridge.tsx';
 import {
   SurfaceCatalog,
-  createResearchPreviewProcessor,
+  SurfaceProcessor,
+  mapNormalizedOffsetToOriginal,
   researchPreviewVersion as version,
+  resolveTextareaCriterionSelection,
   type SurfaceModel,
-} from '../lib/research-preview-surface.ts';
-import type { VerificationSource } from '../lib/verification-sources.ts';
+  type VerificationSource,
+} from '../lib/structured-research/index.ts';
 
 export interface CanvasContextSourceReading {
   nodeId: string;
@@ -78,16 +80,6 @@ export const VerificationSourceActions = createContext<{
 
 export const CriterionExcerptAction = createContext<((original: string, start: number, end: number) => void) | null>(null);
 
-/** A textarea exposes UTF-16 offsets after normalizing line endings. Map its
- * boundaries back to the exact native text before recording a citation. */
-function originalOffset(text: string, offset: number) {
-  let raw = 0;
-  for (let i = 0; i < offset && raw < text.length; i++) {
-    raw += text.startsWith('\r\n', raw) ? 2 : 1;
-  }
-  return raw;
-}
-
 function CriterionSourceReading({ text, source }: Extract<CanvasResearchReading, { kind: 'criterionSource' }>) {
   const quote = useContext(CriterionExcerptAction);
   const reader = useRef<HTMLTextAreaElement>(null);
@@ -101,7 +93,8 @@ function CriterionSourceReading({ text, source }: Extract<CanvasResearchReading,
     const syncSelection = () => {
       const { selectionStart, selectionEnd } = input;
       if (selectionStart === selectionEnd) { setRange(null); return; }
-      const start = originalOffset(text, selectionStart), end = originalOffset(text, selectionEnd);
+      const start = mapNormalizedOffsetToOriginal(text, selectionStart);
+      const end = mapNormalizedOffsetToOriginal(text, selectionEnd);
       setRange(previous => previous?.start === start && previous.end === end ? previous : { start, end });
     };
     const events = ['select', 'selectionchange', 'keyup', 'pointerup'] as const;
@@ -116,8 +109,10 @@ function CriterionSourceReading({ text, source }: Extract<CanvasResearchReading,
         className="wb-criterion-original wb-criterion-picker nodrag nopan nowheel" />
       <button type="button" className="wb-toolbar-btn" disabled={!range} data-quote-selected-passage="" onClick={() => {
         const input = reader.current;
-        if (!input || input.selectionEnd <= input.selectionStart || input.value !== text.replace(/\r\n?/g, '\n')) return;
-        quote(text, originalOffset(text, input.selectionStart), originalOffset(text, input.selectionEnd));
+        if (!input) return;
+        const selected = resolveTextareaCriterionSelection(text, input.value, input.selectionStart, input.selectionEnd);
+        if (!selected) return;
+        quote(text, selected.start, selected.end);
       }}>引用选中原文</button>
       {range && <small className="wb-reading-basis" data-criterion-native-range=""> 原文选区 · UTF-16 [{range.start}, {range.end})</small>}
     </> : <pre className="wb-criterion-original wb-verification-statement nodrag nopan nowheel" tabIndex={0}>{text}</pre>}
@@ -228,10 +223,10 @@ const catalog = new SurfaceCatalog<CopilotCatalogComponent>(catalogId, version, 
 
 function OwnedReading({ value }: { value: CanvasResearchReading }) {
   const kind = value.kind;
-  const processor = useRef<ReturnType<typeof createResearchPreviewProcessor<CopilotCatalogComponent>> | null>(null);
+  const processor = useRef<SurfaceProcessor<CopilotCatalogComponent> | null>(null);
   const [surface, setSurface] = useState<SurfaceModel<CopilotCatalogComponent> | null>();
   useLayoutEffect(() => {
-    const current = createResearchPreviewProcessor(catalog);
+    const current = new SurfaceProcessor([catalog]);
     try {
       current.processMessages({ version, createSurface: { surfaceId, catalogId,
         components: [{ id: 'root', component: components[kind], reading: '/reading' }] } });

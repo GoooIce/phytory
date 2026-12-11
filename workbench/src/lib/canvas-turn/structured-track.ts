@@ -1,4 +1,5 @@
 import { placeCanvasNodes, updateCanvasProject, useWorkbench } from '../../store.ts';
+import { isRecordPresentationActive } from '../canvas-graph-transaction.ts';
 import { showBranchCompletion } from '../branch-notification.ts';
 import { readCanvasViewReceipts } from '../canvas-composed-view.ts';
 import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, type CanvasQuestionDraft } from '../canvas-drafts.ts';
@@ -8,18 +9,18 @@ import type {
   CanvasExecution,
   ResearchQuestionAnswer,
 } from '../canvas-execution-state.ts';
-import { readCanvasPredictions } from '../canvas-view-prediction.ts';
+import {
+  evaluateResearchRevision,
+  observeExecution,
+  projectStructuredTurnArtifacts,
+  reconcileResearchTaskStatus,
+} from '../structured-research/index.ts';
 import {
   evaluateRedactionDispatchPreflight,
   sealLocalRedactionDispatchEnvelope,
 } from '../local-redaction-policy.ts';
-import { observeExecution } from '../execution-observation.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
-import { projectResearchInvestigation } from '../research-investigation.ts';
-import { researchRevisionIssue } from '../research-revision.ts';
-import { reconcileResearchTaskStatus } from '../research-task-status.ts';
 import { recordCanvasSession, sameRepairIdentity } from '../session-associations.ts';
-import { publicCriterionReplayIssue } from '../verification-criterion.ts';
 import {
   createDefaultTurnLifecyclePorts,
   readSessionExecutionLog,
@@ -192,10 +193,10 @@ async function readJob(job: Job) {
       await saveJob(job);
     }
     job.approval = reconcileApprovalDecision(job.approval, observed, job.host);
-    if (job.execution.task?.protocol === 'investigation.v1') job.investigation = await projectResearchInvestigation(job);
+    const { investigation, predictions } = await projectStructuredTurnArtifacts(job);
+    if (job.execution.task?.protocol === 'investigation.v1') job.investigation = investigation;
     if (turn && !job.orphaned) {
       const declarations = readCanvasViewReceipts(job.log, job.execution, observed);
-      const predictions = readCanvasPredictions(job.log, job.execution, observed);
       const finalized = await finalizeStructuredTurnCompletion(
         {
           execution: job.execution,
@@ -290,7 +291,7 @@ export async function executeStructuredTurnInternal(
   const executionProjectName = state.projectName ?? '未命名画布';
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || (!otherProject && state.presentation)
+  if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || (!otherProject && isRecordPresentationActive(state))
     || state.switchingProject || state.projectRecovery !== null || node?.data.archived) {
     throw new Error('请在原画布中保存并选择问题草稿');
   }
@@ -345,7 +346,7 @@ export async function executeStructuredTurnInternal(
     const priorView = useCanvasExecutions.getState().views[executionKey(r.projectId, r.nodeId)];
     const prior = priorView?.execution
       ?? (state.projectId === r.projectId ? state.nodes.find(item => item.id === r.nodeId)?.data.canvasExecution : undefined);
-    const issue = researchRevisionIssue(r, prior) ?? publicCriterionReplayIssue(r, priorView);
+    const { issue } = evaluateResearchRevision(r, { priorExecution: prior, priorView });
     if (issue) throw new Error(issue);
   }
 
@@ -548,7 +549,7 @@ function assertWritableCanvasExecutionTarget(
   options?: { allowArchived?: boolean; allowOffscreenProject?: boolean },
 ): void {
   const ctx = ports.graph.getActiveContext();
-  if (!ctx.ready || ctx.readOnly || (!options?.allowOffscreenProject && ctx.presentation)
+  if (!ctx.ready || ctx.readOnly || (!options?.allowOffscreenProject && isRecordPresentationActive(ctx))
     || ctx.switchingProject || ctx.projectRecovery !== null || ctx.source !== 'project' || !ctx.projectId) {
     throw new Error('当前画布为只读或正在切换，无法执行此操作');
   }

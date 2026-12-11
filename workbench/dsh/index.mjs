@@ -29,6 +29,7 @@ import { registerPhytoryTriage } from './phytory-triage.mjs';
 import { registerPhytoryRetro } from './phytory-retro.mjs';
 import { registerPhytoryRouterTool } from './phytory-router-tool.mjs';
 import { registerPhytoryDiagnosticsTool } from './phytory-diagnostics.mjs';
+import { createPhytoryWorkspaceHub } from './phytory-workspace-hub.mjs';
 import { registerSubagentRoutes } from './subagents.mjs';
 import { registerSessionStreamRoutes } from './session-stream.mjs';
 import { registerCanvasTitle } from './canvas-title.mjs';
@@ -77,7 +78,14 @@ export async function apply(ctx, config) {
   domainRuntime.registerPhytorySidecars(ctx);
   await domainRuntime.loadCatalog();
 
-  const runtimeConfig = { ...config, domainRuntime };
+  const phytoryHub = createPhytoryWorkspaceHub(ctx, config);
+  if (typeof ctx?.effect === 'function') {
+    ctx.effect(() => () => {
+      void phytoryHub.dispose();
+    }, 'workbench phytory workspace truth hub');
+  }
+
+  const runtimeConfig = { ...config, domainRuntime, phytoryHub };
 
   registerDomainPackMcpPreExecuteGuard(ctx, {
     domainRuntime,
@@ -94,19 +102,19 @@ export async function apply(ctx, config) {
   registerDbProbe(ctx, config);
   registerAcademicTools(ctx, config);
   registerPhytoryRouterTool(ctx, config);
-  registerPhytoryDiagnosticsTool(ctx, config);
+  registerPhytoryDiagnosticsTool(ctx, runtimeConfig);
   registerChartTools(ctx, config);
   registerSkillsRoutes(ctx, runtimeConfig);
   registerWorkbenchState(ctx, config);
-  registerPhytoryWizard(ctx, config);
-  registerPhytoryDomainDocs(ctx, config);
-  registerPhytoryWayfinder(ctx, config);
-  registerPhytorySpecTickets(ctx, config);
+  registerPhytoryWizard(ctx, runtimeConfig);
+  registerPhytoryDomainDocs(ctx, runtimeConfig);
+  registerPhytoryWayfinder(ctx, runtimeConfig);
+  registerPhytorySpecTickets(ctx, runtimeConfig);
   registerPhytoryExecution(ctx, runtimeConfig);
-  registerPhytoryReviewDelivery(ctx, config);
+  registerPhytoryReviewDelivery(ctx, runtimeConfig);
   registerPhytoryWork(ctx, runtimeConfig);
-  registerPaperDraftGate(ctx, config);
-  registerPhytoryHandoff(ctx, config);
+  registerPaperDraftGate(ctx, runtimeConfig);
+  registerPhytoryHandoff(ctx, runtimeConfig);
   registerPhytoryTriage(ctx, runtimeConfig);
   registerPhytoryRetro(ctx, runtimeConfig);
   registerSubagentRoutes(ctx, config);

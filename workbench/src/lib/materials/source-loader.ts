@@ -1,5 +1,6 @@
 import type { UseStore } from 'idb-keyval';
 import { useWorkbench } from '../../store.ts';
+import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
 import {
   defaultMaterialsHost,
@@ -537,8 +538,7 @@ export function detachFolderEntryToCard(
   entryId: string,
 ): { nodeId: string; title: string; resolvedPath: string } {
   const state = useWorkbench.getState();
-  if (!state.ready || state.readOnly || state.presentation || state.switchingProject
-    || state.source !== 'project' || state.projectId !== projectId) {
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
     throw new Error('请先打开可编辑的画布');
   }
 
@@ -600,14 +600,21 @@ export function detachFolderEntryToCard(
     },
   });
 
-  state.record();
-  useWorkbench.setState({
-    nodes: [...state.nodes, newNode],
-    selectedId: newNode.id,
-    selectedIds: [newNode.id],
-    dirty: true,
-    revision: state.revision + 1,
-  });
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId, requireReady: true, requireProject: true, targetNodeIds: [folderNodeId] },
+    (current) => ({
+      nodes: [...current.nodes, newNode],
+      selectedId: newNode.id,
+      selectedIds: [newNode.id],
+      recordHistory: true,
+      markDirty: true,
+      bumpRevision: true,
+    }),
+  );
+  if (!tx.ok) {
+    throw new Error('请先打开可编辑的画布');
+  }
 
   return {
     nodeId: newNode.id,
@@ -641,8 +648,7 @@ export async function replaceImportedCopySource(
   } = {},
 ): Promise<ReplaceImportedCopyResult> {
   const before = useWorkbench.getState();
-  if (!before.ready || before.readOnly || before.presentation || before.switchingProject
-    || before.source !== 'project' || before.projectId !== projectId) {
+  if (!canWriteGraph(before, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
     throw new Error('原画布当前不可编辑');
   }
   const existing = before.nodes.find(item => item.id === nodeId && !item.data.archived);
@@ -707,8 +713,10 @@ export async function replaceImportedCopySource(
     });
 
     const current = useWorkbench.getState();
-    if (current.projectId !== projectId || current.readOnly || current.presentation || current.switchingProject
-      || !current.nodes.some(item => item.id === nodeId && !item.data.archived)) {
+    if (
+      !canWriteGraph(current, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId }, targetNodeIds: [nodeId] }).ok
+      || !current.nodes.some(item => item.id === nodeId && !item.data.archived)
+    ) {
       throw new Error('画布状态已变化，请重试替换文件');
     }
 
@@ -725,7 +733,19 @@ export async function replaceImportedCopySource(
       summary,
     });
 
-    current.updateNodeData(nodeId, patch);
+    const tx = current.transactGraph(
+      'graph-edit',
+      { projectId, requireReady: true, requireProject: true, targetNodeIds: [nodeId] },
+      (state) => ({
+        nodes: state.nodes.map(item => (item.id === nodeId ? { ...item, data: { ...item.data, ...patch } } : item)),
+        recordHistory: true,
+        markDirty: true,
+        bumpRevision: true,
+      }),
+    );
+    if (!tx.ok) {
+      throw new Error('画布状态已变化，请重试替换文件');
+    }
 
     return {
       nodeId,

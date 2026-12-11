@@ -33,16 +33,52 @@ export function assertSafeTree(root) {
   return true
 }
 
+const HOST_ROUTE_RESPONSE = Symbol.for('phytory.hostRouteResponse')
+export const HOST_ROUTE_RAW_HANDLED = Symbol.for('phytory.hostRouteRawHandled')
+const CONNECTION_FETCH_SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/
+
 export class HostRouteError extends Error {
-  constructor(status, message, headers = {}) {
+  constructor(status, message, headersOrOptions = {}) {
     super(message)
     this.status = status
-    this.headers = headers
+    if (
+      isPlainObject(headersOrOptions)
+      && (Object.hasOwn(headersOrOptions, 'code')
+        || Object.hasOwn(headersOrOptions, 'details')
+        || Object.hasOwn(headersOrOptions, 'headers'))
+    ) {
+      this.headers = isPlainObject(headersOrOptions.headers) ? headersOrOptions.headers : {}
+      if (headersOrOptions.code !== undefined) this.code = headersOrOptions.code
+      if (headersOrOptions.details !== undefined) this.details = headersOrOptions.details
+    } else {
+      this.headers = isPlainObject(headersOrOptions) ? headersOrOptions : {}
+    }
   }
 }
 
-export function failHostRoute(status, message, headers = {}) {
-  throw new HostRouteError(status, message, headers)
+export function failHostRoute(status, message, headersOrOptions = {}) {
+  throw new HostRouteError(status, message, headersOrOptions)
+}
+
+export function formatHostRouteErrorBody(error) {
+  return {
+    ...(isPlainObject(error?.details) ? error.details : {}),
+    error: error?.message ?? 'request failed',
+    ...(error?.code ? { code: error.code } : {}),
+  }
+}
+
+export function hostJsonResponse(body, status = 200, headers = {}) {
+  return {
+    [HOST_ROUTE_RESPONSE]: true,
+    status: Number.isInteger(status) ? status : 200,
+    body,
+    headers: isPlainObject(headers) ? headers : {},
+  }
+}
+
+export function isHostJsonResponse(value) {
+  return Boolean(value && typeof value === 'object' && value[HOST_ROUTE_RESPONSE] === true)
 }
 
 export function sendJson(res, status, value, extraHeaders = {}) {
@@ -310,13 +346,87 @@ export function fenceFetchRequest(request, url, trusted, options = {}) {
   )
 }
 
+function escapeRegexLiteral(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function normalizeRouteBasePath(basePath) {
+  if (typeof basePath !== 'string') return ''
+  const trimmed = basePath.trim()
+  if (!trimmed || trimmed === '/') return ''
+  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  return withLeading.replace(/\/+$/, '')
+}
+
+function resolveRouteApiPath(specPath, cleanBasePath) {
+  const raw = typeof specPath === 'string' ? specPath.trim() : ''
+  if (!cleanBasePath) {
+    if (!raw) return '/'
+    return raw.startsWith('/') ? raw : `/${raw}`
+  }
+  if (raw === '' || raw === '/') return cleanBasePath
+  const normalized = raw.startsWith('/') ? raw : `/${raw}`
+  if (normalized === cleanBasePath || normalized.startsWith(`${cleanBasePath}/`)) {
+    return normalized
+  }
+  return `${cleanBasePath}${normalized}`
+}
+
+function resolveRouteSubpath(apiPath, cleanBasePath) {
+  if (!cleanBasePath) return apiPath
+  if (apiPath === cleanBasePath) return '/'
+  if (apiPath.startsWith(`${cleanBasePath}/`)) {
+    return apiPath.slice(cleanBasePath.length) || '/'
+  }
+  return apiPath
+}
+
+function isParameterizedPath(pathPattern) {
+  return pathPattern.split('/').some(seg => seg.startsWith(':') && seg.length > 1)
+}
+
+function compileParameterizedPattern(pathPattern) {
+  const segments = pathPattern.split('/')
+  const paramNames = []
+  let literalCount = 0
+  let literalChars = 0
+  const regexParts = segments.map((seg) => {
+    if (seg.startsWith(':') && seg.length > 1) {
+      paramNames.push(seg.slice(1))
+      return '([^/]+)'
+    }
+    if (seg.length > 0) {
+      literalCount += 1
+      literalChars += seg.length
+    }
+    return escapeRegexLiteral(seg)
+  })
+  return {
+    regex: new RegExp(`^${regexParts.join('/')}$`),
+    paramNames,
+    specificity: literalCount * 1000 + literalChars,
+  }
+}
+
+export function isValidConnectionFetchPath(pathname) {
+  if (typeof pathname !== 'string' || !pathname.startsWith('/api/')) return false
+  const endpoint = pathname.slice('/api/'.length)
+  if (!endpoint) return false
+  return endpoint
+    .split('/')
+    .every(seg => seg !== '' && seg !== '.' && seg !== '..' && CONNECTION_FETCH_SEGMENT_RE.test(seg))
+}
+
 /**
  * Build paired Node `(req, res)` and Fetch `(request) => Response` handlers from a single
  * declarative route specification, uniformly enforcing `fence`, method allowlists,
- * streaming byte-capped JSON parsing + `assertSafeTree`, and fail-closed error handling.
+ * parameterized & subpath route matching, custom HTTP statuses, structured `HostRouteError`
+ * payloads (`{ error, code, ...details }`), streaming byte-capped JSON parsing +
+ * `assertSafeTree`, raw/SSE escape hatch, and fail-closed error handling.
  */
 export function createDualTransportHandlers({
   routes,
+  basePath = null,
   mountPrefix,
   trustedHosts,
   maxBodyBytes = DEFAULT_MAX_JSON_BODY,
@@ -325,18 +435,61 @@ export function createDualTransportHandlers({
     invalidJson: 'invalid JSON',
     objectRequired: 'JSON object required',
   },
+  notFoundMessage = 'not found',
+  allowBareSubpaths = true,
   requireOriginForNonGetOnNode = true,
   requireOriginForNonGetOnFetch = false,
   onUnexpectedError = null,
 }) {
   const prefix = normalizeMountPrefix(mountPrefix)
+  const cleanBasePath = normalizeRouteBasePath(basePath)
   const trusted = trustedHostSet(trustedHosts)
-  const routeByPath = new Map()
+  const staticBuckets = new Map()
+  const paramMatchers = []
+
+  const addStatic = (pattern, entry) => {
+    let list = staticBuckets.get(pattern)
+    if (!list) {
+      list = []
+      staticBuckets.set(pattern, list)
+    }
+    list.push(entry)
+  }
+
+  const addPattern = (pattern, entry) => {
+    if (!pattern) return
+    if (isParameterizedPath(pattern)) {
+      const compiled = compileParameterizedPattern(pattern)
+      paramMatchers.push({ ...compiled, pattern, entry })
+      return
+    }
+    addStatic(pattern, entry)
+  }
+
+  let routeIndex = 0
   for (const spec of Array.isArray(routes) ? routes : []) {
     if (!spec || typeof spec.path !== 'string' || typeof spec.handle !== 'function') continue
-    routeByPath.set(spec.path, spec)
-    routeByPath.set(`${prefix}${spec.path}`, spec)
+    const apiPath = resolveRouteApiPath(spec.path, cleanBasePath)
+    const subpath = resolveRouteSubpath(apiPath, cleanBasePath)
+    const entry = { spec, apiPath, subpath, order: routeIndex }
+    routeIndex += 1
+
+    const candidatePatterns = new Set([apiPath, `${prefix}${apiPath}`])
+    if (cleanBasePath && apiPath === cleanBasePath) {
+      candidatePatterns.add(`${apiPath}/`)
+      candidatePatterns.add(`${prefix}${apiPath}/`)
+    }
+    if (cleanBasePath && allowBareSubpaths) {
+      candidatePatterns.add(subpath)
+      if (subpath === '/') candidatePatterns.add('')
+    }
+
+    for (const pattern of candidatePatterns) {
+      addPattern(pattern, entry)
+    }
   }
+
+  paramMatchers.sort((a, b) => (b.specificity - a.specificity) || (a.entry.order - b.entry.order))
 
   const bodyOpts = {
     maxBytes: maxBodyBytes,
@@ -348,7 +501,7 @@ export function createDualTransportHandlers({
     if (typeof onUnexpectedError === 'function') {
       const custom = onUnexpectedError(error)
       return {
-        status: Number.isInteger(custom?.status) ? custom.status : 200,
+        status: Number.isInteger(custom?.status) ? custom.status : 500,
         body: custom?.body ?? { error: 'internal error' },
         headers: custom?.headers ?? {},
       }
@@ -356,15 +509,65 @@ export function createDualTransportHandlers({
     return { status: 500, body: { error: 'internal error' }, headers: {} }
   }
 
-  async function dispatchMatched(url, method, readBody, signal, extra) {
-    const route = routeByPath.get(url.pathname)
-    if (!route) failHostRoute(404, 'not found')
-    if (Array.isArray(route.methods) && route.methods.length > 0 && !route.methods.includes(method)) {
-      failHostRoute(405, 'method not allowed', { allow: route.methods.join(', ') })
+  function resolveCandidates(pathname) {
+    const staticMatches = staticBuckets.get(pathname)
+    if (staticMatches && staticMatches.length > 0) {
+      return staticMatches.map(entry => ({ entry, params: {} }))
     }
-    return route.handle({
+
+    const matched = []
+    let bestSpecificity = -1
+    for (const item of paramMatchers) {
+      if (bestSpecificity >= 0 && item.specificity < bestSpecificity) break
+      const m = item.regex.exec(pathname)
+      if (!m) continue
+      const params = {}
+      for (let i = 0; i < item.paramNames.length; i += 1) {
+        try {
+          params[item.paramNames[i]] = decodeURIComponent(m[i + 1])
+        } catch {
+          failHostRoute(400, 'invalid URL encoding')
+        }
+      }
+      bestSpecificity = item.specificity
+      matched.push({ entry: item.entry, params })
+    }
+    return matched
+  }
+
+  function extractSubpath(pathname) {
+    const fullBase = cleanBasePath ? `${prefix}${cleanBasePath}` : prefix
+    if (pathname === fullBase) return '/'
+    if (pathname.startsWith(`${fullBase}/`)) return pathname.slice(fullBase.length) || '/'
+    if (cleanBasePath) {
+      if (pathname === cleanBasePath) return '/'
+      if (pathname.startsWith(`${cleanBasePath}/`)) return pathname.slice(cleanBasePath.length) || '/'
+    }
+    return pathname || '/'
+  }
+
+  async function dispatchMatched(url, method, readBody, signal, extra) {
+    const candidates = resolveCandidates(url.pathname)
+    if (candidates.length === 0) failHostRoute(404, notFoundMessage)
+
+    const matched = candidates.find(({ entry }) => {
+      const methods = entry.spec.methods
+      return !Array.isArray(methods) || methods.length === 0 || methods.includes(method)
+    })
+    if (!matched) {
+      const allowed = new Set()
+      for (const { entry } of candidates) {
+        for (const m of entry.spec.methods ?? []) allowed.add(m)
+      }
+      failHostRoute(405, 'method not allowed', { allow: [...allowed].join(', ') })
+    }
+
+    return matched.entry.spec.handle({
       method,
+      url,
       pathname: url.pathname,
+      subpath: extractSubpath(url.pathname),
+      params: matched.params,
       searchParams: url.searchParams,
       readBody,
       signal,
@@ -384,14 +587,21 @@ export function createDualTransportHandlers({
       const result = await dispatchMatched(
         url,
         req.method,
-        () => readJsonBody(req, bodyOpts),
+        (overrideOpts) => readJsonBody(req, overrideOpts ? { ...bodyOpts, ...overrideOpts } : bodyOpts),
         req.signal,
-        { req },
+        { req, res, transport: 'node' },
       )
+      if (result === HOST_ROUTE_RAW_HANDLED || res.headersSent || res.writableEnded) {
+        return
+      }
+      if (isHostJsonResponse(result)) {
+        return sendJson(res, result.status, result.body, result.headers)
+      }
       return sendJson(res, 200, result)
     } catch (error) {
+      if (res.headersSent || res.writableEnded) return
       if (error instanceof HostRouteError) {
-        return sendJson(res, error.status, { error: error.message }, error.headers)
+        return sendJson(res, error.status, formatHostRouteErrorBody(error), error.headers)
       }
       const fallback = formatUnexpectedError(error)
       return sendJson(res, fallback.status, fallback.body, fallback.headers)
@@ -410,14 +620,20 @@ export function createDualTransportHandlers({
       const result = await dispatchMatched(
         url,
         request.method,
-        () => readFetchJsonBody(request, bodyOpts),
+        (overrideOpts) => readFetchJsonBody(request, overrideOpts ? { ...bodyOpts, ...overrideOpts } : bodyOpts),
         request.signal,
-        { request },
+        { request, transport: 'fetch' },
       )
+      if (result instanceof Response) {
+        return result
+      }
+      if (isHostJsonResponse(result)) {
+        return fetchJsonResponse(result.body, result.status, result.headers)
+      }
       return fetchJsonResponse(result, 200)
     } catch (error) {
       if (error instanceof HostRouteError) {
-        return fetchJsonResponse({ error: error.message }, error.status, error.headers)
+        return fetchJsonResponse(formatHostRouteErrorBody(error), error.status, error.headers)
       }
       const fallback = formatUnexpectedError(error)
       return fetchJsonResponse(fallback.body, fallback.status, fallback.headers)
@@ -429,19 +645,25 @@ export function createDualTransportHandlers({
 
 /**
  * Mount a declarative dual-transport route table on both `ctx.connection.fetch`
- * (via `ctx.inject(['connection'], ...)` with direct fallback) and `ctx.webServer`
- * (either a single `prefix` route at `${prefix}${basePath}` or `exact` per-route
- * registrations), returning a unified cleanup disposer.
+ * (via `ctx.inject(['connection'], ...)` with direct fallback, merging exact static `/api/...`
+ * paths safely for `dsh-client-connection`) and `ctx.webServer` (either a single `prefix`
+ * route at `${prefix}${basePath}` or `exact` per-route registrations), with an optional
+ * legacy `ctx.server.route` fallback ONLY when neither `webServer` nor `connection` exists.
+ * Returns a unified cleanup disposer.
  */
 export function mountDualTransportRoutes(ctx, {
   basePath = null,
   webServerKind = 'prefix',
   webServerLabel = 'workbench host routes',
+  mountWebServer = true,
+  allowLegacyServerRouteFallback = true,
   routes = [],
   mountPrefix,
   trustedHosts,
   maxBodyBytes = DEFAULT_MAX_JSON_BODY,
   bodyMessages,
+  notFoundMessage,
+  allowBareSubpaths = true,
   requireOriginForNonGetOnNode = true,
   requireOriginForNonGetOnFetch = false,
   onUnexpectedError = null,
@@ -450,14 +672,18 @@ export function mountDualTransportRoutes(ctx, {
   extraDisposers = [],
 } = {}) {
   const prefix = normalizeMountPrefix(mountPrefix)
+  const cleanBasePath = normalizeRouteBasePath(basePath)
   const built = (existingNodeHandler && existingFetchHandler)
     ? { nodeHandler: existingNodeHandler, fetchHandler: existingFetchHandler }
     : createDualTransportHandlers({
         routes,
+        basePath: cleanBasePath || null,
         mountPrefix,
         trustedHosts,
         maxBodyBytes,
         ...(bodyMessages ? { bodyMessages } : {}),
+        ...(notFoundMessage ? { notFoundMessage } : {}),
+        allowBareSubpaths,
         requireOriginForNonGetOnNode,
         requireOriginForNonGetOnFetch,
         onUnexpectedError,
@@ -467,21 +693,49 @@ export function mountDualTransportRoutes(ctx, {
 
   const disposers = Array.isArray(extraDisposers) ? [...extraDisposers] : []
   let connectionMounted = false
+  let webServerMounted = false
+
+  // Group exact static `/api/...` routes by path so multiple methods on the same path
+  // register once without triggering `dsh-client-connection` duplicate route errors,
+  // while skipping parameterized `:param` routes that `dsh-client-connection` rejects.
+  const groupedFetchSpecs = new Map()
+  for (const spec of Array.isArray(routes) ? routes : []) {
+    if (!spec || typeof spec.path !== 'string' || spec.fetchMount === false) continue
+    const apiPath = resolveRouteApiPath(spec.path, cleanBasePath)
+    if (isParameterizedPath(apiPath) || !isValidConnectionFetchPath(apiPath)) continue
+    const methods = Array.isArray(spec.methods) && spec.methods.length > 0 ? spec.methods : ['GET']
+    let group = groupedFetchSpecs.get(apiPath)
+    if (!group) {
+      group = {
+        path: apiPath,
+        methods: new Set(),
+        requestBody: spec.requestBody,
+        label: spec.label ?? webServerLabel,
+      }
+      groupedFetchSpecs.set(apiPath, group)
+    }
+    for (const m of methods) group.methods.add(m)
+    if (spec.requestBody === 'streaming') {
+      group.requestBody = 'streaming'
+    } else if (group.requestBody === undefined && spec.requestBody !== undefined) {
+      group.requestBody = spec.requestBody
+    }
+  }
 
   const mountConnectionRoutes = (scope, connection) => {
     if (connectionMounted || !connection?.fetch || typeof connection.fetch.register !== 'function') {
       return
     }
     connectionMounted = true
-    for (const spec of routes) {
+    for (const group of groupedFetchSpecs.values()) {
       const registerOne = () => connection.fetch.register({
-        path: spec.path,
-        methods: spec.methods,
-        ...(spec.requestBody !== undefined ? { requestBody: spec.requestBody } : {}),
+        path: group.path,
+        methods: [...group.methods],
+        requestBody: group.requestBody ?? 'buffered',
         fetch: fetchHandler,
       })
       const dispose = typeof scope?.effect === 'function'
-        ? scope.effect(registerOne, spec.label ?? webServerLabel)
+        ? scope.effect(registerOne, group.label)
         : registerOne()
       if (typeof dispose === 'function') disposers.push(dispose)
     }
@@ -499,38 +753,79 @@ export function mountDualTransportRoutes(ctx, {
     }
   }
 
-  const webServer = safeService(ctx, 'webServer')
+  const webServer = mountWebServer ? safeService(ctx, 'webServer') : null
   if (webServer && typeof webServer.register === 'function') {
     if (webServerKind === 'exact') {
-      for (const spec of routes) {
+      const registeredWebPaths = new Set()
+      for (const spec of Array.isArray(routes) ? routes : []) {
+        if (!spec || typeof spec.path !== 'string') continue
+        const apiPath = resolveRouteApiPath(spec.path, cleanBasePath)
+        if (isParameterizedPath(apiPath)) continue
+        const fullPath = `${prefix}${apiPath}`
+        if (registeredWebPaths.has(fullPath)) continue
+        registeredWebPaths.add(fullPath)
         const mountOne = () => webServer.register({
           kind: 'exact',
-          path: `${prefix}${spec.path}`,
+          path: fullPath,
           handler: nodeHandler,
         })
         const dispose = typeof ctx?.effect === 'function'
           ? ctx.effect(mountOne, spec.webServerLabel ?? spec.label ?? webServerLabel)
           : mountOne()
         if (typeof dispose === 'function') disposers.push(dispose)
+        webServerMounted = true
       }
-    } else if (basePath) {
+    } else if (cleanBasePath) {
       const mountWeb = () => webServer.register({
         kind: 'prefix',
-        path: `${prefix}${basePath}`,
+        path: `${prefix}${cleanBasePath}`,
         handler: nodeHandler,
       })
       const disposeWeb = typeof ctx?.effect === 'function'
         ? ctx.effect(mountWeb, webServerLabel)
         : mountWeb()
       if (typeof disposeWeb === 'function') disposers.push(disposeWeb)
+      webServerMounted = true
     }
   }
 
-  return () => {
-    for (const dispose of disposers.reverse()) {
-      if (typeof dispose === 'function') dispose()
+  // Legacy minimal-mock fallback ONLY when neither `webServer` nor `connection` mounted.
+  if (allowLegacyServerRouteFallback && mountWebServer && !webServerMounted && !connectionMounted) {
+    const legacyServer = safeService(ctx, 'server')
+    if (legacyServer && typeof legacyServer.route === 'function') {
+      const targetPaths = []
+      if (webServerKind === 'exact') {
+        const seen = new Set()
+        for (const spec of Array.isArray(routes) ? routes : []) {
+          if (!spec || typeof spec.path !== 'string') continue
+          const apiPath = resolveRouteApiPath(spec.path, cleanBasePath)
+          if (isParameterizedPath(apiPath)) continue
+          const fullPath = `${prefix}${apiPath}`
+          if (seen.has(fullPath)) continue
+          seen.add(fullPath)
+          targetPaths.push({ path: fullPath, label: spec.webServerLabel ?? spec.label ?? webServerLabel })
+        }
+      } else if (cleanBasePath) {
+        targetPaths.push({ path: `${prefix}${cleanBasePath}`, label: webServerLabel })
+      }
+      for (const entry of targetPaths) {
+        const mountLegacy = () => legacyServer.route(entry.path, nodeHandler)
+        const disposeLegacy = typeof ctx?.effect === 'function'
+          ? ctx.effect(mountLegacy, entry.label)
+          : mountLegacy()
+        if (typeof disposeLegacy === 'function') disposers.push(disposeLegacy)
+      }
     }
   }
+
+  const dispose = () => {
+    for (const fn of disposers.reverse()) {
+      if (typeof fn === 'function') fn()
+    }
+  }
+  dispose.connectionMounted = connectionMounted
+  dispose.webServerMounted = webServerMounted
+  return dispose
 }
 
 export function normalizeRelativeWorkspacePath(rawPath, options = {}) {

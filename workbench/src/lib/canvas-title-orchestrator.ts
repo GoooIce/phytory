@@ -71,6 +71,7 @@ import {
   readHostWorkspacesState,
   resolveCanvasWorkspaceBinding,
 } from './canvas-workspace-selection.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 import { defaultMaterialsHost } from './host-bridge.ts';
 import { useWorkbench, type WorkbenchState } from '../store.ts';
 
@@ -472,19 +473,6 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
     return parseAutoTitleModelOverride(state.autoTitleModel);
   }
 
-  function isEditableProjectState(state: WorkbenchState): boolean {
-    return (
-      state.ready
-      && !state.switchingProject
-      && state.source === 'project'
-      && state.projectId !== null
-      && !state.readOnly
-      && !state.presentation
-      && !state.tutorialActive
-      && state.projectRecovery === null
-    );
-  }
-
   function captureProjectBaseline(state: WorkbenchState): ProjectTrackingState {
     const projectId = state.projectId as string;
     const nodesMap = new Map<string, KnownNodeSnapshot>();
@@ -551,7 +539,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
 
   async function dispatchAutoNodeTitle(projectId: string, nodeId: string): Promise<void> {
     const initial = store.getState();
-    if (!isEditableProjectState(initial) || initial.projectId !== projectId || !initial.autoTitleEnabled) {
+    if (!canWriteGraph(initial, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok || !initial.autoTitleEnabled) {
       return;
     }
     const target = initial.nodes.find((node) => node.id === nodeId);
@@ -580,7 +568,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
 
       // Pre-write race guard (stale_result): re-read live store state.
       const live = store.getState();
-      if (!isEditableProjectState(live) || live.projectId !== projectId || !live.autoTitleEnabled) return;
+      if (!canWriteGraph(live, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok || !live.autoTitleEnabled) return;
       const liveNode = live.nodes.find((node) => node.id === nodeId);
       if (!liveNode || !isEligibleThoughtNode(liveNode)) return;
       if (isTitleLockedByPolicy(liveNode.data.titleLocked, liveNode.data.titleSource)) return;
@@ -612,7 +600,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
     if (inFlightCanvasProjects.has(projectId)) return;
 
     const initial = store.getState();
-    if (!isEditableProjectState(initial) || initial.projectId !== projectId) return;
+    if (!canWriteGraph(initial, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) return;
     const initialMeta = initial.projects.find((p) => p.id === projectId);
     if (initialMeta?.archived) return;
     if (
@@ -692,7 +680,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
       const live = store.getState();
       if (!live.autoTitleEnabled) return;
       if (live.source === 'project' && live.projectId === projectId) {
-        if (!isEditableProjectState(live)) return;
+        if (!canWriteGraph(live, 'graph-edit', { requireReady: true, requireProject: true }).ok) return;
         if (isTitleLockedByPolicy(live.projectTitleLocked, live.projectTitleSource ?? undefined)) return;
         if (preflightTitleSource !== 'user' && live.projectTitleSource === 'user') return;
         const liveTitle = (live.projectName ?? DEFAULT_CANVAS_TITLE).trim() || DEFAULT_CANVAS_TITLE;
@@ -781,7 +769,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
 
     // Non-editable / switching / non-project / tutorial / readOnly -> suspend tracking
     // so re-entering a project always re-baselines cleanly with zero historical backfill.
-    if (!isEditableProjectState(state)) {
+    if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
       if (state.switchingProject || !state.ready || state.source !== 'project' || state.projectId !== tracking?.projectId) {
         tracking = null;
       }
@@ -984,7 +972,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
 
   async function regenerateCanvasTitle(projectId: string): Promise<boolean> {
     const state = store.getState();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    if (!canWriteGraph(state, 'graph-edit').ok) return false;
 
     let nodesForTitle: WorkbenchNode[] = [];
     if (state.source === 'project' && state.projectId === projectId) {
@@ -1051,7 +1039,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
     if (latestCatalog.length > 0 && (!catalogEntry || catalogEntry.archived)) return false;
 
     const live = store.getState();
-    if (live.readOnly || live.presentation || live.switchingProject) return false;
+    if (!canWriteGraph(live, 'graph-edit').ok) return false;
 
     const totalSubstantiveCount = nodesForTitle.filter(isSubstantiveCompletedThought).length;
     const fingerprint = computeCanvasSummaryFingerprint(nodesForTitle);
@@ -1084,7 +1072,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
 
   async function regenerateNodeTitle(nodeId: string): Promise<boolean> {
     const state = store.getState();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    if (!canWriteGraph(state, 'graph-edit').ok) return false;
     const target = state.nodes.find((node) => node.id === nodeId);
     if (!target || !isEligibleThoughtNode(target)) return false;
 
@@ -1112,7 +1100,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
     if (!nextTitle.trim()) return false;
 
     const live = store.getState();
-    if (live.readOnly || live.presentation || live.switchingProject || live.projectId !== preflightProjectId) {
+    if (!canWriteGraph(live, 'graph-edit', { expect: { projectId: preflightProjectId } }).ok) {
       return false;
     }
     const liveNode = live.nodes.find((node) => node.id === nodeId);
@@ -1129,7 +1117,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
 
   async function suggestFrameTitle(frameId: string): Promise<boolean> {
     const state = store.getState();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    if (!canWriteGraph(state, 'graph-edit').ok) return false;
     const target = state.nodes.find((node) => node.id === frameId);
     if (!target || !isFreeFrameNode(target) || isTruthProjectedNodeData(target.data)) return false;
 
@@ -1172,7 +1160,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
 
     // Re-check live state before applying: never overwrite if user edited frame title in-flight.
     const live = store.getState();
-    if (live.readOnly || live.presentation || live.switchingProject || live.projectId !== preflightProjectId) {
+    if (!canWriteGraph(live, 'graph-edit', { expect: { projectId: preflightProjectId } }).ok) {
       return false;
     }
     const liveFrame = live.nodes.find((node) => node.id === frameId);
@@ -1197,7 +1185,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
       if (started) return;
       started = true;
       const initial = store.getState();
-      if (isEditableProjectState(initial)) {
+      if (canWriteGraph(initial, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
         tracking = captureProjectBaseline(initial);
       }
       unsubscribeStore = store.subscribe(handleStoreTransition);

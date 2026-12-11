@@ -1,7 +1,6 @@
 import type { ResearchComposition } from '../lib/canvas-drafts.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
-import type { ResearchRevision } from '../lib/research-revision.ts';
-import { resolveVerificationScopeDisplay } from '../lib/verification-branch-state.ts';
+import { resolveVerificationScopeDisplay, type ResearchRevision } from '../lib/structured-research/index.ts';
 
 /** G1: Single non-blocking semantic badge for same-condition recheck, replacing
  * duplicate checkboxes across verification branch and composer surfaces. */

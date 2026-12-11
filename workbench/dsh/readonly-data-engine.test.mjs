@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { getSharedActiveTasksRegistry } from './active-tasks-registry.mjs';
+import { resolveManagedPythonBin } from '../../packages/workbench-protocols/src/host-runtime-env.mjs';
+import {
+  buildSanitizedPythonEnv,
+  getSharedActiveTasksRegistry,
+  isSecretEnvKey,
+} from './active-tasks-registry.mjs';
 import { HostRouteError } from './host-utils.mjs';
 import {
   DB_PROBE_EXTENSIONS,
@@ -23,8 +27,7 @@ import {
 } from './readonly-data-engine.mjs';
 
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
-const venvPython = join(projectRoot, '.venv', 'bin', 'python');
-const realPythonBin = process.env.PHYTORY_PYTHON_BIN || (existsSync(venvPython) ? venvPython : 'python3');
+const realPythonBin = resolveManagedPythonBin({ repoRoot: projectRoot });
 
 test('resolveStrictWorkspaceFile enforces parameterized extension allowlists and rejects traversal & all symlinks', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-ro-engine-path-'));
@@ -239,9 +242,52 @@ test('resolvePythonBin precedence and PHYTORY_PYTHON_BIN support in probeLocalDa
     '/repo/.venv/bin/python',
   );
   assert.equal(
-    resolvePythonBin({}, { env: {}, existsSyncFn: () => false, baseDir: '/repo' }),
+    resolvePythonBin(
+      {},
+      {
+        env: {},
+        existsSyncFn: (p) => p === '/main-repo/.venv/bin/python',
+        baseDir: '/repo-wt',
+        gitCommonDirResolver: () => '/main-repo/.git',
+      },
+    ),
+    '/main-repo/.venv/bin/python',
+  );
+  assert.equal(
+    resolvePythonBin({}, { env: {}, existsSyncFn: () => false, baseDir: '/repo', gitCommonDirResolver: () => null }),
     'python3',
   );
+
+  // buildSanitizedPythonEnv closes MAGPIE_GATEWAY_KEY / GEMINI_API_KEY / *_PRIVATE_KEY leaks
+  assert.equal(isSecretEnvKey('MAGPIE_GATEWAY_KEY'), true);
+  assert.equal(isSecretEnvKey('GEMINI_API_KEY'), true);
+  assert.equal(isSecretEnvKey('GOOGLE_API_KEY'), true);
+  assert.equal(isSecretEnvKey('CUSTOM_PRIVATE_KEY'), true);
+  const cleanPyEnv = buildSanitizedPythonEnv(
+    {
+      PHYTORY_RO_TAG: 'ok',
+      MAGPIE_GATEWAY_KEY: 'must-not-leak',
+      GEMINI_API_KEY: 'must-not-leak',
+      CUSTOM_PRIVATE_KEY: 'must-not-leak',
+    },
+    {
+      baseEnv: {
+        PATH: '/usr/bin',
+        HOME: '/home/example',
+        HTTPS_PROXY: 'http://127.0.0.1:8899',
+        SSL_CERT_FILE: '/etc/ssl/cert.pem',
+        MAGPIE_GATEWAY_KEY: 'ambient-must-not-leak',
+      },
+    },
+  );
+  assert.equal(cleanPyEnv.PHYTORY_RO_TAG, 'ok');
+  assert.equal(cleanPyEnv.HTTPS_PROXY, 'http://127.0.0.1:8899');
+  assert.equal(cleanPyEnv.SSL_CERT_FILE, '/etc/ssl/cert.pem');
+  assert.equal(cleanPyEnv.MAGPIE_GATEWAY_KEY, undefined);
+  assert.equal(cleanPyEnv.GEMINI_API_KEY, undefined);
+  assert.equal(cleanPyEnv.CUSTOM_PRIVATE_KEY, undefined);
+  assert.equal(cleanPyEnv.PYTHONDONTWRITEBYTECODE, '1');
+  assert.equal(cleanPyEnv.OMP_NUM_THREADS, '2');
 
   // Real DuckDB probe honors PHYTORY_PYTHON_BIN and fails 503 when pointing to a missing binary
   const root = await mkdtemp(join(tmpdir(), 'dsh-ro-engine-pybin-'));

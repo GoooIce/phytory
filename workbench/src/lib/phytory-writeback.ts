@@ -417,13 +417,22 @@ export function planWorkItemDeleteBoundary(input: {
   };
 }
 
+export type WorkItemConflictOrigin =
+  | 'work-item-truth'
+  | 'triage-finalize'
+  | 'spec-lock'
+  | 'spec-tickets-commit'
+  | 'retro-apply';
+
 export interface WorkItemConflictState {
   workItemId: string;
   relativePath: string;
+  origin?: WorkItemConflictOrigin;
   localTitle: string;
   localBody: string;
   localState?: WorkItemState;
   localClaimedBy?: string | null;
+  localSummary?: string;
   diskEtag: string;
   diskTitle: string;
   diskBody: string;

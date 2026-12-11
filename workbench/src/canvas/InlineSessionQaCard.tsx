@@ -7,7 +7,7 @@ import {
   summarizeDecidedRound,
   type SessionQaRound,
 } from '../lib/session-qa-rounds.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
 
 function buildEmptyAnswers(round: SessionQaRound): ResearchQuestionAnswer[] {
@@ -226,7 +226,7 @@ export function InlineSessionQaCard({
   onSubmitAnswer: (key: string, callId: string, answers: ResearchQuestionAnswer[]) => Promise<void>;
   onCancelQuestion?: (key: string, callId: string) => Promise<void>;
 }) {
-  const storeReadOnly = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const storeReadOnly = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   if (rounds.length === 0) return null;

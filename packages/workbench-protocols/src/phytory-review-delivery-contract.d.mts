@@ -18,6 +18,7 @@ export type DeliveryDomainMode = 'engineering' | 'research' | 'hybrid';
 export type PaperReviewMode = 'off' | 'overlay' | 'switch';
 export type Brake3SignoffAction = 'keep_branch_copy_pr' | 'merge_to_base' | 'signoff_non_git';
 export type Brake2FindingSeverity = 'blocking' | 'warning' | 'note';
+export type BrakeOutcome = 'pass' | 'fail' | 'not_run';
 
 export const DELIVERY_SUMMARY_VIEW_KINDS: readonly DeliverySummaryViewKind[];
 export const DELIVERY_DOOR_TYPES: readonly DeliveryDoorType[];
@@ -28,6 +29,7 @@ export const PAPER_REVIEW_MODES: readonly PaperReviewMode[];
 export const BRAKE3_SIGNOFF_ACTIONS: readonly Brake3SignoffAction[];
 export const DUAL_AXIS_COLUMN_ORDER: readonly ['standards', 'spec'];
 export const BRAKE2_FINDING_SEVERITIES: readonly Brake2FindingSeverity[];
+export const BRAKE_OUTCOMES: readonly ['pass', 'fail', 'not_run'];
 
 export interface Brake2Finding {
   id: string;

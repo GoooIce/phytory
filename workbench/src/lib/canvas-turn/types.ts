@@ -1,3 +1,4 @@
+import { canWriteGraph, isRecordPresentationActive } from '../canvas-graph-transaction.ts';
 import type { CanvasViewReceipt } from '../canvas-composed-view.ts';
 import type {
   BranchDispatchMode,
@@ -11,8 +12,7 @@ import type {
   ResearchQuestionAnswer,
   ResearchQuestionReply,
 } from '../canvas-execution-state.ts';
-import type { CanvasPredictionReceipt } from '../canvas-view-prediction.ts';
-import type { ExecutionObservation } from '../execution-observation.ts';
+import type { CanvasPredictionReceipt, ExecutionObservation, ResearchInvestigationProjection, ResearchSubmissionAttachment, ResearchSubmissionSnapshot } from '../structured-research/index.ts';
 import type {
   CanvasHostObserver,
   CanvasHostSnapshot,
@@ -24,11 +24,6 @@ import type { MaterialsHost } from '../materials/host.ts';
 import type { ReferenceSourceGateReport } from '../materials/reference-submission-gate.ts';
 import type { WorkbenchEdge, WorkbenchGraph, WorkbenchNode } from '../model.ts';
 import type { DeliveryResult } from '../request-handoff.ts';
-import type { ResearchInvestigationProjection } from '../research-investigation.ts';
-import type {
-  ResearchSubmissionAttachment,
-  ResearchSubmissionSnapshot,
-} from '../research-submission.ts';
 import type { ParsedSession, SessionTurn } from '../session-turns.ts';
 import type { SessionQaRound } from '../session-qa-rounds.ts';
 import type { AgentRoleChoice } from '../settings.ts';
@@ -113,9 +108,12 @@ export interface TurnGraphContextSnapshot {
   projectId: string | null;
   projectName: string | null;
   readOnly: boolean;
-  presentation: boolean;
+  recordPresentation?: boolean;
+  /** @deprecated Use `recordPresentation` (Q17=A). */
+  presentation?: boolean;
   switchingProject: boolean;
   projectRecovery: 'missing' | 'unreadable' | null;
+  tutorialActive?: boolean;
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   phytoryWorkspaceId: string | null;
@@ -468,12 +466,21 @@ export function isTurnContextWritable(
   const isTargetActive = !options.targetProjectId
     || (ctx.source === 'project' && ctx.projectId === options.targetProjectId);
   if (isTargetActive) {
-    return ctx.source === 'project'
-      && (!requireProjectId || Boolean(ctx.projectId))
-      && !ctx.readOnly
-      && !ctx.presentation
-      && !ctx.switchingProject
-      && ctx.projectRecovery === null;
+    if (ctx.source !== 'project') return false;
+    return canWriteGraph(
+      {
+        ready: ctx.ready,
+        source: ctx.source,
+        projectId: ctx.projectId,
+        readOnly: ctx.readOnly,
+        recordPresentation: isRecordPresentationActive(ctx),
+        switchingProject: ctx.switchingProject,
+        projectRecovery: ctx.projectRecovery,
+        tutorialActive: Boolean(ctx.tutorialActive),
+      },
+      'graph-edit',
+      { requireReady: true, requireProject: requireProjectId },
+    ).ok;
   }
   if (!options.allowOffscreenProject || ctx.source === 'share') return false;
   return !ctx.readOnly && !ctx.switchingProject && ctx.projectRecovery === null;

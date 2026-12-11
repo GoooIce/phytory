@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState } from 'react';
-import { updateCanvasProject, useWorkbench } from '../store.ts';
+import { updateCanvasProject, canWriteGraph, useWorkbench } from '../store.ts';
 import type { SavedCanvasView } from '../lib/canvas-composed-view.ts';
 import { uniqueCanvasViewNode } from '../lib/canvas-composed-view.ts';
 import { canvasViewComparisonMaterials, changeCanvasViewComparisons, createCanvasComparisonReference,
   prepareCanvasComparisonDraft, type CanvasComparisonReference } from '../lib/canvas-view-comparison.ts';
 import { canonicalJson } from '../lib/evidence/audit.ts';
-import { researchNodeIdentity } from '../lib/evidence/verification-reference.ts';
+import { researchNodeIdentity } from '../lib/structured-research/index.ts';
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
 import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
 
@@ -14,7 +14,7 @@ const sameReference = (a: CanvasComparisonReference, b: CanvasComparisonReferenc
 const activeHere = (state: State, view: SavedCanvasView) => state.source === 'project'
   && state.projectId === view.projectId && !state.switchingProject && state.projectRecovery === null;
 const isBlockedForNode = (state: State, nodeId: string, readOnlyProp = false) =>
-  Boolean(readOnlyProp || state.readOnly || state.presentation || state.switchingProject || state.nodes.find(node => node.id === nodeId)?.data.archived);
+  Boolean(readOnlyProp || !canWriteGraph(state, 'graph-edit').ok || state.nodes.find(node => node.id === nodeId)?.data.archived);
 const editableHere = (state: State, nodeId: string, view: SavedCanvasView, readOnlyProp = false) =>
   activeHere(state, view) && !isBlockedForNode(state, nodeId, readOnlyProp);
 

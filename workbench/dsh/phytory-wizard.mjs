@@ -28,7 +28,6 @@ import {
   WIZARD_SCHEMA_VERSION,
   buildRedactedWizardReceipt,
   isSafeEnvFilePath,
-  phytoryWizardBasePath,
   renderWizardTemplateSh,
   sanitizeWizardResumeState,
   validateWizardDefinition,
@@ -36,14 +35,10 @@ import {
 import { SLUG_RE } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import {
   HostRouteError,
+  createDualTransportHandlers,
   failHostRoute as fail,
-  fence,
-  readJsonBody as readHostJsonBody,
-  resolveWorkspace,
+  hostJsonResponse,
   safeService,
-  sendJson as send,
-  trustedHostSet,
-  validateWorkspaceId,
 } from './host-utils.mjs';
 import {
   assertSafeWorkspacePath,
@@ -53,13 +48,13 @@ import {
   isPhytoryInitialized,
   withSerialLock,
 } from './phytory-store.mjs';
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_JSON_BODY = 1024 * 1024;
 const RUNTIME_WIZARDS_DIR = ['.phytory', 'runtime', 'wizards'];
 const ARTIFACT_WIZARDS_DIR = ['.phytory', 'artifacts', 'wizards'];
-
-const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY);
+const WIZARD_ROUTE_BASE = '/api/phytory/wizards';
 
 function validateSlug(raw) {
   const slug = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -653,174 +648,171 @@ export async function completeWizardStep(
   });
 }
 
-export function createPhytoryWizardHandler(ctx, config = {}) {
-  const prefix = phytoryWizardBasePath(config.mountPrefix);
-  const trusted = trustedHostSet(config.trustedHosts);
+function buildPhytoryWizardTransportOptions(ctx, config = {}) {
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config);
   const ghSecretWriter = typeof config.ghSecretWriter === 'function'
     ? config.ghSecretWriter
     : defaultGhSecretWriter;
   const execFileFn = typeof config.execFileFn === 'function' ? config.execFileFn : null;
   const onAgentReceipt = typeof config.onAgentReceipt === 'function' ? config.onAgentReceipt : null;
-
   const getVault = () => resolveCredentialVault(ctx, config);
 
-  const handler = async function handlePhytoryWizard(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost');
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname;
-
-      fence(req, trusted, { requireOriginForNonGet: true });
-
-      // GET /?workspaceId=...
-      if (req.method === 'GET' && (subpath === '/' || subpath === '')) {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const wizards = await listWizards(workspace.path, { credentialVault: getVault() });
-        return send(res, 200, { wizards });
-      }
-
-      // POST / (create or update single-source wizard definition -> ephemeral runtime staging)
-      if (req.method === 'POST' && (subpath === '/' || subpath === '')) {
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const result = await saveWizardDefinition(workspace.path, body, { credentialVault: getVault(), execFileFn });
-        return send(res, 201, result);
-      }
-
-      // POST /gitignore-patch (one-click `.gitignore` patch for `.env`)
-      if (req.method === 'POST' && subpath === '/gitignore-patch') {
-        const body = await readJsonBody(req);
-        const workspaceId = validateWorkspaceId(body.workspaceId);
-        const workspace = resolveWorkspace(ctx, workspaceId);
+  const routes = [
+    {
+      path: '/',
+      methods: ['GET'],
+      label: 'phytory wizard list',
+      async handle({ searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'));
+        const wizards = await listWizards(workspacePath, { credentialVault: getVault() });
+        return { wizards };
+      },
+    },
+    {
+      path: '/',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory wizard save',
+      async handle({ readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const result = await saveWizardDefinition(workspacePath, body, { credentialVault: getVault(), execFileFn });
+        if (result.archivedScriptPath) {
+          await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        }
+        return hostJsonResponse(result, 201);
+      },
+    },
+    {
+      path: '/gitignore-patch',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory wizard gitignore patch',
+      async handle({ readBody }) {
+        const body = await readBody();
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
         const envFile = typeof body.envFile === 'string' && body.envFile.trim() ? body.envFile.trim() : '.env';
-        const result = await patchGitignoreForEnv(workspace.path, envFile, { execFileFn });
-        return send(res, 200, result);
-      }
-
-      // GET /gitignore-check?workspaceId=...&envFile=.env
-      if (req.method === 'GET' && subpath === '/gitignore-check') {
-        const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
-        const workspace = resolveWorkspace(ctx, workspaceId);
-        const envFile = url.searchParams.get('envFile') || '.env';
-        const result = await checkGitEnvIgnore(workspace.path, envFile, { execFileFn });
-        return send(res, 200, result);
-      }
-
-      const segments = subpath.split('/').filter(Boolean);
-      if (segments.length >= 1) {
-        const slug = decodeURIComponent(segments[0]);
-        const subAction = segments[1] ?? '';
-
-        // GET /:slug?workspaceId=... (load definition + zero-secret state + live key probes)
-        if (req.method === 'GET' && !subAction) {
-          const workspaceId = validateWorkspaceId(url.searchParams.get('workspaceId'));
-          const workspace = resolveWorkspace(ctx, workspaceId);
-          const { workspaceReal } = await assertSafeWorkspacePath(workspace.path);
-          const bundle = await readWizardBundle(workspaceReal, validateSlug(slug));
-          const keyProbes = await probeWizardKeys(workspaceReal, bundle.definition, {
-            credentialVault: getVault(),
-          });
-          const envFiles = [...new Set(
-            bundle.definition.steps
-              .filter((s) => s.kind === 'secret' && s.secretTarget?.target === 'env')
-              .map((s) => s.secretTarget.envFile || '.env'),
-          )];
-          const gitEnvChecks = [];
-          for (const envFile of envFiles) {
-            gitEnvChecks.push(await checkGitEnvIgnore(workspaceReal, envFile, { execFileFn }));
-          }
-          return send(res, 200, {
-            definition: bundle.definition,
-            state: bundle.state,
-            keyProbes,
-            gitEnvChecks,
-            templateSh: bundle.templateSh,
-            scriptRelPath: bundle.scriptRelPath,
-            storageScope: bundle.state.archivedScriptPath ? 'archived' : 'runtime',
-            archivedScriptPath: bundle.state.archivedScriptPath,
-          });
+        return patchGitignoreForEnv(workspacePath, envFile, { execFileFn });
+      },
+    },
+    {
+      path: '/gitignore-check',
+      methods: ['GET'],
+      label: 'phytory wizard gitignore check',
+      async handle({ searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'));
+        const envFile = searchParams.get('envFile') || '.env';
+        return checkGitEnvIgnore(workspacePath, envFile, { execFileFn });
+      },
+    },
+    {
+      path: '/:slug',
+      methods: ['GET'],
+      label: 'phytory wizard get',
+      async handle({ params, searchParams }) {
+        const { workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'));
+        const { workspaceReal } = await assertSafeWorkspacePath(workspacePath);
+        const bundle = await readWizardBundle(workspaceReal, validateSlug(params.slug));
+        const keyProbes = await probeWizardKeys(workspaceReal, bundle.definition, {
+          credentialVault: getVault(),
+        });
+        const envFiles = [...new Set(
+          bundle.definition.steps
+            .filter((s) => s.kind === 'secret' && s.secretTarget?.target === 'env')
+            .map((s) => s.secretTarget.envFile || '.env'),
+        )];
+        const gitEnvChecks = [];
+        for (const envFile of envFiles) {
+          gitEnvChecks.push(await checkGitEnvIgnore(workspaceReal, envFile, { execFileFn }));
         }
-
-        // POST /:slug/secret (Host-Only Direct Secret Write — NEVER logged or echoed!)
-        if (req.method === 'POST' && subAction === 'secret') {
-          const body = await readJsonBody(req);
-          const workspaceId = validateWorkspaceId(body.workspaceId);
-          const workspace = resolveWorkspace(ctx, workspaceId);
-          const result = await writeWizardSecretDirect(
-            workspace.path,
-            slug,
-            { stepId: body.stepId, value: body.value },
-            {
-              credentialVault: getVault(),
-              ghSecretWriter,
-              onAgentReceipt,
-              execFileFn,
-            },
-          );
-          return send(res, 200, result);
-        }
-
-        // POST /:slug/step (non-secret step completion / param / boundary-confirmed irreversible step)
-        if (req.method === 'POST' && subAction === 'step') {
-          const body = await readJsonBody(req);
-          const workspaceId = validateWorkspaceId(body.workspaceId);
-          const workspace = resolveWorkspace(ctx, workspaceId);
-          const result = await completeWizardStep(
-            workspace.path,
-            slug,
-            {
-              stepId: body.stepId,
-              paramValue: body.paramValue,
-              boundaryConfirmed: body.boundaryConfirmed === true,
-            },
-            { credentialVault: getVault() },
-          );
-          return send(res, 200, result);
-        }
-
-        // POST /:slug/archive (promote reusable wizard script to scripts/<slug>.sh)
-        if (req.method === 'POST' && subAction === 'archive') {
-          const body = await readJsonBody(req);
-          const workspaceId = validateWorkspaceId(body.workspaceId);
-          const workspace = resolveWorkspace(ctx, workspaceId);
-          const result = await archiveWizardScript(workspace.path, slug, { execFileFn });
-          return send(res, 200, result);
-        }
-      }
-
-      fail(404, '未找到对应的人工向导接口');
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
+        return {
+          definition: bundle.definition,
+          state: bundle.state,
+          keyProbes,
+          gitEnvChecks,
+          templateSh: bundle.templateSh,
+          scriptRelPath: bundle.scriptRelPath,
+          storageScope: bundle.state.archivedScriptPath ? 'archived' : 'runtime',
+          archivedScriptPath: bundle.state.archivedScriptPath,
+        };
+      },
+    },
+    {
+      path: '/:slug/secret',
+      methods: ['POST'],
+      label: 'phytory wizard secret write',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        return writeWizardSecretDirect(
+          workspacePath,
+          params.slug,
+          { stepId: body.stepId, value: body.value },
           {
-            error: error.message,
-            ...(error.code ? { code: error.code } : {}),
-            ...(error.details ? error.details : {}),
+            credentialVault: getVault(),
+            ghSecretWriter,
+            onAgentReceipt,
+            execFileFn,
           },
-          error.headers,
         );
-      }
-      return send(res, 500, { error: '人工向导宿主服务处理失败' });
-    }
-  };
+      },
+    },
+    {
+      path: '/:slug/step',
+      methods: ['POST'],
+      label: 'phytory wizard step complete',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        return completeWizardStep(
+          workspacePath,
+          params.slug,
+          {
+            stepId: body.stepId,
+            paramValue: body.paramValue,
+            boundaryConfirmed: body.boundaryConfirmed === true,
+          },
+          { credentialVault: getVault() },
+        );
+      },
+    },
+    {
+      path: '/:slug/archive',
+      methods: ['POST'],
+      label: 'phytory wizard archive',
+      async handle({ params, readBody }) {
+        const body = await readBody();
+        const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
+        const result = await archiveWizardScript(workspacePath, params.slug, { execFileFn });
+        await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
+        return result;
+      },
+    },
+  ];
 
-  return { handler };
+  return {
+    hub,
+    options: {
+      basePath: WIZARD_ROUTE_BASE,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      maxBodyBytes: MAX_JSON_BODY,
+      notFoundMessage: '未找到对应的人工向导接口',
+      onUnexpectedError: () => ({ status: 500, body: { error: '人工向导宿主服务处理失败' } }),
+      webServerLabel: 'phytory host-only human wizard',
+    },
+  };
+}
+
+export function createPhytoryWizardHandler(ctx, config = {}) {
+  const { options } = buildPhytoryWizardTransportOptions(ctx, config);
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options);
+  return { handler: nodeHandler, fetchHandler };
 }
 
 export function registerPhytoryWizard(ctx, config = {}) {
-  const prefix = phytoryWizardBasePath(config.mountPrefix);
-  const { handler } = createPhytoryWizardHandler(ctx, config);
-  const mount = () => {
-    const unregister = ctx.webServer.register({ kind: 'prefix', path: prefix, handler });
-    return () => {
-      if (typeof unregister === 'function') unregister();
-    };
-  };
-  if (typeof ctx?.effect === 'function') {
-    return ctx.effect(mount, 'phytory host-only human wizard');
-  }
-  return mount();
+  const { hub, options } = buildPhytoryWizardTransportOptions(ctx, config);
+  const mounted = hub.mountRouteModule(options);
+  return mounted.dispose;
 }

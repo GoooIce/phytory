@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { nodeDisplayTitle, type WorkbenchNode } from '../lib/model.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { isImeComposing } from '../lib/a11y.ts';
 import { KIND_LABEL } from './node-meta.ts';
 
@@ -70,7 +70,7 @@ export function buildCanvasQuickSearchCommands({
 
 export function CanvasQuickSearch({ open, root, onClose, onNewNode, onImport }: CanvasQuickSearchProps) {
   const nodes = useWorkbench(state => state.nodes);
-  const readOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const focusNode = useWorkbench(state => state.focusNode);
   const autoLayoutGraph = useWorkbench(state => state.autoLayoutGraph);
   const requestFit = useWorkbench(state => state.requestFit);

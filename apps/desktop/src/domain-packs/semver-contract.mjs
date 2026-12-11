@@ -1,13 +1,14 @@
 /**
  * Strict SemVer 2.0 parsing, range matching, and hostContract/pythonMinor
- * compatibility gating for D6 domain packs (ADR 0041).
+ * compatibility gating for D6 domain packs (ADR-0008 / ADR-0017 / ADR-0024).
+ *
+ * Kept strictly zero-import so `sync-sdk.mjs` can snapshot this module verbatim
+ * into external Domain Packs' offline `vendor/phytory-pack-sdk/semver-contract.mjs`.
  */
-import {
-  DESKTOP_HOST_CONTRACT_VERSION,
-  DESKTOP_PYTHON_MINOR,
-} from '../../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+export const DEFAULT_HOST_CONTRACT_VERSION = '2.0.0';
+export const DEFAULT_PYTHON_MINOR = '3.13';
 
-const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+export const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 export function parseSemver(raw) {
   if (typeof raw !== 'string') return null;
@@ -175,8 +176,8 @@ export function manifestRequiresPython(manifest) {
 
 export function checkPackCompatibility({
   manifest,
-  hostContractVersion = DESKTOP_HOST_CONTRACT_VERSION,
-  pythonMinor = DESKTOP_PYTHON_MINOR,
+  hostContractVersion = DEFAULT_HOST_CONTRACT_VERSION,
+  pythonMinor = DEFAULT_PYTHON_MINOR,
   appVersion = null,
 }) {
   const reasons = [];

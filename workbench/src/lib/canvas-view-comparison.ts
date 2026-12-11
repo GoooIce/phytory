@@ -5,7 +5,7 @@ import { resolveCanvasViewMaterial } from './canvas-view-material.ts';
 import { evidenceAnatomy } from './evidence/anatomy.ts';
 import { canonicalJson } from './evidence/audit.ts';
 import { normalizeEvidenceRecord } from './evidence/record.ts';
-import { savedAnswerRequest } from './evidence/verification-reference.ts';
+import { savedAnswerRequest } from './structured-research/index.ts';
 import type { WorkbenchGraph, WorkbenchNode } from './model.ts';
 
 /** A reading reference only: no Q/A, evidence payload, or execution context. */

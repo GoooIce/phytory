@@ -35,9 +35,9 @@ import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import {
   ChildListSchema,
   SurfaceCatalog,
-  createResearchPreviewProcessor,
+  SurfaceProcessor,
   researchPreviewVersion,
-} from '../lib/research-preview-surface.ts';
+} from '../lib/structured-research/index.ts';
 import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
@@ -725,7 +725,7 @@ export function ReportStageBlocksSurface({
 }) {
   const surfaceKey = `${cardId}:${blocks.map((b) => `${b.id}:${b.kind}`).join(',')}`;
   const { processor, surface, issue } = useMemo(() => {
-    const nextProcessor = createResearchPreviewProcessor(stageSurfaceCatalog);
+    const nextProcessor = new SurfaceProcessor([stageSurfaceCatalog]);
     if (blocks.length === 0) {
       return { processor: nextProcessor, surface: null, issue: '' };
     }

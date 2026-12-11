@@ -388,3 +388,17 @@ test('emit_paper_review accepts valid read-only paper-review/1 payload and fails
     artifacts: [{ kind: 'review_memo', workspace_path: '../memo.md' }],
   })), /workspace_path/i)
 })
+
+test('emit_publication_figure rejects unsafe SVG script/onload payloads via shared analysis-chart/1 contract', async () => {
+  const tool = buildPublicationFigureTool()
+  await assert.rejects(() => tool.execute({
+    publication_asset: { svg_content: '<svg onload="alert(1)"><script>alert(1)</script></svg>' },
+    provenance: {
+      stat_engine: 'python',
+      script_ref: 'scripts/fig1.py',
+      data_sha256: 'a'.repeat(64),
+      dataset_source: 'workspace',
+      packages: ['matplotlib==3.9.0'],
+    },
+  }), /svg_content|script|event/i)
+})

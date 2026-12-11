@@ -250,7 +250,7 @@ test('Slice C: SafeMarkdownView, CanvasRightDrawer, and compact ThoughtNodeCard 
           projectId: 'p-112-ui',
           projectName: 'Slice3 UI Test',
           readOnly: false,
-          presentation: false,
+          recordPresentation: false,
           switchingProject: false,
           projectRecovery: null,
           nodes: allNodes,

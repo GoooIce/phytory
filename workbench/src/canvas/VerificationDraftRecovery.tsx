@@ -1,18 +1,22 @@
 import { useState } from 'react';
 import type { CanvasQuestionDraft } from '../lib/canvas-drafts.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
-import { CONDITION_LABEL } from '../lib/research.ts';
-import { isVerificationCondition, researchRevisionShape, verificationContext } from '../lib/research-revision.ts';
-import { resolveVerificationScopeDisplay } from '../lib/verification-branch-state.ts';
-import { DEFAULT_RESEARCH_LIMITS } from '../lib/research-task.ts';
+import {
+  CONDITION_LABEL,
+  DEFAULT_RESEARCH_LIMITS,
+  isVerificationCondition,
+  researchRevisionShape,
+  resolveVerificationScopeDisplay,
+  verificationContext,
+} from '../lib/structured-research/index.ts';
 import { useCanvasDraftComposer } from './canvas-draft-actions.tsx';
 import { VerificationScopeControl } from './VerificationScopeControl.tsx';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 /** The original draft remains intact. Recovery prepares a new unsent branch,
  * keeping its goal, criterion and independent budget available for review. */
 export function VerificationDraftRecovery({ draft, nodes, readOnly: readOnlyProp }: { draft: CanvasQuestionDraft; nodes: WorkbenchNode[]; readOnly?: boolean }) {
-  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const draftArchived = Boolean(nodes.find(n => n.id === draft.requestId)?.data.archived);
   const readOnly = Boolean(readOnlyProp || storeBlocked || draftArchived);
   const compose = useCanvasDraftComposer();

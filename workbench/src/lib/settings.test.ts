@@ -55,6 +55,7 @@ import {
   savePaper,
   saveTheme,
   savePresentation,
+  saveRecordPresentation,
   saveTutorialDone,
 } from './settings.ts';
 
@@ -81,6 +82,7 @@ test('settings default to the harness agent, standard preset, empty reasoning ef
     agentReasoningEffort: DEFAULT_AGENT_REASONING_EFFORT,
     executionBudget: DEFAULT_EXECUTION_BUDGET,
     agentRole: null,
+    recordPresentation: false,
     presentation: false,
     tutorialDone: false,
     paper: 'plain',
@@ -106,7 +108,7 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
   saveAgentRole(role);
   savePaper('grid');
   saveTheme('precision-dark');
-  savePresentation(true);
+  saveRecordPresentation(true);
   saveTutorialDone(true);
   saveLocale('en');
   saveAutoTitleEnabled(false);
@@ -122,6 +124,7 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
     agentReasoningEffort: 'high',
     executionBudget: { maxCalls: 10, deadlineMs: 60_000 },
     agentRole: role,
+    recordPresentation: true,
     presentation: true,
     tutorialDone: true,
     paper: 'grid',
@@ -138,6 +141,10 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
   saveAgentReasoningEffort('');
   saveAgentRole(null);
   savePresentation(false);
+  assert.equal(loadSettings().recordPresentation, false);
+  saveRecordPresentation(true);
+  assert.equal(loadSettings().presentation, true);
+  saveRecordPresentation(false);
   saveTutorialDone(false);
   saveAutoTitleEnabled(true);
   saveAutoTitleModel('');
@@ -149,6 +156,7 @@ test('model, preset, reasoning effort, budget, role, paper, presentation, tutori
   assert.equal(loadSettings().agentReasoningEffort, '');
   assert.equal(values.has(AGENT_REASONING_EFFORT_KEY), false);
   assert.equal(loadSettings().agentRole, null);
+  assert.equal(loadSettings().recordPresentation, false);
   assert.equal(loadSettings().presentation, false);
   assert.equal(loadSettings().tutorialDone, false);
   assert.equal(loadSettings().autoTitleEnabled, true);

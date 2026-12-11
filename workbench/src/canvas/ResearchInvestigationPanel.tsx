@@ -1,6 +1,10 @@
 import type { ReactNode } from 'react';
-import type { InvestigationArtifactCandidate, ResearchInvestigationProjection } from '../lib/research-investigation.ts';
-import { INVESTIGATION_PREVIEW_STATES, INVESTIGATION_STEP_STATES } from '../lib/research-preview.ts';
+import {
+  INVESTIGATION_PREVIEW_STATES,
+  INVESTIGATION_STEP_STATES,
+  type InvestigationArtifactCandidate,
+  type ResearchInvestigationProjection,
+} from '../lib/structured-research/index.ts';
 
 export interface ResearchInvestigationPanelProps {
   projection: ResearchInvestigationProjection;

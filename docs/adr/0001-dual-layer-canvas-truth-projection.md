@@ -16,3 +16,4 @@ Phytory 画布同时服务自由发散探索与结构化工作项推进。我们
 
 - **显式升格**默认保留原**思维节点**并新建**工作项投影节点**与非阻塞溯源引用边，支持单条发散讨论派生多张工作项且不污染真源正文。
 - 彻底移除历史画布快照迁移与 `researchConsultation` / `researchOpportunity` 旧规划节点解码兼容（不做历史过渡），仅保留现行在用的冻结 `EvidenceRecord`、**科学预测**（`canvas-prediction.v1`）、`human-ledger-core.mjs` 账本与 `workbench-state.mjs` 宿主状态协议。
+- 后续演进：工作项真源向画布的 `'projection-refresh'` 写入权、纪元防竞态守卫与三层 `409 ETAG_CONFLICT` 写回冲突裁决，由 [ADR-0027](./0027-guarded-canvas-graph-transaction-seam.md) 与 [ADR-0028](./0028-workspace-binding-coordinator-and-conflict-adjudication.md) 统一收口至受保护事务接缝与无头工作区绑定协调器。

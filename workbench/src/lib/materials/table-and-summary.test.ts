@@ -8,7 +8,7 @@ import { compileExecutionContext } from '../execution-context.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph, encodeGraph } from '../model.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
-import { prepareResearchSubmission } from '../research-submission.ts';
+import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { markUsedReferenceEdges, summarizeMaterialContext } from './context-summary.ts';
 import { sha256Hex } from './byte-source.ts';
 import { createInMemoryMaterialsHost } from './host.ts';
@@ -84,7 +84,7 @@ beforeEach(() => {
     projectId: 'p-m2',
     projectName: 'M2 测试',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: [],

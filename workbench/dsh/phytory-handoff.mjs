@@ -16,18 +16,14 @@ import {
   buildHandoffPacket,
   buildWaitWhatExplanation,
   parseHandoffMarkdown,
-  phytoryHandoffBasePath,
   renderHandoffMarkdown,
 } from '../../packages/workbench-protocols/src/phytory-handoff-contract.mjs'
 import { slugifyWorkItemTitle } from '../../packages/workbench-protocols/src/phytory-work-contract.mjs'
 import {
-  HostRouteError,
+  createDualTransportHandlers,
   failHostRoute as fail,
-  fence,
-  readJsonBody as readHostJsonBody,
+  hostJsonResponse,
   safeService,
-  sendJson as send,
-  trustedHostSet,
 } from './host-utils.mjs'
 import {
   assertSafeWorkspacePath,
@@ -36,21 +32,11 @@ import {
   isPhytoryInitialized,
   withSerialLock,
 } from './phytory-store.mjs'
+import { getOrCreatePhytoryWorkspaceHub } from './phytory-workspace-hub.mjs'
 
 const MAX_JSON_BODY = 1024 * 1024
 const SEQ_RE = /^(\d{2,})-(.+)\.md$/i
-
-const readJsonBody = req => readHostJsonBody(req, MAX_JSON_BODY)
-
-function resolveOptionalWorkspace(ctx, workspaceId) {
-  if (typeof workspaceId !== 'string' || !workspaceId.trim()) return null
-  if (/[\0/\\]/.test(workspaceId)) fail(400, '无效的 workspaceId')
-  const registry = safeService(ctx, 'workspaceRegistry')
-  if (!registry || typeof registry.get !== 'function') return null
-  const workspace = registry.get(workspaceId.trim())
-  if (!workspace || typeof workspace.path !== 'string' || !workspace.path.trim()) return null
-  return workspace
-}
+const PHYTORY_HANDOFF_ROUTE_BASE = '/api/phytory-handoff'
 
 async function allocateNextSeq(dirPath) {
   await mkdir(dirPath, { recursive: true, mode: 0o755 })
@@ -347,125 +333,137 @@ async function listWorkspaceHandoffs(workspacePath) {
   return items
 }
 
-export function createPhytoryHandoffHandler(ctx, config = {}) {
-  const prefix = phytoryHandoffBasePath(config.mountPrefix)
-  const trusted = trustedHostSet(config.trustedHosts)
+function buildPhytoryHandoffTransportOptions(ctx, config = {}) {
+  const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
   const exportTmpDir = typeof config.exportTmpDir === 'string' && config.exportTmpDir.trim()
     ? config.exportTmpDir.trim()
     : null
 
-  const handler = async function handlePhytoryHandoff(req, res) {
-    try {
-      const url = new URL(req.url ?? '', 'http://localhost')
-      const subpath = url.pathname.startsWith(prefix) ? (url.pathname.slice(prefix.length) || '/') : url.pathname
-      fence(req, trusted, { requireOriginForNonGet: true })
-
-      // POST /wait-what (strictly zero-disk-write, zero-new-node plain Chinese glossary explanation)
-      if (req.method === 'POST' && subpath === '/wait-what') {
-        const body = await readJsonBody(req)
-        const workspace = resolveOptionalWorkspace(ctx, body.workspaceId)
+  const routes = [
+    {
+      path: '/wait-what',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory wait-what',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const resolved = hub.resolveOptionalHttpWorkspace(body.workspaceId)
         const result = await runWaitWhatReadOnly({
-          workspacePath: workspace?.path ?? null,
+          workspacePath: resolved?.workspacePath ?? null,
           query: typeof body.query === 'string' ? body.query : '',
           contextText: typeof body.contextText === 'string' ? body.contextText : '',
         })
-        return send(res, 200, { ok: true, ...result })
-      }
-
-      // GET /list?workspaceId=...
-      if (req.method === 'GET' && subpath === '/list') {
-        const workspaceId = url.searchParams.get('workspaceId')
-        const workspace = resolveOptionalWorkspace(ctx, workspaceId)
-        if (!workspace) return send(res, 200, { items: [] })
-        const items = await listWorkspaceHandoffs(workspace.path)
-        return send(res, 200, { items })
-      }
-
-      // POST /create
-      if (req.method === 'POST' && subpath === '/create') {
-        const body = await readJsonBody(req)
-        const workspace = resolveOptionalWorkspace(ctx, body.workspaceId)
+        return { ok: true, ...result }
+      },
+    },
+    {
+      path: '/list',
+      methods: ['GET'],
+      label: 'phytory handoff list',
+      async handle({ searchParams }) {
+        const resolved = hub.resolveOptionalHttpWorkspace(searchParams.get('workspaceId'))
+        if (!resolved) return { items: [] }
+        const items = await listWorkspaceHandoffs(resolved.workspacePath)
+        return { items }
+      },
+    },
+    {
+      path: '/create',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory handoff create',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const resolved = hub.resolveOptionalHttpWorkspace(body.workspaceId)
         const created = await createRuntimeHandoffPacket({
-          workspacePath: workspace?.path ?? null,
-          workspaceId: workspace?.id ?? null,
+          workspacePath: resolved?.workspacePath ?? null,
+          workspaceId: resolved?.workspaceId ?? null,
           input: body,
           exportTmpDir,
         })
-        return send(res, 201, created)
-      }
-
-      // POST /archive (one-click archive from .phytory/runtime/handoffs/ -> .phytory/artifacts/handoffs/)
-      if (req.method === 'POST' && subpath === '/archive') {
-        const body = await readJsonBody(req)
-        const workspace = resolveOptionalWorkspace(ctx, body.workspaceId)
-        if (!workspace) fail(400, '归档交接包需要有效的本地工作区')
+        return hostJsonResponse(created, 201)
+      },
+    },
+    {
+      path: '/archive',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory handoff archive',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const resolved = hub.resolveOptionalHttpWorkspace(body.workspaceId)
+        if (!resolved) fail(400, '归档交接包需要有效的本地工作区')
         const archived = await archiveRuntimeHandoffPacket({
-          workspacePath: workspace.path,
+          workspacePath: resolved.workspacePath,
           relativePath: body.relativePath,
         })
-        return send(res, 200, archived)
-      }
-
-      // POST /export (portable export to $TMPDIR + redacted Markdown for clipboard copy)
-      if (req.method === 'POST' && subpath === '/export') {
-        const body = await readJsonBody(req)
-        const workspace = resolveOptionalWorkspace(ctx, body.workspaceId)
-        const exported = await exportHandoffToTmpdir({
-          workspacePath: workspace?.path ?? null,
+        await hub.refreshAndBroadcast(resolved.workspaceId, resolved.workspacePath, { reclaimLeases: false })
+        return archived
+      },
+    },
+    {
+      path: '/export',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory handoff export',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const resolved = hub.resolveOptionalHttpWorkspace(body.workspaceId)
+        return exportHandoffToTmpdir({
+          workspacePath: resolved?.workspacePath ?? null,
           relativePath: body.relativePath ?? null,
           packetInput: body.packet ?? null,
           exportTmpDir,
         })
-        return send(res, 200, exported)
-      }
-
-      // POST /continue (launch Fresh top-level session with provenance reference metadata)
-      if (req.method === 'POST' && subpath === '/continue') {
-        const body = await readJsonBody(req)
-        const workspace = resolveOptionalWorkspace(ctx, body.workspaceId)
+      },
+    },
+    {
+      path: '/continue',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      label: 'phytory handoff continue',
+      async handle({ readBody }) {
+        const body = await readBody()
+        const resolved = hub.resolveOptionalHttpWorkspace(body.workspaceId)
         const launched = await launchFreshHandoffSession(ctx, {
-          workspacePath: workspace?.path ?? null,
-          workspaceId: workspace?.id ?? null,
+          workspacePath: resolved?.workspacePath ?? null,
+          workspaceId: resolved?.workspaceId ?? null,
           relativePath: body.relativePath ?? null,
           packetInput: body.packet ?? null,
           sourceNodeId: typeof body.sourceNodeId === 'string' ? body.sourceNodeId : null,
           agentPreset: typeof body.agentPreset === 'string' && body.agentPreset.trim() ? body.agentPreset.trim() : 'standard',
         })
-        return send(res, 201, launched)
-      }
+        return hostJsonResponse(launched, 201)
+      },
+    },
+  ]
 
-      fail(404, '未找到对应的交接或白话解释接口')
-    } catch (error) {
-      if (error instanceof HostRouteError) {
-        return send(
-          res,
-          error.status,
-          { error: error.message, ...(error.code ? { code: error.code } : {}) },
-          error.headers,
-        )
-      }
-      return send(res, 500, { error: error instanceof Error ? error.message : '交接服务处理失败' })
-    }
+  return {
+    hub,
+    options: {
+      basePath: PHYTORY_HANDOFF_ROUTE_BASE,
+      routes,
+      mountPrefix: config.mountPrefix,
+      trustedHosts: config.trustedHosts,
+      maxBodyBytes: MAX_JSON_BODY,
+      notFoundMessage: '未找到对应的交接或白话解释接口',
+      onUnexpectedError: (error) => ({
+        status: 500,
+        body: { error: error instanceof Error ? error.message : '交接服务处理失败' },
+      }),
+      webServerLabel: 'phytory wait-what and handoff routes',
+    },
   }
+}
 
-  return { handler }
+export function createPhytoryHandoffHandler(ctx, config = {}) {
+  const { options } = buildPhytoryHandoffTransportOptions(ctx, config)
+  const { nodeHandler, fetchHandler } = createDualTransportHandlers(options)
+  return { handler: nodeHandler, fetchHandler }
 }
 
 export function registerPhytoryHandoff(ctx, config = {}) {
-  const webServer = safeService(ctx, 'webServer')
-  if (!webServer || typeof webServer.register !== 'function') {
-    return () => {}
-  }
-  const prefix = phytoryHandoffBasePath(config.mountPrefix)
-  const { handler } = createPhytoryHandoffHandler(ctx, config)
-  const mount = () => {
-    const unregister = webServer.register({ kind: 'prefix', path: prefix, handler })
-    return () => {
-      if (typeof unregister === 'function') unregister()
-    }
-  }
-  if (typeof ctx?.effect === 'function') {
-    return ctx.effect(mount, 'phytory wait-what and handoff routes')
-  }
-  return mount()
+  const { hub, options } = buildPhytoryHandoffTransportOptions(ctx, config)
+  const mounted = hub.mountRouteModule(options)
+  return mounted.dispose
 }

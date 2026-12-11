@@ -15,7 +15,7 @@ import { Icon } from '../canvas/icons.tsx';
 import { EvidenceSpecimen } from './EvidenceSpecimen.tsx';
 import { ReturnToVerification } from '../canvas/VerificationSourceNavigation.tsx';
 import { ReturnToEvidenceLocator, useLocatedResearchRecord, useResearchLocationFocus } from '../canvas/ResearchEvidenceLocator.tsx';
-import { acceptedAnswerReading, researchNodeIdentity } from '../lib/evidence/verification-reference.ts';
+import { acceptedAnswerReading, researchNodeIdentity } from '../lib/structured-research/index.ts';
 import { getDomainApiBase } from '../lib/domain-extensions.ts';
 
 type CheckState =
@@ -91,8 +91,10 @@ export function InspectorPanel({
   const focusRequest = useWorkbench((state) => state.focusRequest);
   const nodes = useWorkbench((state) => state.nodes);
   const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
@@ -104,13 +106,15 @@ export function InspectorPanel({
     () => (node
       ? resolveNodeActionCapabilities(node, {
           readOnly: Boolean(readOnlyProp || storeReadOnly),
-          presentation,
+          recordPresentation,
           switchingProject,
+          projectRecovery,
+          tutorialActive,
           projectId,
           workspaceId: phytoryWorkspaceId,
         })
       : null),
-    [node, readOnlyProp, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+    [node, readOnlyProp, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
   );
   const canMutate = Boolean(!readOnlyProp && capabilities?.canMutateNode);
   const record = node?.data.record ?? null;

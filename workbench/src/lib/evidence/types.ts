@@ -1,4 +1,4 @@
-import type { ResearchExplanationChoice } from '../research-explanations.ts';
+import type { ResearchExplanationChoice } from '../structured-research/index.ts';
 
 // Evidence contract types, ported from vendor/thoughtdag/src/types.ts at
 // ThoughtDAG 0.5.22 (MIT). The workbench owns this projection now; the vendor

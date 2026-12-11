@@ -12,7 +12,8 @@ import {
 } from '../lib/phytory-planning-client.ts';
 import { openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
 import { phytoryRegionFrameId } from '../lib/phytory-projection.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { WayfinderToSpecInlinePanel } from './PhytorySpecHandoffPanel.tsx';
 
 const DECISION_TYPE_OPTIONS: ReadonlyArray<{ value: DecisionTicketType; label: string }> = [
@@ -31,7 +32,7 @@ export function WayfinderOverviewHeader({
   tier: 'work' | 'overview';
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const focusNode = useWorkbench((state) => state.focusNode);
@@ -146,10 +147,9 @@ export function WayfinderBottomPanels({
   readOnly?: boolean;
 }) {
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
 
   const [busyFogId, setBusyFogId] = useState<string | null>(null);
@@ -161,26 +161,50 @@ export function WayfinderBottomPanels({
 
   const effortRef = region.workItemId || region.slug;
 
+  const findEffortEtag = (snapshot: ReturnType<typeof useWorkbench.getState>['phytorySnapshot']) => (
+    snapshot?.workItems.find((w) => w.kind === 'effort' && (w.id === effortRef || w.slug === effortRef))?.etag
+  );
+
   const handleGraduate = async (fogItemId: string) => {
     if (!phytoryWorkspaceId || readOnly || busyFogId) return;
     const decisionType = selectedTypeByFog[fogItemId] ?? 'grilling';
     setBusyFogId(fogItemId);
     try {
-      const res = await graduateFogItemApi(phytoryWorkspaceId, {
-        effortId: effortRef,
-        fogItemId,
-        decisionType,
-        autoDispatch: decisionType === 'research',
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: region.workItemId ?? effortRef,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const expectedEtag = findEffortEtag(ctx.freshSnapshot ?? useWorkbench.getState().phytorySnapshot);
+          return graduateFogItemApi(phytoryWorkspaceId, {
+            effortId: effortRef,
+            fogItemId,
+            decisionType,
+            autoDispatch: decisionType === 'research',
+            ...(expectedEtag ? { expectedEtag } : {}),
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => {
+          const freshEffort = freshSnapshot.workItems.find(
+            (w) => w.kind === 'effort' && (w.id === effortRef || w.slug === effortRef),
+          );
+          if (!freshEffort) {
+            return { retry: false, notice: '探索地图已被外部移除，已同步最新状态' };
+          }
+          if (!freshEffort.fogItems?.some((f) => f.id === fogItemId)) {
+            return { retry: false, notice: '该迷雾条目已在磁盘毕业或移出，已刷新探索地图' };
+          }
+          return { retry: true };
+        },
       });
-      applyPhytorySnapshot(res.snapshot);
+      if (!outcome.ok) return;
+      const res = outcome.value;
       notify(
         'success',
         res.dispatchedJob
           ? `已将迷雾毕业为调研决策票 ${res.ticket.id}，并加入 Fresh 子代理队列`
           : `已将迷雾原子毕业为决策票 ${res.ticket.id}（${res.ticket.title}）`,
       );
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
     } finally {
       setBusyFogId(null);
     }
@@ -190,14 +214,34 @@ export function WayfinderBottomPanels({
     if (!phytoryWorkspaceId || readOnly || busyFogId) return;
     setBusyFogId(fogItemId);
     try {
-      const res = await moveFogItemToOutOfScopeApi(phytoryWorkspaceId, {
-        effortId: effortRef,
-        fogItemId,
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: region.workItemId ?? effortRef,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const expectedEtag = findEffortEtag(ctx.freshSnapshot ?? useWorkbench.getState().phytorySnapshot);
+          return moveFogItemToOutOfScopeApi(phytoryWorkspaceId, {
+            effortId: effortRef,
+            fogItemId,
+            ...(expectedEtag ? { expectedEtag } : {}),
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => {
+          const freshEffort = freshSnapshot.workItems.find(
+            (w) => w.kind === 'effort' && (w.id === effortRef || w.slug === effortRef),
+          );
+          if (!freshEffort) {
+            return { retry: false, notice: '探索地图已被外部移除，已同步最新状态' };
+          }
+          if (!freshEffort.fogItems?.some((f) => f.id === fogItemId)) {
+            return { retry: false, notice: '该迷雾条目已在磁盘处理或移出，已刷新探索地图' };
+          }
+          return { retry: true };
+        },
       });
-      applyPhytorySnapshot(res.snapshot);
-      notify('info', '已将该迷雾条目原子移入「超出范围」');
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      if (outcome.ok) {
+        notify('info', '已将该迷雾条目原子移入「超出范围」');
+      }
     } finally {
       setBusyFogId(null);
     }

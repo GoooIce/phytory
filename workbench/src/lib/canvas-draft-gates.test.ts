@@ -4,8 +4,10 @@ import {
   SAME_CONDITION_SEMANTIC_BADGE,
   buildImplicitVerificationCriterion,
   resolveVerificationScopeDisplay,
-} from './verification-branch-state.ts';
-import { createVerificationScope, type ResearchRevision } from './research-revision.ts';
+  createVerificationScope,
+  type ResearchRevision,
+  type ResearchCondition,
+} from './structured-research/index.ts';
 import { canvasDraftVersionIssue, inspectCanvasDraft, prepareCanvasDraft, type ResearchComposition } from './canvas-drafts.ts';
 import {
   fetchAndApplyDraftDatasetVersion,
@@ -23,7 +25,6 @@ import { emptyHistory } from './history.ts';
 import { decodeGraph, encodeGraph } from './model.ts';
 import { compileExecutionContext } from './execution-context.ts';
 import { evidenceFromTools } from './evidence/record.ts';
-import type { ResearchCondition } from './research.ts';
 
 const PAIR = { src: { type: 'gene' as const, id: 'GENE-1' }, dst: { type: 'metabolite' as const, id: 'MET-1' } };
 const NOW = '2026-11-29T10:00:00Z';
@@ -181,7 +182,7 @@ function seedDraftCanvas() {
     projectId: 'p-g3',
     projectName: 'G3 画布',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,
@@ -579,7 +580,7 @@ test('G3 + G5 end-to-end store boundary: upstream-updated in-place sync & missin
     projectId,
     projectName,
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: graph.nodes,
@@ -728,7 +729,7 @@ test('Canvas context-edge sync preserves non-canonical edge id, data.createdAt, 
     projectId,
     projectName: 'Lossless Edge Sync',
     readOnly: false,
-    presentation: false,
+    recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
     nodes: decoded.nodes,
