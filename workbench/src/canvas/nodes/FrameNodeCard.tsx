@@ -5,6 +5,7 @@ import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { isImeComposing } from '../../lib/a11y.ts';
+import { getCanvasCopy, localizeFrameColorLabel } from '../../lib/canvas-i18n.ts';
 import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
 import { Icon } from '../icons.tsx';
 import { FRAME_COLORS, frameColorClass } from '../node-meta.ts';
@@ -14,6 +15,8 @@ import { WayfinderBottomPanels, WayfinderOverviewHeader } from '../WayfinderMapP
 
 export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale).frame;
   const record = useWorkbench((state) => state.record);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
@@ -80,13 +83,14 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const isEditingTitle = editing && tier === 'work' && canInlineEditTitle;
   const regionLabel = region
     ? (region.kind === 'effort'
-      ? '探索地图'
+      ? copy.regionEffort
       : region.kind === 'spec'
-        ? '规格'
+        ? copy.regionSpec
         : region.kind === 'triage'
-          ? '接诊单'
-          : '故障诊断环')
+          ? copy.regionTriage
+          : copy.regionDiagnostic)
     : null;
+  const frameTitle = data.question || copy.untitled;
 
   return (
     <div
@@ -106,7 +110,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-phytory-region-slug={region?.slug ?? undefined}
       role="group"
       tabIndex={0}
-      aria-label={`区域：${data.question || '未命名区域'}`}
+      aria-label={copy.aria(frameTitle)}
       aria-current={selected ? 'true' : undefined}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -166,7 +170,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
               } else if (tier === 'work' && isTruthProjectedRegion) {
                 const state = useWorkbench.getState();
                 state.select(id);
-                state.notify('info', '工作项区域标题由本地真源驱动，请在右侧抽屉中编辑回写真源。');
+                state.notify('info', copy.truthRegionHint);
                 emitOpenDrawer({ nodeId: id, tab: 'content' });
               } else {
                 useWorkbench.getState().focusNode(id);
@@ -174,13 +178,13 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             }}
             title={tier === 'work'
               ? (isTruthProjectedRegion
-                ? '工作项区域标题由本地真源驱动，请在右侧抽屉编辑回写'
-                : (canInlineEditTitle ? '双击编辑区域名' : '双击适配该区域视野'))
-              : '双击适配该区域视野'}
+                ? copy.truthRegionHint
+                : (canInlineEditTitle ? copy.doubleClickEdit : copy.doubleClickFit))
+              : copy.doubleClickFit}
           >
             <Icon name="frame" size={14} className="wb-frame-icon" />
             {regionLabel ? <span className={`wb-frame-region-badge wb-frame-region-badge--${region?.kind}`}>{regionLabel}</span> : null}
-            <span className="wb-frame-title-text">{data.question || '未命名区域'}</span>
+            <span className="wb-frame-title-text">{frameTitle}</span>
           </span>
         )}
         {tier === 'work' && canMutate ? (
@@ -188,8 +192,8 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             type="button"
             className="wb-icon-btn nodrag"
             aria-pressed={data.frameCarry}
-            aria-label={data.frameCarry ? '拖动区域时携带内部节点' : '拖动区域时不携带内部节点'}
-            title={data.frameCarry ? '拖动时携带内部节点' : '拖动时只移动区域'}
+            aria-label={data.frameCarry ? copy.carryOnAria : copy.carryOffAria}
+            title={data.frameCarry ? copy.carryOnTitle : copy.carryOffTitle}
             onClick={(event) => {
               event.stopPropagation();
               if (!canMutate) return;
@@ -201,29 +205,32 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         ) : null}
         {selected && tier === 'work' && canMutate ? (
           <span className="wb-frame-palette nodrag">
-            {Object.entries(FRAME_COLORS).map(([color, meta]) => (
-              <button
-                key={color}
-                type="button"
-                className={`wb-swatch${data.frameColor === color ? ' is-active' : ''}`}
-                style={{ background: meta.dot }}
-                aria-label={`区域颜色：${meta.label}`}
-                title={`区域颜色：${meta.label}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (!canMutate) return;
-                  updateNodeData(id, { frameColor: color }, true);
-                }}
-              />
-            ))}
+            {Object.entries(FRAME_COLORS).map(([color, meta]) => {
+              const colorLabel = localizeFrameColorLabel(color, locale);
+              return (
+                <button
+                  key={color}
+                  type="button"
+                  className={`wb-swatch${data.frameColor === color ? ' is-active' : ''}`}
+                  style={{ background: meta.dot }}
+                  aria-label={copy.colorAria(colorLabel)}
+                  title={copy.colorAria(colorLabel)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!canMutate) return;
+                    updateNodeData(id, { frameColor: color }, true);
+                  }}
+                />
+              );
+            })}
           </span>
         ) : null}
         {selected && tier === 'work' && capabilities.canDelete ? (
           <button
             type="button"
             className="wb-icon-btn wb-icon-btn--danger nodrag"
-            aria-label="删除区域"
-            title="删除区域"
+            aria-label={copy.deleteFrame}
+            title={copy.deleteFrame}
             onClick={(event) => {
               event.stopPropagation();
               if (!capabilities.canDelete) return;
@@ -247,8 +254,8 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
       ) : region && tier === 'work' ? (
         <div className="wb-frame-region-strip nodrag" data-phytory-region-strip={region.kind}>
           <div className="wb-frame-region-summary">
-            <span className="wb-work-chip wb-work-chip--neutral">共 {region.totalCount} 项</span>
-            <span className="wb-work-chip wb-work-chip--frontier">活跃 {region.frontierCount}</span>
+            <span className="wb-work-chip wb-work-chip--neutral">{copy.totalItems(region.totalCount)}</span>
+            <span className="wb-work-chip wb-work-chip--frontier">{copy.activeItems(region.frontierCount)}</span>
             {region.kind === 'triage' && canMutate ? (
               <button
                 type="button"
@@ -260,7 +267,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   useWorkbench.getState().openTriageCreatePrompt();
                 }}
               >
-                + 新建接诊单
+                {copy.newTriage}
               </button>
             ) : null}
           </div>

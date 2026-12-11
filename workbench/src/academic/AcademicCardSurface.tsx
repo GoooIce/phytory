@@ -27,6 +27,9 @@ import {
   type LiteratureAuditValidationResult,
   type PaperReviewValidationResult,
 } from '../lib/academic/contracts.ts';
+import { useWorkbench } from '../store.ts';
+import { getAcademicSpecialtyCopy } from '../lib/canvas-specialty-i18n.ts';
+import type { WorkbenchLocale } from '../lib/settings.ts';
 import {
   InvalidAcademicCard,
   LiteratureAuditCard,
@@ -39,6 +42,7 @@ export const ACADEMIC_CARD_CATALOG_ID = 'urn:genieyumi:academic-card:1';
 export interface AcademicCardHostContextValue {
   nodeId: string;
   variant: AcademicCardVariant;
+  locale: WorkbenchLocale;
   readOnly?: boolean;
   literatureValidations: readonly LiteratureAuditValidationResult[];
   paperReviewValidations: readonly PaperReviewValidationResult[];
@@ -49,6 +53,7 @@ export interface AcademicCardHostContextValue {
 const AcademicCardHostContext = createContext<AcademicCardHostContextValue>({
   nodeId: '',
   variant: 'compact',
+  locale: 'zh',
   literatureValidations: [],
   paperReviewValidations: [],
 });
@@ -100,7 +105,7 @@ function makeAcademicCardCatalog() {
         if (validation.ok) return null;
         return (
           <InvalidAcademicCard
-            title={validation.rawTopic ? `文献核验卡校验失败：${validation.rawTopic}` : '文献核验卡校验失败'}
+            title={getAcademicSpecialtyCopy(host.locale).invalid.literatureTitle(validation.rawTopic)}
             errors={validation.errors}
             rawPayload={payload}
             compact={host.variant === 'compact'}
@@ -139,7 +144,7 @@ function makeAcademicCardCatalog() {
         if (validation.ok) return null;
         return (
           <InvalidAcademicCard
-            title={validation.rawDraftPath ? `审稿清单卡校验失败：${validation.rawDraftPath}` : '审稿清单卡校验失败'}
+            title={getAcademicSpecialtyCopy(host.locale).invalid.reviewTitle(validation.rawDraftPath)}
             errors={validation.errors}
             rawPayload={payload}
             compact={host.variant === 'compact'}
@@ -223,6 +228,8 @@ export function LiteratureAuditList({
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }) {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getAcademicSpecialtyCopy(locale).invalid;
   const validations = useMemo(
     () => audits.map(audit => validateLiteratureAudit(audit)),
     [audits],
@@ -243,20 +250,21 @@ export function LiteratureAuditList({
     () => ({
       nodeId,
       variant,
+      locale,
       readOnly,
       literatureValidations: validations,
       paperReviewValidations: [],
       onOpenDrawer,
       onOpenFullscreen,
     }),
-    [nodeId, variant, readOnly, validations, onOpenDrawer, onOpenFullscreen],
+    [nodeId, variant, locale, readOnly, validations, onOpenDrawer, onOpenFullscreen],
   );
 
   if (audits.length === 0) return null;
   if (surfaceError) {
     return (
       <InvalidAcademicCard
-        title="学术卡片视图初始化失败"
+        title={copy.literatureSurfaceError}
         errors={[surfaceError]}
         compact={variant === 'compact'}
       />
@@ -286,6 +294,8 @@ export function PeerReviewChecklistList({
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }) {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getAcademicSpecialtyCopy(locale).invalid;
   const validations = useMemo(
     () => reviews.map(review => validatePaperReview(review)),
     [reviews],
@@ -306,20 +316,21 @@ export function PeerReviewChecklistList({
     () => ({
       nodeId,
       variant,
+      locale,
       readOnly,
       literatureValidations: [],
       paperReviewValidations: validations,
       onOpenDrawer,
       onOpenFullscreen,
     }),
-    [nodeId, variant, readOnly, validations, onOpenDrawer, onOpenFullscreen],
+    [nodeId, variant, locale, readOnly, validations, onOpenDrawer, onOpenFullscreen],
   );
 
   if (reviews.length === 0) return null;
   if (surfaceError) {
     return (
       <InvalidAcademicCard
-        title="审稿清单卡片视图初始化失败"
+        title={copy.reviewSurfaceError}
         errors={[surfaceError]}
         compact={variant === 'compact'}
       />

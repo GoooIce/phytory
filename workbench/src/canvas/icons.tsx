@@ -49,7 +49,8 @@ export type IconName =
   | 'sliders'
   | 'lock'
   | 'unlock'
-  | 'edit';
+  | 'edit'
+  | 'info';
 
 const PATHS: Record<IconName, string[]> = {
   'chevron-up': ['M3.5 10l4.5-4.5L12.5 10'],
@@ -91,6 +92,7 @@ const PATHS: Record<IconName, string[]> = {
   crop: ['M4.5 2.5v9h9', 'M2.5 4.5h9v9'],
   scale: ['M8 2.5v11', 'M4.5 13.5h7', 'M3 5.5h10', 'M3.5 5.5L2 9.5h3z', 'M12.5 5.5L11 9.5h3z'],
   help: ['M6.1 5.8a2 2 0 113.3 1.4c-.7.6-1.4 1.1-1.4 2.1', 'M8 12.2v.2'],
+  info: ['M8 2.2a5.8 5.8 0 100 11.6 5.8 5.8 0 000-11.6z', 'M8 7.3v3.5', 'M8 5.2v.2'],
   triage: [
     'M5.8 2.2h4.4v2H5.8z',
     'M5.8 3.2H4a1 1 0 00-1 1v9.1a1 1 0 001 1h8a1 1 0 001-1V4.2a1 1 0 00-1-1h-1.8',

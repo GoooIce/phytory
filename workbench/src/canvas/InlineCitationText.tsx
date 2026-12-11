@@ -13,6 +13,7 @@ import {
 } from '../lib/materials/safe-markdown.ts';
 import type { SourceExcerptAnchor, SourceHighlightTarget } from '../lib/materials/types.ts';
 import type { TurnProvenanceSnapshot } from '../lib/provenance-types.ts';
+import { summarizeMarkdownTable } from '../lib/model.ts';
 import { buildSourceHighlightFromExcerpt } from '../lib/research-excerpt.ts';
 import { useWorkbench } from '../store.ts';
 import { MentionText } from './MentionText.tsx';
@@ -298,7 +299,11 @@ function flattenCompactList(list: MarkdownListBlock, runs: CompactRun[]): void {
   }
 }
 
-function flattenCompactBlocks(blocks: readonly MarkdownBlock[], runs: CompactRun[]): void {
+function flattenCompactBlocks(
+  blocks: readonly MarkdownBlock[],
+  runs: CompactRun[],
+  locale: 'zh' | 'en' = 'zh',
+): void {
   for (const block of blocks) {
     if (runs.length > 0) pushCompactRun(runs, 'prose', ' ');
     switch (block.type) {
@@ -313,25 +318,18 @@ function flattenCompactBlocks(blocks: readonly MarkdownBlock[], runs: CompactRun
         pushCompactRun(runs, 'literal', block.tex);
         break;
       case 'blockquote':
-        flattenCompactBlocks(block.blocks, runs);
+        flattenCompactBlocks(block.blocks, runs, locale);
         break;
       case 'list':
         flattenCompactList(block, runs);
         break;
-      case 'table':
-        for (const cell of block.headers) {
-          flattenCompactInlines(cell, runs);
-          pushCompactRun(runs, 'prose', ' ');
-        }
-        for (const row of block.rows) {
-          for (const cell of row) {
-            flattenCompactInlines(cell, runs);
-            pushCompactRun(runs, 'prose', ' ');
-          }
-        }
+      case 'table': {
+        const headers = block.headers.map(cell => inlineLiteralText(cell).replace(/\s+/g, ' ').trim());
+        pushCompactRun(runs, 'literal', summarizeMarkdownTable(headers, block.rows.length, locale));
         break;
+      }
       case 'footnotes':
-        for (const fn of block.items) flattenCompactBlocks(fn.blocks, runs);
+        for (const fn of block.items) flattenCompactBlocks(fn.blocks, runs, locale);
         break;
       case 'hr':
         break;
@@ -348,21 +346,23 @@ export function CompactCitationResponse({
   markdown,
   context,
   onSelect,
+  locale = 'zh',
 }: {
   markdown: string;
   context: InlineCitationContext;
   onSelect?: (citation: ResolvedInlineCitation) => void;
+  locale?: 'zh' | 'en';
 }) {
   const runs = useMemo(() => {
     const blocks = parseSafeMarkdown(markdown);
     const out: CompactRun[] = [];
-    flattenCompactBlocks(blocks, out);
+    flattenCompactBlocks(blocks, out, locale);
     if (out.length > 0) {
       out[0] = { ...out[0], text: out[0].text.trimStart() };
       out[out.length - 1] = { ...out[out.length - 1], text: out[out.length - 1].text.trimEnd() };
     }
     return out.filter(r => r.text.length > 0);
-  }, [markdown]);
+  }, [markdown, locale]);
 
   const nodes: ReactNode[] = [];
   runs.forEach((run, runIdx) => {

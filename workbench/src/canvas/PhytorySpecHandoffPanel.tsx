@@ -19,6 +19,7 @@ import {
   type PreparedEffortSpecPayload,
 } from '../lib/phytory-spec-tickets-client.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { getSpecWorkflowCopy } from '../lib/canvas-specialty-i18n.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 export function WayfinderToSpecInlinePanel({
@@ -30,6 +31,8 @@ export function WayfinderToSpecInlinePanel({
   readOnly?: boolean;
   onClose: () => void;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getSpecWorkflowCopy(locale).handoff;
   const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
@@ -48,7 +51,7 @@ export function WayfinderToSpecInlinePanel({
   } | null>(null);
   const [partialConfirmed, setPartialConfirmed] = useState(false);
   const [prepared, setPrepared] = useState<PreparedEffortSpecPayload | null>(null);
-  const [specTitle, setSpecTitle] = useState(`${region.title} — 规格`);
+  const [specTitle, setSpecTitle] = useState(() => copy.defaultSpecTitle(region.title));
   const [prototypeNote, setPrototypeNote] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -59,7 +62,7 @@ export function WayfinderToSpecInlinePanel({
   const runInspect = async (allowPartial: boolean) => {
     if (readOnly) return;
     if (!phytoryWorkspaceId) {
-      setErrorText('请先绑定并初始化本地工作区。');
+      setErrorText(copy.errBindWorkspace);
       return;
     }
     setChecking(true);
@@ -69,7 +72,7 @@ export function WayfinderToSpecInlinePanel({
         effortIdOrSlug: effortRef,
         allowPartial,
         ...(prototypeNote.trim()
-          ? { prototypeExcerpts: [{ title: '原型决策摘录', summary: prototypeNote.trim() }] }
+          ? { prototypeExcerpts: [{ title: copy.protoExcerptTitle, summary: prototypeNote.trim() }] }
           : {}),
       });
       setBlockedInfo(null);
@@ -104,9 +107,9 @@ export function WayfinderToSpecInlinePanel({
         sourceMode: 'map',
         effortIdOrSlug: effortRef,
         allowPartial: Boolean(prepared?.isPartialSpec || partialConfirmed),
-        title: specTitle.trim() || `${region.title} — 规格`,
+        title: specTitle.trim() || copy.defaultSpecTitle(region.title),
         ...(prototypeNote.trim()
-          ? { prototypeExcerpts: [{ title: '原型决策摘录', summary: prototypeNote.trim() }] }
+          ? { prototypeExcerpts: [{ title: copy.protoExcerptTitle, summary: prototypeNote.trim() }] }
           : {}),
       });
       defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
@@ -118,7 +121,7 @@ export function WayfinderToSpecInlinePanel({
       focusNode(specFrameId);
       notify(
         'success',
-        `已无损读取 ${res.ingestedDecisionCount} 张已决票与 ${res.ingestedResearchPaths.length} 份调研报告，生成规格草稿 ${res.spec.id}。请在规格框内完成验证接缝锁稿。`,
+        copy.notifyCreatedFromMap(res.ingestedDecisionCount, res.ingestedResearchPaths.length, res.spec.id),
       );
       onClose();
     } catch (error) {
@@ -144,13 +147,13 @@ export function WayfinderToSpecInlinePanel({
       onClick={(event) => event.stopPropagation()}
     >
       <div className="wb-spec-panel-head">
-        <strong>/to-spec · 探索地图交接规格（Fresh 会话）</strong>
+        <strong>{copy.mapHandoffHeading}</strong>
         <button type="button" className="wb-link-btn" onClick={onClose}>
-          收起
+          {copy.collapse}
         </button>
       </div>
       <p className="wb-spec-panel-hint">
-        交接时将逐一通读全部已结案决策票全文、关联调研报告与原型片段；源探索地图保持打开并挂出「已交接规格」指针。
+        {copy.mapHandoffHint}
       </p>
 
       {!blockedInfo && !prepared ? (
@@ -162,14 +165,14 @@ export function WayfinderToSpecInlinePanel({
             disabled={checking}
             onClick={() => void runInspect(false)}
           >
-            {checking ? '检查探索地图状态…' : '检查决策票收口并读取全文'}
+            {checking ? copy.checkingMap : copy.checkMapBtn}
           </button>
         </div>
       ) : null}
 
       {blockedInfo ? (
         <div className="wb-spec-block-card" data-to-spec-open-block={region.slug} role="alert">
-          <div className="wb-spec-block-title">存在未关闭决策票，默认阻断生成规格</div>
+          <div className="wb-spec-block-title">{copy.blockedTitle}</div>
           <p className="wb-spec-block-desc">{blockedInfo.message}</p>
           <ul className="wb-spec-open-list" data-to-spec-open-list="">
             {blockedInfo.openTickets.map((ticket) => (
@@ -180,7 +183,7 @@ export function WayfinderToSpecInlinePanel({
           </ul>
           {blockedInfo.fogItems.length > 0 ? (
             <div className="wb-spec-block-sub">
-              剩余迷雾区条目（{blockedInfo.fogItems.length}）：{blockedInfo.fogItems.map((f) => f.text).join('；')}
+              {copy.remainingFog(blockedInfo.fogItems.length, blockedInfo.fogItems.map((f) => f.text).join(locale === 'en' ? '; ' : '；'))}
             </div>
           ) : null}
           <label className="wb-spec-partial-check">
@@ -190,7 +193,7 @@ export function WayfinderToSpecInlinePanel({
               data-to-spec-partial-checkbox={region.slug}
               onChange={(event) => setPartialConfirmed(event.target.checked)}
             />
-            <span>我明确确认：仅就已定子集（{blockedInfo.resolvedCount} 张已决票）产出局部规格，并将上述未决项写入规格的 Out of Scope</span>
+            <span>{copy.partialConfirmText(blockedInfo.resolvedCount)}</span>
           </label>
           <div className="wb-spec-panel-actions">
             <button
@@ -200,7 +203,7 @@ export function WayfinderToSpecInlinePanel({
               disabled={!partialConfirmed || checking}
               onClick={() => void runInspect(true)}
             >
-              {checking ? '读取已定子集全文…' : '确认放行并读取已定子集'}
+              {checking ? copy.readingSubset : copy.proceedPartialBtn}
             </button>
           </div>
         </div>
@@ -209,15 +212,15 @@ export function WayfinderToSpecInlinePanel({
       {prepared ? (
         <div className="wb-spec-ready-card" data-to-spec-ready={region.slug}>
           <div className="wb-spec-ingest-summary" data-to-spec-ingest-summary="">
-            <span>已无损读取已决票全文：{prepared.resolvedDecisions.length} 份</span>
-            <span>调研报告全文：{prepared.researchReports.length} 份</span>
-            <span>原型片段：{prepared.prototypeExcerpts.length} 条</span>
+            <span>{copy.ingestedDecisions(prepared.resolvedDecisions.length)}</span>
+            <span>{copy.ingestedReports(prepared.researchReports.length)}</span>
+            <span>{copy.ingestedPrototypes(prepared.prototypeExcerpts.length)}</span>
             {prepared.isPartialSpec ? (
-              <span className="wb-work-chip wb-work-chip--attention">局部规格（未决项将写入 Out of Scope）</span>
+              <span className="wb-work-chip wb-work-chip--attention">{copy.partialBadge}</span>
             ) : null}
           </div>
           <label className="wb-spec-field">
-            <span>规格标题</span>
+            <span>{copy.specTitleLabel}</span>
             <input
               type="text"
               className="wb-spec-input"
@@ -227,12 +230,12 @@ export function WayfinderToSpecInlinePanel({
             />
           </label>
           <label className="wb-spec-field">
-            <span>补充原型决策片段（可选）</span>
+            <span>{copy.protoFieldLabel}</span>
             <input
               type="text"
               className="wb-spec-input"
               value={prototypeNote}
-              placeholder="若中途拉过 /prototype 旁路，可在此附精简原型结论"
+              placeholder={copy.protoPlaceholder}
               data-to-spec-proto-input={region.slug}
               onChange={(event) => setPrototypeNote(event.target.value)}
             />
@@ -245,7 +248,7 @@ export function WayfinderToSpecInlinePanel({
               disabled={submitting}
               onClick={() => void handleCreateDraftSpec()}
             >
-              {submitting ? '写入规格草稿…' : '生成规格草稿（进入验证接缝锁稿）'}
+              {submitting ? copy.creatingDraft : copy.createDraftBtn}
             </button>
           </div>
         </div>
@@ -269,6 +272,8 @@ export function SessionToSpecInlineTrigger({
   response: string;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getSpecWorkflowCopy(locale).handoff;
   const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
@@ -281,7 +286,7 @@ export function SessionToSpecInlineTrigger({
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState(() => {
     const cleaned = question.replace(/^\/[a-z0-9-]+\s*/i, '').trim();
-    return cleaned ? `${cleaned.slice(0, 32)} — 规格` : '单会话立题规格';
+    return copy.sessionDefaultTitle(cleaned);
   });
   const [prototypeExcerpt, setPrototypeExcerpt] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -303,12 +308,12 @@ export function SessionToSpecInlineTrigger({
         sessionDecisions: [
           {
             id: `session-${nodeId}`,
-            title: question.replace(/^\/[a-z0-9-]+\s*/i, '').trim() || '单会话立题结论',
+            title: question.replace(/^\/[a-z0-9-]+\s*/i, '').trim() || copy.sessionDecisionFallback,
             body: response.trim() || summary.trim() || question.trim(),
           },
         ],
         ...(prototypeExcerpt.trim()
-          ? { prototypeExcerpts: [{ title: '旁路原型决策片段', summary: prototypeExcerpt.trim() }] }
+          ? { prototypeExcerpts: [{ title: copy.sessionProtoTitle, summary: prototypeExcerpt.trim() }] }
           : {}),
       });
       defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
@@ -319,7 +324,7 @@ export function SessionToSpecInlineTrigger({
       addProvenanceEdge(nodeId, specFrameId);
       focusNode(specFrameId);
       setOpen(false);
-      notify('success', `已从单会话立题直连生成规格草稿 ${res.spec.id}，请在规格区域框确认验证接缝后锁稿。`);
+      notify('success', copy.notifyCreatedFromSession(res.spec.id));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     } finally {
@@ -336,7 +341,7 @@ export function SessionToSpecInlineTrigger({
           data-session-to-spec-open={nodeId}
           onClick={() => setOpen(true)}
         >
-          /to-spec 冻结规格
+          {copy.sessionTriggerBtn}
         </button>
       </div>
     );
@@ -349,13 +354,13 @@ export function SessionToSpecInlineTrigger({
       onClick={(event) => event.stopPropagation()}
     >
       <div className="wb-spec-panel-head">
-        <strong>/to-spec · 单会话立题同窗直连</strong>
+        <strong>{copy.sessionHeading}</strong>
         <button type="button" className="wb-link-btn" onClick={() => setOpen(false)}>
-          取消
+          {copy.cancel}
         </button>
       </div>
       <label className="wb-spec-field">
-        <span>规格标题</span>
+        <span>{copy.specTitleLabel}</span>
         <input
           type="text"
           className="wb-spec-input"
@@ -365,12 +370,12 @@ export function SessionToSpecInlineTrigger({
         />
       </label>
       <label className="wb-spec-field">
-        <span>原型决策片段（如有 /prototype 旁路）</span>
+        <span>{copy.sessionProtoLabel}</span>
         <input
           type="text"
           className="wb-spec-input"
           value={prototypeExcerpt}
-          placeholder="可选：填写便携交接包或原型验证结论摘要"
+          placeholder={copy.sessionProtoPlaceholder}
           data-session-to-spec-proto={nodeId}
           onChange={(event) => setPrototypeExcerpt(event.target.value)}
         />
@@ -383,7 +388,7 @@ export function SessionToSpecInlineTrigger({
           disabled={submitting || !title.trim()}
           onClick={() => void handleSubmit()}
         >
-          {submitting ? '生成中…' : '生成规格草稿并连出溯源边'}
+          {submitting ? copy.creatingSessionDraft : copy.createSessionDraftBtn}
         </button>
       </div>
     </section>

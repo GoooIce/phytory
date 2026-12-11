@@ -13,6 +13,7 @@ import { nodeDisplayTitle, noteText, type StepKind, type WorkbenchNode } from '.
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { isImeComposing } from '../../lib/a11y.ts';
+import { getCanvasCopy, localizeMaterialKindLabel, localizeStepKind } from '../../lib/canvas-i18n.ts';
 import { Icon, type IconName } from '../icons.tsx';
 import { KIND_LABEL } from '../node-meta.ts';
 import { OverviewCardShell, type OverviewAccentTone } from './OverviewCardShell.tsx';
@@ -72,14 +73,17 @@ function domainOf(url: string): string {
   }
 }
 
-function formatPageRangesLabel(ranges: MaterialPageRange[] | undefined): string | null {
+function formatPageRangesLabel(ranges: MaterialPageRange[] | undefined, locale: 'zh' | 'en' = 'zh'): string | null {
   const summary = formatPageRangesSummary(ranges);
-  return summary ? `页范围：${summary}` : null;
+  if (!summary) return null;
+  return locale === 'en' ? `Pages: ${summary}` : `页范围：${summary}`;
 }
 
 export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const kind = contentKind(data.kind);
   const tier = useZoomTier();
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale).content;
   const record = useWorkbench((state) => state.record);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const focusNode = useWorkbench((state) => state.focusNode);
@@ -185,8 +189,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const title = fileMeta
     ? fileMeta.title
     : kind === 'link'
-      ? (data.linkTitle || data.linkUrl || '未命名链接')
-      : (firstLine.replace(/^#+\s*/, '') || '便签');
+      ? (data.linkTitle || data.linkUrl || copy.untitledLink)
+      : (firstLine.replace(/^#+\s*/, '') || copy.note);
   const noteBody = kind === 'note' ? noteText(data.question) : '';
 
   const normalizedExcerpt = readSourceExcerptProvenance(data.researchExcerpt);
@@ -224,19 +228,22 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const isPdfCard = kind === 'file' && resolvedPlugin?.kind === 'pdf';
   const isReadingThisCard = kind === 'file' && activeReaderNodeId === id;
 
+  const localizedPluginLabel = resolvedPlugin
+    ? localizeMaterialKindLabel(resolvedPlugin.kind, resolvedPlugin.label, locale)
+    : null;
   const badgeLabel = isChartExcerpt
-    ? (excerptCharts.length > 1 ? '图表查看器' : '图表摘录')
+    ? (excerptCharts.length > 1 ? copy.chartViewer : copy.chartExcerpt)
     : isImageExcerpt
-      ? '截图摘录'
+      ? copy.imageExcerpt
       : isSourceTextExcerpt
-        ? '资料摘录'
+        ? copy.sourceExcerpt
         : isTextExcerpt
-          ? '段落摘录'
+          ? copy.textExcerpt
           : isStickyNote
-            ? '便签'
-            : resolvedPlugin
-              ? resolvedPlugin.label
-              : KIND_LABEL[kind];
+            ? copy.note
+            : localizedPluginLabel
+              ? localizedPluginLabel
+              : (locale === 'en' ? localizeStepKind(kind, 'en') : KIND_LABEL[kind]);
   const badgeTone = isExcerptCard || isPdfCard ? 'source' : kind === 'file' ? 'table' : 'note';
   const icon: IconName = isChartExcerpt
     ? 'chart'
@@ -260,15 +267,15 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     ? noteText(data.question).split('\n').slice(1).join(' ').trim()
     : '';
   const overviewSummary = overviewCardSummary(displayTitle, [
-    kind === 'note' ? (isChartExcerpt ? `${excerptCharts.length} 张图表` : (aliasTitle ? naturalTitle : noteSecondaryText)) : undefined,
+    kind === 'note' ? (isChartExcerpt ? copy.chartsCount(excerptCharts.length) : (aliasTitle ? naturalTitle : noteSecondaryText)) : undefined,
     kind === 'file'
       ? (data.workspacePathStatus === 'missing'
-          ? '路径失效'
+          ? resolveSourceOriginLabel(fileMeta?.sourceOrigin, 'missing', locale)
           : isFolder
-            ? `${folderEntries.length} 个文件`
+            ? copy.filesCount(folderEntries.length)
             : data.workspacePath
               ? `@${data.workspacePath}`
-              : (aliasTitle ? naturalTitle : resolvedPlugin?.label))
+              : (aliasTitle ? naturalTitle : (localizedPluginLabel ?? resolvedPlugin?.label)))
       : undefined,
     kind === 'link' ? (domainOf(data.linkUrl) || data.question) : undefined,
   ]);
@@ -386,7 +393,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const renderFileLightSummaryBody = () => {
     const workspaceStatus = fileMeta?.workspacePathStatus ?? (data.workspacePathStatus ?? (data.workspacePath ? 'matched' : 'unmatched'));
     const sourceOrigin = fileMeta?.sourceOrigin ?? 'local-preview';
-    const originLabel = resolveSourceOriginLabel(sourceOrigin, workspaceStatus);
+    const originLabel = resolveSourceOriginLabel(sourceOrigin, workspaceStatus, locale);
     const candidates = Array.isArray(data.workspacePathCandidates) ? data.workspacePathCandidates : [];
     const datalistId = `wb-ws-candidates-${id}`;
 
@@ -408,7 +415,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     const metaChips: string[] = [];
     const size = fileMeta?.size;
     if (isFolder) {
-      metaChips.push(`${folderEntries.length} 个文件`);
+      metaChips.push(copy.filesCount(folderEntries.length));
     } else if (typeof size === 'number') {
       metaChips.push(formatByteSize(size));
     }
@@ -430,28 +437,28 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       ? (resolvePreviewSheetProfile(previewForSheet, activeSheetName) ?? tableProfile)
       : tableProfile;
 
-    if (typeof pageCount === 'number' && pageCount > 0) metaChips.push(`共 ${pageCount} 页`);
-    if (typeof slideCount === 'number' && slideCount > 0) metaChips.push(`共 ${slideCount} 页幻灯片`);
+    if (typeof pageCount === 'number' && pageCount > 0) metaChips.push(copy.pagesCount(pageCount));
+    if (typeof slideCount === 'number' && slideCount > 0) metaChips.push(copy.slidesCount(slideCount));
     if (activeSheetName && !materialPreview?.legacyFormat) {
-      metaChips.push(`工作表：${activeSheetName}`);
+      metaChips.push(copy.sheetLabel(activeSheetName));
     }
-    if (sheetsCount > 1) metaChips.push(`${sheetsCount} 个工作表`);
+    if (sheetsCount > 1) metaChips.push(copy.sheetsCount(sheetsCount));
     if (activeTableProfile && activeTableProfile.columns > 0) {
-      metaChips.push(`${activeTableProfile.rowCount} 行 · ${activeTableProfile.columns} 列`);
+      metaChips.push(copy.rowsCols(activeTableProfile.rowCount, activeTableProfile.columns));
     } else if (materialPreview?.table && materialPreview.table.headers.length > 0) {
-      metaChips.push(`${materialPreview.table.totalRows} 行 · ${materialPreview.table.headers.length} 列`);
+      metaChips.push(copy.rowsCols(materialPreview.table.totalRows, materialPreview.table.headers.length));
     }
-    if (typeof lineCount === 'number' && lineCount > 0) metaChips.push(`约 ${lineCount} 行`);
-    if (outlineCount > 0) metaChips.push(`${outlineCount} 个标题节`);
-    if (encodingLabel) metaChips.push(`编码 ${encodingLabel}`);
-    if (materialPreview?.legacyFormat) metaChips.push(`旧版 .${materialPreview.legacyFormat}`);
-    if (materialPreview?.database?.tables) metaChips.push(`${materialPreview.database.tables.length} 张数据表`);
-    if (materialPreview?.model3d?.vertexCount) metaChips.push(`${materialPreview.model3d.vertexCount} 顶点`);
-    if (materialPreview?.model3d?.atomCount) metaChips.push(`${materialPreview.model3d.atomCount} 原子`);
+    if (typeof lineCount === 'number' && lineCount > 0) metaChips.push(copy.approxLines(lineCount));
+    if (outlineCount > 0) metaChips.push(copy.headingsCount(outlineCount));
+    if (encodingLabel) metaChips.push(copy.encoding(encodingLabel));
+    if (materialPreview?.legacyFormat) metaChips.push(copy.legacyFmt(materialPreview.legacyFormat));
+    if (materialPreview?.database?.tables) metaChips.push(copy.dbTables(materialPreview.database.tables.length));
+    if (materialPreview?.model3d?.vertexCount) metaChips.push(copy.vertices(materialPreview.model3d.vertexCount));
+    if (materialPreview?.model3d?.atomCount) metaChips.push(copy.atoms(materialPreview.model3d.atomCount));
 
     // Structural range chips (lightweight local-reference tags without spawning extra cards)
     const rangeChips: Array<{ key: string; label: string; tone?: 'default' | 'warn' }> = [];
-    const pageRangesLabel = formatPageRangesLabel(data.structuralRange?.pageRanges);
+    const pageRangesLabel = formatPageRangesLabel(data.structuralRange?.pageRanges, locale);
     if (pageRangesLabel) {
       rangeChips.push({ key: 'pages', label: pageRangesLabel });
     }
@@ -477,7 +484,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
           if (isCurrentSheet) {
             for (const idx of validIdx) {
               const posInSel = sel.indices.indexOf(idx);
-              activeNames.push(sheetProf ? columnLabel(sheetProf, idx) : (sel.headers?.[posInSel] || `列 ${idx + 1}`));
+              activeNames.push(sheetProf ? columnLabel(sheetProf, idx) : (sel.headers?.[posInSel] || (locale === 'en' ? `Col ${idx + 1}` : `列 ${idx + 1}`)));
             }
           } else {
             offSheetSelectedCols += validIdx.length;
@@ -489,41 +496,53 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
         if (totalSelectedCols > 0) {
           if (activeNames.length > 0) {
-            const previewNames = activeNames.slice(0, 3).join('、');
-            const activeSuffix = activeNames.length > 3 ? ` 等 ${activeNames.length} 列` : '';
+            const sep = locale === 'en' ? ', ' : '、';
+            const previewNames = activeNames.slice(0, 3).join(sep);
+            const activeSuffix = activeNames.length > 3
+              ? (locale === 'en' ? ` (+${activeNames.length - 3} more)` : ` 等 ${activeNames.length} 列`)
+              : '';
             const crossSheetSuffix = offSheetSelectedCols > 0
-              ? `（共 ${totalSelectedCols} 列，含其他工作表 ${offSheetSelectedCols} 列）`
+              ? (locale === 'en' ? ` (${totalSelectedCols} total, +${offSheetSelectedCols} other sheet)` : `（共 ${totalSelectedCols} 列，含其他工作表 ${offSheetSelectedCols} 列）`)
               : '';
             rangeChips.push({
               key: 'cols',
-              label: `已选列：${previewNames}${activeSuffix}${crossSheetSuffix}`,
+              label: `${locale === 'en' ? 'Columns: ' : '已选列：'}${previewNames}${activeSuffix}${crossSheetSuffix}`,
             });
           } else {
+            const sep = locale === 'en' ? ', ' : '、';
             const sheetHint = offSheetNames.length > 0
-              ? `（${offSheetNames.slice(0, 2).join('、')}${offSheetNames.length > 2 ? ` 等 ${offSheetNames.length} 表` : ''}）`
+              ? (locale === 'en'
+                ? ` (${offSheetNames.slice(0, 2).join(sep)}${offSheetNames.length > 2 ? ` +${offSheetNames.length - 2}` : ''})`
+                : `（${offSheetNames.slice(0, 2).join(sep)}${offSheetNames.length > 2 ? ` 等 ${offSheetNames.length} 表` : ''}）`)
               : '';
             rangeChips.push({
               key: 'cols-count',
-              label: `已选 ${totalSelectedCols} 列${sheetHint}`,
+              label: locale === 'en' ? `${totalSelectedCols} cols selected${sheetHint}` : `已选 ${totalSelectedCols} 列${sheetHint}`,
             });
           }
         }
       } else if (activeTableProfile && selections === undefined && fileMeta?.legacySelectedColumns.length) {
         const selIdx = resolveSelectedIndices(activeTableProfile, undefined, fileMeta.legacySelectedColumns);
         if (selIdx.length > 0) {
-          const names = selIdx.slice(0, 3).map((i) => columnLabel(activeTableProfile, i)).join('、');
+          const sep = locale === 'en' ? ', ' : '、';
+          const names = selIdx.slice(0, 3).map((i) => columnLabel(activeTableProfile, i)).join(sep);
           rangeChips.push({
             key: 'cols',
-            label: `已选列：${names}${selIdx.length > 3 ? ` 等 ${selIdx.length} 列` : ''}`,
+            label: locale === 'en'
+              ? `Columns: ${names}${selIdx.length > 3 ? ` (+${selIdx.length - 3} more)` : ''}`
+              : `已选列：${names}${selIdx.length > 3 ? ` 等 ${selIdx.length} 列` : ''}`,
           });
         }
       }
     }
     if (Array.isArray(data.dbSelections) && data.dbSelections.length > 0) {
-      const tableNames = data.dbSelections.map((s) => s.table).slice(0, 2).join('、');
+      const sep = locale === 'en' ? ', ' : '、';
+      const tableNames = data.dbSelections.map((s) => s.table).slice(0, 2).join(sep);
       rangeChips.push({
         key: 'db',
-        label: `已选表：${tableNames}${data.dbSelections.length > 2 ? ` 等 ${data.dbSelections.length} 张` : ''}`,
+        label: locale === 'en'
+          ? `Tables: ${tableNames}${data.dbSelections.length > 2 ? ` (+${data.dbSelections.length - 2})` : ''}`
+          : `已选表：${tableNames}${data.dbSelections.length > 2 ? ` 等 ${data.dbSelections.length} 张` : ''}`,
       });
     }
     const activeStaleColumns = Array.isArray(data.staleColumns) && data.staleColumns.length > 0
@@ -532,21 +551,21 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
         ? folderEntries.flatMap((item) => (Array.isArray(item.staleColumns) ? item.staleColumns : []))
         : [];
     if (activeStaleColumns.length > 0) {
-      rangeChips.push({ key: 'stale', label: '表头已变更，请重选列', tone: 'warn' });
+      rangeChips.push({ key: 'stale', label: copy.staleColumns, tone: 'warn' });
     }
     if (materialPreview?.parseError) {
-      rangeChips.push({ key: 'parse-err', label: '无法在线解析', tone: 'warn' });
+      rangeChips.push({ key: 'parse-err', label: copy.parseError, tone: 'warn' });
     }
 
     const pathPillText = workspaceStatus === 'missing'
-      ? `路径失效（点击重新定位）${data.workspacePath ? ` · @${data.workspacePath}` : ''}`
+      ? copy.pathMissingPill(data.workspacePath)
       : sourceOrigin === 'local-preview' && !data.workspacePath
-        ? '仅本地预览（绑定工作区后激活 @path）'
+        ? copy.pathLocalPreviewPill
         : workspaceStatus === 'matched' && data.workspacePath
           ? `${originLabel} · @${data.workspacePath}`
           : workspaceStatus === 'ambiguous'
-            ? '存在多个同名路径（点击确认）'
-            : '未绑定工作区路径（点击设置）';
+            ? copy.pathAmbiguousPill
+            : copy.pathUnboundPill;
 
     return (
       <div className="wb-source-summary-body" data-source-summary-card="">
@@ -556,7 +575,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             type="text"
             className="wb-node-alias-input nodrag nopan"
             data-node-alias-input={id}
-            aria-label="编辑引用资料显示别名"
+            aria-label={copy.editAliasAria}
             placeholder={title}
             value={aliasDraft}
             onChange={(event) => setAliasDraft(event.currentTarget.value)}
@@ -585,7 +604,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             data-node-display-title={id}
             data-has-display-alias={aliasTitle ? 'true' : 'false'}
             title={capabilities.canEditDisplayAlias
-              ? `${displayTitle}（双击设置画布显示别名，不修改原文件名）`
+              ? copy.doubleClickAliasHint(displayTitle)
               : displayTitle}
             onDoubleClick={(event) => {
               if (!capabilities.canEditDisplayAlias) return;
@@ -598,7 +617,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
         )}
         {aliasTitle ? (
           <div className="wb-source-original-name" data-source-original-name="" title={title}>
-            原件：{title}
+            {copy.originalFile(title)}
           </div>
         ) : null}
 
@@ -641,8 +660,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 type="text"
                 list={datalistId}
                 value={workspacePathDraft}
-                aria-label="工作区相对路径"
-                placeholder="输入工作区相对路径…"
+                aria-label={copy.pathInputAria}
+                placeholder={copy.pathInputPlaceholder}
                 onChange={(event) => {
                   setWorkspacePathDraft(event.currentTarget.value);
                   if (workspacePathError) setWorkspacePathError(null);
@@ -666,7 +685,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </datalist>
               ) : null}
               <button type="button" className="wb-toolbar-btn" onClick={commitWorkspacePathDraft}>
-                保存
+                {copy.save}
               </button>
               <button
                 type="button"
@@ -676,7 +695,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   setEditingWorkspacePath(false);
                 }}
               >
-                取消
+                {copy.cancel}
               </button>
             </div>
           ) : capabilities.canEditWorkspacePath || capabilities.canBranchFollowUp ? (
@@ -688,7 +707,10 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   data-workspace-path-pill=""
                   data-edit-workspace-path=""
                   data-relocate-source-trigger={workspaceStatus === 'missing' && capabilities.canRelocateSourcePath ? id : undefined}
-                  aria-label={workspaceStatus === 'missing' ? '路径失效，点击重新定位工作区路径' : '编辑工作区相对路径'}
+                  title={pathPillText}
+                  aria-label={workspaceStatus === 'missing'
+                    ? (locale === 'en' ? 'Missing path, click to relocate workspace path' : '路径失效，点击重新定位工作区路径')
+                    : (locale === 'en' ? 'Edit workspace relative path' : '编辑工作区相对路径')}
                   onClick={(event) => {
                     event.stopPropagation();
                     if (workspaceStatus === 'missing') {
@@ -703,7 +725,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   {pathPillText}
                 </button>
               ) : (
-                <span className={`wb-workspace-path-badge${workspaceStatus === 'missing' ? ' is-missing' : ''}`}>
+                <span className={`wb-workspace-path-badge${workspaceStatus === 'missing' ? ' is-missing' : ''}`} title={pathPillText}>
                   {pathPillText}
                 </span>
               )}
@@ -718,12 +740,12 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
                   }}
                 >
-                  基于此引用资料提问
+                  {copy.askWithSource}
                 </button>
               ) : null}
             </div>
           ) : (
-            <span className={`wb-workspace-path-badge${workspaceStatus === 'missing' ? ' is-missing' : ''}`}>
+            <span className={`wb-workspace-path-badge${workspaceStatus === 'missing' ? ' is-missing' : ''}`} title={pathPillText}>
               {pathPillText}
             </span>
           )}
@@ -777,7 +799,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       data-lineage-focal={lineageState.focal ? 'true' : undefined}
       role="group"
       tabIndex={0}
-      aria-label={`${KIND_LABEL[kind]}：${displayTitle}`}
+      aria-label={locale === 'en' ? `${localizeStepKind(kind, 'en')}: ${displayTitle}` : `${KIND_LABEL[kind]}：${displayTitle}`}
       aria-current={selected ? 'true' : undefined}
       onKeyDown={onKeyDown}
       onDoubleClick={(event) => {
@@ -809,7 +831,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
           summary={overviewSummary}
           status={kind === 'file' ? (data.workspacePathStatus === 'missing' ? 'failed' : data.workspacePathStatus === 'matched' ? 'done' : 'none') : 'none'}
           statusLabel={kind === 'file'
-            ? (data.workspacePathStatus === 'missing' ? '路径失效' : data.workspacePath ? `@${data.workspacePath}` : undefined)
+            ? (data.workspacePathStatus === 'missing' ? resolveSourceOriginLabel(fileMeta?.sourceOrigin, 'missing', locale) : data.workspacePath ? `@${data.workspacePath}` : undefined)
             : undefined}
         />
       ) : (
@@ -820,7 +842,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             </span>
             <span
               className={`wb-node-kind${kind === 'note' && capabilities.canEditDisplayAlias ? ' is-editable' : ''}`}
-              title={kind === 'note' && capabilities.canEditDisplayAlias ? '双击设置节点显示别名' : undefined}
+              title={kind === 'note' && capabilities.canEditDisplayAlias ? (locale === 'en' ? 'Double-click to set display alias' : '双击设置节点显示别名') : undefined}
               onDoubleClick={kind === 'note' && capabilities.canEditDisplayAlias ? (event) => {
                 event.stopPropagation();
                 startAliasEdit();
@@ -834,7 +856,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 type="text"
                 className="wb-node-title-input nodrag nopan"
                 data-node-alias-input={id}
-                aria-label="编辑节点显示别名"
+                aria-label={copy.editAliasAria}
                 placeholder={naturalTitle}
                 value={aliasDraft}
                 onChange={(event) => setAliasDraft(event.currentTarget.value)}
@@ -862,7 +884,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 className={`wb-node-head-alias${capabilities.canEditDisplayAlias ? ' is-editable' : ''}`}
                 data-node-display-title={id}
                 data-has-display-alias="true"
-                title={capabilities.canEditDisplayAlias ? `${aliasTitle}（双击修改画布显示别名）` : aliasTitle}
+                title={capabilities.canEditDisplayAlias ? copy.doubleClickAliasHint(aliasTitle) : aliasTitle}
                 onDoubleClick={(event) => {
                   if (!capabilities.canEditDisplayAlias) return;
                   event.stopPropagation();
@@ -877,12 +899,12 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 className={`wb-source-origin-chip is-${data.workspacePathStatus === 'missing' ? 'missing' : (fileMeta?.sourceOrigin ?? 'local-preview')}`}
                 data-source-origin-badge={fileMeta?.sourceOrigin ?? 'local-preview'}
               >
-                {resolveSourceOriginLabel(fileMeta?.sourceOrigin, data.workspacePathStatus)}
+                {resolveSourceOriginLabel(fileMeta?.sourceOrigin, data.workspacePathStatus, locale)}
               </span>
             ) : isChartExcerpt && excerptCharts.length > 1 ? (
               <span className="wb-node-token" data-chart-viewer-counter="">{safeChartIndex + 1} / {excerptCharts.length}</span>
             ) : isStickyNote && noteVersion > 1 ? (
-              <span className="wb-node-token" data-note-version={noteVersion}>版本 {noteVersion}</span>
+              <span className="wb-node-token" data-note-version={noteVersion}>{copy.noteVersion(noteVersion)}</span>
             ) : !isExcerptCard && !isStickyNote ? (
               <span className="wb-node-token">{domainOf(data.linkUrl)}</span>
             ) : null}
@@ -893,13 +915,13 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   type="button"
                   className={`wb-toolbar-btn${isReadingThisCard ? ' wb-toolbar-btn--primary' : ''}`}
                   data-card-read=""
-                  aria-label={`阅读 ${title}`}
+                  aria-label={copy.readAria(title)}
                   onClick={(event) => {
                     event.stopPropagation();
                     openSourceReader(id);
                   }}
                 >
-                  {isReadingThisCard ? '阅读中' : '阅读'}
+                  {isReadingThisCard ? copy.reading : copy.read}
                 </button>
               </div>
             ) : (
@@ -909,14 +931,14 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     type="button"
                     className="wb-toolbar-btn"
                     data-chart-ask-btn=""
-                    title="基于此图表新建关联提问"
+                    title={copy.askChartTitle}
                     onClick={(event) => {
                       event.stopPropagation();
                       try { openBranchDraft(id); }
                       catch (caught) { useWorkbench.getState().notify('error', caught instanceof Error ? caught.message : String(caught)); }
                     }}
                   >
-                    提问
+                    {copy.ask}
                   </button>
                 ) : null}
                 <button
@@ -924,14 +946,14 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   type="button"
                   className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
                   data-card-fullscreen=""
-                  aria-label="全屏查看"
+                  aria-label={copy.fullscreenAria}
                   onClick={(event) => {
                     event.stopPropagation();
                     setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
                     setFullscreen(true);
                   }}
                 >
-                  全屏
+                  {copy.fullscreen}
                 </button>
               </div>
             )}
@@ -939,8 +961,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               <button
                 type="button"
                 className="wb-icon-btn wb-icon-btn--danger nodrag"
-                aria-label="删除节点"
-                title="删除节点"
+                aria-label={copy.deleteNode}
+                title={copy.deleteNode}
                 onClick={(event) => {
                   event.stopPropagation();
                   deleteNodes([id]);
@@ -989,7 +1011,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                                   setActiveChartIndex((prev) => Math.max(0, prev - 1));
                                 }}
                               >
-                                上一张
+                                {copy.prevChart}
                               </button>
                               <span className="wb-chart-viewer-count">{safeChartIndex + 1} / {excerptCharts.length}</span>
                               <button
@@ -1002,7 +1024,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                                   setActiveChartIndex((prev) => Math.min(excerptCharts.length - 1, prev + 1));
                                 }}
                               >
-                                下一张
+                                {copy.nextChart}
                               </button>
                             </div>
                             {capabilities.canPopoutSingleChart ? (
@@ -1019,15 +1041,17 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                                   );
                                   if (res) {
                                     const currentTitle = analysisChartTitle(excerptCharts[safeChartIndex], safeChartIndex);
-                                    notify('success', res.created ? `已拆出独立图表卡：${currentTitle}` : `已定位图表卡：${currentTitle}`);
+                                    notify('success', res.created
+                                      ? (locale === 'en' ? `Popped out chart card: ${currentTitle}` : `已拆出独立图表卡：${currentTitle}`)
+                                      : (locale === 'en' ? `Focused chart card: ${currentTitle}` : `已定位图表卡：${currentTitle}`));
                                   }
                                 }}
                               >
-                                拆出单图
+                                {copy.popoutChart}
                               </button>
                             ) : null}
                           </div>
-                          <div className="wb-chart-viewer-tabs" role="tablist" aria-label="切换图表">
+                          <div className="wb-chart-viewer-tabs" role="tablist" aria-label={copy.switchChartAria}>
                             {excerptCharts.map((chartItem, idx) => {
                               const tabTitle = analysisChartTitle(chartItem, idx);
                               return (
@@ -1076,11 +1100,11 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       <textarea
                         className="wb-sticky-input nodrag nopan nowheel"
                         data-note-editor={id}
-                        aria-label="便签正文"
+                        aria-label={copy.noteEditorAria}
                         autoFocus
                         rows={4}
                         value={noteDraft}
-                        placeholder="写下便签…"
+                        placeholder={copy.notePlaceholder}
                         onChange={(event) => setNoteDraft(event.target.value)}
                         onCompositionStart={() => { noteComposingRef.current = true; }}
                         onCompositionEnd={() => { noteComposingRef.current = false; }}
@@ -1109,24 +1133,24 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         data-note-body={id}
                         onClick={(event) => { event.stopPropagation(); startEditingNote(); }}
                       >
-                        {data.question.trim() === '' ? '写下便签…' : noteBody}
+                        {data.question.trim() === '' ? copy.notePlaceholder : noteBody}
                       </button>
                     ) : (
                       <div className="wb-sticky-body" data-note-body={id}>
-                        {data.question.trim() === '' ? '写下便签…' : noteBody}
+                        {data.question.trim() === '' ? copy.notePlaceholder : noteBody}
                       </div>
                     )
                   ) : (
                     <div className={isTextExcerpt ? 'wb-excerpt-quote' : undefined}>
-                      {data.question === '' ? '空白笔记' : isTextExcerpt ? data.question : noteBody}
+                      {data.question === '' ? copy.emptyNote : isTextExcerpt ? data.question : noteBody}
                     </div>
                   )}
                   {noteHistory.length > 0 ? (
                     <details className="wb-note-history nodrag nopan" data-note-history={id}>
-                      <summary>已叠放 {noteHistory.length} 个旧版本</summary>
+                      <summary>{copy.noteHistorySummary(noteHistory.length)}</summary>
                       {noteHistory.map((entry) => (
                         <div key={entry.version} className="wb-note-history-item">
-                          <strong>版本 {entry.version}</strong>
+                          <strong>{copy.noteVersion(entry.version)}</strong>
                           <p>{entry.text}</p>
                         </div>
                       ))}
@@ -1136,12 +1160,14 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     <div className="wb-excerpt-origin-bar">
                       {(normalizedExcerpt.kind === 'answer-text' || normalizedExcerpt.kind === 'answer-image' || normalizedExcerpt.kind === 'answer-chart') && typeof normalizedExcerpt.sourceNodeId === 'string' ? (
                         <button type="button" className="wb-excerpt-origin-link" onClick={() => focusNode(normalizedExcerpt.sourceNodeId!)}>
-                          摘自回答 ↗
+                          {copy.fromAnswer}
                         </button>
                       ) : null}
                       {chartExcerpt ? (
                         <span className="wb-pdf-mode-tag" data-chart-excerpt-origin={chartExcerpt.origin}>
-                          {chartExcerpt.origin === 'auto-intent' ? '意图识别 · 自动引出' : '手动摘出'}
+                          {chartExcerpt.origin === 'auto-intent'
+                            ? (locale === 'en' ? 'Auto-extracted' : '意图识别 · 自动引出')
+                            : (locale === 'en' ? 'Manual excerpt' : '手动摘出')}
                         </span>
                       ) : null}
                       {isSourceBackedExcerpt ? (
@@ -1159,14 +1185,18 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                               handleOpenExcerptOrigin(event.currentTarget.getRootNode() as ShadowRoot | Document);
                             }}
                           >
-                            查看原文 ↗
+                            {copy.viewOrigin}
                           </button>
                         </>
                       ) : null}
                       {!isChartExcerpt && normalizedExcerpt.persistedPath ? (
-                        <span className="wb-pdf-mode-tag" data-excerpt-persistence="persisted">已落盘：{normalizedExcerpt.persistedPath}</span>
+                        <span className="wb-pdf-mode-tag" data-excerpt-persistence="persisted">
+                          {locale === 'en' ? `Saved: ${normalizedExcerpt.persistedPath}` : `已落盘：${normalizedExcerpt.persistedPath}`}
+                        </span>
                       ) : !isChartExcerpt && (!boundWorkspaceId || normalizedExcerpt.persistenceStatus === 'unbound') ? (
-                        <span className="wb-pdf-mode-tag" data-excerpt-persistence="unbound">尚未绑定工作区，未写入 .phytory/materials/</span>
+                        <span className="wb-pdf-mode-tag" data-excerpt-persistence="unbound">
+                          {locale === 'en' ? 'Unbound workspace; not written to .phytory/materials/' : '尚未绑定工作区，未写入 .phytory/materials/'}
+                        </span>
                       ) : null}
                     </div>
                   ) : null}
@@ -1179,8 +1209,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       type="text"
                       className="wb-node-alias-input nodrag nopan"
                       data-node-alias-input={id}
-                      aria-label="编辑链接显示别名"
-                      placeholder={data.linkTitle || data.linkUrl || '未命名链接'}
+                      aria-label={copy.editAliasAria}
+                      placeholder={data.linkTitle || data.linkUrl || copy.untitledLink}
                       value={aliasDraft}
                       onChange={(event) => setAliasDraft(event.currentTarget.value)}
                       onCompositionStart={() => { aliasComposingRef.current = true; }}
@@ -1208,7 +1238,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       data-node-display-title={id}
                       data-has-display-alias={aliasTitle ? 'true' : 'false'}
                       title={capabilities.canEditDisplayAlias
-                        ? `${displayTitle}（双击设置画布显示别名）`
+                        ? copy.doubleClickAliasHint(displayTitle)
                         : displayTitle}
                       onDoubleClick={(event) => {
                         if (!capabilities.canEditDisplayAlias) return;
@@ -1221,7 +1251,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   )}
                   {aliasTitle && data.linkTitle && data.linkTitle !== aliasTitle ? (
                     <div className="wb-node-alias-origin" data-alias-original-title="">
-                      原标题：{data.linkTitle}
+                      {copy.originalTitle(data.linkTitle)}
                     </div>
                   ) : null}
                   {data.linkUrl !== '' ? <div className="wb-link-url">{data.linkUrl}</div> : null}
@@ -1236,7 +1266,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               className="wb-root wb-research-pdf-modal nodrag nopan"
               role="dialog"
               aria-modal="true"
-              aria-label="摘录快照回看"
+              aria-label={copy.snapshotDialogAria}
               onClick={(event) => {
                 if (event.target === event.currentTarget) setFallbackSnapshotModal(null);
               }}
@@ -1244,13 +1274,13 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               <div className="wb-research-pdf-panel">
                 <div className="wb-research-pdf-controls">
                   <strong>{fallbackSnapshotModal.filename} · {fallbackSnapshotModal.anchorLabel}</strong>
-                  <button type="button" className="wb-toolbar-btn" onClick={() => setFallbackSnapshotModal(null)}>关闭</button>
+                  <button type="button" className="wb-toolbar-btn" onClick={() => setFallbackSnapshotModal(null)}>{copy.close}</button>
                 </div>
-                <p className="wb-research-pdf-note">原引用资料卡已不在当前画布上，显示摘录创建时冻结的快照。</p>
+                <p className="wb-research-pdf-note">{copy.snapshotFallbackNote}</p>
                 {fallbackSnapshotModal.image ? (
                   <img
                     src={fallbackSnapshotModal.image}
-                    alt={`摘自 ${fallbackSnapshotModal.filename} ${fallbackSnapshotModal.anchorLabel}`}
+                    alt={`${fallbackSnapshotModal.filename} ${fallbackSnapshotModal.anchorLabel}`}
                     className="wb-material-img"
                   />
                 ) : (
@@ -1280,7 +1310,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                           disabled={safeChartIndex <= 0}
                           onClick={() => setActiveChartIndex((prev) => Math.max(0, prev - 1))}
                         >
-                          上一张
+                          {copy.prevChart}
                         </button>
                         <span className="wb-chart-viewer-count">{safeChartIndex + 1} / {excerptCharts.length}</span>
                         <button
@@ -1289,7 +1319,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                           disabled={safeChartIndex >= excerptCharts.length - 1}
                           onClick={() => setActiveChartIndex((prev) => Math.min(excerptCharts.length - 1, prev + 1))}
                         >
-                          下一张
+                          {copy.nextChart}
                         </button>
                       </div>
                     </div>
@@ -1306,7 +1336,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               ) : isStickyNote && capabilities.canEditStickyNote ? (
                 <textarea
                   className="wb-sticky-input wb-sticky-input--full"
-                  aria-label="全屏编辑便签"
+                  aria-label={copy.fullscreenNoteAria}
                   rows={14}
                   defaultValue={data.question}
                   onCompositionStart={() => { noteComposingRef.current = true; }}

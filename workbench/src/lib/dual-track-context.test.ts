@@ -1066,7 +1066,7 @@ test('Slice 1D: SSR UI contracts render dual-track toggle, explicit blocked conf
     // 1. Single-parent follow-up toggle defaults to session-carry
     assert.match(out.carryDraftHtml, /data-context-pass-toggle="session-carry"[^>]*aria-pressed="true"/);
     assert.match(out.carryDraftHtml, /data-context-pass-toggle="output-citation"[^>]*aria-pressed="false"/);
-    assert.match(out.carryDraftHtml, /延续会话/);
+    assert.match(out.carryDraftHtml, /会话延续/);
     assert.match(out.carryDraftHtml, /仅引输出/);
     assert.match(out.carryDraftHtml, /data-dsh-strategy-hint="continue"/);
 

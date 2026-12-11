@@ -7,6 +7,7 @@ import {
   readConventionDraft,
   writeConventionDraft,
 } from '../lib/workspace-conventions.ts';
+import { getWorkspaceDialogCopy } from '../lib/canvas-specialty-i18n.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
 
@@ -61,6 +62,8 @@ export function WorkspaceConventionDialog({
   onClose,
   onSaved,
 }: WorkspaceConventionDialogProps) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getWorkspaceDialogCopy(locale).convention;
   const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const blocked = Boolean(readOnly || canvasBlocked);
   const draftScope = projectId && projectId.trim() ? projectId : 'global';
@@ -197,10 +200,10 @@ export function WorkspaceConventionDialog({
         <header className="wb-convention-dialog-head">
           <div className="wb-convention-dialog-title-group">
             <h2 id={titleId} className="wb-convention-dialog-title">
-              工作区「{displayTitle}」共享约定
+              {copy.title(displayTitle)}
             </h2>
             <p id={descId} className="wb-convention-dialog-scope">
-              跨画布共享 · 提交对话时快照注入，与科研存证隔离
+              {copy.scopeDesc}
             </p>
           </div>
           <button
@@ -210,19 +213,19 @@ export function WorkspaceConventionDialog({
             disabled={busy}
             onClick={onClose}
           >
-            关闭
+            {copy.closeBtn}
           </button>
         </header>
 
         <div className="wb-convention-dialog-body">
           <label className="wb-convention-dialog-label">
-            <span>研究口径与输出规范</span>
+            <span>{copy.fieldLabel}</span>
             <textarea
               ref={textareaRef}
               className="wb-convention-dialog-textarea"
-              aria-label="工作区共享约定内容"
+              aria-label={copy.textareaAriaLabel}
               data-workspace-convention-textarea=""
-              placeholder="记录该工作区跨画布共享的数据口径、术语约定与输出要求…（Enter 保存，Shift+Enter 换行）"
+              placeholder={copy.placeholder}
               rows={7}
               value={text}
               readOnly={blocked}
@@ -234,7 +237,7 @@ export function WorkspaceConventionDialog({
                 if (safeWriteDraft(draftScope, workspaceId, next)) {
                   setError('');
                 } else {
-                  setError('草稿无法保存在本浏览器，请先保存约定再离开');
+                  setError(copy.draftSaveError);
                 }
               }}
               onKeyDown={(event) => {
@@ -259,7 +262,7 @@ export function WorkspaceConventionDialog({
 
         <footer className="wb-convention-dialog-foot">
           <span className="wb-convention-dialog-status" role="status" data-workspace-convention-status="">
-            {version ? `已保存 · 第 ${version} 版` : '尚未保存约定'}
+            {version ? copy.statusSaved(version) : copy.statusUnsaved}
           </span>
           <div className="wb-convention-dialog-actions">
             <button
@@ -268,7 +271,7 @@ export function WorkspaceConventionDialog({
               disabled={busy}
               onClick={onClose}
             >
-              取消
+              {copy.cancelBtn}
             </button>
             <button
               type="button"
@@ -277,7 +280,7 @@ export function WorkspaceConventionDialog({
               disabled={!ready || busy || blocked}
               onClick={() => { void save(); }}
             >
-              {busy ? '保存中…' : '保存约定'}
+              {busy ? copy.savingBtn : copy.saveBtn}
             </button>
           </div>
         </footer>

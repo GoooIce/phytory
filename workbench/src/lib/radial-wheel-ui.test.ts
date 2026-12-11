@@ -79,7 +79,7 @@ function makeSession(overrides: Partial<RadialWheelSession> = {}): RadialWheelSe
   };
 }
 
-test('RadialWheel renders 3 V2 detached petals, unified Chinese labels, hollow center cancel ring, and a11y menu roles', () => {
+test('RadialWheel renders 4 symmetric V2 detached petals, glossary-aligned Chinese labels, hollow center cancel ring, and a11y menu roles', () => {
   const html = renderWheel(makeSession());
 
   assert.match(html, /role="menu"/);
@@ -87,13 +87,14 @@ test('RadialWheel renders 3 V2 detached petals, unified Chinese labels, hollow c
   assert.match(html, /data-radial-wheel-phase="dragging"/);
   assert.match(html, /left:420px;top:310px/);
 
-  // 3 menuitem petals with exact Chinese labels (root unified as 对话节点)
+  // 4 menuitem petals with exact Chinese glossary labels
   const menuItems = html.match(/role="menuitem"/g) ?? [];
-  assert.equal(menuItems.length, 3);
+  assert.equal(menuItems.length, 4);
   assert.match(html, /对话节点/);
   assert.match(html, /便签/);
-  assert.match(html, /文件或文件夹/);
-  assert.doesNotMatch(html, /会话节点/);
+  assert.match(html, /区域框/);
+  assert.match(html, /引用资料/);
+  assert.doesNotMatch(html, /会话节点|文件或文件夹/);
 
   // Center hollow ring (r=27) uses paper & line-strong tokens and subtle cancel affordance
   assert.match(html, /<circle[^>]*r="27"[^>]*fill="var\(--color-paper/);
@@ -107,8 +108,8 @@ test('RadialWheel renders 3 V2 detached petals, unified Chinese labels, hollow c
   // Idle petals use design-token surface fill and line stroke
   const idleFills = html.match(/fill="var\(--color-surface/g) ?? [];
   const idleStrokes = html.match(/stroke="var\(--color-line,/g) ?? [];
-  assert.equal(idleFills.length, 3);
-  assert.equal(idleStrokes.length, 3);
+  assert.equal(idleFills.length, 4);
+  assert.equal(idleStrokes.length, 4);
 
   // Idle state has no active cue and zero fake English subtitles or fake shortcuts
   assert.doesNotMatch(html, /松手创建|点击确认/);
@@ -152,6 +153,13 @@ test('RadialWheel applies dual-tone tokenized active fills, restrained charcoal 
     assert.match(pinnedNote, sectorPattern);
   }
 
+  // Active frame sector (bottom) -> neutral tokenized fill + downward nudge
+  const pinnedFrame = renderWheel(makeSession({ phase: 'pinned', active: 'frame' }));
+  assert.match(pinnedFrame, /data-radial-petal="frame"[^>]*data-radial-active="true"/);
+  assert.match(pinnedFrame, /fill="var\(--color-ink-muted,/);
+  assert.match(pinnedFrame, /stroke="var\(--color-ink,/);
+  assert.match(pinnedFrame, /translate\(0px, 6px\)|translate\(0px,6px\)/);
+
   // Active import sector (research tone) -> botanical token
   const pinnedImport = renderWheel(makeSession({ phase: 'pinned', active: 'import' }));
   assert.match(pinnedImport, /data-radial-petal="import"[^>]*data-radial-active="true"/);
@@ -183,7 +191,8 @@ test('RadialWheel keyboard-opened pinned markup exposes accessible labels, opene
   // Active root petal is tabbable (tabIndex=0) with aria-label and active research tone fill
   assert.match(html, /<button[^>]*role="menuitem"[^>]*aria-label="对话节点"[^>]*data-radial-action="root"[^>]*tabindex="0"/);
   assert.match(html, /<button[^>]*role="menuitem"[^>]*aria-label="便签"[^>]*data-radial-action="note"[^>]*tabindex="-1"/);
-  assert.match(html, /<button[^>]*role="menuitem"[^>]*aria-label="文件或文件夹"[^>]*data-radial-action="import"[^>]*tabindex="-1"/);
+  assert.match(html, /<button[^>]*role="menuitem"[^>]*aria-label="区域框"[^>]*data-radial-action="frame"[^>]*tabindex="-1"/);
+  assert.match(html, /<button[^>]*role="menuitem"[^>]*aria-label="引用资料"[^>]*data-radial-action="import"[^>]*tabindex="-1"/);
   assert.match(html, /fill="var\(--color-botanical,/);
   assert.match(html, /点击确认/);
 
@@ -192,12 +201,13 @@ test('RadialWheel keyboard-opened pinned markup exposes accessible labels, opene
   assert.match(pointerPinned, /data-radial-wheel-opened-by="pointer"/);
   assert.match(pointerPinned, /<button[^>]*data-radial-action="root"[^>]*tabindex="0"/);
   assert.match(pointerPinned, /<button[^>]*data-radial-action="note"[^>]*tabindex="-1"/);
+  assert.match(pointerPinned, /<button[^>]*data-radial-action="frame"[^>]*tabindex="-1"/);
   assert.match(pointerPinned, /<button[^>]*data-radial-action="import"[^>]*tabindex="-1"/);
 });
 
 test('RadialWheel deadzone geometry aligns with petal inner radius', () => {
   const petals = buildRadialWheelPetals();
-  assert.equal(petals.length, 3);
+  assert.equal(petals.length, 4);
   assert.ok(WHEEL_DEADZONE > 0 && WHEEL_DEADZONE * 2 < WHEEL_SVG_SIZE);
 });
 

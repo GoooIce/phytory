@@ -9,13 +9,15 @@ import {
 } from 'react';
 import {
   buildRadialWheelPetals,
-  RADIAL_WHEEL_ACTIONS,
+  getRadialWheelActions,
   resolveRadialWheelKeyDown,
   WHEEL_DEADZONE,
   WHEEL_SVG_SIZE,
   type RadialWheelAction,
   type RadialWheelSession,
 } from '../lib/radial-wheel.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
+import { useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 
 export interface RadialWheelProps {
@@ -33,9 +35,13 @@ const PETAL_COLORS = {
   idle: { fill: 'var(--color-surface, #ffffff)', stroke: 'var(--color-line, #e4e2da)' },
   research: { fill: 'var(--color-botanical, #1f5e4b)', stroke: 'var(--color-botanical-hover, #17493a)' },
   note: { fill: 'var(--color-status-warn, #9a5b13)', stroke: 'var(--color-status-warn-hover, #78440c)' },
+  frame: { fill: 'var(--color-ink-muted, #52525b)', stroke: 'var(--color-ink, #18181b)' },
 } as const;
 
 export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheelRef }: RadialWheelProps) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCanvasCopy(locale).radial;
+  const actions = getRadialWheelActions(locale);
   const rawId = useId();
   const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '') || 'rw';
   const idleFilterId = `wb-rw-${safeId}-idle`;
@@ -45,6 +51,7 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
   const itemRefs = useRef<Record<RadialWheelAction['id'], HTMLButtonElement | null>>({
     root: null,
     note: null,
+    frame: null,
     import: null,
   });
   const cancelRef = useRef<HTMLButtonElement | null>(null);
@@ -59,7 +66,7 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
   }, [wheelRef]);
 
   const isPinned = session.phase === 'pinned';
-  const activeCue = isPinned ? '点击确认' : '松手创建';
+  const activeCue = isPinned ? copy.cuePinned : copy.cueDragging;
   const wasPinnedRef = useRef(false);
 
   useEffect(() => {
@@ -97,7 +104,7 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
       ref={assignWheelRef}
       className={`wb-radial-wheel${isPinned ? ' is-pinned' : ''}`}
       role="menu"
-      aria-label="画布新建轮盘"
+      aria-label={copy.aria}
       tabIndex={isPinned ? -1 : undefined}
       data-radial-wheel=""
       data-radial-wheel-phase={session.phase}
@@ -123,7 +130,7 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
           </filter>
         </defs>
 
-        {RADIAL_WHEEL_ACTIONS.map((action, index) => {
+        {actions.map((action, index) => {
           const petal = PETALS[index];
           const isActive = session.active === action.id;
           const colors = isActive ? PETAL_COLORS[action.tone] : PETAL_COLORS.idle;
@@ -180,7 +187,7 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
         />
       </svg>
 
-      {RADIAL_WHEEL_ACTIONS.map((action, index) => {
+      {actions.map((action, index) => {
         const petal = PETALS[index];
         const isActive = session.active === action.id;
         const transform = isActive
@@ -227,7 +234,7 @@ export function RadialWheel({ session, onSelect, onCancel, onActiveChange, wheel
         type="button"
         className={`wb-radial-cancel${isPinned ? ' is-pinned' : ''}`}
         data-radial-wheel-cancel=""
-        aria-label="取消轮盘"
+        aria-label={copy.cancelAria}
         tabIndex={isPinned ? 0 : -1}
         disabled={!isPinned}
         style={{ left: CENTER, top: CENTER }}

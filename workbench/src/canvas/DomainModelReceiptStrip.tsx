@@ -6,6 +6,7 @@ import { useState } from 'react';
 import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import type { DomainDocConflictBlockState } from '../lib/domain-model-session.ts';
 import { openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
+import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 
 export function DomainModelReceiptStrip({
@@ -27,6 +28,8 @@ export function DomainModelReceiptStrip({
   onAuthorizeConflict?: (mode: 'authorizeRevision' | 'authorizeSupersede') => Promise<void>;
   onDismissConflict?: () => void;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const copy = getCollabAndGatesCopy(locale).domainReceipts;
   const notify = useWorkbench((state) => state.notify);
   const storeReadOnly = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const archived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
@@ -44,7 +47,7 @@ export function DomainModelReceiptStrip({
   const handleOpenFile = async (relativePath: string) => {
     if (readOnly) return;
     if (!workspaceId) {
-      notify('error', '未绑定本地工作区，无法打开文件');
+      notify('error', copy.notifyNoWorkspace);
       return;
     }
     try {
@@ -52,8 +55,8 @@ export function DomainModelReceiptStrip({
       notify(
         'info',
         res.opened
-          ? `已请求打开文件：${res.relativePath}`
-          : `请在外部编辑器打开：${res.absolutePath ?? res.relativePath}`,
+          ? copy.notifyOpenedFile(res.relativePath)
+          : copy.notifyOpenExternally(res.absolutePath ?? res.relativePath),
       );
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -94,11 +97,11 @@ export function DomainModelReceiptStrip({
           data-domain-conflict-target={conflict.proposal.target}
         >
           <div className="wb-domain-conflict-head">
-            <span className="wb-domain-conflict-badge">冲突已硬拦截</span>
+            <span className="wb-domain-conflict-badge">{copy.conflictBadge}</span>
             <strong>
               {conflict.requiresAuthorization === 'authorizeSupersede'
-                ? '提案与现行 ADR 冲突，已阻止写盘'
-                : '提案修改既有术语定义，已阻止写盘'}
+                ? copy.conflictTitleSupersede
+                : copy.conflictTitleRevision}
             </strong>
           </div>
           <p className="wb-domain-conflict-msg">{conflict.message}</p>
@@ -110,9 +113,9 @@ export function DomainModelReceiptStrip({
                   {typeof item.lineNumber === 'number' ? `:${item.lineNumber}` : ''}
                 </code>
                 {item.existingTerm ? (
-                  <span> — 已有术语「{item.existingTerm}」：{item.existingDefinition}</span>
+                  <span>{copy.conflictExistingTerm(item.existingTerm, item.existingDefinition ?? '')}</span>
                 ) : item.adrTitle ? (
-                  <span> — 现行 ADR「{item.adrTitle}」（{item.adrStatus ?? 'accepted'}）</span>
+                  <span>{copy.conflictExistingAdr(item.adrTitle, item.adrStatus ?? 'accepted')}</span>
                 ) : null}
               </li>
             ))}
@@ -126,10 +129,10 @@ export function DomainModelReceiptStrip({
               onClick={() => void handleAuthorize()}
             >
               {authorizing
-                ? '授权落盘中…'
+                ? copy.authorizingBtn
                 : conflict.requiresAuthorization === 'authorizeSupersede'
-                  ? '明确授权新建取代 ADR（同步标旧 ADR 为 superseded）'
-                  : '明确授权修订已有术语并落盘'}
+                  ? copy.authorizeSupersedeBtn
+                  : copy.authorizeRevisionBtn}
             </button>
             {onDismissConflict && !readOnly ? (
               <button
@@ -139,7 +142,7 @@ export function DomainModelReceiptStrip({
                 disabled={readOnly || authorizing}
                 onClick={onDismissConflict}
               >
-                暂不写入
+                {copy.dismissConflictBtn}
               </button>
             ) : null}
           </div>
@@ -159,7 +162,7 @@ export function DomainModelReceiptStrip({
           >
             <div className="wb-domain-receipt-main">
               <span className={`wb-domain-receipt-pill wb-domain-receipt-pill--${receipt.undone ? 'undone' : receipt.target}`}>
-                {receipt.undone ? '已撤回' : receipt.target === 'adr' ? 'ADR 已落盘' : '术语表已更新'}
+                {receipt.undone ? copy.pillUndone : receipt.target === 'adr' ? copy.pillAdr : copy.pillGlossary}
               </span>
               <span className="wb-domain-receipt-summary" title={receipt.relativePath}>
                 {receipt.summary}
@@ -172,7 +175,7 @@ export function DomainModelReceiptStrip({
                 data-domain-receipt-diff-btn={receipt.receiptId}
                 onClick={() => toggleDiff(receipt.receiptId)}
               >
-                {diffOpen ? '收起 diff' : '查看 diff'}
+                {diffOpen ? copy.hideDiffBtn : copy.showDiffBtn}
               </button>
               {!receipt.undone && onUndoReceipt && !readOnly ? (
                 <button
@@ -182,7 +185,7 @@ export function DomainModelReceiptStrip({
                   disabled={readOnly || isUndoing}
                   onClick={() => void handleUndo(receipt.receiptId)}
                 >
-                  {isUndoing ? '撤回中…' : '一键撤回'}
+                  {isUndoing ? copy.undoingBtn : copy.undoBtn}
                 </button>
               ) : null}
               {!readOnly ? (
@@ -192,7 +195,7 @@ export function DomainModelReceiptStrip({
                   data-domain-receipt-open-btn={receipt.receiptId}
                   onClick={() => void handleOpenFile(receipt.relativePath)}
                 >
-                  打开文件
+                  {copy.openFileBtn}
                 </button>
               ) : null}
             </div>
@@ -200,8 +203,8 @@ export function DomainModelReceiptStrip({
               <div className="wb-domain-receipt-diff" data-domain-receipt-diff={receipt.receiptId}>
                 <div className="wb-domain-receipt-diff-meta">
                   <code>{receipt.relativePath}</code>
-                  {receipt.secondaryPath ? <span> · 同步更新 <code>{receipt.secondaryPath}</code></span> : null}
-                  <span>（+{receipt.diff.addedCount} / -{receipt.diff.removedCount}）</span>
+                  {receipt.secondaryPath ? <span>{copy.secondaryUpdatedPrefix}<code>{receipt.secondaryPath}</code></span> : null}
+                  <span>{copy.diffCounts(receipt.diff.addedCount, receipt.diff.removedCount)}</span>
                 </div>
                 <pre className="wb-domain-receipt-diff-pre">
                   {receipt.diff.lines.map((line, index) => (

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { WaitWhatExplanationResult } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import { requestWaitWhat } from '../lib/phytory-handoff-client.ts';
+import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { isImeComposing } from '../lib/a11y.ts';
 
@@ -25,6 +26,8 @@ export function WaitWhatInlineBox({
 }) {
   const [termQuery, setTermQuery] = useState('');
   const [busy, setBusy] = useState(false);
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getCollabAndGatesCopy(locale).waitWhat;
   const notify = useWorkbench((s) => s.notify);
   const storeReadOnly = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
@@ -43,7 +46,7 @@ export function WaitWhatInlineBox({
       useWorkbench.getState().updateNodeData(nodeId, { waitWhatResult: next }, false);
       setTermQuery('');
     } catch (error) {
-      notify('error', error instanceof Error ? error.message : '白话解释请求失败');
+      notify('error', error instanceof Error ? error.message : copy.notifyFailed);
     } finally {
       setBusy(false);
     }
@@ -54,13 +57,13 @@ export function WaitWhatInlineBox({
       className="wb-wait-what-box nodrag nopan"
       data-wait-what-box={nodeId}
       data-wait-what-zero-disk={result.zeroDiskWrite ? 'true' : 'false'}
-      aria-label="原地白话解释"
+      aria-label={copy.ariaLabel}
       onClick={(event) => event.stopPropagation()}
     >
       <div className="wb-wait-what-head">
-        <strong>白话解释（/wait-what）</strong>
-        <span className="wb-wait-what-pill">不建节点 · 不写盘</span>
-        <span className="wb-wait-what-pill">对齐 GLOSSARY.md</span>
+        <strong>{copy.title}</strong>
+        <span className="wb-wait-what-pill">{copy.zeroSideEffectPill}</span>
+        <span className="wb-wait-what-pill">{copy.glossaryPill}</span>
         <span className="wb-spacer" />
         {!readOnly ? (
           <button
@@ -69,7 +72,7 @@ export function WaitWhatInlineBox({
             data-wait-what-close={nodeId}
             onClick={onClose}
           >
-            收起
+            {copy.collapseBtn}
           </button>
         ) : null}
       </div>
@@ -85,7 +88,7 @@ export function WaitWhatInlineBox({
           type="text"
           className="wb-wait-what-input"
           data-wait-what-input={nodeId}
-          placeholder="再点一个想听懂的词（原地解释，不写盘）…"
+          placeholder={copy.placeholder}
           value={termQuery}
           disabled={readOnly || busy}
           onChange={(event) => setTermQuery(event.target.value)}
@@ -104,7 +107,7 @@ export function WaitWhatInlineBox({
           disabled={readOnly || busy || !termQuery.trim()}
           onClick={() => void handleAskTerm()}
         >
-          {busy ? '解释中…' : '解释'}
+          {busy ? copy.busyBtn : copy.submitBtn}
         </button>
       </div>
     </section>

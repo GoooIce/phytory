@@ -87,3 +87,45 @@ export function resolveSemanticEdgeRole(
   if (lineage.driftImpactEdgeIds.has(edgeId)) return 'drift-impact';
   return null;
 }
+
+export type LineageHudMode = 'inactive' | 'no-selection' | 'no-links' | 'linked';
+
+export interface LineageHudState {
+  mode: LineageHudMode;
+  shouldDimGraph: boolean;
+  visibleLinkedCount: number;
+}
+
+/**
+ * Determine whether active lineage inspection should dim unrelated nodes or surface a
+ * lightweight empty-link notice instead of blanketing the viewport in dim opacity (ADR-0030 F9).
+ */
+export function resolveLineageHudState(input: {
+  lineageActive: boolean;
+  selectedId: string | null;
+  lineage: SemanticLineagePath | null;
+  nodes: readonly WorkbenchNode[];
+}): LineageHudState {
+  if (!input.lineageActive) {
+    return { mode: 'inactive', shouldDimGraph: false, visibleLinkedCount: 0 };
+  }
+  if (!input.selectedId || !input.lineage) {
+    return { mode: 'no-selection', shouldDimGraph: false, visibleLinkedCount: 0 };
+  }
+  const visibleNodeIds = new Set<string>();
+  for (const node of input.nodes) {
+    if (node.data.archived || node.data.sessionCopyRemoved === true) continue;
+    const view = node.data.canvasResearchView as { hidden?: boolean } | undefined;
+    if (view?.hidden === true) continue;
+    visibleNodeIds.add(node.id);
+  }
+  let visibleLinkedCount = 0;
+  for (const nodeId of input.lineage.nodeIds) {
+    if (nodeId === input.lineage.focalNodeId) continue;
+    if (visibleNodeIds.has(nodeId)) visibleLinkedCount += 1;
+  }
+  if (visibleLinkedCount === 0) {
+    return { mode: 'no-links', shouldDimGraph: false, visibleLinkedCount: 0 };
+  }
+  return { mode: 'linked', shouldDimGraph: true, visibleLinkedCount };
+}

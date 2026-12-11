@@ -228,6 +228,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
       '在原生宿主对话打开',
       '关闭',
       '完整内容',
+      '复制回答',
       '定位源头',
       '查看重跑节点',
       '阅读器打开',
@@ -1789,9 +1790,9 @@ test('ThoughtNodeCard turnsAhead/excerpt/questions, FrameNodeCard effort/spec re
 
   try {
     const out = harness.exports.runIteration2Probes();
-    // Writable baseline sanity
+    // Writable baseline sanity (ADR-0030: answer excerpt lives in drawer & fullscreen modal, not dynamically injected on ThoughtNodeCard face)
     assert.match(out.cards.writable.thoughtSentHtml, /data-request-import=""/);
-    assert.match(out.cards.writable.thoughtCompletedHtml, /data-research-answer-excerpt=""/);
+    assert.doesNotMatch(out.cards.writable.thoughtCompletedHtml, /data-research-answer-excerpt|摘录回答原文/);
     assert.match(out.cards.writable.thoughtCompletedHtml, /摘整张图/);
     assert.match(out.cards.writable.thoughtFullscreenAnswerHtml, /data-research-answer-excerpt=""/);
     assert.match(out.cards.writable.questionsHtml, /data-research-canvas-question-key="q-iter2"/);
@@ -3033,7 +3034,7 @@ test('CanvasQuickSearch and CanvasImportDialog enforce readOnly, recordPresentat
     for (const mode of CANVAS_LOCK_MODES) {
       assert.equal(out.importDialogHtmls[mode], '', `${mode}: CanvasImportDialog must render empty`);
     }
-    assert.deepEqual(out.quickSearchWritableIds, ['cmd:new', 'cmd:import', 'cmd:layout', 'cmd:fit']);
+    assert.deepEqual(out.quickSearchWritableIds, ['cmd:new', 'cmd:note', 'cmd:frame', 'cmd:import', 'cmd:layout', 'cmd:fit']);
     assert.deepEqual(out.quickSearchBlockedIds, ['cmd:fit']);
   } finally {
     await harness.dispose();

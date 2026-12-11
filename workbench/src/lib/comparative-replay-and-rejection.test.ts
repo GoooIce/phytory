@@ -590,7 +590,8 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
     assert.equal(out.htmlRejectedWorkCard.includes('data-node-tier="work"'), true);
     assert.equal(out.htmlRejectedWorkCard.includes('is-rejected-exploration'), true);
     assert.equal(out.htmlRejectedWorkCard.includes('data-node-rejected="true"'), true);
-    assert.equal(out.htmlRejectedWorkCard.includes('data-rejected-exploration-badge'), true);
+    assert.equal(out.htmlRejectedWorkCard.includes('data-rejected-exploration-reason'), true);
+    assert.equal(out.htmlRejectedWorkCard.includes('data-rejected-exploration-badge'), false, 'expanded work tier must not duplicate rejected pill above inline reason banner');
     assert.equal(out.htmlRejectedWorkCard.includes('探索否定'), true);
     assert.equal(out.htmlRejectedWorkCard.includes('未控制批次变量'), true);
 

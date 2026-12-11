@@ -20,10 +20,8 @@ import {
 import {
   emitOpenDrawer,
   useHostModelCatalog,
-  useHostPresets,
 } from '../lib/host-environment-port.ts';
 import {
-  localizePresetLabel,
   localizeReasoningEffortLabel,
   localizeReasoningEffortOption,
   reconcileReasoningEffort,
@@ -36,17 +34,16 @@ import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { OverviewCardShell } from './nodes/OverviewCardShell.tsx';
 import { overviewCardSummary } from '../lib/canvas-card-layout.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { useCanvasTopology, useNodeLineageState } from './CanvasSemanticContexts.tsx';
 
 function DraftRetryChannelStrip({
   nodeId,
-  dshPreset,
   dshModel,
   dshReasoningEffort,
   readOnly: readOnlyProp,
 }: {
   nodeId: string;
-  dshPreset?: string;
   dshModel?: string;
   dshReasoningEffort?: string;
   readOnly?: boolean;
@@ -54,17 +51,15 @@ function DraftRetryChannelStrip({
   const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const archived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || archived);
-  const agentPreset = useWorkbench(state => state.agentPreset);
   const agentModel = useWorkbench(state => state.agentModel);
   const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
   const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale);
   const updateNodeData = useWorkbench(state => state.updateNodeData);
-  const presets = useHostPresets(locale, undefined, { enabled: !readOnly });
   const catalog = useHostModelCatalog(undefined, { enabled: !readOnly }).catalog;
 
   if (readOnly) return null;
 
-  const currentPreset = dshPreset ?? agentPreset;
   const currentModel = dshModel ? toCanvasModelId(dshModel) : toCanvasModelId(agentModel);
   const currentEffort = dshReasoningEffort !== undefined ? dshReasoningEffort : agentReasoningEffort;
   const resolvedModel = resolveModelCatalogEntry(currentModel, catalog);
@@ -80,27 +75,10 @@ function DraftRetryChannelStrip({
 
   return (
     <div className="wb-draft-retry-channel nodrag nopan" data-draft-retry-channel-strip={nodeId}>
-      <span className="wb-draft-retry-channel-label">重试通道</span>
-      {presets.length >= 2 ? (
-        <select
-          className="wb-draft-retry-select"
-          aria-label="重试模式"
-          data-draft-retry-preset-select=""
-          value={currentPreset}
-          onChange={event => {
-            const next = event.target.value;
-            updateNodeData(nodeId, { dshPreset: next === agentPreset ? undefined : next }, true);
-          }}
-        >
-          {presets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          {!presets.some(item => item.id === currentPreset) ? (
-            <option value={currentPreset}>{localizePresetLabel(currentPreset, undefined, locale)}</option>
-          ) : null}
-        </select>
-      ) : null}
+      <span className="wb-draft-retry-channel-label">{copy.draft.retryChannel}</span>
       <select
         className="wb-draft-retry-select"
-        aria-label="重试模型"
+        aria-label={copy.draft.retryModelAria}
         data-draft-retry-model-select=""
         value={currentModel}
         onChange={event => {
@@ -116,22 +94,22 @@ function DraftRetryChannelStrip({
         {catalog.models.map(item => (
           <option key={item.id} value={item.id}>
             {item.id === 'harness/agent' && hostDefaultLabel
-              ? `宿主默认模型（${hostDefaultLabel}）`
-              : (item.name || item.id)}
+              ? copy.contextMenu.hostDefaultModel(hostDefaultLabel)
+              : (item.name || shortModelDisplayName(item.id, locale))}
           </option>
         ))}
         {!catalog.models.some(item => item.id === currentModel) ? (
           <option value={currentModel}>
             {currentModel === 'harness/agent'
-              ? (hostDefaultLabel ? `宿主默认模型（${hostDefaultLabel}）` : '宿主默认模型')
-              : currentModel}
+              ? copy.contextMenu.hostDefaultModel(hostDefaultLabel || undefined)
+              : shortModelDisplayName(currentModel, locale)}
           </option>
         ) : null}
       </select>
       {resolvedModel.supportsReasoning ? (
         <select
           className="wb-draft-retry-select"
-          aria-label="重试推理强度"
+          aria-label={copy.draft.retryEffortAria}
           data-draft-retry-effort-select=""
           value={reconciledEffort}
           onChange={event => {
@@ -143,12 +121,12 @@ function DraftRetryChannelStrip({
         >
           <option value="">
             {resolvedModel.defaultEffort
-              ? `默认（${localizeReasoningEffortLabel(
+              ? copy.draft.effortDefault(localizeReasoningEffortLabel(
                 resolvedModel.defaultEffort,
                 resolvedModel.efforts.find(item => item.id === resolvedModel.defaultEffort)?.name,
                 locale,
-              )}）`
-              : '模型默认'}
+              ))
+              : copy.draft.effortDefault()}
           </option>
           {localizedEfforts.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
         </select>
@@ -163,7 +141,7 @@ function DraftRetryChannelStrip({
           dshOverridePrompt: undefined,
         }, false)}
       >
-        恢复默认
+        {copy.draft.resetDefault}
       </button>
     </div>
   );
@@ -194,6 +172,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const agentPreset = useWorkbench(state => state.agentPreset);
   const agentReasoningEffort = useWorkbench(state => state.agentReasoningEffort);
   const locale = useWorkbench(state => state.locale);
+  const copy = getCanvasCopy(locale).draft;
   const draftForms = useDomainDraftForms();
   const activePreset = data.dshPreset ?? agentPreset;
   const { isOverridden, label: overrideLabel } = getNodeChannelOverride(
@@ -218,9 +197,21 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         sourceIds: usedSourceIds,
         nodes,
         snapshot: sendSnapshot?.version === 1 ? sendSnapshot.materials : undefined,
+        locale,
       })
     : null;
   const { primaryParentId: parentId, effectivePassMode } = resolveDraftPassModeState(draft, nodes);
+  const isFollowUpDraft = Boolean(
+    parentId
+    || draft.branchParentNodeId
+    || draft.sourceNodeIds.length > 0
+    || draft.intent === 'branch'
+    || draft.intent === 'continue'
+    || draft.intent === 'fan-in',
+  );
+  const draftHeaderLabel = inlineDraft
+    ? (isFollowUpDraft ? copy.followUpDraft : copy.newConversation)
+    : null;
   const hasHistory = effectivePassMode === 'session-carry';
   const nextSourceIds = hasHistory && parentId
     ? draft.sourceNodeIds.filter(sourceId => sourceId !== parentId)
@@ -232,10 +223,11 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         nodes,
         hasHistory,
         ...(effectivePassMode ? { contextPassMode: effectivePassMode } : {}),
+        locale,
       })
     : null;
 
-  const draftPreview = (draft.branchDraftText ?? '').trim() || title || '待发送草稿';
+  const draftPreview = (draft.branchDraftText ?? '').trim() || title || copy.untitledDraft;
   const draftInspection = !sent && !identityMismatch && projectId
     ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges: [...topology.edges] })
     : null;
@@ -267,7 +259,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       data-lineage-focal={lineageState.focal ? 'true' : undefined}
       role="group"
       tabIndex={0}
-      aria-label={`对话节点：${verification?.label ?? title}`}
+      aria-label={copy.cardAria(verification?.label ?? title)}
       aria-current={selected ? 'true' : undefined}
       onClick={() => useWorkbench.getState().select(id)}
       onDoubleClick={(event) => {
@@ -289,9 +281,9 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           title={overviewTitle}
           summary={overviewSummary}
           status={sent ? 'running' : isQueued ? 'waiting' : isDispatching ? 'pending' : 'draft'}
-          statusLabel={sent ? '已发送' : isQueued ? '排队等待中' : isDispatching ? '发送中' : upstreamStale ? '上游已更新' : '草稿'}
+          statusLabel={sent ? copy.sent : isQueued ? copy.queued : isDispatching ? copy.sending : upstreamStale ? copy.upstreamUpdated : copy.draftStatus}
           trailing={data.replayOf ? (
-            <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span>
+            <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>{copy.replayBadge}</span>
           ) : undefined}
         />
       ) : (
@@ -300,12 +292,20 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         <span className="wb-node-mark" data-tone={isScientificPreset(activePreset) ? 'research' : 'note'} aria-hidden="true">
           <Icon name="draft" size={16} />
         </span>
-        {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>对照重跑</span> : null}
+        {draftHeaderLabel ? (
+          <span
+            className="wb-draft-head-label"
+            data-draft-head-label={isFollowUpDraft ? 'follow-up' : 'new'}
+          >
+            {draftHeaderLabel}
+          </span>
+        ) : null}
+        {data.replayOf ? <span className="wb-pill wb-pill--replay" data-comparative-replay-badge={data.replayOf}>{copy.replayBadge}</span> : null}
         {isOverridden && overrideLabel ? <span className="wb-node-override-badge" data-node-override-badge="">{overrideLabel}</span> : null}
-        {sent ? <span className="wb-dsh-status-pill is-running">已发送</span> : null}
-        {isQueued ? <span className="wb-dsh-status-pill is-queued" data-queued-status-pill="">排队等待中</span> : null}
-        {isDispatching ? <span className="wb-dsh-status-pill is-running">发送中</span> : null}
-        {!sent && !sending && upstreamStale ? <span className="wb-pill wb-pill--stale" data-draft-upstream-stale-badge="">上游已更新</span> : null}
+        {sent ? <span className="wb-dsh-status-pill is-running">{copy.sent}</span> : null}
+        {isQueued ? <span className="wb-dsh-status-pill is-queued" data-queued-status-pill="">{copy.queued}</span> : null}
+        {isDispatching ? <span className="wb-dsh-status-pill is-running">{copy.sending}</span> : null}
+        {!sent && !sending && upstreamStale ? <span className="wb-pill wb-pill--stale" data-draft-upstream-stale-badge="">{copy.upstreamUpdated}</span> : null}
         <span className="wb-spacer" />
         {sent ? (
           <button
@@ -318,15 +318,15 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
               emitOpenDrawer({ nodeId: id, tab: 'execution' });
             }}
           >
-            详情
+            {copy.details}
           </button>
         ) : null}
         {!readOnly && !sent && !sending ? (
           <button
             type="button"
             className="wb-icon-btn wb-icon-btn--danger nodrag nopan"
-            aria-label="移除未发送卡片"
-            title="移除未发送卡片"
+            aria-label={copy.removeDraft}
+            title={copy.removeDraft}
             onClick={event => {
               event.stopPropagation();
               if (readOnly) return;
@@ -342,7 +342,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         {!inlineDraft ? <p data-canvas-draft-goal="">{title}</p> : null}
         {!inlineDraft && upstreamStale && !isQueued ? (
           <p className="wb-draft-upstream-hint" role="status" data-draft-upstream-stale={id}>
-            上游已更新：打开执行详情点击「同步最新上下文并发送」将自动刷新上下文并保留问题正文。
+            {copy.upstreamStaleHint}
           </p>
         ) : null}
         {!inlineDraft && revertReason ? (
@@ -353,7 +353,6 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
         {data.dshOverridePrompt && !sent && !sending && !readOnly ? (
           <DraftRetryChannelStrip
             nodeId={id}
-            dshPreset={data.dshPreset}
             dshModel={data.dshModel}
             dshReasoningEffort={data.dshReasoningEffort}
             readOnly={readOnly}
@@ -396,7 +395,14 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
           <p className="wb-context-caption contextCaption" data-context-anchor="used">{usedSummary.caption}</p>
         ) : null}
         {nextSummary ? (
-          <p className="wb-context-caption contextCaption refDrop" data-context-anchor="next">{nextSummary.caption}</p>
+          <p
+            className={`wb-context-caption contextCaption refDrop${nextSummary.total === 0 && !hasHistory ? ' wb-context-caption--drop-empty' : ''}`}
+            data-context-anchor="next"
+            data-context-drop-empty={nextSummary.total === 0 && !hasHistory ? 'true' : undefined}
+          >
+            {nextSummary.total === 0 && !hasHistory ? <Icon name="link" size={12} className="wb-context-drop-icon" /> : null}
+            <span>{nextSummary.caption}</span>
+          </p>
         ) : null}
         <FrozenTableCitationsView value={data.researchSendSnapshot} />
         <ResearchSubmissionSnapshotView value={data.researchSendSnapshot} />

@@ -30,13 +30,17 @@ import {
 } from '../lib/academic/contracts.ts';
 import {
   ALL_REVIEW_DIMENSIONS,
-  REVIEW_DIMENSION_META,
   compilePeerReviewRevisionPrompt,
   compilePerspectiveForkPrompt,
   paperReviewStateKey,
   resolveRevisionBaseline,
   type RevisionBaseline,
 } from '../lib/academic/revision-invariance.ts';
+import {
+  getAcademicSpecialtyCopy,
+  localizeReviewDimension,
+  localizeReviewScope,
+} from '../lib/canvas-specialty-i18n.ts';
 import { ArtifactPathChips } from './ArtifactPathChips.tsx';
 import { InvalidAcademicCard, type AcademicCardVariant } from './LiteratureAuditCard.tsx';
 
@@ -48,16 +52,11 @@ const SEVERITY_META: Record<ReviewSeverity, { label: string; className: string }
   polish: { label: 'Polish', className: 'is-polish' },
 };
 
-const DECISION_BUTTONS: ReadonlyArray<{ state: Exclude<ReviewDecisionState, 'pending'>; label: string }> = [
-  { state: 'accept', label: '采纳' },
-  { state: 'partial', label: '部分采纳' },
-  { state: 'reject', label: '驳回' },
+const DECISION_STATES: readonly Exclude<ReviewDecisionState, 'pending'>[] = [
+  'accept',
+  'partial',
+  'reject',
 ];
-
-function scopeLabel(scope: PaperReviewPayload['review_scope']): string {
-  if (scope === 'four_dimension') return '四维全量审稿';
-  return `单视角深审 · ${REVIEW_DIMENSION_META[scope].label}`;
-}
 
 export interface PeerReviewChecklistCardProps {
   nodeId: string;
@@ -80,6 +79,7 @@ export function PeerReviewChecklistCard({
   onOpenDrawer,
   onOpenFullscreen,
 }: PeerReviewChecklistCardProps) {
+  const locale = useWorkbench(state => state.locale);
   const validation = useMemo(
     () => externalValidation ?? validatePaperReview(payload),
     [externalValidation, payload],
@@ -88,7 +88,7 @@ export function PeerReviewChecklistCard({
   if (!validation.ok) {
     return (
       <InvalidAcademicCard
-        title={validation.rawDraftPath ? `审稿清单卡校验失败：${validation.rawDraftPath}` : '审稿清单卡校验失败'}
+        title={getAcademicSpecialtyCopy(locale).invalid.reviewTitle(validation.rawDraftPath)}
         errors={validation.errors}
         rawPayload={payload}
         compact={variant === 'compact'}
@@ -126,6 +126,8 @@ function ValidatedPeerReviewChecklistCard({
   onOpenDrawer?: () => void;
   onOpenFullscreen?: () => void;
 }) {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getAcademicSpecialtyCopy(locale).review;
   const stateKey = paperReviewStateKey(review, reviewIndex);
   const persistedMap = useWorkbench(
     state => state.nodes.find(node => node.id === nodeId)?.data.paperReviewState?.[stateKey],
@@ -224,7 +226,7 @@ function ValidatedPeerReviewChecklistCard({
         false,
       );
       setShowCompactForkBar(false);
-      notify('success', `已创建「${REVIEW_DIMENSION_META[dimension].label}」视角分叉深审节点（sessions.fork）`);
+      notify('success', copy.notifyForked(localizeReviewDimension(dimension, locale).label));
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
     }
@@ -293,7 +295,7 @@ function ValidatedPeerReviewChecklistCard({
         },
         false,
       );
-      notify('success', `已按 ${decisionCounts.total} 条勾选决策向右创建修订节点`);
+      notify('success', copy.notifyRevisionCreated(decisionCounts.total));
     } catch (caught) {
       notify('error', caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -302,6 +304,7 @@ function ValidatedPeerReviewChecklistCard({
   };
 
   const compact = variant === 'compact';
+  const summaryParts = copy.decisionSummary(decisionCounts, review.items.length);
 
   return (
     <article
@@ -311,8 +314,8 @@ function ValidatedPeerReviewChecklistCard({
       onClick={event => event.stopPropagation()}
     >
       <div className="wb-rev-readonly-banner" data-review-readonly-badge="" role="note">
-        <span>只读审稿 · 未改原稿</span>
-        <span className="wb-rev-scope-tag">{scopeLabel(review.review_scope)}</span>
+        <span>{copy.readOnlyBanner}</span>
+        <span className="wb-rev-scope-tag">{localizeReviewScope(review.review_scope, locale)}</span>
       </div>
 
       <header className="wb-rev-head">
@@ -320,7 +323,7 @@ function ValidatedPeerReviewChecklistCard({
           <strong className="wb-rev-draft-path" title={review.draft_path}>@{review.draft_path}</strong>
           {review.audit_source_path ? (
             <span className="wb-rev-audit-path" title={review.audit_source_path}>
-              审计源：@{review.audit_source_path}
+              {copy.auditSourcePrefix}@{review.audit_source_path}
             </span>
           ) : null}
         </div>
@@ -334,7 +337,7 @@ function ValidatedPeerReviewChecklistCard({
               onOpenFullscreen();
             }}
           >
-            放大
+            {copy.expandFullscreen}
           </button>
         ) : null}
       </header>
@@ -353,7 +356,7 @@ function ValidatedPeerReviewChecklistCard({
           className={`wb-rev-count-pill${claimBoundaryCount > 0 ? ' is-claim-warn' : ''}`}
           data-review-claim-boundary-count={claimBoundaryCount}
         >
-          主张边界告警 <strong>{claimBoundaryCount}</strong>
+          {copy.claimBoundaryLabel} <strong>{claimBoundaryCount}</strong>
         </span>
       </div>
 
@@ -369,7 +372,7 @@ function ValidatedPeerReviewChecklistCard({
                   <div className="wb-rev-compact-meta">
                     <span className="wb-rev-location">{item.location}</span>
                     {item.claim_boundary_flag ? (
-                      <span className="wb-rev-boundary-tag">边界</span>
+                      <span className="wb-rev-boundary-tag">{copy.boundaryShortTag}</span>
                     ) : null}
                   </div>
                   <span className="wb-rev-item-issue">{item.issue}</span>
@@ -378,7 +381,7 @@ function ValidatedPeerReviewChecklistCard({
             ))}
           </ul>
           {review.items.length > 3 ? (
-            <div className="wb-rev-more-hint">共 {review.items.length} 条审稿意见（展开抽屉逐条决策）</div>
+            <div className="wb-rev-more-hint">{copy.moreItemsHint(review.items.length)}</div>
           ) : null}
 
           <div className="wb-rev-compact-actions">
@@ -392,7 +395,7 @@ function ValidatedPeerReviewChecklistCard({
                   onOpenDrawer();
                 }}
               >
-                展开审稿清单抽屉
+                {copy.openDrawerBtn}
               </button>
             ) : null}
             <button
@@ -405,13 +408,13 @@ function ValidatedPeerReviewChecklistCard({
                 setShowCompactForkBar(prev => !prev);
               }}
             >
-              按视角分叉深审
+              {copy.quickForkBtn}
             </button>
           </div>
 
           {showCompactForkBar ? (
             <div className="wb-rev-fork-bar is-compact" data-review-fork-bar="">
-              <span className="wb-rev-fork-label">选择单视角分叉（sessions.fork）：</span>
+              <span className="wb-rev-fork-label">{copy.compactForkLabel}</span>
               <div className="wb-rev-fork-btns">
                 {ALL_REVIEW_DIMENSIONS.map(dim => (
                   <button
@@ -425,7 +428,7 @@ function ValidatedPeerReviewChecklistCard({
                       handlePerspectiveFork(dim);
                     }}
                   >
-                    {REVIEW_DIMENSION_META[dim].shortLabel}
+                    {localizeReviewDimension(dim, locale).shortLabel}
                   </button>
                 ))}
               </div>
@@ -436,34 +439,37 @@ function ValidatedPeerReviewChecklistCard({
         </>
       ) : (
         <>
-          <section className="wb-rev-fork-bar" data-review-fork-bar="" aria-label="按视角分叉深审">
-            <div className="wb-rev-fork-label">按视角分叉深审（原生 sessions.fork 独立分支）：</div>
+          <section className="wb-rev-fork-bar" data-review-fork-bar="" aria-label={copy.drawerForkAria}>
+            <div className="wb-rev-fork-label">{copy.drawerForkLabel}</div>
             <div className="wb-rev-fork-btns">
-              {ALL_REVIEW_DIMENSIONS.map(dim => (
-                <button
-                  key={dim}
-                  type="button"
-                  className="wb-toolbar-btn"
-                  data-review-fork-dimension={dim}
-                  disabled={readOnly}
-                  title={REVIEW_DIMENSION_META[dim].description}
-                  onClick={() => handlePerspectiveFork(dim)}
-                >
-                  {REVIEW_DIMENSION_META[dim].shortLabel}
-                </button>
-              ))}
+              {ALL_REVIEW_DIMENSIONS.map(dim => {
+                const dimMeta = localizeReviewDimension(dim, locale);
+                return (
+                  <button
+                    key={dim}
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-review-fork-dimension={dim}
+                    disabled={readOnly}
+                    title={dimMeta.description}
+                    onClick={() => handlePerspectiveFork(dim)}
+                  >
+                    {dimMeta.shortLabel}
+                  </button>
+                );
+              })}
             </div>
           </section>
 
           <div className="wb-rev-filters" data-review-filters="">
-            <div className="wb-lit-filter-pills" role="group" aria-label="按审稿维度筛选">
+            <div className="wb-lit-filter-pills" role="group" aria-label={copy.filterDimensionAria}>
               <button
                 type="button"
                 className={`wb-lit-filter-pill${dimensionFilter === 'all' ? ' is-active' : ''}`}
                 data-review-filter-dimension="all"
                 onClick={() => setDimensionFilter('all')}
               >
-                全部维度 ({review.items.length})
+                {copy.filterAllDimensions(review.items.length)}
               </button>
               {ALL_REVIEW_DIMENSIONS.map(dim => {
                 const count = review.items.filter(item => item.dimension === dim).length;
@@ -475,19 +481,19 @@ function ValidatedPeerReviewChecklistCard({
                     data-review-filter-dimension={dim}
                     onClick={() => setDimensionFilter(dim)}
                   >
-                    {REVIEW_DIMENSION_META[dim].shortLabel} ({count})
+                    {localizeReviewDimension(dim, locale).shortLabel} ({count})
                   </button>
                 );
               })}
             </div>
-            <div className="wb-lit-filter-pills" role="group" aria-label="按严重度筛选">
+            <div className="wb-lit-filter-pills" role="group" aria-label={copy.filterSeverityAria}>
               <button
                 type="button"
                 className={`wb-lit-filter-pill${severityFilter === 'all' ? ' is-active' : ''}`}
                 data-review-filter-severity="all"
                 onClick={() => setSeverityFilter('all')}
               >
-                全部严重度
+                {copy.filterAllSeverities}
               </button>
               {ALL_SEVERITIES.map(sev => (
                 <button
@@ -505,7 +511,7 @@ function ValidatedPeerReviewChecklistCard({
 
           <ul className="wb-rev-items" data-review-items="">
             {filteredItems.length === 0 ? (
-              <li className="wb-lit-empty">当前筛选条件下无匹配审稿条目。</li>
+              <li className="wb-lit-empty">{copy.emptyFiltered}</li>
             ) : filteredItems.map(item => {
               const entry = decisionsById[item.id];
               const decision: ReviewDecisionState = entry?.decision ?? 'pending';
@@ -523,10 +529,10 @@ function ValidatedPeerReviewChecklistCard({
                     <span className={`wb-rev-sev-badge ${SEVERITY_META[item.severity].className}`}>
                       {SEVERITY_META[item.severity].label}
                     </span>
-                    <span className="wb-ac-meta-pill">{REVIEW_DIMENSION_META[item.dimension].shortLabel}</span>
+                    <span className="wb-ac-meta-pill">{localizeReviewDimension(item.dimension, locale).shortLabel}</span>
                     {item.claim_boundary_flag ? (
                       <span className="wb-rev-boundary-tag" data-review-claim-flag={item.id}>
-                        主张边界告警
+                        {copy.claimBoundaryLabel}
                       </span>
                     ) : null}
                     <span className="wb-rev-location">{item.location}</span>
@@ -534,23 +540,23 @@ function ValidatedPeerReviewChecklistCard({
 
                   <p className="wb-rev-item-issue">{item.issue}</p>
                   <p className="wb-rev-item-suggestion">
-                    <strong>建议：</strong>{item.suggestion}
+                    <strong>{copy.suggestionPrefix}</strong>{item.suggestion}
                   </p>
 
-                  <div className="wb-rev-decision-row" role="group" aria-label={`条目 ${item.id} 决策`}>
-                    {DECISION_BUTTONS.map(btn => {
-                      const active = decision === btn.state;
+                  <div className="wb-rev-decision-row" role="group" aria-label={copy.decisionGroupAria(item.id)}>
+                    {DECISION_STATES.map(state => {
+                      const active = decision === state;
                       return (
                         <button
-                          key={btn.state}
+                          key={state}
                           type="button"
-                          className={`wb-rev-decision-btn is-${btn.state}${active ? ' is-active' : ''}`}
-                          data-review-decision-btn={btn.state}
+                          className={`wb-rev-decision-btn is-${state}${active ? ' is-active' : ''}`}
+                          data-review-decision-btn={state}
                           aria-pressed={active}
                           disabled={readOnly}
-                          onClick={() => handleSetDecision(item, btn.state)}
+                          onClick={() => handleSetDecision(item, state)}
                         >
-                          {btn.label}
+                          {copy.decisions[state]}
                         </button>
                       );
                     })}
@@ -565,8 +571,8 @@ function ValidatedPeerReviewChecklistCard({
                       value={entry?.note ?? ''}
                       placeholder={
                         decision === 'partial'
-                          ? '填写部分采纳批注（修订范围说明）…'
-                          : '填写驳回理由（将写入修改对照表）…'
+                          ? copy.partialNotePlaceholder
+                          : copy.rejectNotePlaceholder
                       }
                       onChange={event => handleNoteChange(item, event.target.value)}
                     />
@@ -578,8 +584,7 @@ function ValidatedPeerReviewChecklistCard({
 
           <footer className="wb-rev-action-bar" data-review-action-bar="">
             <div className="wb-rev-decision-summary" data-review-decision-summary="">
-              已决策 <strong>{decisionCounts.total}</strong> / {review.items.length} 条
-              （采纳 {decisionCounts.accept} · 部分采纳 {decisionCounts.partial} · 驳回 {decisionCounts.reject}）
+              {summaryParts.prefix}<strong>{decisionCounts.total}</strong>{summaryParts.mid}
             </div>
             <button
               type="button"
@@ -588,7 +593,7 @@ function ValidatedPeerReviewChecklistCard({
               disabled={readOnly || creatingRevision || decisionCounts.total === 0}
               onClick={() => void handleCreateRevisionNode()}
             >
-              {creatingRevision ? '正在读取草稿基线…' : '按勾选决策向右建修订节点'}
+              {creatingRevision ? copy.creatingRevision : copy.createRevisionBtn}
             </button>
             <ArtifactPathChips sourceNodeId={nodeId} artifacts={review.artifacts} variant="drawer" readOnly={readOnly} />
           </footer>

@@ -11,6 +11,10 @@
 import { useMemo } from 'react';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { parseRevisionInvarianceCheck } from '../lib/academic/revision-invariance.ts';
+import {
+  formatRevisionInvarianceSummary,
+  getAcademicSpecialtyCopy,
+} from '../lib/canvas-specialty-i18n.ts';
 import type { AcademicCardVariant } from './LiteratureAuditCard.tsx';
 
 export function RevisionInvarianceBanner({
@@ -24,6 +28,8 @@ export function RevisionInvarianceBanner({
   variant?: AcademicCardVariant;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getAcademicSpecialtyCopy(locale).invariance;
   const parsed = useMemo(() => parseRevisionInvarianceCheck(check), [check]);
   const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const archived = useWorkbench(state => Boolean(state.nodes.find(n => n.id === nodeId)?.data.archived));
@@ -40,8 +46,8 @@ export function RevisionInvarianceBanner({
         role="status"
         onClick={event => event.stopPropagation()}
       >
-        <span className="wb-inv-badge wb-inv-badge--ok">事实不变性通过</span>
-        <span className="wb-inv-text">修订前后数字、DOI 与审计字段无变动</span>
+        <span className="wb-inv-badge wb-inv-badge--ok">{copy.okBadge}</span>
+        <span className="wb-inv-text">{copy.okText}</span>
       </div>
     );
   }
@@ -57,7 +63,7 @@ export function RevisionInvarianceBanner({
         acknowledged: true,
       },
     });
-    notify('success', '已记录人工核对确认差异');
+    notify('success', copy.ackNotify);
   };
 
   return (
@@ -70,19 +76,19 @@ export function RevisionInvarianceBanner({
     >
       <div className="wb-inv-head">
         <span className={`wb-inv-badge ${acknowledged ? 'wb-inv-badge--ack' : 'wb-inv-badge--diff'}`}>
-          {acknowledged ? '差异已人工确认' : '事实差异告警'}
+          {acknowledged ? copy.ackBadge : copy.diffBadge}
         </span>
-        <span className="wb-inv-summary">{parsed.summary}</span>
+        <span className="wb-inv-summary">{formatRevisionInvarianceSummary(parsed, locale)}</span>
       </div>
 
       <div className="wb-inv-details">
         {parsed.changedAuditFields.length > 0 ? (
           <div className="wb-inv-group" data-inv-audit-diffs="">
-            <strong>审计字段变动：</strong>
+            <strong>{copy.auditFieldsHeading}</strong>
             <ul className="wb-inv-list">
               {parsed.changedAuditFields.map(diff => (
                 <li key={diff.field}>
-                  <code>{diff.field}</code>: <code>{diff.before ?? '（无）'}</code> → <code>{diff.after ?? '（已删）'}</code>
+                  <code>{diff.field}</code>: <code>{diff.before ?? copy.valueNone}</code> → <code>{diff.after ?? copy.valueRemoved}</code>
                 </li>
               ))}
             </ul>
@@ -91,7 +97,7 @@ export function RevisionInvarianceBanner({
 
         {parsed.changedDois.length > 0 ? (
           <div className="wb-inv-group" data-inv-doi-diffs="">
-            <strong>DOI 变动：</strong>
+            <strong>{copy.doiHeading}</strong>
             <ul className="wb-inv-list">
               {parsed.changedDois.slice(0, compact ? 4 : 20).map(diff => (
                 <li key={`${diff.status}:${diff.doi}`}>
@@ -105,7 +111,7 @@ export function RevisionInvarianceBanner({
 
         {parsed.changedNumbers.length > 0 ? (
           <div className="wb-inv-group" data-inv-number-diffs="">
-            <strong>数字 / 统计值变动：</strong>
+            <strong>{copy.numbersHeading}</strong>
             <div className="wb-inv-token-chips">
               {parsed.changedNumbers.slice(0, compact ? 6 : 30).map(diff => (
                 <span key={diff.token} className="wb-inv-token-chip">
@@ -113,7 +119,7 @@ export function RevisionInvarianceBanner({
                 </span>
               ))}
               {compact && parsed.changedNumbers.length > 6 ? (
-                <span className="wb-inv-more">+{parsed.changedNumbers.length - 6} 项</span>
+                <span className="wb-inv-more">{copy.moreCount(parsed.changedNumbers.length - 6)}</span>
               ) : null}
             </div>
           </div>
@@ -131,7 +137,7 @@ export function RevisionInvarianceBanner({
             handleAcknowledge();
           }}
         >
-          已人工核对确认差异
+          {copy.ackBtn}
         </button>
       </div>
     </section>

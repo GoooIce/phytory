@@ -319,8 +319,15 @@ export function freezeTableCitation(
   };
 }
 
-export function formatFrozenColumnLabels(citation: Pick<FrozenTableCitation, 'header' | 'fieldPositions'>): string[] {
-  return citation.header.map((col, idx) => `${col}（第 ${citation.fieldPositions[idx]} 列）`);
+export function formatFrozenColumnLabels(
+  citation: Pick<FrozenTableCitation, 'header' | 'fieldPositions'>,
+  locale: 'zh' | 'en' = 'zh',
+): string[] {
+  return citation.header.map((col, idx) => (
+    locale === 'en'
+      ? `${col} (col ${citation.fieldPositions[idx]})`
+      : `${col}（第 ${citation.fieldPositions[idx]} 列）`
+  ));
 }
 
 export function resolvePreviewSheetProfile(

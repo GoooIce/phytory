@@ -1011,7 +1011,7 @@ test('#F12: target sizes >= 24x24px, zero hardcoded smooth scrollIntoView, and I
   for (const rel of [
     'components/LocalRedactionGatePreview.tsx',
     'session/SessionChatPane.tsx',
-    'canvas/NodeContextMenu.tsx',
+    'canvas/NodeContextMenuPanels.tsx',
     'lib/composer-interaction-engine.ts',
     'canvas/CanvasQuickSearch.tsx',
     'canvas/nodes/FrameNodeCard.tsx',

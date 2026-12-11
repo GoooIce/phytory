@@ -1,18 +1,24 @@
+import { isFrameNode } from '../lib/graph.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { Icon } from './icons.tsx';
 
 export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
   const readOnly = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
+  const locale = useWorkbench((state) => state.locale);
   const selectedIds = useWorkbench((state) => state.selectedIds);
   const nodes = useWorkbench((state) => state.nodes);
   const alignNodes = useWorkbench((state) => state.alignNodes);
+  const wrapNodesInFrame = useWorkbench((state) => state.wrapNodesInFrame);
   const duplicateNodes = useWorkbench((state) => state.duplicateNodes);
   const setArchived = useWorkbench((state) => state.setArchived);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const clearSelection = useWorkbench((state) => state.clearSelection);
 
   if (readOnly || selectedIds.length < 2) return null;
+  const copy = getCanvasCopy(locale).selection;
   const selected = nodes.filter((node) => selectedIds.includes(node.id));
+  const nonFrameSelectedIds = selected.filter((node) => !isFrameNode(node)).map((node) => node.id);
   const tokens = selected.reduce((sum, node) => sum + node.data.tokenCount, 0);
 
   const button = (label: string, icon: Parameters<typeof Icon>[0]['name'], run: () => void, danger = false, dataAttr?: Record<string, string>) => (
@@ -36,26 +42,29 @@ export function SelectionToolbar({ onFanIn }: { onFanIn?: () => void }) {
     <div
       className="wb-selection-toolbar"
       role="toolbar"
-      aria-label="多选操作"
+      aria-label={copy.toolbarAria}
       data-selection-toolbar=""
       data-selection-count={selectedIds.length}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <span className="wb-selection-count">
-        已选 {selectedIds.length} 个节点
+        {copy.selectedCount(selectedIds.length)}
         <span className="wb-selection-tokens">{tokens} tok</span>
       </span>
       <span className="wb-toolbar-sep" aria-hidden="true" />
-      {onFanIn ? button('合并提问', 'spark', onFanIn, false, { 'data-selection-fan-in': '' }) : null}
-      {button('对齐', 'layout', () => alignNodes(selectedIds))}
-      {button('复制', 'copy', () => duplicateNodes(selectedIds))}
-      {button('归档', 'archive', () => setArchived(selectedIds, true))}
-      {button('删除', 'trash', () => deleteNodes(selectedIds), true)}
+      {onFanIn ? button(copy.fanIn, 'spark', onFanIn, false, { 'data-selection-fan-in': '' }) : null}
+      {nonFrameSelectedIds.length >= 2
+        ? button(copy.wrapFrame, 'frame', () => { wrapNodesInFrame(nonFrameSelectedIds); }, false, { 'data-selection-wrap-frame': '' })
+        : null}
+      {button(copy.align, 'layout', () => alignNodes(selectedIds))}
+      {button(copy.duplicate, 'copy', () => duplicateNodes(selectedIds))}
+      {button(copy.archive, 'archive', () => setArchived(selectedIds, true))}
+      {button(copy.delete, 'trash', () => deleteNodes(selectedIds), true)}
       <button
         type="button"
         className="wb-icon-btn"
-        title="清除选择"
-        aria-label="清除选择"
+        title={copy.clear}
+        aria-label={copy.clear}
         onClick={(event) => {
           event.stopPropagation();
           clearSelection();

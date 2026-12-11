@@ -81,6 +81,7 @@ export type MarkdownReaderViewProps = MaterialPreviewProps & {
 };
 
 export function MarkdownReaderView(props: MarkdownReaderViewProps) {
+  const en = useWorkbench((state) => state.locale === 'en');
   const { node, entry, readOnly: readOnlyProp, readerContext, initialChunkState } = props;
   const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
@@ -372,7 +373,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
       onKeyUp={handleCaptureSelection}
     >
       <div className="wb-reader-text-meta-bar">
-        <div className="wb-reader-mode-toggle" role="group" aria-label="Markdown 阅读模式" data-md-view-toggle="">
+        <div className="wb-reader-mode-toggle" role="group" aria-label={en ? 'Markdown view mode' : 'Markdown 阅读模式'} data-md-view-toggle="">
           <button
             type="button"
             className="wb-toolbar-btn"
@@ -383,7 +384,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
               handleSwitchMode('rendered');
             }}
           >
-            渲染
+            {en ? 'Rendered' : '渲染'}
           </button>
           <button
             type="button"
@@ -395,7 +396,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
               handleSwitchMode('source');
             }}
           >
-            源码
+            {en ? 'Source' : '源码'}
           </button>
         </div>
 
@@ -410,20 +411,24 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
               setOutlineOpen((prev) => !prev);
             }}
           >
-            大纲（<span className="wb-tabular">{outline.length}</span>）
+            {en ? (
+              <>Outline (<span className="wb-tabular">{outline.length}</span>)</>
+            ) : (
+              <>大纲（<span className="wb-tabular">{outline.length}</span>）</>
+            )}
           </button>
         ) : null}
 
         {typeof lineCount === 'number' && lineCount > 0 ? (
-          <span className="wb-source-chip wb-tabular">{lineCount} 行</span>
+          <span className="wb-source-chip wb-tabular">{en ? `${lineCount} lines` : `${lineCount} 行`}</span>
         ) : null}
         {encodingLabel ? (
-          <span className="wb-source-chip" data-reader-encoding={encodingLabel}>编码：{encodingLabel}</span>
+          <span className="wb-source-chip" data-reader-encoding={encodingLabel}>{en ? `Encoding: ${encodingLabel}` : `编码：${encodingLabel}`}</span>
         ) : null}
         {chunkState?.hasMoreBytes ? (
           <>
             <span className="wb-source-chip wb-tabular">
-              已加载 {formatByteSize(chunkState.bytesLoaded)} / {formatByteSize(chunkState.totalSize)}
+              {en ? 'Loaded ' : '已加载 '}{formatByteSize(chunkState.bytesLoaded)} / {formatByteSize(chunkState.totalSize)}
             </span>
             <button
               type="button"
@@ -435,7 +440,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
                 void handleLoadMoreChunk();
               }}
             >
-              {loadingMore ? '加载中…' : '加载下一段'}
+              {loadingMore ? (en ? 'Loading…' : '加载中…') : (en ? 'Load more' : '加载下一段')}
             </button>
           </>
         ) : null}
@@ -456,19 +461,21 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
               setSelectionCapture(null);
             }}
           >
-            生成资料摘录
+            {en ? 'Create excerpt' : '生成资料摘录'}
           </button>
         ) : null}
       </div>
 
       {showDriftFallbackNote ? (
         <div className="wb-reader-drift-inline-note" role="status" data-md-drift-fallback-note="">
-          当前文档已更新，正文未定位到原摘录匹配片段，可点击上方「回看原摘录快照」核对原文。
+          {en
+            ? 'This document changed and the excerpt could not be matched; use "View excerpt snapshot" above to inspect the original text.'
+            : '当前文档已更新，正文未定位到原摘录匹配片段，可点击上方「回看原摘录快照」核对原文。'}
         </div>
       ) : null}
 
       {outlineOpen && outline.length > 0 ? (
-        <nav className="wb-reader-md-outline" aria-label="Markdown 标题大纲" data-md-outline="">
+        <nav className="wb-reader-md-outline" aria-label={en ? 'Markdown outline' : 'Markdown 标题大纲'} data-md-outline="">
           <div className="wb-reader-md-outline-list">
             {outline.map((item) => {
               const isActive = activeHeadingId === item.id;
@@ -497,7 +504,7 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
       ) : null}
 
       {chunkState === null ? (
-        <div className="wb-pdf-mode-tag">正在读取…</div>
+        <div className="wb-pdf-mode-tag">{en ? 'Loading…' : '正在读取…'}</div>
       ) : displayMode === 'source' ? (
         <LinedTextView
           text={chunkState.text}

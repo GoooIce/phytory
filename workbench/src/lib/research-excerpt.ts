@@ -113,31 +113,40 @@ export function readSourceExcerptProvenance(value: unknown): NormalizedSourceExc
   };
 }
 
-export function formatSourceExcerptAnchorLabel(provenance: NormalizedSourceExcerpt): string {
+export function formatSourceExcerptAnchorLabel(
+  provenance: NormalizedSourceExcerpt,
+  locale: 'zh' | 'en' = 'zh',
+): string {
+  const en = locale === 'en';
   const { anchor, sourceKind } = provenance;
   const parts: string[] = [];
   if (typeof anchor.page === 'number') {
-    parts.push(`第 ${anchor.page} 页`);
+    parts.push(en ? `p. ${anchor.page}` : `第 ${anchor.page} 页`);
   }
   if (typeof anchor.slideNumber === 'number') {
-    parts.push(`第 ${anchor.slideNumber} 页幻灯片`);
+    parts.push(en ? `Slide ${anchor.slideNumber}` : `第 ${anchor.slideNumber} 页幻灯片`);
   }
   if (typeof anchor.startLine === 'number') {
     const end = typeof anchor.endLine === 'number' && anchor.endLine >= anchor.startLine ? anchor.endLine : anchor.startLine;
-    parts.push(end > anchor.startLine ? `第 ${anchor.startLine}–${end} 行` : `第 ${anchor.startLine} 行`);
+    parts.push(
+      en
+        ? (end > anchor.startLine ? `Lines ${anchor.startLine}–${end}` : `Line ${anchor.startLine}`)
+        : (end > anchor.startLine ? `第 ${anchor.startLine}–${end} 行` : `第 ${anchor.startLine} 行`),
+    );
   }
   const heading = anchor.headingText || anchor.sectionTitle;
   if (heading) {
-    parts.push(`章节「${heading.length > 24 ? `${heading.slice(0, 24)}…` : heading}」`);
+    const clipped = heading.length > 24 ? `${heading.slice(0, 24)}…` : heading;
+    parts.push(en ? `Section "${clipped}"` : `章节「${clipped}」`);
   }
   if (parts.length > 0) return parts.join(' · ');
-  if (sourceKind === 'pdf') return 'PDF 摘录';
-  if (sourceKind === 'md') return 'Markdown 摘录';
-  if (sourceKind === 'txt') return '纯文本摘录';
-  if (sourceKind === 'html') return 'HTML 摘录';
-  if (sourceKind === 'docx') return 'Word 摘录';
-  if (sourceKind === 'pptx') return 'PPT 摘录';
-  return '资料摘录';
+  if (sourceKind === 'pdf') return en ? 'PDF excerpt' : 'PDF 摘录';
+  if (sourceKind === 'md') return en ? 'Markdown excerpt' : 'Markdown 摘录';
+  if (sourceKind === 'txt') return en ? 'Text excerpt' : '纯文本摘录';
+  if (sourceKind === 'html') return en ? 'HTML excerpt' : 'HTML 摘录';
+  if (sourceKind === 'docx') return en ? 'Word excerpt' : 'Word 摘录';
+  if (sourceKind === 'pptx') return en ? 'PPT excerpt' : 'PPT 摘录';
+  return en ? 'Source excerpt' : '资料摘录';
 }
 
 export function buildSourceHighlightFromExcerpt(

@@ -25,7 +25,10 @@ import {
   type ReadingHistorySnapshot,
 } from './lib/reading-history.ts';
 import {
+  FRAME_DEFAULT_HEIGHT,
+  FRAME_DEFAULT_WIDTH,
   canConnect,
+  computeEnclosingFrameBounds,
   frameMembers,
   isFrameNode,
   nodeHeight,
@@ -567,6 +570,11 @@ export interface WorkbenchState {
   reconnect: (edgeId: string, connection: { source: string | null; target: string | null }) => boolean;
   duplicateNodes: (ids: string[]) => void;
   alignNodes: (ids: string[]) => void;
+  createFrame: (
+    position?: { x: number; y: number },
+    bounds?: { width?: number; height?: number; title?: string },
+  ) => string | null;
+  wrapNodesInFrame: (ids: string[]) => string | null;
   autoLayoutGraph: () => void;
   undo: () => void;
   redo: () => void;
@@ -2709,10 +2717,60 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       };
     });
   },
+  createFrame: (position, bounds) => {
+    let createdFrameId: string | null = null;
+    const tx = get().transactGraph('graph-edit', {}, (state) => {
+      const pos = position ?? {
+        x: 140 + state.nodes.length * 36,
+        y: 100 + state.nodes.length * 24,
+      };
+      const width = Math.max(280, Math.round(bounds?.width ?? FRAME_DEFAULT_WIDTH));
+      const height = Math.max(180, Math.round(bounds?.height ?? FRAME_DEFAULT_HEIGHT));
+      const frameId = `frame-${crypto.randomUUID()}`;
+      const created = decodeGraph({
+        nodes: [{
+          id: frameId,
+          position: { x: Math.round(pos.x), y: Math.round(pos.y) },
+          width,
+          height,
+          data: {
+            kind: 'frame',
+            question: bounds?.title ?? (state.locale === 'en' ? 'Untitled frame' : '未命名区域'),
+            frameColor: 'gray',
+            frameCarry: true,
+          },
+        }],
+      })?.nodes[0];
+      if (!created) return null;
+      createdFrameId = frameId;
+      return {
+        recordHistory: true,
+        nodes: [created, ...state.nodes],
+        selectedId: frameId,
+        selectedIds: [frameId],
+        selectedEdgeId: null,
+        menu: null,
+      };
+    });
+    return tx.ok && tx.changed ? createdFrameId : null;
+  },
+  wrapNodesInFrame: (ids) => {
+    const state = get();
+    if (!canWriteGraph(state, 'graph-edit').ok) return null;
+    const memberSet = new Set(uniqueIds(state.nodes, ids));
+    const targets = state.nodes.filter((node) => memberSet.has(node.id) && !isFrameNode(node));
+    if (targets.length < 2) return null;
+    const bounds = computeEnclosingFrameBounds(targets, cardSizes);
+    if (bounds === null) return null;
+    return state.createFrame(
+      { x: bounds.x, y: bounds.y },
+      { width: bounds.width, height: bounds.height },
+    );
+  },
   autoLayoutGraph: () => {
     get().transactGraph('graph-edit', { allowArchivedMutation: true }, (state) => ({
       recordHistory: true,
-      nodes: autoLayout(state.nodes, state.edges),
+      nodes: autoLayout(state.nodes, state.edges, cardSizes),
       fitRequest: state.fitRequest + 1,
     }));
   },

@@ -8,6 +8,7 @@ import {
   exportHandoffPacketApi,
 } from '../lib/phytory-handoff-client.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../store.ts';
 
 /**
@@ -34,16 +35,18 @@ export function HandoffPanel({
 }) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [lastExportPath, setLastExportPath] = useState<string | null>(packet.exportPath ?? null);
+  const locale = useWorkbench((s) => s.locale);
+  const copy = getCollabAndGatesCopy(locale).handoff;
   const notify = useWorkbench((s) => s.notify);
   const storeReadOnly = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
 
   const storageLabel = packet.storageTier === 'artifact'
-    ? '已归档 · .phytory/artifacts/handoffs/'
+    ? copy.storageArtifact
     : packet.storageTier === 'runtime'
-      ? '运行态暂存 · .phytory/runtime/handoffs/'
-      : '临时目录 · $TMPDIR';
+      ? copy.storageRuntime
+      : copy.storageTmpdir;
 
   const handleArchive = async () => {
     if (readOnly || !workspaceId || !packet.relativePath || busyAction) return;
@@ -54,9 +57,9 @@ export function HandoffPanel({
         handoffPacket: archived.packet,
         handoffMarkdown: archived.markdown,
       }, false);
-      notify('success', `已归档交接包到 ${archived.relativePath}`);
+      notify('success', copy.notifyArchived(archived.relativePath ?? ''));
     } catch (error) {
-      notify('error', error instanceof Error ? error.message : '归档交接包失败');
+      notify('error', error instanceof Error ? error.message : copy.notifyArchiveFailed);
     } finally {
       setBusyAction(null);
     }
@@ -103,10 +106,10 @@ export function HandoffPanel({
         },
       );
       if (tx.ok && tx.changed) {
-        notify('success', `已拉起 Fresh 顶层会话（${launched.sessionId}），并用溯源引用边连回原节点。`);
+        notify('success', copy.notifyContinued(launched.sessionId));
       }
     } catch (error) {
-      notify('error', error instanceof Error ? error.message : '拉起 Fresh 会话失败');
+      notify('error', error instanceof Error ? error.message : copy.notifyContinueFailed);
     } finally {
       setBusyAction(null);
     }
@@ -126,9 +129,9 @@ export function HandoffPanel({
         handoffPacket: exported.packet,
         handoffMarkdown: exported.markdown,
       }, false);
-      notify('success', `已导出脱敏交接包到 ${exported.exportPath}`);
+      notify('success', copy.notifyExported(exported.exportPath));
     } catch (error) {
-      notify('error', error instanceof Error ? error.message : '导出交接包失败');
+      notify('error', error instanceof Error ? error.message : copy.notifyExportFailed);
     } finally {
       setBusyAction(null);
     }
@@ -148,9 +151,9 @@ export function HandoffPanel({
         text = exported.markdown;
       }
       await writeClipboardText(text);
-      notify('success', '已复制脱敏后的交接包 Markdown。');
+      notify('success', copy.notifyCopied);
     } catch {
-      notify('info', '剪贴板暂不可用，可直接导出到 $TMPDIR 使用。');
+      notify('info', copy.notifyCopyFallback);
     } finally {
       setBusyAction(null);
     }
@@ -161,21 +164,21 @@ export function HandoffPanel({
       className="wb-handoff-panel nodrag nopan"
       data-handoff-panel={nodeId}
       data-handoff-storage-tier={packet.storageTier}
-      aria-label="便携交接包"
+      aria-label={copy.panelAriaLabel}
       onClick={(event) => event.stopPropagation()}
     >
       <div className="wb-handoff-head">
-        <strong>便携交接包（/handoff）</strong>
+        <strong>{copy.panelTitle}</strong>
         <span className="wb-handoff-pill" data-handoff-tier-badge={packet.storageTier}>
           {storageLabel}
         </span>
         <span className="wb-handoff-pill is-safe" data-handoff-redacted-count={packet.redactionSummary.totalRedacted}>
-          已脱敏 {packet.redactionSummary.totalRedacted} 处
+          {copy.redactedCount(packet.redactionSummary.totalRedacted)}
         </span>
         <span className="wb-spacer" />
         {!readOnly ? (
           <button type="button" className="wb-link-btn" data-handoff-close={nodeId} onClick={onClose}>
-            收起
+            {copy.collapseBtn}
           </button>
         ) : null}
       </div>
@@ -184,19 +187,19 @@ export function HandoffPanel({
 
       {packet.relativePath ? (
         <div className="wb-handoff-path" data-handoff-path={packet.relativePath}>
-          <span>文件：</span><code>{packet.relativePath}</code>
+          <span>{copy.fileLabel}</span><code>{packet.relativePath}</code>
         </div>
       ) : null}
 
       {lastExportPath ? (
         <div className="wb-handoff-path" data-handoff-export-path={lastExportPath}>
-          <span>导出路径：</span><code>{lastExportPath}</code>
+          <span>{copy.exportPathLabel}</span><code>{lastExportPath}</code>
         </div>
       ) : null}
 
       {packet.pointers.length > 0 ? (
         <div className="wb-handoff-pointers">
-          <span className="wb-handoff-label">上下文指针：</span>
+          <span className="wb-handoff-label">{copy.pointersLabel}</span>
           <div className="wb-handoff-chips">
             {packet.pointers.map((ptr, idx) => (
               <span key={`${ptr.ref}-${idx}`} className="wb-handoff-chip">
@@ -208,7 +211,7 @@ export function HandoffPanel({
       ) : null}
 
       <div className="wb-handoff-skills" data-handoff-suggested-skills={nodeId}>
-        <span className="wb-handoff-label">Suggested skills：</span>
+        <span className="wb-handoff-label">{copy.suggestedSkillsLabel}</span>
         <div className="wb-handoff-chips">
           {packet.suggestedSkills.map((item) => (
             <span key={item.skill} className="wb-handoff-chip is-skill" title={item.reason}>
@@ -226,7 +229,7 @@ export function HandoffPanel({
           disabled={busyAction !== null || readOnly}
           onClick={() => void handleContinueInApp()}
         >
-          {busyAction === 'continue' ? '拉起中…' : '应用内拉起 Fresh 会话续跑'}
+          {busyAction === 'continue' ? copy.continuingBtn : copy.continueBtn}
         </button>
         <button
           type="button"
@@ -235,7 +238,7 @@ export function HandoffPanel({
           disabled={busyAction !== null || readOnly}
           onClick={() => void handleExportTmpdir()}
         >
-          {busyAction === 'export' ? '导出中…' : '导出 $TMPDIR'}
+          {busyAction === 'export' ? copy.exportingBtn : copy.exportBtn}
         </button>
         <button
           type="button"
@@ -244,7 +247,7 @@ export function HandoffPanel({
           disabled={busyAction !== null}
           onClick={() => void handleCopyMarkdown()}
         >
-          复制 Markdown
+          {copy.copyMarkdownBtn}
         </button>
         {packet.storageTier === 'runtime' && workspaceId && packet.relativePath ? (
           <button
@@ -254,7 +257,7 @@ export function HandoffPanel({
             disabled={busyAction !== null || readOnly}
             onClick={() => void handleArchive()}
           >
-            {busyAction === 'archive' ? '归档中…' : '归档到 artifacts/handoffs/'}
+            {busyAction === 'archive' ? copy.archivingBtn : copy.archiveBtn}
           </button>
         ) : null}
       </div>

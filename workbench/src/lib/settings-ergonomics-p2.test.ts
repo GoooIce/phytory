@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { getCanvasCopy } from './canvas-i18n.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -893,5 +894,7 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   const canvasRouteSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'canvas/CanvasRoute.tsx'), 'utf8');
   assert.match(canvasRouteSrc, /openMenu\('node', event\.clientX, event\.clientY, node\.id\)/);
   const menuSrc = readFileSync(resolve(WORKBENCH_SRC_DIR, 'canvas/NodeContextMenu.tsx'), 'utf8');
-  assert.match(menuSrc, /已复制到剪贴板/);
+  assert.match(menuSrc, /notify\('info',\s*copy\.toastCopied\)/);
+  assert.equal(getCanvasCopy('zh').contextMenu.toastCopied, '已复制到剪贴板');
+  assert.equal(getCanvasCopy('en').contextMenu.toastCopied, 'Copied to clipboard');
 });

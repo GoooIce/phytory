@@ -7,16 +7,10 @@
 import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
 import { openThoughtDraft } from '../lib/canvas-draft-store.ts';
 import { buildSingleSliceImplementPrompt } from '../lib/phytory-spec-tickets-flow.ts';
+import { getSpecWorkflowCopy } from '../lib/canvas-specialty-i18n.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
 import { SliceExecutionStatus } from './PhytoryExecutionPanel.tsx';
 import { SliceReviewDeliveryPanel } from './PhytoryReviewDeliveryPanel.tsx';
-
-const PATTERN_LABELS: Record<string, string> = {
-  vertical: 'vertical · 垂直切片',
-  expand: 'expand · 扩展阶段',
-  migrate: 'migrate · 迁移批次',
-  contract: 'contract · 收缩清理',
-};
 
 export function PhytorySliceControls({
   nodeId,
@@ -31,6 +25,9 @@ export function PhytorySliceControls({
   isFrontier: boolean;
   readOnly?: boolean;
 }) {
+  const locale = useWorkbench((state) => state.locale);
+  const specCopy = getSpecWorkflowCopy(locale);
+  const copy = specCopy.sliceControls;
   const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
@@ -43,7 +40,7 @@ export function PhytorySliceControls({
   if (item.kind !== 'slice') return null;
 
   const pattern = item.slicePattern || 'vertical';
-  const patternLabel = PATTERN_LABELS[pattern] ?? pattern;
+  const patternLabel = specCopy.sliceControlPatternLabels[pattern] ?? pattern;
   const canLaunchImplement = !readOnly && item.state === 'open' && !isBlocked;
 
   const handleLaunchImplement = () => {
@@ -79,7 +76,7 @@ export function PhytorySliceControls({
         );
       }
       addProvenanceEdge(nodeId, nextId);
-      notify('success', `已为切片 ${item.id} 创建 Fresh /implement 执行入口`);
+      notify('success', copy.notifyCreated(item.id));
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
     }
@@ -95,7 +92,7 @@ export function PhytorySliceControls({
       </span>
       {isFrontier ? (
         <span className="wb-slice-frontier-tag" data-slice-frontier-highlight="true">
-          可执行前沿
+          {copy.executableFrontier}
         </span>
       ) : null}
       {!readOnly ? (
@@ -106,10 +103,10 @@ export function PhytorySliceControls({
           disabled={!canLaunchImplement}
           title={
             isBlocked
-              ? '前置切片尚未结案，解除阻塞后即可启动 /implement'
+              ? copy.blockedTitle
               : item.state !== 'open'
-                ? `当前切片状态为 ${item.state}`
-                : '在新开 Fresh 顶层会话中执行 /implement'
+                ? copy.nonOpenTitle(item.state)
+                : copy.readyTitle
           }
           onClick={(event) => {
             event.stopPropagation();

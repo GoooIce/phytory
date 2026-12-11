@@ -8,6 +8,7 @@ import {
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { initPhytoryWorkspaceApi } from '../lib/phytory-work-client.ts';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
+import { getWorkspaceDialogCopy } from '../lib/canvas-specialty-i18n.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 interface RegisteredWorkspace {
@@ -45,9 +46,10 @@ export async function executeWorkspaceInitCreateOrAdopt(
   input: WorkspaceInitCreateInput,
 ): Promise<string | null> {
   const live = useWorkbench.getState();
+  const copy = getWorkspaceDialogCopy(live.locale).init;
   if (!canWriteGraph(live, 'graph-edit').ok) return null;
   if (!defaultMaterialsHost.canCreateWorkspace()) {
-    throw new Error('当前运行环境暂不支持直接创建工作区，请先在左侧工作区栏添加本地目录。');
+    throw new Error(copy.errorCannotCreate);
   }
   const preserveCanvasBinding = input.preserveActiveCanvasBinding === true;
   const dirResult = input.setupKind === 'create'
@@ -72,7 +74,7 @@ export async function executeWorkspaceInitCreateOrAdopt(
     if (live.source === 'project' && live.projectId) {
       targetProjectId = live.projectId;
     } else if (live.route === 'canvas' && live.source === 'corpus' && live.projects.length === 0) {
-      targetProjectId = await live.createCanvas(created.title || title || '默认画布', {
+      targetProjectId = await live.createCanvas(created.title || title || copy.defaultCanvasTitle, {
         skipWorkspaceInitPrompt: true,
         workspaceId,
       });
@@ -93,8 +95,8 @@ export async function executeWorkspaceInitCreateOrAdopt(
   live.notify(
     'success',
     input.initPhytory
-      ? `已建立并加载默认工作区「${created.title || title}」，同时初始化 .phytory/ 目录`
-      : `已建立并加载默认工作区「${created.title || title}」`,
+      ? copy.notifyCreatedWithInit(created.title || title)
+      : copy.notifyCreatedOnly(created.title || title),
   );
   live.closeWorkspaceInitPrompt();
   return workspaceId;
@@ -104,6 +106,7 @@ export async function executeWorkspaceInitBindExisting(
   input: WorkspaceInitBindExistingInput,
 ): Promise<boolean> {
   const live = useWorkbench.getState();
+  const copy = getWorkspaceDialogCopy(live.locale).init;
   if (!input.selectedWorkspaceId || !canWriteGraph(live, 'graph-edit').ok) return false;
   const preserveCanvasBinding = input.preserveActiveCanvasBinding === true;
 
@@ -112,9 +115,9 @@ export async function executeWorkspaceInitBindExisting(
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(input.selectedWorkspaceId);
       defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(input.selectedWorkspaceId, snapshot);
-      live.notify('success', '已切换工作区视角并初始化 .phytory/ 目录与 .gitignore');
+      live.notify('success', copy.notifySwitchedWithInit);
     } else {
-      live.notify('success', '已切换工作区视角');
+      live.notify('success', copy.notifySwitchedOnly);
     }
   } else {
     if (live.route === 'session') {
@@ -131,9 +134,9 @@ export async function executeWorkspaceInitBindExisting(
     if (input.initPhytory) {
       const snapshot = await initPhytoryWorkspaceApi(input.selectedWorkspaceId);
       defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(input.selectedWorkspaceId, snapshot);
-      live.notify('success', '已绑定本地工作区并初始化 .phytory/ 目录与 .gitignore');
+      live.notify('success', copy.notifyBoundWithInit);
     } else {
-      live.notify('success', '已绑定本地工作区');
+      live.notify('success', copy.notifyBoundOnly);
     }
   }
   live.closeWorkspaceInitPrompt();
@@ -141,6 +144,8 @@ export async function executeWorkspaceInitBindExisting(
 }
 
 export function WorkspaceInitDialog() {
+  const locale = useWorkbench(state => state.locale);
+  const copy = getWorkspaceDialogCopy(locale).init;
   const prompt = useWorkbench(state => state.workspaceInitPrompt);
   const boundWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const canvasBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
@@ -299,13 +304,13 @@ export function WorkspaceInitDialog() {
       {open && prompt ? (
         <>
           <h1 id={titleId} className="wb-confirm-title">
-            {showSetup ? '建立默认本地工作区' : '绑定并初始化本地工作区'}
+            {showSetup ? copy.titleSetup : copy.titleBind}
           </h1>
           <p className="wb-confirm-summary">{prompt.reason}</p>
 
           {showSetup ? (
             <>
-              <div className="wb-work-init-tabs" role="tablist" aria-label="工作区建立方式">
+              <div className="wb-work-init-tabs" role="tablist" aria-label={copy.tabsAriaLabel}>
                 <button
                   type="button"
                   role="tab"
@@ -315,7 +320,7 @@ export function WorkspaceInitDialog() {
                   disabled={busy}
                   onClick={() => { setSetupKind('create'); setError(null); }}
                 >
-                  新建本地目录
+                  {copy.tabCreate}
                 </button>
                 <button
                   type="button"
@@ -326,14 +331,14 @@ export function WorkspaceInitDialog() {
                   disabled={busy}
                   onClick={() => { setSetupKind('existing'); setError(null); }}
                 >
-                  选择已有目录
+                  {copy.tabExisting}
                 </button>
               </div>
 
               {setupKind === 'create' ? (
                 <>
                   <label className="wb-work-init-field">
-                    <span>工作区名称</span>
+                    <span>{copy.nameLabel}</span>
                     <input
                       type="text"
                       value={folderName}
@@ -344,7 +349,7 @@ export function WorkspaceInitDialog() {
                     />
                   </label>
                   <label className="wb-work-init-field">
-                    <span>存放位置</span>
+                    <span>{copy.locationLabel}</span>
                     <div className="wb-work-init-path-row">
                       <input
                         type="text"
@@ -362,24 +367,24 @@ export function WorkspaceInitDialog() {
                           data-workspace-pick-parent=""
                           onClick={() => void handlePickParentDir()}
                         >
-                          更改位置
+                          {copy.changeLocationBtn}
                         </button>
                       ) : null}
                     </div>
                   </label>
                   <div className="wb-work-init-preview" data-workspace-setup-preview="">
-                    目标目录：{previewPath}
+                    {copy.targetDirPreview(previewPath)}
                   </div>
                 </>
               ) : (
                 <label className="wb-work-init-field">
-                  <span>本地工作区路径</span>
+                  <span>{copy.existingPathLabel}</span>
                   <div className="wb-work-init-path-row">
                     <input
                       type="text"
                       value={existingPath}
                       disabled={busy}
-                      placeholder="输入本地目录绝对路径，或点击右侧选择"
+                      placeholder={copy.existingPathPlaceholder}
                       data-workspace-existing-path=""
                       onChange={event => setExistingPath(event.currentTarget.value)}
                     />
@@ -391,7 +396,7 @@ export function WorkspaceInitDialog() {
                         data-workspace-pick-existing=""
                         onClick={() => void handlePickExistingDir()}
                       >
-                        选择目录…
+                        {copy.browseDirBtn}
                       </button>
                     ) : null}
                   </div>
@@ -406,14 +411,14 @@ export function WorkspaceInitDialog() {
                   data-workspace-switch-to-bind=""
                   onClick={() => { setShowSetup(false); setError(null); }}
                 >
-                  改为从已有工作区列表中选择
+                  {copy.switchToBindBtn}
                 </button>
               ) : null}
             </>
           ) : (
             <>
               <label className="wb-work-init-field">
-                <span>选择本地工作区目录</span>
+                <span>{copy.selectWorkspaceLabel}</span>
                 <select
                   value={selectedWs}
                   disabled={busy || workspaces.length === 0}
@@ -422,7 +427,7 @@ export function WorkspaceInitDialog() {
                 >
                   {workspaces.map(ws => (
                     <option key={ws.workspaceId} value={ws.workspaceId}>
-                      {ws.title ? `${ws.title}（${ws.path ?? ws.workspaceId}）` : (ws.path ?? ws.workspaceId)}
+                      {ws.title ? copy.workspaceOptionLabel(ws.title, ws.path ?? ws.workspaceId) : (ws.path ?? ws.workspaceId)}
                     </option>
                   ))}
                 </select>
@@ -434,7 +439,7 @@ export function WorkspaceInitDialog() {
                 data-workspace-switch-to-setup=""
                 onClick={() => { setShowSetup(true); setError(null); }}
               >
-                + 新建或选择其他本地目录
+                {copy.switchToSetupBtn}
               </button>
             </>
           )}
@@ -448,9 +453,9 @@ export function WorkspaceInitDialog() {
               onChange={event => setInitPhytory(event.currentTarget.checked)}
             />
             <span>
-              同时初始化 <code>.phytory/</code> 目录与 <code>.gitignore</code>
+              {copy.initPhytoryBefore}<code>.phytory/</code>{copy.initPhytoryBetween}<code>.gitignore</code>
               <small>
-                开启后可立即使用接诊、立题、切片与文件监听；选择既有 Git 仓库且暂不想写入目录时可取消勾选。
+                {copy.initPhytoryHelp}
               </small>
             </span>
           </label>
@@ -465,7 +470,7 @@ export function WorkspaceInitDialog() {
               data-workspace-init-cancel=""
               onClick={handleDismiss}
             >
-              {showSetup ? '暂不建立，先自由探索' : '暂不绑定（继续自由探索）'}
+              {showSetup ? copy.dismissSetupBtn : copy.dismissBindBtn}
             </button>
             <button
               type="button"
@@ -475,10 +480,10 @@ export function WorkspaceInitDialog() {
               onClick={() => void (showSetup ? handleCreateOrAdoptWorkspace() : handleBindExisting())}
             >
               {busy
-                ? '处理中…'
+                ? copy.busyBtn
                 : showSetup
-                  ? '建立并设为默认工作区'
-                  : (initPhytory ? '绑定并初始化 .phytory/' : '绑定工作区')}
+                  ? copy.confirmSetupBtn
+                  : (initPhytory ? copy.confirmBindWithInitBtn : copy.confirmBindOnlyBtn)}
             </button>
           </div>
         </>

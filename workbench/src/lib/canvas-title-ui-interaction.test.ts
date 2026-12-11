@@ -543,7 +543,8 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
     const metaStripHtml = metaStripMatch[0];
     assert.match(metaStripHtml, /data-node-override-badge=""/);
     assert.match(metaStripHtml, /data-comparative-replay-badge="t-clean"/);
-    assert.match(metaStripHtml, /data-rejected-exploration-badge=""/);
+    assert.doesNotMatch(metaStripHtml, /data-rejected-exploration-badge=/, 'expanded work tier shows inline rejected banner instead of duplicating meta-strip pill');
+    assert.match(out.thoughtBadgedWork, /data-rejected-exploration-reason=""/);
     assert.match(metaStripHtml, /data-premise-drift-pill="t-badged"/);
     assert.match(metaStripHtml, /data-smart-zone=/);
     assert.match(metaStripHtml, /data-session-copy-origin=""/);

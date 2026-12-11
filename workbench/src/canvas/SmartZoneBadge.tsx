@@ -1,4 +1,5 @@
 import { DEFAULT_MAX_SMART_ZONE, smartZoneHeaderLabel } from '../lib/smart-zone.ts';
+import { useWorkbench } from '../store.ts';
 
 /**
  * Smart Zone 3-tier node header indicator (Spec #33, Ticket #37):
@@ -13,10 +14,11 @@ export function SmartZoneBadge({
   tokens?: number;
   maxSmartZone?: number;
 }) {
+  const locale = useWorkbench((s) => s.locale);
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) {
     return null;
   }
-  const info = smartZoneHeaderLabel(tokens, maxSmartZone);
+  const info = smartZoneHeaderLabel(tokens, maxSmartZone, locale);
   if (info.status === 'normal' || !info.label) {
     return null;
   }
