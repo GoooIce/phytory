@@ -1,10 +1,10 @@
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { openResearchCanvasQuestion, researchCanvasQuestions, type ResearchCanvasFollowUp } from '../lib/research-canvas-examples.ts';
 
 /** Prototype floating open-questions bubble anchored below the card; opening never starts a request. */
 export function ResearchCanvasQuestions({ nodeId, readOnly: readOnlyProp }: { nodeId: string; readOnly?: boolean }) {
   const nodes = useWorkbench(state => state.nodes);
-  const storeBlocked = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const node = nodes.find(item => item.id === nodeId);
   const readOnly = Boolean(readOnlyProp || storeBlocked || node?.data.archived);
   const questions = node ? researchCanvasQuestions(node, nodes) : [];

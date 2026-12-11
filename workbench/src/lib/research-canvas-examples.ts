@@ -1,4 +1,5 @@
 import { useWorkbench, placeCanvasNodes } from '../store.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 import { decodeGraph, type WorkbenchNode } from './model.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { saveCanvasQuestionDraft } from './canvas-draft-store.ts';
@@ -67,17 +68,9 @@ export function openResearchCanvasSource(nodeId: string, sourceId: string): void
   useWorkbench.getState().focusNode(sourceId);
 }
 
-function writableCanvas() {
+function requireEditableProjectCanvas() {
   const state = useWorkbench.getState();
-  if (
-    !state.ready
-    || state.source !== 'project'
-    || !state.projectId
-    || state.readOnly
-    || state.presentation
-    || state.switchingProject
-    || state.projectRecovery
-  ) {
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok || !state.projectId) {
     throw new Error('请先打开可编辑的画布');
   }
   return { ...state, projectId: state.projectId };
@@ -101,7 +94,7 @@ export function installResearchCanvasExample(
   id: ResearchCanvasExampleId,
   options: { sourceNodeIds?: string[] } = {},
 ): string {
-  const state = writableCanvas();
+  const state = requireEditableProjectCanvas();
   const sourceNodeIds = [...new Set(options.sourceNodeIds ?? [])];
   if (sourceNodeIds.some((sourceId) => !state.nodes.some((node) => node.id === sourceId && !node.data.archived))) {
     throw new Error('所选引用资料或节点已不可用，请重新选择');
@@ -160,13 +153,18 @@ export function installResearchCanvasExample(
         { id: `${cropId}:ref:${turnId}`, source: cropId, target: turnId, data: { kind: 'reference', contextOrder: 1 } },
       ],
     })!;
-    state.record();
-    useWorkbench.setState({
-      nodes: [...state.nodes, ...graph.nodes],
-      edges: [...state.edges, ...graph.edges],
-      dirty: true,
-      revision: state.revision + 1,
-    });
+    const tx = useWorkbench.getState().transactGraph(
+      'graph-edit',
+      { projectId: state.projectId, requireReady: true, requireProject: true },
+      (current) => ({
+        nodes: [...current.nodes, ...graph.nodes],
+        edges: [...current.edges, ...graph.edges],
+        recordHistory: true,
+        markDirty: true,
+        bumpRevision: true,
+      }),
+    );
+    if (!tx.ok) throw new Error('请先打开可编辑的画布');
     useWorkbench.getState().requestFit();
     return turnId;
   }
@@ -190,29 +188,36 @@ export function installResearchCanvasExample(
       },
     }],
   })!.nodes[0];
-  state.record();
-  const edges = [
-    ...state.edges,
-    ...sourceNodeIds.map((sourceId, index) => ({
-      id: `${nodeId}:material:${sourceId}`,
-      source: sourceId,
-      target: nodeId,
-      data: { contextOrder: index },
-    })),
-  ];
-  useWorkbench.setState({
-    nodes: placeCanvasNodes([...state.nodes, node], edges, [nodeId]),
-    edges,
-    dirty: true,
-    revision: state.revision + 1,
-  });
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId: state.projectId, requireReady: true, requireProject: true },
+    (current) => {
+      const edges = [
+        ...current.edges,
+        ...sourceNodeIds.map((sourceId, index) => ({
+          id: `${nodeId}:material:${sourceId}`,
+          source: sourceId,
+          target: nodeId,
+          data: { contextOrder: index },
+        })),
+      ];
+      return {
+        nodes: placeCanvasNodes([...current.nodes, node], edges, [nodeId]),
+        edges,
+        recordHistory: true,
+        markDirty: true,
+        bumpRevision: true,
+      };
+    },
+  );
+  if (!tx.ok) throw new Error('请先打开可编辑的画布');
   useWorkbench.getState().focusNode(nodeId);
   return nodeId;
 }
 
 /** Explicit material-to-example handoff keeps the PDF/excerpt in its original canvas. */
 export function startResearchCanvasFigureFromExcerpt(exampleId?: string): string {
-  const state = writableCanvas();
+  const state = requireEditableProjectCanvas();
   const selected = state.nodes.find((node) => node.id === state.selectedId && !node.data.archived);
   const excerpt = selected?.data.researchExcerpt as { version?: number; kind?: string } | undefined;
   if (!selected || excerpt?.version !== 1 || !['pdf-text', 'pdf-image', 'answer-text'].includes(excerpt.kind ?? '')) {
@@ -243,7 +248,7 @@ function resolveQuestion(node: WorkbenchNode, nodes: WorkbenchNode[], key: strin
 
 /** Source identity plus question key owns the branch; the display label does not. */
 export function openResearchCanvasQuestion(sourceNodeId: string, key: string): string {
-  const state = writableCanvas();
+  const state = requireEditableProjectCanvas();
   const source = state.nodes.find((node) => node.id === sourceNodeId && !node.data.archived);
   if (!source) throw new Error('来源问答已不可用');
   const existing = state.nodes.find((node) => {
@@ -271,26 +276,32 @@ export function openResearchCanvasQuestion(sourceNodeId: string, key: string): s
     researchGoal: { text: item.question, protocol: 'investigation.v1', ...DEFAULT_RESEARCH_LIMITS },
   });
   saveCanvasQuestionDraft(draft, { focusDraftInput: true });
-  useWorkbench.setState((current) => ({
-    nodes: placeCanvasNodes(
-      current.nodes.map((node) => (node.id === id ? {
-        ...node,
-        data: {
-          ...node.data,
-          researchCanvasFollowUp: { version: 1, sourceNodeId, key },
-          researchCanvasExample: { ...researchCanvasExample(source)!, step: item.step, completed: false },
-        },
-      } : node)),
-      current.edges,
-      [id],
-    ),
-  }));
+  useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId: state.projectId, requireReady: true, requireProject: true, targetNodeIds: [id] },
+    (current) => ({
+      nodes: placeCanvasNodes(
+        current.nodes.map((node) => (node.id === id ? {
+          ...node,
+          data: {
+            ...node.data,
+            researchCanvasFollowUp: { version: 1, sourceNodeId, key },
+            researchCanvasExample: { ...researchCanvasExample(source)!, step: item.step, completed: false },
+          },
+        } : node)),
+        current.edges,
+        [id],
+      ),
+      markDirty: false,
+      bumpRevision: false,
+    }),
+  );
   return id;
 }
 
 /** Editing changes only this saved question; execution still belongs to dsh. */
 export function saveResearchCanvasQuestionText(nodeId: string, text: string): void {
-  const state = writableCanvas();
+  const state = requireEditableProjectCanvas();
   const node = state.nodes.find((item) => item.id === nodeId);
   const draft = node?.data.questionDraft;
   if (!draft || node.data.archived || node.data.canvasExecution || node.data.researchDelivery || researchCanvasExample(node)?.completed) {
@@ -307,22 +318,27 @@ export function saveResearchCanvasQuestionText(nodeId: string, text: string): vo
       researchGoal: { ...draft.researchGoal!, text },
     })
     : draft;
-  useWorkbench.setState({
-    nodes: state.nodes.map((item) => (item.id === nodeId
-      ? {
-        ...item,
-        data: {
-          ...item.data,
-          question: updated.question,
-          questionDraft: updated,
-          modifiedAt: updated.updatedAt,
-          researchCanvasFollowUp: { ...item.data.researchCanvasFollowUp as ResearchCanvasFollowUp, draftText: text },
-        },
-      }
-      : item)),
-    dirty: true,
-    revision: state.revision + 1,
-  });
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId: state.projectId, requireReady: true, requireProject: true, targetNodeIds: [nodeId] },
+    (current) => ({
+      nodes: current.nodes.map((item) => (item.id === nodeId
+        ? {
+          ...item,
+          data: {
+            ...item.data,
+            question: updated.question,
+            questionDraft: updated,
+            modifiedAt: updated.updatedAt,
+            researchCanvasFollowUp: { ...item.data.researchCanvasFollowUp as ResearchCanvasFollowUp, draftText: text },
+          },
+        }
+        : item)),
+      markDirty: true,
+      bumpRevision: true,
+    }),
+  );
+  if (!tx.ok) throw new Error('请先打开可编辑的画布');
 }
 
 /** G4: Convert an example draft card to live by asynchronously fetching the current
@@ -333,7 +349,7 @@ export async function convertExampleToLive(
 ): Promise<{ ok: true; datasetVersion: string } | { ok: false; error: string }> {
   let initialProjectId: string;
   try {
-    const initial = writableCanvas();
+    const initial = requireEditableProjectCanvas();
     initialProjectId = initial.projectId;
     const node = initial.nodes.find((item) => item.id === nodeId);
     const example = researchCanvasExample(node);
@@ -357,9 +373,9 @@ export async function convertExampleToLive(
     return { ok: false, error: '当前未能读取到实测数据版本，原有草稿配置已保留，请重试。' };
   }
 
-  let latest: ReturnType<typeof writableCanvas>;
+  let latest: ReturnType<typeof requireEditableProjectCanvas>;
   try {
-    latest = writableCanvas();
+    latest = requireEditableProjectCanvas();
   } catch (caught) {
     return { ok: false, error: caught instanceof Error ? caught.message : String(caught) };
   }
@@ -387,28 +403,35 @@ export async function convertExampleToLive(
   draft.exampleVersionRequired = true;
   draft.exampleConfirmedDatasetVersion = liveVersion;
 
-  useWorkbench.setState({
-    nodes: latest.nodes.map((item) => (item.id === nodeId
-      ? {
-        ...item,
-        data: {
-          ...item.data,
-          question: draft.question,
-          questionDraft: draft,
-          modifiedAt: draft.updatedAt,
-          researchCanvasExample: { ...example, native: true },
-        },
-      }
-      : item)),
-    dirty: true,
-    revision: latest.revision + 1,
-  });
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId: initialProjectId, requireReady: true, requireProject: true, targetNodeIds: [nodeId] },
+    (current) => ({
+      nodes: current.nodes.map((item) => (item.id === nodeId
+        ? {
+          ...item,
+          data: {
+            ...item.data,
+            question: draft.question,
+            questionDraft: draft,
+            modifiedAt: draft.updatedAt,
+            researchCanvasExample: { ...example, native: true },
+          },
+        }
+        : item)),
+      markDirty: true,
+      bumpRevision: true,
+    }),
+  );
+  if (!tx.ok) {
+    return { ok: false, error: '画布状态已变化，未修改原示例草稿。' };
+  }
   return { ok: true, datasetVersion: liveVersion };
 }
 
 /** Choosing the native editor explicitly leaves fixture playback for this request. */
 export function prepareResearchCanvasNativeQuestion(nodeId: string): void {
-  const state = writableCanvas();
+  const state = requireEditableProjectCanvas();
   const node = state.nodes.find((item) => item.id === nodeId);
   const example = researchCanvasExample(node);
   if (!node?.data.questionDraft || node.data.archived || !example || example.completed || node.data.canvasExecution || node.data.researchDelivery) {
@@ -426,13 +449,18 @@ export function prepareResearchCanvasNativeQuestion(nodeId: string): void {
   });
   draft.exampleVersionRequired = true;
   delete draft.exampleConfirmedDatasetVersion;
-  useWorkbench.setState({
-    nodes: state.nodes.map((item) => (item.id === nodeId
-      ? { ...item, data: { ...item.data, questionDraft: draft, researchCanvasExample: { ...example, native: true } } }
-      : item)),
-    dirty: true,
-    revision: state.revision + 1,
-  });
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId: state.projectId, requireReady: true, requireProject: true, targetNodeIds: [nodeId] },
+    (current) => ({
+      nodes: current.nodes.map((item) => (item.id === nodeId
+        ? { ...item, data: { ...item.data, questionDraft: draft, researchCanvasExample: { ...example, native: true } } }
+        : item)),
+      markDirty: true,
+      bumpRevision: true,
+    }),
+  );
+  if (!tx.ok) throw new Error('请先打开可编辑的画布');
 }
 
 /** Read-only routing decision shared by the button and Enter submission. */
@@ -465,7 +493,7 @@ export function canPlayResearchCanvasExample(nodeId: string): boolean {
 
 /** Fixture playback is explicitly requested and creates neither an evidence record nor a native receipt. */
 export function sendResearchCanvasExample(nodeId: string): void {
-  const state = writableCanvas();
+  const state = requireEditableProjectCanvas();
   const node = state.nodes.find((item) => item.id === nodeId);
   const example = researchCanvasExample(node);
   if (example?.completed) throw new Error('示例已经回答，请继续追问');
@@ -493,20 +521,25 @@ export function sendResearchCanvasExample(nodeId: string): void {
     expectedSources: draft.sourceNodeIds,
   });
   const scenarioLabel = item.label;
-  state.record();
-  useWorkbench.setState({
-    nodes: state.nodes.map((entry) => (entry.id === nodeId ? {
-      ...entry,
-      data: {
-        ...entry.data,
-        response: `【${scenarioLabel} · 场景预设回复】\n${response}`,
-        evidence: { kind: 'research-example', fixture: true },
-        record: null,
-        researchCanvasExample: { ...example, completed: true },
-      },
-    } : entry)),
-    dirty: true,
-    revision: state.revision + 1,
-  });
+  const tx = useWorkbench.getState().transactGraph(
+    'graph-edit',
+    { projectId: state.projectId, requireReady: true, requireProject: true, targetNodeIds: [nodeId] },
+    (current) => ({
+      nodes: current.nodes.map((entry) => (entry.id === nodeId ? {
+        ...entry,
+        data: {
+          ...entry.data,
+          response: `【${scenarioLabel} · 场景预设回复】\n${response}`,
+          evidence: { kind: 'research-example', fixture: true },
+          record: null,
+          researchCanvasExample: { ...example, completed: true },
+        },
+      } : entry)),
+      recordHistory: true,
+      markDirty: true,
+      bumpRevision: true,
+    }),
+  );
+  if (!tx.ok) throw new Error('请先打开可编辑的画布');
   state.focusNode(nodeId);
 }

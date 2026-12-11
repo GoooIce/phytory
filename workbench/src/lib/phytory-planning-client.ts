@@ -111,6 +111,7 @@ export interface GraduateFogInput {
   executionMode?: DecisionExecutionMode;
   blockedBy?: string[];
   autoDispatch?: boolean;
+  expectedEtag?: string;
 }
 
 export async function graduateFogItemApi(
@@ -132,7 +133,7 @@ export async function graduateFogItemApi(
 
 export async function moveFogItemToOutOfScopeApi(
   workspaceId: string,
-  input: { effortId: string; fogItemId: string; reason?: string },
+  input: { effortId: string; fogItemId: string; reason?: string; expectedEtag?: string },
   options?: HostTransportOption,
 ): Promise<{
   effort: WorkItemRecord;
@@ -149,14 +150,18 @@ export async function claimWayfinderTicketApi(
   workspaceId: string,
   workItemId: string,
   sessionId: string,
-  options?: HostTransportOption,
+  options?: HostTransportOption & { expectedEtag?: string },
 ): Promise<{
   ticket: WorkItemRecord;
   snapshot: PhytoryWorkspaceSnapshot;
 }> {
   return hostRequestJson(`${WAYFINDER_API_BASE}/tickets/${encodeURIComponent(workItemId)}/claim`, {
     method: 'POST',
-    json: { workspaceId, sessionId },
+    json: {
+      workspaceId,
+      sessionId,
+      ...(options?.expectedEtag ? { expectedEtag: options.expectedEtag } : {}),
+    },
     transport: options?.transport,
   });
 }
@@ -165,7 +170,7 @@ export async function dispatchWayfinderResearchApi(
   workspaceId: string,
   workItemId: string,
   prompt?: string,
-  options?: HostTransportOption,
+  options?: HostTransportOption & { expectedEtag?: string },
 ): Promise<{
   job: { id: string; status: string };
   ticketId: string;
@@ -173,7 +178,11 @@ export async function dispatchWayfinderResearchApi(
 }> {
   return hostRequestJson(`${WAYFINDER_API_BASE}/tickets/${encodeURIComponent(workItemId)}/dispatch`, {
     method: 'POST',
-    json: { workspaceId, ...(prompt ? { prompt } : {}) },
+    json: {
+      workspaceId,
+      ...(prompt ? { prompt } : {}),
+      ...(options?.expectedEtag ? { expectedEtag: options.expectedEtag } : {}),
+    },
     transport: options?.transport,
   });
 }

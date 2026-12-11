@@ -51,3 +51,4 @@ status: accepted
 - **前端插件与阅读器**：`workbench/src/lib/materials/` 需新增 `html`、`docx`、`pptx`（含 `.doc`/`.ppt` 降级）插件，统一扩展跨格式划词摘录锚点（行号/标题节/幻灯片号）与分页资料页码范围选择；移除 `markdownMaterialPlugin` / `tableMaterialPlugin` 在画布图谱中缓存整篇正文或全表的行为，改为仅存轻量结构骨架。
 - **画布卡片与抽屉**：`ContentNodeCard.tsx` 需移除卡内大展开阅读态并收敛为轻摘要卡，与 `CanvasRightDrawer.tsx` / `CardFullscreenModal.tsx` 融合承载单实例**资料阅读器**；`ResearchCanvasDraftInput.tsx` 需补齐画布节点与工作区文件双来源 `@` 补全及失联/未绑定引用资料的发送前拦截；面向用户的界面文案逐步从「材料」迁移对齐至「引用资料」。
 - **依赖与验收边界**：实现阶段需按本决策同步更新既有依赖卡内展开或 `materialPreview.text` 缓存的单元测试，并在桌面端与浏览器端实测编码探测、大表流式抽样、`.html` 零脚本/零外网沙箱与摘录回跳定位。
+- **后绑定落盘所有权补充**：**导入副本**落盘、**资料摘录**冲刷与**工作区引用**路径探活的后绑定去重管道、纪元守卫与切画布后非活跃项目序列化写回，由 [ADR-0028](./0028-workspace-binding-coordinator-and-conflict-adjudication.md) 定义的路由无关 `WorkspaceBindingCoordinator` 统一拥有。

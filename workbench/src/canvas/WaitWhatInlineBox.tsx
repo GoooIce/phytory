@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { WaitWhatExplanationResult } from '../../../packages/workbench-protocols/src/phytory-handoff-contract.mjs';
 import { requestWaitWhat } from '../lib/phytory-handoff-client.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { isImeComposing } from '../lib/a11y.ts';
 
 /**
@@ -26,7 +26,7 @@ export function WaitWhatInlineBox({
   const [termQuery, setTermQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const notify = useWorkbench((s) => s.notify);
-  const storeReadOnly = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const storeReadOnly = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
 

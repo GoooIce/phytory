@@ -1,0 +1,642 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { PhytoryWorkspaceSnapshot, WorkItemRecord } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
+import { HostApiError } from './host-json-transport.ts';
+import { decodeGraph, type DecodedGraph, type WorkbenchGraph } from './model.ts';
+import type { FlushPipelineHandlers, WorkspaceBindingCoordinatorDeps } from './workspace-binding-coordinator.ts';
+import { createWorkbenchStore } from '../store.ts';
+
+function makeWorkItem(overrides: Partial<WorkItemRecord> = {}): WorkItemRecord {
+  return {
+    id: 'WI-1',
+    slug: 'wi-1',
+    kind: 'slice',
+    domain: 'execution',
+    state: 'open',
+    title: 'Initial Slice',
+    body: 'Initial body',
+    relativePath: '.phytory/work/WI-1.md',
+    etag: 'etag-1',
+    mtimeMs: 1,
+    parentSlug: null,
+    parentId: null,
+    blockedBy: [],
+    claimedBy: null,
+    extensions: {},
+    ...overrides,
+  } as WorkItemRecord;
+}
+
+function makeSnapshot(workspaceId: string, items: WorkItemRecord[] = [makeWorkItem()]): PhytoryWorkspaceSnapshot {
+  return {
+    schemaVersion: 1,
+    workspaceId,
+    workspacePath: `/tmp/${workspaceId}`,
+    initialized: true,
+    isGitRepo: true,
+    gitHead: 'abc123',
+    hasGlossary: false,
+    hasAdrDir: false,
+    revision: 1,
+    workItems: items,
+    dependencyEdges: [],
+    blockedMap: {},
+    frontierIds: [],
+    attentionIds: [],
+    wikiPages: [],
+    artifacts: [],
+    outOfScope: [],
+    parseErrors: [],
+    activeLeases: {},
+    recoverableIds: [],
+  };
+}
+
+function makeMemoryEnv(
+  projects: Record<string, Pick<WorkbenchGraph, 'nodes' | 'edges'>>,
+  bindings: Record<string, string | null>,
+) {
+  const saved = new Map<string, WorkbenchGraph>();
+  for (const [id, graph] of Object.entries(projects)) {
+    saved.set(id, structuredClone({ nodes: graph.nodes, edges: graph.edges, source: 'project', projectId: id, projectName: id }));
+  }
+
+  let fetchCalls: string[] = [];
+  let sseSubscriptions: Array<{ workspaceId: string; closed: boolean; push: (s: PhytoryWorkspaceSnapshot) => void }> = [];
+  let flushCalls: Array<{ kind: 'excerpt' | 'import' | 'probe'; projectId: string; workspaceId: string }> = [];
+
+  const snapshots = new Map<string, PhytoryWorkspaceSnapshot>();
+  let customFetch: ((workspaceId: string) => Promise<PhytoryWorkspaceSnapshot>) | null = null;
+  let customFlushHandlers: Partial<FlushPipelineHandlers> = {};
+
+  const persistence = {
+    listPersistedProjects: async () => [...saved.keys()].map((id) => ({ id, name: id, updatedAt: 1, archived: false })),
+    setActiveProject: async () => {},
+    clearActiveProject: async () => {},
+    loadProjectById: async (id: string) => {
+      const g = saved.get(id);
+      if (!g) return { graph: { nodes: [], edges: [], source: 'project' as const, projectId: id }, decoded: null, error: 'missing', recovery: 'missing' as const };
+      const decoded = decodeGraph({ nodes: structuredClone(g.nodes), edges: structuredClone(g.edges) })!;
+      return { graph: { ...g, nodes: decoded.nodes, edges: decoded.edges }, decoded, error: null };
+    },
+    saveWorkbenchGraph: async (graph: WorkbenchGraph) => {
+      if (graph.projectId) {
+        saved.set(graph.projectId, structuredClone(graph));
+      }
+    },
+    updatePersistedProject: async (
+      id: string,
+      transform: (g: WorkbenchGraph, decoded: DecodedGraph) => WorkbenchGraph | null,
+    ) => {
+      const cur = saved.get(id);
+      if (!cur) return false;
+      const cloned = structuredClone(cur);
+      const decoded = decodeGraph({ nodes: cloned.nodes, edges: cloned.edges })!;
+      const next = transform(cloned, decoded);
+      if (!next) return false;
+      saved.set(id, structuredClone(next));
+      return true;
+    },
+    createWorkbenchProject: async (name = 'untitled') => {
+      saved.set(name, { nodes: [], edges: [], source: 'project', projectId: name, projectName: name });
+      return name;
+    },
+    renameWorkbenchProject: async () => {},
+    deleteWorkbenchProject: async (id: string) => { saved.delete(id); },
+    setWorkbenchProjectArchived: async () => {},
+    updateWorkbenchProjectTitleMeta: async () => {},
+  };
+
+  const coordinatorDeps: Partial<WorkspaceBindingCoordinatorDeps> = {
+    hasHostBridge: () => true,
+    resolveBoundWorkspace: (projectId) => bindings[projectId] ?? null,
+    rememberWorkspace: (projectId, workspaceId) => {
+      bindings[projectId] = workspaceId;
+    },
+    fetchSnapshot: async (workspaceId) => {
+      fetchCalls.push(workspaceId);
+      if (customFetch) return customFetch(workspaceId);
+      return snapshots.get(workspaceId) ?? makeSnapshot(workspaceId);
+    },
+    subscribeEvents: (workspaceId, onSnapshot) => {
+      const rec = { workspaceId, closed: false, push: onSnapshot };
+      sseSubscriptions.push(rec);
+      return () => {
+        rec.closed = true;
+      };
+    },
+    getFlushHandlers: async () => ({
+      flushExcerpts: async (projectId, workspaceId, options) => {
+        flushCalls.push({ kind: 'excerpt', projectId, workspaceId });
+        if (customFlushHandlers.flushExcerpts) {
+          return customFlushHandlers.flushExcerpts(projectId, workspaceId, options);
+        }
+        return new Map();
+      },
+      flushImportedCopies: async (projectId, workspaceId, options) => {
+        flushCalls.push({ kind: 'import', projectId, workspaceId });
+        if (customFlushHandlers.flushImportedCopies) {
+          return customFlushHandlers.flushImportedCopies(projectId, workspaceId, options);
+        }
+        return new Map();
+      },
+      probeReferences: async (projectId, workspaceId, options) => {
+        flushCalls.push({ kind: 'probe', projectId, workspaceId });
+        if (customFlushHandlers.probeReferences) {
+          return customFlushHandlers.probeReferences(projectId, workspaceId, options);
+        }
+        return undefined;
+      },
+    }),
+  };
+
+  const instance = createWorkbenchStore({
+    persistence,
+    coordinator: coordinatorDeps,
+  });
+
+  return {
+    instance,
+    saved,
+    snapshots,
+    bindings,
+    get fetchCalls() { return fetchCalls; },
+    get sseSubscriptions() { return sseSubscriptions; },
+    get flushCalls() { return flushCalls; },
+    setCustomFetch(fn: ((workspaceId: string) => Promise<PhytoryWorkspaceSnapshot>) | null) {
+      customFetch = fn;
+    },
+    setCustomFlushHandlers(handlers: Partial<FlushPipelineHandlers>) {
+      customFlushHandlers = handlers;
+    },
+    resetCounters() {
+      fetchCalls = [];
+      sseSubscriptions = [];
+      flushCalls = [];
+    },
+  };
+}
+
+function flushMicrotasks(count = 6): Promise<void> {
+  let p = Promise.resolve();
+  for (let i = 0; i < count; i += 1) {
+    p = p.then(() => undefined);
+  }
+  return p;
+}
+
+test('Q12=A: coordinator resolves workspace binding and runs post-bind flush while on Session route, while scoping SSE strictly to Canvas route', async () => {
+  const graphA = decodeGraph({
+    nodes: [{ id: 'n-a', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'Session-mode bound canvas' } }],
+    edges: [],
+  })!;
+  const env = makeMemoryEnv({ 'proj-A': graphA }, { 'proj-A': 'ws-1' });
+  env.snapshots.set('ws-1', makeSnapshot('ws-1', [makeWorkItem({ id: 'WI-10', title: 'From Session Bind' })]));
+
+  try {
+    // Start in Session route (CanvasRoute never mounted!)
+    env.instance.store.setState({
+      ready: true,
+      route: 'session',
+      source: 'project',
+      projectId: 'proj-A',
+      readOnly: false,
+      nodes: graphA.nodes,
+      edges: graphA.edges,
+    });
+
+    env.instance.coordinator.start();
+    await flushMicrotasks(10);
+
+    // Binding & post-bind flush ran even on Session route, WITHOUT opening SSE or fetching canvas projection
+    assert.equal(env.instance.store.getState().phytoryWorkspaceId, 'ws-1');
+    assert.ok(env.instance.coordinator.getBindingEpoch() >= 1);
+    assert.equal(env.sseSubscriptions.length, 0, 'projection SSE must NOT subscribe on Session route');
+    assert.deepEqual(
+      env.flushCalls.map((c) => c.kind),
+      ['excerpt', 'import', 'probe'],
+      'post-bind flush pipeline must run route-independently',
+    );
+    assert.equal(env.instance.store.getState().phytorySnapshot, null, 'projection snapshot waits until Canvas route is visible');
+
+    // Entering Canvas route subscribes SSE AND refreshes snapshot
+    const fetchesBeforeCanvas = env.fetchCalls.length;
+    env.instance.store.getState().setRoute('canvas');
+    await flushMicrotasks(8);
+    assert.equal(env.sseSubscriptions.length, 1);
+    assert.equal(env.sseSubscriptions[0].workspaceId, 'ws-1');
+    assert.equal(env.sseSubscriptions[0].closed, false);
+    assert.ok(env.fetchCalls.length > fetchesBeforeCanvas, 're-entering Canvas route must fetch a fresh snapshot');
+    assert.equal(env.instance.store.getState().phytorySnapshot?.workItems[0]?.title, 'From Session Bind');
+
+    // Leaving Canvas route for Settings ('aux') immediately closes SSE subscription
+    env.instance.store.getState().setRoute('aux');
+    await flushMicrotasks(4);
+    assert.equal(env.sseSubscriptions[0].closed, true, 'leaving Canvas route must close projection SSE');
+  } finally {
+    env.instance.dispose();
+  }
+});
+
+test('Q12=A & Q13=A: switchProject immediately resets workspace state and monotonic bindingEpoch drops ABA stale read outcomes', async () => {
+  const graphA = decodeGraph({
+    nodes: [{ id: 'n-a', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'Canvas A' } }],
+    edges: [],
+  })!;
+  const graphB = decodeGraph({
+    nodes: [{ id: 'n-b', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'Canvas B' } }],
+    edges: [],
+  })!;
+  const env = makeMemoryEnv(
+    { 'proj-A': graphA, 'proj-B': graphB },
+    { 'proj-A': 'ws-A', 'proj-B': 'ws-B' },
+  );
+
+  let resolveFirstFetchA!: (snap: PhytoryWorkspaceSnapshot) => void;
+  let fetchCountA = 0;
+  env.setCustomFetch(async (workspaceId) => {
+    if (workspaceId === 'ws-A') {
+      fetchCountA += 1;
+      if (fetchCountA === 1) {
+        return new Promise<PhytoryWorkspaceSnapshot>((resolve) => {
+          resolveFirstFetchA = resolve;
+        });
+      }
+      return makeSnapshot('ws-A', [makeWorkItem({ id: 'WI-FRESH', title: 'Fresh A Epoch 3' })]);
+    }
+    return makeSnapshot('ws-B', [makeWorkItem({ id: 'WI-B', title: 'Snapshot B' })]);
+  });
+
+  try {
+    env.instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-A',
+      readOnly: false,
+      nodes: graphA.nodes,
+      edges: graphA.edges,
+      workItemConflicts: {
+        'WI-OLD': {
+          workItemId: 'WI-OLD',
+          relativePath: '.phytory/work/WI-OLD.md',
+          localTitle: 'Old',
+          localBody: '',
+          diskEtag: 'e0',
+          diskTitle: 'Disk',
+          diskBody: '',
+          diskState: 'open',
+          diskClaimedBy: null,
+          diskContent: '',
+          detectedAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+    });
+    env.instance.coordinator.start();
+    await flushMicrotasks(6);
+    const epoch1 = env.instance.coordinator.getBindingEpoch();
+
+    // Switch A -> B: must immediately reset phytorySnapshot, phytoryWorkspaceId, and workItemConflicts
+    const switchPromise = env.instance.store.getState().switchProject('proj-B');
+    assert.equal(env.instance.store.getState().phytorySnapshot, null, 'switchProject must immediately reset snapshot');
+    assert.equal(env.instance.store.getState().phytoryWorkspaceId, null, 'switchProject must immediately reset workspaceId');
+    assert.deepEqual(env.instance.store.getState().workItemConflicts, {}, 'switchProject must immediately reset conflicts');
+    await switchPromise;
+    await flushMicrotasks(8);
+    const epoch2 = env.instance.coordinator.getBindingEpoch();
+    assert.ok(epoch2 > epoch1, 'bindingEpoch must strictly increase on switch A -> B');
+    assert.equal(env.instance.store.getState().phytoryWorkspaceId, 'ws-B');
+
+    // Switch B -> A (ABA return to same project & workspace!): epoch3 > epoch2 > epoch1
+    await env.instance.store.getState().switchProject('proj-A');
+    await flushMicrotasks(8);
+    const epoch3 = env.instance.coordinator.getBindingEpoch();
+    assert.ok(epoch3 > epoch2, 'bindingEpoch must strictly increase on ABA return B -> A');
+    assert.equal(env.instance.store.getState().phytorySnapshot?.workItems[0]?.title, 'Fresh A Epoch 3');
+
+    // Now the stale epoch-1 fetch for ws-A resolves late — MUST be dropped silently!
+    resolveFirstFetchA(makeSnapshot('ws-A', [makeWorkItem({ id: 'WI-STALE', title: 'Stale Epoch 1' })]));
+    await flushMicrotasks(8);
+    assert.equal(
+      env.instance.store.getState().phytorySnapshot?.workItems[0]?.title,
+      'Fresh A Epoch 3',
+      'stale ABA epoch-1 snapshot must not overwrite epoch-3 state',
+    );
+  } finally {
+    env.instance.dispose();
+  }
+});
+
+test('Q13=A: post-bind pipeline deduplicates concurrent flushes and commits completed disk writes back to inactive owning project without leaking into active project', async () => {
+  const graphA = decodeGraph({
+    nodes: [
+      {
+        id: 'n-file-a',
+        position: { x: 0, y: 0 },
+        data: { stepKind: 'file', question: 'paper.pdf', sourceOrigin: 'local-preview' },
+      },
+    ],
+    edges: [],
+  })!;
+  const graphB = decodeGraph({
+    nodes: [
+      { id: 'n-b', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'Active Project B' } },
+    ],
+    edges: [],
+  })!;
+  const env = makeMemoryEnv(
+    { 'proj-A': graphA, 'proj-B': graphB },
+    { 'proj-A': 'ws-1', 'proj-B': 'ws-2' },
+  );
+
+  let releaseImportWrite!: () => void;
+  let shouldContinueAfterSwitch: boolean | null = null;
+  let importRuns = 0;
+
+  env.setCustomFlushHandlers({
+    flushImportedCopies: async (projectId, _workspaceId, options) => {
+      importRuns += 1;
+      await new Promise<void>((resolve) => {
+        releaseImportWrite = resolve;
+      });
+      // Disk write already finished for n-file-a before checking whether to continue with next file
+      await options.commitPatch?.({
+        projectId,
+        nodeId: 'n-file-a',
+        patch: {
+          sourceOrigin: 'imported-copy',
+          workspacePath: '.phytory/imports/paper.pdf',
+          workspacePathStatus: 'matched',
+        },
+      });
+      // Next unstarted file checks shouldContinue()
+      shouldContinueAfterSwitch = options.shouldContinue?.() ?? true;
+      return new Map([['n-file-a', '.phytory/imports/paper.pdf']]);
+    },
+  });
+
+  try {
+    env.instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-A',
+      phytoryWorkspaceId: 'ws-1',
+      readOnly: false,
+      nodes: graphA.nodes,
+      edges: graphA.edges,
+    });
+    const epochA = env.instance.coordinator.bumpBindingEpoch();
+
+    // Launch two concurrent post-bind pipeline runs for (proj-A, ws-1): must deduplicate!
+    const p1 = env.instance.coordinator.runPostBindPipeline('proj-A', 'ws-1', { expectedEpoch: epochA });
+    const p2 = env.instance.coordinator.runPostBindPipeline('proj-A', 'ws-1', { expectedEpoch: epochA });
+    await flushMicrotasks(6);
+    assert.equal(importRuns, 1, 'concurrent post-bind flush for same (projectId, workspaceId) must deduplicate');
+
+    // Switch to proj-B mid-flight while disk write is in progress
+    await env.instance.store.getState().switchProject('proj-B');
+    assert.equal(env.instance.store.getState().projectId, 'proj-B');
+
+    // Disk write finishes now -> commits back to inactive proj-A persisted graph, NOT proj-B!
+    releaseImportWrite();
+    await Promise.all([p1, p2]);
+    await flushMicrotasks(6);
+
+    assert.equal(shouldContinueAfterSwitch, false, 'shouldContinue must report false for unstarted items after project switch');
+    // Active proj-B is completely untouched
+    assert.deepEqual(env.instance.store.getState().nodes.map((n) => n.id), ['n-b']);
+    // Inactive proj-A received the serialized disk writeback on disk!
+    const reloadedA = env.saved.get('proj-A')!;
+    const fileNodeA = reloadedA.nodes.find((n) => n.id === 'n-file-a')!;
+    assert.equal(fileNodeA.data.sourceOrigin, 'imported-copy');
+    assert.equal(fileNodeA.data.workspacePath, '.phytory/imports/paper.pdf');
+  } finally {
+    env.instance.dispose();
+  }
+});
+
+test('Q20=A: exclusive projection-refresh preserves archived flags & hiddenWorkItemIds, allows readOnly/recordPresentation, and blocks external callers', () => {
+  const graph = decodeGraph({
+    nodes: [
+      { id: 'work-item:WI-1', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'Old Title', archived: true } },
+    ],
+    edges: [],
+  })!;
+  graph.nodes[0].data.workItemId = 'WI-1';
+  graph.nodes[0].data.workItemProjection = {
+    item: makeWorkItem({ id: 'WI-1', title: 'Old Title' }),
+    blockers: [],
+    isBlocked: false,
+    isFrontier: false,
+    isAttention: false,
+    activeLease: null,
+    isRecoverable: false,
+    linkedArtifacts: [],
+  };
+  const env = makeMemoryEnv({ 'proj-P': graph }, { 'proj-P': 'ws-P' });
+
+  try {
+    env.instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-P',
+      phytoryWorkspaceId: 'ws-P',
+      readOnly: true,
+      recordPresentation: true,
+      hiddenWorkItemIds: ['WI-HIDDEN'],
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+    const epoch = env.instance.coordinator.bumpBindingEpoch();
+
+    // Direct store caller cannot invoke projection-refresh without coordinator's private symbol
+    const directRes = env.instance.store.getState().transactGraph(
+      'projection-refresh',
+      { projectId: 'proj-P', workspaceId: 'ws-P', bindingEpoch: epoch },
+      (s) => ({ nodes: s.nodes }),
+    );
+    assert.equal(directRes.ok, false);
+    assert.equal(directRes.reason, 'unauthorized-projection-caller');
+
+    // Coordinator succeeds even with readOnly + recordPresentation active, preserving archived & hiddenWorkItemIds!
+    const snap = makeSnapshot('ws-P', [
+      makeWorkItem({ id: 'WI-1', title: 'Updated Title On Disk' }),
+      makeWorkItem({ id: 'WI-HIDDEN', title: 'Should Stay Hidden' }),
+    ]);
+    const coordRes = env.instance.coordinator.applyProjectionSnapshot(snap, {
+      projectId: 'proj-P',
+      workspaceId: 'ws-P',
+      bindingEpoch: epoch,
+    });
+    assert.equal(coordRes.ok, true);
+    const updatedNode = env.instance.store.getState().nodes.find((n) => n.id === 'work-item:WI-1')!;
+    assert.equal(updatedNode.data.archived, true, 'projection-refresh must preserve per-node archived flag');
+    assert.equal(updatedNode.data.workItemProjection?.item.title, 'Updated Title On Disk');
+    assert.equal(
+      env.instance.store.getState().nodes.some((n) => n.id === 'work-item:WI-HIDDEN'),
+      false,
+      'projection-refresh must preserve hiddenWorkItemIds filtering',
+    );
+  } finally {
+    env.instance.dispose();
+  }
+});
+
+test('Q14=A: 3-tier 409 ETAG_CONFLICT adjudication handles intent single-retry, content conflict state, and destructive boundary re-open', async () => {
+  const graph = decodeGraph({
+    nodes: [{ id: 'work-item:WI-1', position: { x: 0, y: 0 }, data: { stepKind: 'thought', question: 'WI-1' } }],
+    edges: [],
+  })!;
+  const env = makeMemoryEnv({ 'proj-C': graph }, { 'proj-C': 'ws-C' });
+  const freshSnapV2 = makeSnapshot('ws-C', [
+    makeWorkItem({ id: 'WI-1', title: 'Disk V2 Title', body: 'Disk V2 Body', etag: 'etag-2', claimedBy: 'agent-A' }),
+  ]);
+  env.snapshots.set('ws-C', freshSnapV2);
+
+  const makeConflictError = () => new HostApiError(
+    409,
+    'etag mismatch',
+    'ETAG_CONFLICT',
+    {
+      diskEtag: 'etag-2',
+      diskTitle: 'Disk V2 Title',
+      diskBody: 'Disk V2 Body',
+      diskState: 'open',
+      diskClaimedBy: 'agent-A',
+      relativePath: '.phytory/work/WI-1.md',
+    },
+  );
+
+  try {
+    env.instance.store.setState({
+      ready: true,
+      route: 'canvas',
+      source: 'project',
+      projectId: 'proj-C',
+      phytoryWorkspaceId: 'ws-C',
+      phytorySnapshot: makeSnapshot('ws-C', [makeWorkItem({ id: 'WI-1', etag: 'etag-1' })]),
+      readOnly: false,
+      nodes: graph.nodes,
+      edges: graph.edges,
+    });
+    env.instance.coordinator.bumpBindingEpoch();
+
+    // Tier 1a — Intent class: precondition holds -> auto-retries ONCE with fresh snapshot & succeeds
+    let intentAttempts = 0;
+    const intentOk = await env.instance.coordinator.runWorkItemWrite({
+      workspaceId: 'ws-C',
+      workItemId: 'WI-1',
+      conflictClass: 'intent',
+      execute: async (ctx) => {
+        intentAttempts += 1;
+        if (ctx.attempt === 0) throw makeConflictError();
+        assert.equal(ctx.freshSnapshot?.workItems[0]?.etag, 'etag-2');
+        return { snapshot: makeSnapshot('ws-C', [makeWorkItem({ id: 'WI-1', etag: 'etag-3', title: 'Retried OK' })]) };
+      },
+      extractSnapshot: (res) => res.snapshot,
+      reverifyOnConflict: (fresh) => (
+        fresh.workItems[0]?.claimedBy === 'agent-A'
+          ? { retry: true }
+          : { retry: false, notice: 'holder changed' }
+      ),
+    });
+    assert.equal(intentOk.ok, true);
+    assert.equal(intentOk.retried, true);
+    assert.equal(intentAttempts, 2);
+    assert.equal(env.instance.store.getState().phytorySnapshot?.workItems[0]?.title, 'Retried OK');
+
+    // Tier 1b — Intent class: precondition fails -> zero retry, surfaces clear holder notice
+    let blockedAttempts = 0;
+    const intentBlocked = await env.instance.coordinator.runWorkItemWrite({
+      workspaceId: 'ws-C',
+      workItemId: 'WI-1',
+      conflictClass: 'intent',
+      execute: async () => {
+        blockedAttempts += 1;
+        throw makeConflictError();
+      },
+      reverifyOnConflict: () => ({ retry: false, notice: '已被 agent-A 认领，请确认后再试' }),
+    });
+    assert.equal(intentBlocked.ok, false);
+    assert.equal(blockedAttempts, 1);
+    assert.match(intentBlocked.error, /agent-A/);
+
+    // Tier 1c — Intent class: retry also returns 409 -> stops after 1 retry (2 total attempts)
+    let doubleConflictAttempts = 0;
+    const intentDoubleConflict = await env.instance.coordinator.runWorkItemWrite({
+      workspaceId: 'ws-C',
+      workItemId: 'WI-1',
+      conflictClass: 'intent',
+      execute: async () => {
+        doubleConflictAttempts += 1;
+        throw makeConflictError();
+      },
+      reverifyOnConflict: () => ({ retry: true }),
+    });
+    assert.equal(intentDoubleConflict.ok, false);
+    assert.equal(doubleConflictAttempts, 2, 'intent class must retry at most once');
+
+    // Tier 2 — Content class: never auto-retries; populates workItemConflicts & supports custom overwrite-local handler
+    let contentAttempts = 0;
+    let overwriteEtagSeen: string | null = null;
+    const contentConflict = await env.instance.coordinator.runWorkItemWrite({
+      workspaceId: 'ws-C',
+      workItemId: 'WI-1',
+      conflictClass: 'content',
+      execute: async () => {
+        contentAttempts += 1;
+        throw makeConflictError();
+      },
+      describeContentConflict: () => ({
+        conflictKey: 'spec:SPEC-1:lock',
+        origin: 'spec-lock',
+        workItemId: 'WI-1',
+        localTitle: 'My Local Spec Lock',
+        localBody: 'Local verification seam',
+        retryOverwrite: async (diskEtag) => {
+          overwriteEtagSeen = diskEtag;
+          return {
+            ok: true,
+            snapshot: makeSnapshot('ws-C', [makeWorkItem({ id: 'WI-1', etag: 'etag-4', title: 'Overwritten Spec' })]),
+          };
+        },
+      }),
+    });
+    assert.equal(contentConflict.ok, false);
+    assert.equal(contentConflict.conflict, true);
+    assert.equal(contentAttempts, 1, 'content class must never auto-retry');
+    assert.ok(env.instance.store.getState().workItemConflicts['spec:SPEC-1:lock']);
+    assert.equal(env.instance.store.getState().workItemConflicts['spec:SPEC-1:lock'].diskEtag, 'etag-2');
+
+    // Resolve via store.resolveWorkItemConflict('overwrite-local')
+    const resolved = await env.instance.store.getState().resolveWorkItemConflict('spec:SPEC-1:lock', 'overwrite-local');
+    assert.equal(resolved, true);
+    assert.equal(overwriteEtagSeen, 'etag-2');
+    assert.equal(env.instance.store.getState().workItemConflicts['spec:SPEC-1:lock'], undefined);
+    assert.equal(env.instance.store.getState().phytorySnapshot?.workItems[0]?.title, 'Overwritten Spec');
+
+    // Tier 3 — Destructive class: NEVER auto-retries; refreshes snapshot & invokes onDestructiveConflict
+    let destructiveAttempts = 0;
+    let reopenedWithEtag: string | null = null;
+    const destructiveConflict = await env.instance.coordinator.runWorkItemWrite({
+      workspaceId: 'ws-C',
+      workItemId: 'WI-1',
+      conflictClass: 'destructive',
+      execute: async () => {
+        destructiveAttempts += 1;
+        throw makeConflictError();
+      },
+      onDestructiveConflict: (fresh) => {
+        reopenedWithEtag = fresh.workItems[0]?.etag ?? null;
+      },
+    });
+    assert.equal(destructiveConflict.ok, false);
+    assert.equal(destructiveConflict.conflict, true);
+    assert.equal(destructiveAttempts, 1, 'destructive class must NEVER auto-retry');
+    assert.equal(reopenedWithEtag, 'etag-2', 'destructive conflict must re-open boundary confirmation with refreshed snapshot');
+  } finally {
+    env.instance.dispose();
+  }
+});

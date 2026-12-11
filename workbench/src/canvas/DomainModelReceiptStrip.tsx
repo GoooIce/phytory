@@ -6,7 +6,7 @@ import { useState } from 'react';
 import type { DomainDocReceipt } from '../../../packages/workbench-protocols/src/phytory-domain-docs.mjs';
 import type { DomainDocConflictBlockState } from '../lib/domain-model-session.ts';
 import { openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 export function DomainModelReceiptStrip({
   nodeId,
@@ -28,7 +28,7 @@ export function DomainModelReceiptStrip({
   onDismissConflict?: () => void;
 }) {
   const notify = useWorkbench((state) => state.notify);
-  const storeReadOnly = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const archived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
   const [expandedDiffIds, setExpandedDiffIds] = useState<Record<string, boolean>>({});

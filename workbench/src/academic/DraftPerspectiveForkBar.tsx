@@ -6,7 +6,7 @@
  * node with `forceFork: true` and `dshPreset: 'standard'` prefilled with
  * `compilePerspectiveForkPrompt({ draft_path }, dim)`.
  */
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { openBranchDraft, saveBranchQuestionText } from '../lib/canvas-draft-store.ts';
 import type { ReviewDimension } from '../lib/academic/contracts.ts';
 import {
@@ -75,7 +75,7 @@ export function DraftPerspectiveForkBar({
   variant?: 'compact' | 'drawer';
   readOnly?: boolean;
 }) {
-  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(readOnlyProp || storeReadOnly || data.archived);
   const notify = useWorkbench(state => state.notify);
   const draftPath = resolvePaperDraftPath(data);

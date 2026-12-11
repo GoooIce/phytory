@@ -86,6 +86,7 @@ export interface RetroReport {
   }
   appliedIds: string[]
   proposals: RetroProposalItem[]
+  etag?: string
 }
 
 export function phytoryRetroBasePath(mountPrefix?: string): string

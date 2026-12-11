@@ -231,6 +231,7 @@ export async function commitTicketsTwoPhaseApi(
     quizConfirmed: boolean;
     planMode: SlicePlanMode;
     slices: SliceDraftInput[];
+    expectedEtag?: string;
   },
   options?: HostTransportOption,
 ): Promise<CommitTicketsTwoPhaseResponse> {

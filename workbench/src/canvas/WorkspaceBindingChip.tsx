@@ -2,17 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import {
   readHostWorkspacesState,
-  rememberCanvasWorkspace,
   resolveCanvasWorkspaceBinding,
   type HostWorkspaceSummary,
 } from '../lib/canvas-workspace-selection.ts';
-import { flushPendingExcerptsForProject } from '../lib/pending-excerpts.ts';
-import {
-  flushPendingImportedCopiesForProject,
-  probeWorkspaceReferencePaths,
-} from '../lib/materials/workspace-reference.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { readWorkspaceConvention } from '../lib/workspace-conventions.ts';
-import { useWorkbench } from '../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { WorkspaceConventionDialog } from './WorkspaceConventionDialog.tsx';
 import { defaultMaterialsHost } from '../lib/host-bridge.ts';
 import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
@@ -35,8 +30,10 @@ export function WorkspaceBindingChip() {
   const projectId = useWorkbench((state) => state.projectId);
   const source = useWorkbench((state) => state.source);
   const readOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const locale = useWorkbench((state) => state.locale);
 
   const [open, setOpen] = useState(false);
@@ -51,7 +48,13 @@ export function WorkspaceBindingChip() {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const editableProjectId = source === 'project' && !readOnly && !presentation && !switchingProject ? projectId : null;
+  const editableProjectId = canWriteGraph(
+    { source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+    'graph-edit',
+    { requireProject: true },
+  ).ok
+    ? projectId
+    : null;
 
   const refreshWorkspaces = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -277,17 +280,7 @@ export function WorkspaceBindingChip() {
                 const next = event.currentTarget.value;
                 try {
                   if (next === workspaceId) return;
-                  rememberCanvasWorkspace(editableProjectId, next);
-                  if (next) {
-                    void flushPendingExcerptsForProject(editableProjectId, next);
-                    void flushPendingImportedCopiesForProject(editableProjectId, next).then((flushed) => {
-                      if (flushed.size > 0) {
-                        useWorkbench.getState().notify('success', `已将 ${flushed.size} 份导入副本同步至工作区，@path 已生效`);
-                      }
-                    }).catch(() => {}).finally(() => {
-                      void probeWorkspaceReferencePaths(editableProjectId, next, { includeHash: true }).catch(() => {});
-                    });
-                  }
+                  defaultWorkspaceBindingCoordinator.bindProjectWorkspace(editableProjectId, next);
                   setError('');
                   setBindingTick((tick) => tick + 1);
                 } catch (caught: unknown) {

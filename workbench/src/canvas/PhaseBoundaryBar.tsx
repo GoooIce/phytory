@@ -9,7 +9,7 @@ import { openBranchDraft, openThoughtDraft } from '../lib/canvas-draft-store.ts'
 import { dispatchSubagent } from '../lib/host-bridge.ts';
 import { createHandoffPacketApi } from '../lib/phytory-handoff-client.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 /**
  * Non-blocking 5-option Phase Boundary guidance bar (Spec #33, Ticket #37).
@@ -33,7 +33,7 @@ export function PhaseBoundaryBar({
   onDismiss?: () => void;
   onSelectOption?: (option: PhaseBoundaryOptionId) => void;
 }) {
-  const storeBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const storeBlocked = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = storeBlocked || archived;
   const notify = useWorkbench((s) => s.notify);

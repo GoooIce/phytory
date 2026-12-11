@@ -1,5 +1,5 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, supportsBranchFollowUp } from '../lib/canvas-drafts.ts';
 import { fetchAndApplyDraftDatasetVersion, openBranchDraft, openPanelRevisionDraft, syncCanvasDraftContext } from '../lib/canvas-draft-store.ts';
@@ -41,7 +41,7 @@ const TASK_LABELS = { active: '研究进行中', finished: '研究已结束', pa
   exhausted: '预算已耗尽', disposed: '执行会话已释放', unknown: '执行状态未知' };
 
 export function CanvasExecutionPanel({ readOnly: readOnlyProp }: { readOnly?: boolean } = {}) {
-  const owner = useWorkbench(state => JSON.stringify([state.source, state.projectId, state.selectedId, state.switchingProject, state.readOnly, state.presentation, Boolean(readOnlyProp)]));
+  const owner = useWorkbench(state => JSON.stringify([state.source, state.projectId, state.selectedId, state.switchingProject, state.readOnly, state.recordPresentation, Boolean(readOnlyProp)]));
   // A different request gets fresh UI state. Starting its first native attempt
   // must not remount the panel or cancel work that was already authorized.
   return <OwnedCanvasExecutionPanel key={owner} panelOwner={owner} readOnly={readOnlyProp} />;
@@ -53,8 +53,10 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   const nodes = useWorkbench(state => state.nodes);
   const edges = useWorkbench(state => state.edges);
   const storeReadOnly = useWorkbench(state => state.readOnly);
-  const presentation = useWorkbench(state => state.presentation);
+  const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
+  const projectRecovery = useWorkbench(state => state.projectRecovery);
+  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const selectedFocus = useWorkbench(state => state.focusRequest?.id === state.selectedId ? state.focusRequest : null);
   const locatorRestore = selectedFocus?.researchLocator;
@@ -65,17 +67,22 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
     () => (node
       ? resolveNodeActionCapabilities(node, {
           readOnly: Boolean(readOnlyProp || storeReadOnly),
-          presentation,
+          recordPresentation,
           switchingProject,
+          projectRecovery,
+          tutorialActive,
           projectId,
           workspaceId: phytoryWorkspaceId,
         })
       : null),
-    [node, readOnlyProp, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+    [node, readOnlyProp, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
   );
   const canMutate = capabilities
     ? (capabilities.canMutateNode && !readOnlyProp)
-    : !Boolean(readOnlyProp || storeReadOnly || presentation || switchingProject);
+    : !Boolean(readOnlyProp) && canWriteGraph(
+        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+        'graph-edit',
+      ).ok;
   const readOnly = !canMutate;
   const draft = node?.data.questionDraft;
   const view = projectId && selectedId ? views[executionKey(projectId, selectedId)] : undefined;
@@ -99,7 +106,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   };
   const matchesLiveAttempt = (expected = attemptId) => {
     const canvas = useWorkbench.getState();
-    return panelOwner === JSON.stringify([canvas.source, canvas.projectId, canvas.selectedId, canvas.switchingProject, canvas.readOnly, canvas.presentation, Boolean(readOnlyProp)])
+    return panelOwner === JSON.stringify([canvas.source, canvas.projectId, canvas.selectedId, canvas.switchingProject, canvas.readOnly, canvas.recordPresentation, Boolean(readOnlyProp)])
       && canvas.nodes.some(item => item.id === selectedId) && currentAttempt() === expected;
   };
   const ownsAttempt = (expected = attemptId) => mounted.current && matchesLiveAttempt(expected);
@@ -301,9 +308,8 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
     try {
       if (prediction) {
         const canvas = useWorkbench.getState();
-        if (canvas.source !== 'project' || canvas.readOnly || canvas.presentation || canvas.switchingProject
-          || canvas.projectId !== projectId || canvas.selectedId !== node.id || readOnly
-          || canvas.nodes.find(item => item.id === node.id)?.data.archived) throw new Error('画布或当前调查已变化，请重新选择补写来源。');
+        if (!canWriteGraph(canvas, 'graph-edit', { requireProject: true, expect: { projectId }, targetNodeIds: [node.id] }).ok
+          || canvas.selectedId !== node.id || readOnly) throw new Error('画布或当前调查已变化，请重新选择补写来源。');
         const current = useCanvasExecutions.getState().views[executionKey(projectId, node.id)];
         const originalGoal = canvas.nodes.find(item => item.id === node.id)?.data.questionDraft?.researchGoal;
         const resolved = prepareVerificationPredictionRevision({
@@ -333,8 +339,7 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   };
   const prepareVerificationRetry = async () => {
     const canvas = useWorkbench.getState();
-    if (verificationReadFlight.current || readOnly || canvas.readOnly || canvas.presentation || canvas.switchingProject
-      || canvas.nodes.find(item => item.id === node.id)?.data.archived || canvas.projectId !== projectId
+    if (verificationReadFlight.current || readOnly || !canWriteGraph(canvas, 'graph-edit', { expect: { projectId }, targetNodeIds: [node.id] }).ok
       || canvas.selectedId !== node.id || canvas.selectedIds.length !== 1 || !ownsAttempt()) return;
     const focusNonce = canvas.focusRequest?.nonce ?? null;
     const target = inspectVerificationRecoveryTarget(canvas, node.id);

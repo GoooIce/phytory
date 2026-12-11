@@ -7,6 +7,7 @@ import {
   continueHandoffInAppApi,
   exportHandoffPacketApi,
 } from '../lib/phytory-handoff-client.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 
 /**
@@ -34,7 +35,7 @@ export function HandoffPanel({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [lastExportPath, setLastExportPath] = useState<string | null>(packet.exportPath ?? null);
   const notify = useWorkbench((s) => s.notify);
-  const storeReadOnly = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const storeReadOnly = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const archived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeReadOnly || archived);
 
@@ -63,6 +64,9 @@ export function HandoffPanel({
 
   const handleContinueInApp = async () => {
     if (busyAction || readOnly) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setBusyAction('continue');
     try {
       const launched = await continueHandoffInAppApi({
@@ -71,33 +75,36 @@ export function HandoffPanel({
         packet,
         sourceNodeId: nodeId,
       });
-      const wb = useWorkbench.getState();
-      const sourceNode = wb.nodes.find((n) => n.id === nodeId) ?? null;
-      if (wb.readOnly || wb.presentation || wb.switchingProject || !sourceNode || sourceNode.data.archived) {
-        return;
+      const tx = useWorkbench.getState().transactGraph(
+        'graph-edit',
+        {
+          projectId: capturedProjectId,
+          bindingEpoch: capturedEpoch,
+          targetNodeIds: [nodeId],
+        },
+        (state) => {
+          const liveSource = state.nodes.find((n) => n.id === nodeId);
+          if (!liveSource || liveSource.data.archived) return null;
+          const { node: freshNode, provenanceEdge } = buildFreshHandoffCanvasAddition({
+            sourceNode: liveSource,
+            packet: launched.packet,
+            markdown: launched.markdown,
+            freshSessionId: launched.sessionId,
+            handoffPrompt: launched.handoffPrompt,
+          });
+          return {
+            nodes: [...state.nodes, freshNode],
+            edges: provenanceEdge ? [...state.edges, provenanceEdge] : state.edges,
+            selectedId: freshNode.id,
+            selectedIds: [freshNode.id],
+            markDirty: true,
+            bumpRevision: true,
+          };
+        },
+      );
+      if (tx.ok && tx.changed) {
+        notify('success', `已拉起 Fresh 顶层会话（${launched.sessionId}），并用溯源引用边连回原节点。`);
       }
-      const { node: freshNode, provenanceEdge } = buildFreshHandoffCanvasAddition({
-        sourceNode,
-        packet: launched.packet,
-        markdown: launched.markdown,
-        freshSessionId: launched.sessionId,
-        handoffPrompt: launched.handoffPrompt,
-      });
-      useWorkbench.setState((state) => {
-        const liveSource = state.nodes.find((n) => n.id === nodeId);
-        if (state.readOnly || state.presentation || state.switchingProject || !liveSource || liveSource.data.archived) {
-          return state;
-        }
-        return {
-          nodes: [...state.nodes, freshNode],
-          edges: provenanceEdge ? [...state.edges, provenanceEdge] : state.edges,
-          selectedId: freshNode.id,
-          selectedIds: [freshNode.id],
-          dirty: true,
-          revision: state.revision + 1,
-        };
-      });
-      notify('success', `已拉起 Fresh 顶层会话（${launched.sessionId}），并用溯源引用边连回原节点。`);
     } catch (error) {
       notify('error', error instanceof Error ? error.message : '拉起 Fresh 会话失败');
     } finally {

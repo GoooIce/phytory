@@ -26,7 +26,8 @@ import {
   selectTargetError,
   usePhytoryReviewDeliveryStore,
 } from '../lib/phytory-review-delivery.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { DeliveryBriefCopilotSurface } from './DeliveryBriefCopilotSurface.tsx';
 
 const FINDING_SEVERITY_LABELS: Record<string, string> = {
@@ -182,11 +183,10 @@ export function SpecReviewDeliveryPanel({
   activeRun: ExecutionRunRecord | null;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const pinArtifactToCanvas = useWorkbench((state) => state.pinArtifactToCanvas);
   const select = useWorkbench((state) => state.select);
   const notify = useWorkbench((state) => state.notify);
@@ -223,6 +223,9 @@ export function SpecReviewDeliveryPanel({
 
   const handleRunBrake2 = async () => {
     if (readOnly || !phytoryWorkspaceId || busy) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setBusy(true);
     try {
       const res = await runBrake2Review(phytoryWorkspaceId, {
@@ -233,7 +236,10 @@ export function SpecReviewDeliveryPanel({
         userConfirmedPaperReview: enablePaperReview,
         autoEmitBrief: true,
       });
-      applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
       if (res.review.fused) {
         notify('error', '刹车 2 自动返修已达 2 轮熔断上限，停在「待人工介入」态');
       } else {
@@ -248,6 +254,9 @@ export function SpecReviewDeliveryPanel({
 
   const handleResumeBrake2 = async () => {
     if (readOnly || !phytoryWorkspaceId || busy) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setBusy(true);
     try {
       const res = await resumeBrake2Review(phytoryWorkspaceId, {
@@ -258,7 +267,10 @@ export function SpecReviewDeliveryPanel({
         paperReviewMode: enablePaperReview ? paperReviewMode : 'off',
         userConfirmedPaperReview: enablePaperReview,
       });
-      applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
       notify(res.review.fused ? 'error' : 'success', res.review.fused ? '刹车 2 仍存在阻塞项' : '刹车 2 重跑通过，已进入刹车 3 签收');
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -300,6 +312,9 @@ export function SpecReviewDeliveryPanel({
 
   const handleSignoff = async (action: 'keep_branch_copy_pr' | 'merge_to_base' | 'signoff_non_git', boundaryConfirmed = false) => {
     if (readOnly || !phytoryWorkspaceId || busy) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setBusy(true);
     try {
       const res = await completeBrake3Signoff(phytoryWorkspaceId, {
@@ -312,7 +327,10 @@ export function SpecReviewDeliveryPanel({
         baseBranch: signoffOpts.baseBranch,
         sourceBranch: signoffOpts.sourceBranch,
       });
-      applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
       setMergeDialogOpen(false);
       if (action === 'keep_branch_copy_pr') {
         const prText = res.prMarkdown || (brief?.payload ? renderExternalPrBodyMarkdown(brief.payload) : '');
@@ -530,11 +548,10 @@ export function SliceReviewDeliveryPanel({
   item: WorkItemRecord;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === workItemNodeId(item.id))?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const notify = useWorkbench((state) => state.notify);
   const runBrake2Review = usePhytoryReviewDeliveryStore((state) => state.runBrake2Review);
   const review = usePhytoryReviewDeliveryStore((state) => selectReviewForTarget(state, item.id));
@@ -551,6 +568,9 @@ export function SliceReviewDeliveryPanel({
 
   const handleRunSliceBrake2 = async () => {
     if (readOnly || !phytoryWorkspaceId || busy) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setBusy(true);
     try {
       const res = await runBrake2Review(phytoryWorkspaceId, {
@@ -558,7 +578,10 @@ export function SliceReviewDeliveryPanel({
         targetId: item.id,
         autoEmitBrief: true,
       });
-      applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
       notify(res.review.fused ? 'error' : 'success', res.review.fused ? '单票刹车 2 触发 2 轮熔断' : '单票刹车 2 通过，已产出交付摘要');
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));
@@ -618,7 +641,7 @@ export function DeliveryBriefDrawerPanel({
   workspaceId: string | null;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const latestBriefSlugByTarget = usePhytoryReviewDeliveryStore((state) => state.latestBriefSlugByTarget);
   const loadBriefBySlug = usePhytoryReviewDeliveryStore((state) => state.loadBriefBySlug);

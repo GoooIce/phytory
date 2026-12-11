@@ -18,7 +18,8 @@ import {
   type OpenDecisionSummary,
   type PreparedEffortSpecPayload,
 } from '../lib/phytory-spec-tickets-client.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 export function WayfinderToSpecInlinePanel({
   region,
@@ -29,11 +30,10 @@ export function WayfinderToSpecInlinePanel({
   readOnly?: boolean;
   onClose: () => void;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const regionArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === region.regionId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || regionArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const addProvenanceEdge = useWorkbench((state) => state.addProvenanceEdge);
   const focusNode = useWorkbench((state) => state.focusNode);
   const notify = useWorkbench((state) => state.notify);
@@ -94,6 +94,9 @@ export function WayfinderToSpecInlinePanel({
 
   const handleCreateDraftSpec = async () => {
     if (readOnly || !phytoryWorkspaceId || submitting) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setSubmitting(true);
     setErrorText(null);
     try {
@@ -106,7 +109,10 @@ export function WayfinderToSpecInlinePanel({
           ? { prototypeExcerpts: [{ title: '原型决策摘录', summary: prototypeNote.trim() }] }
           : {}),
       });
-      applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
       const specFrameId = phytoryRegionFrameId('spec', res.spec.slug);
       addProvenanceEdge(region.regionId, specFrameId);
       focusNode(specFrameId);
@@ -263,12 +269,11 @@ export function SessionToSpecInlineTrigger({
   response: string;
   readOnly?: boolean;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const initialized = useWorkbench((state) => state.phytorySnapshot?.initialized === true);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const addProvenanceEdge = useWorkbench((state) => state.addProvenanceEdge);
   const focusNode = useWorkbench((state) => state.focusNode);
   const notify = useWorkbench((state) => state.notify);
@@ -285,6 +290,9 @@ export function SessionToSpecInlineTrigger({
 
   const handleSubmit = async () => {
     if (readOnly || submitting || !title.trim()) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
     setSubmitting(true);
     try {
       const res = await createDraftSpecApi(phytoryWorkspaceId, {
@@ -303,7 +311,10 @@ export function SessionToSpecInlineTrigger({
           ? { prototypeExcerpts: [{ title: '旁路原型决策片段', summary: prototypeExcerpt.trim() }] }
           : {}),
       });
-      applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
       const specFrameId = phytoryRegionFrameId('spec', res.spec.slug);
       addProvenanceEdge(nodeId, specFrameId);
       focusNode(specFrameId);

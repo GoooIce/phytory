@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { WorkbenchNode } from '../lib/model.ts';
 import type { ResearchLocalPdf } from '../lib/materials/reference-decoders.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { InlinePdfReader } from './InlinePdfReader.tsx';
 
 interface Prior {
@@ -29,10 +29,8 @@ export function ResearchPdfViewer({
 }) {
   const projectId = useWorkbench(state => state.projectId);
   const readOnly = useWorkbench(state => (
-    state.readOnly
-    || state.presentation
-    || state.switchingProject
-    || Boolean(node?.data.archived || state.nodes.find(item => item.id === sourceId)?.data.archived)
+    !canWriteGraph(state, 'graph-edit', { targetNodeIds: [sourceId] }).ok
+    || Boolean(node?.data.archived)
   ));
   const [page, setPage] = useState(prior?.page ?? 1);
 

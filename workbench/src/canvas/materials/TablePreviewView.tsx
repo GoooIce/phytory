@@ -27,7 +27,7 @@ import type {
   TableSheetProfile,
 } from '../../lib/materials/types.ts';
 import { readResearchFileReference } from '../../lib/materials/reference-decoders.ts';
-import { useWorkbench } from '../../store.ts';
+import { canWriteGraph, useWorkbench } from '../../store.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';
 
@@ -44,7 +44,7 @@ interface ParsedTableState {
 
 export function TablePreviewView(props: MaterialPreviewProps) {
   const { nodeId, node, entry, readOnly: readOnlyProp, readerContext } = props;
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
@@ -187,7 +187,7 @@ export function TablePreviewView(props: MaterialPreviewProps) {
 
         const live = useWorkbench.getState();
         const latestNode = live.nodes.find((item) => item.id === nodeId);
-        if (!readOnly && !live.readOnly && !live.presentation && !live.switchingProject && latestNode && !latestNode.data.archived) {
+        if (!readOnly && canWriteGraph(live, 'graph-edit').ok && latestNode && !latestNode.data.archived) {
           if (hasEntry && entryId) {
             const patchedNode = applyFolderEntryPatch(latestNode, entryId, {
               profile: res.profile,

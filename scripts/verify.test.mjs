@@ -120,10 +120,12 @@ test('buildStagePlan wires fast, full, and live tiers with PHYTORY_PYTHON_BIN pr
   });
   assert.deepEqual(fullPlan.map((s) => s.name), VERIFY_TIERS.full);
 
+  const complianceStage = fullPlan.find((s) => s.name === 'check-compliance');
   const dshStage = fullPlan.find((s) => s.name === 'check-dsh');
   const protocolsStage = fullPlan.find((s) => s.name === 'check-protocols');
   const desktopStage = fullPlan.find((s) => s.name === 'check-desktop');
   const wbTestStage = fullPlan.find((s) => s.name === 'workbench-test');
+  assert.ok(complianceStage.steps.some((step) => step.args.includes('scripts/check_graph_write_seam.mjs')));
   assert.ok(protocolsStage.steps[0].args.includes('/repo/packages/domain-pack-sdk/tests/sample.test.mjs'));
   assert.deepEqual(dshStage.steps[0].args, ['workbench/scripts/build_dsh_client.mjs', '--check']);
   assert.equal(dshStage.steps[0].env.PHYTORY_PYTHON_BIN, '/repo/.venv/bin/python');

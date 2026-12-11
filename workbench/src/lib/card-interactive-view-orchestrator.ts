@@ -31,6 +31,7 @@ import {
   defaultCardInteractiveViewClient,
   type CardInteractiveViewClient,
 } from './card-interactive-view-client.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 import { isTruthProjectedNodeData, type WorkbenchNode } from './model.ts';
 import { resolveCardViewFallbackModelOverride } from './settings.ts';
 import { useWorkbench, type WorkbenchState } from '../store.ts';
@@ -60,19 +61,6 @@ interface KnownCardNodeSnapshot {
 interface ProjectCardViewTracking {
   projectId: string;
   nodes: Map<string, KnownCardNodeSnapshot>;
-}
-
-function isEditableProjectState(state: WorkbenchState): boolean {
-  return (
-    state.ready
-    && !state.switchingProject
-    && state.source === 'project'
-    && state.projectId !== null
-    && !state.readOnly
-    && !state.presentation
-    && !state.tutorialActive
-    && state.projectRecovery === null
-  );
 }
 
 function isEligibleCardViewNode(node: WorkbenchNode): boolean {
@@ -160,7 +148,7 @@ export function createCardInteractiveViewOrchestrator(
   ): Promise<boolean> {
     const { manual } = options;
     const initial = store.getState();
-    if (!isEditableProjectState(initial) || initial.projectId !== projectId) {
+    if (!canWriteGraph(initial, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
       return false;
     }
     if (!manual && !initial.cardInteractiveViewEnabled) {
@@ -241,7 +229,7 @@ export function createCardInteractiveViewOrchestrator(
 
       // Pre-write concurrency/race guard: re-read live store state before any write.
       const live = store.getState();
-      if (!isEditableProjectState(live) || live.projectId !== projectId) {
+      if (!canWriteGraph(live, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
         return false;
       }
       if (!manual && !live.cardInteractiveViewEnabled) {
@@ -341,7 +329,7 @@ export function createCardInteractiveViewOrchestrator(
   function handleStoreTransition(state: WorkbenchState, previous: WorkbenchState): void {
     // Suspend tracking on non-editable / switching / non-project / readOnly states so
     // re-entering a project always re-baselines cleanly with zero historical backfill.
-    if (!isEditableProjectState(state)) {
+    if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
       if (
         state.switchingProject
         || !state.ready
@@ -416,7 +404,7 @@ export function createCardInteractiveViewOrchestrator(
 
   async function regenerateCardInteractiveView(nodeId: string): Promise<boolean> {
     const state = store.getState();
-    if (!isEditableProjectState(state) || state.projectId === null) {
+    if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok || state.projectId === null) {
       return false;
     }
     return runCardViewDecision(state.projectId, nodeId, { manual: true });
@@ -434,7 +422,7 @@ export function createCardInteractiveViewOrchestrator(
       if (started) return;
       started = true;
       const initial = store.getState();
-      if (isEditableProjectState(initial)) {
+      if (canWriteGraph(initial, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
         tracking = captureProjectBaseline(initial);
       }
       unsubscribeStore = store.subscribe(handleStoreTransition);

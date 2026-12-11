@@ -15,8 +15,10 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
   const kind = data.kind === 'human' ? 'human' : 'prompt';
   const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const projectId = useWorkbench((state) => state.projectId);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const setNodeKind = useWorkbench((state) => state.setNodeKind);
@@ -33,12 +35,14 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(syntheticNode, {
       readOnly: storeReadOnly,
-      presentation,
+      recordPresentation,
       switchingProject,
+      projectRecovery,
+      tutorialActive,
       projectId,
       workspaceId: phytoryWorkspaceId,
     }),
-    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, phytoryWorkspaceId],
+    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
   );
   const canMutate = capabilities.canMutateNode;
   const canDelete = capabilities.canDelete;

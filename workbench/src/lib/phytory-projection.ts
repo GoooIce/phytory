@@ -298,6 +298,7 @@ export function mergeWorkItemProjection(
       ...(saved?.height !== undefined ? { height: saved.height } : {}),
       data: {
         ...emptyBaseData('thought', saved?.data.isCollapsed ?? false),
+        archived: saved?.data.archived ?? false,
         question: item.title,
         workItemId: item.id,
         workItemProjection: payload,
@@ -354,6 +355,7 @@ export function mergeWorkItemProjection(
       height: savedFrame?.height ?? (layout.height + extraPanelsHeight),
       data: {
         ...emptyBaseData('frame', savedFrame?.data.isCollapsed ?? false),
+        archived: savedFrame?.data.archived ?? false,
         question: regionMeta.title,
         frameColor: savedFrame?.data.frameColor ?? frameColorForRegion('effort'),
         frameCarry: savedFrame?.data.frameCarry ?? true,
@@ -423,6 +425,7 @@ export function mergeWorkItemProjection(
       height: savedFrame?.height !== undefined ? Math.max(savedFrame.height, computedHeight) : computedHeight,
       data: {
         ...emptyBaseData('frame', savedFrame?.data.isCollapsed ?? false),
+        archived: savedFrame?.data.archived ?? false,
         question: regionMeta.title,
         frameColor: savedFrame?.data.frameColor ?? frameColorForRegion('spec'),
         frameCarry: savedFrame?.data.frameCarry ?? true,
@@ -468,6 +471,7 @@ export function mergeWorkItemProjection(
       height: savedFrame?.height ?? layout.height,
       data: {
         ...emptyBaseData('frame', savedFrame?.data.isCollapsed ?? false),
+        archived: savedFrame?.data.archived ?? false,
         question: regionMeta.title,
         frameColor: savedFrame?.data.frameColor ?? frameColorForRegion('triage'),
         frameCarry: savedFrame?.data.frameCarry ?? true,
@@ -509,6 +513,7 @@ export function mergeWorkItemProjection(
       height: savedFrame?.height ?? layout.height,
       data: {
         ...emptyBaseData('frame', savedFrame?.data.isCollapsed ?? false),
+        archived: savedFrame?.data.archived ?? false,
         question: regionMeta.title,
         frameColor: savedFrame?.data.frameColor ?? frameColorForRegion('diagnostic'),
         frameCarry: savedFrame?.data.frameCarry ?? true,
@@ -541,11 +546,13 @@ export function mergeWorkItemProjection(
   snapshot.parseErrors.forEach((parseError, idx) => {
     const errId = parseErrorNodeId(parseError.relativePath);
     projectedIds.add(errId);
+    const savedErr = savedNodeMap.get(errId);
     projectedItems.push({
       id: errId,
-      position: { x: baseOriginX + idx * WORK_ITEM_COLUMN_STEP, y: cursorY },
+      position: savedErr ? { ...savedErr.position } : { x: baseOriginX + idx * WORK_ITEM_COLUMN_STEP, y: cursorY },
       data: {
-        ...emptyBaseData('thought', false),
+        ...emptyBaseData('thought', savedErr?.data.isCollapsed ?? false),
+        archived: savedErr?.data.archived ?? false,
         question: `解析异常：${parseError.fileName}`,
         workItemParseError: parseError,
       },
@@ -565,6 +572,7 @@ export function mergeWorkItemProjection(
       ...node,
       data: {
         ...emptyBaseData('file', node.data.isCollapsed),
+        archived: node.data.archived ?? false,
         question: artifact.title,
         workspacePath: artifact.relativePath,
         attachmentNames: [artifact.relativePath],

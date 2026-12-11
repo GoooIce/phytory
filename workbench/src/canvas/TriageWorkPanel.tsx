@@ -15,8 +15,7 @@ import {
   type TriageState,
   type WorkItemRecord,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
-import { NODE_WIDTH } from '../lib/graph.ts';
-import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import {
   analyzeTriageApi,
   finalizeTriageApi,
@@ -29,7 +28,8 @@ import {
   type TriageThoughtDraftSpec,
 } from '../lib/phytory-triage-flow.ts';
 import { phytoryRegionFrameId, workItemNodeId } from '../lib/phytory-projection.ts';
-import { useWorkbench } from '../store.ts';
+import { spawnPrefilledWorkItemThoughtDraft } from '../lib/phytory-draft-spawn.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 const CATEGORY_LABELS: Record<TriageCategory, string> = {
   bug: '故障异常 · bug',
@@ -60,96 +60,18 @@ const EXIT_LABELS: Record<TriageExitTarget, string> = {
 };
 
 function spawnThoughtWithProvenance(sourceNodeId: string, draft: TriageThoughtDraftSpec): string | null {
-  const state = useWorkbench.getState();
-  const projectId = state.projectId;
-  if (!projectId || state.readOnly || state.presentation || state.switchingProject) return null;
-  const source = state.nodes.find((n) => n.id === sourceNodeId);
-  if (!source || source.data.archived) return null;
-
-  const newId = `thought-triage-${crypto.randomUUID().slice(0, 8)}`;
-  const now = new Date().toISOString();
-  const workspaceId = state.phytoryWorkspaceId
-    ?? inheritedCanvasWorkspace(projectId, [sourceNodeId], state.nodes)
-    ?? undefined;
-  const existingOutgoing = state.edges.filter((e) => e.source === sourceNodeId).length;
-  const position = {
-    x: Math.round(source.position.x + NODE_WIDTH + 96),
-    y: Math.round(source.position.y + existingOutgoing * 180),
-  };
-
-  const newNode = {
-    id: newId,
-    position,
-    data: {
-      kind: 'thought' as const,
-      question: draft.question,
-      response: '',
-      summary: draft.summary,
-      topic: draft.topic,
-      isCollapsed: false,
-      archived: false,
-      tokenCount: 0,
-      branchContext: draft.branchContext,
-      evidence: null,
-      evidenceSummary: '',
-      instruction: '',
-      linkUrl: '',
-      linkTitle: '',
-      attachmentNames: [],
-      frameColor: 'gray',
-      frameCarry: true,
-      createdAt: now,
-      modifiedAt: now,
-      highlights: [],
-      highlightCount: 0,
-      isRoot: false,
-      isBranch: true,
-      isEvaluator: false,
-      importSource: false,
-      draftSkill: draft.skill,
-      dshPreset: 'standard',
-      dshTurnState: 'draft' as const,
-      questionDraft: {
-        version: 1 as const,
-        requestId: newId,
-        projectId,
-        composition: { mode: 'entity' as const, condition: 'ln' as const, direction: 'both' as const, datasetVersion: null },
-        question: draft.question,
-        branchDraftText: draft.question,
-        intent: 'branch' as const,
-        branchParentNodeId: sourceNodeId,
-        sourceNodeIds: [sourceNodeId],
-        sourceSnapshots: [],
-        contextText: draft.question,
-        ...(workspaceId ? { workspaceId } : {}),
-        createdAt: now,
-        updatedAt: now,
-      },
-    },
-  };
-
-  useWorkbench.setState((current) => ({
-    nodes: [...current.nodes, newNode],
-    edges: [
-      ...current.edges,
-      {
-        id: `prov-triage:${sourceNodeId}->${newId}`,
-        source: sourceNodeId,
-        target: newId,
-        data: {
-          isCrossLink: true,
-          edgeRole: 'provenance' as const,
-          createdAt: now,
-        },
-      },
-    ],
-    selectedIds: [newId],
-    selectedId: newId,
-    dirty: true,
-    revision: current.revision + 1,
-  }));
-  useWorkbench.getState().focusNode(newId, { draftInput: true });
-  return newId;
+  return spawnPrefilledWorkItemThoughtDraft({
+    idPrefix: 'thought-triage',
+    sourceNodeId,
+    question: draft.question,
+    summary: draft.summary,
+    topic: draft.topic,
+    branchContext: draft.branchContext,
+    draftSkill: draft.skill,
+    edgeRole: 'provenance',
+    edgeIdPrefix: 'prov-triage',
+    siblingFilter: 'all',
+  });
 }
 
 export interface TriageWorkPanelProps {
@@ -167,11 +89,10 @@ export function TriageWorkPanel({
   missingBriefHint,
   onDismissMissingBriefHint,
 }: TriageWorkPanelProps) {
-  const storeBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const storeBlocked = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const nodeArchived = useWorkbench((s) => Boolean(s.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((s) => s.applyPhytorySnapshot);
   const addProvenanceEdge = useWorkbench((s) => s.addProvenanceEdge);
   const select = useWorkbench((s) => s.select);
   const focusNode = useWorkbench((s) => s.focusNode);
@@ -276,12 +197,11 @@ export function TriageWorkPanel({
         briefBackground.trim() || verificationSummary.trim() || briefNextStep.trim() || rationale.trim(),
       );
 
-      const res = await finalizeTriageApi(phytoryWorkspaceId, {
+      const finalizePayload = {
         workItemId: item.id,
-        expectedEtag: item.etag,
         category,
         state: nextState,
-        step: 'finalize',
+        step: 'finalize' as const,
         verificationStatus,
         verificationSummary: verificationSummary.trim() || undefined,
         ...(nextState === 'wontfix'
@@ -307,8 +227,36 @@ export function TriageWorkPanel({
               },
             }
           : {}),
+      };
+
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'content',
+        execute: () => finalizeTriageApi(phytoryWorkspaceId, {
+          ...finalizePayload,
+          expectedEtag: item.etag,
+        }),
+        describeContentConflict: () => ({
+          conflictKey: item.id,
+          origin: 'triage-finalize',
+          workItemId: item.id,
+          relativePath: item.relativePath,
+          localTitle: item.title,
+          localBody: item.body,
+          localState: nextState,
+          localSummary: `分诊结论：${TRIAGE_STATE_LABELS[nextState]}`,
+          retryOverwrite: async (diskEtag) => {
+            const retried = await finalizeTriageApi(phytoryWorkspaceId, {
+              ...finalizePayload,
+              expectedEtag: diskEtag,
+            });
+            return { ok: true, snapshot: retried.snapshot };
+          },
+        }),
       });
-      applyPhytorySnapshot(res.snapshot);
+      if (!outcome.ok) return;
+      const res = outcome.value;
       onDismissMissingBriefHint();
       setWorkflowOpen(false);
       if (res.outOfScopeWritten && res.outOfScopePath) {
@@ -320,8 +268,6 @@ export function TriageWorkPanel({
       } else {
         notify('success', `已落盘 ${item.id} 的分诊结论与结构化 Brief`);
       }
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
     } finally {
       setSaving(false);
     }
@@ -345,12 +291,31 @@ export function TriageWorkPanel({
     if (!phytoryWorkspaceId || readOnly) return;
     setTransitioning(target);
     try {
-      const res = await transitionTriageExitApi(phytoryWorkspaceId, {
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
         workItemId: item.id,
-        expectedEtag: item.etag,
-        target,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const freshItem = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          return transitionTriageExitApi(phytoryWorkspaceId, {
+            workItemId: item.id,
+            expectedEtag: freshItem?.etag ?? item.etag,
+            target,
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => {
+          const freshItem = freshSnapshot.workItems.find((w) => w.id === item.id);
+          if (!freshItem) {
+            return { retry: false, notice: `接诊单 ${item.id} 已被外部移除，已刷新画布` };
+          }
+          if (freshItem.triageMeta?.closed) {
+            return { retry: false, notice: `接诊单 ${item.id} 已在磁盘关闭，已同步最新状态` };
+          }
+          return { retry: true };
+        },
       });
-      applyPhytorySnapshot(res.snapshot);
+      if (!outcome.ok) return;
+      const res = outcome.value;
 
       if (target === 'diagnosing-bugs' && res.createdItem) {
         const diagNodeId = workItemNodeId(res.createdItem.id);
@@ -385,8 +350,6 @@ export function TriageWorkPanel({
           ? `已从 ${item.id} 直达 /implement（无空壳规格）并连出溯源引用边`
           : `已关闭原接诊单 ${item.id} 并显式升格进入 /grill-with-docs`,
       );
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
     } finally {
       setTransitioning(null);
     }

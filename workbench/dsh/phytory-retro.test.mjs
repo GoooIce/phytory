@@ -317,3 +317,54 @@ test('.dsh/skills/retro/SKILL.md exists, disables model invocation, and document
   assert.match(raw, /\.git\/hooks\//)
   assert.match(raw, /刹车 1/)
 })
+
+test('Q14=A: retro apply enforces optional expectedEtag with 409 ETAG_CONFLICT before modifying workspace files', async () => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-retro-etag-'))
+  try {
+    await initPhytoryWorkspace(wsDir)
+    const srv = await startRetroServer(wsDir)
+    try {
+      const runRes = await srv.reqJson('POST', '/run', {
+        workspaceId: 'ws-retro',
+        slug: 'etag-guard',
+        customProposals: [
+          {
+            id: 'rule-etag-1',
+            severity: 'low',
+            kind: 'rule-add',
+            targetKind: 'coding-standards',
+            targetPath: 'CODING_STANDARDS.md',
+            title: 'ETag 校验规则',
+            beforeContent: '',
+            afterContent: '# Coding Standards\n\n- ETag guarded rule.\n',
+          },
+        ],
+      })
+      assert.equal(runRes.status, 201)
+      const slug = runRes.data.retro.slug
+
+      const staleApply = await srv.reqJson('POST', `/${encodeURIComponent(slug)}/apply`, {
+        workspaceId: 'ws-retro',
+        approvedIds: ['rule-etag-1'],
+        expectedEtag: 'stale-retro-etag',
+      })
+      assert.equal(staleApply.status, 409)
+      assert.equal(staleApply.data.code, 'ETAG_CONFLICT')
+      assert.ok(staleApply.data.diskEtag)
+      assert.equal(existsSync(join(wsDir, 'CODING_STANDARDS.md')), false)
+
+      const okApply = await srv.reqJson('POST', `/${encodeURIComponent(slug)}/apply`, {
+        workspaceId: 'ws-retro',
+        approvedIds: ['rule-etag-1'],
+        expectedEtag: staleApply.data.diskEtag,
+      })
+      assert.equal(okApply.status, 200)
+      assert.equal(okApply.data.applied.length, 1)
+      assert.equal(existsSync(join(wsDir, 'CODING_STANDARDS.md')), true)
+    } finally {
+      await srv.close()
+    }
+  } finally {
+    await rm(wsDir, { recursive: true, force: true })
+  }
+})

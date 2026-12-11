@@ -3,11 +3,12 @@ import {
   TRIAGE_CATEGORIES,
   type TriageCategory,
 } from '../../../packages/workbench-protocols/src/phytory-triage-contract.mjs';
-import { NODE_WIDTH } from '../lib/graph.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { intakeTriageApi } from '../lib/phytory-triage-client.ts';
 import { buildTriageIntakeThoughtDraft } from '../lib/phytory-triage-flow.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
-import { useWorkbench } from '../store.ts';
+import { spawnPrefilledWorkItemThoughtDraft } from '../lib/phytory-draft-spawn.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 const CATEGORY_OPTIONS: ReadonlyArray<{ value: '' | TriageCategory; label: string }> = [
   { value: '', label: '入池后由 /triage 自动判定分类' },
@@ -18,11 +19,10 @@ const CATEGORY_OPTIONS: ReadonlyArray<{ value: '' | TriageCategory; label: strin
 
 export function TriageCreateDialog() {
   const open = useWorkbench((s) => s.triageCreatePromptOpen);
-  const canvasBlocked = useWorkbench((s) => s.readOnly || s.presentation || s.switchingProject);
+  const canvasBlocked = useWorkbench((s) => !canWriteGraph(s, 'graph-edit').ok);
   const effectiveOpen = open && !canvasBlocked;
   const closeTriageCreatePrompt = useWorkbench((s) => s.closeTriageCreatePrompt);
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((s) => s.applyPhytorySnapshot);
   const select = useWorkbench((s) => s.select);
   const focusNode = useWorkbench((s) => s.focusNode);
   const notify = useWorkbench((s) => s.notify);
@@ -52,7 +52,7 @@ export function TriageCreateDialog() {
 
   const submitIntake = async (launchInteractiveSkill: boolean) => {
     const live = useWorkbench.getState();
-    if (canvasBlocked || live.readOnly || live.presentation || live.switchingProject) return;
+    if (canvasBlocked || !canWriteGraph(live, 'graph-edit').ok) return;
     const cleanTitle = title.trim();
     if (!cleanTitle) {
       setError('请先填写接诊单标题');
@@ -62,6 +62,8 @@ export function TriageCreateDialog() {
       setError('请先绑定本地工作区并初始化 .phytory/ 目录');
       return;
     }
+    const capturedProjectId = live.projectId;
+    const capturedEpoch = live.bindingEpoch;
     setBusy(true);
     setError(null);
     try {
@@ -72,98 +74,37 @@ export function TriageCreateDialog() {
         state: 'needs-triage',
         runAnalysis: launchInteractiveSkill,
       });
-      applyPhytorySnapshot(res.snapshot);
+      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
+        projectId: capturedProjectId,
+        bindingEpoch: capturedEpoch,
+      });
       closeTriageCreatePrompt();
       const targetNodeId = workItemNodeId(res.item.id);
 
       if (launchInteractiveSkill) {
-        const wb = useWorkbench.getState();
-        if (wb.readOnly || wb.presentation || wb.switchingProject) return;
-        const triageNode = wb.nodes.find((n) => n.id === targetNodeId);
         const draft = buildTriageIntakeThoughtDraft({
           triageItemId: res.item.id,
           triageTitle: res.item.title,
           triagePath: res.item.relativePath,
         });
-        const thoughtId = `thought-triage-intake-${crypto.randomUUID().slice(0, 8)}`;
-        const now = new Date().toISOString();
-        const pos = triageNode
-          ? { x: Math.round(triageNode.position.x + NODE_WIDTH + 96), y: Math.round(triageNode.position.y) }
-          : { x: 560, y: 120 };
-        useWorkbench.setState((current) => ({
-          nodes: [
-            ...current.nodes,
-            {
-              id: thoughtId,
-              position: pos,
-              data: {
-                kind: 'thought' as const,
-                question: draft.question,
-                response: '',
-                summary: draft.summary,
-                topic: '/triage',
-                isCollapsed: false,
-                archived: false,
-                tokenCount: 0,
-                branchContext: draft.branchContext,
-                evidence: null,
-                evidenceSummary: '',
-                instruction: '',
-                linkUrl: '',
-                linkTitle: '',
-                attachmentNames: [],
-                frameColor: 'gray',
-                frameCarry: true,
-                createdAt: now,
-                modifiedAt: now,
-                highlights: [],
-                highlightCount: 0,
-                isRoot: false,
-                isBranch: true,
-                isEvaluator: false,
-                importSource: false,
-                draftSkill: 'triage',
-                dshPreset: 'standard',
-                dshTurnState: 'draft' as const,
-                questionDraft: {
-                  version: 1 as const,
-                  requestId: thoughtId,
-                  projectId: current.projectId ?? 'default',
-                  composition: { mode: 'entity' as const, condition: 'ln' as const, direction: 'both' as const, datasetVersion: null },
-                  question: draft.question,
-                  branchDraftText: draft.question,
-                  intent: 'branch' as const,
-                  branchParentNodeId: targetNodeId,
-                  sourceNodeIds: [targetNodeId],
-                  sourceSnapshots: [],
-                  contextText: draft.question,
-                  workspaceId: phytoryWorkspaceId,
-                  createdAt: now,
-                  updatedAt: now,
-                },
-              },
-            },
-          ],
-          edges: [
-            ...current.edges,
-            {
-              id: `prov-triage-intake:${targetNodeId}->${thoughtId}`,
-              source: targetNodeId,
-              target: thoughtId,
-              data: {
-                isCrossLink: true,
-                edgeRole: 'provenance' as const,
-                createdAt: now,
-              },
-            },
-          ],
-          selectedIds: [thoughtId],
-          selectedId: thoughtId,
-          dirty: true,
-          revision: current.revision + 1,
-        }));
-        focusNode(thoughtId, { draftInput: true });
-        notify('success', `已创建接诊单 ${res.item.id} 并拉起 /triage 交互分诊`);
+        const spawnedId = spawnPrefilledWorkItemThoughtDraft({
+          idPrefix: 'thought-triage-intake',
+          sourceNodeId: targetNodeId,
+          requireSourceNode: false,
+          fallbackPosition: { x: 560, y: 120 },
+          question: draft.question,
+          summary: draft.summary,
+          topic: '/triage',
+          branchContext: draft.branchContext,
+          draftSkill: 'triage',
+          edgeRole: 'provenance',
+          edgeIdPrefix: 'prov-triage-intake',
+          workspaceId: phytoryWorkspaceId,
+          expect: { projectId: capturedProjectId, bindingEpoch: capturedEpoch },
+        });
+        if (spawnedId) {
+          notify('success', `已创建接诊单 ${res.item.id} 并拉起 /triage 交互分诊`);
+        }
       } else {
         select(targetNodeId);
         focusNode(targetNodeId);

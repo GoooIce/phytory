@@ -28,7 +28,7 @@ import {
 } from './LinedTextView.tsx';
 import { hasMarkdownAnchorMatch, SafeMarkdownView } from './SafeMarkdownView.tsx';
 import { SourceDegradationCard } from './SourceDegradationCard.tsx';
-import { useWorkbench } from '../../store.ts';
+import { canWriteGraph, useWorkbench } from '../../store.ts';
 
 function readClosestHeadingFromNode(
   container: HTMLElement,
@@ -82,7 +82,7 @@ export type MarkdownReaderViewProps = MaterialPreviewProps & {
 
 export function MarkdownReaderView(props: MarkdownReaderViewProps) {
   const { node, entry, readOnly: readOnlyProp, readerContext, initialChunkState } = props;
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = Boolean(readOnlyProp || storeBlocked || node.data.archived);
   const workspaceId = props.workspaceId ?? readerContext?.workspaceId;
   const preview = node.data.materialPreview as CanvasMaterialPreview | undefined;

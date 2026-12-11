@@ -1,15 +1,12 @@
 import { useState } from 'react';
 import { excerptAnswerFigure } from '../lib/research-excerpt.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 /** Capture the rendered, validated SVG, not agent-authored drawing commands. */
 export function ResearchFigureExcerpt({ sourceNodeId, readOnly: readOnlyProp }: { sourceNodeId: string; readOnly?: boolean }) {
   const blocked = useWorkbench(state => Boolean(
     readOnlyProp
-    || state.readOnly
-    || state.presentation
-    || state.switchingProject
-    || state.nodes.find(n => n.id === sourceNodeId)?.data.archived,
+    || !canWriteGraph(state, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok,
   ));
   const projectId = useWorkbench(state => state.source === 'project' ? state.projectId : null);
   const focusNode = useWorkbench(state => state.focusNode);

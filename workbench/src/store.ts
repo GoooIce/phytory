@@ -112,7 +112,7 @@ import {
   saveLocale,
   savePaper,
   saveTheme,
-  savePresentation,
+  saveRecordPresentation,
   saveTutorialDone,
   type AgentRoleChoice,
   type CardViewDecisionStrategy,
@@ -169,7 +169,6 @@ import {
   createPhytoryWorkItem,
   deletePhytoryWorkItem,
   fetchPhytorySnapshot,
-  PhytoryApiError,
   updatePhytoryWorkItem,
   type UpdateWorkItemInput,
 } from './lib/phytory-work-client.ts';
@@ -184,6 +183,20 @@ import {
   type WorkItemDeleteBoundaryConfirm,
   type WorkItemDeleteTier,
 } from './lib/phytory-writeback.ts';
+import {
+  canWriteGraph,
+  createProjectionRefreshAuthority,
+  executeGraphTransaction,
+  type GraphTransactionRecipe,
+  type GraphWriteExpectation,
+  type GraphWriteIntent,
+  type GraphWriteResult,
+} from './lib/canvas-graph-transaction.ts';
+import {
+  createWorkspaceBindingCoordinator,
+  type WorkspaceBindingCoordinator,
+  type WorkspaceBindingCoordinatorDeps,
+} from './lib/workspace-binding-coordinator.ts';
 
 const HIDDEN_WORK_ITEMS_PREFIX = 'phytory.canvas-hidden-work-items.v1:';
 
@@ -216,17 +229,41 @@ function writeHiddenWorkItemIds(projectId: string | null, ids: string[]): void {
 // IndexedDB/localStorage cover a full page reload.
 
 const GRAPH_SAVE_DELAY_MS = 300;
-const canvasViews = new CanvasViewHistory();
-// Measurements follow rendered data and never enter the persisted graph.
-const cardSizes = new WeakMap<WorkbenchNodeData, CardSize>();
+const SHARED_SYNC_INTERVAL_MS = 1_000;
 
-export function rememberCanvasCardSize(data: WorkbenchNodeData, size: CardSize): void {
-  if (size.width > 0 && size.height > 0) cardSizes.set(data, size);
+export interface WorkbenchStorePersistenceAdapter {
+  loadWorkbenchGraph: typeof loadWorkbenchGraph;
+  loadProjectById: typeof loadProjectById;
+  listPersistedProjects: typeof listPersistedProjects;
+  saveWorkbenchGraph: typeof saveWorkbenchGraph;
+  updatePersistedProject: typeof updatePersistedProject;
+  setActiveProject: typeof setActiveProject;
+  clearActiveProject: typeof clearActiveProject;
+  createWorkbenchProject: typeof createWorkbenchProject;
+  deleteWorkbenchProject: typeof deleteWorkbenchProject;
+  renameWorkbenchProject: typeof renameWorkbenchProject;
+  setWorkbenchProjectArchived: typeof setWorkbenchProjectArchived;
+  updateWorkbenchProjectTitleMeta: typeof updateWorkbenchProjectTitleMeta;
 }
 
-/** #108 uses the same measured, incremental placement as native request creation. */
-export function placeCanvasNodes(nodes: WorkbenchNode[], edges: WorkbenchEdge[], newIds: string[]): WorkbenchNode[] {
-  return placeNewNodes(nodes, edges, newIds, cardSizes);
+export interface WorkbenchStoreSharedCanvasAdapter {
+  enabled: () => Promise<boolean>;
+  active: () => boolean;
+  subscribe: (listener: () => void) => () => void;
+  refresh: (canAdopt?: () => boolean) => Promise<boolean>;
+}
+
+export interface WorkbenchStoreIdleDomAdapter {
+  canApplySharedRead: () => boolean;
+}
+
+export interface CreateWorkbenchStoreOptions {
+  persistence?: Partial<WorkbenchStorePersistenceAdapter>;
+  sharedCanvas?: Partial<WorkbenchStoreSharedCanvasAdapter>;
+  idleDom?: Partial<WorkbenchStoreIdleDomAdapter>;
+  coordinator?: Partial<WorkspaceBindingCoordinatorDeps>;
+  saveDelayMs?: number;
+  sharedSyncIntervalMs?: number;
 }
 
 export interface MenuState {
@@ -321,6 +358,9 @@ export interface WorkbenchState {
   agentReasoningEffort: string;
   executionBudget: ExecutionBudget;
   agentRole: AgentRoleChoice | null;
+  /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
+  recordPresentation: boolean;
+  /** @deprecated Temporary compatibility alias mirrored to `recordPresentation` for untouched session files; removed during final integration. */
   presentation: boolean;
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
@@ -400,6 +440,8 @@ export interface WorkbenchState {
   /** Spec #33: Frontier Spotlight default ('frontier') with one-click 'all' ("全量共存") toggle. */
   canvasLens: CanvasLens;
   phytoryWorkspaceId: string | null;
+  /** Monotonic generation incremented on every `(projectId, workspaceId)` resolution or switch. */
+  bindingEpoch: number;
   phytorySnapshot: PhytoryWorkspaceSnapshot | null;
   hiddenWorkItemIds: string[];
   workItemDeleteConfirm: WorkItemDeleteBoundaryConfirm | null;
@@ -415,10 +457,16 @@ export interface WorkbenchState {
     preserveActiveCanvasBinding?: boolean;
   } | null;
 
+  /** Guarded canvas graph transaction seam (Q15, Q17, Q20). */
+  transactGraph: <TResult = void>(
+    intent: Exclude<GraphWriteIntent, 'persist'>,
+    expect: GraphWriteExpectation | undefined,
+    recipe: GraphTransactionRecipe<WorkbenchState, TResult>,
+  ) => GraphWriteResult<TResult>;
+
   setCanvasLens: (lens: CanvasLens) => void;
   toggleCanvasLens: () => void;
   setPhytoryWorkspaceId: (workspaceId: string | null) => void;
-  applyPhytorySnapshot: (snapshot: PhytoryWorkspaceSnapshot | null) => void;
   pinArtifactToCanvas: (artifact: CollaborationArtifactRecord, ownerNodeId?: string) => void;
   hideWorkItemsInView: (workItemIds: string[]) => void;
   restoreHiddenWorkItems: () => void;
@@ -549,6 +597,7 @@ export interface WorkbenchState {
   setAgentReasoningEffort: (effort: string) => void;
   setExecutionBudget: (budget: ExecutionBudget) => void;
   setAgentRole: (role: AgentRoleChoice | null) => void;
+  setRecordPresentation: (on: boolean) => void;
   setPresentation: (on: boolean) => void;
   startPresentation: (nodeId: string) => void;
   stopPresentation: () => void;
@@ -600,10 +649,6 @@ export interface ImportedTurns extends SyncResult {
   /** Turns that were already on the canvas before this call. */
   already: number;
 }
-
-let loadedDecoded: DecodedGraph | null = null;
-/** One probe per session at a time; a canvas can hold several pending nodes. */
-const sessionIdsInFlight = new Set<string>();
 
 function hostSession(sessionId: string, live: boolean): HostSession {
   return { id: sessionId, live, title: null, cwd: null, createdAt: null, mtime: null, seq: null };
@@ -733,8 +778,6 @@ function removeNodes(state: WorkbenchState, targets: Set<string>, snapshotOverri
 }
 
 const SESSION_MODE_WORKSPACE_KEY = 'phytory.session-mode-workspace.v1';
-let workspaceScopeExplicitlySet = false;
-let hydrateWorkspaceUnsub: (() => void) | null = null;
 
 function normalizeOptionalId(value: string | null | undefined): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
@@ -806,8 +849,68 @@ function activeProjectTitleMeta(
   };
 }
 
-export function createWorkbenchStore() {
+export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) {
+  const persistence: WorkbenchStorePersistenceAdapter = {
+    loadWorkbenchGraph,
+    loadProjectById,
+    listPersistedProjects,
+    saveWorkbenchGraph,
+    updatePersistedProject,
+    setActiveProject,
+    clearActiveProject,
+    createWorkbenchProject,
+    deleteWorkbenchProject,
+    renameWorkbenchProject,
+    setWorkbenchProjectArchived,
+    updateWorkbenchProjectTitleMeta,
+    ...options.persistence,
+  };
+  const sharedCanvas: WorkbenchStoreSharedCanvasAdapter = {
+    enabled: sharedCanvasEnabled,
+    active: sharedCanvasActive,
+    subscribe: subscribeSharedCanvases,
+    refresh: refreshSharedCanvases,
+    ...options.sharedCanvas,
+  };
+  const saveDelayMs = options.saveDelayMs ?? GRAPH_SAVE_DELAY_MS;
+  const sharedSyncIntervalMs = options.sharedSyncIntervalMs ?? SHARED_SYNC_INTERVAL_MS;
+
+  // Instance-scoped mutable state (Q19=A: zero module-level mutable globals shared across stores)
   const { toastTimers, clearToastEntry, clearAllToastEntries } = createToastTimerRegistry();
+  const canvasViews = new CanvasViewHistory();
+  const cardSizes = new WeakMap<WorkbenchNodeData, CardSize>();
+  const sessionIdsInFlight = new Set<string>();
+  const canvasProjectWriteListeners = new Set<(projectId: string) => void>();
+  let loadedDecoded: DecodedGraph | null = null;
+  let workspaceScopeExplicitlySet = false;
+  let hydrateWorkspaceUnsub: (() => void) | null = null;
+  let hydration: Promise<void> | null = null;
+  let persistenceStarted = false;
+  let persistenceGeneration = 0;
+  let persistenceDisposers: Array<() => void> = [];
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let sharedSyncInterval: ReturnType<typeof setInterval> | null = null;
+  let browserReadingSnapshot: ReadingHistorySnapshot | null = null;
+  let restoringBrowserReading = false;
+  let graphWrite: Promise<unknown> = Promise.resolve();
+
+  const projectionAuthority = createProjectionRefreshAuthority();
+  let coordinator!: WorkspaceBindingCoordinator;
+
+  function coordinateGraphWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const result = graphWrite.then(operation);
+    graphWrite = result.catch(() => {});
+    return result;
+  }
+
+  function rememberCardSize(data: WorkbenchNodeData, size: CardSize): void {
+    if (size.width > 0 && size.height > 0) cardSizes.set(data, size);
+  }
+
+  function placeNodes(nodes: WorkbenchNode[], edges: WorkbenchEdge[], newIds: string[]): WorkbenchNode[] {
+    return placeNewNodes(nodes, edges, newIds, cardSizes);
+  }
+
   const store = create<WorkbenchState>()((set, get) => {
     const applyWorkspaceScopeTransition = (workspaceId: string | null | undefined): void => {
       const normalizedWorkspaceId = normalizeOptionalId(workspaceId);
@@ -852,7 +955,8 @@ export function createWorkbenchStore() {
       agentReasoningEffort: settings.agentReasoningEffort,
       executionBudget: settings.executionBudget,
       agentRole: settings.agentRole,
-      presentation: settings.presentation,
+      recordPresentation: settings.recordPresentation,
+      presentation: settings.recordPresentation,
       presentationRecordId: null,
       tutorialDone: settings.tutorialDone,
       tutorialActive: false,
@@ -909,6 +1013,7 @@ export function createWorkbenchStore() {
   menu: null,
   canvasLens: 'frontier',
   phytoryWorkspaceId: null,
+  bindingEpoch: 0,
   phytorySnapshot: null,
   hiddenWorkItemIds: [],
   workItemDeleteConfirm: null,
@@ -917,142 +1022,155 @@ export function createWorkbenchStore() {
   triageCreatePromptOpen: false,
   workspaceInitPrompt: null,
 
+  transactGraph: <TResult = void>(
+    intent: Exclude<GraphWriteIntent, 'persist'>,
+    expect: GraphWriteExpectation | undefined,
+    recipe: GraphTransactionRecipe<WorkbenchState, TResult>,
+  ): GraphWriteResult<TResult> => executeGraphTransaction({
+    intent,
+    expect,
+    recipe,
+    getState: get,
+    applyPatch: (patch) => set(patch),
+    projectionAuthority,
+    computeLineageEdges: lineageEdgesFor,
+  }),
+
   setCanvasLens: (canvasLens) => set({ canvasLens }),
   toggleCanvasLens: () => set((state) => ({
     canvasLens: state.canvasLens === 'frontier' ? 'all' : 'frontier',
   })),
   setPhytoryWorkspaceId: (phytoryWorkspaceId) => set((state) => (
-    state.phytoryWorkspaceId === phytoryWorkspaceId ? state : { phytoryWorkspaceId }
+    state.phytoryWorkspaceId === phytoryWorkspaceId
+      ? state
+      : { phytoryWorkspaceId, bindingEpoch: state.bindingEpoch + 1 }
   )),
-  applyPhytorySnapshot: (snapshot) => set((state) => {
-    const merged = mergeWorkItemProjection(state.nodes, state.edges, snapshot, {
-      hiddenWorkItemIds: new Set(state.hiddenWorkItemIds),
-    });
-    const validIds = new Set(merged.nodes.map((node) => node.id));
-    const nextSelectedIds = state.selectedIds.filter((id) => validIds.has(id));
-    const nextSelectedId = state.selectedId !== null && validIds.has(state.selectedId)
-      ? state.selectedId
-      : (nextSelectedIds[0] ?? null);
-    return {
-      phytorySnapshot: snapshot,
-      nodes: merged.nodes,
-      edges: merged.edges,
-      selectedIds: nextSelectedIds,
-      selectedId: nextSelectedId,
-    };
-  }),
   hideWorkItemsInView: (workItemIds) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
     const nextHidden = [...new Set([...state.hiddenWorkItemIds, ...workItemIds])];
     writeHiddenWorkItemIds(state.projectId, nextHidden);
-    const merged = mergeWorkItemProjection(state.nodes, state.edges, state.phytorySnapshot, {
-      hiddenWorkItemIds: new Set(nextHidden),
-    });
-    const validIds = new Set(merged.nodes.map((node) => node.id));
-    const nextSelectedIds = state.selectedIds.filter((id) => validIds.has(id));
-    set({
-      hiddenWorkItemIds: nextHidden,
-      nodes: merged.nodes,
-      edges: merged.edges,
-      selectedIds: nextSelectedIds,
-      selectedId: state.selectedId && validIds.has(state.selectedId) ? state.selectedId : (nextSelectedIds[0] ?? null),
+    get().transactGraph('graph-edit', { allowArchivedMutation: true }, (current) => {
+      const merged = mergeWorkItemProjection(current.nodes, current.edges, current.phytorySnapshot, {
+        hiddenWorkItemIds: new Set(nextHidden),
+      });
+      const validIds = new Set(merged.nodes.map((node) => node.id));
+      const nextSelectedIds = current.selectedIds.filter((id) => validIds.has(id));
+      return {
+        hiddenWorkItemIds: nextHidden,
+        nodes: merged.nodes,
+        edges: merged.edges,
+        selectedIds: nextSelectedIds,
+        selectedId: current.selectedId && validIds.has(current.selectedId) ? current.selectedId : (nextSelectedIds[0] ?? null),
+        markDirty: false,
+        bumpRevision: false,
+      };
     });
   },
   restoreHiddenWorkItems: () => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
     if (state.hiddenWorkItemIds.length === 0) return;
     writeHiddenWorkItemIds(state.projectId, []);
-    const merged = mergeWorkItemProjection(state.nodes, state.edges, state.phytorySnapshot, {
-      hiddenWorkItemIds: new Set(),
-    });
-    set({
-      hiddenWorkItemIds: [],
-      nodes: merged.nodes,
-      edges: merged.edges,
+    get().transactGraph('graph-edit', { allowArchivedMutation: true }, (current) => {
+      const merged = mergeWorkItemProjection(current.nodes, current.edges, current.phytorySnapshot, {
+        hiddenWorkItemIds: new Set(),
+      });
+      return {
+        hiddenWorkItemIds: [],
+        nodes: merged.nodes,
+        edges: merged.edges,
+        markDirty: false,
+        bumpRevision: false,
+      };
     });
     get().notify('info', '已恢复当前画布隐藏的工作项视图');
   },
   updateWorkItemTruth: async (workItemId, patch, options) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) {
-      return { ok: false, error: '当前画布只读' };
-    }
     const targetNode = state.nodes.find((node) => node.data.workItemProjection?.item.id === workItemId);
-    if (targetNode?.data.archived) {
-      return { ok: false, error: '已归档工作项只读' };
+    const guard = canWriteGraph(state, 'graph-edit', {
+      targetNodeIds: targetNode ? [targetNode.id] : undefined,
+    });
+    if (!guard.ok) {
+      return { ok: false, error: guard.reason === 'archived-node' ? '已归档工作项只读' : '当前画布只读' };
     }
     const wsId = state.phytoryWorkspaceId;
     if (!wsId) {
       state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
       return { ok: false, error: '未绑定本地工作区' };
     }
-    const existingItem = state.phytorySnapshot?.workItems.find((item) => item.id === workItemId);
-    try {
-      const res = await updatePhytoryWorkItem(wsId, workItemId, patch);
-      set((prev) => {
-        if (!prev.workItemConflicts[workItemId]) return prev;
-        const nextConflicts = { ...prev.workItemConflicts };
-        delete nextConflicts[workItemId];
-        return { workItemConflicts: nextConflicts };
-      });
-      get().applyPhytorySnapshot(res.snapshot);
-      return { ok: true };
-    } catch (error) {
-      if (error instanceof PhytoryApiError && error.status === 409 && error.code === 'ETAG_CONFLICT') {
-        const details = error.details ?? {};
-        const localTitle = options?.localDraft?.title ?? patch.title ?? existingItem?.title ?? '';
-        const localBody = options?.localDraft?.body ?? patch.body ?? existingItem?.body ?? '';
-        const conflict: WorkItemConflictState = {
-          workItemId,
-          relativePath: typeof details.relativePath === 'string' ? details.relativePath : (existingItem?.relativePath ?? ''),
-          localTitle,
-          localBody,
-          ...(options?.localDraft?.state !== undefined ? { localState: options.localDraft.state } : patch.state !== undefined ? { localState: patch.state } : {}),
-          ...(options?.localDraft?.claimedBy !== undefined ? { localClaimedBy: options.localDraft.claimedBy } : patch.claimedBy !== undefined ? { localClaimedBy: patch.claimedBy } : {}),
-          diskEtag: typeof details.diskEtag === 'string' ? details.diskEtag : '',
-          diskTitle: typeof details.diskTitle === 'string' ? details.diskTitle : (existingItem?.title ?? ''),
-          diskBody: typeof details.diskBody === 'string' ? details.diskBody : (existingItem?.body ?? ''),
-          diskState: (typeof details.diskState === 'string' ? details.diskState : existingItem?.state ?? 'open') as WorkItemState,
-          diskClaimedBy: typeof details.diskClaimedBy === 'string' ? details.diskClaimedBy : null,
-          diskContent: typeof details.diskContent === 'string' ? details.diskContent : '',
-          detectedAt: new Date().toISOString(),
-        };
-        set((prev) => ({
-          workItemConflicts: {
-            ...prev.workItemConflicts,
-            [workItemId]: conflict,
-          },
-        }));
-        get().notify('error', '磁盘文件已被外部修改，该卡片已转为冲突待决态，请在卡片上选择处理方式');
-        return { ok: false, conflict: true, error: error.message };
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      get().notify('error', message);
-      return { ok: false, error: message };
-    }
+    const outcome = await coordinator.runWorkItemWrite({
+      workspaceId: wsId,
+      workItemId,
+      conflictClass: 'content',
+      execute: () => updatePhytoryWorkItem(wsId, workItemId, patch),
+      describeContentConflict: (_error, existingItem) => ({
+        conflictKey: workItemId,
+        workItemId,
+        origin: 'work-item-truth',
+        localTitle: options?.localDraft?.title ?? patch.title ?? existingItem?.title ?? '',
+        localBody: options?.localDraft?.body ?? patch.body ?? existingItem?.body ?? '',
+        ...(options?.localDraft?.state !== undefined
+          ? { localState: options.localDraft.state }
+          : patch.state !== undefined ? { localState: patch.state } : {}),
+        ...(options?.localDraft?.claimedBy !== undefined
+          ? { localClaimedBy: options.localDraft.claimedBy }
+          : patch.claimedBy !== undefined ? { localClaimedBy: patch.claimedBy } : {}),
+      }),
+    });
+    if (outcome.ok) return { ok: true };
+    return {
+      ok: false,
+      ...(outcome.conflict ? { conflict: true } : {}),
+      error: outcome.error,
+    };
   },
   resolveWorkItemConflict: async (workItemId, resolution) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
     const targetNode = state.nodes.find((node) => node.data.workItemProjection?.item.id === workItemId);
-    if (targetNode?.data.archived) return false;
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: targetNode ? [targetNode.id] : undefined }).ok) {
+      return false;
+    }
     const wsId = state.phytoryWorkspaceId;
     const conflict = state.workItemConflicts[workItemId];
     if (!wsId || !conflict) return false;
+    const capturedProjectId = state.projectId;
+    const capturedEpoch = state.bindingEpoch;
 
     if (resolution === 'adopt-disk') {
       try {
         const snapshot = await fetchPhytorySnapshot(wsId);
-        set((prev) => {
-          const nextConflicts = { ...prev.workItemConflicts };
-          delete nextConflicts[workItemId];
-          return { workItemConflicts: nextConflicts };
+        coordinator.clearContentConflict(workItemId);
+        coordinator.adoptWorkItemSnapshot(wsId, snapshot, {
+          projectId: capturedProjectId,
+          bindingEpoch: capturedEpoch,
         });
-        get().applyPhytorySnapshot(snapshot);
         get().notify('info', '已采用磁盘最新版本并清除冲突态');
         return true;
+      } catch (error) {
+        get().notify('error', error instanceof Error ? error.message : String(error));
+        return false;
+      }
+    }
+
+    const customRetry = coordinator.getContentConflictRetryHandler(workItemId);
+    if (customRetry) {
+      try {
+        const retryRes = await customRetry(conflict.diskEtag || '');
+        if (retryRes.ok) {
+          coordinator.clearContentConflict(workItemId);
+          if (retryRes.snapshot !== undefined) {
+            coordinator.adoptWorkItemSnapshot(wsId, retryRes.snapshot, {
+              projectId: capturedProjectId,
+              bindingEpoch: capturedEpoch,
+            });
+          }
+          get().notify('success', '已用当前画布编辑覆盖磁盘文件');
+          return true;
+        }
+        if (retryRes.error) get().notify('error', retryRes.error);
+        return false;
       } catch (error) {
         get().notify('error', error instanceof Error ? error.message : String(error));
         return false;
@@ -1084,36 +1202,79 @@ export function createWorkbenchStore() {
   },
   handleNodeDragDrop: async (nodeId, preDragPosition) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [nodeId] }).ok) return;
     const node = state.nodes.find((candidate) => candidate.id === nodeId);
     if (!node || node.data.archived) return;
-    const drop = evaluateWorkItemFrameDrop(node, state.nodes);
-    if (drop.action === 'noop') return;
-    if (drop.action === 'reject') {
-      set((prev) => ({
-        nodes: prev.nodes.map((candidate) => (
-          candidate.id === nodeId ? { ...candidate, position: { ...preDragPosition } } : candidate
-        )),
-      }));
-      get().notify('error', drop.reason);
+    const initialDrop = evaluateWorkItemFrameDrop(node, state.nodes);
+    if (initialDrop.action === 'noop') return;
+    const capturedProjectId = state.projectId;
+    const capturedEpoch = state.bindingEpoch;
+
+    const revertNodePosition = () => {
+      get().transactGraph(
+        'graph-edit',
+        { projectId: capturedProjectId, bindingEpoch: capturedEpoch, targetNodeIds: [nodeId] },
+        (prev) => ({
+          nodes: prev.nodes.map((candidate) => (
+            candidate.id === nodeId ? { ...candidate, position: { ...preDragPosition } } : candidate
+          )),
+          markDirty: false,
+          bumpRevision: false,
+        }),
+      );
+    };
+
+    if (initialDrop.action === 'reject') {
+      revertNodePosition();
+      get().notify('error', initialDrop.reason);
       return;
     }
 
-    const result = await get().updateWorkItemTruth(drop.workItemId, {
-      expectedEtag: drop.expectedEtag,
-      parentSlug: drop.parentSlug,
-      parentId: drop.parentId,
-    });
-    if (!result.ok) {
-      set((prev) => ({
-        nodes: prev.nodes.map((candidate) => (
-          candidate.id === nodeId ? { ...candidate, position: { ...preDragPosition } } : candidate
-        )),
-      }));
+    const wsId = state.phytoryWorkspaceId;
+    if (!wsId) {
+      revertNodePosition();
+      get().notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
       return;
     }
-    if (drop.action === 'reparent') {
-      get().notify('success', `已将工作项移入「${drop.targetRegionTitle}」并同步磁盘真源`);
+
+    let activeDrop: Extract<typeof initialDrop, { action: 'reparent' | 'detach' }> = initialDrop;
+    const outcome = await coordinator.runWorkItemWrite({
+      workspaceId: wsId,
+      workItemId: activeDrop.workItemId,
+      conflictClass: 'intent',
+      execute: () => updatePhytoryWorkItem(wsId, activeDrop.workItemId, {
+        expectedEtag: activeDrop.expectedEtag,
+        parentSlug: activeDrop.parentSlug,
+        parentId: activeDrop.parentId,
+      }),
+      reverifyOnConflict: () => {
+        const freshState = get();
+        const freshNode = freshState.nodes.find((candidate) => candidate.id === nodeId);
+        if (!freshNode || freshNode.data.archived) {
+          return { retry: false, notice: '目标工作项在冲突后已不可移动，已恢复原位置' };
+        }
+        const replanned = evaluateWorkItemFrameDrop(
+          { ...freshNode, position: node.position },
+          freshState.nodes,
+        );
+        if (replanned.action === 'reparent' || replanned.action === 'detach') {
+          activeDrop = replanned;
+          return { retry: true };
+        }
+        return {
+          retry: false,
+          notice: replanned.action === 'reject'
+            ? replanned.reason
+            : '工作项在磁盘侧已处于最新归属，无需重复移动',
+        };
+      },
+    });
+    if (!outcome.ok) {
+      revertNodePosition();
+      return;
+    }
+    if (activeDrop.action === 'reparent') {
+      get().notify('success', `已将工作项移入「${activeDrop.targetRegionTitle}」并同步磁盘真源`);
     } else {
       get().notify('info', '已将工作项移出父区域框并同步磁盘真源');
     }
@@ -1125,75 +1286,122 @@ export function createWorkbenchStore() {
   },
   confirmWorkItemDeleteBoundary: async (tier, physicalConfirmed) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
     const pending = state.workItemDeleteConfirm;
     if (pending === null || pending.busy) return;
     if (tier === 'physical' && !physicalConfirmed) {
       get().notify('error', '请先勾选危险确认项并核对受影响的依赖边清单，再执行物理删除');
       return;
     }
-    const wsId = get().phytoryWorkspaceId;
+    const wsId = state.phytoryWorkspaceId;
     if ((tier === 'close' || tier === 'physical') && !wsId) {
       get().notify('error', '当前画布尚未绑定本地工作区');
       set({ workItemDeleteConfirm: null });
       return;
     }
+    const capturedProjectId = state.projectId;
+    const capturedEpoch = state.bindingEpoch;
+    const originalTargetIds = [
+      ...pending.items.map((item) => item.nodeId),
+      ...pending.otherNodeIds,
+    ];
 
     set({ workItemDeleteConfirm: { ...pending, busy: true } });
-    try {
-      if (tier === 'hide') {
-        const hideIds = pending.items.map((item) => item.workItemId);
-        set({ workItemDeleteConfirm: null });
-        if (pending.otherNodeIds.length > 0) {
-          set((prev) => removeNodes(prev, new Set(pending.otherNodeIds)));
-        }
-        get().hideWorkItemsInView(hideIds);
-        get().notify('info', '已仅从当前画布隐藏该视图，磁盘真源未作任何改动');
-        return;
-      }
-
-      if (tier === 'close') {
-        let latestSnapshot: PhytoryWorkspaceSnapshot | null = null;
-        for (const item of pending.items) {
-          const res = await updatePhytoryWorkItem(wsId!, item.workItemId, {
-            expectedEtag: item.etag,
-            state: item.closeState,
-          });
-          latestSnapshot = res.snapshot;
-        }
-        const hideIds = pending.items.map((item) => item.workItemId);
-        const state = get();
-        const nextHidden = [...new Set([...state.hiddenWorkItemIds, ...hideIds])];
-        writeHiddenWorkItemIds(state.projectId, nextHidden);
-        set({ hiddenWorkItemIds: nextHidden, workItemDeleteConfirm: null });
-        if (pending.otherNodeIds.length > 0) {
-          set((prev) => removeNodes(prev, new Set(pending.otherNodeIds)));
-        }
-        if (latestSnapshot) get().applyPhytorySnapshot(latestSnapshot);
-        get().notify('info', '已关闭工作项并移出活跃画布，磁盘 .md 历史文件已保留');
-        return;
-      }
-
-      // tier === 'physical' && physicalConfirmed === true
-      let latestSnapshot: PhytoryWorkspaceSnapshot | null = null;
-      for (const item of pending.items) {
-        const res = await deletePhytoryWorkItem(wsId!, item.workItemId, item.etag);
-        latestSnapshot = res.snapshot;
-      }
+    if (tier === 'hide') {
+      const hideIds = pending.items.map((item) => item.workItemId);
       set({ workItemDeleteConfirm: null });
       if (pending.otherNodeIds.length > 0) {
-        set((prev) => removeNodes(prev, new Set(pending.otherNodeIds)));
+        get().transactGraph(
+          'graph-edit',
+          { projectId: capturedProjectId, bindingEpoch: capturedEpoch, allowArchivedMutation: true },
+          (prev) => removeNodes(prev, new Set(pending.otherNodeIds)),
+        );
       }
-      if (latestSnapshot) get().applyPhytorySnapshot(latestSnapshot);
-      get().notify('info', '已永久删除所选工作项的磁盘 .md 真源文件');
-    } catch (error) {
-      set({ workItemDeleteConfirm: { ...pending, busy: false } });
-      get().notify('error', error instanceof Error ? error.message : String(error));
+      get().hideWorkItemsInView(hideIds);
+      get().notify('info', '已仅从当前画布隐藏该视图，磁盘真源未作任何改动');
+      return;
     }
+
+    const outcome = await coordinator.runWorkItemWrite({
+      workspaceId: wsId!,
+      conflictClass: 'destructive',
+      execute: async () => {
+        let latestSnapshot: PhytoryWorkspaceSnapshot | null = null;
+        if (tier === 'close') {
+          for (const item of pending.items) {
+            const res = await updatePhytoryWorkItem(wsId!, item.workItemId, {
+              expectedEtag: item.etag,
+              state: item.closeState,
+            });
+            latestSnapshot = res.snapshot;
+          }
+        } else {
+          for (const item of pending.items) {
+            const res = await deletePhytoryWorkItem(wsId!, item.workItemId, item.etag);
+            latestSnapshot = res.snapshot;
+          }
+        }
+        return { snapshot: latestSnapshot };
+      },
+      onDestructiveConflict: (freshSnapshot) => {
+        const latestState = get();
+        const refreshedPlan = planWorkItemDeleteBoundary({
+          nodes: latestState.nodes,
+          targetIds: originalTargetIds,
+          snapshot: freshSnapshot,
+        });
+        set({ workItemDeleteConfirm: refreshedPlan });
+      },
+    });
+
+    if (!outcome.ok) {
+      if (!outcome.conflict) {
+        set({ workItemDeleteConfirm: { ...pending, busy: false } });
+      }
+      return;
+    }
+
+    // Commit post-await canvas cleanup ONLY via guarded transactGraph with captured expectations!
+    if (tier === 'close') {
+      const hideIds = pending.items.map((item) => item.workItemId);
+      const latest = get();
+      if (coordinator.isBindingCurrent(capturedProjectId, wsId!, capturedEpoch)) {
+        const nextHidden = [...new Set([...latest.hiddenWorkItemIds, ...hideIds])];
+        writeHiddenWorkItemIds(latest.projectId, nextHidden);
+        set({ hiddenWorkItemIds: nextHidden, workItemDeleteConfirm: null });
+        if (pending.otherNodeIds.length > 0) {
+          get().transactGraph(
+            'graph-edit',
+            { projectId: capturedProjectId, workspaceId: wsId, bindingEpoch: capturedEpoch, allowArchivedMutation: true },
+            (prev) => removeNodes(prev, new Set(pending.otherNodeIds)),
+          );
+        }
+        if (outcome.value.snapshot) {
+          coordinator.adoptWorkItemSnapshot(wsId!, outcome.value.snapshot, {
+            projectId: capturedProjectId,
+            bindingEpoch: capturedEpoch,
+          });
+        }
+      } else {
+        set({ workItemDeleteConfirm: null });
+      }
+      get().notify('info', '已关闭工作项并移出活跃画布，磁盘 .md 历史文件已保留');
+      return;
+    }
+
+    set({ workItemDeleteConfirm: null });
+    if (pending.otherNodeIds.length > 0) {
+      get().transactGraph(
+        'graph-edit',
+        { projectId: capturedProjectId, workspaceId: wsId, bindingEpoch: capturedEpoch, allowArchivedMutation: true },
+        (prev) => removeNodes(prev, new Set(pending.otherNodeIds)),
+      );
+    }
+    get().notify('info', '已永久删除所选工作项的磁盘 .md 真源文件');
   },
   openPromotionPrompt: (sourceNodeId) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok) return;
     const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
     if (!sourceNode || sourceNode.data.archived || isWorkItemProjectionNode(sourceNode)) return;
     if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
@@ -1209,7 +1417,7 @@ export function createWorkbenchStore() {
   closePromotionPrompt: () => set({ promotionPrompt: null }),
   openTriageCreatePrompt: () => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
     if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
       state.openWorkspaceInitPrompt({
         command: 'triage',
@@ -1220,22 +1428,22 @@ export function createWorkbenchStore() {
     set({ triageCreatePromptOpen: true });
   },
   closeTriageCreatePrompt: () => set({ triageCreatePromptOpen: false }),
-  addProvenanceEdge: (sourceNodeId, targetNodeId) => set((state) => {
-    if (state.readOnly || state.presentation || state.switchingProject) return state;
-    const exists = state.edges.some(
-      (edge) => edge.source === sourceNodeId && edge.target === targetNodeId && edge.data.edgeRole === 'provenance',
-    );
-    if (exists) return state;
-    return {
-      edges: [...state.edges, createProvenanceEdge(sourceNodeId, targetNodeId)],
-      dirty: true,
-      revision: state.revision + 1,
-    };
-  }),
+  addProvenanceEdge: (sourceNodeId, targetNodeId) => {
+    get().transactGraph('graph-edit', { targetNodeIds: [sourceNodeId] }, (state) => {
+      const exists = state.edges.some(
+        (edge) => edge.source === sourceNodeId && edge.target === targetNodeId && edge.data.edgeRole === 'provenance',
+      );
+      if (exists) return null;
+      return {
+        edges: [...state.edges, createProvenanceEdge(sourceNodeId, targetNodeId)],
+      };
+    });
+  },
   promoteThoughtNode: async (input) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) {
-      return { ok: false, error: '当前画布只读' };
+    const guard = canWriteGraph(state, 'graph-edit', { targetNodeIds: [input.sourceNodeId] });
+    if (!guard.ok) {
+      return { ok: false, error: guard.reason === 'archived-node' ? '已归档节点只读' : '当前画布只读' };
     }
     const wsId = state.phytoryWorkspaceId;
     const sourceNode = state.nodes.find((node) => node.id === input.sourceNodeId);
@@ -1249,6 +1457,14 @@ export function createWorkbenchStore() {
     if (!cleanTitle) {
       return { ok: false, error: '标题不能为空' };
     }
+    const capturedProjectId = state.projectId;
+    const capturedEpoch = state.bindingEpoch;
+    const postWriteExpect: GraphWriteExpectation = {
+      projectId: capturedProjectId,
+      workspaceId: wsId,
+      bindingEpoch: capturedEpoch,
+      targetNodeIds: [input.sourceNodeId],
+    };
 
     try {
       if (input.targetKind === 'triage') {
@@ -1259,12 +1475,16 @@ export function createWorkbenchStore() {
         });
         const targetId = workItemNodeId(res.item.id);
         const provEdge = createProvenanceEdge(input.sourceNodeId, targetId);
-        set((prev) => ({
+        const tx = get().transactGraph('graph-edit', postWriteExpect, (prev) => ({
           edges: [...prev.edges, provEdge],
           promotionPrompt: null,
-          dirty: true,
         }));
-        get().applyPhytorySnapshot(res.snapshot);
+        if (tx.ok) {
+          coordinator.adoptWorkItemSnapshot(wsId, res.snapshot, {
+            projectId: capturedProjectId,
+            bindingEpoch: capturedEpoch,
+          });
+        }
         get().notify('success', `已显式升格为接诊单 ${res.item.id}，原思维节点完整保留`);
         return { ok: true, targetNodeId: targetId };
       }
@@ -1283,40 +1503,66 @@ export function createWorkbenchStore() {
         });
         const targetId = workItemNodeId(res.item.id);
         const provEdge = createProvenanceEdge(input.sourceNodeId, targetId);
-        set((prev) => ({
+        const tx = get().transactGraph('graph-edit', postWriteExpect, (prev) => ({
           edges: [...prev.edges, provEdge],
           promotionPrompt: null,
-          dirty: true,
         }));
-        get().applyPhytorySnapshot(res.snapshot);
+        if (tx.ok) {
+          coordinator.adoptWorkItemSnapshot(wsId, res.snapshot, {
+            projectId: capturedProjectId,
+            bindingEpoch: capturedEpoch,
+          });
+        }
         get().notify('success', `已显式升格为决策票 ${res.item.id}，原思维节点完整保留`);
         return { ok: true, targetNodeId: targetId };
       }
 
       if (input.targetKind === 'fog') {
-        const effortItem = state.phytorySnapshot?.workItems.find(
+        const findEffort = (snap: PhytoryWorkspaceSnapshot | null) => snap?.workItems.find(
           (item) => item.kind === 'effort' && (item.id === input.targetEffortId || item.slug === input.targetEffortSlug),
         );
-        if (!effortItem) {
+        let activeEffort = findEffort(state.phytorySnapshot);
+        if (!activeEffort) {
           return { ok: false, error: '请先选择目标探索地图以追加迷雾条目' };
         }
-        const nextFogItems = [
-          ...(effortItem.fogItems ?? []),
-          { id: `fog-${Date.now().toString(36)}`, text: cleanTitle },
-        ];
-        const res = await updatePhytoryWorkItem(wsId, effortItem.id, {
-          expectedEtag: effortItem.etag,
-          fogItems: nextFogItems,
+        const fogEntryId = `fog-${Date.now().toString(36)}`;
+        const outcome = await coordinator.runWorkItemWrite({
+          workspaceId: wsId,
+          workItemId: activeEffort.id,
+          conflictClass: 'intent',
+          execute: async ({ freshSnapshot }) => {
+            const targetEffort = freshSnapshot ? findEffort(freshSnapshot) ?? activeEffort! : activeEffort!;
+            const nextFogItems = [
+              ...(targetEffort.fogItems ?? []),
+              { id: fogEntryId, text: cleanTitle },
+            ];
+            return updatePhytoryWorkItem(wsId, targetEffort.id, {
+              expectedEtag: targetEffort.etag,
+              fogItems: nextFogItems,
+            });
+          },
+          reverifyOnConflict: (freshSnap) => {
+            const latestEffort = findEffort(freshSnap);
+            if (!latestEffort) {
+              return { retry: false, notice: '目标探索地图已不存在，无法追加迷雾条目' };
+            }
+            if ((latestEffort.fogItems ?? []).some((f) => f.text.trim() === cleanTitle)) {
+              return { retry: false, notice: '该迷雾条目已存在于最新探索地图中' };
+            }
+            activeEffort = latestEffort;
+            return { retry: true };
+          },
         });
-        const targetFrameId = phytoryRegionFrameId('effort', effortItem.slug);
+        if (!outcome.ok) {
+          return { ok: false, error: outcome.error };
+        }
+        const targetFrameId = phytoryRegionFrameId('effort', activeEffort.slug);
         const provEdge = createProvenanceEdge(input.sourceNodeId, targetFrameId);
-        set((prev) => ({
+        get().transactGraph('graph-edit', postWriteExpect, (prev) => ({
           edges: [...prev.edges, provEdge],
           promotionPrompt: null,
-          dirty: true,
         }));
-        get().applyPhytorySnapshot(res.snapshot);
-        get().notify('success', `已升格为「${effortItem.title}」的迷雾条目，原思维节点完整保留`);
+        get().notify('success', `已升格为「${activeEffort.title}」的迷雾条目，原思维节点完整保留`);
         return { ok: true, targetNodeId: targetFrameId };
       }
 
@@ -1327,9 +1573,14 @@ export function createWorkbenchStore() {
         summary: sourceNode.data.summary || undefined,
         body: input.body,
       });
-      set({ promotionPrompt: null });
-      get().applyPhytorySnapshot(res.snapshot);
-      get().pinArtifactToCanvas(res.artifact, input.sourceNodeId);
+      if (coordinator.isBindingCurrent(capturedProjectId, wsId, capturedEpoch)) {
+        set({ promotionPrompt: null });
+        coordinator.adoptWorkItemSnapshot(wsId, res.snapshot, {
+          projectId: capturedProjectId,
+          bindingEpoch: capturedEpoch,
+        });
+        get().pinArtifactToCanvas(res.artifact, input.sourceNodeId);
+      }
       get().notify('success', `已升格为上下文指针「${res.artifact.title}」，原思维节点完整保留`);
       return { ok: true, targetNodeId: pinnedArtifactNodeId(res.artifact.relativePath) };
     } catch (error) {
@@ -1338,78 +1589,87 @@ export function createWorkbenchStore() {
       return { ok: false, error: message };
     }
   },
-  pinArtifactToCanvas: (artifact, ownerNodeId) => set((state) => {
-    if (state.readOnly || state.presentation || state.switchingProject) return state;
+  pinArtifactToCanvas: (artifact, ownerNodeId) => {
     const nodeId = pinnedArtifactNodeId(artifact.relativePath);
-    const existing = state.nodes.find((node) => node.id === nodeId);
-    const owner = ownerNodeId ? state.nodes.find((node) => node.id === ownerNodeId) : undefined;
-    if (existing?.data.archived || owner?.data.archived) return state;
-    if (existing) {
+    const current = get();
+    const existing = current.nodes.find((node) => node.id === nodeId);
+    const owner = ownerNodeId ? current.nodes.find((node) => node.id === ownerNodeId) : undefined;
+    const targetIds = [
+      ...(existing ? [existing.id] : []),
+      ...(owner ? [owner.id] : []),
+    ];
+    get().transactGraph('graph-edit', { targetNodeIds: targetIds }, (state) => {
+      const liveExisting = state.nodes.find((node) => node.id === nodeId);
+      const liveOwner = ownerNodeId ? state.nodes.find((node) => node.id === ownerNodeId) : undefined;
+      if (liveExisting?.data.archived || liveOwner?.data.archived) return null;
+      if (liveExisting) {
+        return {
+          selectedIds: [nodeId],
+          selectedId: nodeId,
+          focusRequest: { id: nodeId, nonce: nextFocusNonce(state) },
+          markDirty: false,
+          bumpRevision: false,
+        };
+      }
+      const position = liveOwner
+        ? { x: liveOwner.position.x + 460, y: liveOwner.position.y }
+        : { x: 120, y: 120 };
+      const pinnedNode: WorkbenchNode = {
+        id: nodeId,
+        position,
+        data: {
+          kind: 'file',
+          question: artifact.title,
+          response: '',
+          summary: artifact.relativePath,
+          topic: artifact.category,
+          isCollapsed: false,
+          archived: false,
+          tokenCount: 0,
+          branchContext: '',
+          evidence: null,
+          evidenceSummary: '',
+          instruction: '',
+          linkUrl: '',
+          linkTitle: '',
+          attachmentNames: [artifact.relativePath],
+          frameColor: 'gray',
+          frameCarry: true,
+          highlights: [],
+          highlightCount: 0,
+          isRoot: false,
+          isBranch: false,
+          isEvaluator: false,
+          importSource: false,
+          workspacePath: artifact.relativePath,
+          phytoryPinnedArtifactPath: artifact.relativePath,
+          phytoryPinnedArtifact: artifact,
+        },
+      };
+      const nextEdges = liveOwner
+        ? [
+            ...state.edges,
+            {
+              id: `prov-art:${liveOwner.id}->${nodeId}`,
+              source: liveOwner.id,
+              target: nodeId,
+              data: { isCrossLink: true, edgeRole: 'provenance' as const },
+            },
+          ]
+        : state.edges;
       return {
+        nodes: [...state.nodes, pinnedNode],
+        edges: nextEdges,
         selectedIds: [nodeId],
         selectedId: nodeId,
-        focusRequest: { id: nodeId, nonce: nextFocusNonce(state) },
       };
-    }
-    const position = owner
-      ? { x: owner.position.x + 460, y: owner.position.y }
-      : { x: 120, y: 120 };
-    const pinnedNode: WorkbenchNode = {
-      id: nodeId,
-      position,
-      data: {
-        kind: 'file',
-        question: artifact.title,
-        response: '',
-        summary: artifact.relativePath,
-        topic: artifact.category,
-        isCollapsed: false,
-        archived: false,
-        tokenCount: 0,
-        branchContext: '',
-        evidence: null,
-        evidenceSummary: '',
-        instruction: '',
-        linkUrl: '',
-        linkTitle: '',
-        attachmentNames: [artifact.relativePath],
-        frameColor: 'gray',
-        frameCarry: true,
-        highlights: [],
-        highlightCount: 0,
-        isRoot: false,
-        isBranch: false,
-        isEvaluator: false,
-        importSource: false,
-        workspacePath: artifact.relativePath,
-        phytoryPinnedArtifactPath: artifact.relativePath,
-        phytoryPinnedArtifact: artifact,
-      },
-    };
-    const nextEdges = owner
-      ? [
-          ...state.edges,
-          {
-            id: `prov-art:${owner.id}->${nodeId}`,
-            source: owner.id,
-            target: nodeId,
-            data: { isCrossLink: true, edgeRole: 'provenance' as const },
-          },
-        ]
-      : state.edges;
-    return {
-      nodes: [...state.nodes, pinnedNode],
-      edges: nextEdges,
-      selectedIds: [nodeId],
-      selectedId: nodeId,
-      dirty: true,
-    };
-  }),
+    });
+  },
   openWorkspaceInitPrompt: (workspaceInitPrompt) => set((state) => {
-    if (state.readOnly || state.presentation || state.switchingProject) return {};
-    if (workspaceInitPrompt.sourceNodeId) {
-      const source = state.nodes.find((node) => node.id === workspaceInitPrompt.sourceNodeId);
-      if (source?.data.archived) return {};
+    if (!canWriteGraph(state, 'graph-edit', {
+      targetNodeIds: workspaceInitPrompt.sourceNodeId ? [workspaceInitPrompt.sourceNodeId] : undefined,
+    }).ok) {
+      return {};
     }
     return { workspaceInitPrompt };
   }),
@@ -1725,7 +1985,7 @@ export function createWorkbenchStore() {
     return { sourceReader: { ...state.sourceReader, highlight: null } };
   }),
   openSourceRelocateDialog: (nodeId) => set((state) => {
-    if (state.readOnly || state.presentation || state.switchingProject) return {};
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [nodeId] }).ok) return {};
     const target = state.nodes.find((node) => node.id === nodeId && !node.data.archived && node.data.kind === 'file');
     if (!target) return {};
     return { relocateSourceNodeId: nodeId };
@@ -1733,7 +1993,8 @@ export function createWorkbenchStore() {
   closeSourceRelocateDialog: () => set((state) => (
     state.relocateSourceNodeId === null ? {} : { relocateSourceNodeId: null }
   )),
-  rememberSourceReaderState: (nodeId, patch, persistToNode = false) => set((state) => {
+  rememberSourceReaderState: (nodeId, patch, persistToNode = false) => {
+    const state = get();
     const prevMem = state.sourceReaderMemory[nodeId] ?? {};
     const nextPages = patch.pages
       ? { ...(prevMem.pages ?? {}), ...patch.pages }
@@ -1747,12 +2008,14 @@ export function createWorkbenchStore() {
       ...state.sourceReaderMemory,
       [nodeId]: nextMem,
     };
-    if (!persistToNode || state.readOnly || state.presentation || state.switchingProject) {
-      return { sourceReaderMemory: nextMemoryMap };
+    if (!persistToNode || !canWriteGraph(state, 'graph-edit', { targetNodeIds: [nodeId] }).ok) {
+      set({ sourceReaderMemory: nextMemoryMap });
+      return;
     }
     const target = state.nodes.find((node) => node.id === nodeId);
     if (!target || target.data.archived || target.data.kind !== 'file') {
-      return { sourceReaderMemory: nextMemoryMap };
+      set({ sourceReaderMemory: nextMemoryMap });
+      return;
     }
     const nextReader = {
       ...(target.data.reader ?? {}),
@@ -1761,13 +2024,15 @@ export function createWorkbenchStore() {
       ...(nextMem.activeSheet !== undefined ? { activeSheet: nextMem.activeSheet } : {}),
       ...(typeof nextMem.scrollTop === 'number' ? { scrollTop: Math.max(0, Math.round(nextMem.scrollTop)) } : {}),
     };
-    return {
+    get().transactGraph('graph-edit', { targetNodeIds: [nodeId] }, (current) => ({
       sourceReaderMemory: nextMemoryMap,
-      nodes: state.nodes.map((node) => (
+      nodes: current.nodes.map((node) => (
         node.id === nodeId ? { ...node, data: { ...node.data, reader: nextReader } } : node
       )),
-    };
-  }),
+      markDirty: false,
+      bumpRevision: false,
+    }));
+  },
   openMenu: (kind, x, y, nodeId) => set({ menu: { kind, x, y, nodeId } }),
   closeMenu: () => set({ menu: null }),
 
@@ -1775,242 +2040,219 @@ export function createWorkbenchStore() {
     history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
   })),
 
-  moveNode: (id, position) => set((state) => {
-    if (state.readOnly || state.presentation || state.switchingProject) return {};
-    const node = state.nodes.find((candidate) => candidate.id === id);
-    if (node === undefined || node.data.archived) return {};
-    if (isFrameNode(node) && node.data.frameCarry) {
-      const selected = new Set(state.selectedIds);
-      const members = frameMembers(node, state.nodes).filter(
-        (member) => !selected.has(member.id) && !member.data.archived,
-      );
-      const memberIds = new Set(members.map((member) => member.id));
-      const dx = position.x - node.position.x;
-      const dy = position.y - node.position.y;
+  moveNode: (id, position) => {
+    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const node = state.nodes.find((candidate) => candidate.id === id);
+      if (node === undefined || node.data.archived) return null;
+      if (isFrameNode(node) && node.data.frameCarry) {
+        const selected = new Set(state.selectedIds);
+        const members = frameMembers(node, state.nodes).filter(
+          (member) => !selected.has(member.id) && !member.data.archived,
+        );
+        const memberIds = new Set(members.map((member) => member.id));
+        const dx = position.x - node.position.x;
+        const dy = position.y - node.position.y;
+        return {
+          nodes: state.nodes.map((candidate) => {
+            if (candidate.id === id) return { ...candidate, position };
+            if (!memberIds.has(candidate.id)) return candidate;
+            return {
+              ...candidate,
+              position: { x: candidate.position.x + dx, y: candidate.position.y + dy },
+            };
+          }),
+        };
+      }
       return {
-        nodes: state.nodes.map((candidate) => {
-          if (candidate.id === id) return { ...candidate, position };
-          if (!memberIds.has(candidate.id)) return candidate;
-          return {
-            ...candidate,
-            position: { x: candidate.position.x + dx, y: candidate.position.y + dy },
-          };
-        }),
-        revision: state.revision + 1,
-        dirty: true,
+        nodes: state.nodes.map((candidate) =>
+          candidate.id === id ? { ...candidate, position } : candidate),
       };
-    }
-    return {
-      nodes: state.nodes.map((candidate) =>
-        candidate.id === id ? { ...candidate, position } : candidate),
-      revision: state.revision + 1,
-      dirty: true,
-    };
-  }),
+    });
+  },
   resizeNode: (id, width, height) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const target = state.nodes.find((node) => node.id === id);
-    if (!target || target.data.archived) return;
-    set({
-      nodes: state.nodes.map((node) => node.id === id
-        ? { ...node, width: Math.max(1, width), height: Math.max(1, height) }
-        : node),
-      revision: state.revision + 1,
-      dirty: true,
+    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const target = state.nodes.find((node) => node.id === id);
+      if (!target || target.data.archived) return null;
+      return {
+        nodes: state.nodes.map((node) => node.id === id
+          ? { ...node, width: Math.max(1, width), height: Math.max(1, height) }
+          : node),
+      };
     });
   },
   toggleCollapse: (id) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const node = state.nodes.find((candidate) => candidate.id === id);
-    if (node === undefined || node.data.archived) return;
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: state.nodes.map((candidate) => candidate.id === id
-        ? { ...candidate, data: { ...candidate.data, isCollapsed: !candidate.data.isCollapsed } }
-        : candidate),
-      revision: state.revision + 1,
-      dirty: true,
+    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const node = state.nodes.find((candidate) => candidate.id === id);
+      if (node === undefined || node.data.archived) return null;
+      return {
+        recordHistory: true,
+        nodes: state.nodes.map((candidate) => candidate.id === id
+          ? { ...candidate, data: { ...candidate.data, isCollapsed: !candidate.data.isCollapsed } }
+          : candidate),
+      };
     });
   },
   setArchived: (ids, archived) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const targets = new Set(uniqueIds(state.nodes, ids));
-    if (targets.size === 0) return;
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: state.nodes.map((node) => targets.has(node.id)
-        ? { ...node, data: { ...node.data, archived } }
-        : node),
-      revision: state.revision + 1,
-      dirty: true,
-      ...(archived && state.sourceReader && targets.has(state.sourceReader.nodeId) ? { sourceReader: null } : {}),
+    get().transactGraph('graph-edit', { allowArchivedMutation: true }, (state) => {
+      const targets = new Set(uniqueIds(state.nodes, ids));
+      if (targets.size === 0) return null;
+      return {
+        recordHistory: true,
+        nodes: state.nodes.map((node) => targets.has(node.id)
+          ? { ...node, data: { ...node.data, archived } }
+          : node),
+        ...(archived && state.sourceReader && targets.has(state.sourceReader.nodeId) ? { sourceReader: null } : {}),
+      };
     });
   },
   setNodeRejectedExploration: (id, rejected, reason) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const target = state.nodes.find((node) => node.id === id);
-    if (
-      !target
-      || target.data.kind !== 'thought'
-      || target.data.archived
-      || target.data.workItemProjection
-      || target.data.canvasResearchView !== undefined
-    ) {
-      return;
-    }
-    const trimmedReason = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined;
-    const nextRejected = rejected
-      ? {
-          rejectedAt: target.data.rejectedExploration?.rejectedAt ?? new Date().toISOString(),
-          ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}),
-        }
-      : undefined;
-    const prevRejected = target.data.rejectedExploration;
-    if (
-      prevRejected?.rejectedAt === nextRejected?.rejectedAt
-      && prevRejected?.reason === nextRejected?.reason
-    ) {
-      return;
-    }
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: state.nodes.map((node) => {
-        if (node.id !== id) return node;
-        const nextData = { ...node.data, modifiedAt: new Date().toISOString() };
-        if (nextRejected) {
-          nextData.rejectedExploration = nextRejected;
-        } else {
-          delete nextData.rejectedExploration;
-        }
-        return { ...node, data: nextData };
-      }),
-      revision: state.revision + 1,
-      dirty: true,
+    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const target = state.nodes.find((node) => node.id === id);
+      if (
+        !target
+        || target.data.kind !== 'thought'
+        || target.data.archived
+        || target.data.workItemProjection
+        || target.data.canvasResearchView !== undefined
+      ) {
+        return null;
+      }
+      const trimmedReason = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined;
+      const nextRejected = rejected
+        ? {
+            rejectedAt: target.data.rejectedExploration?.rejectedAt ?? new Date().toISOString(),
+            ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}),
+          }
+        : undefined;
+      const prevRejected = target.data.rejectedExploration;
+      if (
+        prevRejected?.rejectedAt === nextRejected?.rejectedAt
+        && prevRejected?.reason === nextRejected?.reason
+      ) {
+        return null;
+      }
+      return {
+        recordHistory: true,
+        nodes: state.nodes.map((node) => {
+          if (node.id !== id) return node;
+          const nextData = { ...node.data, modifiedAt: new Date().toISOString() };
+          if (nextRejected) {
+            nextData.rejectedExploration = nextRejected;
+          } else {
+            delete nextData.rejectedExploration;
+          }
+          return { ...node, data: nextData };
+        }),
+      };
     });
   },
   setNodeDisplayTitle: (id, title, options = {}) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const target = state.nodes.find((node) => node.id === id);
-    if (!target || target.data.archived || isTruthProjectedNodeData(target.data)) return;
+    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const target = state.nodes.find((node) => node.id === id);
+      if (!target || target.data.archived || isTruthProjectedNodeData(target.data)) return null;
 
-    const trimmed = typeof title === 'string' ? title.trim() : '';
-    const source: TitleSource = options.source ?? 'user';
-    if (source === 'auto' && options.force !== true && target.data.titleLocked === true) return;
+      const trimmed = typeof title === 'string' ? title.trim() : '';
+      const source: TitleSource = options.source ?? 'user';
+      if (source === 'auto' && options.force !== true && target.data.titleLocked === true) return null;
 
-    const nextDisplayTitle = trimmed === '' ? undefined : trimmed;
-    const nextTitleSource = nextDisplayTitle === undefined
-      ? (options.source ?? undefined)
-      : source;
-    const nextTitleLocked = nextDisplayTitle === undefined
-      ? (typeof options.locked === 'boolean' ? options.locked : undefined)
-      : (typeof options.locked === 'boolean' ? options.locked : source === 'user');
+      const nextDisplayTitle = trimmed === '' ? undefined : trimmed;
+      const nextTitleSource = nextDisplayTitle === undefined
+        ? (options.source ?? undefined)
+        : source;
+      const nextTitleLocked = nextDisplayTitle === undefined
+        ? (typeof options.locked === 'boolean' ? options.locked : undefined)
+        : (typeof options.locked === 'boolean' ? options.locked : source === 'user');
 
-    if (
-      target.data.displayTitle === nextDisplayTitle
-      && target.data.titleSource === nextTitleSource
-      && target.data.titleLocked === nextTitleLocked
-    ) {
-      return;
-    }
+      if (
+        target.data.displayTitle === nextDisplayTitle
+        && target.data.titleSource === nextTitleSource
+        && target.data.titleLocked === nextTitleLocked
+      ) {
+        return null;
+      }
 
-    const record = options.record ?? (source === 'user');
-    set({
-      ...(record
-        ? { history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }) }
-        : {}),
-      nodes: state.nodes.map((node) => {
-        if (node.id !== id) return node;
-        const nextData: WorkbenchNodeData = { ...node.data, modifiedAt: new Date().toISOString() };
-        if (nextDisplayTitle !== undefined) nextData.displayTitle = nextDisplayTitle;
-        else delete nextData.displayTitle;
-        if (nextTitleSource !== undefined) nextData.titleSource = nextTitleSource;
-        else delete nextData.titleSource;
-        if (nextTitleLocked !== undefined) nextData.titleLocked = nextTitleLocked;
-        else delete nextData.titleLocked;
-        return { ...node, data: nextData };
-      }),
-      revision: state.revision + 1,
-      dirty: true,
+      const record = options.record ?? (source === 'user');
+      return {
+        recordHistory: record,
+        nodes: state.nodes.map((node) => {
+          if (node.id !== id) return node;
+          const nextData: WorkbenchNodeData = { ...node.data, modifiedAt: new Date().toISOString() };
+          if (nextDisplayTitle !== undefined) nextData.displayTitle = nextDisplayTitle;
+          else delete nextData.displayTitle;
+          if (nextTitleSource !== undefined) nextData.titleSource = nextTitleSource;
+          else delete nextData.titleSource;
+          if (nextTitleLocked !== undefined) nextData.titleLocked = nextTitleLocked;
+          else delete nextData.titleLocked;
+          return { ...node, data: nextData };
+        }),
+      };
     });
   },
   setNodeTitleLocked: (id, locked) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const target = state.nodes.find((node) => node.id === id);
-    if (!target || target.data.archived || isTruthProjectedNodeData(target.data)) return;
-    if (target.data.titleLocked === locked) return;
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: state.nodes.map((node) => (
-        node.id === id
-          ? { ...node, data: { ...node.data, titleLocked: locked, modifiedAt: new Date().toISOString() } }
-          : node
-      )),
-      revision: state.revision + 1,
-      dirty: true,
+    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const target = state.nodes.find((node) => node.id === id);
+      if (!target || target.data.archived || isTruthProjectedNodeData(target.data)) return null;
+      if (target.data.titleLocked === locked) return null;
+      return {
+        recordHistory: true,
+        nodes: state.nodes.map((node) => (
+          node.id === id
+            ? { ...node, data: { ...node.data, titleLocked: locked, modifiedAt: new Date().toISOString() } }
+            : node
+        )),
+      };
     });
   },
   updateNodeData: (id, patch, record = true) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const target = state.nodes.find((node) => node.id === id);
-    if (!target || target.data.archived) return;
-    let effectivePatch: Partial<WorkbenchNodeData> = isTruthProjectedNodeData(target.data)
-      && ('displayTitle' in patch || 'titleSource' in patch || 'titleLocked' in patch)
-      ? Object.fromEntries(
-          Object.entries(patch).filter(([key]) => key !== 'displayTitle' && key !== 'titleSource' && key !== 'titleLocked'),
-        ) as Partial<WorkbenchNodeData>
-      : patch;
-    if ('cardInteractiveView' in effectivePatch) {
-      if (!isCardInteractiveViewAllowedForNode(target.data)) {
-        effectivePatch = Object.fromEntries(
-          Object.entries(effectivePatch).filter(([key]) => key !== 'cardInteractiveView'),
-        ) as Partial<WorkbenchNodeData>;
-      } else if (effectivePatch.cardInteractiveView !== undefined) {
-        const normalized = normalizeCardInteractiveViewRecord(effectivePatch.cardInteractiveView);
-        effectivePatch = { ...effectivePatch, cardInteractiveView: normalized };
+    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const target = state.nodes.find((node) => node.id === id);
+      if (!target || target.data.archived) return null;
+      let effectivePatch: Partial<WorkbenchNodeData> = isTruthProjectedNodeData(target.data)
+        && ('displayTitle' in patch || 'titleSource' in patch || 'titleLocked' in patch)
+        ? Object.fromEntries(
+            Object.entries(patch).filter(([key]) => key !== 'displayTitle' && key !== 'titleSource' && key !== 'titleLocked'),
+          ) as Partial<WorkbenchNodeData>
+        : patch;
+      if ('cardInteractiveView' in effectivePatch) {
+        if (!isCardInteractiveViewAllowedForNode(target.data)) {
+          effectivePatch = Object.fromEntries(
+            Object.entries(effectivePatch).filter(([key]) => key !== 'cardInteractiveView'),
+          ) as Partial<WorkbenchNodeData>;
+        } else if (effectivePatch.cardInteractiveView !== undefined) {
+          const normalized = normalizeCardInteractiveViewRecord(effectivePatch.cardInteractiveView);
+          effectivePatch = { ...effectivePatch, cardInteractiveView: normalized };
+        }
       }
-    }
-    const nodes = state.nodes.map((node) => {
-      if (node.id !== id) return node;
-      const nextData: WorkbenchNodeData = { ...node.data, ...effectivePatch };
-      if ('cardInteractiveView' in effectivePatch && effectivePatch.cardInteractiveView === undefined) {
-        delete nextData.cardInteractiveView;
-      }
-      return { ...node, data: nextData };
-    });
-    set({
-      ...(record
-        ? { history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }) }
-        : {}),
-      nodes,
-      edges: [...state.edges, ...lineageEdgesFor(nodes, state.edges)],
-      revision: state.revision + 1,
-      dirty: true,
+      const nodes = state.nodes.map((node) => {
+        if (node.id !== id) return node;
+        const nextData: WorkbenchNodeData = { ...node.data, ...effectivePatch };
+        if ('cardInteractiveView' in effectivePatch && effectivePatch.cardInteractiveView === undefined) {
+          delete nextData.cardInteractiveView;
+        }
+        return { ...node, data: nextData };
+      });
+      return {
+        recordHistory: record,
+        nodes,
+        syncLineageEdges: true,
+      };
     });
   },
   setNodeKind: (id, kind) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const target = state.nodes.find((node) => node.id === id);
-    if (!target || target.data.archived) return;
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: state.nodes.map((node) => node.id === id
-        ? { ...node, data: { ...node.data, kind } }
-        : node),
-      revision: state.revision + 1,
-      dirty: true,
+    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const target = state.nodes.find((node) => node.id === id);
+      if (!target || target.data.archived) return null;
+      return {
+        recordHistory: true,
+        nodes: state.nodes.map((node) => node.id === id
+          ? { ...node, data: { ...node.data, kind } }
+          : node),
+      };
     });
   },
   deleteNodes: (ids) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
     const targets = new Set(uniqueIds(state.nodes, ids));
     if (targets.size === 0) return;
 
@@ -2041,10 +2283,14 @@ export function createWorkbenchStore() {
       set({ deleteBoundaryConfirm: deletionPlan.confirm });
       return;
     }
-    set(removeNodes(state, new Set(deletionPlan.nodeIds)));
-    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: deletionPlan.nodeIds.length, edgeCount: 0 }), {
-      undoable: true,
-    });
+    const tx = get().transactGraph('graph-edit', { allowArchivedMutation: true }, (current) => (
+      removeNodes(current, new Set(deletionPlan.nodeIds))
+    ));
+    if (tx.ok && tx.changed) {
+      get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: deletionPlan.nodeIds.length, edgeCount: 0 }), {
+        undoable: true,
+      });
+    }
   },
   cancelDeleteBoundary: () => {
     const pending = get().deleteBoundaryConfirm;
@@ -2055,7 +2301,7 @@ export function createWorkbenchStore() {
     const initial = get();
     const pending = initial.deleteBoundaryConfirm;
     if (pending === null || pending.stopping) return;
-    if (initial.readOnly || initial.presentation || initial.switchingProject) {
+    if (!canWriteGraph(initial, 'graph-edit').ok) {
       set({ deleteBoundaryConfirm: null });
       return;
     }
@@ -2109,16 +2355,20 @@ export function createWorkbenchStore() {
 
       const current = get();
       if (ownerProjectId === null || (current.source === 'project' && current.projectId === ownerProjectId)) {
-        if (current.readOnly || current.presentation || current.switchingProject || !matches(current.nodes)) {
+        if (!canWriteGraph(current, 'graph-edit').ok || !matches(current.nodes)) {
           throw new Error('原请求身份已变化；未删除。');
         }
         const presentCount = current.nodes.filter(node => targets.has(node.id)).length;
         if (presentCount > 0) {
           const safeSnapshot = buildSafeStoppedSnapshot(current.nodes, current.edges, runningSet);
-          set({
-            ...removeNodes(current, targets, safeSnapshot),
-            deleteBoundaryConfirm: null,
-          });
+          get().transactGraph(
+            'graph-edit',
+            { projectId: ownerProjectId, allowArchivedMutation: true },
+            (live) => ({
+              ...removeNodes(live, targets, safeSnapshot),
+              deleteBoundaryConfirm: null,
+            }),
+          );
         } else {
           set({ deleteBoundaryConfirm: null });
         }
@@ -2148,27 +2398,51 @@ export function createWorkbenchStore() {
   },
   deleteEdges: (ids) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
     const targets = new Set(ids);
     const removedEdges = state.edges.filter((edge) => targets.has(edge.id));
     if (targets.size === 0 || removedEdges.length === 0) return;
 
-    // Ticket #36: Work-Item Dependency Edges must write back `blocked_by` atomically to `.phytory/` truth.
+    // Ticket #36 + Q14=A: Work-Item Dependency Edge removal uses Intent-class conflict retry.
     const depEdgesToRemove = removedEdges.filter(isWorkDependencyEdge);
     const ordinaryEdgeIds = new Set(removedEdges.filter((edge) => !isWorkDependencyEdge(edge)).map((edge) => edge.id));
     if (depEdgesToRemove.length > 0) {
+      const wsId = state.phytoryWorkspaceId;
       for (const depEdge of depEdgesToRemove) {
-        const plan = planDependencyEdgeRemove(state.nodes, depEdge);
-        if (!plan.ok) {
-          get().notify('error', plan.reason);
+        const initialPlan = planDependencyEdgeRemove(state.nodes, depEdge);
+        if (!initialPlan.ok) {
+          get().notify('error', initialPlan.reason);
           continue;
         }
-        void get().updateWorkItemTruth(plan.targetWorkItemId, {
-          expectedEtag: plan.expectedEtag,
-          blockedBy: plan.nextBlockedBy,
+        if (!wsId) {
+          get().notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+          continue;
+        }
+        let activePlan = initialPlan;
+        void coordinator.runWorkItemWrite({
+          workspaceId: wsId,
+          workItemId: activePlan.targetWorkItemId,
+          conflictClass: 'intent',
+          execute: () => updatePhytoryWorkItem(wsId, activePlan.targetWorkItemId, {
+            expectedEtag: activePlan.expectedEtag,
+            blockedBy: activePlan.nextBlockedBy,
+          }),
+          reverifyOnConflict: () => {
+            const freshState = get();
+            const freshEdge = freshState.edges.find((e) => e.source === depEdge.source && e.target === depEdge.target && isWorkDependencyEdge(e));
+            if (!freshEdge) {
+              return { retry: false, notice: '该工作项依赖边在最新磁盘真源中已不存在' };
+            }
+            const replanned = planDependencyEdgeRemove(freshState.nodes, freshEdge);
+            if (!replanned.ok) {
+              return { retry: false, notice: replanned.reason };
+            }
+            activePlan = replanned;
+            return { retry: true };
+          },
         }).then((res) => {
           if (res.ok) {
-            get().notify('info', `已移除依赖边 ${plan.sourceWorkItemId} → ${plan.targetWorkItemId} 并同步真源`);
+            get().notify('info', `已移除依赖边 ${activePlan.sourceWorkItemId} → ${activePlan.targetWorkItemId} 并同步真源`);
           }
         });
       }
@@ -2182,55 +2456,57 @@ export function createWorkbenchStore() {
 
     const ordinaryTargets = ordinaryEdgeIds.size > 0 ? ordinaryEdgeIds : targets;
     const removedOrdinary = removedEdges.filter((edge) => ordinaryTargets.has(edge.id));
-    let nextEdges = state.edges.filter((edge) => !ordinaryTargets.has(edge.id));
-    let nextNodes = state.nodes;
-    if (state.source === 'project' && state.projectId) {
-      const affectedDraftIds = new Set(
-        removedOrdinary
-          .filter((edge) => isContextEdge(edge))
-          .map((edge) => edge.target),
-      );
-      const now = new Date().toISOString();
-      for (const draftId of affectedDraftIds) {
-        const draftNode = nextNodes.find((node) => node.id === draftId);
-        const draft = draftNode?.data.questionDraft;
-        if (!draftNode || draftNode.data.archived || !draft || draftNode.data.canvasExecution || draftNode.data.researchDelivery) continue;
-        if (draftWireRejectionReason(draft)) continue;
-        const removedSources = new Set(
+    const tx = get().transactGraph('graph-edit', undefined, (current) => {
+      let nextEdges = current.edges.filter((edge) => !ordinaryTargets.has(edge.id));
+      let nextNodes = current.nodes;
+      if (current.source === 'project' && current.projectId) {
+        const affectedDraftIds = new Set(
           removedOrdinary
-            .filter((edge) => edge.target === draftId && isContextEdge(edge))
-            .map((edge) => edge.source),
+            .filter((edge) => isContextEdge(edge))
+            .map((edge) => edge.target),
         );
-        const remainingSources = draft.sourceNodeIds.filter((sourceId) => !removedSources.has(sourceId));
-        if (remainingSources.length === draft.sourceNodeIds.length) continue;
-        const reconciled = applyCanvasDraftCommand(
-          { projectId: state.projectId, nodes: nextNodes, edges: nextEdges },
-          {
-            type: 'reconcile-sources',
-            nodeId: draftId,
-            sourceNodeIds: remainingSources,
-            allowRemovePinnedParent: true,
-            silentOnRejected: true,
-          },
-          { now },
-        );
-        if (!reconciled.noOp) {
-          nextNodes = [...reconciled.graph.nodes];
-          nextEdges = [...reconciled.graph.edges];
+        const now = new Date().toISOString();
+        for (const draftId of affectedDraftIds) {
+          const draftNode = nextNodes.find((node) => node.id === draftId);
+          const draft = draftNode?.data.questionDraft;
+          if (!draftNode || draftNode.data.archived || !draft || draftNode.data.canvasExecution || draftNode.data.researchDelivery) continue;
+          if (draftWireRejectionReason(draft)) continue;
+          const removedSources = new Set(
+            removedOrdinary
+              .filter((edge) => edge.target === draftId && isContextEdge(edge))
+              .map((edge) => edge.source),
+          );
+          const remainingSources = draft.sourceNodeIds.filter((sourceId) => !removedSources.has(sourceId));
+          if (remainingSources.length === draft.sourceNodeIds.length) continue;
+          const reconciled = applyCanvasDraftCommand(
+            { projectId: current.projectId, nodes: nextNodes, edges: nextEdges },
+            {
+              type: 'reconcile-sources',
+              nodeId: draftId,
+              sourceNodeIds: remainingSources,
+              allowRemovePinnedParent: true,
+              silentOnRejected: true,
+            },
+            { now },
+          );
+          if (!reconciled.noOp) {
+            nextNodes = [...reconciled.graph.nodes];
+            nextEdges = [...reconciled.graph.edges];
+          }
         }
       }
+      return {
+        recordHistory: true,
+        nodes: nextNodes,
+        edges: nextEdges,
+        selectedEdgeId: current.selectedEdgeId !== null && targets.has(current.selectedEdgeId) ? null : current.selectedEdgeId,
+      };
+    });
+    if (tx.ok && tx.changed) {
+      get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: removedOrdinary.length }), {
+        undoable: true,
+      });
     }
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: nextNodes,
-      edges: nextEdges,
-      selectedEdgeId: state.selectedEdgeId !== null && targets.has(state.selectedEdgeId) ? null : state.selectedEdgeId,
-      revision: state.revision + 1,
-      dirty: true,
-    });
-    get().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: removedOrdinary.length }), {
-      undoable: true,
-    });
   },
   deleteSelection: () => {
     const state = get();
@@ -2242,28 +2518,48 @@ export function createWorkbenchStore() {
   },
   connect: (connection) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    if (!canWriteGraph(state, 'graph-edit').ok) return false;
     const rawSource = connection.source;
     const target = connection.target;
     if (!rawSource || !target) return false;
     const sourceNodeForRole = state.nodes.find((node) => node.id === rawSource);
     const targetNode = state.nodes.find((node) => node.id === target);
 
-    // Ticket #36: Work-Item Dependency Edge writeback with cycle detection & strict layer isolation.
+    // Ticket #36 + Q14=A: Work-Item Dependency Edge writeback with Intent-class 409 retry & cycle check.
     const sourceIsWork = Boolean(sourceNodeForRole && isWorkItemProjectionNode(sourceNodeForRole));
     const targetIsWork = Boolean(targetNode && isWorkItemProjectionNode(targetNode));
     if (sourceIsWork || targetIsWork) {
-      const plan = planDependencyEdgeAdd(state.nodes, state.edges, rawSource, target);
-      if (!plan.ok) {
-        get().notify('error', plan.reason);
+      const initialPlan = planDependencyEdgeAdd(state.nodes, state.edges, rawSource, target);
+      if (!initialPlan.ok) {
+        get().notify('error', initialPlan.reason);
         return false;
       }
-      void get().updateWorkItemTruth(plan.targetWorkItemId, {
-        expectedEtag: plan.expectedEtag,
-        blockedBy: plan.nextBlockedBy,
+      const wsId = state.phytoryWorkspaceId;
+      if (!wsId) {
+        get().notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+        return false;
+      }
+      let activePlan = initialPlan;
+      void coordinator.runWorkItemWrite({
+        workspaceId: wsId,
+        workItemId: activePlan.targetWorkItemId,
+        conflictClass: 'intent',
+        execute: () => updatePhytoryWorkItem(wsId, activePlan.targetWorkItemId, {
+          expectedEtag: activePlan.expectedEtag,
+          blockedBy: activePlan.nextBlockedBy,
+        }),
+        reverifyOnConflict: () => {
+          const freshState = get();
+          const replanned = planDependencyEdgeAdd(freshState.nodes, freshState.edges, rawSource, target);
+          if (!replanned.ok) {
+            return { retry: false, notice: replanned.reason };
+          }
+          activePlan = replanned;
+          return { retry: true };
+        },
       }).then((res) => {
         if (res.ok) {
-          get().notify('success', `已写入依赖边 ${plan.sourceWorkItemId} → ${plan.targetWorkItemId}`);
+          get().notify('success', `已写入依赖边 ${activePlan.sourceWorkItemId} → ${activePlan.targetWorkItemId}`);
         }
       });
       return true;
@@ -2294,30 +2590,30 @@ export function createWorkbenchStore() {
       const nextSources = targetDraft.sourceNodeIds.includes(resolvedSource)
         ? targetDraft.sourceNodeIds
         : [...targetDraft.sourceNodeIds, resolvedSource];
-      const reconciled = applyCanvasDraftCommand(
-        { projectId: state.projectId, nodes: state.nodes, edges: state.edges },
-        {
-          type: 'reconcile-sources',
-          nodeId: target,
-          sourceNodeIds: nextSources,
-          allowRemovePinnedParent: true,
-          silentOnRejected: true,
-        },
-        { now: new Date().toISOString() },
-      );
-      if (reconciled.noOp) return false;
-      const addedEdgeId = reconciled.graph.edges.find(
-        (edge) => edge.target === targetDraft.requestId && edge.source === resolvedSource && isContextEdge(edge),
-      )?.id ?? `${targetDraft.requestId}:context:${resolvedSource}`;
-      set({
-        history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-        nodes: [...reconciled.graph.nodes],
-        edges: [...reconciled.graph.edges],
-        selectedEdgeId: addedEdgeId,
-        revision: state.revision + 1,
-        dirty: true,
+      const tx = get().transactGraph('graph-edit', { projectId: state.projectId, targetNodeIds: [target] }, (current) => {
+        const reconciled = applyCanvasDraftCommand(
+          { projectId: current.projectId!, nodes: current.nodes, edges: current.edges },
+          {
+            type: 'reconcile-sources',
+            nodeId: target,
+            sourceNodeIds: nextSources,
+            allowRemovePinnedParent: true,
+            silentOnRejected: true,
+          },
+          { now: new Date().toISOString() },
+        );
+        if (reconciled.noOp) return null;
+        const addedEdgeId = reconciled.graph.edges.find(
+          (edge) => edge.target === targetDraft.requestId && edge.source === resolvedSource && isContextEdge(edge),
+        )?.id ?? `${targetDraft.requestId}:context:${resolvedSource}`;
+        return {
+          recordHistory: true,
+          nodes: [...reconciled.graph.nodes],
+          edges: [...reconciled.graph.edges],
+          selectedEdgeId: addedEdgeId,
+        };
       });
-      return true;
+      return tx.ok && tx.changed;
     }
     if (!canConnect(connection, state.nodes, state.edges)) return false;
     const source = rawSource;
@@ -2327,154 +2623,145 @@ export function createWorkbenchStore() {
       target,
       data: { createdAt: new Date().toISOString(), contextPassMode: 'output-citation' },
     };
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      edges: [...state.edges, edge],
+    const tx = get().transactGraph('graph-edit', undefined, (current) => ({
+      recordHistory: true,
+      edges: [...current.edges, edge],
       selectedEdgeId: edge.id,
-      revision: state.revision + 1,
-      dirty: true,
-    });
-    return true;
+    }));
+    return tx.ok && tx.changed;
   },
   reconnect: (edgeId, connection) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    if (!canWriteGraph(state, 'graph-edit').ok) return false;
     const original = state.edges.find(edge => edge.id === edgeId);
     if (!original) return false;
     const replacement = reconnectedEdge(original, connection, state.nodes, state.edges);
     if (!replacement) return false;
     if (replacement === original) return true;
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      edges: state.edges.map(edge => edge.id === edgeId ? replacement : edge),
-      selectedEdgeId: edgeId, selectedId: null, selectedIds: [],
-      revision: state.revision + 1, dirty: true,
-    });
-    return true;
+    const tx = get().transactGraph('graph-edit', undefined, (current) => ({
+      recordHistory: true,
+      edges: current.edges.map(edge => edge.id === edgeId ? replacement : edge),
+      selectedEdgeId: edgeId,
+      selectedId: null,
+      selectedIds: [],
+    }));
+    return tx.ok && tx.changed;
   },
   duplicateNodes: (ids) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const selected = new Set(uniqueIds(state.nodes, ids));
-    if (selected.size === 0) return;
-    const idMap = new Map<string, string>();
-    for (const node of state.nodes) {
-      if (selected.has(node.id)) idMap.set(node.id, `${node.id}-copy-${state.revision + 1}-${idMap.size + 1}`);
-    }
-    const clones = state.nodes
-      .filter((node) => selected.has(node.id))
-      .map((node) => {
-        const data = { ...node.data };
-        const size = cardSizes.get(node.data);
-        if (size !== undefined) cardSizes.set(data, size);
-        return { ...node, id: idMap.get(node.id) as string, data };
-      });
-    const internalEdges = state.edges
-      .filter((edge) => selected.has(edge.source) && selected.has(edge.target))
-      .map((edge) => ({
-        ...edge,
-        id: outgoingId(),
-        source: idMap.get(edge.source) as string,
-        target: idMap.get(edge.target) as string,
-        data: { ...edge.data },
-      }));
-    const edges = [...state.edges, ...internalEdges];
-    const selectedIds = clones.map((node) => node.id);
-    const selectedId = primaryOf(selectedIds, null);
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: placeNodeCopies(state.nodes, edges, clones, cardSizes),
-      edges,
-      selectedIds,
-      selectedId,
-      selectedEdgeId: null,
-      focusRequest: selectedId === null ? null : { id: selectedId, nonce: nextFocusNonce(state) },
-      revision: state.revision + 1,
-      dirty: true,
+    get().transactGraph('graph-edit', undefined, (state) => {
+      const selected = new Set(uniqueIds(state.nodes, ids));
+      if (selected.size === 0) return null;
+      const idMap = new Map<string, string>();
+      for (const node of state.nodes) {
+        if (selected.has(node.id)) idMap.set(node.id, `${node.id}-copy-${state.revision + 1}-${idMap.size + 1}`);
+      }
+      const clones = state.nodes
+        .filter((node) => selected.has(node.id))
+        .map((node) => {
+          const data = { ...node.data };
+          const size = cardSizes.get(node.data);
+          if (size !== undefined) cardSizes.set(data, size);
+          return { ...node, id: idMap.get(node.id) as string, data };
+        });
+      const internalEdges = state.edges
+        .filter((edge) => selected.has(edge.source) && selected.has(edge.target))
+        .map((edge) => ({
+          ...edge,
+          id: outgoingId(),
+          source: idMap.get(edge.source) as string,
+          target: idMap.get(edge.target) as string,
+          data: { ...edge.data },
+        }));
+      const edges = [...state.edges, ...internalEdges];
+      const selectedIds = clones.map((node) => node.id);
+      const selectedId = primaryOf(selectedIds, null);
+      return {
+        recordHistory: true,
+        nodes: placeNodeCopies(state.nodes, edges, clones, cardSizes),
+        edges,
+        selectedIds,
+        selectedId,
+        selectedEdgeId: null,
+        focusRequest: selectedId === null ? null : { id: selectedId, nonce: nextFocusNonce(state) },
+      };
     });
   },
   alignNodes: (ids) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const selected = new Set(uniqueIds(state.nodes, ids));
-    if (selected.size < 2) return;
-    const ordered = state.nodes
-      .filter((node) => selected.has(node.id))
-      .sort((a, b) => a.position.y - b.position.y);
-    const x = ordered[0].position.x;
-    let y = ordered[0].position.y;
-    const placed = new Map<string, { x: number; y: number }>();
-    for (const node of ordered) {
-      placed.set(node.id, { x, y });
-      y += nodeHeight(node) + 32;
-    }
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: state.nodes.map((node) => {
-        const position = placed.get(node.id);
-        return position === undefined ? node : { ...node, position };
-      }),
-      revision: state.revision + 1,
-      dirty: true,
+    get().transactGraph('graph-edit', { allowArchivedMutation: true }, (state) => {
+      const selected = new Set(uniqueIds(state.nodes, ids));
+      if (selected.size < 2) return null;
+      const ordered = state.nodes
+        .filter((node) => selected.has(node.id))
+        .sort((a, b) => a.position.y - b.position.y);
+      const x = ordered[0].position.x;
+      let y = ordered[0].position.y;
+      const placed = new Map<string, { x: number; y: number }>();
+      for (const node of ordered) {
+        placed.set(node.id, { x, y });
+        y += nodeHeight(node) + 32;
+      }
+      return {
+        recordHistory: true,
+        nodes: state.nodes.map((node) => {
+          const position = placed.get(node.id);
+          return position === undefined ? node : { ...node, position };
+        }),
+      };
     });
   },
   autoLayoutGraph: () => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
+    get().transactGraph('graph-edit', { allowArchivedMutation: true }, (state) => ({
+      recordHistory: true,
       nodes: autoLayout(state.nodes, state.edges),
       fitRequest: state.fitRequest + 1,
-      revision: state.revision + 1,
-      dirty: true,
-    });
+    }));
   },
   undo: () => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const result = undoHistory(state.history, { nodes: state.nodes, edges: state.edges });
-    if (result.restore === null) return;
-    const restore = result.restore;
-    const selectedIds = state.selectedIds.filter((id) => restore.nodes.some((node) => node.id === id));
-    const undoableToastIds = state.toasts.filter((toast) => toast.undoable).map((toast) => toast.id);
-    for (const id of undoableToastIds) clearToastEntry(id);
-    set({
-      nodes: restore.nodes,
-      edges: restore.edges,
-      history: result.history,
-      selectedIds,
-      selectedId: primaryOf(selectedIds, state.selectedId),
-      selectedEdgeId: null,
-      revision: state.revision + 1,
-      dirty: true,
-      menu: null,
-      ...(undoableToastIds.length > 0
-        ? { toasts: state.toasts.filter((toast) => !toast.undoable) }
-        : {}),
+    get().transactGraph('graph-edit', { allowArchivedMutation: true }, (state) => {
+      const result = undoHistory(state.history, { nodes: state.nodes, edges: state.edges });
+      if (result.restore === null) return null;
+      const restore = result.restore;
+      const selectedIds = state.selectedIds.filter((id) => restore.nodes.some((node) => node.id === id));
+      const undoableToastIds = state.toasts.filter((toast) => toast.undoable).map((toast) => toast.id);
+      for (const id of undoableToastIds) clearToastEntry(id);
+      return {
+        nodes: restore.nodes,
+        edges: restore.edges,
+        history: result.history,
+        selectedIds,
+        selectedId: primaryOf(selectedIds, state.selectedId),
+        selectedEdgeId: null,
+        menu: null,
+        markDirty: true,
+        bumpRevision: true,
+        ...(undoableToastIds.length > 0
+          ? { toasts: state.toasts.filter((toast) => !toast.undoable) }
+          : {}),
+      };
     });
   },
   redo: () => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return;
-    const result = redoHistory(state.history, { nodes: state.nodes, edges: state.edges });
-    if (result.restore === null) return;
-    const restore = result.restore;
-    const selectedIds = state.selectedIds.filter((id) => restore.nodes.some((node) => node.id === id));
-    const undoableToastIds = state.toasts.filter((toast) => toast.undoable).map((toast) => toast.id);
-    for (const id of undoableToastIds) clearToastEntry(id);
-    set({
-      nodes: restore.nodes,
-      edges: restore.edges,
-      history: result.history,
-      selectedIds,
-      selectedId: primaryOf(selectedIds, state.selectedId),
-      selectedEdgeId: null,
-      revision: state.revision + 1,
-      dirty: true,
-      menu: null,
-      ...(undoableToastIds.length > 0
-        ? { toasts: state.toasts.filter((toast) => !toast.undoable) }
-        : {}),
+    get().transactGraph('graph-edit', { allowArchivedMutation: true }, (state) => {
+      const result = redoHistory(state.history, { nodes: state.nodes, edges: state.edges });
+      if (result.restore === null) return null;
+      const restore = result.restore;
+      const selectedIds = state.selectedIds.filter((id) => restore.nodes.some((node) => node.id === id));
+      const undoableToastIds = state.toasts.filter((toast) => toast.undoable).map((toast) => toast.id);
+      for (const id of undoableToastIds) clearToastEntry(id);
+      return {
+        nodes: restore.nodes,
+        edges: restore.edges,
+        history: result.history,
+        selectedIds,
+        selectedId: primaryOf(selectedIds, state.selectedId),
+        selectedEdgeId: null,
+        menu: null,
+        markDirty: true,
+        bumpRevision: true,
+        ...(undoableToastIds.length > 0
+          ? { toasts: state.toasts.filter((toast) => !toast.undoable) }
+          : {}),
+      };
     });
   },
   setSaveError: (saveError) => set({ saveError }),
@@ -2500,17 +2787,31 @@ export function createWorkbenchStore() {
     saveAgentRole(agentRole);
     set({ agentRole });
   },
-  setPresentation: (presentation) => {
-    savePresentation(presentation);
-    set({ presentation, ...(presentation ? {} : { presentationRecordId: null }) });
+  setRecordPresentation: (recordPresentation) => {
+    saveRecordPresentation(recordPresentation);
+    set({
+      recordPresentation,
+      presentation: recordPresentation,
+      ...(recordPresentation ? {} : { presentationRecordId: null }),
+    });
+  },
+  setPresentation: (recordPresentation) => {
+    get().setRecordPresentation(recordPresentation);
   },
   startPresentation: (nodeId) => {
-    savePresentation(true);
-    set({ presentation: true, presentationRecordId: nodeId, route: 'canvas', selectedId: nodeId, selectedIds: [nodeId] });
+    saveRecordPresentation(true);
+    set({
+      recordPresentation: true,
+      presentation: true,
+      presentationRecordId: nodeId,
+      route: 'canvas',
+      selectedId: nodeId,
+      selectedIds: [nodeId],
+    });
   },
   stopPresentation: () => {
-    savePresentation(false);
-    set({ presentation: false, presentationRecordId: null });
+    saveRecordPresentation(false);
+    set({ recordPresentation: false, presentation: false, presentationRecordId: null });
   },
   setTutorialDone: (tutorialDone) => {
     saveTutorialDone(tutorialDone);
@@ -2655,89 +2956,25 @@ export function createWorkbenchStore() {
     request.resolve(ok);
   },
   createRequestNode: (question, options = {}) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return '';
-    const now = new Date().toISOString();
     const id = `request-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const fromId = options.fromNodeId ?? null;
     const replayOf = options.replayOf ?? null;
     const hypothesisId = options.hypothesisId ?? null;
-    const source = fromId === null ? undefined : state.nodes.find((node) => node.id === fromId);
-    const node: WorkbenchNode = {
-      id,
-      position: { x: 0, y: 0 },
-      data: {
-        kind: 'thought',
-        question,
-        response: '',
-        summary: '',
-        topic: '',
-        isCollapsed: false,
-        archived: false,
-        tokenCount: Math.ceil(question.length / 4),
-        branchContext: '',
-        evidence: null,
-        record: null,
-        validationRecord: null,
-        evidenceSummary: '',
-        instruction: '',
-        linkUrl: '',
-        linkTitle: '',
-        attachmentNames: [],
-        frameColor: 'gray',
-        frameCarry: false,
-        createdAt: now,
-        modifiedAt: now,
-        highlights: [],
-        highlightCount: 0,
-        isRoot: source === undefined && replayOf === null,
-        isBranch: source !== undefined || replayOf !== null,
-        isEvaluator: false,
-        importSource: false,
-        researchPending: true,
-        ...(replayOf === null ? {} : { replayOf }),
-        ...(hypothesisId === null ? {} : { hypothesisId }),
-      },
-    };
-    const placementEdges = fromId === null ? state.edges : [
-      ...state.edges, { id: `request-${fromId}-${id}`, source: fromId, target: id, data: { createdAt: now } },
-    ];
-    // A replay uses its source as a placement anchor. Its lineage is recorded on answer import.
-    const edges = replayOf === null ? placementEdges : state.edges;
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: placeNewNodes([...state.nodes, node], placementEdges, [id], cardSizes),
-      edges,
-      selectedIds: [id],
-      selectedId: id,
-      selectedEdgeId: null,
-      focusRequest: { id, nonce: nextFocusNonce(state) },
-      revision: state.revision + 1,
-      dirty: true,
-      menu: null,
-    });
-    return id;
-  },
-  createHypothesisRequests: (items) => get().createRequestBatch(items),
-  createRequestBatch: (items) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return [];
-    if (items.length === 0) return [];
-    const now = new Date().toISOString();
-    const created = items.map((item, index) => {
-      const id = `request-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}-${index}`;
+    const tx = get().transactGraph('graph-edit', undefined, (state) => {
+      const now = new Date().toISOString();
+      const source = fromId === null ? undefined : state.nodes.find((node) => node.id === fromId);
       const node: WorkbenchNode = {
         id,
         position: { x: 0, y: 0 },
         data: {
           kind: 'thought',
-          question: item.question,
+          question,
           response: '',
           summary: '',
           topic: '',
           isCollapsed: false,
           archived: false,
-          tokenCount: Math.ceil(item.question.length / 4),
+          tokenCount: Math.ceil(question.length / 4),
           branchContext: '',
           evidence: null,
           record: null,
@@ -2747,51 +2984,113 @@ export function createWorkbenchStore() {
           linkUrl: '',
           linkTitle: '',
           attachmentNames: [],
-          highlights: [],
           frameColor: 'gray',
           frameCarry: false,
           createdAt: now,
           modifiedAt: now,
+          highlights: [],
           highlightCount: 0,
-          isRoot: false,
-          isBranch: false,
+          isRoot: source === undefined && replayOf === null,
+          isBranch: source !== undefined || replayOf !== null,
           isEvaluator: false,
           importSource: false,
           researchPending: true,
-          ...(item.hypothesisId === undefined ? {} : { hypothesisId: item.hypothesisId }),
+          ...(replayOf === null ? {} : { replayOf }),
+          ...(hypothesisId === null ? {} : { hypothesisId }),
         },
       };
-      return node;
+      const placementEdges = fromId === null ? state.edges : [
+        ...state.edges, { id: `request-${fromId}-${id}`, source: fromId, target: id, data: { createdAt: now } },
+      ];
+      // A replay uses its source as a placement anchor. Its lineage is recorded on answer import.
+      const edges = replayOf === null ? placementEdges : state.edges;
+      return {
+        recordHistory: true,
+        nodes: placeNewNodes([...state.nodes, node], placementEdges, [id], cardSizes),
+        edges,
+        selectedIds: [id],
+        selectedId: id,
+        selectedEdgeId: null,
+        focusRequest: { id, nonce: nextFocusNonce(state) },
+        menu: null,
+        result: id,
+      };
     });
-    const ids = created.map((node) => node.id);
-    const lastId = ids[ids.length - 1];
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes: placeNewNodes([...state.nodes, ...created], state.edges, ids, cardSizes),
-      selectedIds: [lastId],
-      selectedId: lastId,
-      selectedEdgeId: null,
-      focusRequest: { id: lastId, nonce: nextFocusNonce(state) },
-      revision: state.revision + 1,
-      dirty: true,
-      menu: null,
-    });
-    return ids;
+    return tx.ok && tx.changed ? id : '';
   },
-  markRequestDelivery: (nodeId, delivery, sessionId = null) => set((state) => ({
-    nodes: state.nodes.map((node) => node.id === nodeId
-      ? {
-        ...node,
-        data: {
-          ...node.data,
-          researchDelivery: delivery,
-          ...(sessionId === null ? {} : { researchSessionId: sessionId }),
-        },
-      }
-      : node),
-    revision: state.revision + 1,
-    dirty: true,
-  })),
+  createHypothesisRequests: (items) => get().createRequestBatch(items),
+  createRequestBatch: (items) => {
+    if (items.length === 0) return [];
+    const tx = get().transactGraph('graph-edit', undefined, (state) => {
+      const now = new Date().toISOString();
+      const created = items.map((item, index) => {
+        const id = `request-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}-${index}`;
+        const node: WorkbenchNode = {
+          id,
+          position: { x: 0, y: 0 },
+          data: {
+            kind: 'thought',
+            question: item.question,
+            response: '',
+            summary: '',
+            topic: '',
+            isCollapsed: false,
+            archived: false,
+            tokenCount: Math.ceil(item.question.length / 4),
+            branchContext: '',
+            evidence: null,
+            record: null,
+            validationRecord: null,
+            evidenceSummary: '',
+            instruction: '',
+            linkUrl: '',
+            linkTitle: '',
+            attachmentNames: [],
+            highlights: [],
+            frameColor: 'gray',
+            frameCarry: false,
+            createdAt: now,
+            modifiedAt: now,
+            highlightCount: 0,
+            isRoot: false,
+            isBranch: false,
+            isEvaluator: false,
+            importSource: false,
+            researchPending: true,
+            ...(item.hypothesisId === undefined ? {} : { hypothesisId: item.hypothesisId }),
+          },
+        };
+        return node;
+      });
+      const ids = created.map((node) => node.id);
+      const lastId = ids[ids.length - 1];
+      return {
+        recordHistory: true,
+        nodes: placeNewNodes([...state.nodes, ...created], state.edges, ids, cardSizes),
+        selectedIds: [lastId],
+        selectedId: lastId,
+        selectedEdgeId: null,
+        focusRequest: { id: lastId, nonce: nextFocusNonce(state) },
+        menu: null,
+        result: ids,
+      };
+    });
+    return tx.ok && tx.value ? tx.value : [];
+  },
+  markRequestDelivery: (nodeId, delivery, sessionId = null) => {
+    get().transactGraph('graph-edit', { targetNodeIds: [nodeId] }, (state) => ({
+      nodes: state.nodes.map((node) => node.id === nodeId
+        ? {
+          ...node,
+          data: {
+            ...node.data,
+            researchDelivery: delivery,
+            ...(sessionId === null ? {} : { researchSessionId: sessionId }),
+          },
+        }
+        : node),
+    }));
+  },
   importSessionTurns: (sessionId, turns, options) => {
     const before = get();
     const startedEmpty = before.source === 'project'
@@ -2805,189 +3104,196 @@ export function createWorkbenchStore() {
     return { ...result, already: Math.max(0, turns.length - touched) };
   },
   syncSessionTurns: (sessionId, turns, options = {}) => {
-    const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) {
-      return { added: 0, updated: 0, evidence: 0, latestEvidenceId: null, latestNodeId: null };
-    }
+    const emptyResult: SyncResult = { added: 0, updated: 0, evidence: 0, latestEvidenceId: null, latestNodeId: null };
     const usable = turns.filter((turn) => turn.question.trim() !== '');
-    if (usable.length === 0) return { added: 0, updated: 0, evidence: 0, latestEvidenceId: null, latestNodeId: null };
-    const byTurn = new Map<number, WorkbenchNode>();
-    const bySource = new Map<string, WorkbenchNode>();
-    for (const node of state.nodes) {
-      const identity = node.data.canvasAnswer ?? node.data.importIdentity;
-      if (identity?.sessionId === sessionId) {
-        bySource.set(identity.sourceId, node);
-        continue;
+    if (usable.length === 0) return emptyResult;
+    let outcome: SyncResult = emptyResult;
+    const tx = get().transactGraph('graph-edit', undefined, (state) => {
+      const byTurn = new Map<number, WorkbenchNode>();
+      const bySource = new Map<string, WorkbenchNode>();
+      for (const node of state.nodes) {
+        const identity = node.data.canvasAnswer ?? node.data.importIdentity;
+        if (identity?.sessionId === sessionId) {
+          bySource.set(identity.sourceId, node);
+          continue;
+        }
+        if (node.data.importSessionId === sessionId && node.data.importTurnIndex !== undefined) {
+          byTurn.set(node.data.importTurnIndex, node);
+        }
       }
-      if (node.data.importSessionId === sessionId && node.data.importTurnIndex !== undefined) {
-        byTurn.set(node.data.importTurnIndex, node);
-      }
-    }
-    const now = new Date().toISOString();
-    const baseX = state.nodes.length === 0 ? 0 : Math.min(...state.nodes.map((node) => node.position.x));
-    const baseY = state.nodes.length === 0
-      ? 0
-      : Math.max(...state.nodes.map((node) => node.position.y + nodeHeight(node))) + 100;
-    let nodes = [...state.nodes];
-    let edges = [...state.edges];
-    let added = 0;
-    let updated = 0;
-    let evidenceCount = 0;
-    let lastNode: WorkbenchNode | undefined;
-    let latestEvidenceId: string | null = null;
-    const selectedIds: string[] = [];
-    for (const turn of usable) {
-      const { record, validation } = evidenceForTurn(turn, sessionId);
-      const identity = identityForTurn(turn, sessionId);
-      const pinned = identity === null ? undefined : bySource.get(identity.sourceId);
-      const pinnedIdentity = pinned?.data.canvasAnswer ?? pinned?.data.importIdentity;
-      if (pinnedIdentity && pinnedIdentity.requestId !== turn.requestId) continue;
-      const origin = state.nodes.find(node => node.data.canvasExecution?.sessionId === sessionId
-        && node.data.canvasExecution.requestId === turn.requestId && turn.requestId !== undefined);
-      if (origin?.data.answeredByNodeId && !state.nodes.some(node => node.id === origin.data.answeredByNodeId)) continue;
-      const existing = identity ? pinned : byTurn.get(turn.index);
-      if (existing !== undefined) {
-        if (!existing.data.archived && (existing.data.record === null || existing.data.record === undefined)) {
-          const changing = existing.data.response !== turn.response || record !== undefined || validation !== undefined;
-          if (changing) {
-            nodes = nodes.map((node) => node.id === existing.id ? {
-              ...node,
-              data: {
-                ...node.data,
-                response: turn.response || node.data.response,
-                summary: record?.summary ?? node.data.summary,
-                record: record ?? node.data.record ?? null,
-                validationRecord: validation ?? node.data.validationRecord ?? null,
-                validation: record?.validation?.state ?? validation?.state ?? node.data.validation,
-                evidence: record === null || record === undefined ? node.data.evidence : {
-                  kind: record.kind,
-                  finding: record.summary,
-                  fixture: record.fixture === true || record.provenance?.fixture === true,
-                  validation: record.validation?.state,
-                  staleness: record.provenance?.staleness,
+      const now = new Date().toISOString();
+      const baseX = state.nodes.length === 0 ? 0 : Math.min(...state.nodes.map((node) => node.position.x));
+      const baseY = state.nodes.length === 0
+        ? 0
+        : Math.max(...state.nodes.map((node) => node.position.y + nodeHeight(node))) + 100;
+      let nodes = [...state.nodes];
+      let edges = [...state.edges];
+      let added = 0;
+      let updated = 0;
+      let evidenceCount = 0;
+      let lastNode: WorkbenchNode | undefined;
+      let latestEvidenceId: string | null = null;
+      const selectedIds: string[] = [];
+      for (const turn of usable) {
+        const { record, validation } = evidenceForTurn(turn, sessionId);
+        const identity = identityForTurn(turn, sessionId);
+        const pinned = identity === null ? undefined : bySource.get(identity.sourceId);
+        const pinnedIdentity = pinned?.data.canvasAnswer ?? pinned?.data.importIdentity;
+        if (pinnedIdentity && pinnedIdentity.requestId !== turn.requestId) continue;
+        const origin = state.nodes.find(node => node.data.canvasExecution?.sessionId === sessionId
+          && node.data.canvasExecution.requestId === turn.requestId && turn.requestId !== undefined);
+        if (origin?.data.answeredByNodeId && !state.nodes.some(node => node.id === origin.data.answeredByNodeId)) continue;
+        const existing = identity ? pinned : byTurn.get(turn.index);
+        if (existing !== undefined) {
+          if (!existing.data.archived && (existing.data.record === null || existing.data.record === undefined)) {
+            const changing = existing.data.response !== turn.response || record !== undefined || validation !== undefined;
+            if (changing) {
+              nodes = nodes.map((node) => node.id === existing.id ? {
+                ...node,
+                data: {
+                  ...node.data,
+                  response: turn.response || node.data.response,
+                  summary: record?.summary ?? node.data.summary,
+                  record: record ?? node.data.record ?? null,
+                  validationRecord: validation ?? node.data.validationRecord ?? null,
+                  validation: record?.validation?.state ?? validation?.state ?? node.data.validation,
+                  evidence: record === null || record === undefined ? node.data.evidence : {
+                    kind: record.kind,
+                    finding: record.summary,
+                    fixture: record.fixture === true || record.provenance?.fixture === true,
+                    validation: record.validation?.state,
+                    staleness: record.provenance?.staleness,
+                  },
+                  evidenceSummary: record?.summary ?? node.data.evidenceSummary,
+                  researchPending: record === undefined && validation === undefined && turn.response === '',
+                  importTurn: node.data.importTurn ?? turn.turn ?? undefined,
+                  ...(turn.at === undefined ? {} : { modifiedAt: turn.at }),
                 },
-                evidenceSummary: record?.summary ?? node.data.evidenceSummary,
-                researchPending: record === undefined && validation === undefined && turn.response === '',
-                importTurn: node.data.importTurn ?? turn.turn ?? undefined,
-                ...(turn.at === undefined ? {} : { modifiedAt: turn.at }),
-              },
-            } : node);
-            updated += 1;
-            if (record !== undefined) {
-              evidenceCount += 1;
-              latestEvidenceId = existing.id;
+              } : node);
+              updated += 1;
+              if (record !== undefined) {
+                evidenceCount += 1;
+                latestEvidenceId = existing.id;
+              }
             }
           }
+          lastNode = nodes.find((node) => node.id === existing.id);
+          continue;
         }
-        lastNode = nodes.find((node) => node.id === existing.id);
-        continue;
-      }
-      const position = lastNode === undefined
-        ? { x: baseX, y: baseY + (turn.index % 1) * 300 }
-        : { x: lastNode.position.x, y: lastNode.position.y + nodeHeight(lastNode) + 80 };
-      const node: WorkbenchNode = {
-        id: identity?.sourceId ?? `mirror-${sessionId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 14)}-${turn.index}`,
-        position,
-        data: {
-          kind: 'thought',
-          question: turn.question,
-          response: turn.response,
-          summary: record?.summary ?? turn.response.replace(/\s+/g, ' ').slice(0, 120),
-          topic: '',
-          isCollapsed: false,
-          archived: false,
-          tokenCount: Math.ceil((turn.question.length + turn.response.length) / 4),
-          branchContext: '',
-          evidence: record === undefined ? null : {
-            kind: record.kind,
-            finding: record.summary,
-            fixture: record.fixture === true || record.provenance?.fixture === true,
-            validation: record.validation?.state,
-            staleness: record.provenance?.staleness,
+        const position = lastNode === undefined
+          ? { x: baseX, y: baseY + (turn.index % 1) * 300 }
+          : { x: lastNode.position.x, y: lastNode.position.y + nodeHeight(lastNode) + 80 };
+        const node: WorkbenchNode = {
+          id: identity?.sourceId ?? `mirror-${sessionId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 14)}-${turn.index}`,
+          position,
+          data: {
+            kind: 'thought',
+            question: turn.question,
+            response: turn.response,
+            summary: record?.summary ?? turn.response.replace(/\s+/g, ' ').slice(0, 120),
+            topic: '',
+            isCollapsed: false,
+            archived: false,
+            tokenCount: Math.ceil((turn.question.length + turn.response.length) / 4),
+            branchContext: '',
+            evidence: record === undefined ? null : {
+              kind: record.kind,
+              finding: record.summary,
+              fixture: record.fixture === true || record.provenance?.fixture === true,
+              validation: record.validation?.state,
+              staleness: record.provenance?.staleness,
+            },
+            record: record ?? null,
+            validationRecord: validation ?? null,
+            evidenceSummary: record?.summary ?? '',
+            validation: record?.validation?.state ?? validation?.state,
+            instruction: '',
+            linkUrl: '',
+            linkTitle: '',
+            attachmentNames: [],
+            highlights: [],
+            frameColor: 'gray',
+            frameCarry: false,
+            createdAt: turn.at ?? now,
+            modifiedAt: turn.at ?? now,
+            highlightCount: 0,
+            isRoot: false,
+            isBranch: true,
+            isEvaluator: false,
+            importSource: true,
+            importSessionId: sessionId,
+            ...(identity ? { importIdentity: identity } : {}),
+            importTurnIndex: turn.index,
+            ...(turn.turn === null || turn.turn === undefined ? {} : { importTurn: turn.turn }),
+            researchPending: record === undefined && validation === undefined && turn.response === '',
           },
-          record: record ?? null,
-          validationRecord: validation ?? null,
-          evidenceSummary: record?.summary ?? '',
-          validation: record?.validation?.state ?? validation?.state,
-          instruction: '',
-          linkUrl: '',
-          linkTitle: '',
-          attachmentNames: [],
-          highlights: [],
-          frameColor: 'gray',
-          frameCarry: false,
-          createdAt: turn.at ?? now,
-          modifiedAt: turn.at ?? now,
-          highlightCount: 0,
-          isRoot: false,
-          isBranch: true,
-          isEvaluator: false,
-          importSource: true,
-          importSessionId: sessionId,
-          ...(identity ? { importIdentity: identity } : {}),
-          importTurnIndex: turn.index,
-          ...(turn.turn === null || turn.turn === undefined ? {} : { importTurn: turn.turn }),
-          researchPending: record === undefined && validation === undefined && turn.response === '',
-        },
-      };
-      nodes = [...nodes, node];
-      if (identity) bySource.set(identity.sourceId, node);
-      added += 1;
-      selectedIds.push(node.id);
-      if (record !== undefined) {
-        evidenceCount += 1;
-        latestEvidenceId = node.id;
-      }
-      if (lastNode !== undefined) {
-        const edgeId = `mirror-edge-${sessionId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 14)}-${turn.index - 1}-${turn.index}`;
-        if (!edges.some((edge) => edge.id === edgeId)) {
-          edges = [...edges, { id: edgeId, source: lastNode.id, target: node.id, data: { createdAt: now } }];
+        };
+        nodes = [...nodes, node];
+        if (identity) bySource.set(identity.sourceId, node);
+        added += 1;
+        selectedIds.push(node.id);
+        if (record !== undefined) {
+          evidenceCount += 1;
+          latestEvidenceId = node.id;
         }
+        if (lastNode !== undefined) {
+          const edgeId = `mirror-edge-${sessionId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 14)}-${turn.index - 1}-${turn.index}`;
+          if (!edges.some((edge) => edge.id === edgeId)) {
+            edges = [...edges, { id: edgeId, source: lastNode.id, target: node.id, data: { createdAt: now } }];
+          }
+        }
+        lastNode = node;
       }
-      lastNode = node;
-    }
-    if (added === 0 && updated === 0) {
-      return { added, updated, evidence: evidenceCount, latestEvidenceId, latestNodeId: lastNode?.id ?? null };
-    }
-    edges = [...edges, ...lineageEdgesFor(nodes, edges)];
-    const primary = options.select === true ? selectedIds[selectedIds.length - 1] ?? state.selectedId : state.selectedId;
-    set({
-      history: recordHistory(state.history, { nodes: state.nodes, edges: state.edges }),
-      nodes,
-      edges,
-      selectedIds: primary === null || primary === undefined ? state.selectedIds : [primary],
-      selectedId: primary ?? null,
-      focusRequest: options.select === true && primary !== null && primary !== undefined
-        ? { id: primary, nonce: nextFocusNonce(state) }
-        : state.focusRequest,
-      revision: state.revision + 1,
-      dirty: true,
-      menu: null,
+      outcome = { added, updated, evidence: evidenceCount, latestEvidenceId, latestNodeId: lastNode?.id ?? null };
+      if (added === 0 && updated === 0) return null;
+      const primary = options.select === true ? selectedIds[selectedIds.length - 1] ?? state.selectedId : state.selectedId;
+      return {
+        recordHistory: true,
+        nodes,
+        edges,
+        syncLineageEdges: true,
+        selectedIds: primary === null || primary === undefined ? state.selectedIds : [primary],
+        selectedId: primary ?? null,
+        focusRequest: options.select === true && primary !== null && primary !== undefined
+          ? { id: primary, nonce: nextFocusNonce(state) }
+          : state.focusRequest,
+        menu: null,
+      };
     });
-    return { added, updated, evidence: evidenceCount, latestEvidenceId, latestNodeId: lastNode?.id ?? null };
+    return tx.ok ? outcome : emptyResult;
   },
   switchProject: async (projectId) => {
     const state = get();
     if (state.switchingProject) return false;
     if (state.source === 'project' && state.projectId === projectId && state.projectRecovery === null) return true;
     const target = state.projects.find((project) => project.id === projectId);
-    set({ switchingProject: true, saveError: null });
+    coordinator.clearAllContentConflicts();
+    // Q12=A: immediately reset phytorySnapshot, phytoryWorkspaceId, workItemConflicts, and advance bindingEpoch
+    set({
+      switchingProject: true,
+      saveError: null,
+      phytorySnapshot: null,
+      phytoryWorkspaceId: null,
+      workItemConflicts: {},
+      bindingEpoch: state.bindingEpoch + 1,
+    });
     return coordinateGraphWrite(async () => {
       try {
-        await saveActiveGraph();
-        const loaded = await loadProjectById(projectId, target?.name);
+        await saveActiveGraph({ allowDuringSwitch: true });
+        const loaded = await persistence.loadProjectById(projectId, target?.name);
         if (loaded === null) {
           set({ switchingProject: false, saveError: '目标画布不存在或已被删除' });
           return false;
         }
-        await setActiveProject(projectId).catch(() => {});
-        const projects = await listPersistedProjects().catch(() => get().projects);
+        await persistence.setActiveProject(projectId).catch(() => {});
+        const projects = await persistence.listPersistedProjects().catch(() => get().projects);
         // User edits can continue while the target is read. Finish those writes
         // before replacing the active graph; queued execution updates run next.
-        await saveActiveGraph();
+        await saveActiveGraph({ allowDuringSwitch: true });
         rememberCanvasView(get());
         const view = canvasViews.restore(projectId, loaded.graph.nodes);
         loadedDecoded = loaded.decoded;
+        const current = get();
         set({
           ready: true,
           readOnly: false,
@@ -3001,6 +3307,14 @@ export function createWorkbenchStore() {
           projects,
           nodes: loaded.graph.nodes,
           edges: loaded.graph.edges,
+          hiddenWorkItemIds: readHiddenWorkItemIds(projectId),
+          phytorySnapshot: null,
+          phytoryWorkspaceId: null,
+          workItemDeleteConfirm: null,
+          workItemConflicts: {},
+          promotionPrompt: null,
+          triageCreatePromptOpen: false,
+          bindingEpoch: current.bindingEpoch + 1,
           selectedIds: view?.selectedIds ?? [],
           selectedId: view?.selectedId ?? null,
           viewport: view?.viewport ?? { ...DEFAULT_VIEWPORT },
@@ -3010,7 +3324,7 @@ export function createWorkbenchStore() {
           dirty: false,
           revision: 0,
           restoredViewport: view?.restoredViewport ?? false,
-          fitRequest: get().fitRequest + (view?.restoredViewport ? 0 : 1),
+          fitRequest: current.fitRequest + (view?.restoredViewport ? 0 : 1),
           menu: null,
           focusRequest: null,
           sourceReader: null,
@@ -3027,12 +3341,14 @@ export function createWorkbenchStore() {
       }
     });
   },
-  linkRequestAnswer: (requestNodeId, answerNodeId) => set((state) => ({
-    nodes: state.nodes.map((node) => node.id === requestNodeId
-      ? { ...node, data: { ...node.data, answeredByNodeId: answerNodeId } }
-      : node),
-    dirty: true,
-  })),
+  linkRequestAnswer: (requestNodeId, answerNodeId) => {
+    get().transactGraph('graph-edit', { targetNodeIds: [requestNodeId] }, (state) => ({
+      nodes: state.nodes.map((node) => node.id === requestNodeId
+        ? { ...node, data: { ...node.data, answeredByNodeId: answerNodeId } }
+        : node),
+      bumpRevision: false,
+    }));
+  },
   probeSessionTurns: async (sessionId) => {
     if (!sessionIdsInFlight.has(sessionId)) {
       sessionIdsInFlight.add(sessionId);
@@ -3051,7 +3367,7 @@ export function createWorkbenchStore() {
   },
   importSessionById: async (sessionId) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return null;
+    if (!canWriteGraph(state, 'graph-edit').ok) return null;
     const text = await readSessionLogText(sessionId);
     if (text === null) return null;
     const turns = parseSessionJsonl(text).turns;
@@ -3063,7 +3379,7 @@ export function createWorkbenchStore() {
   createCanvas: async (name, options) => {
     set({ saveError: null });
     try {
-      const id = await createWorkbenchProject(name, {
+      const id = await persistence.createWorkbenchProject(name, {
         ...(options?.source !== undefined ? { source: options.source } : {}),
         ...(options?.locked !== undefined ? { locked: options.locked } : {}),
         ...(options?.titleAutoState !== undefined ? { titleAutoState: options.titleAutoState } : {}),
@@ -3075,7 +3391,7 @@ export function createWorkbenchStore() {
       if (scopeWorkspaceId) {
         rememberCanvasWorkspace(id, scopeWorkspaceId);
       }
-      const projects = await listPersistedProjects().catch(() => get().projects);
+      const projects = await persistence.listPersistedProjects().catch(() => get().projects);
       set({ projects });
       const switched = await get().switchProject(id);
       if (!switched) {
@@ -3084,7 +3400,7 @@ export function createWorkbenchStore() {
       }
 
       const nextState = get();
-      if (!nextState.readOnly && !nextState.presentation) {
+      if (canWriteGraph(nextState, 'graph-edit').ok) {
         if (scopeWorkspaceId) {
           if (nextState.phytoryWorkspaceId !== scopeWorkspaceId) {
             nextState.setPhytoryWorkspaceId(scopeWorkspaceId);
@@ -3093,7 +3409,7 @@ export function createWorkbenchStore() {
         }
         const applyCreatedCanvasWorkspace = (items: ReadonlyArray<{ workspaceId: string; title?: string }>) => {
           const current = get();
-          if (current.source !== 'project' || current.projectId !== id || current.readOnly || current.presentation) {
+          if (!canWriteGraph(current, 'graph-edit', { requireProject: true, expect: { projectId: id } }).ok) {
             return;
           }
           const resolution = syncDefaultWorkspaceFromItems(items);
@@ -3118,7 +3434,7 @@ export function createWorkbenchStore() {
           const finishIfReady = () => {
             if (settled) return;
             const current = get();
-            if (current.source !== 'project' || current.projectId !== id || current.readOnly || current.presentation) {
+            if (!canWriteGraph(current, 'graph-edit', { requireProject: true, expect: { projectId: id } }).ok) {
               settled = true;
               unsubscribe?.();
               return;
@@ -3156,8 +3472,8 @@ export function createWorkbenchStore() {
   },
   renameCanvas: async (projectId, name, options) => {
     try {
-      await renameWorkbenchProject(projectId, name, options);
-      const projects = await listPersistedProjects().catch(() => get().projects);
+      await persistence.renameWorkbenchProject(projectId, name, options);
+      const projects = await persistence.listPersistedProjects().catch(() => get().projects);
       const state = get();
       const updatedProject = projects.find((entry) => entry.id === projectId);
       set({
@@ -3183,8 +3499,8 @@ export function createWorkbenchStore() {
   },
   setCanvasTitleMetadata: async (projectId, patch) => {
     try {
-      await updateWorkbenchProjectTitleMeta(projectId, patch);
-      const projects = await listPersistedProjects().catch(() => get().projects);
+      await persistence.updateWorkbenchProjectTitleMeta(projectId, patch);
+      const projects = await persistence.listPersistedProjects().catch(() => get().projects);
       const state = get();
       set({
         projects,
@@ -3207,7 +3523,7 @@ export function createWorkbenchStore() {
   },
   regenerateCanvasTitle: async (projectId) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    if (!canWriteGraph(state, 'graph-edit').ok) return false;
     const customHandler = getTitleActionHandlers().regenerateCanvasTitle;
     if (typeof customHandler === 'function') {
       return customHandler(projectId);
@@ -3216,7 +3532,7 @@ export function createWorkbenchStore() {
     if (state.source === 'project' && state.projectId === projectId) {
       nodesForTitle = state.nodes;
     } else {
-      const loaded = await loadProjectById(projectId).catch(() => null);
+      const loaded = await persistence.loadProjectById(projectId).catch(() => null);
       if (loaded && loaded.recovery === undefined) {
         nodesForTitle = loaded.graph.nodes;
       }
@@ -3243,7 +3559,7 @@ export function createWorkbenchStore() {
   },
   regenerateNodeTitle: async (nodeId) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [nodeId] }).ok) return false;
     const target = state.nodes.find((node) => node.id === nodeId);
     if (!target || target.data.archived || isTruthProjectedNodeData(target.data) || target.data.kind !== 'thought' || target.data.canvasResearchView !== undefined) {
       return false;
@@ -3260,7 +3576,7 @@ export function createWorkbenchStore() {
   },
   suggestFrameTitle: async (frameId) => {
     const state = get();
-    if (state.readOnly || state.presentation || state.switchingProject) return false;
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [frameId] }).ok) return false;
     const target = state.nodes.find((node) => node.id === frameId);
     if (!target || target.data.archived || target.data.kind !== 'frame' || isTruthProjectedNodeData(target.data)) {
       return false;
@@ -3292,8 +3608,8 @@ export function createWorkbenchStore() {
           openCorpusCanvas();
         }
       }
-      await setWorkbenchProjectArchived(projectId, archived);
-      const projects = await listPersistedProjects().catch(() => get().projects);
+      await persistence.setWorkbenchProjectArchived(projectId, archived);
+      const projects = await persistence.listPersistedProjects().catch(() => get().projects);
       set({ projects });
       return true;
     } catch (error) {
@@ -3304,6 +3620,7 @@ export function createWorkbenchStore() {
   openGuidedTutorial: () => {
     const current = get();
     rememberCanvasView(current);
+    coordinator.clearAllContentConflicts();
     const snapshot = current.tutorialActive
       ? current.tutorialReturnSnapshot
       : {
@@ -3329,6 +3646,10 @@ export function createWorkbenchStore() {
       projectRecovery: null,
       error: null,
       saveError: null,
+      phytorySnapshot: null,
+      phytoryWorkspaceId: null,
+      workItemConflicts: {},
+      bindingEpoch: current.bindingEpoch + 1,
       nodes: graph.nodes,
       edges: graph.edges,
       selectedId: null,
@@ -3366,6 +3687,10 @@ export function createWorkbenchStore() {
       tutorialReturnSnapshot: null,
       readOnly: false,
       route: returnRoute,
+      phytorySnapshot: null,
+      phytoryWorkspaceId: null,
+      workItemConflicts: {},
+      bindingEpoch: current.bindingEpoch + 1,
     });
     if (snapshot?.projectId) {
       void get().switchProject(snapshot.projectId).then(() => {
@@ -3422,8 +3747,8 @@ export function createWorkbenchStore() {
           openCorpusCanvas();
         }
       }
-      await deleteWorkbenchProject(projectId);
-      const projects = await listPersistedProjects().catch(() => get().projects);
+      await persistence.deleteWorkbenchProject(projectId);
+      const projects = await persistence.listPersistedProjects().catch(() => get().projects);
       set({ projects });
       return true;
     } catch (error) {
@@ -3434,12 +3759,756 @@ export function createWorkbenchStore() {
     };
   });
 
+  // Temporary Q17 compatibility shim: mirror `recordPresentation` <-> deprecated `presentation`
+  // so untouched sibling-owned session files compile and test cleanly until final integration.
+  const rawSetState = store.setState.bind(store);
+  const rawGetState = store.getState.bind(store);
+  const initialStateObj = store.getInitialState() as unknown as Record<string, unknown>;
+  Object.defineProperty(initialStateObj, 'presentation', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      return Boolean((this as Record<string, unknown>).recordPresentation);
+    },
+    set(value: boolean) {
+      (this as Record<string, unknown>).recordPresentation = Boolean(value);
+    },
+  });
+  const mirrorRecordPresentation = (
+    partial: Partial<WorkbenchState> | WorkbenchState | ((state: WorkbenchState) => WorkbenchState | Partial<WorkbenchState>),
+  ): Partial<WorkbenchState> | WorkbenchState | ((state: WorkbenchState) => WorkbenchState | Partial<WorkbenchState>) => {
+    const syncObject = <T extends object>(obj: T, prev?: WorkbenchState): T => {
+      if (!obj || typeof obj !== 'object') return obj;
+      const rec = obj as Record<string, unknown>;
+      const hasCanon = Object.prototype.hasOwnProperty.call(rec, 'recordPresentation');
+      const hasAlias = Object.prototype.hasOwnProperty.call(rec, 'presentation');
+      if (hasCanon && !hasAlias) {
+        return { ...rec, presentation: Boolean(rec.recordPresentation) } as T;
+      }
+      if (hasAlias && !hasCanon) {
+        return { ...rec, recordPresentation: Boolean(rec.presentation) } as T;
+      }
+      if (hasCanon && hasAlias && prev) {
+        const canonVal = Boolean(rec.recordPresentation);
+        const aliasVal = Boolean(rec.presentation);
+        if (canonVal !== aliasVal) {
+          if (aliasVal !== Boolean(prev.presentation) && canonVal === Boolean(prev.recordPresentation)) {
+            return { ...rec, recordPresentation: aliasVal, presentation: aliasVal } as T;
+          }
+          return { ...rec, recordPresentation: canonVal, presentation: canonVal } as T;
+        }
+      }
+      return obj;
+    };
+    if (typeof partial === 'function') {
+      return (state: WorkbenchState) => syncObject(partial(state), state);
+    }
+    return syncObject(partial, rawGetState());
+  };
+  store.setState = ((partial: Parameters<typeof rawSetState>[0], replace?: Parameters<typeof rawSetState>[1]) => {
+    if (replace === true) {
+      rawSetState(mirrorRecordPresentation(partial) as WorkbenchState, true);
+    } else {
+      rawSetState(mirrorRecordPresentation(partial));
+    }
+  }) as typeof store.setState;
+
+  function readLocalStorage(key: string): string | null {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function rememberCanvasView(state: WorkbenchState): void {
+    if (state.ready && !state.readOnly && state.projectRecovery === null && state.source === 'project' && state.projectId) {
+      canvasViews.remember(state.projectId, state);
+    }
+  }
+
+  function writeUiSlice(state: WorkbenchState): void {
+    // Keep the saved selection/view available for retry after an unavailable read.
+    if (!canWriteGraph(state, 'persist').ok) return;
+    rememberCanvasView(state);
+    try {
+      window.localStorage.setItem(UI_SLICE_KEY, serializeUiSlice({
+        route: state.route,
+        selectedId: state.selectedId,
+        selectedIds: state.selectedIds,
+        viewport: state.viewport,
+        zoomTier: state.zoomTier,
+        reading: state.reading,
+      }));
+    } catch {
+      // private mode / quota: the session still works from the module store
+    }
+  }
+
+  function writeBrowserReading(state: WorkbenchState): void {
+    if (!state.ready || state.readOnly || restoringBrowserReading) return;
+    const next = readingHistorySnapshot(state);
+    try {
+      syncReadingHistory(window.history, browserReadingSnapshot, next);
+      browserReadingSnapshot = next;
+    } catch {
+      // A denied History API must not break the reading or localStorage fallback.
+    }
+  }
+
+  function graphFromState(state: WorkbenchState): WorkbenchGraph {
+    return {
+      nodes: state.nodes,
+      edges: state.edges,
+      source: state.source ?? 'corpus',
+      ...(state.projectId === null ? {} : { projectId: state.projectId }),
+      ...(state.projectName === null ? {} : { projectName: state.projectName }),
+      ...(state.corpusId === null ? {} : { corpusId: state.corpusId }),
+    };
+  }
+
+  function sameGraph(state: WorkbenchState, snapshot: WorkbenchState): boolean {
+    return state.source === snapshot.source && state.projectId === snapshot.projectId
+      && state.nodes === snapshot.nodes && state.edges === snapshot.edges;
+  }
+
+  function installGraph(loaded: Awaited<ReturnType<typeof loadWorkbenchGraph>>, parsedSelection: {
+    selectedId: string | null;
+    selectedIds: string[];
+  }, projects: ProjectMeta[] = []): void {
+    const selection = uniqueIds(loaded.graph.nodes, parsedSelection.selectedIds);
+    const primary = primaryOf(selection, parsedSelection.selectedId);
+    loadedDecoded = loaded.decoded;
+    coordinator.clearAllContentConflicts();
+    const current = store.getState();
+    store.setState({
+      ready: true,
+      readOnly: false,
+      error: loaded.error,
+      projectRecovery: loaded.recovery ?? null,
+      saveError: null,
+      source: loaded.graph.source,
+      projectId: loaded.graph.projectId ?? null,
+      projectName: loaded.graph.projectName ?? null,
+      ...activeProjectTitleMeta(projects, loaded.graph.projectId ?? null),
+      corpusId: loaded.graph.corpusId ?? null,
+      hiddenWorkItemIds: readHiddenWorkItemIds(loaded.graph.projectId ?? null),
+      phytorySnapshot: null,
+      phytoryWorkspaceId: null,
+      bindingEpoch: current.bindingEpoch + 1,
+      workItemDeleteConfirm: null,
+      workItemConflicts: {},
+      promotionPrompt: null,
+      triageCreatePromptOpen: false,
+      projects,
+      switchingProject: false,
+      nodes: loaded.graph.nodes,
+      edges: loaded.graph.edges,
+      selectedIds: selection,
+      selectedId: primary,
+      selectedEdgeId: null,
+      history: emptyHistory(),
+      dirty: false,
+      revision: 0,
+      menu: null,
+      focusRequest: null,
+      sourceReader: null,
+      sourceReaderMemory: {},
+    });
+  }
+
+  function openCorpusSandbox(corpusId: string = DEFAULT_CORPUS): void {
+    rememberCanvasView(store.getState());
+    const graph = corpusGraph(corpusId);
+    installGraph(
+      {
+        graph: { nodes: graph.nodes, edges: graph.edges, source: 'corpus', corpusId },
+        decoded: null,
+        error: null,
+      },
+      { selectedId: null, selectedIds: [] },
+      store.getState().projects,
+    );
+  }
+
+  /** The state with no canvas left: the deterministic corpus, same shape the
+   *  first mount uses when nothing is persisted. */
+  function openCorpusCanvas(): void {
+    openCorpusSandbox(DEFAULT_CORPUS);
+    void persistence.clearActiveProject();
+  }
+
+  async function adoptSharedGraph(before: WorkbenchState, remote: boolean): Promise<boolean> {
+    const priorDecoded = loadedDecoded;
+    const projects = await persistence.listPersistedProjects();
+    const entry = projects.find(project => project.id === before.projectId);
+    const loaded = before.projectId === null ? null : await persistence.loadProjectById(before.projectId, entry?.name);
+    const submitted = priorDecoded ? decodeGraph(encodeProjectMutation(graphFromState(before), priorDecoded)) : null;
+    const remoteGraphChanged = loaded !== null && (JSON.stringify(loaded.graph.nodes) !== JSON.stringify(submitted?.nodes ?? before.nodes)
+      || JSON.stringify(loaded.graph.edges) !== JSON.stringify(submitted?.edges ?? before.edges));
+    const current = store.getState();
+    if (!sameGraph(current, before)) {
+      if (!remote && priorDecoded && loaded?.decoded && current.dirty
+        && current.source === 'project' && current.projectId === before.projectId) {
+        // The user typed again during this acknowledgement. Rebase only the
+        // changes since the submitted UI, so its own accepted edit is not a
+        // conflict and unrelated remote changes never become local reversions.
+        const merged = encodeSharedProjectMutation(graphFromState(current), submitted!, loaded.decoded.envelope);
+        const next = decodeGraph(merged)!;
+        loadedDecoded = loaded.decoded;
+        store.setState({
+          nodes: next.nodes,
+          edges: next.edges,
+          projects,
+          dirty: true,
+          history: remoteGraphChanged ? emptyHistory() : current.history,
+        });
+      }
+      return false;
+    }
+    if (remote && (current.dirty || current.switchingProject)) return false;
+    if (loaded === null || before.source !== 'project') {
+      store.setState({ projects });
+      return true;
+    }
+    if (remote && loaded.recovery === undefined
+      && JSON.stringify(loaded.graph.nodes) === JSON.stringify(current.nodes)
+      && JSON.stringify(loaded.graph.edges) === JSON.stringify(current.edges)) {
+      store.setState({
+        projects,
+        projectName: entry?.name ?? current.projectName,
+        ...activeProjectTitleMeta(projects, current.projectId),
+        syncError: null,
+      });
+      return true;
+    }
+    loadedDecoded = loaded.decoded;
+    const selectedIds = current.selectedIds.filter(id => loaded.graph.nodes.some(node => node.id === id));
+    store.setState({
+      projects,
+      nodes: loaded.graph.nodes,
+      edges: loaded.graph.edges,
+      projectName: entry?.name ?? current.projectName,
+      ...activeProjectTitleMeta(projects, current.projectId),
+      error: loaded.error,
+      projectRecovery: loaded.recovery ?? null,
+      selectedIds,
+      selectedId: selectedIds.includes(current.selectedId ?? '') ? current.selectedId : selectedIds[0] ?? null,
+      selectedEdgeId: loaded.graph.edges.some(edge => edge.id === current.selectedEdgeId) ? current.selectedEdgeId : null,
+      dirty: false,
+      saveError: null,
+      syncError: null,
+      history: remote || remoteGraphChanged ? emptyHistory() : current.history,
+    });
+    return true;
+  }
+
+  function defaultCanApplySharedRead(): boolean {
+    if (typeof document === 'undefined') return false;
+    const shadowRoot = document.querySelector('[data-native-workbench]')?.shadowRoot ?? null;
+    if (hasOpenModalDialog(shadowRoot)) return false;
+    let active: Element | null = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return !active?.matches('input,textarea,[contenteditable="true"]');
+  }
+
+  const idleDom: WorkbenchStoreIdleDomAdapter = {
+    canApplySharedRead: options.idleDom?.canApplySharedRead ?? defaultCanApplySharedRead,
+  };
+
+  function sharedReadCanApply(): boolean {
+    const state = store.getState();
+    if (!canWriteGraph(state, 'persist').ok || state.dirty) return false;
+    return idleDom.canApplySharedRead();
+  }
+
+  function startSharedCanvasSynchronization(generation: number): void {
+    if (typeof document === 'undefined' && !options.sharedCanvas) return;
+    void sharedCanvas.enabled().then(enabled => {
+      if (!enabled || !persistenceStarted || persistenceGeneration !== generation) return;
+      const unsubShared = sharedCanvas.subscribe(() => {
+        if (!persistenceStarted || persistenceGeneration !== generation || !sharedReadCanApply()) return;
+        void coordinateGraphWrite(async () => {
+          if (persistenceStarted && persistenceGeneration === generation && sharedReadCanApply()) {
+            await adoptSharedGraph(store.getState(), true);
+          }
+        }).catch(error => store.setState({ syncError: String(error) }));
+      });
+      persistenceDisposers.push(unsubShared);
+      let polling = false;
+      if (sharedSyncInterval !== null) clearInterval(sharedSyncInterval);
+      sharedSyncInterval = setInterval(() => {
+        if (!persistenceStarted || persistenceGeneration !== generation || polling || !sharedReadCanApply()) return;
+        polling = true;
+        void sharedCanvas.refresh(sharedReadCanApply)
+          .then(() => {
+            if (persistenceGeneration === generation) store.setState({ syncError: null });
+          })
+          .catch(error => {
+            if (persistenceGeneration === generation) {
+              store.setState({ syncError: error instanceof Error ? error.message : String(error) });
+            }
+          })
+          .finally(() => { polling = false; });
+      }, sharedSyncIntervalMs);
+      unrefTimer(sharedSyncInterval);
+    }).catch(error => {
+      if (persistenceGeneration === generation) store.setState({ syncError: String(error) });
+    });
+  }
+
+  /** Preserve the unsaved graph before the user's explicit conflict recovery. */
+  async function downloadDraftAndReadSharedCanvas(): Promise<void> {
+    const before = store.getState();
+    if (!sharedCanvas.active() || before.projectId === null) return;
+    const graph = loadedDecoded ? encodeGraph(graphFromState(before), loadedDecoded)
+      : { version: 1, state: { nodes: before.nodes, edges: before.edges } };
+    const blob = new Blob([JSON.stringify({ schema_version: 1, project: { id: before.projectId, name: before.projectName }, graph }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `phytory-unsaved-canvas-${Date.now()}.json`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    await coordinateGraphWrite(async () => {
+      const current = store.getState();
+      if (!sameGraph(current, before)) throw new Error('下载后画布又有修改，请再次保存副本');
+      await sharedCanvas.refresh(() => true);
+      await adoptSharedGraph(before, false);
+    });
+  }
+
+  async function saveActiveGraph(opts: { allowDuringSwitch?: boolean } = {}): Promise<void> {
+    // Re-read after each write: a drag/edit during IndexedDB I/O stays dirty.
+    for (;;) {
+      const state = store.getState();
+      const persistState = opts.allowDuringSwitch ? { ...state, switchingProject: false } : state;
+      if (!state.dirty || !canWriteGraph(persistState, 'persist').ok) return;
+      await persistence.saveWorkbenchGraph(graphFromState(state), loadedDecoded);
+      if (sharedCanvas.active()) {
+        if (await adoptSharedGraph(state, false)) return;
+      } else if (sameGraph(store.getState(), state)) {
+        store.setState({ dirty: false, saveError: null });
+        return;
+      }
+      const current = store.getState();
+      if (current.source !== state.source || current.projectId !== state.projectId) return;
+    }
+  }
+
+  function subscribeCanvasProjectWrites(listener: (projectId: string) => void): () => void {
+    canvasProjectWriteListeners.add(listener);
+    return () => canvasProjectWriteListeners.delete(listener);
+  }
+
+  /** Durable mutation of one existing project. The transform is synchronous;
+   * active state changes before the write completes, never from a stale snapshot
+   * after an await. Inactive projects never become the active canvas. */
+  function updateCanvasProject(
+    projectId: string,
+    transform: (graph: WorkbenchGraph) => WorkbenchGraph | null,
+  ): Promise<boolean> {
+    return coordinateGraphWrite(async () => {
+      let snapshot: WorkbenchState | undefined;
+      const currentBase = store.getState();
+      const activeBase = currentBase.source === 'project' && currentBase.projectId === projectId;
+      if (activeBase && !canWriteGraph(currentBase, 'graph-edit').ok) {
+        return false;
+      }
+      const baseline = activeBase ? loadedDecoded : null;
+      try {
+        const written = await persistence.updatePersistedProject(projectId, (stored) => {
+          const current = store.getState();
+          const active = current.source === 'project' && current.projectId === projectId;
+          if (active && !canWriteGraph(current, 'graph-edit').ok) return null;
+          const next = transform(active ? graphFromState(current) : stored);
+          if (next === null) return null;
+          if (next.source !== 'project' || next.projectId !== projectId) throw new Error('画布更新不能改变所属项目');
+          if (active) {
+            store.setState({
+              nodes: next.nodes,
+              edges: next.edges,
+              revision: current.revision + 1,
+              dirty: true,
+            });
+            snapshot = store.getState();
+          }
+          return next;
+        }, baseline);
+        if (written && snapshot !== undefined) {
+          if (sharedCanvas.active()) await adoptSharedGraph(snapshot, false);
+          else if (sameGraph(store.getState(), snapshot)) store.setState({ dirty: false, saveError: null });
+        }
+        if (written) {
+          for (const listener of canvasProjectWriteListeners) {
+            try { listener(projectId); } catch { /* Observers do not own the write. */ }
+          }
+        }
+        return written;
+      } catch (error) {
+        if (snapshot !== undefined && store.getState().projectId === projectId) {
+          store.setState({ saveError: error instanceof Error ? error.message : String(error) });
+        }
+        throw error;
+      }
+    });
+  }
+
+  function flushGraphSave(): void {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    const state = store.getState();
+    if (!state.dirty || !canWriteGraph(state, 'persist').ok) return;
+    void coordinateGraphWrite(() => saveActiveGraph())
+      .catch((error: unknown) => {
+        if (store.getState().source !== state.source || store.getState().projectId !== state.projectId) return;
+        store.setState({
+          saveError: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }
+
+  /** Explicit Save waits for the same ordered writer as autosave. A rejected
+   * IndexedDB write must not be acknowledged as a saved draft by the caller. */
+  function persistActiveCanvas(): Promise<void> {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    return coordinateGraphWrite(() => saveActiveGraph());
+  }
+
+  function scheduleGraphSave(state: WorkbenchState): void {
+    if (!state.dirty || !canWriteGraph(state, 'persist').ok) return;
+    if (saveTimer !== null) clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushGraphSave, saveDelayMs);
+    unrefTimer(saveTimer);
+  }
+
+  /**
+   * Hydrate once per instance. Fresh entry opens canvas; an explicit browser entry
+   * restores its reader. The saved graph/selection/view follow independently.
+   */
+  function hydrate(): Promise<void> {
+    if (hydration !== null) return hydration;
+    hydration = coordinateGraphWrite(async () => {
+      const shared = readOnlyGraphFromHash(window.location.hash);
+      if (shared !== null) {
+        loadedDecoded = null;
+        coordinator.clearAllContentConflicts();
+        store.setState((prev) => ({
+          ready: true,
+          readOnly: true,
+          error: null,
+          projectRecovery: null,
+          saveError: null,
+          source: 'share',
+          projectId: null,
+          projectName: '只读快照',
+          projectTitleSource: null,
+          projectTitleLocked: false,
+          corpusId: null,
+          projects: [],
+          switchingProject: false,
+          route: 'canvas',
+          phytorySnapshot: null,
+          phytoryWorkspaceId: null,
+          workItemConflicts: {},
+          bindingEpoch: prev.bindingEpoch + 1,
+          nodes: shared.nodes,
+          edges: shared.edges,
+          selectedIds: [],
+          selectedId: null,
+          selectedEdgeId: null,
+          viewport: { ...DEFAULT_VIEWPORT },
+          zoomTier: 'work',
+          restoredViewport: false,
+          history: emptyHistory(),
+          dirty: false,
+          revision: 0,
+          menu: null,
+          focusRequest: null,
+        }));
+        return;
+      }
+      const parsed = parseUiSlice(readLocalStorage(UI_SLICE_KEY));
+      const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+      const entry = initialReadingHistory(window.history.state, parsed.slice, navigation?.type ?? 'navigate');
+      const restoredSessionWs = entry.route === 'session' ? readPersistedSessionModeWorkspace() : null;
+      store.setState({
+        ...entry,
+        sessionModeSessionId: entry.reading.session?.id ?? null,
+        ...(entry.route === 'session'
+          ? {
+              sessionModeWorkspaceId: restoredSessionWs,
+              sidebarWorkspaceFilter: restoredSessionWs ?? '',
+            }
+          : {}),
+        selectedIds: [],
+        selectedId: null,
+        viewport: parsed.slice.viewport,
+        zoomTier: computeNextZoomTier(parsed.slice.zoomTier, parsed.slice.viewport.zoom),
+        restoredViewport: parsed.restoredViewport,
+      });
+      const [, , , onboardingResult] = await Promise.allSettled([
+        hydrateDomainExtensionsFromHost(),
+        hydrateSessionAssociationsFromHost(),
+        hydrateCanvasWorkspaceBindingsFromHost(),
+        hydrateWorkspaceOnboardingFromHost(),
+      ]);
+      const hydratedDefaultWs = onboardingResult.status === 'fulfilled'
+        ? normalizeOptionalId(onboardingResult.value.defaultWorkspaceId)
+        : normalizeOptionalId(getDefaultWorkspaceId());
+      const applyHydratedDefaultWorkspaceScope = (
+        items: ReadonlyArray<{ workspaceId: string }> | null,
+      ): void => {
+        if (workspaceScopeExplicitlySet || store.getState().sidebarWorkspaceFilter !== '') return;
+        const resolvedId = items !== null
+          ? normalizeOptionalId(resolveAvailableDefaultWorkspaceId(items).workspaceId)
+          : hydratedDefaultWs;
+        if (!resolvedId) return;
+        store.setState((state) => (
+          state.sidebarWorkspaceFilter !== ''
+            ? state
+            : {
+                sidebarWorkspaceFilter: resolvedId,
+                sessionModeWorkspaceId: resolvedId,
+              }
+        ));
+        const updated = store.getState();
+        defaultPresentationModeStore.reconcileContext({
+          route: updated.route,
+          workspaceId: updated.sessionModeWorkspaceId,
+        });
+      };
+      if (hydratedDefaultWs && !workspaceScopeExplicitlySet && store.getState().sidebarWorkspaceFilter === '') {
+        if (hasMaterialsHostBridge()) {
+          const wsState = readHostWorkspacesState(defaultMaterialsHost);
+          if (wsState?.phase === 'ready') {
+            applyHydratedDefaultWorkspaceScope(wsState.items);
+          } else if (wsState?.phase === 'loading') {
+            let settled = false;
+            let unsubscribe: (() => void) | undefined;
+            const finishIfReady = () => {
+              if (settled) return;
+              if (workspaceScopeExplicitlySet || store.getState().sidebarWorkspaceFilter !== '') {
+                settled = true;
+                unsubscribe?.();
+                if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
+                return;
+              }
+              const latest = readHostWorkspacesState(defaultMaterialsHost);
+              if (!latest || latest.phase === 'error' || latest.phase === 'unavailable') {
+                settled = true;
+                unsubscribe?.();
+                if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
+                return;
+              }
+              if (latest.phase === 'ready') {
+                settled = true;
+                unsubscribe?.();
+                if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
+                applyHydratedDefaultWorkspaceScope(latest.items);
+              }
+            };
+            const rawUnsub = defaultMaterialsHost.subscribeWorkspaces(finishIfReady);
+            unsubscribe = typeof rawUnsub === 'function' ? rawUnsub : undefined;
+            if (unsubscribe) {
+              hydrateWorkspaceUnsub?.();
+              hydrateWorkspaceUnsub = unsubscribe;
+            }
+            if (settled) {
+              unsubscribe?.();
+            } else {
+              finishIfReady();
+            }
+          }
+        } else {
+          applyHydratedDefaultWorkspaceScope(null);
+        }
+      }
+      try {
+        const [loaded, projects] = await Promise.all([
+          persistence.loadWorkbenchGraph(),
+          persistence.listPersistedProjects().catch(() => []),
+        ]);
+        const view = loaded.graph.projectId ? canvasViews.restore(loaded.graph.projectId, loaded.graph.nodes) : null;
+        if (view) {
+          store.setState({
+            viewport: view.viewport,
+            zoomTier: computeNextZoomTier(view.zoomTier ?? parsed.slice.zoomTier, view.viewport.zoom),
+            restoredViewport: view.restoredViewport,
+          });
+        }
+        installGraph(loaded, view ?? parsed.slice, projects);
+      } catch (error) {
+        installGraph({
+          graph: { nodes: [], edges: [], source: 'project' },
+          decoded: null,
+          recovery: 'unreadable',
+          error: error instanceof Error ? error.message : String(error),
+        }, { selectedId: null, selectedIds: [] }, []);
+      }
+    });
+    return hydration;
+  }
+
+  /** Retry the unavailable identity; never resolve it to a newer catalog choice. */
+  async function retryProject(): Promise<boolean> {
+    const state = store.getState();
+    if (state.projectRecovery === null || state.switchingProject) return false;
+    const parsed = parseUiSlice(readLocalStorage(UI_SLICE_KEY));
+    store.setState({ switchingProject: true });
+    return coordinateGraphWrite(async () => {
+      try {
+        const loaded = state.projectId === null
+          ? await persistence.loadWorkbenchGraph()
+          : await persistence.loadProjectById(state.projectId, state.projectName ?? undefined);
+        const projects = await persistence.listPersistedProjects();
+        const view = loaded.graph.projectId ? canvasViews.restore(loaded.graph.projectId, loaded.graph.nodes) : null;
+        const nextViewport = view?.viewport ?? parsed.slice.viewport;
+        store.setState({
+          viewport: nextViewport,
+          zoomTier: computeNextZoomTier(view?.zoomTier ?? parsed.slice.zoomTier, nextViewport.zoom),
+          restoredViewport: view?.restoredViewport ?? parsed.restoredViewport,
+        });
+        installGraph(loaded, view ?? parsed.slice, projects);
+        return loaded.recovery === undefined;
+      } catch (error) {
+        store.setState({ switchingProject: false, error: error instanceof Error ? error.message : String(error) });
+        return false;
+      }
+    });
+  }
+
+  function stopPersistence(): void {
+    persistenceGeneration += 1;
+    persistenceStarted = false;
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (sharedSyncInterval !== null) {
+      clearInterval(sharedSyncInterval);
+      sharedSyncInterval = null;
+    }
+    for (const disposeFn of persistenceDisposers) {
+      try { disposeFn(); } catch { /* ignore listener cleanup errors */ }
+    }
+    persistenceDisposers = [];
+    coordinator.stop();
+  }
+
+  /** One subscription per instance, independent of panel/route mounts (Q12=A, Q19=A). */
+  function startPersistence(): void {
+    if (persistenceStarted) return;
+    persistenceStarted = true;
+    persistenceGeneration += 1;
+    const generation = persistenceGeneration;
+    startSharedCanvasSynchronization(generation);
+    coordinator.start();
+    if (typeof window !== 'undefined') {
+      writeBrowserReading(store.getState());
+    }
+    const unsubStore = store.subscribe((state, previous) => {
+      if (
+        state.route !== previous.route ||
+        state.selectedId !== previous.selectedId ||
+        state.selectedIds !== previous.selectedIds ||
+        state.viewport !== previous.viewport ||
+        state.zoomTier !== previous.zoomTier ||
+        state.reading !== previous.reading
+      ) {
+        writeUiSlice(state);
+      }
+      if (state.ready !== previous.ready || state.route !== previous.route || state.reading !== previous.reading) {
+        writeBrowserReading(state);
+      }
+      if (state.nodes !== previous.nodes || state.edges !== previous.edges) {
+        scheduleGraphSave(state);
+      }
+    });
+    persistenceDisposers.push(unsubStore);
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const onPopstate = (event: PopStateEvent) => {
+        const current = store.getState();
+        if (current.readOnly) return;
+        const restored = restoreReadingHistory(event.state, current.readingRestore);
+        if (restored === null) return;
+        restoringBrowserReading = true;
+        browserReadingSnapshot = readingHistorySnapshot(restored);
+        try {
+          store.setState({
+            ...restored,
+            ...(restored.reading.session !== undefined ? { sessionModeSessionId: restored.reading.session.id } : {}),
+          });
+        } finally {
+          restoringBrowserReading = false;
+        }
+      };
+      const onVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') flushGraphSave();
+      };
+      window.addEventListener('popstate', onPopstate);
+      window.addEventListener('pagehide', flushGraphSave);
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      persistenceDisposers.push(
+        () => window.removeEventListener('popstate', onPopstate),
+        () => window.removeEventListener('pagehide', flushGraphSave),
+        () => document.removeEventListener('visibilitychange', onVisibilityChange),
+      );
+    }
+  }
+
+  // Instantiate the route-independent Workspace Binding & Projection Coordinator for this store instance
+  coordinator = createWorkspaceBindingCoordinator({
+    store: {
+      getState: () => store.getState(),
+      setState: (partial) => store.setState(partial as Parameters<typeof store.setState>[0]),
+      subscribe: (listener) => store.subscribe((state, prev) => listener(state, prev)),
+    },
+    projectionToken: projectionAuthority.token,
+    updateCanvasProject,
+    deps: options.coordinator,
+  });
+
   const pristineInitialState: WorkbenchState = { ...store.getInitialState() };
+
+  function resetInstanceState(): void {
+    clearAllToastEntries();
+    stopPersistence();
+    coordinator.reset();
+    hydration = null;
+    workspaceScopeExplicitlySet = false;
+    hydrateWorkspaceUnsub?.();
+    hydrateWorkspaceUnsub = null;
+    loadedDecoded = null;
+    sessionIdsInFlight.clear();
+    browserReadingSnapshot = null;
+    restoringBrowserReading = false;
+    canvasProjectWriteListeners.clear();
+    graphWrite = Promise.resolve();
+  }
 
   return {
     store,
-    reset: () => {
-      clearAllToastEntries();
+    coordinator,
+    hydrate,
+    retryProject,
+    startPersistence,
+    stopPersistence,
+    persistActiveCanvas,
+    updateCanvasProject,
+    coordinateGraphWrite,
+    subscribeCanvasProjectWrites,
+    openCorpusSandbox,
+    downloadDraftAndReadSharedCanvas,
+    rememberCardSize,
+    placeCanvasNodes: placeNodes,
+    reset: (overrides?: Partial<WorkbenchState>) => {
+      resetInstanceState();
       const currentInitial = store.getInitialState() as unknown as Record<string, unknown>;
       const pristineRecord = pristineInitialState as unknown as Record<string, unknown>;
       for (const key of Object.keys(currentInitial)) {
@@ -3447,635 +4516,96 @@ export function createWorkbenchStore() {
       }
       Object.assign(currentInitial, pristineInitialState);
       store.setState(pristineInitialState, true);
+      if (overrides) {
+        store.setState(overrides);
+        const current = store.getState();
+        defaultPresentationModeStore.reconcileContext({
+          route: current.route,
+          workspaceId: current.sessionModeWorkspaceId,
+        });
+      } else {
+        defaultPresentationModeStore.reset();
+      }
     },
     dispose: () => {
-      clearAllToastEntries();
+      resetInstanceState();
+      coordinator.dispose();
     },
   };
 }
+
+export type WorkbenchStoreInstance = ReturnType<typeof createWorkbenchStore>;
 
 const defaultWorkbench = createWorkbenchStore();
 export const useWorkbench = defaultWorkbench.store;
+export const defaultWorkspaceBindingCoordinator = defaultWorkbench.coordinator;
+
+export function rememberCanvasCardSize(data: WorkbenchNodeData, size: CardSize): void {
+  defaultWorkbench.rememberCardSize(data, size);
+}
+
+/** #108 uses the same measured, incremental placement as native request creation. */
+export function placeCanvasNodes(nodes: WorkbenchNode[], edges: WorkbenchEdge[], newIds: string[]): WorkbenchNode[] {
+  return defaultWorkbench.placeCanvasNodes(nodes, edges, newIds);
+}
 
 export function openCorpusSandbox(corpusId: string = DEFAULT_CORPUS): void {
-  rememberCanvasView(useWorkbench.getState());
-  const graph = corpusGraph(corpusId);
-  installGraph(
-    {
-      graph: { nodes: graph.nodes, edges: graph.edges, source: 'corpus', corpusId },
-      decoded: null,
-      error: null,
-    },
-    { selectedId: null, selectedIds: [] },
-    useWorkbench.getState().projects,
-  );
+  defaultWorkbench.openCorpusSandbox(corpusId);
 }
 
-/** The state with no canvas left: the deterministic corpus, same shape the
- *  first mount uses when nothing is persisted. */
-function openCorpusCanvas(): void {
-  openCorpusSandbox(DEFAULT_CORPUS);
-  void clearActiveProject();
-}
-
-let hydration: Promise<void> | null = null;
-
-function readLocalStorage(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function rememberCanvasView(state: WorkbenchState): void {
-  if (state.ready && !state.readOnly && state.projectRecovery === null && state.source === 'project' && state.projectId) {
-    canvasViews.remember(state.projectId, state);
-  }
-}
-
-function writeUiSlice(state: WorkbenchState): void {
-  // Keep the saved selection/view available for retry after an unavailable read.
-  if (!state.ready || state.readOnly || state.tutorialActive || state.projectRecovery !== null) return;
-  rememberCanvasView(state);
-  try {
-    window.localStorage.setItem(UI_SLICE_KEY, serializeUiSlice({
-      route: state.route,
-      selectedId: state.selectedId,
-      selectedIds: state.selectedIds,
-      viewport: state.viewport,
-      zoomTier: state.zoomTier,
-      reading: state.reading,
-    }));
-  } catch {
-    // private mode / quota: the session still works from the module store
-  }
-}
-
-function installGraph(loaded: Awaited<ReturnType<typeof loadWorkbenchGraph>>, parsedSelection: {
-  selectedId: string | null;
-  selectedIds: string[];
-}, projects: ProjectMeta[] = []): void {
-  const selection = uniqueIds(loaded.graph.nodes, parsedSelection.selectedIds);
-  const primary = primaryOf(selection, parsedSelection.selectedId);
-  loadedDecoded = loaded.decoded;
-  useWorkbench.setState({
-    ready: true,
-    readOnly: false,
-    error: loaded.error,
-    projectRecovery: loaded.recovery ?? null,
-    saveError: null,
-    source: loaded.graph.source,
-    projectId: loaded.graph.projectId ?? null,
-    projectName: loaded.graph.projectName ?? null,
-    ...activeProjectTitleMeta(projects, loaded.graph.projectId ?? null),
-    corpusId: loaded.graph.corpusId ?? null,
-    hiddenWorkItemIds: readHiddenWorkItemIds(loaded.graph.projectId ?? null),
-    workItemDeleteConfirm: null,
-    workItemConflicts: {},
-    promotionPrompt: null,
-    triageCreatePromptOpen: false,
-    projects,
-    switchingProject: false,
-    nodes: loaded.graph.nodes,
-    edges: loaded.graph.edges,
-    selectedIds: selection,
-    selectedId: primary,
-    selectedEdgeId: null,
-    history: emptyHistory(),
-    dirty: false,
-    revision: 0,
-    menu: null,
-    focusRequest: null,
-    sourceReader: null,
-    sourceReaderMemory: {},
-  });
-}
-
-/**
- * Hydrate once per page. Fresh entry opens canvas; an explicit browser entry
- * restores its reader. The saved graph/selection/view follow independently.
- */
+/** Hydrate once per page. Fresh entry opens canvas; an explicit browser entry
+ * restores its reader. The saved graph/selection/view follow independently. */
 export function hydrateWorkbench(): Promise<void> {
-  if (hydration !== null) return hydration;
-  hydration = coordinateGraphWrite(async () => {
-    const shared = readOnlyGraphFromHash(window.location.hash);
-    if (shared !== null) {
-      loadedDecoded = null;
-      useWorkbench.setState({
-        ready: true,
-        readOnly: true,
-        error: null,
-        projectRecovery: null,
-        saveError: null,
-        source: 'share',
-        projectId: null,
-        projectName: '只读快照',
-        projectTitleSource: null,
-        projectTitleLocked: false,
-        corpusId: null,
-        projects: [],
-        switchingProject: false,
-        route: 'canvas',
-        nodes: shared.nodes,
-        edges: shared.edges,
-        selectedIds: [],
-        selectedId: null,
-        selectedEdgeId: null,
-        viewport: { ...DEFAULT_VIEWPORT },
-        zoomTier: 'work',
-        restoredViewport: false,
-        history: emptyHistory(),
-        dirty: false,
-        revision: 0,
-        menu: null,
-        focusRequest: null,
-      });
-      return;
-    }
-    const parsed = parseUiSlice(readLocalStorage(UI_SLICE_KEY));
-    const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-    const entry = initialReadingHistory(window.history.state, parsed.slice, navigation?.type ?? 'navigate');
-    const restoredSessionWs = entry.route === 'session' ? readPersistedSessionModeWorkspace() : null;
-    useWorkbench.setState({
-      ...entry,
-      sessionModeSessionId: entry.reading.session?.id ?? null,
-      ...(entry.route === 'session'
-        ? {
-            sessionModeWorkspaceId: restoredSessionWs,
-            sidebarWorkspaceFilter: restoredSessionWs ?? '',
-          }
-        : {}),
-      selectedIds: [],
-      selectedId: null,
-      viewport: parsed.slice.viewport,
-      zoomTier: computeNextZoomTier(parsed.slice.zoomTier, parsed.slice.viewport.zoom),
-      restoredViewport: parsed.restoredViewport,
-    });
-    const [, , , onboardingResult] = await Promise.allSettled([
-      hydrateDomainExtensionsFromHost(),
-      hydrateSessionAssociationsFromHost(),
-      hydrateCanvasWorkspaceBindingsFromHost(),
-      hydrateWorkspaceOnboardingFromHost(),
-    ]);
-    const hydratedDefaultWs = onboardingResult.status === 'fulfilled'
-      ? normalizeOptionalId(onboardingResult.value.defaultWorkspaceId)
-      : normalizeOptionalId(getDefaultWorkspaceId());
-    const applyHydratedDefaultWorkspaceScope = (
-      items: ReadonlyArray<{ workspaceId: string }> | null,
-    ): void => {
-      if (workspaceScopeExplicitlySet || useWorkbench.getState().sidebarWorkspaceFilter !== '') return;
-      const resolvedId = items !== null
-        ? normalizeOptionalId(resolveAvailableDefaultWorkspaceId(items).workspaceId)
-        : hydratedDefaultWs;
-      if (!resolvedId) return;
-      useWorkbench.setState((state) => (
-        state.sidebarWorkspaceFilter !== ''
-          ? state
-          : {
-              sidebarWorkspaceFilter: resolvedId,
-              sessionModeWorkspaceId: resolvedId,
-            }
-      ));
-      const updated = useWorkbench.getState();
-      defaultPresentationModeStore.reconcileContext({
-        route: updated.route,
-        workspaceId: updated.sessionModeWorkspaceId,
-      });
-    };
-    if (hydratedDefaultWs && !workspaceScopeExplicitlySet && useWorkbench.getState().sidebarWorkspaceFilter === '') {
-      if (hasMaterialsHostBridge()) {
-        const wsState = readHostWorkspacesState(defaultMaterialsHost);
-        if (wsState?.phase === 'ready') {
-          applyHydratedDefaultWorkspaceScope(wsState.items);
-        } else if (wsState?.phase === 'loading') {
-          let settled = false;
-          let unsubscribe: (() => void) | undefined;
-          const finishIfReady = () => {
-            if (settled) return;
-            if (workspaceScopeExplicitlySet || useWorkbench.getState().sidebarWorkspaceFilter !== '') {
-              settled = true;
-              unsubscribe?.();
-              if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
-              return;
-            }
-            const latest = readHostWorkspacesState(defaultMaterialsHost);
-            if (!latest || latest.phase === 'error' || latest.phase === 'unavailable') {
-              settled = true;
-              unsubscribe?.();
-              if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
-              return;
-            }
-            if (latest.phase === 'ready') {
-              settled = true;
-              unsubscribe?.();
-              if (hydrateWorkspaceUnsub === unsubscribe) hydrateWorkspaceUnsub = null;
-              applyHydratedDefaultWorkspaceScope(latest.items);
-            }
-          };
-          const rawUnsub = defaultMaterialsHost.subscribeWorkspaces(finishIfReady);
-          unsubscribe = typeof rawUnsub === 'function' ? rawUnsub : undefined;
-          if (unsubscribe) {
-            hydrateWorkspaceUnsub?.();
-            hydrateWorkspaceUnsub = unsubscribe;
-          }
-          if (settled) {
-            unsubscribe?.();
-          } else {
-            finishIfReady();
-          }
-        }
-      } else {
-        applyHydratedDefaultWorkspaceScope(null);
-      }
-    }
-    try {
-      const [loaded, projects] = await Promise.all([
-        loadWorkbenchGraph(),
-        listPersistedProjects().catch(() => []),
-      ]);
-      const view = loaded.graph.projectId ? canvasViews.restore(loaded.graph.projectId, loaded.graph.nodes) : null;
-      if (view) {
-        useWorkbench.setState({
-          viewport: view.viewport,
-          zoomTier: computeNextZoomTier(view.zoomTier ?? parsed.slice.zoomTier, view.viewport.zoom),
-          restoredViewport: view.restoredViewport,
-        });
-      }
-      installGraph(loaded, view ?? parsed.slice, projects);
-    } catch (error) {
-      installGraph({
-        graph: { nodes: [], edges: [], source: 'project' },
-        decoded: null,
-        recovery: 'unreadable',
-        error: error instanceof Error ? error.message : String(error),
-      }, { selectedId: null, selectedIds: [] }, []);
-    }
-  });
-  return hydration;
+  return defaultWorkbench.hydrate();
 }
 
 /** Retry the unavailable identity; never resolve it to a newer catalog choice. */
-export async function retryWorkbenchProject(): Promise<boolean> {
-  const state = useWorkbench.getState();
-  if (state.projectRecovery === null || state.switchingProject) return false;
-  const parsed = parseUiSlice(readLocalStorage(UI_SLICE_KEY));
-  useWorkbench.setState({ switchingProject: true });
-  return coordinateGraphWrite(async () => {
-    try {
-      const loaded = state.projectId === null
-        ? await loadWorkbenchGraph()
-        : await loadProjectById(state.projectId, state.projectName ?? undefined);
-      const projects = await listPersistedProjects();
-      const view = loaded.graph.projectId ? canvasViews.restore(loaded.graph.projectId, loaded.graph.nodes) : null;
-      const nextViewport = view?.viewport ?? parsed.slice.viewport;
-      useWorkbench.setState({
-        viewport: nextViewport,
-        zoomTier: computeNextZoomTier(view?.zoomTier ?? parsed.slice.zoomTier, nextViewport.zoom),
-        restoredViewport: view?.restoredViewport ?? parsed.restoredViewport,
-      });
-      installGraph(loaded, view ?? parsed.slice, projects);
-      return loaded.recovery === undefined;
-    } catch (error) {
-      useWorkbench.setState({ switchingProject: false, error: error instanceof Error ? error.message : String(error) });
-      return false;
-    }
-  });
-}
-
-let persistenceStarted = false;
-let persistenceDisposers: Array<() => void> = [];
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-let sharedSyncInterval: ReturnType<typeof setInterval> | null = null;
-let browserReadingSnapshot: ReadingHistorySnapshot | null = null;
-let restoringBrowserReading = false;
-let graphWrite: Promise<unknown> = Promise.resolve();
-
-/** One page-local ordering for autosave, execution patches and project loads. */
-function coordinateGraphWrite<T>(operation: () => Promise<T>): Promise<T> {
-  const result = graphWrite.then(operation);
-  graphWrite = result.catch(() => {});
-  return result;
-}
-
-function writeBrowserReading(state: WorkbenchState): void {
-  if (!state.ready || state.readOnly || restoringBrowserReading) return;
-  const next = readingHistorySnapshot(state);
-  try {
-    syncReadingHistory(window.history, browserReadingSnapshot, next);
-    browserReadingSnapshot = next;
-  } catch {
-    // A denied History API must not break the reading or localStorage fallback.
-  }
-}
-
-function graphFromState(state: WorkbenchState): WorkbenchGraph {
-  return {
-    nodes: state.nodes,
-    edges: state.edges,
-    source: state.source ?? 'corpus',
-    ...(state.projectId === null ? {} : { projectId: state.projectId }),
-    ...(state.projectName === null ? {} : { projectName: state.projectName }),
-    ...(state.corpusId === null ? {} : { corpusId: state.corpusId }),
-  };
-}
-
-function sameGraph(state: WorkbenchState, snapshot: WorkbenchState): boolean {
-  return state.source === snapshot.source && state.projectId === snapshot.projectId
-    && state.nodes === snapshot.nodes && state.edges === snapshot.edges;
-}
-
-async function adoptSharedGraph(before: WorkbenchState, remote: boolean): Promise<boolean> {
-  const priorDecoded = loadedDecoded;
-  const projects = await listPersistedProjects();
-  const entry = projects.find(project => project.id === before.projectId);
-  const loaded = before.projectId === null ? null : await loadProjectById(before.projectId, entry?.name);
-  const submitted = priorDecoded ? decodeGraph(encodeProjectMutation(graphFromState(before), priorDecoded)) : null;
-  const remoteGraphChanged = loaded !== null && (JSON.stringify(loaded.graph.nodes) !== JSON.stringify(submitted?.nodes ?? before.nodes)
-    || JSON.stringify(loaded.graph.edges) !== JSON.stringify(submitted?.edges ?? before.edges));
-  const current = useWorkbench.getState();
-  if (!sameGraph(current, before)) {
-    if (!remote && priorDecoded && loaded?.decoded && current.dirty
-      && current.source === 'project' && current.projectId === before.projectId) {
-      // The user typed again during this acknowledgement. Rebase only the
-      // changes since the submitted UI, so its own accepted edit is not a
-      // conflict and unrelated remote changes never become local reversions.
-      const merged = encodeSharedProjectMutation(graphFromState(current), submitted!, loaded.decoded.envelope);
-      const next = decodeGraph(merged)!;
-      loadedDecoded = loaded.decoded;
-      useWorkbench.setState({ nodes: next.nodes, edges: next.edges, projects, dirty: true,
-        history: remoteGraphChanged ? emptyHistory() : current.history });
-    }
-    return false;
-  }
-  if (remote && (current.dirty || current.switchingProject)) return false;
-  if (loaded === null || before.source !== 'project') {
-    useWorkbench.setState({ projects });
-    return true;
-  }
-  if (remote && loaded.recovery === undefined
-    && JSON.stringify(loaded.graph.nodes) === JSON.stringify(current.nodes)
-    && JSON.stringify(loaded.graph.edges) === JSON.stringify(current.edges)) {
-    useWorkbench.setState({
-      projects,
-      projectName: entry?.name ?? current.projectName,
-      ...activeProjectTitleMeta(projects, current.projectId),
-      syncError: null,
-    });
-    return true;
-  }
-  loadedDecoded = loaded.decoded;
-  const selectedIds = current.selectedIds.filter(id => loaded.graph.nodes.some(node => node.id === id));
-  useWorkbench.setState({ projects, nodes: loaded.graph.nodes, edges: loaded.graph.edges,
-    projectName: entry?.name ?? current.projectName,
-    ...activeProjectTitleMeta(projects, current.projectId),
-    error: loaded.error, projectRecovery: loaded.recovery ?? null,
-    selectedIds, selectedId: selectedIds.includes(current.selectedId ?? '') ? current.selectedId : selectedIds[0] ?? null,
-    selectedEdgeId: loaded.graph.edges.some(edge => edge.id === current.selectedEdgeId) ? current.selectedEdgeId : null,
-    dirty: false, saveError: null, syncError: null,
-    history: remote || remoteGraphChanged ? emptyHistory() : current.history });
-  return true;
-}
-
-function sharedReadCanApply(): boolean {
-  const state = useWorkbench.getState();
-  if (!state.ready || state.readOnly || state.dirty || state.switchingProject) return false;
-  const shadowRoot = document.querySelector('[data-native-workbench]')?.shadowRoot ?? null;
-  if (hasOpenModalDialog(shadowRoot)) return false;
-  let active: Element | null = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-  return !active?.matches('input,textarea,[contenteditable="true"]');
-}
-
-function startSharedCanvasSynchronization(): void {
-  if (typeof document === 'undefined') return;
-  void sharedCanvasEnabled().then(enabled => {
-    if (!enabled) return;
-    subscribeSharedCanvases(() => {
-      if (!sharedReadCanApply()) return;
-      void coordinateGraphWrite(async () => {
-        if (sharedReadCanApply()) await adoptSharedGraph(useWorkbench.getState(), true);
-      }).catch(error => useWorkbench.setState({ syncError: String(error) }));
-    });
-    let polling = false;
-    if (sharedSyncInterval !== null) clearInterval(sharedSyncInterval);
-    sharedSyncInterval = setInterval(() => {
-      if (polling || !sharedReadCanApply()) return;
-      polling = true;
-      void refreshSharedCanvases(sharedReadCanApply)
-        .then(() => useWorkbench.setState({ syncError: null }))
-        .catch(error => useWorkbench.setState({ syncError: error instanceof Error ? error.message : String(error) }))
-        .finally(() => { polling = false; });
-    }, 1000);
-    unrefTimer(sharedSyncInterval);
-  }).catch(error => useWorkbench.setState({ syncError: error instanceof Error ? error.message : String(error) }));
+export function retryWorkbenchProject(): Promise<boolean> {
+  return defaultWorkbench.retryProject();
 }
 
 /** Preserve the unsaved graph before the user's explicit conflict recovery. */
-export async function downloadDraftAndReadSharedCanvas(): Promise<void> {
-  const before = useWorkbench.getState();
-  if (!sharedCanvasActive() || before.projectId === null) return;
-  const graph = loadedDecoded ? encodeGraph(graphFromState(before), loadedDecoded)
-    : { version: 1, state: { nodes: before.nodes, edges: before.edges } };
-  const blob = new Blob([JSON.stringify({ schema_version: 1, project: { id: before.projectId, name: before.projectName }, graph }, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `phytory-unsaved-canvas-${Date.now()}.json`;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  await coordinateGraphWrite(async () => {
-    const current = useWorkbench.getState();
-    if (!sameGraph(current, before)) throw new Error('下载后画布又有修改，请再次保存副本');
-    await refreshSharedCanvases(() => true);
-    await adoptSharedGraph(before, false);
-  });
+export function downloadDraftAndReadSharedCanvas(): Promise<void> {
+  return defaultWorkbench.downloadDraftAndReadSharedCanvas();
 }
 
-async function saveActiveGraph(): Promise<void> {
-  // Re-read after each write: a drag/edit during IndexedDB I/O stays dirty.
-  for (;;) {
-    const state = useWorkbench.getState();
-    if (!state.ready || !state.dirty || state.readOnly || state.projectRecovery !== null) return;
-    await saveWorkbenchGraph(graphFromState(state), loadedDecoded);
-    if (sharedCanvasActive()) {
-      if (await adoptSharedGraph(state, false)) return;
-    } else if (sameGraph(useWorkbench.getState(), state)) {
-      useWorkbench.setState({ dirty: false, saveError: null });
-      return;
-    }
-    const current = useWorkbench.getState();
-    if (current.source !== state.source || current.projectId !== state.projectId) return;
-  }
-}
-
-const canvasProjectWriteListeners = new Set<(projectId: string) => void>();
 /** Observe committed named-canvas mutations, including inactive projects. */
 export function subscribeCanvasProjectWrites(listener: (projectId: string) => void): () => void {
-  canvasProjectWriteListeners.add(listener);
-  return () => canvasProjectWriteListeners.delete(listener);
+  return defaultWorkbench.subscribeCanvasProjectWrites(listener);
 }
 
-/** Durable mutation of one existing project. The transform is synchronous;
- * active state changes before the write completes, never from a stale snapshot
- * after an await. Inactive projects never become the active canvas. */
-export function updateCanvasProject(projectId: string,
-  transform: (graph: WorkbenchGraph) => WorkbenchGraph | null): Promise<boolean> {
-  return coordinateGraphWrite(async () => {
-    let snapshot: WorkbenchState | undefined;
-    const currentBase = useWorkbench.getState();
-    const baseline = currentBase.source === 'project' && currentBase.projectId === projectId ? loadedDecoded : null;
-    try {
-      const written = await updatePersistedProject(projectId, (stored) => {
-        const current = useWorkbench.getState();
-        const active = current.source === 'project' && current.projectId === projectId;
-        if (active && (current.readOnly || current.presentation || current.switchingProject || current.projectRecovery !== null)) return null;
-        const next = transform(active ? graphFromState(current) : stored);
-        if (next === null) return null;
-        if (next.source !== 'project' || next.projectId !== projectId) throw new Error('画布更新不能改变所属项目');
-        if (active) {
-          useWorkbench.setState({ nodes: next.nodes, edges: next.edges,
-            revision: current.revision + 1, dirty: true });
-          snapshot = useWorkbench.getState();
-        }
-        return next;
-      }, baseline);
-      if (written && snapshot !== undefined) {
-        if (sharedCanvasActive()) await adoptSharedGraph(snapshot, false);
-        else if (sameGraph(useWorkbench.getState(), snapshot)) useWorkbench.setState({ dirty: false, saveError: null });
-      }
-      if (written) for (const listener of canvasProjectWriteListeners) {
-        try { listener(projectId); } catch { /* Observers do not own the write. */ }
-      }
-      return written;
-    } catch (error) {
-      if (snapshot !== undefined && useWorkbench.getState().projectId === projectId) {
-        useWorkbench.setState({ saveError: error instanceof Error ? error.message : String(error) });
-      }
-      throw error;
-    }
-  });
+/** Durable mutation of one existing project. */
+export function updateCanvasProject(
+  projectId: string,
+  transform: (graph: WorkbenchGraph) => WorkbenchGraph | null,
+): Promise<boolean> {
+  return defaultWorkbench.updateCanvasProject(projectId, transform);
 }
 
-function flushGraphSave(): void {
-  if (saveTimer !== null) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-  }
-  const state = useWorkbench.getState();
-  if (!state.ready || !state.dirty || state.readOnly || state.projectRecovery !== null) return;
-  void coordinateGraphWrite(saveActiveGraph)
-    .catch((error: unknown) => {
-      if (useWorkbench.getState().source !== state.source || useWorkbench.getState().projectId !== state.projectId) return;
-      useWorkbench.setState({
-        saveError: error instanceof Error ? error.message : String(error),
-      });
-    });
-}
-
-/** Explicit Save waits for the same ordered writer as autosave. A rejected
- * IndexedDB write must not be acknowledged as a saved draft by the caller. */
+/** Explicit Save waits for the same ordered writer as autosave. */
 export function persistActiveCanvas(): Promise<void> {
-  if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null; }
-  return coordinateGraphWrite(saveActiveGraph);
-}
-function scheduleGraphSave(state: WorkbenchState): void {
-  if (!state.ready || !state.dirty) return;
-  if (saveTimer !== null) clearTimeout(saveTimer);
-  saveTimer = setTimeout(flushGraphSave, GRAPH_SAVE_DELAY_MS);
-  unrefTimer(saveTimer);
+  return defaultWorkbench.persistActiveCanvas();
 }
 
 /** Reset the default workbench singleton and dispose all timers/subscriptions. */
 export function resetWorkbenchStore(overrides?: Partial<WorkbenchState>): void {
-  defaultWorkbench.reset();
-  if (saveTimer !== null) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-  }
-  if (sharedSyncInterval !== null) {
-    clearInterval(sharedSyncInterval);
-    sharedSyncInterval = null;
-  }
-  for (const dispose of persistenceDisposers) {
-    try { dispose(); } catch { /* ignore listener cleanup errors */ }
-  }
-  persistenceDisposers = [];
-  persistenceStarted = false;
-  hydration = null;
-  workspaceScopeExplicitlySet = false;
-  hydrateWorkspaceUnsub?.();
-  hydrateWorkspaceUnsub = null;
-  loadedDecoded = null;
-  sessionIdsInFlight.clear();
-  browserReadingSnapshot = null;
-  restoringBrowserReading = false;
-  canvasProjectWriteListeners.clear();
-  graphWrite = Promise.resolve();
-  if (overrides) {
-    useWorkbench.setState(overrides);
-    const current = useWorkbench.getState();
-    defaultPresentationModeStore.reconcileContext({
-      route: current.route,
-      workspaceId: current.sessionModeWorkspaceId,
-    });
-  } else {
-    defaultPresentationModeStore.reset();
-  }
+  defaultWorkbench.reset(overrides);
 }
 
 /** One subscription per page, independent of panel mounts. */
 export function startWorkbenchPersistence(): void {
-  if (persistenceStarted) return;
-  persistenceStarted = true;
-  startSharedCanvasSynchronization();
-  writeBrowserReading(useWorkbench.getState());
-  const unsubStore = useWorkbench.subscribe((state, previous) => {
-    if (
-      state.route !== previous.route ||
-      state.selectedId !== previous.selectedId ||
-      state.selectedIds !== previous.selectedIds ||
-      state.viewport !== previous.viewport ||
-      state.zoomTier !== previous.zoomTier ||
-      state.reading !== previous.reading
-    ) {
-      writeUiSlice(state);
-    }
-    if (state.ready !== previous.ready || state.route !== previous.route || state.reading !== previous.reading) {
-      writeBrowserReading(state);
-    }
-    if (state.nodes !== previous.nodes || state.edges !== previous.edges) {
-      scheduleGraphSave(state);
-    }
-  });
-  const onPopstate = (event: PopStateEvent) => {
-    const current = useWorkbench.getState();
-    if (current.readOnly) return;
-    const restored = restoreReadingHistory(event.state, current.readingRestore);
-    if (restored === null) return;
-    restoringBrowserReading = true;
-    browserReadingSnapshot = readingHistorySnapshot(restored);
-    try {
-      useWorkbench.setState({
-        ...restored,
-        ...(restored.reading.session !== undefined ? { sessionModeSessionId: restored.reading.session.id } : {}),
-      });
-    } finally {
-      restoringBrowserReading = false;
-    }
-  };
-  const onVisibilityChange = () => {
-    if (document.visibilityState === 'hidden') flushGraphSave();
-  };
-  window.addEventListener('popstate', onPopstate);
-  window.addEventListener('pagehide', flushGraphSave);
-  document.addEventListener('visibilitychange', onVisibilityChange);
-  persistenceDisposers.push(
-    unsubStore,
-    () => window.removeEventListener('popstate', onPopstate),
-    () => window.removeEventListener('pagehide', flushGraphSave),
-    () => document.removeEventListener('visibilitychange', onVisibilityChange),
-  );
+  defaultWorkbench.startPersistence();
 }
 
 export { canRedo, canUndo };
+export { canWriteGraph, isCanvasGraphWritable, isRecordPresentationActive } from './lib/canvas-graph-transaction.ts';
+export type {
+  GraphTransactionPatch,
+  GraphTransactionRecipe,
+  GraphWriteDecision,
+  GraphWriteExpectation,
+  GraphWriteIntent,
+  GraphWriteLockState,
+  GraphWriteRejectionReason,
+  GraphWriteResult,
+} from './lib/canvas-graph-transaction.ts';

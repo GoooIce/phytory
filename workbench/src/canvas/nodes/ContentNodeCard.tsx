@@ -114,8 +114,10 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [activeChartIndex, setActiveChartIndex] = useState<number>(() => readAnswerChartExcerpt(data.researchExcerpt)?.activeIndex ?? 0);
   const noteComposingRef = useRef(false);
   const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const sourceNodes = useWorkbench((state) => state.nodes);
   const projectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
@@ -131,12 +133,14 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(syntheticNode, {
       readOnly: storeReadOnly,
-      presentation,
+      recordPresentation,
       switchingProject,
+      projectRecovery,
+      tutorialActive,
       projectId,
       workspaceId: boundWorkspaceId ?? phytoryWorkspaceId,
     }),
-    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId, boundWorkspaceId, phytoryWorkspaceId],
+    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, boundWorkspaceId, phytoryWorkspaceId],
   );
 
   const aliasTitle = nodeDisplayTitle(data);
@@ -312,27 +316,36 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const finishEditingNote = (nextText = noteDraft) => {
     setEditingNote(false);
-    const state = useWorkbench.getState();
-    const freshProjectId = state.source === 'project' && !state.readOnly ? state.projectId : null;
-    const freshNode = state.nodes.find((item) => item.id === id) ?? syntheticNode;
-    const freshCaps = resolveNodeActionCapabilities(freshNode, {
-      readOnly: state.readOnly,
-      presentation: state.presentation,
-      switchingProject: state.switchingProject,
-      projectId: freshProjectId,
-      workspaceId: state.phytoryWorkspaceId,
-    });
-    if (!freshCaps.canEditStickyNote) return;
-    const result = commitNoteEdit(state.nodes, state.edges, id, nextText);
-    if (!result.changed) return;
-    state.record();
-    useWorkbench.setState({
-      nodes: result.nodes,
-      dirty: true,
-      revision: state.revision + 1,
-    });
-    if (result.versionBumped) {
-      state.notify('info', '新版便签已叠在原便签上');
+    let versionBumped = false;
+    const tx = useWorkbench.getState().transactGraph(
+      'graph-edit',
+      { targetNodeIds: [id] },
+      (state) => {
+        const freshProjectId = state.source === 'project' && !state.readOnly ? state.projectId : null;
+        const freshNode = state.nodes.find((item) => item.id === id) ?? syntheticNode;
+        const freshCaps = resolveNodeActionCapabilities(freshNode, {
+          readOnly: state.readOnly,
+          recordPresentation: state.recordPresentation,
+          switchingProject: state.switchingProject,
+          projectRecovery: state.projectRecovery,
+          tutorialActive: state.tutorialActive,
+          projectId: freshProjectId,
+          workspaceId: state.phytoryWorkspaceId,
+        });
+        if (!freshCaps.canEditStickyNote) return null;
+        const result = commitNoteEdit(state.nodes, state.edges, id, nextText);
+        if (!result.changed) return null;
+        versionBumped = result.versionBumped;
+        return {
+          nodes: result.nodes,
+          recordHistory: true,
+          markDirty: true,
+          bumpRevision: true,
+        };
+      },
+    );
+    if (tx.ok && tx.changed && versionBumped) {
+      useWorkbench.getState().notify('info', '新版便签已叠在原便签上');
     }
   };
 

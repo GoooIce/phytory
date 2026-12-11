@@ -16,6 +16,7 @@ import {
   reprobeHostDrift,
   subscribeHostDrift,
 } from '../lib/dsh-host-drift.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
 import { openPhytoryWizardDrawer } from '../lib/phytory-collab-ui-store.ts';
 import { listPhytoryRetrosApi, runPhytoryRetroApi, upsertRetroCanvasNode } from '../lib/phytory-retro-client.ts';
@@ -69,8 +70,6 @@ export function CanvasToolbar({
   const autoLayoutGraph = useWorkbench((state) => state.autoLayoutGraph);
   const hasNodes = useWorkbench((state) => state.nodes.length > 0);
   const hasSelection = useWorkbench((state) => state.selectedId !== null);
-  const presentation = useWorkbench((state) => state.presentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
   const notify = useWorkbench((state) => state.notify);
   const canvasLens = useWorkbench((state) => state.canvasLens);
   const toggleCanvasLens = useWorkbench((state) => state.toggleCanvasLens);
@@ -85,8 +84,7 @@ export function CanvasToolbar({
   const setAgentPreset = useWorkbench((state) => state.setAgentPreset);
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
-  const readOnly = useWorkbench((state) => state.readOnly);
-  const canvasBlocked = readOnly || presentation || switchingProject;
+  const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const locale = useWorkbench((state) => state.locale);
   const domainModes = useDomainModes();
 
@@ -183,21 +181,32 @@ export function CanvasToolbar({
   const handleOpenRetro = () => {
     setMoreOpen(false);
     if (canvasBlocked || !phytoryWorkspaceId) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedWorkspaceId = phytoryWorkspaceId;
+    const capturedEpoch = startState.bindingEpoch;
     void (async () => {
       try {
-        const listed = await listPhytoryRetrosApi(phytoryWorkspaceId);
+        const listed = await listPhytoryRetrosApi(capturedWorkspaceId);
         const report = listed.reports.length > 0
           ? listed.reports[0]
-          : (await runPhytoryRetroApi({ workspaceId: phytoryWorkspaceId })).retro;
-        useWorkbench.setState((state) => {
-          if (state.readOnly || state.presentation || state.switchingProject) return state;
-          return {
-            nodes: upsertRetroCanvasNode(state.nodes, phytoryWorkspaceId, report),
-            dirty: true,
-            revision: state.revision + 1,
-          };
-        });
-        notify('success', `已投影只读复盘提案卡：${report.artifactPath}`);
+          : (await runPhytoryRetroApi({ workspaceId: capturedWorkspaceId })).retro;
+        const tx = useWorkbench.getState().transactGraph(
+          'graph-edit',
+          {
+            projectId: capturedProjectId,
+            workspaceId: capturedWorkspaceId,
+            bindingEpoch: capturedEpoch,
+          },
+          (state) => ({
+            nodes: upsertRetroCanvasNode(state.nodes, capturedWorkspaceId, report),
+            markDirty: true,
+            bumpRevision: true,
+          }),
+        );
+        if (tx.ok) {
+          notify('success', `已投影只读复盘提案卡：${report.artifactPath}`);
+        }
       } catch (error) {
         notify('error', error instanceof Error ? error.message : '发起 /retro 复盘失败');
       }

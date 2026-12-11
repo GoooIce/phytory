@@ -18,8 +18,10 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const presentation = useWorkbench((state) => state.presentation);
+  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
+  const projectRecovery = useWorkbench((state) => state.projectRecovery);
+  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.question);
@@ -33,11 +35,13 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const capabilities = useMemo(
     () => resolveNodeActionCapabilities(syntheticNode, {
       readOnly: storeReadOnly,
-      presentation,
+      recordPresentation,
       switchingProject,
+      projectRecovery,
+      tutorialActive,
       projectId,
     }),
-    [syntheticNode, storeReadOnly, presentation, switchingProject, projectId],
+    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId],
   );
   const canMutate = capabilities.canMutateNode;
   const region = data.phytoryRegion;

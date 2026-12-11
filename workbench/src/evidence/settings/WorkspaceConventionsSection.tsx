@@ -2,11 +2,11 @@ import { Icon } from '../../canvas/icons.tsx';
 import { isImeComposing } from '../../lib/a11y.ts';
 import type { HostEnvironmentPort } from '../../lib/host-environment-port.ts';
 import { useWorkspaceConventionsController } from '../../lib/settings-slices/workspace-conventions-slice.ts';
-import { useWorkbench } from '../../store.ts';
+import { canWriteGraph, useWorkbench } from '../../store.ts';
 
 export function WorkspaceConventionsSettingsCard({ env }: { env?: HostEnvironmentPort }) {
   const projectId = useWorkbench((state) => state.projectId);
-  const canvasBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const canvasBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const { snapshot, controller } = useWorkspaceConventionsController({ projectId, env });
 
   return (
@@ -39,7 +39,7 @@ export function WorkspaceConventionsSettingsCard({ env }: { env?: HostEnvironmen
               disabled={canvasBlocked}
               onClick={() => {
                 const live = useWorkbench.getState();
-                if (live.readOnly || live.presentation || live.switchingProject) return;
+                if (!canWriteGraph(live, 'graph-edit').ok) return;
                 live.openWorkspaceInitPrompt({
                   mode: 'onboarding',
                   command: 'workspace-onboarding',

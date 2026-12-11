@@ -33,7 +33,8 @@ import {
 } from '../lib/phytory-planning-client.ts';
 import { fetchPhytorySnapshot, openPhytoryWorkspaceFile } from '../lib/phytory-work-client.ts';
 import type { ResearchQuestionAnswer } from '../lib/canvas-turn/index.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 import { DomainModelReceiptStrip } from './DomainModelReceiptStrip.tsx';
 import { InlineSessionQaCard } from './InlineSessionQaCard.tsx';
 
@@ -57,11 +58,10 @@ export function WayfinderDecisionControls({
   domainDocReceipts?: readonly DomainDocReceipt[];
   domainDocConflict?: DomainDocConflictBlockState | null;
 }) {
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
   const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const applyPhytorySnapshot = useWorkbench((state) => state.applyPhytorySnapshot);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const notify = useWorkbench((state) => state.notify);
 
@@ -86,11 +86,34 @@ export function WayfinderDecisionControls({
     setBusy(true);
     try {
       const freshSessionId = `fresh-${item.id}-${Date.now().toString(36)}`;
-      const res = await claimWayfinderTicketApi(phytoryWorkspaceId, item.id, freshSessionId);
-      applyPhytorySnapshot(res.snapshot);
-      notify('success', `已在独立 Fresh 会话（${freshSessionId}）认领决策票 ${item.id}`);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      const expectedHolder = item.claimedBy ?? null;
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const freshItem = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          return claimWayfinderTicketApi(phytoryWorkspaceId, item.id, freshSessionId, {
+            expectedEtag: freshItem?.etag ?? item.etag,
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => {
+          const freshItem = freshSnapshot.workItems.find((w) => w.id === item.id);
+          if (!freshItem) {
+            return { retry: false, notice: `决策票 ${item.id} 已不存在，已刷新画布` };
+          }
+          if (freshItem.state !== 'open') {
+            return { retry: false, notice: `决策票 ${item.id} 状态已变为 ${freshItem.state}，无需重复认领` };
+          }
+          if ((freshItem.claimedBy ?? null) !== expectedHolder) {
+            return { retry: false, notice: `决策票 ${item.id} 已被 ${freshItem.claimedBy ?? '其他会话'} 认领，已取消重试` };
+          }
+          return { retry: true };
+        },
+      });
+      if (outcome.ok) {
+        notify('success', `已在独立 Fresh 会话（${freshSessionId}）认领决策票 ${item.id}`);
+      }
     } finally {
       setBusy(false);
     }
@@ -98,21 +121,54 @@ export function WayfinderDecisionControls({
 
   const handleDispatchResearch = async () => {
     if (!phytoryWorkspaceId || readOnly || dispatching) return;
+    const startState = useWorkbench.getState();
+    const capturedProjectId = startState.projectId;
+    const capturedEpoch = startState.bindingEpoch;
+    const expectedHolder = item.claimedBy ?? null;
     setDispatching(true);
     try {
-      const res = await dispatchWayfinderResearchApi(phytoryWorkspaceId, item.id);
-      applyPhytorySnapshot(res.snapshot);
+      const outcome = await defaultWorkspaceBindingCoordinator.runWorkItemWrite({
+        workspaceId: phytoryWorkspaceId,
+        workItemId: item.id,
+        conflictClass: 'intent',
+        execute: (ctx) => {
+          const freshItem = ctx.freshSnapshot?.workItems.find((w) => w.id === item.id);
+          return dispatchWayfinderResearchApi(phytoryWorkspaceId, item.id, undefined, {
+            expectedEtag: freshItem?.etag ?? item.etag,
+          });
+        },
+        reverifyOnConflict: (freshSnapshot) => {
+          const freshItem = freshSnapshot.workItems.find((w) => w.id === item.id);
+          if (!freshItem) {
+            return { retry: false, notice: `调研决策票 ${item.id} 已不存在，已刷新画布` };
+          }
+          if (freshItem.state !== 'open') {
+            return { retry: false, notice: `调研决策票 ${item.id} 已处于 ${freshItem.state} 状态，已同步画布` };
+          }
+          if ((freshItem.claimedBy ?? null) !== expectedHolder) {
+            return { retry: false, notice: `调研决策票 ${item.id} 已被 ${freshItem.claimedBy ?? '其他执行者'} 接管，已取消重试` };
+          }
+          return { retry: true };
+        },
+      });
+      if (!outcome.ok) return;
       notify('info', `已将「${item.title}」加入宿主 Fresh 子代理队列，完成后会自动落盘报告并回填地图`);
 
-      // Poll snapshot briefly so UI reflects auto-resolution promptly even without SSE
+      // Poll snapshot briefly so UI reflects auto-resolution promptly even without SSE;
+      // abort automatically if bindingEpoch changes.
       const wsId = phytoryWorkspaceId;
       let attempts = 0;
       const poll = async () => {
         attempts += 1;
         if (attempts > 25) return;
+        if (!defaultWorkspaceBindingCoordinator.isBindingCurrent(capturedProjectId, wsId, capturedEpoch)) return;
         try {
           const snap = await fetchPhytorySnapshot(wsId);
-          applyPhytorySnapshot(snap);
+          if (!defaultWorkspaceBindingCoordinator.isBindingCurrent(capturedProjectId, wsId, capturedEpoch)) return;
+          defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(wsId, snap, {
+            projectId: capturedProjectId,
+            bindingEpoch: capturedEpoch,
+          });
           const updated = snap.workItems.find((w) => w.id === item.id);
           if (updated && updated.state === 'resolved') return;
         } catch {
@@ -121,8 +177,6 @@ export function WayfinderDecisionControls({
         setTimeout(() => void poll(), 200);
       };
       setTimeout(() => void poll(), 180);
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
     } finally {
       setDispatching(false);
     }

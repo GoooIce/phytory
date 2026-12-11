@@ -419,12 +419,39 @@ async function mergeNonGitSliceIntoWorkspace({
   });
 }
 
+function assertOptionalExecutionEtag(item, expectedEtag) {
+  if (typeof expectedEtag !== 'string' || !expectedEtag || !item?.etag || expectedEtag === item.etag) {
+    return;
+  }
+  const err = new HostRouteError(409, '磁盘文件已被外部修改，请先处理冲突');
+  err.code = 'ETAG_CONFLICT';
+  err.details = {
+    code: 'ETAG_CONFLICT',
+    workItemId: item.id,
+    relativePath: item.relativePath,
+    expectedEtag,
+    diskEtag: item.etag,
+    diskTitle: item.title,
+    diskBody: item.body,
+    diskState: item.state,
+    diskClaimedBy: item.claimedBy ?? null,
+  };
+  throw err;
+}
+
 /**
  * Roll back a non-Git merged slice using its pre-merge backup snapshot.
  */
-export async function rollbackNonGitSliceMerge(workspaceRoot, runId, sliceId) {
+export async function rollbackNonGitSliceMerge(workspaceRoot, runId, sliceId, options = {}) {
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot);
   return withSerialLock(`nongit-merge:${workspaceReal}`, async () => {
+    if (typeof options.expectedEtag === 'string' && options.expectedEtag) {
+      const truth = await scanPhytoryTruth(workspaceReal);
+      const slice = truth.workItems.find((w) => w.id === sliceId);
+      if (slice) {
+        assertOptionalExecutionEtag(slice, options.expectedEtag);
+      }
+    }
     const backupRelParts = ['.phytory', 'runtime', 'runs', runId, 'backups', sliceId];
     const manifestPath = join(workspaceReal, ...backupRelParts, 'manifest.json');
     if (!existsSync(manifestPath)) {
@@ -1042,6 +1069,7 @@ export async function startSpecExecution(workspaceRoot, specIdOrSlug, options = 
   }
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot);
   const readiness = await inspectSpecExecutionReadiness(workspaceReal, specIdOrSlug);
+  assertOptionalExecutionEtag(readiness.spec, options.expectedEtag);
 
   if (readiness.spec.state !== 'locked') {
     throw new HostRouteError(409, `规格「${readiness.spec.title}」当前为 ${readiness.spec.state}，必须先锁定规格后才能启动 /implement-spec。`);
@@ -1143,6 +1171,7 @@ export async function startSingleSliceExecution(workspaceRoot, sliceId, options 
   if (!slice) {
     throw new HostRouteError(404, `未找到执行切片：${sliceId}`);
   }
+  assertOptionalExecutionEtag(slice, options.expectedEtag);
   const parentSpec = truth.workItems.find(
     (w) => w.kind === 'spec' && (w.id === slice.parentId || w.slug === slice.parentSlug),
   ) ?? null;
@@ -1274,6 +1303,7 @@ export async function triggerUserOnlySliceSkill(workspaceRoot, runId, sliceId, o
   if (!slice) {
     throw new HostRouteError(404, `未找到工作项切片：${sliceId}`);
   }
+  assertOptionalExecutionEtag(slice, options.expectedEtag);
 
   sliceState.dispatchMode = 'top-level-fresh';
   sliceState.manualStartReady = false;
@@ -1360,6 +1390,7 @@ export async function resolveSliceConflict(workspaceRoot, runId, sliceId, option
   if (!slice) {
     throw new HostRouteError(404, `未找到工作项切片：${sliceId}`);
   }
+  assertOptionalExecutionEtag(slice, options.expectedEtag);
 
   if (action === 'top-level-session') {
     sliceState.dispatchMode = 'top-level-fresh';
@@ -1513,6 +1544,7 @@ export async function resumePausedSlice(workspaceRoot, runId, sliceId, options =
   if (!slice) {
     throw new HostRouteError(404, `未找到工作项切片：${sliceId}`);
   }
+  assertOptionalExecutionEtag(slice, options.expectedEtag);
 
   const cwd = run.track === 'git-worktree'
     ? (sliceState.worktreePath ? join(workspaceReal, sliceState.worktreePath) : workspaceReal)
@@ -1656,6 +1688,7 @@ function buildPhytoryExecutionTransportOptions(ctx, config = {}) {
           platform: body.platform ?? platform,
           trackMode: body.trackMode ?? 'auto',
           sliceIds: body.sliceIds,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
@@ -1680,6 +1713,7 @@ function buildPhytoryExecutionTransportOptions(ctx, config = {}) {
           branchMode: body.branchMode ?? 'current',
           boundSkill: body.boundSkill,
           userConfirmed: body.userConfirmed === true,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
@@ -1699,6 +1733,7 @@ function buildPhytoryExecutionTransportOptions(ctx, config = {}) {
         const run = await triggerUserOnlySliceSkill(workspacePath, params.runId, params.sliceId, {
           ctx,
           userConfirmed: body.userConfirmed === true,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
@@ -1721,6 +1756,7 @@ function buildPhytoryExecutionTransportOptions(ctx, config = {}) {
           codeChecks: body.codeChecks,
           researchChecks: body.researchChecks,
           declaredOutputs: body.declaredOutputs,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
@@ -1739,6 +1775,7 @@ function buildPhytoryExecutionTransportOptions(ctx, config = {}) {
         const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
         const run = await resumePausedSlice(workspacePath, params.runId, params.sliceId, {
           ctx,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
           sliceExecutor: defaultExecutor,
           domainValidators,
           execFileFn,
@@ -1755,7 +1792,9 @@ function buildPhytoryExecutionTransportOptions(ctx, config = {}) {
       async handle({ params, readBody }) {
         const body = await readBody();
         const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId);
-        const result = await rollbackNonGitSliceMerge(workspacePath, params.runId, params.sliceId);
+        const result = await rollbackNonGitSliceMerge(workspacePath, params.runId, params.sliceId, {
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
+        });
         const snapshot = await hub.refreshAndBroadcast(workspaceId, workspacePath, { reclaimLeases: false });
         return { ...result, snapshot };
       },

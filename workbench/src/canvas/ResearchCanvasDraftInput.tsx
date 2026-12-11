@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import {
   inspectCanvasDraft,
   isInlineThoughtDraft,
@@ -124,7 +124,7 @@ export function ResearchCanvasDraftInput({
   );
   const selected = useWorkbench(state => state.selectedId === nodeId);
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
-  const storeReadOnly = useWorkbench(state => state.readOnly || state.presentation || state.switchingProject);
+  const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
   const readOnly = storeReadOnly || Boolean(node?.data.archived);
   const view = useBranchSendState(state => projectId ? state.views[executionKey(projectId, nodeId)] : undefined);
   const input = useRef<HTMLTextAreaElement>(null);

@@ -1,4 +1,5 @@
 import { placeCanvasNodes, updateCanvasProject, useWorkbench } from '../../store.ts';
+import { isRecordPresentationActive } from '../canvas-graph-transaction.ts';
 import { showBranchCompletion } from '../branch-notification.ts';
 import { readCanvasViewReceipts } from '../canvas-composed-view.ts';
 import { canvasDraftVersionIssue, hasWaitingBranchSource, inspectCanvasDraft, type CanvasQuestionDraft } from '../canvas-drafts.ts';
@@ -290,7 +291,7 @@ export async function executeStructuredTurnInternal(
   const executionProjectName = state.projectName ?? '未命名画布';
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || (!otherProject && state.presentation)
+  if (!draft || !state.projectId || state.source !== 'project' || state.readOnly || (!otherProject && isRecordPresentationActive(state))
     || state.switchingProject || state.projectRecovery !== null || node?.data.archived) {
     throw new Error('请在原画布中保存并选择问题草稿');
   }
@@ -548,7 +549,7 @@ function assertWritableCanvasExecutionTarget(
   options?: { allowArchived?: boolean; allowOffscreenProject?: boolean },
 ): void {
   const ctx = ports.graph.getActiveContext();
-  if (!ctx.ready || ctx.readOnly || (!options?.allowOffscreenProject && ctx.presentation)
+  if (!ctx.ready || ctx.readOnly || (!options?.allowOffscreenProject && isRecordPresentationActive(ctx))
     || ctx.switchingProject || ctx.projectRecovery !== null || ctx.source !== 'project' || !ctx.projectId) {
     throw new Error('当前画布为只读或正在切换，无法执行此操作');
   }

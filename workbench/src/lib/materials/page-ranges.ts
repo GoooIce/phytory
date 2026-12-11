@@ -1,4 +1,4 @@
-import { useWorkbench } from '../../store.ts';
+import { canWriteGraph, useWorkbench } from '../../store.ts';
 import { normalizePageRanges } from './page-ranges-format.ts';
 import type { MaterialEntry, MaterialPageRange, MaterialStructuralRange } from './types.ts';
 
@@ -23,7 +23,7 @@ export function updateNodePageRanges(
   options: { entryId?: string; maxPage?: number } = {},
 ): MaterialPageRange[] {
   const state = useWorkbench.getState();
-  if (state.readOnly || state.presentation || state.switchingProject) return [];
+  if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [nodeId] }).ok) return [];
   const node = state.nodes.find(item => item.id === nodeId);
   if (!node || node.data.archived) return [];
 

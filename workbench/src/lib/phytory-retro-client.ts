@@ -172,6 +172,21 @@ export async function listPhytoryRetrosApi(
   });
 }
 
+export async function readPhytoryRetroApi(
+  workspaceId: string,
+  slug: string,
+  options?: HostTransportOption,
+): Promise<{
+  workspaceId: string;
+  retro: RetroReport;
+}> {
+  const qs = new URLSearchParams({ workspaceId }).toString();
+  return hostRequestJson(`${PHYTORY_RETRO_API_BASE}/${encodeURIComponent(slug)}?${qs}`, {
+    fallbackErrorPrefix: RETRO_ERROR_PREFIX,
+    transport: options?.transport,
+  });
+}
+
 export async function applyPhytoryRetroApi(
   slug: string,
   payload: {
@@ -179,6 +194,7 @@ export async function applyPhytoryRetroApi(
     approvedIds: string[];
     secondaryConfirmedIds?: string[];
     authorizeGlossaryRevisionIds?: string[];
+    expectedEtag?: string;
   },
   options?: HostTransportOption,
 ): Promise<RetroApplyResponse> {

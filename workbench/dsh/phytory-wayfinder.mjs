@@ -163,6 +163,26 @@ export async function createWayfinderEffort(workspaceRoot, input) {
   return { effort, tickets }
 }
 
+function assertOptionalExpectedEtag(item, expectedEtag) {
+  if (typeof expectedEtag !== 'string' || !expectedEtag || !item?.etag || expectedEtag === item.etag) {
+    return
+  }
+  const err = new HostRouteError(409, '磁盘文件已被外部修改，请先处理冲突')
+  err.code = 'ETAG_CONFLICT'
+  err.details = {
+    code: 'ETAG_CONFLICT',
+    workItemId: item.id,
+    relativePath: item.relativePath,
+    expectedEtag,
+    diskEtag: item.etag,
+    diskTitle: item.title,
+    diskBody: item.body,
+    diskState: item.state,
+    diskClaimedBy: item.claimedBy ?? null,
+  }
+  throw err
+}
+
 /**
  * Atomically graduate one Fog item (`Not yet specified`) into a numbered Decision Ticket
  * under `.phytory/work/efforts/<slug>/issues/01-<slug>.md` and remove it from `map.md`.
@@ -172,6 +192,9 @@ export async function graduateFogItem(workspaceRoot, input) {
     ? input.effortId.trim()
     : (typeof input?.effortSlug === 'string' ? input.effortSlug.trim() : '')
   const fogItemId = typeof input?.fogItemId === 'string' ? input.fogItemId.trim() : ''
+  const expectedEtag = typeof input?.expectedEtag === 'string' && input.expectedEtag.trim()
+    ? input.expectedEtag.trim()
+    : undefined
   if (!effortRef || !fogItemId) {
     throw new HostRouteError(400, '迷雾毕业需要提供 effortId 和 fogItemId')
   }
@@ -183,6 +206,7 @@ export async function graduateFogItem(workspaceRoot, input) {
     if (!effort) {
       throw new HostRouteError(404, `未找到对应的探索地图：${effortRef}`)
     }
+    assertOptionalExpectedEtag(effort, expectedEtag)
     const fogList = Array.isArray(effort.fogItems) ? [...effort.fogItems] : []
     const targetIdx = fogList.findIndex(item => item.id === fogItemId)
     if (targetIdx < 0) {
@@ -216,6 +240,7 @@ export async function graduateFogItem(workspaceRoot, input) {
       outOfScopeItems: effort.outOfScopeItems ?? [],
     })
     const updatedEffort = await updateWorkItem(workspaceReal, effort.id, {
+      ...(expectedEtag ? { expectedEtag } : {}),
       fogItems: fogList,
       body: nextBody,
     })
@@ -232,6 +257,9 @@ export async function moveFogItemToOutOfScope(workspaceRoot, input) {
     ? input.effortId.trim()
     : (typeof input?.effortSlug === 'string' ? input.effortSlug.trim() : '')
   const fogItemId = typeof input?.fogItemId === 'string' ? input.fogItemId.trim() : ''
+  const expectedEtag = typeof input?.expectedEtag === 'string' && input.expectedEtag.trim()
+    ? input.expectedEtag.trim()
+    : undefined
   if (!effortRef || !fogItemId) {
     throw new HostRouteError(400, '划入超出范围需要提供 effortId 和 fogItemId')
   }
@@ -243,6 +271,7 @@ export async function moveFogItemToOutOfScope(workspaceRoot, input) {
     if (!effort) {
       throw new HostRouteError(404, `未找到对应的探索地图：${effortRef}`)
     }
+    assertOptionalExpectedEtag(effort, expectedEtag)
     const fogList = Array.isArray(effort.fogItems) ? [...effort.fogItems] : []
     const targetIdx = fogList.findIndex(item => item.id === fogItemId)
     if (targetIdx < 0) {
@@ -262,6 +291,7 @@ export async function moveFogItemToOutOfScope(workspaceRoot, input) {
       outOfScopeItems: oosList,
     })
     const updatedEffort = await updateWorkItem(workspaceReal, effort.id, {
+      ...(expectedEtag ? { expectedEtag } : {}),
       fogItems: fogList,
       outOfScopeItems: oosList,
       body: nextBody,
@@ -274,7 +304,7 @@ export async function moveFogItemToOutOfScope(workspaceRoot, input) {
  * Enforce strict "1 ticket = 1 Fresh top-level session" claim discipline for
  * `grilling`, `prototype`, and HITL `task` decision tickets, persisting `claimed_by`.
  */
-export async function claimDecisionTicketForFreshSession(workspaceRoot, { workItemId, sessionId }) {
+export async function claimDecisionTicketForFreshSession(workspaceRoot, { workItemId, sessionId, expectedEtag }) {
   if (!WORK_ITEM_ID_RE.test(String(workItemId ?? ''))) {
     throw new HostRouteError(400, '无效的决策票 ID')
   }
@@ -290,6 +320,7 @@ export async function claimDecisionTicketForFreshSession(workspaceRoot, { workIt
     if (!ticket || ticket.kind !== 'decision') {
       throw new HostRouteError(404, `未找到决策票：${workItemId}`)
     }
+    assertOptionalExpectedEtag(ticket, expectedEtag)
     if (ticket.state !== 'open') {
       throw new HostRouteError(409, `决策票 ${workItemId} 当前状态为 ${ticket.state}，不能重复认领`)
     }
@@ -327,6 +358,7 @@ export async function claimDecisionTicketForFreshSession(workspaceRoot, { workIt
     }
 
     const updated = await updateWorkItem(workspaceReal, ticket.id, {
+      ...(expectedEtag ? { expectedEtag } : {}),
       claimedBy: claimTag,
     })
     return { ticket: updated }
@@ -457,7 +489,7 @@ function buildPhytoryWayfinderRuntime(ctx, config = {}) {
     }
   })
 
-  const prepareResearchTicketDispatch = async (workspaceId, workspaceReal, workItemId, extraPrompt = '', preloadedTicket = null) => {
+  const prepareResearchTicketDispatch = async (workspaceId, workspaceReal, workItemId, extraPrompt = '', preloadedTicket = null, expectedEtag = undefined) => {
     let ticket = preloadedTicket
     if (!ticket) {
       const truth = await scanPhytoryTruth(workspaceReal)
@@ -466,6 +498,7 @@ function buildPhytoryWayfinderRuntime(ctx, config = {}) {
     if (!ticket || ticket.kind !== 'decision') {
       throw new HostRouteError(404, `未找到决策票：${workItemId}`)
     }
+    assertOptionalExpectedEtag(ticket, expectedEtag)
     const decisionType = ticket.decisionType ?? 'grilling'
     const executionMode = resolveDecisionExecutionMode(decisionType, ticket.executionMode)
     if (!canDispatchDecisionViaSubagent(decisionType, executionMode)) {
@@ -488,6 +521,11 @@ function buildPhytoryWayfinderRuntime(ctx, config = {}) {
     ].filter(Boolean).join('\n')
 
     const jobId = `wf-${ticket.id}-${Date.now().toString(36)}`
+    await updateWorkItem(workspaceReal, ticket.id, {
+      ...(expectedEtag ? { expectedEtag } : {}),
+      claimedBy: `subagent:${jobId}`,
+    })
+
     trackedJobs.set(jobId, {
       jobId,
       workItemId: ticket.id,
@@ -499,10 +537,6 @@ function buildPhytoryWayfinderRuntime(ctx, config = {}) {
       finalized: false,
       researchPath: null,
       error: null,
-    })
-
-    await updateWorkItem(workspaceReal, ticket.id, {
-      claimedBy: `subagent:${jobId}`,
     })
 
     return {
@@ -525,8 +559,8 @@ function buildPhytoryWayfinderRuntime(ctx, config = {}) {
     }
   }
 
-  const dispatchResearchTicket = async (workspaceId, workspaceReal, workItemId, extraPrompt = '') => {
-    const prepared = await prepareResearchTicketDispatch(workspaceId, workspaceReal, workItemId, extraPrompt)
+  const dispatchResearchTicket = async (workspaceId, workspaceReal, workItemId, extraPrompt = '', expectedEtag = undefined) => {
+    const prepared = await prepareResearchTicketDispatch(workspaceId, workspaceReal, workItemId, extraPrompt, null, expectedEtag)
     const job = coordinator.enqueue(prepared.enqueueInput)
     return { job, ticketId: prepared.ticketId }
   }
@@ -609,6 +643,7 @@ function buildPhytoryWayfinderRuntime(ctx, config = {}) {
         const result = await claimDecisionTicketForFreshSession(workspaceReal, {
           workItemId: params.id,
           sessionId: body.sessionId,
+          ...(typeof body.expectedEtag === 'string' && body.expectedEtag ? { expectedEtag: body.expectedEtag } : {}),
         })
         const snapshot = await hub.refreshAndBroadcast(workspaceId, workspaceReal, { reclaimLeases: false })
         return { ...result, snapshot }
@@ -622,7 +657,13 @@ function buildPhytoryWayfinderRuntime(ctx, config = {}) {
         const body = await readBody()
         const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(body.workspaceId)
         const { workspaceReal } = await assertSafeWorkspacePath(workspacePath)
-        const dispatched = await dispatchResearchTicket(workspaceId, workspaceReal, params.id, body.prompt)
+        const dispatched = await dispatchResearchTicket(
+          workspaceId,
+          workspaceReal,
+          params.id,
+          body.prompt,
+          typeof body.expectedEtag === 'string' && body.expectedEtag ? body.expectedEtag : undefined,
+        )
         const snapshot = await hub.refreshAndBroadcast(workspaceId, workspaceReal, { reclaimLeases: false })
         return hostJsonResponse({ ...dispatched, stats: coordinator.stats(), snapshot }, 202)
       },

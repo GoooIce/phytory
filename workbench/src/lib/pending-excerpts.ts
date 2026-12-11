@@ -1,5 +1,7 @@
 import { del, get, keys, set, type UseStore } from 'idb-keyval';
-import { useWorkbench } from '../store.ts';
+import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
+import type { DiskWriteCommitTarget } from './workspace-binding-coordinator.ts';
 import { defaultMaterialsHost } from './host-bridge.ts';
 import { pendingExcerptsStore } from './local-material-storage.ts';
 import type { MaterialsHost } from './materials/host.ts';
@@ -155,31 +157,37 @@ export function buildPendingRecordFromNode(
 export function patchExcerptNodePersistence(
   nodeId: string,
   patch: { persistedPath?: string; workspaceId?: string; persistenceStatus: 'persisted' | 'unbound' | 'pending' },
+  options?: { projectId?: string },
 ): void {
-  const state = useWorkbench.getState();
-  const target = state.nodes.find(item => item.id === nodeId);
-  if (
-    state.readOnly
-    || state.presentation
-    || state.switchingProject
-    || !target
-    || target.data.archived
-    || !target.data.researchExcerpt
-    || typeof target.data.researchExcerpt !== 'object'
-  ) {
-    return;
-  }
-  const nextExcerpt = {
-    ...(target.data.researchExcerpt as Record<string, unknown>),
-    ...(patch.persistedPath ? { persistedPath: patch.persistedPath } : {}),
-    ...(patch.workspaceId ? { workspaceId: patch.workspaceId } : {}),
-    persistenceStatus: patch.persistenceStatus,
-  };
-  useWorkbench.setState({
-    nodes: state.nodes.map(item => (item.id === nodeId ? { ...item, data: { ...item.data, researchExcerpt: nextExcerpt } } : item)),
-    revision: state.revision + 1,
-    dirty: true,
-  });
+  useWorkbench.getState().transactGraph(
+    'graph-edit',
+    {
+      ...(options?.projectId ? { projectId: options.projectId } : {}),
+      targetNodeIds: [nodeId],
+    },
+    (state) => {
+      const target = state.nodes.find(item => item.id === nodeId);
+      if (
+        !target
+        || target.data.archived
+        || !target.data.researchExcerpt
+        || typeof target.data.researchExcerpt !== 'object'
+      ) {
+        return null;
+      }
+      const nextExcerpt = {
+        ...(target.data.researchExcerpt as Record<string, unknown>),
+        ...(patch.persistedPath ? { persistedPath: patch.persistedPath } : {}),
+        ...(patch.workspaceId ? { workspaceId: patch.workspaceId } : {}),
+        persistenceStatus: patch.persistenceStatus,
+      };
+      return {
+        nodes: state.nodes.map(item => (item.id === nodeId ? { ...item, data: { ...item.data, researchExcerpt: nextExcerpt } } : item)),
+        bumpRevision: true,
+        markDirty: true,
+      };
+    },
+  );
 }
 
 export async function flushPendingExcerptsForProject(
@@ -189,6 +197,8 @@ export async function flushPendingExcerptsForProject(
     store?: UseStore;
     host?: MaterialsHost;
     nodes?: WorkbenchNode[];
+    shouldContinue?: () => boolean;
+    commitPatch?: (target: DiskWriteCommitTarget) => Promise<void> | void;
   } = {},
 ): Promise<Map<string, string>> {
   const store = options.store ?? pendingExcerptsStore;
@@ -196,13 +206,16 @@ export async function flushPendingExcerptsForProject(
   const flushed = new Map<string, string>();
   if (!projectId || !workspaceId) return flushed;
   const initialState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
-  if (initialState && (initialState.readOnly || initialState.presentation || initialState.switchingProject)) {
+  if (options.shouldContinue) {
+    if (!options.shouldContinue()) return flushed;
+  } else if (initialState && !canWriteGraph(initialState, 'graph-edit').ok) {
     return flushed;
   }
 
   const queued = await listPendingExcerpts(projectId, store, options.host).catch(() => [] as PendingExcerptRecord[]);
   const byId = new Map<string, PendingExcerptRecord>(queued.map(item => [item.excerptId, item]));
   const graphNodes = options.nodes ?? initialState?.nodes ?? [];
+  const nodeById = new Map(graphNodes.map(node => [node.id, node]));
   for (const node of graphNodes) {
     if (node.data.archived) continue;
     const excerpt = node.data.researchExcerpt as Record<string, unknown> | undefined;
@@ -216,7 +229,9 @@ export async function flushPendingExcerptsForProject(
 
   for (const record of byId.values()) {
     const currentState = typeof useWorkbench?.getState === 'function' ? useWorkbench.getState() : null;
-    if (currentState && (currentState.readOnly || currentState.presentation || currentState.switchingProject)) {
+    if (options.shouldContinue) {
+      if (!options.shouldContinue()) break;
+    } else if (currentState && !canWriteGraph(currentState, 'graph-edit').ok) {
       break;
     }
     if (
@@ -229,12 +244,43 @@ export async function flushPendingExcerptsForProject(
     if (res.ok) {
       flushed.set(record.excerptId, res.relativePath);
       await removePendingExcerpt(record.excerptId, store, options.host).catch(() => {});
-      if (typeof useWorkbench?.getState === 'function') {
-        patchExcerptNodePersistence(record.excerptId, {
-          persistedPath: res.relativePath,
-          workspaceId,
-          persistenceStatus: 'persisted',
+      const baseNode = (typeof useWorkbench?.getState === 'function'
+        ? useWorkbench.getState().nodes.find(n => n.id === record.excerptId)
+        : undefined) ?? nodeById.get(record.excerptId);
+      const baseExcerpt = (baseNode?.data.researchExcerpt && typeof baseNode.data.researchExcerpt === 'object')
+        ? (baseNode.data.researchExcerpt as Record<string, unknown>)
+        : record.provenance;
+      const nextExcerpt = {
+        ...baseExcerpt,
+        persistedPath: res.relativePath,
+        workspaceId,
+        persistenceStatus: 'persisted' as const,
+      };
+      if (options.commitPatch) {
+        await options.commitPatch({
+          projectId,
+          nodeId: record.excerptId,
+          patch: { researchExcerpt: nextExcerpt },
         });
+      } else if (typeof useWorkbench?.getState === 'function') {
+        const latest = useWorkbench.getState();
+        if (options.nodes !== undefined || latest.projectId === projectId) {
+          patchExcerptNodePersistence(
+            record.excerptId,
+            {
+              persistedPath: res.relativePath,
+              workspaceId,
+              persistenceStatus: 'persisted',
+            },
+            options.nodes !== undefined ? undefined : { projectId },
+          );
+        } else {
+          await defaultWorkspaceBindingCoordinator.commitDiskWriteBack({
+            projectId,
+            nodeId: record.excerptId,
+            patch: { researchExcerpt: nextExcerpt },
+          });
+        }
       }
     }
   }

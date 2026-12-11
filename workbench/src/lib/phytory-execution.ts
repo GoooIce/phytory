@@ -54,6 +54,7 @@ export interface ExecutionRollbackResponse {
 export interface StartSpecExecutionOptions {
   trackMode?: ExecutionTrackMode;
   sliceIds?: string[];
+  expectedEtag?: string;
 }
 
 export interface StartSingleSliceExecutionOptions {
@@ -61,6 +62,11 @@ export interface StartSingleSliceExecutionOptions {
   branchMode?: SingleSliceBranchMode;
   boundSkill?: string;
   userConfirmed?: boolean;
+  expectedEtag?: string;
+}
+
+export interface SliceExecutionMutationOptions {
+  expectedEtag?: string;
 }
 
 export interface RefreshWorkspaceRunsOptions {
@@ -144,22 +150,26 @@ export interface PhytoryExecutionStoreState {
     workspaceId: string,
     runId: string,
     sliceId: string,
+    options?: SliceExecutionMutationOptions,
   ) => Promise<ExecutionMutationResponse>;
   resolveSliceConflict: (
     workspaceId: string,
     runId: string,
     sliceId: string,
     action: ConflictResolutionAction,
+    options?: SliceExecutionMutationOptions,
   ) => Promise<ExecutionMutationResponse>;
   resumePausedSlice: (
     workspaceId: string,
     runId: string,
     sliceId: string,
+    options?: SliceExecutionMutationOptions,
   ) => Promise<ExecutionMutationResponse>;
   rollbackNonGitSlice: (
     workspaceId: string,
     runId: string,
     sliceId: string,
+    options?: SliceExecutionMutationOptions,
   ) => Promise<ExecutionRollbackResponse>;
   cleanupExecutionRun: (
     workspaceId: string,
@@ -334,38 +344,38 @@ export function createPhytoryExecutionStore(
         );
       },
 
-      triggerUserOnlySkill(workspaceId, runId, sliceId) {
+      triggerUserOnlySkill(workspaceId, runId, sliceId, options) {
         return runMutation(
           workspaceId,
           `/runs/${encodeURIComponent(runId)}/slices/${encodeURIComponent(sliceId)}/trigger-user-skill`,
-          { workspaceId, userConfirmed: true },
+          { workspaceId, userConfirmed: true, ...(options?.expectedEtag ? { expectedEtag: options.expectedEtag } : {}) },
         );
       },
 
-      resolveSliceConflict(workspaceId, runId, sliceId, action) {
+      resolveSliceConflict(workspaceId, runId, sliceId, action, options) {
         return runMutation(
           workspaceId,
           `/runs/${encodeURIComponent(runId)}/slices/${encodeURIComponent(sliceId)}/resolve-conflict`,
-          { workspaceId, action },
+          { workspaceId, action, ...(options?.expectedEtag ? { expectedEtag: options.expectedEtag } : {}) },
         );
       },
 
-      resumePausedSlice(workspaceId, runId, sliceId) {
+      resumePausedSlice(workspaceId, runId, sliceId, options) {
         return runMutation(
           workspaceId,
           `/runs/${encodeURIComponent(runId)}/slices/${encodeURIComponent(sliceId)}/resume`,
-          { workspaceId },
+          { workspaceId, ...(options?.expectedEtag ? { expectedEtag: options.expectedEtag } : {}) },
         );
       },
 
-      async rollbackNonGitSlice(workspaceId, runId, sliceId) {
+      async rollbackNonGitSlice(workspaceId, runId, sliceId, options) {
         set({ error: null });
         try {
           const res = await transport.requestJson<ExecutionRollbackResponse>(
             `${EXECUTION_API_BASE}/runs/${encodeURIComponent(runId)}/slices/${encodeURIComponent(sliceId)}/rollback`,
             {
               method: 'POST',
-              json: { workspaceId },
+              json: { workspaceId, ...(options?.expectedEtag ? { expectedEtag: options.expectedEtag } : {}) },
               fallbackErrorPrefix: EXECUTION_ERROR_PREFIX,
             },
           );

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { scrollWithinCanvasReader } from './reading-scroll.ts';
 import { useShallow } from 'zustand/react/shallow';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { executionKey, useCanvasExecutions, type CanvasExecutionView } from '../lib/canvas-turn/index.ts';
 import {
   CONDITION_LABEL,
@@ -35,7 +35,8 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
   const restoredRecovery = useRef<string | null>(null);
   const quotedMaterial = useRef<VerificationQuotedMaterial | null>(null);
   const canvas = useWorkbench(useShallow(state => ({ projectId: state.projectId, source: state.source, nodes: state.nodes,
-    readOnly: state.readOnly, presentation: state.presentation, switchingProject: state.switchingProject,
+    readOnly: state.readOnly, recordPresentation: state.recordPresentation, switchingProject: state.switchingProject,
+    projectRecovery: state.projectRecovery, tutorialActive: state.tutorialActive,
     selectedId: state.selectedIds.length === 1 ? state.selectedId : null, focus: state.focusRequest })));
   const views = useCanvasExecutions(state => state.views);
   const visit = canvas.focus?.verificationVisit;
@@ -95,8 +96,7 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
   </p>;
   if (!source) return null;
   const { origin } = source;
-  const canMutate = !canvas.readOnly && !canvas.presentation && !canvas.switchingProject
-    && !canvas.nodes.find(item => item.id === origin.nodeId)?.data.archived;
+  const canMutate = canWriteGraph(canvas, 'graph-edit', { targetNodeIds: [origin.nodeId] }).ok;
   const branch = evaluateVerificationBranch({
     source,
     pairNodeId,
@@ -207,9 +207,9 @@ export function ResearchVerificationBranch({ view, context, onPrepareRevision, p
       const fields = event.currentTarget.form ? new FormData(event.currentTarget.form) : null;
       const latestCanvas = useWorkbench.getState();
       if (!isVerificationCondition(condition) || !fields || fields.get('pair') !== selectedPair.nodeId
-        || fields.get('condition') !== condition || fields.get('gap') !== gap || latestCanvas.readOnly || latestCanvas.presentation || latestCanvas.switchingProject
-        || Boolean(latestCanvas.nodes.find(item => item.id === origin.nodeId)?.data.archived)
-        || latestCanvas.projectId !== origin.projectId || latestCanvas.selectedId !== origin.nodeId) {
+        || fields.get('condition') !== condition || fields.get('gap') !== gap
+        || !canWriteGraph(latestCanvas, 'graph-edit', { expect: { projectId: origin.projectId }, targetNodeIds: [origin.nodeId] }).ok
+        || latestCanvas.selectedId !== origin.nodeId) {
         setError('画布或当前选择已变化，请重新选择补写来源。'); return;
       }
       const target: VerificationPredictionRequest = { src: selectedPair.src, dst: selectedPair.dst,

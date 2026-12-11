@@ -1,4 +1,4 @@
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import { defaultMaterialsHost, type WorkspaceTreeEntry } from './host-bridge.ts';
 import type { MaterialsHost } from './materials/host.ts';
 import { formatDshFileMention } from './materials/mention.ts';
@@ -329,16 +329,7 @@ export async function pinWorkspaceMentionToCanvas(
     return { status: 'failed' };
   }
   const state = useWorkbench.getState();
-  if (
-    !state.ready
-    || state.source !== 'project'
-    || !state.projectId
-    || state.projectId !== projectId
-    || state.readOnly
-    || state.presentation
-    || state.switchingProject
-    || state.projectRecovery !== null
-  ) {
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true, expect: { projectId } }).ok) {
     return { status: 'failed' };
   }
   const existing = findMountedWorkspacePathNode(state.nodes, target.path);

@@ -14,7 +14,7 @@ import {
   relocateWorkspaceReferencePath,
 } from '../lib/materials/workspace-reference.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 
 export interface WorkspacePathRelocatePickerProps {
   node: WorkbenchNode;
@@ -42,7 +42,7 @@ export function WorkspacePathRelocatePicker({
 }: WorkspacePathRelocatePickerProps) {
   const notify = useWorkbench((state) => state.notify);
   const openWorkspaceInitPrompt = useWorkbench((state) => state.openWorkspaceInitPrompt);
-  const storeBlocked = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const storeNodeArchived = useWorkbench((state) => Boolean(state.nodes.find((item) => item.id === node.id)?.data.archived));
   const effectiveReadOnly = Boolean(readOnly || storeBlocked || node.data.archived || storeNodeArchived);
   const desc = resolveSourceTargetDescriptor({ node, workspaceId });
@@ -107,7 +107,7 @@ export function WorkspacePathRelocatePicker({
   const commitPath = useCallback(async (targetPath: string) => {
     const live = useWorkbench.getState();
     const liveArchived = Boolean(live.nodes.find((item) => item.id === node.id)?.data.archived);
-    if (effectiveReadOnly || live.readOnly || live.presentation || live.switchingProject || liveArchived || saving) return;
+    if (effectiveReadOnly || !canWriteGraph(live, 'graph-edit').ok || liveArchived || saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -128,7 +128,7 @@ export function WorkspacePathRelocatePicker({
   const handleRecheckOriginal = useCallback(async () => {
     const live = useWorkbench.getState();
     const liveArchived = Boolean(live.nodes.find((item) => item.id === node.id)?.data.archived);
-    if (effectiveReadOnly || live.readOnly || live.presentation || live.switchingProject || liveArchived
+    if (effectiveReadOnly || !canWriteGraph(live, 'graph-edit').ok || liveArchived
       || !projectId || !workspaceId || !node.data.workspacePath || checking) return;
     setChecking(true);
     setError(null);
@@ -153,7 +153,7 @@ export function WorkspacePathRelocatePicker({
   const handleReplaceFile = async (file: File) => {
     const live = useWorkbench.getState();
     const liveArchived = Boolean(live.nodes.find((item) => item.id === node.id)?.data.archived);
-    if (!projectId || effectiveReadOnly || live.readOnly || live.presentation || live.switchingProject || liveArchived || replacing) return;
+    if (!projectId || effectiveReadOnly || !canWriteGraph(live, 'graph-edit').ok || liveArchived || replacing) return;
     setReplacing(true);
     setError(null);
     try {
@@ -371,9 +371,9 @@ export function WorkspacePathRelocateDialog({
 }: WorkspacePathRelocateDialogProps) {
   const relocateNodeId = useWorkbench((state) => state.relocateSourceNodeId);
   const closeSourceRelocateDialog = useWorkbench((state) => state.closeSourceRelocateDialog);
-  const readOnly = useWorkbench((state) => state.readOnly || state.presentation || state.switchingProject);
+  const readOnly = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
   const projectId = useWorkbench((state) => (
-    state.source === 'project' && !state.readOnly && !state.presentation && !state.switchingProject
+    canWriteGraph(state, 'graph-edit', { requireProject: true }).ok
       ? state.projectId
       : null
   ));
