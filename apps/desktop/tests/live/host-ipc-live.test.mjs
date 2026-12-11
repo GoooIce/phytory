@@ -1,33 +1,26 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import {
+  locateDshNodeModules,
+  locateElectronBinary,
+} from '../../../../packages/workbench-protocols/src/host-runtime-env.mjs';
 import { createDesktopEngineSession } from '../../src/desktop-engine-session.mjs';
-import { locateDshNodeModules } from '../../src/host-supervisor.mjs';
 import { makeAesCryptoAdapter } from '../test-helpers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '../..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
 
-function locateElectronBinary() {
-  if (typeof process.env.PHYTORY_ELECTRON_BIN === 'string' && existsSync(process.env.PHYTORY_ELECTRON_BIN)) {
-    return process.env.PHYTORY_ELECTRON_BIN;
-  }
-  const macApp = join(APP_ROOT, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
-  if (existsSync(macApp)) return macApp;
-  const winExe = join(APP_ROOT, 'node_modules/electron/dist/electron.exe');
-  if (existsSync(winExe)) return winExe;
-  const linuxBin = join(APP_ROOT, 'node_modules/electron/dist/electron');
-  if (existsSync(linuxBin)) return linuxBin;
-  return null;
-}
-
-const electronBin = locateElectronBinary();
-const dshNodeModulesDir = locateDshNodeModules({ homeDir: homedir() });
+const electronBin = locateElectronBinary({ appRoot: APP_ROOT, repoRoot: REPO_ROOT });
+const dshNodeModulesDir = locateDshNodeModules({
+  repoRoot: REPO_ROOT,
+  homeDir: homedir(),
+  includeNpxCache: true,
+});
 
 test(
   'Electron 44 ELECTRON_RUN_AS_NODE host boots isolated PHYTORY_DATA_DIR via DesktopEngineSession with vault IPC & routes',

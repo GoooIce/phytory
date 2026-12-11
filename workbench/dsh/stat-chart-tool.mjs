@@ -4,7 +4,6 @@
  * payloads + reproducible scripts (ADR 0036).
  */
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -12,6 +11,10 @@ import {
   ANALYSIS_CHART_SCHEMA_VERSION,
   validateAnalysisChartPayload,
 } from '../../packages/workbench-protocols/src/analysis-chart-contract.mjs'
+import {
+  PYTHON_READONLY_WORKER_FLAGS,
+  resolveManagedPythonBin,
+} from '../../packages/workbench-protocols/src/host-runtime-env.mjs'
 import { buildSanitizedPythonEnv, getSharedActiveTasksRegistry } from './active-tasks-registry.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -30,20 +33,14 @@ const CHART_FAMILIES = [
   'nomogram',
 ]
 
-function resolvePythonBin(options = {}) {
-  if (typeof options.pythonBin === 'string' && options.pythonBin.trim()) {
-    return options.pythonBin.trim()
-  }
-  if (typeof process.env.PHYTORY_PYTHON_BIN === 'string' && process.env.PHYTORY_PYTHON_BIN.trim()) {
-    return process.env.PHYTORY_PYTHON_BIN.trim()
-  }
-  const venvPy = resolve(REPO_ROOT, '.venv', 'bin', 'python')
-  return existsSync(venvPy) ? venvPy : 'python3'
-}
-
 export function buildStatChartTool(options = {}) {
-  const pythonBin = resolvePythonBin(options)
-  const pythonArgs = Array.isArray(options.pythonArgs) ? [...options.pythonArgs] : ['-E', '-s']
+  const pythonBin = resolveManagedPythonBin({
+    explicitBin: options.pythonBin,
+    repoRoot: REPO_ROOT,
+  })
+  const pythonArgs = Array.isArray(options.pythonArgs)
+    ? [...options.pythonArgs]
+    : [...PYTHON_READONLY_WORKER_FLAGS]
   const cwd = options.cwd ?? REPO_ROOT
   const execFileFn = typeof options.execFileFn === 'function' ? options.execFileFn : execFileAsync
 
