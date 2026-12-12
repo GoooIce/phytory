@@ -221,7 +221,6 @@ const ssrHarnessPromise = (async () => {
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
-      import { WorkbenchCopilotProvider } from './copilotkit-bridge.tsx';
       import { emptyHistory } from './history.ts';
       import { replayNodeViewInSessionMode } from './session-canvas-handoff.ts';
       import { useSessionStageStore } from './session-stage-store.ts';
@@ -323,13 +322,7 @@ const ssrHarnessPromise = (async () => {
             stageContextPreviewOpen: true,
           });
           const archetypeASessionHtml = withStoreSync(() =>
-            renderToStaticMarkup(
-              React.createElement(
-                WorkbenchCopilotProvider,
-                null,
-                React.createElement(SessionModeRoute),
-              ),
-            ),
+            renderToStaticMarkup(React.createElement(SessionModeRoute)),
           );
           sessionTurnRegistry.reset();
 
@@ -342,23 +335,19 @@ const ssrHarnessPromise = (async () => {
           const archetypeACanvasCardHtml = withStoreSync(() =>
             renderToStaticMarkup(
               React.createElement(
-                WorkbenchCopilotProvider,
+                ReactFlowProvider,
                 null,
-                React.createElement(
-                  ReactFlowProvider,
-                  null,
-                  React.createElement(CanvasComposedViewCard, {
-                    id: input.archetypeACanvasNode.id,
-                    data: input.archetypeACanvasNode.data,
-                    selected: true,
-                    dragging: false,
-                    type: 'workbench',
-                    zIndex: 1,
-                    isConnectable: true,
-                    positionAbsoluteX: 0,
-                    positionAbsoluteY: 0,
-                  }),
-                ),
+                React.createElement(CanvasComposedViewCard, {
+                  id: input.archetypeACanvasNode.id,
+                  data: input.archetypeACanvasNode.data,
+                  selected: true,
+                  dragging: false,
+                  type: 'workbench',
+                  zIndex: 1,
+                  isConnectable: true,
+                  positionAbsoluteX: 0,
+                  positionAbsoluteY: 0,
+                }),
               ),
             ),
           );
@@ -366,16 +355,12 @@ const ssrHarnessPromise = (async () => {
           const archetypeACanvasDrawerDiffHtml = withStoreSync(() =>
             renderToStaticMarkup(
               React.createElement(
-                WorkbenchCopilotProvider,
+                ReactFlowProvider,
                 null,
-                React.createElement(
-                  ReactFlowProvider,
-                  null,
-                  React.createElement(CanvasRightDrawer, {
-                    node: input.archetypeACanvasNode,
-                    onClose: () => {},
-                  }),
-                ),
+                React.createElement(CanvasRightDrawer, {
+                  node: input.archetypeACanvasNode,
+                  onClose: () => {},
+                }),
               ),
             ),
           );
@@ -383,13 +368,7 @@ const ssrHarnessPromise = (async () => {
           // View Replay -> index_changed non-blocking banner
           await replayNodeViewInSessionMode(input.archetypeACanvasNode.id, { refresh: false });
           const archetypeAReplayIndexChangedHtml = withStoreSync(() =>
-            renderToStaticMarkup(
-              React.createElement(
-                WorkbenchCopilotProvider,
-                null,
-                React.createElement(SessionModeRoute),
-              ),
-            ),
+            renderToStaticMarkup(React.createElement(SessionModeRoute)),
           );
 
           // View Replay -> degraded partial restore banner (removed filter key + removed preset)
@@ -402,13 +381,7 @@ const ssrHarnessPromise = (async () => {
           useWorkbench.setState({ route: 'canvas' });
           await replayNodeViewInSessionMode(input.archetypeACanvasNode.id, { refresh: false });
           const archetypeAReplayDegradedHtml = withStoreSync(() =>
-            renderToStaticMarkup(
-              React.createElement(
-                WorkbenchCopilotProvider,
-                null,
-                React.createElement(SessionModeRoute),
-              ),
-            ),
+            renderToStaticMarkup(React.createElement(SessionModeRoute)),
           );
 
           // Archetype B hybrid stage SSR (sidecar degraded + base preset ready + isolated micro-panel ready)
@@ -429,13 +402,7 @@ const ssrHarnessPromise = (async () => {
             stageContextPreviewOpen: true,
           });
           const archetypeBSessionHtml = withStoreSync(() =>
-            renderToStaticMarkup(
-              React.createElement(
-                WorkbenchCopilotProvider,
-                null,
-                React.createElement(SessionModeRoute),
-              ),
-            ),
+            renderToStaticMarkup(React.createElement(SessionModeRoute)),
           );
           sessionTurnRegistry.reset();
 

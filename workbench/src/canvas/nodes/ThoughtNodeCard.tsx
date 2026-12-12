@@ -51,7 +51,11 @@ import {
   subscribeLiveSessionQaState,
   syncDshTurnFromSession,
 } from '../../lib/canvas-turn/index.ts';
-import { SafeMarkdownView, type MarkdownCitationContext } from '../materials/SafeMarkdownView.tsx';
+import {
+  hasPhytoryUiFence,
+  SafeMarkdownView,
+  type MarkdownCitationContext,
+} from '../materials/SafeMarkdownView.tsx';
 import { CompactCitationResponse, navigateInlineCitation } from '../InlineCitationText.tsx';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
@@ -1074,6 +1078,26 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   </div>
                 );
               })() : null}
+              {data.dshTurnState !== 'running' && data.response && hasPhytoryUiFence(data.response) ? (
+                <button
+                  type="button"
+                  className="wb-gen-thought-chip nodrag nopan"
+                  data-thought-phytory-ui-chip={id}
+                  data-gen-thought-chip=""
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openFullContentDrawer();
+                  }}
+                >
+                  <span>
+                    {locale === 'en'
+                      ? 'Generative Exploration Block · Open details to interact'
+                      : '生成式探索块 · 在详情中交互查看'}
+                  </span>
+                </button>
+              ) : null}
               {mcpReadReceipts.length > 0 ? (
                 <details
                   className="wb-card-receipt-strip nodrag nopan"
@@ -1629,7 +1653,25 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
           ) : null}
           {data.response ? (
             <div className="wb-drawer-markdown" data-fullscreen-markdown-response="">
-              <SafeMarkdownView text={data.response} citationContext={answerCitationContext} />
+              <SafeMarkdownView
+                text={data.response}
+                citationContext={answerCitationContext}
+                generativeUi={{
+                  mode: 'interactive',
+                  isStreaming: data.dshTurnState === 'running',
+                  readOnly: !canMutate,
+                  onIntent: (intent) => {
+                    if (intent.type === 'prefill_followup' && canMutate) {
+                      try {
+                        openBranchDraft(id, { initialGoal: intent.prompt });
+                        setFullscreen(false);
+                      } catch (err) {
+                        notify('error', err instanceof Error ? err.message : String(err));
+                      }
+                    }
+                  },
+                }}
+              />
             </div>
           ) : null}
           <DraftPerspectiveForkBar nodeId={id} data={data} variant="drawer" readOnly={!canMutate} />

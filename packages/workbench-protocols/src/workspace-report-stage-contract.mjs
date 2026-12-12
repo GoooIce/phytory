@@ -92,6 +92,7 @@ export {
   validateStageBlock,
   validateVariableDictionaryBlockPayload,
 } from './report-stage/blocks-and-cards.mjs';
+export { validateGenerativeLayoutPayload } from './phytory-ui-contract.mjs';
 
 export {
   validateCanvasReplayContext,

@@ -111,7 +111,7 @@ export function buildStageActionTool({ getRegisteredPackActions } = {}) {
         subtitle: { type: 'string', description: 'Optional subtitle when emitting a composed report.' },
         blocks: {
           type: 'array',
-          description: 'Controlled blocks (summary, table, chart, checklist, source, delivery_brief, kpi_strip, ranked_candidates, variable_dictionary, extension).',
+          description: 'Controlled blocks (summary, table, chart, checklist, source, delivery_brief, kpi_strip, ranked_candidates, variable_dictionary, generative_layout, extension).',
           items: { type: 'object', additionalProperties: true },
         },
         chart: {

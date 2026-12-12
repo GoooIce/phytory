@@ -15,8 +15,6 @@ export {
   INVESTIGATION_STEP_STATES,
   SAME_CONDITION_SEMANTIC_BADGE,
   VERIFICATION_GOAL,
-  researchPreviewVersion,
-  ChildListSchema,
   // Draft & Submission Types
   type ResearchMode,
   type ResearchCondition,
@@ -50,11 +48,6 @@ export {
   type ResearchPreviewData,
   type ResearchPreviewFigure,
   type ResearchPreviewProjection,
-  type SurfaceComponentApi,
-  type SurfaceComponentNode,
-  type CreateSurfacePayload,
-  type UpdateDataModelPayload,
-  type ProcessableMessage,
   // Verification & Revision Types
   type VerificationScope,
   type VerificationCriterion,
@@ -169,12 +162,8 @@ export {
   resolveResearchLocatorOrigin,
 } from './navigation.ts';
 
-// 5. Validated Generative UI surface runtime
+// 5. Bound research preview validation
 export {
-  SurfaceDataModel,
-  SurfaceCatalog,
-  SurfaceProcessor,
-  createResearchPreviewSurface,
   researchPreviewKey,
-  type SurfaceModel,
+  validateBoundResearchPreview,
 } from './surface.ts';

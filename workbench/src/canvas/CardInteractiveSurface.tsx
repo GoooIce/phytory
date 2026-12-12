@@ -1,20 +1,18 @@
 /**
- * Headless `<CopilotSurface>` renderer for Thought Node **Card Interactive View**
- * (`卡面交互视图`, ADR-0015 / Ticket #136).
+ * Direct typed renderer for Thought Node **Card Interactive View**
+ * (`卡面交互视图`, ADR-0015 / ADR-0032 / Ticket #136).
  *
  * Architectural boundaries:
- * - Strictly reuses `CopilotSurface` / `SurfaceCatalog` / `createResearchPreviewProcessor`
- *   with ZERO external runtime URL and ZERO framework brand text in user-facing UI.
+ * - Zero external runtime URL and zero framework brand text in user-facing UI.
  * - All rendered labels, table cells, steps, caveats, and chips come verbatim from the
  *   deterministic AST slice (`sliceMarkdownForCardView`).
  * - Strictly enforces max 2 blocks via `validateCardViewDecision` and fails closed
- *   (returning `fallback` or `null`) on any mismatch, invalid block, or surface assembly error.
+ *   (returning `fallback` or `null`) on any mismatch or invalid block.
  * - All card-local interactions (`selectedOptionKeys`, `checkedStepIndices`,
  *   `expandedCalloutIds`) persist locally without mutating `response` or triggering
  *   Premise Drift; follow-up clicks only prefill an independent child branch draft.
  */
-import { createContext, Fragment, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { z } from 'zod';
+import { createContext, Fragment, useContext, useMemo, useState, type ReactNode } from 'react';
 import {
   CARD_VIEW_MAX_BLOCKS,
   validateCardViewDecision,
@@ -30,31 +28,10 @@ import {
   type CardWidgetKind,
   type SlicedCardMarkdown,
 } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
-import {
-  CopilotSurface,
-  createCopilotCatalogComponent,
-  useSurfaceValue,
-  type CopilotCatalogComponent,
-} from '../lib/copilotkit-bridge.tsx';
-import {
-  ChildListSchema,
-  SurfaceCatalog,
-  SurfaceProcessor,
-  researchPreviewVersion,
-} from '../lib/structured-research/index.ts';
 import { Icon } from './icons.tsx';
 
-const CARD_VIEW_SURFACE_ID = 'card-interactive-view';
-const CARD_VIEW_CATALOG_ID = 'urn:phytory:card-interactive-view:1';
 const MAX_SELECTED_OPTIONS = 2;
 const HAN_CHAR_RE = /\p{Script=Han}/u;
-
-const WIDGET_COMPONENT_NAMES: Record<CardWidgetKind, string> = {
-  option_matrix: 'CardOptionMatrix',
-  action_checklist: 'CardActionChecklist',
-  followup_choices: 'CardFollowupChoices',
-  callout: 'CardCalloutBlock',
-};
 
 interface ResolvedCardBlockSlot {
   widgetKind: CardWidgetKind;
@@ -566,88 +543,21 @@ function CardCalloutBlockView({ block }: { block: CardCalloutCandidateBlock }) {
 
 // --- Headless SurfaceCatalog definition (zero external runtime) ---
 
-const slotPropSchema = z.object({
-  slotPath: z.string().regex(/^\/slots\/slot[01]$/),
-}).strict();
-
-const cardInteractiveCatalog = new SurfaceCatalog<CopilotCatalogComponent>(
-  CARD_VIEW_CATALOG_ID,
-  researchPreviewVersion,
-  [
-    createCopilotCatalogComponent(
-      {
-        name: 'CardInteractiveRoot',
-        schema: z.object({ children: ChildListSchema.min(1).max(CARD_VIEW_MAX_BLOCKS) }).strict(),
-      },
-      ({ context, buildChild }) => {
-        const children = context.componentModel.properties.children as string[];
-        return (
-          <div
-            className="wb-card-view-surface nodrag nopan"
-            data-card-interactive-surface=""
-            data-card-block-count={children.length}
-          >
-            {children.map((childId) => (
-              <Fragment key={childId}>{buildChild(childId)}</Fragment>
-            ))}
-          </div>
-        );
-      },
-    ),
-    createCopilotCatalogComponent(
-      { name: 'CardOptionMatrix', schema: slotPropSchema },
-      ({ context }) => {
-        const slot = useSurfaceValue<ResolvedCardBlockSlot>(
-          context.dataModel,
-          context.componentModel.properties.slotPath as string,
-        );
-        if (!slot || slot.widgetKind !== 'option_matrix' || slot.block.rawKind !== 'table') {
-          return null;
-        }
-        return <CardOptionMatrixView block={slot.block} />;
-      },
-    ),
-    createCopilotCatalogComponent(
-      { name: 'CardActionChecklist', schema: slotPropSchema },
-      ({ context }) => {
-        const slot = useSurfaceValue<ResolvedCardBlockSlot>(
-          context.dataModel,
-          context.componentModel.properties.slotPath as string,
-        );
-        if (!slot || slot.widgetKind !== 'action_checklist' || slot.block.rawKind !== 'checklist') {
-          return null;
-        }
-        return <CardActionChecklistView block={slot.block} />;
-      },
-    ),
-    createCopilotCatalogComponent(
-      { name: 'CardFollowupChoices', schema: slotPropSchema },
-      ({ context }) => {
-        const slot = useSurfaceValue<ResolvedCardBlockSlot>(
-          context.dataModel,
-          context.componentModel.properties.slotPath as string,
-        );
-        if (!slot || slot.widgetKind !== 'followup_choices' || slot.block.rawKind !== 'followup_prompt') {
-          return null;
-        }
-        return <CardFollowupChoicesView block={slot.block} />;
-      },
-    ),
-    createCopilotCatalogComponent(
-      { name: 'CardCalloutBlock', schema: slotPropSchema },
-      ({ context }) => {
-        const slot = useSurfaceValue<ResolvedCardBlockSlot>(
-          context.dataModel,
-          context.componentModel.properties.slotPath as string,
-        );
-        if (!slot || slot.widgetKind !== 'callout' || slot.block.rawKind !== 'callout') {
-          return null;
-        }
-        return <CardCalloutBlockView block={slot.block} />;
-      },
-    ),
-  ],
-);
+function renderResolvedCardSlot(slot: ResolvedCardBlockSlot): ReactNode {
+  if (slot.widgetKind === 'option_matrix' && slot.block.rawKind === 'table') {
+    return <CardOptionMatrixView block={slot.block} />;
+  }
+  if (slot.widgetKind === 'action_checklist' && slot.block.rawKind === 'checklist') {
+    return <CardActionChecklistView block={slot.block} />;
+  }
+  if (slot.widgetKind === 'followup_choices' && slot.block.rawKind === 'followup_prompt') {
+    return <CardFollowupChoicesView block={slot.block} />;
+  }
+  if (slot.widgetKind === 'callout' && slot.block.rawKind === 'callout') {
+    return <CardCalloutBlockView block={slot.block} />;
+  }
+  return null;
+}
 
 export interface CardInteractiveSurfaceProps {
   nodeId: string;
@@ -675,50 +585,6 @@ export function CardInteractiveSurface({
     [record, sliced],
   );
 
-  const { processor, surface } = useMemo(() => {
-    if (!resolvedSlots) {
-      return { processor: null, surface: null };
-    }
-    const nextProcessor = new SurfaceProcessor([cardInteractiveCatalog]);
-    try {
-      const slotIds = resolvedSlots.map((_, index) => `slot${index}`);
-      nextProcessor.processMessages({
-        version: researchPreviewVersion,
-        createSurface: {
-          surfaceId: CARD_VIEW_SURFACE_ID,
-          catalogId: CARD_VIEW_CATALOG_ID,
-          components: [
-            { id: 'root', component: 'CardInteractiveRoot', children: slotIds },
-            ...resolvedSlots.map((slot, index) => ({
-              id: `slot${index}`,
-              component: WIDGET_COMPONENT_NAMES[slot.widgetKind],
-              slotPath: `/slots/slot${index}`,
-            })),
-          ],
-        },
-      });
-      nextProcessor.processMessages({
-        version: researchPreviewVersion,
-        updateDataModel: {
-          surfaceId: CARD_VIEW_SURFACE_ID,
-          path: '/slots',
-          value: Object.fromEntries(resolvedSlots.map((slot, index) => [`slot${index}`, slot])),
-        },
-      });
-      return {
-        processor: nextProcessor,
-        surface: nextProcessor.getSurface(CARD_VIEW_SURFACE_ID) ?? null,
-      };
-    } catch {
-      nextProcessor.dispose();
-      return { processor: null, surface: null };
-    }
-  }, [resolvedSlots]);
-
-  useEffect(() => () => {
-    processor?.dispose();
-  }, [processor]);
-
   const optionMatrixCount = useMemo(
     () => (resolvedSlots ?? []).filter((slot) => slot.widgetKind === 'option_matrix').length,
     [resolvedSlots],
@@ -734,13 +600,23 @@ export function CardInteractiveSurface({
     onUpdateLocalState,
   }), [nodeId, record.localState, readOnly, optionMatrixCount, onFollowupDraft, onJumpAnchor, onUpdateLocalState]);
 
-  if (!surface) {
+  if (!resolvedSlots) {
     return <>{fallback}</>;
   }
 
   return (
     <CardInteractiveHostContext.Provider value={hostValue}>
-      <CopilotSurface surface={surface} />
+      <div
+        className="wb-card-view-surface nodrag nopan"
+        data-card-interactive-surface=""
+        data-card-block-count={resolvedSlots.length}
+      >
+        {resolvedSlots.map((slot, index) => (
+          <Fragment key={`${slot.block.id}:${slot.widgetKind}:${index}`}>
+            {renderResolvedCardSlot(slot)}
+          </Fragment>
+        ))}
+      </div>
     </CardInteractiveHostContext.Provider>
   );
 }

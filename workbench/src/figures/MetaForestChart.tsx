@@ -1,5 +1,5 @@
 /**
- * `MetaForestChart` — CopilotKit-registered Meta-analysis & stratified regression
+ * `MetaForestChart` — typed Meta-analysis & stratified regression
  * forest plot component (ADR 0036).
  */
 import { useMemo, useState, type ReactNode } from 'react';

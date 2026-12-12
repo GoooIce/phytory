@@ -15,13 +15,14 @@ export type ComposedViewBlockKind =
   | 'kpi_strip'
   | 'ranked_candidates'
   | 'variable_dictionary'
+  | 'generative_layout'
   | 'extension';
 export const COMPOSED_VIEW_BLOCK_KINDS: readonly ComposedViewBlockKind[];
 export type CanvasViewComponent = { id: string; actions?: CanvasViewAction[]; title?: string; markdown?: string; payload?: unknown } & (
   | { kind: 'criterion' | 'quote' | 'reading' | 'answer' | 'source' | 'figure'; source: CanvasViewSource }
   | { kind: 'status'; source?: CanvasViewSource }
   | { kind: 'preset'; source: CanvasViewSource; preset?: CanvasViewPreset }
-  | { kind: 'summary' | 'table' | 'chart' | 'checklist' | 'source' | 'delivery_brief' | 'kpi_strip' | 'ranked_candidates' | 'variable_dictionary'; source?: CanvasViewSource }
+  | { kind: 'summary' | 'table' | 'chart' | 'checklist' | 'source' | 'delivery_brief' | 'kpi_strip' | 'ranked_candidates' | 'variable_dictionary' | 'generative_layout'; source?: CanvasViewSource }
   | { kind: 'extension'; source?: CanvasViewSource; extension_type: string }
 );
 export interface CanvasViewDeclaration {

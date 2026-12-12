@@ -1,22 +1,10 @@
-import { createContext, Fragment, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { z } from 'zod';
-import {
-  CopilotSurface,
-  createCopilotCatalogComponent,
-  useSurfaceValue,
-  type CopilotCatalogComponent,
-  type CopilotComponentContext,
-} from '../lib/copilotkit-bridge.tsx';
-
+import { createContext, Fragment, useContext, useMemo, useState } from 'react';
 import { ForestPlot } from '../figures/ForestPlot.tsx';
 import { AbsenceNote } from '../evidence/AbsenceNote.tsx';
 import { writeClipboardText } from '../lib/browser-compat.ts';
 import {
-  ChildListSchema,
-  SurfaceCatalog,
-  createResearchPreviewSurface,
   researchPreviewKey,
-  researchPreviewVersion as version,
+  validateBoundResearchPreview,
   type ResearchPreviewData,
   type ResearchPreviewEntry,
   type ResearchPreviewFigure,
@@ -42,19 +30,13 @@ interface ResearchPreviewProps extends PreviewLinks {
 }
 
 const Links = createContext<PreviewLinks>({});
-const surfaceId = 'research-preview';
-const catalogId = 'urn:genieyumi:research-preview:1';
 const sections = [
-  { id: 'scope', component: 'ResearchScope', scope: '/preview/scope' },
-  { id: 'progress', component: 'ResearchProgress', kind: '/preview/kind', status: '/preview/status', steps: '/preview/steps' },
-  { id: 'sources', component: 'EvidenceLocator', sources: '/preview/sources' },
-  { id: 'figure', component: 'ResearchFigure', figures: '/preview/figures' },
-  { id: 'questions', component: 'ResearchQuestions', questions: '/preview/questions', sources: '/preview/sources' },
+  { id: 'scope', component: 'ResearchScope' },
+  { id: 'progress', component: 'ResearchProgress' },
+  { id: 'sources', component: 'EvidenceLocator' },
+  { id: 'figure', component: 'ResearchFigure' },
+  { id: 'questions', component: 'ResearchQuestions' },
 ] as const;
-
-function usePreviewField<K extends keyof ResearchPreviewData>(context: CopilotComponentContext, field: K) {
-  return useSurfaceValue<ResearchPreviewData[K]>(context.dataModel, `/preview/${field}`);
-}
 
 function ScopeDetails({ scope }: { scope: ResearchScope }) {
   const target = [scope.target.type, scope.target.id, scope.target.label].filter(Boolean).join(' · ');
@@ -152,105 +134,83 @@ function FigureDisclosure({ reference }: { reference: ResearchPreviewFigureRef }
   </details>;
 }
 
-function makeCatalog() {
-  return new SurfaceCatalog<CopilotCatalogComponent>(catalogId, version, [
-    createCopilotCatalogComponent({ name: 'ResearchLayout', schema: z.object({ children: ChildListSchema }).strict() },
-      ({ context, buildChild }) => <div>{(context.componentModel.properties.children as string[])
-        .map(id => <Fragment key={id}>{buildChild(id)}</Fragment>)}</div>),
-    createCopilotCatalogComponent({ name: 'ResearchScope', schema: z.object({ scope: z.literal('/preview/scope') }).strict() }, ({ context }) => {
-      const scope = usePreviewField(context, 'scope');
-      return scope ? <ScopeDetails scope={scope} /> : null;
-    }),
-    createCopilotCatalogComponent({ name: 'ResearchProgress', schema: z.object({ kind: z.literal('/preview/kind'),
-      status: z.literal('/preview/status'), steps: z.literal('/preview/steps') }).strict() }, ({ context }) => {
-      const kind = usePreviewField(context, 'kind');
-      const status = usePreviewField(context, 'status');
-      const steps = usePreviewField(context, 'steps');
-      return kind && status ? <section data-a2ui-research-progress={kind} aria-label="研究进度">
-        <p role="status">{status}</p>
-        {steps?.length ? <ol>{steps.map(step => <li key={step.id}><details data-a2ui-research-step={step.id}>
+function ResearchQuestionsSection({ data }: { data: ResearchPreviewData }) {
+  const { questions, sources } = data;
+  const [feedback, setFeedback] = useState('');
+  const actions = useContext(Links).actions;
+  if (!questions?.length) return null;
+  return <section data-a2ui-research-questions="" aria-label="建议下一问">
+    <h3>建议下一问</h3>
+    <ol>{questions.map(question => {
+      const source = sources?.find(item => item.id === question.sourceId);
+      if (!source) return null;
+      return <li key={question.prompt}>
+        <p>{question.prompt}</p>
+        <details data-a2ui-question-basis={question.sourceId}>
+          <summary>推荐依据</summary>
+          <p>{question.reason}</p><p>{source.label} · {question.sourceId}</p>
+          <OriginalSourceButton sourceId={question.sourceId} />
+          <LocatorLinks ids={question.locatorIds} group={['question', question.prompt]} />
+        </details>
+        {(actions === undefined || actions.includes('quote')) && <button className="wb-toolbar-btn" type="button" data-a2ui-copy-question="" onClick={() => {
+          void writeClipboardText(question.prompt).then(() => setFeedback('已复制问句'), () => setFeedback('复制失败，可选择问句文字'));
+        }}>复制问句</button>}
+      </li>;
+    })}</ol>
+    {feedback ? <p role="status">{feedback}</p> : null}
+  </section>;
+}
+
+function renderSection(component: (typeof sections)[number]['component'], data: ResearchPreviewData) {
+  switch (component) {
+    case 'ResearchScope':
+      return <ScopeDetails scope={data.scope} />;
+    case 'ResearchProgress':
+      return data.kind && data.status ? <section data-a2ui-research-progress={data.kind} aria-label="研究进度">
+        <p role="status">{data.status}</p>
+        {data.steps?.length ? <ol>{data.steps.map(step => <li key={step.id}><details data-a2ui-research-step={step.id}>
           <summary>{step.label}</summary><EntryNotes entry={step} />
           <LocatorLinks ids={step.locatorIds} group={['step', step.id]} />
         </details></li>)}</ol> : null}
       </section> : null;
-    }),
-    createCopilotCatalogComponent({ name: 'EvidenceLocator', schema: z.object({ sources: z.literal('/preview/sources') }).strict() }, ({ context }) => {
-      const sources = usePreviewField(context, 'sources');
-      return sources?.length ? <section data-a2ui-research-sources="" aria-label="原生出处">
+    case 'EvidenceLocator':
+      return data.sources?.length ? <section data-a2ui-research-sources="" aria-label="原生出处">
         <h3>出处和产物</h3>
-        {sources.map(source => <details key={source.id} data-a2ui-research-source={source.id}>
+        {data.sources.map(source => <details key={source.id} data-a2ui-research-source={source.id}>
           <summary>{source.label}</summary>
           <EntryNotes entry={source} />
           <OriginalSourceButton sourceId={source.id} />
           <LocatorLinks ids={source.locatorIds} group={['source', source.id]} />
         </details>)}
       </section> : null;
-    }),
-    createCopilotCatalogComponent({ name: 'ResearchFigure', schema: z.object({ figures: z.literal('/preview/figures') }).strict() }, ({ context }) => {
-      const figures = usePreviewField(context, 'figures');
-      return figures?.map(reference => <FigureDisclosure key={reference.sourceId} reference={reference} />) ?? null;
-    }),
-    createCopilotCatalogComponent({ name: 'ResearchQuestions', schema: z.object({ questions: z.literal('/preview/questions'),
-      sources: z.literal('/preview/sources') }).strict() }, ({ context }) => {
-      const questions = usePreviewField(context, 'questions');
-      const sources = usePreviewField(context, 'sources');
-      const [feedback, setFeedback] = useState('');
-      const actions = useContext(Links).actions;
-      if (!questions?.length) return null;
-      return <section data-a2ui-research-questions="" aria-label="建议下一问">
-        <h3>建议下一问</h3>
-        <ol>{questions.map(question => {
-          const source = sources?.find(item => item.id === question.sourceId);
-          if (!source) return null;
-          return <li key={question.prompt}>
-            <p>{question.prompt}</p>
-            <details data-a2ui-question-basis={question.sourceId}>
-              <summary>推荐依据</summary>
-              <p>{question.reason}</p><p>{source.label} · {question.sourceId}</p>
-              <OriginalSourceButton sourceId={question.sourceId} />
-              <LocatorLinks ids={question.locatorIds} group={['question', question.prompt]} />
-            </details>
-            {(actions === undefined || actions.includes('quote')) && <button className="wb-toolbar-btn" type="button" data-a2ui-copy-question="" onClick={() => {
-              void writeClipboardText(question.prompt).then(() => setFeedback('已复制问句'), () => setFeedback('复制失败，可选择问句文字'));
-            }}>复制问句</button>}
-          </li>;
-        })}</ol>
-        {feedback ? <p role="status">{feedback}</p> : null}
-      </section>;
-    }),
-  ]);
+    case 'ResearchFigure':
+      return <>{data.figures?.map(reference => <FigureDisclosure key={reference.sourceId} reference={reference} />) ?? null}</>;
+    case 'ResearchQuestions':
+      return <ResearchQuestionsSection data={data} />;
+  }
 }
 
 function ResearchSurface({ owner, data, links, preset }: { owner: string; data: ResearchPreviewData; links: PreviewLinks;
   preset?: ResearchPreviewProps['preset'] }) {
-  const nativeSelection = useRef({ owner, data });
-  const [view, setView] = useState<ReturnType<typeof createResearchPreviewSurface<CopilotCatalogComponent>>>();
-  const [unavailable, setUnavailable] = useState(false);
-  useLayoutEffect(() => {
+  const verified = useMemo(() => {
     try {
-      const selectedSections = preset ? sections.filter(section => section.component === preset) : sections;
-      const opened = createResearchPreviewSurface(makeCatalog(), { surfaceId, catalogId,
-        components: [{ id: 'root', component: 'ResearchLayout', children: selectedSections.map(({ id }) => id) }, ...selectedSections],
-      }, () => nativeSelection.current);
-      setView(opened);
-      return () => opened.dispose();
+      return validateBoundResearchPreview({ owner, data }, owner, data);
     } catch {
-      setUnavailable(true);
+      return null;
     }
-  }, [preset]);
-  useLayoutEffect(() => {
-    nativeSelection.current = { owner, data };
-    if (!view) return;
-    try {
-      view.publish(owner, data);
-      setUnavailable(false);
-    } catch {
-      setUnavailable(true);
-    }
-  }, [view, owner, data]);
+  }, [owner, data]);
 
-  if (unavailable) return <p role="status">研究范围或记录无法核对，可使用原生详情。</p>;
-  return view ? <Links.Provider value={links}><CopilotSurface surface={view.surface} /></Links.Provider> : null;
+  if (!verified) return <p role="status">研究范围或记录无法核对，可使用原生详情。</p>;
+  const selectedSections = preset ? sections.filter(section => section.component === preset) : sections;
+  return (
+    <Links.Provider value={links}>
+      <div>
+        {selectedSections.map(section => (
+          <Fragment key={section.id}>{renderSection(section.component, verified)}</Fragment>
+        ))}
+      </div>
+    </Links.Provider>
+  );
 }
 
 /** A display-only surface owned by a single selected record. The native details remain available. */

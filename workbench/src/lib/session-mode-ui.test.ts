@@ -75,7 +75,6 @@ const harnessPromise = (async () => {
       import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { buildComposedViewFromReportCard } from './session-canvas-handoff.ts';
-      import { WorkbenchCopilotProvider } from './copilotkit-bridge.tsx';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
       import {
         resetSessionComposerDrafts,
@@ -144,11 +143,7 @@ const harnessPromise = (async () => {
         stageInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
         try {
           return renderToStaticMarkup(
-            React.createElement(
-              WorkbenchCopilotProvider,
-              null,
-              React.createElement(SessionModeRoute, props),
-            ),
+            React.createElement(SessionModeRoute, props),
           );
         } finally {
           Object.assign(init, prev);
@@ -766,18 +761,14 @@ const harnessPromise = (async () => {
           ]);
 
           const malformedBlockFallbackHtml = renderToStaticMarkup(
-            React.createElement(
-              WorkbenchCopilotProvider,
-              null,
-              React.createElement(ReportStageBlocksSurface, {
-                cardId: 'malformed-card',
-                blocks: [
-                  { id: 'bad-kpi', kind: 'kpi_strip', title: '畸形指标块降级验证', payload: { items: [] } },
-                  { id: 'bad-rank', kind: 'ranked_candidates', title: '畸形排序块', payload: { items: [] } },
-                ],
-                locale: 'zh',
-              }),
-            ),
+            React.createElement(ReportStageBlocksSurface, {
+              cardId: 'malformed-card',
+              blocks: [
+                { id: 'bad-kpi', kind: 'kpi_strip', title: '畸形指标块降级验证', payload: { items: [] } },
+                { id: 'bad-rank', kind: 'ranked_candidates', title: '畸形排序块', payload: { items: [] } },
+              ],
+              locale: 'zh',
+            }),
           );
 
           const linkedHeaderHtml = (() => {
@@ -877,15 +868,11 @@ const harnessPromise = (async () => {
                 React.createElement(
                   ReactFlowProvider,
                   null,
-                  React.createElement(
-                    WorkbenchCopilotProvider,
-                    null,
-                    React.createElement(CanvasComposedViewCard, {
-                      id: composedNode.id,
-                      data: composedNode.data,
-                      selected: false,
-                    }),
-                  ),
+                  React.createElement(CanvasComposedViewCard, {
+                    id: composedNode.id,
+                    data: composedNode.data,
+                    selected: false,
+                  }),
                 ),
               );
             } finally {
@@ -1605,7 +1592,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     presentationDefaultNoticeHtml,
     presentationAppShellHtml,
   ]) {
-    assert.doesNotMatch(html, /CopilotKit|A2UI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, or CopilotReadable brand strings');
+    assert.doesNotMatch(html, /CopilotKit|A2UI|OpenUI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, OpenUI, or CopilotReadable brand strings');
   }
 
   // 8. Shared loadHostSkillsCatalog preserves workspaceSignals for slash filtering

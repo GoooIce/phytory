@@ -1,5 +1,10 @@
 import { Fragment, useState, type ReactNode } from 'react';
+import { PHYTORY_UI_FENCE_LANG } from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import { writeClipboardText } from '../../lib/browser-compat.ts';
+import {
+  GenerativeSurface,
+  type SurfaceIntent,
+} from '../../lib/generative-surface/index.ts';
 import type { InlineCitationContext, ResolvedInlineCitation } from '../../lib/inline-citations.ts';
 import { slugifyHeadingText } from '../../lib/materials/plugins/markdown.ts';
 import {
@@ -18,6 +23,43 @@ import { InlineCitationProseSpan } from '../InlineCitationText.tsx';
 
 export interface MarkdownCitationContext extends InlineCitationContext {
   onSelectCitation?: (citation: ResolvedInlineCitation) => void;
+}
+
+export interface MarkdownGenerativeUiOptions {
+  mode: 'interactive' | 'compact-chip';
+  isStreaming?: boolean;
+  readOnly?: boolean;
+  onIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
+  onPinToStage?: (payload: { code: string; blockIndex: number }) => void;
+  onSendToCanvas?: (payload: { code: string; blockIndex: number }) => void;
+  onOpenDetail?: () => void;
+}
+
+export function hasPhytoryUiFence(text: string): boolean {
+  if (!text || !text.includes(PHYTORY_UI_FENCE_LANG)) return false;
+  return parseSafeMarkdown(text).some(
+    (b) => b.type === 'code' && b.lang.trim().toLowerCase() === PHYTORY_UI_FENCE_LANG,
+  );
+}
+
+function isLastCodeFenceUnclosed(rawText: string): boolean {
+  const lines = rawText.split(/\r?\n/);
+  let openFence: string | null = null;
+  for (const line of lines) {
+    if (!openFence) {
+      const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (m) openFence = m[1];
+    } else {
+      const trimmed = line.trim();
+      if (
+        trimmed.startsWith(openFence)
+        && trimmed.replace(new RegExp(`^${openFence[0]}+`), '').trim() === ''
+      ) {
+        openFence = null;
+      }
+    }
+  }
+  return openFence !== null;
 }
 
 function inlinePlainText(inlines: MarkdownInline[]): string {
@@ -312,6 +354,8 @@ function renderBlocks(
   cardAnchors?: ReadonlyMap<number, string>,
   highlightedAnchorId?: string | null,
   locale: WorkbenchLocale = 'zh',
+  generativeUi?: MarkdownGenerativeUiOptions,
+  lastFenceUnclosed = false,
 ): ReactNode[] {
   return blocks.map((block, index) => {
     const key = `${keyPrefix}-b-${index}`;
@@ -363,6 +407,103 @@ function renderBlocks(
         );
       }
       case 'code': {
+        const isPhytoryUi = block.lang.trim().toLowerCase() === PHYTORY_UI_FENCE_LANG;
+        if (isPhytoryUi && generativeUi) {
+          const en = locale === 'en';
+          if (generativeUi.mode === 'compact-chip') {
+            return (
+              <button
+                key={key}
+                type="button"
+                className="wb-gen-thought-chip nodrag nopan"
+                data-gen-thought-chip=""
+                data-card-anchor={cardAnchorId}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  generativeUi.onOpenDetail?.();
+                }}
+              >
+                <span>
+                  {en
+                    ? 'Generative Exploration Block · Open details to interact'
+                    : '生成式探索块 · 在详情中交互查看'}
+                </span>
+              </button>
+            );
+          }
+          const blockStreaming = Boolean(
+            generativeUi.isStreaming && index === blocks.length - 1 && lastFenceUnclosed,
+          );
+          return (
+            <div
+              key={key}
+              className={[
+                'wb-gen-fence-card',
+                cardAnchorHighlighted ? 'is-card-anchor-highlighted' : '',
+              ].filter(Boolean).join(' ')}
+              data-phytory-ui-fence={blockStreaming ? 'streaming' : 'settled'}
+              data-card-anchor={cardAnchorId}
+            >
+              <div className="wb-gen-fence-head">
+                <span className="wb-gen-fence-badge">
+                  {blockStreaming
+                    ? (en ? 'Generative Exploration · Streaming' : '生成式探索块 · 流式生成中')
+                    : (en ? 'Generative Exploration' : '生成式探索块')}
+                </span>
+                {!blockStreaming && !generativeUi.readOnly && (generativeUi.onPinToStage || generativeUi.onSendToCanvas) ? (
+                  <div className="wb-gen-fence-actions nodrag nopan">
+                    {generativeUi.onPinToStage ? (
+                      <button
+                        type="button"
+                        className="wb-gen-mini-btn"
+                        data-gen-pin-stage={index}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          generativeUi.onPinToStage?.({ code: block.code, blockIndex: index });
+                        }}
+                      >
+                        {en ? 'Pin to Stage' : '固定到报表台'}
+                      </button>
+                    ) : null}
+                    {generativeUi.onSendToCanvas ? (
+                      <button
+                        type="button"
+                        className="wb-gen-mini-btn"
+                        data-gen-send-canvas={index}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          generativeUi.onSendToCanvas?.({ code: block.code, blockIndex: index });
+                        }}
+                      >
+                        {en ? 'Send to Canvas' : '发送到当前画布'}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+              <GenerativeSurface
+                source={{ kind: 'phytory-ui', code: block.code, isStreaming: blockStreaming }}
+                locale={locale}
+                readOnly={generativeUi.readOnly}
+                onIntent={generativeUi.onIntent}
+                fallback={(diagnostics) => (
+                  <div
+                    className="wb-report-block-fallback"
+                    data-gen-fence-fallback=""
+                    role="status"
+                  >
+                    <p className="wb-report-empty-note">
+                      {en
+                        ? `Exploration block fell back to raw view (${diagnostics[0] ?? 'validation failed'}).`
+                        : `探索块未通过校验，已安全回退为原始文本（${diagnostics[0] ?? '语法或预算不匹配'}）。`}
+                    </p>
+                    <CodeBlockView lang={block.lang} code={block.code} locale={locale} />
+                  </div>
+                )}
+              />
+            </div>
+          );
+        }
         const highlighted = matchesHighlightBlock(block.code, undefined, anchor);
         return (
           <CodeBlockView
@@ -480,18 +621,32 @@ export function SafeMarkdownView({
   citationContext,
   cardAnchors,
   highlightedAnchorId,
+  generativeUi,
 }: {
   text: string;
   highlightAnchor?: SourceExcerptAnchor;
   citationContext?: MarkdownCitationContext;
   cardAnchors?: ReadonlyMap<number, string>;
   highlightedAnchorId?: string | null;
+  generativeUi?: MarkdownGenerativeUiOptions;
 }) {
   const locale = useWorkbench((state) => state.locale);
   const blocks = parseSafeMarkdown(text);
+  const lastFenceUnclosed = Boolean(generativeUi?.isStreaming && isLastCodeFenceUnclosed(text));
   return (
     <div className="markdownText wb-markdown-view" data-safe-markdown="">
-      {renderBlocks(blocks, 'md', highlightAnchor, { count: 0 }, citationContext, cardAnchors, highlightedAnchorId, locale)}
+      {renderBlocks(
+        blocks,
+        'md',
+        highlightAnchor,
+        { count: 0 },
+        citationContext,
+        cardAnchors,
+        highlightedAnchorId,
+        locale,
+        generativeUi,
+        lastFenceUnclosed,
+      )}
     </div>
   );
 }

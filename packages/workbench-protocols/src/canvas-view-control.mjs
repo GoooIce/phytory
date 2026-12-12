@@ -1,4 +1,6 @@
 /** Display references and native action names. Scientific values stay in their owning records. */
+import { validateGenerativeLayoutPayload } from './phytory-ui-contract.mjs'
+
 export const COMPOSED_VIEW_BLOCK_KINDS = Object.freeze([
   'summary',
   'table',
@@ -9,6 +11,7 @@ export const COMPOSED_VIEW_BLOCK_KINDS = Object.freeze([
   'kpi_strip',
   'ranked_candidates',
   'variable_dictionary',
+  'generative_layout',
   'extension',
 ])
 
@@ -32,7 +35,7 @@ export const CANVAS_VIEW_SCHEMA = object({
     object({ id: identifier, kind: { enum: ['criterion', 'quote', 'reading', 'answer', 'source', 'figure'] }, source: sourceSchema, actions: actionSchema }, ['id', 'kind', 'source']),
     object({ id: identifier, kind: { const: 'status' }, source: sourceSchema, actions: actionSchema }, ['id', 'kind']),
     object({ id: identifier, kind: { const: 'preset' }, source: sourceSchema, preset: { enum: CANVAS_VIEW_PRESETS }, actions: actionSchema }, ['id', 'kind', 'source']),
-    object({ id: identifier, kind: { enum: ['summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief', 'kpi_strip', 'ranked_candidates', 'variable_dictionary'] }, source: sourceSchema, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind']),
+    object({ id: identifier, kind: { enum: ['summary', 'table', 'chart', 'checklist', 'source', 'delivery_brief', 'kpi_strip', 'ranked_candidates', 'variable_dictionary', 'generative_layout'] }, source: sourceSchema, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind']),
     object({ id: identifier, kind: { const: 'extension' }, source: sourceSchema, extension_type: identifier, title: { type: 'string', minLength: 1, maxLength: 256 }, markdown: { type: 'string', maxLength: 16000 }, payload: { type: ['object', 'array'] }, actions: actionSchema }, ['id', 'kind', 'extension_type']),
   ] } },
 })
@@ -67,6 +70,7 @@ export function readCanvasViewDeclaration(value) {
         || (Object.hasOwn(item, 'markdown') && (typeof item.markdown !== 'string' || item.markdown.length > 16000))
         || (Object.hasOwn(item, 'payload') && (!isComposedKind || (!record(item.payload) && !Array.isArray(item.payload))))) return null
       if (item.kind === 'extension' && !Object.hasOwn(item, 'extension_type')) return null
+      if (item.kind === 'generative_layout' && (!Object.hasOwn(item, 'payload') || !validateGenerativeLayoutPayload(item.payload, item.id).ok)) return null
       if (Object.hasOwn(item, 'actions') && (!Array.isArray(item.actions) || new Set(item.actions).size !== item.actions.length
         || !item.actions.every(action => actions.includes(action))
         || (item.actions.includes('draft_verification') && !item.actions.includes('quote')))) return null

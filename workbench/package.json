@@ -21,7 +21,6 @@
     "test:file": "node --import ./src/lib/register-tsx-loader.mjs --test --test-timeout=30000"
   },
   "dependencies": {
-    "@copilotkit/react-core": "^1.90.2",
     "@noble/hashes": "2.4.0",
     "@types/three": "0.186.0",
     "@xyflow/react": "12.10.0",

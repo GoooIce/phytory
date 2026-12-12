@@ -1,5 +1,5 @@
 /**
- * ADR 0038 (Phase 2) — `PeerReviewChecklistCard` (CopilotKit surface component
+ * ADR 0038 (Phase 2) / ADR 0032 — `PeerReviewChecklistCard` (typed surface component
  * for `paper-review/1`).
  *
  * Supports three variants:

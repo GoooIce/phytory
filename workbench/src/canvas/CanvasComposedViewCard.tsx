@@ -1,21 +1,16 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import {
-  CopilotSurface,
-  createCopilotCatalogComponent,
-  useSurfaceValue,
-  type CopilotCatalogComponent,
-} from '../lib/copilotkit-bridge.tsx';
+  GenerativeSurface,
+  createBlockCatalog,
+  defineBlockSpec,
+} from '../lib/generative-surface/index.ts';
 import type { CanvasViewAction, CanvasViewComponent } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
 import { canvasViewNodeId, canvasViewOrder, canvasViewRequest, savedCanvasView, type CanvasViewReceipt, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
 import { canvasViewFigure, resolveCanvasViewMaterial, resolveCanvasViewPair, type CanvasViewMaterial, type CanvasViewPairSelection } from '../lib/canvas-view-material.ts';
 import {
-  ChildListSchema,
-  SurfaceCatalog,
-  SurfaceProcessor,
   investigationVerification,
   projectComposedViewResearchPreview,
-  researchPreviewVersion as version,
   resolveResearchRecord,
 } from '../lib/structured-research/index.ts';
 import { canWriteGraph, useWorkbench } from '../store.ts';
@@ -49,13 +44,12 @@ import {
   StageVariableDictionaryBlockView,
 } from '../session/stage-blocks.tsx';
 
-const surfaceId = 'composed-view';
 const catalogId = 'urn:genieyumi:canvas-composed-view:1';
 const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewReading', answer: 'ViewAnswer',
   source: 'ViewSource', figure: 'ViewFigure', status: 'ViewStatus', preset: 'ViewPreset',
   summary: 'ViewSummary', table: 'ViewTable', chart: 'ViewChart', checklist: 'ViewChecklist',
   delivery_brief: 'ViewDeliveryBrief', kpi_strip: 'ViewKpiStrip', ranked_candidates: 'ViewRankedCandidates',
-  variable_dictionary: 'ViewVariableDictionary', extension: 'ViewExtension' } as Record<string, string>;
+  variable_dictionary: 'ViewVariableDictionary', generative_layout: 'ViewGenerativeLayout', extension: 'ViewExtension' } as Record<string, string>;
 type Slot = { component: CanvasViewComponent; material: CanvasViewMaterial };
 const Owner = createContext<{ view: SavedCanvasView; receipt: CanvasViewReceipt; cardArchived?: boolean } | null>(null);
 const PairChoice = createContext<{ selected: CanvasViewPairSelection | null; choose: (choice: CanvasViewPairSelection | null) => void } | null>(null);
@@ -457,6 +451,30 @@ function MaterialReading({ slot }: { slot: Slot }) {
           readOnly
         />
       </div>;
+    case 'generative_layout': {
+      const rawPayload = component.payload ?? material.payload;
+      const payloadRec = rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+        ? (rawPayload as Record<string, unknown>)
+        : null;
+      const code = typeof payloadRec?.code === 'string' ? payloadRec.code : '';
+      const fallbackMd = (typeof payloadRec?.fallbackMarkdown === 'string' && payloadRec.fallbackMarkdown)
+        || component.markdown
+        || material.markdown
+        || '生成式探索块未通过视图校验，已安全回退为文本摘要。';
+      return (
+        <div data-composed-structured-block="generative_layout">
+          <GenerativeSurface
+            source={{ kind: 'phytory-ui', code, isStreaming: false }}
+            readOnly
+            fallback={() => (
+              <div data-composed-fallback="markdown">
+                <SafeMarkdownView text={fallbackMd} />
+              </div>
+            )}
+          />
+        </div>
+      );
+    }
     case 'extension':
       return <ExtensionBlock component={component} material={material} />;
     case 'criterion':
@@ -549,51 +567,68 @@ function DeclarationHistory({ view, receipt, cardArchived }: { view: SavedCanvas
   </details>;
 }
 
-const catalog = new SurfaceCatalog<CopilotCatalogComponent>(catalogId, version, [
-  ...(['row', 'column'] as const).map(direction => createCopilotCatalogComponent({
-    name: direction === 'row' ? 'ViewRow' : 'ViewColumn', schema: z.object({ children: ChildListSchema }).strict(),
-  }, ({ context, buildChild }) => {
-    const children = context.componentModel.properties.children as string[];
-    return <div className="wb-composed-layout" data-composed-layout={direction}>
-      {children.map(id => <div key={id}>{buildChild(id)}</div>)}
-    </div>;
-  })),
-  ...Object.entries(names).map(([kind, name]) => createCopilotCatalogComponent({ name,
-    schema: z.object({ material: z.string().regex(/^\/materials\/slot\d+$/) }).strict(),
-  }, ({ context }) => {
-    const path = context.componentModel.properties.material as string;
-    const slot = useSurfaceValue<Slot>(context.dataModel, path);
-    return slot?.component.kind === kind ? <SlotReading slot={slot} /> : null;
-  })),
+const catalog = createBlockCatalog(catalogId, [
+  ...(['row', 'column'] as const).map(direction =>
+    defineBlockSpec({
+      name: direction === 'row' ? 'ViewRow' : 'ViewColumn',
+      schema: z.object({ children: z.array(z.string().min(1)) }).strict(),
+      render: ({ props, renderChildren }) => (
+        <div className="wb-composed-layout" data-composed-layout={direction}>
+          {props.children.map(id => <div key={id}>{renderChildren([id])}</div>)}
+        </div>
+      ),
+    }),
+  ),
+  ...Object.entries(names).map(([kind, name]) =>
+    defineBlockSpec({
+      name,
+      schema: z.object({ slot: z.custom<Slot>((v) => Boolean(v && typeof v === 'object')) }).strict(),
+      render: ({ props }) => (props.slot?.component.kind === kind ? <SlotReading slot={props.slot} /> : null),
+    }),
+  ),
 ]);
 
 function ComposedSurface({ view, receipt, cardArchived }: { view: SavedCanvasView; receipt: CanvasViewReceipt; cardArchived?: boolean }) {
   const nodes = useWorkbench(state => state.nodes);
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
-  const { processor, surface, issue } = useMemo(() => {
-    const nextProcessor = new SurfaceProcessor([catalog]);
-    try {
-      nextProcessor.processMessages({ version, createSurface: { surfaceId, catalogId, components: [
-        { id: 'root', component: receipt.declaration.layout === 'row' ? 'ViewRow' : 'ViewColumn',
-          children: components.map((_, index) => `slot${index}`) },
-        ...components.map((component, index) => ({ id: `slot${index}`, component: names[component.kind], material: `/materials/slot${index}` })),
-      ] } });
-      nextProcessor.processMessages({ version, updateDataModel: { surfaceId, path: '/materials', value:
-        Object.fromEntries(components.map((component, index) => [`slot${index}`, {
-          component, material: resolveCanvasViewMaterial(nodes, view, receipt, component),
-        }])) } });
-      return { processor: nextProcessor, surface: nextProcessor.getSurface(surfaceId) ?? null, issue: '' };
-    } catch {
-      return { processor: nextProcessor, surface: null, issue: '组合视图已回退为可读摘要，可从原请求查阅来源。' };
-    }
-  }, [components, nodes, view, receipt]);
-  useEffect(() => () => {
-    processor.dispose();
-  }, [processor]);
-  return <div data-composed-runtime={surface ? 'surface' : issue ? 'unavailable' : 'pending'}>
+  const structuredSource = useMemo(() => {
+    const slotIds = components.map((_, index) => `slot${index}`);
+    return {
+      kind: 'structured-blocks' as const,
+      rootIds: ['root'],
+      blocks: [
+        {
+          id: 'root',
+          blockName: receipt.declaration.layout === 'row' ? 'ViewRow' : 'ViewColumn',
+          props: { children: slotIds },
+          children: slotIds,
+        },
+        ...components.map((component, index) => ({
+          id: `slot${index}`,
+          blockName: names[component.kind] ?? 'ViewSummary',
+          props: {
+            slot: {
+              component,
+              material: resolveCanvasViewMaterial(nodes, view, receipt, component),
+            },
+          },
+        })),
+      ],
+    };
+  }, [components, nodes, receipt, view]);
+
+  return <div data-composed-runtime={components.length > 0 ? 'surface' : 'unavailable'}>
     <Owner.Provider value={{ view, receipt, cardArchived: Boolean(cardArchived) }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
-      {surface ? <CopilotSurface surface={surface} /> : <p role="status">{issue || '正在组织组合视图…'}</p>}
+      {components.length > 0 ? (
+        <GenerativeSurface
+          source={structuredSource}
+          catalog={catalog}
+          fallback={() => <p role="status">组合视图已回退为可读摘要，可从原请求查阅来源。</p>}
+        />
+      ) : (
+        <p role="status">组合视图已回退为可读摘要，可从原请求查阅来源。</p>
+      )}
     </PairChoice.Provider></Owner.Provider>
   </div>;
 }

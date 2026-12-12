@@ -29,7 +29,7 @@ export function buildAnalysisChartTool() {
     name: 'emit_analysis_chart',
     description: [
       'Emit a validated `analysis-chart/1` declarative scientific chart payload for the',
-      'CopilotKit FlintChartCard (Vega-Lite backend). Use this for descriptive and',
+      'FlintChartCard (Vega-Lite backend). Use this for descriptive and',
       'pre-computed curve charts (Scatter Plot, Regression, Line Chart, Range Area Chart,',
       'Grouped/Stacked/Waterfall/Rose Bar Chart, Histogram, Density Plot, ECDF Plot,',
       'Boxplot, Violin Plot, Heatmap, Radar Chart, Choropleth, Map). Always provide inline',
