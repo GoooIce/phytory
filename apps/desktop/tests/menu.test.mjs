@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_DESKTOP_MENU_STATE } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import {
+  buildDesktopContextMenuTemplate,
   buildDesktopMenuTemplate,
+  buildDesktopTrayMenuTemplate,
   getDesktopMenuCopy,
   resolveDesktopMenuEnablement,
 } from '../src/menu.mjs';
@@ -171,7 +173,11 @@ test('Help menu consolidates Troubleshooting, enforces dev-only reload accelerat
         'reload-window',
         'toggle-devtools',
         'restart-engine',
+        'restart-safe-mode',
       ]);
+
+      const safeModeItem = findItemById(template, 'restart-safe-mode');
+      assert.equal(safeModeItem.label, locale === 'zh' ? '以安全模式重启…' : 'Restart in Safe Mode…');
 
       const reload = findItemById(template, 'reload-window');
       assert.equal(reload.role, undefined, 'must not use role: reload which forces CmdOrCtrl+R in packaged builds');
@@ -222,6 +228,7 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
     'open-backups-dir',
     'reload-window',
     'restart-engine',
+    'restart-safe-mode',
   ]) {
     const item = findItemById(template, shellSafeId);
     assert.ok(item, `expected shell-safe item ${shellSafeId}`);
@@ -321,6 +328,7 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     onOpenBackupsDir: () => calls.push(['backups-dir']),
     onReload: () => calls.push(['reload']),
     onRestartEngine: () => calls.push(['restart']),
+    onRestartSafeMode: () => calls.push(['restart-safe-mode']),
     onCloseWindow: () => calls.push(['close-window']),
     onQuit: () => calls.push(['quit']),
   });
@@ -343,6 +351,7 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     'open-backups-dir',
     'reload-window',
     'restart-engine',
+    'restart-safe-mode',
     'close-window',
     'quit',
   ]) {
@@ -369,6 +378,7 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     ['backups-dir'],
     ['reload'],
     ['restart'],
+    ['restart-safe-mode'],
     ['close-window'],
     ['quit'],
   ]);
@@ -506,4 +516,176 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I), import-domain-pack,
   assert.equal(findItemById(noCanvasTemplate, 'export-canvas').enabled, false);
   assert.equal(findItemById(noCanvasTemplate, 'export-canvas-json').enabled, false);
   assert.equal(findItemById(noCanvasTemplate, 'export-canvas-html').enabled, false);
+});
+
+test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with shell, readOnly, and tutorial enablement', () => {
+  const calls = [];
+  const zhApp = buildDesktopTrayMenuTemplate({
+    locale: 'zh',
+    surface: 'app',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale: 'zh', route: 'canvas' },
+    onShowWindow: () => calls.push(['show-main-window']),
+    onCommand: (id) => calls.push(['command', id]),
+    onRestartEngine: () => calls.push(['restart-engine']),
+    onOpenLogsDir: () => calls.push(['open-logs-dir']),
+    onQuit: () => calls.push(['quit']),
+  });
+
+  assert.deepEqual(
+    zhApp.map((item) => (item.type === 'separator' ? '---' : `${item.id}:${item.label}`)),
+    [
+      'show-main-window:显示主窗口',
+      'new-canvas:新建画布',
+      'new-session:新建会话',
+      'switch-session-mode:切换至会话模式',
+      '---',
+      'restart-engine:重启后台引擎',
+      'open-logs-dir:打开日志目录',
+      '---',
+      'quit:退出',
+    ],
+  );
+  for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
+    assert.equal(findItemById(zhApp, wbId).enabled, true);
+  }
+  for (const item of zhApp) {
+    if (item.type !== 'separator') item.click();
+  }
+  assert.deepEqual(calls, [
+    ['show-main-window'],
+    ['command', 'new-canvas'],
+    ['command', 'new-session'],
+    ['command', 'switch-session-mode'],
+    ['restart-engine'],
+    ['open-logs-dir'],
+    ['quit'],
+  ]);
+
+  const enApp = buildDesktopTrayMenuTemplate({
+    locale: 'en',
+    surface: 'app',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale: 'en' },
+  });
+  assert.deepEqual(
+    enApp.map((item) => (item.type === 'separator' ? '---' : `${item.id}:${item.label}`)),
+    [
+      'show-main-window:Show Main Window',
+      'new-canvas:New Canvas',
+      'new-session:New Session',
+      'switch-session-mode:Switch to Session Mode',
+      '---',
+      'restart-engine:Restart Backend Engine',
+      'open-logs-dir:Open Logs Directory',
+      '---',
+      'quit:Quit',
+    ],
+  );
+
+  const shellTray = buildDesktopTrayMenuTemplate({
+    locale: 'zh',
+    surface: 'shell',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas' },
+  });
+  for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
+    assert.equal(findItemById(shellTray, wbId).enabled, false);
+  }
+  for (const alwaysId of ['show-main-window', 'restart-engine', 'open-logs-dir', 'quit']) {
+    assert.notEqual(findItemById(shellTray, alwaysId).enabled, false);
+  }
+
+  const readOnlyTray = buildDesktopTrayMenuTemplate({
+    locale: 'zh',
+    surface: 'app',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, readOnly: true, tutorialActive: false },
+  });
+  for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
+    assert.equal(findItemById(readOnlyTray, wbId).enabled, false);
+  }
+
+  const tutorialTray = buildDesktopTrayMenuTemplate({
+    locale: 'zh',
+    surface: 'app',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, readOnly: true, tutorialActive: true },
+  });
+  for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
+    assert.equal(findItemById(tutorialTray, wbId).enabled, true);
+  }
+});
+
+test('buildDesktopContextMenuTemplate stays silent on blank canvas/unselected cards and builds bilingual editable/selection menus with dev-only Inspect Element', () => {
+  // Never emit any popup when neither editable nor non-empty selection (even in dev mode!)
+  for (const isPackaged of [false, true]) {
+    for (const locale of ['zh', 'en']) {
+      for (const selectionText of ['', '   \n\t  ', undefined, null]) {
+        assert.deepEqual(
+          buildDesktopContextMenuTemplate({ isEditable: false, selectionText, isPackaged, locale }),
+          [],
+          `expected empty template for isPackaged=${isPackaged}, locale=${locale}, selection=${JSON.stringify(selectionText)}`,
+        );
+      }
+    }
+  }
+
+  // Editable target (packaged): undo/redo, cut/copy/paste, selectAll; no Inspect Element
+  const editablePkgZh = buildDesktopContextMenuTemplate({
+    isEditable: true,
+    selectionText: '',
+    isPackaged: true,
+    locale: 'zh',
+  });
+  assert.deepEqual(
+    editablePkgZh.filter((item) => item.type !== 'separator').map((item) => `${item.role}:${item.label}`),
+    ['undo:撤销', 'redo:重做', 'cut:剪切', 'copy:复制', 'paste:粘贴', 'selectAll:全选'],
+  );
+  assert.equal(editablePkgZh.some((item) => item.id === 'inspect-element'), false);
+
+  // Editable target (dev): appends separator + Inspect Element
+  let inspectClicks = 0;
+  const editableDevEn = buildDesktopContextMenuTemplate({
+    isEditable: true,
+    selectionText: 'selected',
+    isPackaged: false,
+    locale: 'en',
+    onInspectElement: () => { inspectClicks += 1; },
+  });
+  assert.deepEqual(
+    editableDevEn.filter((item) => item.type !== 'separator').map((item) => `${item.role ?? item.id}:${item.label}`),
+    [
+      'undo:Undo',
+      'redo:Redo',
+      'cut:Cut',
+      'copy:Copy',
+      'paste:Paste',
+      'selectAll:Select All',
+      'inspect-element:Inspect Element',
+    ],
+  );
+  assert.equal(editableDevEn.at(-2)?.type, 'separator');
+  editableDevEn.at(-1).click();
+  assert.equal(inspectClicks, 1);
+
+  // Read-only non-empty selection (packaged): copy only
+  const roPkgEn = buildDesktopContextMenuTemplate({
+    isEditable: false,
+    selectionText: '  evidence excerpt  ',
+    isPackaged: true,
+    locale: 'en',
+  });
+  assert.deepEqual(roPkgEn, [{ role: 'copy', label: 'Copy' }]);
+
+  // Read-only non-empty selection (dev): copy + separator + Inspect Element
+  const roDevZh = buildDesktopContextMenuTemplate({
+    isEditable: false,
+    selectionText: '引用段落',
+    isPackaged: false,
+    locale: 'zh',
+    onInspectElement: () => { inspectClicks += 1; },
+  });
+  assert.equal(roDevZh.length, 3);
+  assert.deepEqual(roDevZh[0], { role: 'copy', label: '复制' });
+  assert.equal(roDevZh[1].type, 'separator');
+  assert.equal(roDevZh[2].id, 'inspect-element');
+  assert.equal(roDevZh[2].label, '检查元素');
+  roDevZh[2].click();
+  assert.equal(inspectClicks, 2);
 });

@@ -27,7 +27,13 @@ import {
   resolveDesktopBootstrapOptions,
 } from './desktop-engine-session.mjs';
 import { loadDesktopPrefs, resolveOsLocale, saveDesktopPrefs } from './desktop-prefs.mjs';
-import { buildDesktopMenuTemplate, DESKTOP_RELEASES_URL } from './menu.mjs';
+import { ABOUT_DIALOG_BUTTONS, buildDesktopAboutDialogContent } from './about-dialog.mjs';
+import {
+  buildDesktopContextMenuTemplate,
+  buildDesktopMenuTemplate,
+  buildDesktopTrayMenuTemplate,
+  DESKTOP_RELEASES_URL,
+} from './menu.mjs';
 import { privilegedSchemeSpec } from './protocol-proxy.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
@@ -79,6 +85,18 @@ export function classifyDesktopSurface(rawUrl) {
   return extractCanonicalOrigin(rawUrl) === DESKTOP_APP_ORIGIN ? 'app' : 'shell';
 }
 
+export function isRecoveryShellUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const u = new URL(rawUrl);
+    if (u.username || u.password || !u.host) return false;
+    return `${u.protocol}//${u.host}`.toLowerCase() === DESKTOP_SHELL_ORIGIN
+      && u.pathname === '/recovery.html';
+  } catch {
+    return false;
+  }
+}
+
 export function isAllowedOriginSender(event, mainWindow) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (event?.sender !== mainWindow.webContents || event?.senderFrame !== mainWindow.webContents.mainFrame) {
@@ -114,6 +132,7 @@ export function startDesktopApp({
   const {
     app,
     BrowserWindow,
+    clipboard,
     dialog,
     ipcMain,
     Menu,
@@ -206,13 +225,64 @@ export function startDesktopApp({
     }
   }
 
-  function showAboutDialog() {
-    void dialog.showMessageBox(mainWindow ?? undefined, {
-      type: 'info',
-      title: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`,
-      message: `${DESKTOP_APP_DISPLAY_NAME_ZH} v${appVersion}`,
-      detail: `契约版本：hostContractVersion ${DESKTOP_HOST_CONTRACT_VERSION} / Python ${DESKTOP_PYTHON_MINOR}`,
+  function showAndFocusMainWindow() {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (typeof mainWindow.isMinimized === 'function' && mainWindow.isMinimized()) {
+      mainWindow.restore?.();
+    }
+    mainWindow.show?.();
+    mainWindow.focus?.();
+    return true;
+  }
+
+  async function showAboutDialog() {
+    const appInfo = engine.getAppInfo();
+    const about = buildDesktopAboutDialogContent({
+      locale: currentLocale,
+      appVersion: appInfo?.version ?? appVersion,
+      hostContractVersion: appInfo?.hostContractVersion ?? DESKTOP_HOST_CONTRACT_VERSION,
+      pythonMinor: appInfo?.pythonMinor ?? DESKTOP_PYTHON_MINOR,
+      pythonRuntime: engine.getPythonRuntimeInfo(),
+      formaRuntime: engine.getFormaRuntimeInfo(),
+      safeMode: Boolean(appInfo?.safeMode ?? engine.safeMode),
+      platform,
+      arch: process.arch,
+      electronVersion: process.versions?.electron ?? null,
     });
+    const res = await dialog.showMessageBox(mainWindow ?? undefined, about.messageBoxOptions);
+    if (res?.response === ABOUT_DIALOG_BUTTONS.COPY_DIAGNOSTICS) {
+      clipboard?.writeText?.(about.diagnosticText);
+    } else if (res?.response === ABOUT_DIALOG_BUTTONS.OPEN_RELEASES) {
+      void shell.openExternal(about.releasesUrl);
+    }
+  }
+
+  function rebuildTrayMenu() {
+    if (!tray) return;
+    tray.setToolTip(currentLocale === 'en' ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH);
+    const trayTemplate = buildDesktopTrayMenuTemplate({
+      locale: currentLocale,
+      surface: currentSurface,
+      menuState: currentMenuState,
+      onShowWindow: () => {
+        showAndFocusMainWindow();
+      },
+      onCommand: (commandId) => {
+        if (currentSurface !== 'app') return;
+        showAndFocusMainWindow();
+        dispatchMenuCommand(commandId);
+      },
+      onRestartEngine: () => {
+        triggerRestartBackendEngine();
+      },
+      onOpenLogsDir: () => {
+        void shell.openPath(dirs.logsDir);
+      },
+      onQuit: () => {
+        app.quit();
+      },
+    });
+    tray.setContextMenu(Menu.buildFromTemplate(trayTemplate));
   }
 
   function closeActiveOrMainWindow() {
@@ -246,7 +316,7 @@ export function startDesktopApp({
         dispatchMenuCommand(commandId);
       },
       onAbout: () => {
-        showAboutDialog();
+        void showAboutDialog().catch(() => {});
       },
       onOpenReleases: () => {
         void shell.openExternal(RELEASES_URL);
@@ -266,11 +336,10 @@ export function startDesktopApp({
         }
       },
       onRestartEngine: () => {
-        void restartBackendEngine().catch(() => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            void loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`).catch(() => {});
-          }
-        });
+        triggerRestartBackendEngine();
+      },
+      onRestartSafeMode: () => {
+        void restartInSafeMode().catch(() => {});
       },
       onCloseWindow: () => {
         closeActiveOrMainWindow();
@@ -280,6 +349,7 @@ export function startDesktopApp({
       },
     });
     Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
+    rebuildTrayMenu();
     return true;
   }
 
@@ -310,6 +380,24 @@ export function startDesktopApp({
   }
 
   async function restartBackendEngine() {
+    const inspectRes = await engine.inspectActiveTasks();
+    if (inspectRes.activeTasks) {
+      const isEn = currentLocale === 'en';
+      const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
+        type: 'warning',
+        title: isEn ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH,
+        message: isEn
+          ? 'Research turns or statistical tasks are still running. Restart the backend engine anyway?'
+          : '当前仍有运行中的研究轮次或统计计算任务，确定重启后台引擎吗？',
+        detail: isEn
+          ? 'Restarting the backend engine will interrupt active tasks and reconnect the workbench.'
+          : '重启后台引擎将中断正在执行的任务并重新加载工作台连接。',
+        buttons: isEn ? ['Cancel', 'Restart Anyway'] : ['取消', '仍要重启'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response !== 1) return { ok: false, canceled: true };
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
     }
@@ -317,6 +405,50 @@ export function startDesktopApp({
     if (mainWindow && !mainWindow.isDestroyed()) {
       await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
     }
+    return { ok: true };
+  }
+
+  function triggerRestartBackendEngine() {
+    void restartBackendEngine().catch(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        void loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`).catch(() => {});
+      }
+    });
+  }
+
+  async function restartInSafeMode() {
+    const currentUrl = mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow.webContents.mainFrame?.url
+      : null;
+    const onRecoveryShell = isRecoveryShellUrl(currentUrl);
+    if (!onRecoveryShell) {
+      const inspectRes = await engine.inspectActiveTasks();
+      const isEn = currentLocale === 'en';
+      const baseDetail = isEn
+        ? 'Safe Mode temporarily disables all external Domain Packs and starts with the MIT base workbench for troubleshooting.'
+        : '安全模式将临时停用全部外部领域包，仅以 MIT 基础工作台启动以便排查故障。';
+      const activeTaskDetail = isEn
+        ? '\n\nWarning: Research turns or statistical tasks are still running and will be interrupted by restarting.'
+        : '\n\n警告：当前仍有运行中的研究轮次或统计计算任务，立即重启将中断这些任务。';
+      const { response } = await dialog.showMessageBox(mainWindow ?? undefined, {
+        type: 'warning',
+        title: isEn ? DESKTOP_APP_NAME : DESKTOP_APP_DISPLAY_NAME_ZH,
+        message: isEn
+          ? 'Restart Phytory in Safe Mode?'
+          : '确定以安全模式重启禾络（Phytory）吗？',
+        detail: inspectRes.activeTasks ? `${baseDetail}${activeTaskDetail}` : baseDetail,
+        buttons: isEn ? ['Cancel', 'Restart in Safe Mode'] : ['取消', '以安全模式重启'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response !== 1) return { ok: false, canceled: true };
+    }
+
+    await engine.stop();
+    app.relaunch({ args: [...argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
+    skipQuitConfirmation = true;
+    app.quit();
+    return { ok: true };
   }
 
   function registerIpcHandlers() {
@@ -416,12 +548,10 @@ export function startDesktopApp({
       return true;
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE, (event) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE, async (event) => {
       assertTrustedSender(event);
-      app.relaunch({ args: [...argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
-      skipQuitConfirmation = true;
-      app.quit();
-      return true;
+      const res = await restartInSafeMode();
+      return res.ok;
     });
 
     registerWorkspaceOpenIpcHandler({
@@ -440,8 +570,7 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE, async (event) => {
       assertTrustedSender(event);
-      await restartBackendEngine();
-      return { ok: true };
+      return restartBackendEngine();
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST, async (event, arg) => {
@@ -560,6 +689,24 @@ export function startDesktopApp({
       win.webContents.on('did-start-navigation', handleMainFrameNavigation);
       win.webContents.on('did-navigate', (_event, url) => updateDesktopSurfaceFromUrl(url));
       win.webContents.on('did-navigate-in-page', handleMainFrameNavigation);
+      win.webContents.on('context-menu', (_event, params = {}) => {
+        const template = buildDesktopContextMenuTemplate({
+          isEditable: Boolean(params.isEditable),
+          selectionText: typeof params.selectionText === 'string' ? params.selectionText : '',
+          isPackaged: packaged,
+          locale: currentLocale,
+          onInspectElement: () => {
+            if (!win.isDestroyed()) {
+              const x = typeof params.x === 'number' ? params.x : 0;
+              const y = typeof params.y === 'number' ? params.y : 0;
+              win.webContents.inspectElement?.(x, y);
+            }
+          },
+        });
+        if (template.length === 0) return;
+        const contextMenu = Menu.buildFromTemplate(template);
+        contextMenu?.popup?.({ window: win });
+      });
     }
 
     mainWindow = win;
@@ -657,6 +804,15 @@ export function startDesktopApp({
       ?? resolveOsLocale(typeof app.getLocale === 'function' ? app.getLocale() : '');
     currentMenuState = Object.freeze({ ...DEFAULT_DESKTOP_MENU_STATE, locale: currentLocale });
     currentSurface = 'shell';
+
+    if (platform === 'win32' && typeof Tray === 'function') {
+      const iconPath = resolveDesktopIconPath({ preferIco: true, resourcesPath });
+      tray = new Tray(iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty());
+      tray.on('double-click', () => {
+        showAndFocusMainWindow();
+      });
+    }
+
     rebuildApplicationMenu({ force: true });
 
     if (
@@ -671,19 +827,6 @@ export function startDesktopApp({
           app.dock.setIcon(dockImg);
         }
       }
-    }
-
-    if (platform === 'win32' && typeof Tray === 'function') {
-      const iconPath = resolveDesktopIconPath({ preferIco: true, resourcesPath });
-      tray = new Tray(iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty());
-      tray.setToolTip(DESKTOP_APP_DISPLAY_NAME_ZH);
-      tray.setContextMenu(
-        Menu.buildFromTemplate([
-          { label: `打开 ${DESKTOP_APP_DISPLAY_NAME_ZH}`, click: () => { mainWindow?.show(); mainWindow?.focus(); } },
-          { label: '退出', click: () => app.quit() },
-        ]),
-      );
-      tray.on('double-click', () => { mainWindow?.show(); mainWindow?.focus(); });
     }
 
     await createMainWindow();
