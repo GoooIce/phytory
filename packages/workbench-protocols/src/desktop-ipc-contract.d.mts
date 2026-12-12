@@ -66,6 +66,28 @@ export type DesktopMenuLocale = 'zh' | 'en';
 export type DesktopMenuRoute = 'canvas' | 'session' | 'aux' | 'ledger';
 export type DesktopMenuSurface = 'app' | 'shell';
 export type DesktopMenuFallbackEditAction = 'undo' | 'redo';
+export type DesktopMenuPresentationKind = 'canvas-record' | 'stage' | 'none';
+
+export interface DesktopMenuCheckedState {
+  readonly canvasMode: boolean;
+  readonly sessionMode: boolean;
+  readonly presentation: boolean;
+}
+
+export interface DesktopMenuEnablement {
+  readonly isApp: boolean;
+  readonly tutorialActive: boolean;
+  readonly effectiveReadOnly: boolean;
+  readonly presenting: boolean;
+  readonly presentationKind: DesktopMenuPresentationKind;
+  readonly commands: Readonly<Record<DesktopMenuCommandId, boolean>>;
+  readonly checked: DesktopMenuCheckedState;
+}
+
+export interface ResolveDesktopMenuEnablementOptions {
+  readonly surface?: DesktopMenuSurface;
+  readonly menuState?: DesktopMenuState;
+}
 
 export interface DesktopMenuState {
   readonly locale: DesktopMenuLocale;
@@ -142,3 +164,6 @@ export declare function isValidDesktopMenuFallbackEditAction(value: unknown): va
 export declare function isValidDesktopMenuState(value: unknown): value is DesktopMenuState;
 export declare function parseDesktopMenuState(value: unknown): DesktopMenuState | null;
 export declare function areDesktopMenuStatesEqual(a: unknown, b: unknown): boolean;
+export declare function resolveDesktopMenuEnablement(
+  options?: ResolveDesktopMenuEnablementOptions,
+): DesktopMenuEnablement;

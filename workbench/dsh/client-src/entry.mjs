@@ -367,16 +367,10 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
           openWorkbench: () => hostBridge.hostApi.openWorkbench?.(),
           isWorkbenchPanelActive: () => hostBridge.isWorkbenchPanelActive(),
           toggleSidebar: () => ctx.layout?.toggleSidebar?.(),
-          createSessionInScope: async ({ workspaceId } = {}) => {
-            const wsItems = ctx.workspaces?.list?.getSnapshot?.()?.items ?? []
-            const rawWsId = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : ''
-            const targetWs = rawWsId ? (wsItems.find((ws) => ws.workspaceId === rawWsId) ?? null) : null
-            return shellComponents.createNewSessionInScope({
-              workspace: targetWs,
-              workspaceId: targetWs ? targetWs.workspaceId : (rawWsId || null),
-              bridge: module.sidebarBridge ?? null,
-            })
-          },
+          createSessionInScope: async ({ workspaceId } = {}) => shellComponents.createNewSessionInScope({
+            workspaceId,
+            bridge: module.sidebarBridge ?? null,
+          }),
         })
       }).catch(() => {})
       return () => {

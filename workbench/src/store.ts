@@ -425,6 +425,9 @@ export interface WorkbenchState {
   dirty: boolean;
   revision: number;
   fitRequest: number;
+  /** Monotonic marker so an unhandled fitRequest created while CanvasRoute is
+   *  unmounted executes on mount/init, while handled fits never re-fire on remount. */
+  fitHandledNonce: number;
   focusRequest: FocusRequest | null;
   /** Monotonic marker so a focus request survives a route remount without
    *  firing again, and a new request always gets a higher nonce. */
@@ -524,6 +527,7 @@ export interface WorkbenchState {
   clearSelection: () => void;
   setViewport: (viewport: WorkbenchViewport) => void;
   requestFit: () => void;
+  markFitHandled: (nonce: number) => void;
   focusNode: (id: string, options?: { savedEvidence?: boolean; draftInput?: boolean; researchLocator?: ResearchLocatorNavigation; verificationVisit?: VerificationVisit; pdfHighlight?: PdfHighlightTarget; sourceHighlight?: SourceHighlightTarget }) => void;
   markFocusHandled: (nonce: number) => void;
   openSourceReader: (
@@ -712,6 +716,15 @@ function createToastTimerRegistry() {
 function uniqueIds(nodes: WorkbenchNode[], ids: string[]): string[] {
   const known = new Set(nodes.map((node) => node.id));
   return [...new Set(ids)].filter((id) => known.has(id));
+}
+
+/** A fit request must outrank both the last request and the last handled one,
+ *  so pre-mount requests execute once on CanvasRoute init without re-firing on remount. */
+function nextFitNonce(state: {
+  fitRequest: number;
+  fitHandledNonce: number;
+}): number {
+  return Math.max(state.fitRequest, state.fitHandledNonce) + 1;
 }
 
 /** A focus request must outrank both the last request and the last handled
@@ -1012,6 +1025,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   dirty: false,
   revision: 0,
   fitRequest: 0,
+  fitHandledNonce: 0,
   focusRequest: null,
   focusHandledNonce: 0,
   sourceReader: null,
@@ -1869,7 +1883,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     ) return;
     set({ viewport: clamped, zoomTier: nextTier, restoredViewport: true });
   },
-  requestFit: () => set((state) => ({ fitRequest: state.fitRequest + 1 })),
+  requestFit: () => set((state) => ({ fitRequest: nextFitNonce(state) })),
+  markFitHandled: (nonce) => set((state) => (
+    nonce > state.fitHandledNonce ? { fitHandledNonce: nonce } : {}
+  )),
   focusNode: (id, options) => set((state) => {
     const targetNode = state.nodes.find((node) => node.id === id);
     if (!targetNode) return {};
@@ -2771,7 +2788,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     get().transactGraph('graph-edit', { allowArchivedMutation: true }, (state) => ({
       recordHistory: true,
       nodes: autoLayout(state.nodes, state.edges, cardSizes),
-      fitRequest: state.fitRequest + 1,
+      fitRequest: nextFitNonce(state),
     }));
   },
   undo: () => {
@@ -3382,7 +3399,10 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
           dirty: false,
           revision: 0,
           restoredViewport: view?.restoredViewport ?? false,
-          fitRequest: current.fitRequest + (view?.restoredViewport ? 0 : 1),
+          fitRequest: view?.restoredViewport ? current.fitRequest : nextFitNonce(current),
+          ...(view?.restoredViewport
+            ? { fitHandledNonce: Math.max(current.fitRequest, current.fitHandledNonce) }
+            : {}),
           menu: null,
           focusRequest: null,
           sourceReader: null,

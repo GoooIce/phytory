@@ -4444,8 +4444,10 @@
       bridge = null,
       onError = null
     } = {}) => {
-      const resolvedWsId = typeof workspace?.workspaceId === "string" && workspace.workspaceId.trim() ? workspace.workspaceId.trim() : typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : null;
-      const resolvedCwd = typeof workspace?.path === "string" && workspace.path.trim() ? workspace.path : null;
+      const explicitWsId = typeof workspace?.workspaceId === "string" && workspace.workspaceId.trim() ? workspace.workspaceId.trim() : typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : null;
+      const resolvedWorkspace = workspace ?? (explicitWsId ? (ctx.workspaces?.list?.getSnapshot?.()?.items ?? []).find((ws) => ws?.workspaceId === explicitWsId) ?? null : null);
+      const resolvedWsId = typeof resolvedWorkspace?.workspaceId === "string" && resolvedWorkspace.workspaceId.trim() ? resolvedWorkspace.workspaceId.trim() : explicitWsId;
+      const resolvedCwd = typeof resolvedWorkspace?.path === "string" && resolvedWorkspace.path.trim() ? resolvedWorkspace.path : null;
       let newSessionId = null;
       if (typeof ctx.sessions?.create === "function") {
         const created = await Promise.resolve(ctx.sessions.create({
@@ -4729,12 +4731,9 @@
           const bridge = await bridgeReady;
           const liveMode = typeof bridge?.readWorkbenchMode === "function" ? bridge.readWorkbenchMode() : railMode;
           if (liveMode?.route === "session") {
-            const wsItems = ctx.workspaces?.list?.getSnapshot?.()?.items ?? [];
-            const rawWsId = typeof liveMode.workspaceFilter === "string" && liveMode.workspaceFilter.trim() || typeof liveMode.workspaceId === "string" && liveMode.workspaceId.trim() || "";
-            const targetWs = rawWsId ? wsItems.find((ws) => ws.workspaceId === rawWsId) ?? null : null;
+            const rawWsId = typeof liveMode.workspaceFilter === "string" && liveMode.workspaceFilter.trim() || typeof liveMode.workspaceId === "string" && liveMode.workspaceId.trim() || null;
             await createNewSessionInScope({
-              workspace: targetWs,
-              workspaceId: targetWs ? targetWs.workspaceId : rawWsId || null,
+              workspaceId: rawWsId,
               bridge,
               onError: setHomeError
             });
@@ -7217,16 +7216,10 @@
             openWorkbench: () => hostBridge.hostApi.openWorkbench?.(),
             isWorkbenchPanelActive: () => hostBridge.isWorkbenchPanelActive(),
             toggleSidebar: () => ctx.layout?.toggleSidebar?.(),
-            createSessionInScope: async ({ workspaceId } = {}) => {
-              const wsItems = ctx.workspaces?.list?.getSnapshot?.()?.items ?? [];
-              const rawWsId = typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : "";
-              const targetWs = rawWsId ? wsItems.find((ws) => ws.workspaceId === rawWsId) ?? null : null;
-              return shellComponents.createNewSessionInScope({
-                workspace: targetWs,
-                workspaceId: targetWs ? targetWs.workspaceId : rawWsId || null,
-                bridge: module.sidebarBridge ?? null
-              });
-            }
+            createSessionInScope: async ({ workspaceId } = {}) => shellComponents.createNewSessionInScope({
+              workspaceId,
+              bridge: module.sidebarBridge ?? null
+            })
           });
         }).catch(() => {
         });
