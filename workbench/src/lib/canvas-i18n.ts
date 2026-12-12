@@ -121,6 +121,7 @@ const COMPOSED_BLOCK_LABELS: Record<string, { zh: string; en: string }> = {
   kpi_strip: { zh: '指标带', en: 'KPI strip' },
   ranked_candidates: { zh: '候选排序', en: 'Ranked candidates' },
   variable_dictionary: { zh: '变量字典', en: 'Variable dictionary' },
+  generative_layout: { zh: '生成式探索块', en: 'Generative exploration block' },
   extension: { zh: '扩展块', en: 'Extension block' },
 };
 

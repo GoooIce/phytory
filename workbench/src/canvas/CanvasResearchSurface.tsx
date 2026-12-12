@@ -1,19 +1,8 @@
 import { createContext, memo, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { shallow } from 'zustand/shallow';
-import { z } from 'zod';
 import {
-  CopilotSurface,
-  createCopilotCatalogComponent,
-  useSurfaceValue,
-  type CopilotCatalogComponent,
-} from '../lib/copilotkit-bridge.tsx';
-import {
-  SurfaceCatalog,
-  SurfaceProcessor,
   mapNormalizedOffsetToOriginal,
-  researchPreviewVersion as version,
   resolveTextareaCriterionSelection,
-  type SurfaceModel,
   type VerificationSource,
 } from '../lib/structured-research/index.ts';
 
@@ -40,15 +29,6 @@ export type CanvasResearchReading =
   | { kind: 'target'; pair: string; condition: string; datasetVersion: string };
 
 type Criterion = Extract<CanvasResearchReading, { kind: 'criterion' }>;
-const components = {
-  criterion: 'VerificationCriterion', coverage: 'RelationCoverage',
-  interpretation: 'AcceptedInterpretation', target: 'HypothesisTarget',
-  goal: 'ResearchGoal', verificationSources: 'VerificationSources',
-  criterionSource: 'VerificationCriterionSource',
-  verificationStop: 'VerificationInterruption',
-  investigationStop: 'InvestigationInterruption',
-  contextSources: 'ExecutionContextSources',
-} satisfies Record<CanvasResearchReading['kind'], string>;
 
 function ContextSourcesReading({ stage, directCount, missingDirectCount, items }: Extract<CanvasResearchReading, { kind: 'contextSources' }>) {
   const inheritedCount = items.filter(item => !item.direct).length;
@@ -213,41 +193,11 @@ function Reading({ value }: { value: CanvasResearchReading }) {
   }
 }
 
-const catalogId = 'urn:genieyumi:canvas-research:1';
-const surfaceId = 'canvas-reading';
-const catalog = new SurfaceCatalog<CopilotCatalogComponent>(catalogId, version, Object.entries(components).map(([kind, name]) =>
-  createCopilotCatalogComponent({ name, schema: z.object({ reading: z.literal('/reading') }).strict() }, ({ context }) => {
-    const value = useSurfaceValue<CanvasResearchReading>(context.dataModel, '/reading');
-    return value?.kind === kind ? <Reading value={value} /> : null;
-  })));
-
-function OwnedReading({ value }: { value: CanvasResearchReading }) {
-  const kind = value.kind;
-  const processor = useRef<SurfaceProcessor<CopilotCatalogComponent> | null>(null);
-  const [surface, setSurface] = useState<SurfaceModel<CopilotCatalogComponent> | null>();
-  useLayoutEffect(() => {
-    const current = new SurfaceProcessor([catalog]);
-    try {
-      current.processMessages({ version, createSurface: { surfaceId, catalogId,
-        components: [{ id: 'root', component: components[kind], reading: '/reading' }] } });
-      processor.current = current;
-    } catch { setSurface(null); }
-    return () => { processor.current = null; current.dispose(); };
-  }, [kind]);
-  useLayoutEffect(() => {
-    const current = processor.current;
-    if (!current) return;
-    try {
-      current.processMessages({ version, updateDataModel: { surfaceId, path: '/reading', value } });
-      setSurface(current.getSurface(surfaceId) ?? null);
-    } catch { setSurface(null); }
-  }, [value]);
-  return <div data-canvas-reading={kind} data-canvas-reading-runtime={surface ? 'copilotkit' : surface === null ? 'native' : 'pending'}>
-    {surface ? <CopilotSurface surface={surface} /> : surface === null && <Reading value={value} />}
-  </div>;
-}
-
-/** Each mounted node owns its read-only processor. Only the native view supplies data. */
-export const CanvasResearchSurface = memo(function CanvasResearchSurface({ owner, value }: { owner: string; value: CanvasResearchReading }) {
-  return <OwnedReading key={JSON.stringify([owner, value.kind])} value={value} />;
+/** Each mounted node renders its read-only typed projection directly. Only the native view supplies data. */
+export const CanvasResearchSurface = memo(function CanvasResearchSurface({ owner: _owner, value }: { owner: string; value: CanvasResearchReading }) {
+  return (
+    <div data-canvas-reading={value.kind} data-canvas-reading-runtime="native">
+      <Reading value={value} />
+    </div>
+  );
 }, (previous, next) => previous.owner === next.owner && shallow(previous.value, next.value));

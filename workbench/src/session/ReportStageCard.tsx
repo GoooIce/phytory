@@ -26,22 +26,17 @@ import type {
 } from '../lib/isolated-panel-coordinator.ts';
 import { AnalysisChartList } from '../figures/AnalysisChartSurface.tsx';
 import {
-  CopilotSurface,
-  createCopilotCatalogComponent,
-  useSurfaceValue,
-  type CopilotCatalogComponent,
-} from '../lib/copilotkit-bridge.tsx';
+  GenerativeSurface,
+  createBlockCatalog,
+  defineBlockSpec,
+  type SurfaceIntent,
+} from '../lib/generative-surface/index.ts';
 import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
-import {
-  ChildListSchema,
-  SurfaceCatalog,
-  SurfaceProcessor,
-  researchPreviewVersion,
-} from '../lib/structured-research/index.ts';
 import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
+  useSessionStageStore,
   type PackStageActionEnvelope,
   type SelectedVariableRef,
   type VariableDictionaryQueryOptions,
@@ -68,6 +63,7 @@ const BLOCK_COMPONENT_BY_KIND: Record<ReportStageBlock['kind'], string> = {
   kpi_strip: 'StageKpiStripBlock',
   ranked_candidates: 'StageRankedCandidatesBlock',
   variable_dictionary: 'StageVariableDictionaryBlock',
+  generative_layout: 'StageGenerativeLayoutBlock',
   extension: 'StageExtensionBlock',
 };
 
@@ -88,6 +84,7 @@ interface StageSurfaceContextValue {
   dictionaryLoading?: boolean;
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
+  onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }
 
 const StageSurfaceContext = createContext<StageSurfaceContextValue>({
@@ -555,135 +552,159 @@ function StageExtensionBlockRenderer({ block }: { block: ReportStageBlock }) {
   );
 }
 
-const stageSurfaceCatalog = new SurfaceCatalog<CopilotCatalogComponent>(
+function StageBlockSurfaceSlot({
+  expectedKind,
+  block,
+}: {
+  expectedKind: ReportStageBlock['kind'];
+  block: ReportStageBlock;
+}) {
+  const surfaceCtx = useContext(StageSurfaceContext);
+  if (!block || block.kind !== expectedKind) return null;
+
+  let body: React.ReactNode = null;
+  switch (expectedKind) {
+    case 'summary':
+      body = block.markdown ? <SafeMarkdownView text={block.markdown} /> : null;
+      break;
+    case 'table':
+      body = <StageTableBlockRenderer block={block} />;
+      break;
+    case 'chart':
+      body = (
+        <StageChartRenderer
+          block={block}
+          cardId={surfaceCtx.cardId}
+          focused={surfaceCtx.focused}
+          locale={surfaceCtx.locale}
+          entityKeyHint={surfaceCtx.entityKeyHint}
+          onFocusEntity={surfaceCtx.onFocusEntity}
+        />
+      );
+      break;
+    case 'checklist':
+      body = <StageChecklistBlockRenderer block={block} />;
+      break;
+    case 'source':
+      body = <StageSourceBlockRenderer block={block} />;
+      break;
+    case 'delivery_brief':
+      body = <StageDeliveryBriefBlockRenderer block={block} />;
+      break;
+    case 'kpi_strip':
+      body = (
+        <StageKpiStripBlockView
+          payload={block.payload}
+          markdown={block.markdown}
+          locale={surfaceCtx.locale}
+          excludeSemanticMissing={surfaceCtx.excludeSemanticMissing}
+          focusedEntity={surfaceCtx.focusedEntity}
+          onFocusEntity={surfaceCtx.onFocusEntity}
+        />
+      );
+      break;
+    case 'ranked_candidates':
+      body = (
+        <StageRankedCandidatesBlockView
+          cardId={surfaceCtx.cardId}
+          payload={block.payload}
+          markdown={block.markdown}
+          focused={surfaceCtx.focused}
+          locale={surfaceCtx.locale}
+          focusedEntity={surfaceCtx.focusedEntity}
+          onFocusEntity={surfaceCtx.onFocusEntity}
+          onCiteEntity={surfaceCtx.onCiteEntity}
+        />
+      );
+      break;
+    case 'variable_dictionary':
+      body = (
+        <StageVariableDictionaryBlockView
+          cardId={surfaceCtx.cardId}
+          payload={block.payload}
+          markdown={block.markdown}
+          workspaceDictionary={surfaceCtx.workspaceDictionary}
+          dictionaryLoading={surfaceCtx.dictionaryLoading}
+          onQueryVariableDictionary={surfaceCtx.onQueryVariableDictionary}
+          focused={surfaceCtx.focused}
+          locale={surfaceCtx.locale}
+          selectedVariable={surfaceCtx.selectedVariable}
+          focusedEntity={surfaceCtx.focusedEntity}
+          onSelectVariable={surfaceCtx.onSelectVariable}
+          onFocusEntity={surfaceCtx.onFocusEntity}
+          onCiteEntity={surfaceCtx.onCiteEntity}
+        />
+      );
+      break;
+    case 'generative_layout': {
+      const payloadRec = block.payload && typeof block.payload === 'object' && !Array.isArray(block.payload)
+        ? (block.payload as Record<string, unknown>)
+        : null;
+      const code = typeof payloadRec?.code === 'string' ? payloadRec.code : '';
+      const fallbackMd = (typeof payloadRec?.fallbackMarkdown === 'string' && payloadRec.fallbackMarkdown)
+        || block.markdown
+        || (surfaceCtx.locale === 'en'
+          ? 'Exploration block fell back to summary mode.'
+          : '生成式探索块未通过视图校验，已安全回退。');
+      body = (
+        <GenerativeSurface
+          source={{ kind: 'phytory-ui', code, isStreaming: false }}
+          locale={surfaceCtx.locale}
+          onIntent={surfaceCtx.onSurfaceIntent}
+          fallback={() => (
+            <div className="wb-report-block-fallback" data-report-block-fallback="generative_layout" role="status">
+              <SafeMarkdownView text={fallbackMd} />
+            </div>
+          )}
+        />
+      );
+      break;
+    }
+    case 'extension':
+      body = <StageExtensionBlockRenderer block={block} />;
+      break;
+  }
+
+  return (
+    <section
+      className="wb-report-block"
+      data-report-block-id={block.id}
+      data-report-block-kind={block.kind}
+    >
+      {block.title && expectedKind !== 'chart' ? (
+        <h3 className="wb-report-block-title">{block.title}</h3>
+      ) : null}
+      {body}
+    </section>
+  );
+}
+
+const stageSurfaceCatalog = createBlockCatalog(
   STAGE_SURFACE_CATALOG_ID,
-  researchPreviewVersion,
   [
-    createCopilotCatalogComponent(
-      {
-        name: 'ReportStageStack',
-        schema: z.object({ children: ChildListSchema }).strict(),
-      },
-      ({ context, buildChild }) => (
+    defineBlockSpec({
+      name: 'ReportStageStack',
+      schema: z.object({ children: z.array(z.string().min(1)) }).strict(),
+      render: ({ props, renderChildren }) => (
         <div className="wb-report-blocks-stack" data-report-blocks-stack="">
-          {(context.componentModel.properties.children as string[]).map((id) => (
-            <Fragment key={id}>{buildChild(id)}</Fragment>
-          ))}
+          {renderChildren(props.children)}
         </div>
       ),
-    ),
+    }),
     ...(Object.entries(BLOCK_COMPONENT_BY_KIND) as Array<[ReportStageBlock['kind'], string]>).map(
-      ([kind, name]) => createCopilotCatalogComponent(
-        {
+      ([kind, name]) =>
+        defineBlockSpec({
           name,
-          schema: z.object({ blockPath: z.string().regex(/^\/blocks\/b\d+$/) }).strict(),
-        },
-        ({ context }) => {
-          const path = context.componentModel.properties.blockPath as string;
-          const block = useSurfaceValue<ReportStageBlock>(context.dataModel, path);
-          const surfaceCtx = useContext(StageSurfaceContext);
-          if (!block || block.kind !== kind) return null;
-
-          let body: React.ReactNode = null;
-          switch (kind) {
-            case 'summary':
-              body = block.markdown ? <SafeMarkdownView text={block.markdown} /> : null;
-              break;
-            case 'table':
-              body = <StageTableBlockRenderer block={block} />;
-              break;
-            case 'chart':
-              body = (
-                <StageChartRenderer
-                  block={block}
-                  cardId={surfaceCtx.cardId}
-                  focused={surfaceCtx.focused}
-                  locale={surfaceCtx.locale}
-                  entityKeyHint={surfaceCtx.entityKeyHint}
-                  onFocusEntity={surfaceCtx.onFocusEntity}
-                />
-              );
-              break;
-            case 'checklist':
-              body = <StageChecklistBlockRenderer block={block} />;
-              break;
-            case 'source':
-              body = <StageSourceBlockRenderer block={block} />;
-              break;
-            case 'delivery_brief':
-              body = <StageDeliveryBriefBlockRenderer block={block} />;
-              break;
-            case 'kpi_strip':
-              body = (
-                <StageKpiStripBlockView
-                  payload={block.payload}
-                  markdown={block.markdown}
-                  locale={surfaceCtx.locale}
-                  excludeSemanticMissing={surfaceCtx.excludeSemanticMissing}
-                  focusedEntity={surfaceCtx.focusedEntity}
-                  onFocusEntity={surfaceCtx.onFocusEntity}
-                />
-              );
-              break;
-            case 'ranked_candidates':
-              body = (
-                <StageRankedCandidatesBlockView
-                  cardId={surfaceCtx.cardId}
-                  payload={block.payload}
-                  markdown={block.markdown}
-                  focused={surfaceCtx.focused}
-                  locale={surfaceCtx.locale}
-                  focusedEntity={surfaceCtx.focusedEntity}
-                  onFocusEntity={surfaceCtx.onFocusEntity}
-                  onCiteEntity={surfaceCtx.onCiteEntity}
-                />
-              );
-              break;
-            case 'variable_dictionary':
-              body = (
-                <StageVariableDictionaryBlockView
-                  cardId={surfaceCtx.cardId}
-                  payload={block.payload}
-                  markdown={block.markdown}
-                  workspaceDictionary={surfaceCtx.workspaceDictionary}
-                  dictionaryLoading={surfaceCtx.dictionaryLoading}
-                  onQueryVariableDictionary={surfaceCtx.onQueryVariableDictionary}
-                  focused={surfaceCtx.focused}
-                  locale={surfaceCtx.locale}
-                  selectedVariable={surfaceCtx.selectedVariable}
-                  focusedEntity={surfaceCtx.focusedEntity}
-                  onSelectVariable={surfaceCtx.onSelectVariable}
-                  onFocusEntity={surfaceCtx.onFocusEntity}
-                  onCiteEntity={surfaceCtx.onCiteEntity}
-                />
-              );
-              break;
-            case 'extension':
-              body = <StageExtensionBlockRenderer block={block} />;
-              break;
-          }
-
-          return (
-            <section
-              className="wb-report-block"
-              data-report-block-id={block.id}
-              data-report-block-kind={block.kind}
-            >
-              {block.title && kind !== 'chart' ? (
-                <h3 className="wb-report-block-title">{block.title}</h3>
-              ) : null}
-              {body}
-            </section>
-          );
-        },
-      ),
+          schema: z.object({ block: z.custom<ReportStageBlock>((v) => Boolean(v && typeof v === 'object')) }).strict(),
+          render: ({ props }) => <StageBlockSurfaceSlot expectedKind={kind} block={props.block} />,
+        }),
     ),
   ],
 );
 
 /**
- * Headless `<CopilotSurface>` block renderer for Workspace Report Stage cards and focused views.
- * Builds its validated surface synchronously in `useMemo` so both SSR and browser rendering succeed
+ * Headless `<GenerativeSurface>` block renderer for Workspace Report Stage cards and focused views.
+ * Evaluates its validated surface synchronously in `useMemo` so both SSR and browser rendering succeed
  * without exposing any third-party framework brand names.
  */
 export function ReportStageBlocksSurface({
@@ -722,64 +743,65 @@ export function ReportStageBlocksSurface({
   dictionaryLoading?: boolean;
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
+  onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }) {
-  const surfaceKey = `${cardId}:${blocks.map((b) => `${b.id}:${b.kind}`).join(',')}`;
-  const { processor, surface, issue } = useMemo(() => {
-    const nextProcessor = new SurfaceProcessor([stageSurfaceCatalog]);
-    if (blocks.length === 0) {
-      return { processor: nextProcessor, surface: null, issue: '' };
-    }
-    const surfaceId = `report-stage:${cardId}`;
-    try {
-      nextProcessor.processMessages([
-        {
-          version: researchPreviewVersion,
-          createSurface: {
-            surfaceId,
-            catalogId: STAGE_SURFACE_CATALOG_ID,
-            components: [
-              {
-                id: 'root',
-                component: 'ReportStageStack',
-                children: blocks.map((_, index) => `b${index}`),
-              },
-              ...blocks.map((block, index) => ({
-                id: `b${index}`,
-                component: BLOCK_COMPONENT_BY_KIND[block.kind],
-                blockPath: `/blocks/b${index}`,
-              })),
-            ],
-          },
-        },
-        {
-          version: researchPreviewVersion,
-          updateDataModel: {
-            surfaceId,
-            path: '/blocks',
-            value: Object.fromEntries(blocks.map((block, index) => [`b${index}`, block])),
-          },
-        },
-      ]);
-      return {
-        processor: nextProcessor,
-        surface: nextProcessor.getSurface(surfaceId) ?? null,
-        issue: '',
-      };
-    } catch {
-      return {
-        processor: nextProcessor,
-        surface: null,
-        issue: locale === 'en'
-          ? 'Controlled report blocks fell back to summary mode.'
-          : '受控报表区块未通过视图校验，已安全回退。',
-      };
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [surfaceKey, blocks, cardId, locale]);
+  const activeWsId = useWorkbench((state) => state.sessionModeWorkspaceId);
 
-  useEffect(() => () => {
-    processor.dispose();
-  }, [processor]);
+  const handleSurfaceIntent = useCallback(
+    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => {
+      const store = useSessionStageStore.getState();
+      if (intent.type === 'stage_action') {
+        void store.applyStageAction(activeWsId, {
+          action: intent.actionName,
+          ...intent.params,
+        });
+        return;
+      }
+      if (intent.type === 'cite_entity') {
+        if (onCiteEntity) {
+          onCiteEntity({
+            reportId: `${cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
+            title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
+            snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
+          });
+        } else {
+          store.citeReport(activeWsId, {
+            reportId: `${cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
+            title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
+            snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
+          });
+        }
+        return;
+      }
+      if (intent.type === 'prefill_followup') {
+        store.setComposerPrefillDraft(activeWsId, {
+          text: intent.prompt,
+        });
+      }
+    },
+    [activeWsId, cardId, onCiteEntity],
+  );
+
+  const structuredSource = useMemo(
+    () => ({
+      kind: 'structured-blocks' as const,
+      rootIds: ['root'],
+      blocks: [
+        {
+          id: 'root',
+          blockName: 'ReportStageStack',
+          props: { children: blocks.map((_, index) => `b${index}`) },
+          children: blocks.map((_, index) => `b${index}`),
+        },
+        ...blocks.map((block, index) => ({
+          id: `b${index}`,
+          blockName: BLOCK_COMPONENT_BY_KIND[block.kind] ?? 'StageExtensionBlock',
+          props: { block },
+        })),
+      ],
+    }),
+    [blocks],
+  );
 
   const ctxValue = useMemo<StageSurfaceContextValue>(
     () => ({
@@ -799,6 +821,7 @@ export function ReportStageBlocksSurface({
       dictionaryLoading,
       onQueryVariableDictionary,
       entityKeyHint,
+      onSurfaceIntent: handleSurfaceIntent,
     }),
     [
       cardId,
@@ -817,6 +840,7 @@ export function ReportStageBlocksSurface({
       dictionaryLoading,
       onQueryVariableDictionary,
       entityKeyHint,
+      handleSurfaceIntent,
     ],
   );
 
@@ -825,9 +849,18 @@ export function ReportStageBlocksSurface({
   return (
     <StageSurfaceContext.Provider value={ctxValue}>
       <div className="wb-report-surface" data-report-stage-surface={cardId}>
-        {surface ? <CopilotSurface surface={surface} /> : (
-          <p className="wb-report-empty-note" role="status">{issue}</p>
-        )}
+        <GenerativeSurface
+          source={structuredSource}
+          catalog={stageSurfaceCatalog}
+          locale={locale}
+          fallback={() => (
+            <p className="wb-report-empty-note" role="status">
+              {locale === 'en'
+                ? 'Controlled report blocks fell back to summary mode.'
+                : '受控报表区块未通过视图校验，已安全回退。'}
+            </p>
+          )}
+        />
       </div>
     </StageSurfaceContext.Provider>
   );

@@ -312,6 +312,12 @@ function flattenCompactBlocks(
         flattenCompactInlines(block.children, runs);
         break;
       case 'code':
+        if (block.lang.trim().toLowerCase() === 'phytory-ui') {
+          if (blocks.length === 1) {
+            pushCompactRun(runs, 'literal', locale === 'en' ? 'Generative exploration block' : '生成式探索块');
+          }
+          break;
+        }
         pushCompactRun(runs, 'literal', block.code);
         break;
       case 'math-block':

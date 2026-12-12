@@ -1,5 +1,5 @@
 /**
- * `FlintChartCard` — CopilotKit-registered scientific chart card using ONLY the
+ * `FlintChartCard` — typed scientific chart card using ONLY the
  * single Vega-Lite subpath (`flint-chart/react/vegalite`, ADR 0036).
  */
 import { Component, useMemo, useRef, useState, type ReactNode } from 'react';

@@ -41,6 +41,7 @@ export declare const REPORT_STAGE_BLOCK_KINDS: readonly [
   'kpi_strip',
   'ranked_candidates',
   'variable_dictionary',
+  'generative_layout',
   'extension',
 ];
 export declare const REPORT_STAGE_EXTENDED_CHART_TYPES: readonly [
@@ -975,3 +976,8 @@ export declare function validateStageContextChipPayload(
 export declare function validateCanvasReplayContext(
   raw: unknown,
 ): { ok: true; context: CanvasReplayContext } | { ok: false; error: string };
+
+export declare function validateGenerativeLayoutPayload(
+  rawPayload: unknown,
+  blockId?: string,
+): { ok: true; payload: { code: string; fallbackMarkdown?: string } } | { ok: false; error: string };

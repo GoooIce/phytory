@@ -1,25 +1,10 @@
 /**
- * CopilotKit Generative UI catalog & surface host for `analysis-chart/1` charts (ADR 0036).
+ * Validated typed React chart surface host for `analysis-chart/1` charts (ADR 0036 / ADR-0032).
  *
- * Registers all four validated React chart components inside one CopilotKit
- * `SurfaceCatalog` (`urn:genieyumi:analysis-chart:1`) rendered via `<CopilotSurface>`,
- * validating each chart payload once per surface update.
+ * Validates each chart payload once via Zod and renders its corresponding typed
+ * chart card or fail-closed fallback without message-bus loopback.
  */
-import { createContext, Fragment, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
-import { z } from 'zod';
-import {
-  CopilotSurface,
-  createCopilotCatalogComponent,
-  useSurfaceValue,
-  type CopilotCatalogComponent,
-} from '../lib/copilotkit-bridge.tsx';
-import {
-  ChildListSchema,
-  SurfaceCatalog,
-  SurfaceProcessor,
-  researchPreviewVersion,
-  type SurfaceModel,
-} from '../lib/structured-research/index.ts';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import {
   validateAnalysisChart,
   type AnalysisChartPayload,
@@ -54,15 +39,6 @@ export interface AnalysisChartHostCallbacks {
   specTransform?: Parameters<typeof FlintChartCard>[0]['specTransform'];
   exportSlot?: Parameters<typeof FlintChartCard>[0]['exportSlot'];
 }
-
-const ChartHostContext = createContext<AnalysisChartHostCallbacks>({
-  variant: 'compact',
-  validations: [],
-});
-
-const chartItemSchema = z.object({
-  index: z.number().int().nonnegative(),
-}).strict();
 
 function ChartExportControls({
   payload,
@@ -205,140 +181,124 @@ const defaultExportSlot: NonNullable<AnalysisChartHostCallbacks['exportSlot']> =
   <ChartExportControls {...args} />
 );
 
-function makeChartItemComponent(
-  name: string,
-  renderChart: (args: {
-    payload: unknown;
-    validation?: AnalysisChartValidationResult;
-    host: AnalysisChartHostCallbacks;
-  }) => ReactNode,
-  wrapDualView = true,
-): CopilotCatalogComponent {
-  return createCopilotCatalogComponent({ name, schema: chartItemSchema }, ({ context }) => {
-    const index = context.componentModel.properties.index as number;
-    const payload = useSurfaceValue<unknown>(context.dataModel, `/charts/${index}`);
-    const host = useContext(ChartHostContext);
-    const validation = host.validations[index];
-    const primary = renderChart({ payload, validation, host });
-    const rendered = wrapDualView
-      ? (
-        <DualViewWrapper
-          payload={payload}
-          validation={validation}
-          variant={host.variant}
-          host={host}
-          primary={primary}
-        />
-      )
-      : primary;
-    if (!host.onExtractChart) return rendered;
-    const extracted = host.isChartExtracted ? host.isChartExtracted(index) : false;
-    return (
-      <div style={{ display: 'grid', gap: 6, minWidth: 0 }}>
-        <div className="wb-ac-item-bar nodrag nopan">
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-ac-extract-chart={index}
-            onClick={event => {
-              event.stopPropagation();
-              host.onExtractChart?.(index);
-            }}
-          >
-            {extracted ? '定位画布图表卡 ↗' : '摘出为画布节点'}
-          </button>
-        </div>
-        {rendered}
-      </div>
+function renderChartEntry(args: {
+  index: number;
+  payload: unknown;
+  validation: AnalysisChartValidationResult;
+  host: AnalysisChartHostCallbacks;
+}): ReactNode {
+  const { index, payload, validation, host } = args;
+  let primary: ReactNode;
+  let wrapDualView = true;
+
+  if (!validation.ok) {
+    wrapDualView = false;
+    primary = (
+      <AnalysisChartFailClosed
+        title={validation.rawTitle}
+        errors={validation.errors}
+        provenance={validation.provenance}
+        rawPayload={payload}
+        compact={host.variant === 'compact'}
+      />
     );
-  });
-}
-
-function makeAnalysisChartCatalog(extraComponents: readonly CopilotCatalogComponent[] = []) {
-  return new SurfaceCatalog<CopilotCatalogComponent>(ANALYSIS_CHART_CATALOG_ID, researchPreviewVersion, [
-    createCopilotCatalogComponent(
-      { name: 'AnalysisChartStack', schema: z.object({ children: ChildListSchema }).strict() },
-      ({ context, buildChild }) => (
-        <div className="wb-ac-stack" data-analysis-chart-surface="">
-          {(context.componentModel.properties.children as string[]).map(id => (
-            <Fragment key={id}>{buildChild(id)}</Fragment>
-          ))}
-        </div>
-      ),
-    ),
-    makeChartItemComponent('FlintChartCard', ({ payload, validation, host }) => (
-      <FlintChartCard
-        payload={payload}
-        validation={validation}
-        variant={host.variant}
-        specTransform={host.specTransform ?? defaultSpecTransform}
-        onOpenDrawer={host.onOpenDrawer}
-        onOpenFullscreen={host.onOpenFullscreen}
-        onSelectDatum={host.onSelectDatum ? (datum) => host.onSelectDatum?.(datum) : undefined}
-        exportSlot={host.exportSlot ?? defaultExportSlot}
-      />
-    )),
-    makeChartItemComponent('MetaForestChart', ({ payload, validation, host }) => (
-      <MetaForestChart
-        payload={payload}
-        validation={validation}
-        variant={host.variant}
-        onOpenDrawer={host.onOpenDrawer}
-        onOpenFullscreen={host.onOpenFullscreen}
-        exportSlot={host.exportSlot ?? defaultExportSlot}
-      />
-    )),
-    makeChartItemComponent('InteractiveNomogram', ({ payload, validation, host }) => (
-      <InteractiveNomogram
-        payload={payload}
-        validation={validation}
-        variant={host.variant}
-        onOpenDrawer={host.onOpenDrawer}
-        onOpenFullscreen={host.onOpenFullscreen}
-        exportSlot={host.exportSlot ?? defaultExportSlot}
-      />
-    )),
-    makeChartItemComponent('PublicationFigureViewer', ({ payload, validation, host }) => (
-      <PublicationFigureViewer
-        nodeId={host.nodeId}
-        payload={payload}
-        validation={validation}
-        variant={host.variant}
-        onOpenDrawer={host.onOpenDrawer}
-        onOpenFullscreen={host.onOpenFullscreen}
-        exportSlot={host.exportSlot ?? defaultExportSlot}
-      />
-    ), false),
-    makeChartItemComponent('InvalidAnalysisChart', ({ payload, validation, host }) => {
-      const resolved = validation ?? validateAnalysisChart(payload);
-      if (resolved.ok) return null;
-      return (
-        <AnalysisChartFailClosed
-          title={resolved.rawTitle}
-          errors={resolved.errors}
-          provenance={resolved.provenance}
-          rawPayload={payload}
-          compact={host.variant === 'compact'}
-        />
-      );
-    }, false),
-    ...extraComponents,
-  ]);
-}
-
-function componentNameForValidation(validation: AnalysisChartValidationResult): string {
-  if (!validation.ok) return 'InvalidAnalysisChart';
-  switch (validation.value.renderer) {
-    case 'flint': return 'FlintChartCard';
-    case 'meta_forest': return 'MetaForestChart';
-    case 'nomogram': return 'InteractiveNomogram';
-    case 'publication_asset': return 'PublicationFigureViewer';
-    default: return 'InvalidAnalysisChart';
+  } else {
+    switch (validation.value.renderer) {
+      case 'flint':
+        primary = (
+          <FlintChartCard
+            payload={payload}
+            validation={validation}
+            variant={host.variant}
+            specTransform={host.specTransform ?? defaultSpecTransform}
+            onOpenDrawer={host.onOpenDrawer}
+            onOpenFullscreen={host.onOpenFullscreen}
+            onSelectDatum={host.onSelectDatum ? (datum) => host.onSelectDatum?.(datum) : undefined}
+            exportSlot={host.exportSlot ?? defaultExportSlot}
+          />
+        );
+        break;
+      case 'meta_forest':
+        primary = (
+          <MetaForestChart
+            payload={payload}
+            validation={validation}
+            variant={host.variant}
+            onOpenDrawer={host.onOpenDrawer}
+            onOpenFullscreen={host.onOpenFullscreen}
+            exportSlot={host.exportSlot ?? defaultExportSlot}
+          />
+        );
+        break;
+      case 'nomogram':
+        primary = (
+          <InteractiveNomogram
+            payload={payload}
+            validation={validation}
+            variant={host.variant}
+            onOpenDrawer={host.onOpenDrawer}
+            onOpenFullscreen={host.onOpenFullscreen}
+            exportSlot={host.exportSlot ?? defaultExportSlot}
+          />
+        );
+        break;
+      case 'publication_asset':
+        wrapDualView = false;
+        primary = (
+          <PublicationFigureViewer
+            nodeId={host.nodeId}
+            payload={payload}
+            validation={validation}
+            variant={host.variant}
+            onOpenDrawer={host.onOpenDrawer}
+            onOpenFullscreen={host.onOpenFullscreen}
+            exportSlot={host.exportSlot ?? defaultExportSlot}
+          />
+        );
+        break;
+      default:
+        wrapDualView = false;
+        primary = null;
+        break;
+    }
   }
+
+  const rendered = wrapDualView ? (
+    <DualViewWrapper
+      payload={payload}
+      validation={validation}
+      variant={host.variant}
+      host={host}
+      primary={primary}
+    />
+  ) : (
+    primary
+  );
+
+  if (!host.onExtractChart) return rendered;
+  const extracted = host.isChartExtracted ? host.isChartExtracted(index) : false;
+  return (
+    <div style={{ display: 'grid', gap: 6, minWidth: 0 }}>
+      <div className="wb-ac-item-bar nodrag nopan">
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-ac-extract-chart={index}
+          onClick={(event) => {
+            event.stopPropagation();
+            host.onExtractChart?.(index);
+          }}
+        >
+          {extracted ? '定位画布图表卡 ↗' : '摘出为画布节点'}
+        </button>
+      </div>
+      {rendered}
+    </div>
+  );
 }
 
 export function AnalysisChartList({
-  ownerId,
+  ownerId: _ownerId,
   nodeId,
   charts,
   variant = 'compact',
@@ -349,7 +309,6 @@ export function AnalysisChartList({
   onSelectDatum,
   specTransform,
   exportSlot,
-  extraComponents,
 }: {
   ownerId: string;
   nodeId?: string;
@@ -362,86 +321,54 @@ export function AnalysisChartList({
   onSelectDatum?: (datum: Record<string, unknown>) => void;
   specTransform?: Parameters<typeof FlintChartCard>[0]['specTransform'];
   exportSlot?: Parameters<typeof FlintChartCard>[0]['exportSlot'];
-  extraComponents?: readonly CopilotCatalogComponent[];
 }) {
   const validations = useMemo(
-    () => charts.map(chart => validateAnalysisChart(chart)),
+    () => charts.map((chart) => validateAnalysisChart(chart)),
     [charts],
   );
-  const componentKinds = useMemo(
-    () => validations.map(res => componentNameForValidation(res)),
-    [validations],
-  );
-  const layoutKey = `${ownerId}:${componentKinds.join(',')}`;
-
-  const [surface, setSurface] = useState<SurfaceModel<CopilotCatalogComponent> | null>(null);
-  const [surfaceError, setSurfaceError] = useState<string | null>(null);
-
-  useLayoutEffect(() => {
-    if (charts.length === 0) {
-      setSurface(null);
-      return;
-    }
-    const catalog = makeAnalysisChartCatalog(extraComponents);
-    const processor = new SurfaceProcessor([catalog]);
-    const surfaceId = `analysis-chart:${ownerId}`;
-    try {
-      const childIds = charts.map((_, index) => `chart-${index}`);
-      processor.processMessages([
-        {
-          version: researchPreviewVersion,
-          createSurface: {
-            surfaceId,
-            catalogId: ANALYSIS_CHART_CATALOG_ID,
-            components: [
-              { id: 'root', component: 'AnalysisChartStack', children: childIds },
-              ...charts.map((_, index) => ({
-                id: `chart-${index}`,
-                component: componentKinds[index],
-                index,
-              })),
-            ],
-          },
-        },
-        {
-          version: researchPreviewVersion,
-          updateDataModel: {
-            surfaceId,
-            path: '/charts',
-            value: [...charts],
-          },
-        },
-      ]);
-      setSurface(processor.getSurface(surfaceId) ?? null);
-      setSurfaceError(null);
-    } catch (error) {
-      setSurface(null);
-      setSurfaceError(error instanceof Error ? error.message : String(error));
-    }
-    return () => processor.dispose();
-  }, [layoutKey, charts, ownerId, extraComponents, componentKinds]);
 
   const hostValue = useMemo<AnalysisChartHostCallbacks>(
-    () => ({ nodeId, variant, validations, onOpenDrawer, onOpenFullscreen, onExtractChart, isChartExtracted, onSelectDatum, specTransform, exportSlot }),
-    [nodeId, variant, validations, onOpenDrawer, onOpenFullscreen, onExtractChart, isChartExtracted, onSelectDatum, specTransform, exportSlot],
+    () => ({
+      nodeId,
+      variant,
+      validations,
+      onOpenDrawer,
+      onOpenFullscreen,
+      onExtractChart,
+      isChartExtracted,
+      onSelectDatum,
+      specTransform,
+      exportSlot,
+    }),
+    [
+      nodeId,
+      variant,
+      validations,
+      onOpenDrawer,
+      onOpenFullscreen,
+      onExtractChart,
+      isChartExtracted,
+      onSelectDatum,
+      specTransform,
+      exportSlot,
+    ],
   );
 
   if (charts.length === 0) return null;
-  if (surfaceError) {
-    return (
-      <AnalysisChartFailClosed
-        title="分析图表视图初始化失败"
-        errors={[surfaceError]}
-        compact={variant === 'compact'}
-      />
-    );
-  }
-  if (!surface) return null;
 
   return (
-    <ChartHostContext.Provider value={hostValue}>
-      <CopilotSurface surface={surface} />
-    </ChartHostContext.Provider>
+    <div className="wb-ac-stack" data-analysis-chart-surface="">
+      {charts.map((payload, index) => (
+        <Fragment key={`chart-${index}`}>
+          {renderChartEntry({
+            index,
+            payload,
+            validation: validations[index],
+            host: hostValue,
+          })}
+        </Fragment>
+      ))}
+    </div>
   );
 }
 

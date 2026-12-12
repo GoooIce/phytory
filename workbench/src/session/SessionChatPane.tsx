@@ -8,7 +8,9 @@ import {
 import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
 import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
-import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+import { SafeMarkdownView, type MarkdownGenerativeUiOptions } from '../canvas/materials/SafeMarkdownView.tsx';
+import { buildComposedReportArtifactCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
@@ -764,6 +766,61 @@ export function SessionChatPane({
   };
 
   const effectiveSessionId = sessionId ?? parsedSession.sessionId ?? null;
+
+  const handleChatGenerativeIntent = useCallback<NonNullable<MarkdownGenerativeUiOptions['onIntent']>>(
+    (intent) => {
+      const store = useSessionStageStore.getState();
+      if (intent.type === 'stage_action') {
+        void store.applyStageAction(workspaceId, {
+          action: intent.actionName,
+          ...intent.params,
+        });
+        return;
+      }
+      if (intent.type === 'cite_entity') {
+        store.citeReport(workspaceId, {
+          reportId: `chat:entity:${intent.entity.key}:${intent.entity.value}`,
+          title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
+          snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
+        });
+        return;
+      }
+      if (intent.type === 'prefill_followup') {
+        setSessionComposerDraft(workspaceId, sessionId, intent.prompt);
+        textareaRef.current?.focus();
+      }
+    },
+    [sessionId, workspaceId],
+  );
+
+  const buildExplorationCardFromFence = useCallback(
+    (turnIndex: number, blockIndex: number, code: string, turnQuestion?: string) => {
+      const titleSeed = turnQuestion?.trim().split('\n')[0]?.slice(0, 48)
+        || (isEn ? `Exploration View #${turnIndex + 1}` : `探索视图 #${turnIndex + 1}`);
+      const reportId = `gen-${(effectiveSessionId ?? 'local').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}-t${turnIndex}-b${blockIndex}`;
+      return {
+        reportId,
+        title: titleSeed,
+        card: buildComposedReportArtifactCard(
+          {
+            id: reportId,
+            title: titleSeed,
+            badge: isEn ? 'Generative Exploration' : '生成式探索块',
+            blocks: [
+              {
+                id: 'gen-1',
+                kind: 'generative_layout',
+                title: titleSeed,
+                payload: { code },
+              },
+            ],
+          },
+          { sessionId: effectiveSessionId },
+        ),
+      };
+    },
+    [effectiveSessionId, isEn],
+  );
   const latestTurn = parsedSession.turns.at(-1) ?? null;
   const latestTurnSentNodeId = latestTurn
     ? (findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, latestTurn)?.id ?? null)
@@ -1045,7 +1102,56 @@ export function SessionChatPane({
                   />
                   {turn.response ? (
                     <div className="wb-session-msg-markdown">
-                      <SafeMarkdownView text={turn.response} />
+                      <SafeMarkdownView
+                        text={turn.response}
+                        generativeUi={{
+                          mode: 'interactive',
+                          isStreaming: false,
+                          readOnly: writeBlocked,
+                          onIntent: handleChatGenerativeIntent,
+                          onPinToStage: ({ code, blockIndex }) => {
+                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);
+                            const res = useSessionStageStore.getState().applyStageAction(workspaceId, {
+                              action: 'emit_composed_report',
+                              id: built.reportId,
+                              title: built.title,
+                              badge: isEn ? 'Generative Exploration' : '生成式探索块',
+                              blocks: [
+                                {
+                                  id: 'gen-1',
+                                  kind: 'generative_layout',
+                                  title: built.title,
+                                  payload: { code },
+                                },
+                              ],
+                            });
+                            if (res.applied) {
+                              focusReport(workspaceId, built.reportId);
+                              notify(
+                                'success',
+                                isEn ? 'Pinned exploration block to Report Stage.' : '已将生成式探索块固定到工作区报表台。',
+                              );
+                            } else {
+                              notify(
+                                'error',
+                                res.fallbackNotice || (isEn ? 'Could not pin exploration block.' : '无法固定该生成式探索块。'),
+                              );
+                            }
+                          },
+                          onSendToCanvas: ({ code, blockIndex }) => {
+                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);
+                            if (!built.card) {
+                              notify('error', isEn ? 'Invalid exploration block.' : '探索块未通过校验，无法发送到画布。');
+                              return;
+                            }
+                            workbenchPanelCoordinator.handoffReportCardToCanvas(built.card, {
+                              sessionId: effectiveSessionId,
+                              workspaceId,
+                              locale,
+                            });
+                          },
+                        }}
+                      />
                     </div>
                   ) : null}
 
@@ -1178,7 +1284,14 @@ export function SessionChatPane({
             ) : null}
             {streamText ? (
               <div className="wb-session-msg-markdown">
-                <SafeMarkdownView text={streamText} />
+                <SafeMarkdownView
+                  text={streamText}
+                  generativeUi={{
+                    mode: 'interactive',
+                    isStreaming: true,
+                    readOnly: true,
+                  }}
+                />
               </div>
             ) : sending ? (
               <p className="wb-report-empty-note" role="status">

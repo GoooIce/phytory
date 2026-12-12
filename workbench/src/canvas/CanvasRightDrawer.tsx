@@ -25,6 +25,7 @@ import { LiteratureAuditList, PeerReviewChecklistList } from '../academic/Academ
 import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
+import { openBranchDraft } from '../lib/canvas-draft-store.ts';
 import { SafeMarkdownView, type MarkdownCitationContext } from './materials/SafeMarkdownView.tsx';
 import { ResearchAnswerExcerpt } from './ResearchAnswerExcerpt.tsx';
 import { navigateInlineCitation } from './InlineCitationText.tsx';
@@ -864,6 +865,20 @@ export function CanvasRightDrawer({
                     citationContext={answerCitationContext}
                     cardAnchors={cardAnchorMap}
                     highlightedAnchorId={focusAnchorId ?? null}
+                    generativeUi={{
+                      mode: 'interactive',
+                      isStreaming: node.data.dshTurnState === 'running',
+                      readOnly: !capabilities.canMutateNode,
+                      onIntent: (intent) => {
+                        if (intent.type === 'prefill_followup' && capabilities.canMutateNode) {
+                          try {
+                            openBranchDraft(node.id, { initialGoal: intent.prompt });
+                          } catch (err) {
+                            notify('error', err instanceof Error ? err.message : String(err));
+                          }
+                        }
+                      },
+                    }}
                   />
                 </div>
                 {isThoughtDetailNode ? (

@@ -47,7 +47,6 @@ import { IsolatedDomainPanel } from './evidence/IsolatedDomainPanel.tsx';
 import { THEME_KEY, normalizeWorkbenchTheme, type WorkbenchLocale } from './lib/settings.ts';
 import { isLedgerWorkbenchRoute, type WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
-import { WorkbenchCopilotProvider } from './lib/copilotkit-bridge.tsx';
 import {
   getDeepActiveElement,
   handleManualTablistKeyDown,
@@ -548,7 +547,6 @@ export function WorkbenchApp() {
         : labels.primary[activePrimary]);
 
   return (
-    <WorkbenchCopilotProvider>
     <div
       ref={shellRef}
       className={`wb-shell${recordPresentation ? ' is-presenting' : ''}${isStagePresenting ? ' is-stage-presenting' : ''}`}
@@ -927,6 +925,5 @@ export function WorkbenchApp() {
       <WorkspaceInitDialog />
       <FeedbackLayer />
     </div>
-    </WorkbenchCopilotProvider>
   );
 }

@@ -934,7 +934,12 @@ export function buildComposedViewFromReportCard(
       continue;
     }
 
-    if (block.kind === 'kpi_strip' || block.kind === 'ranked_candidates' || block.kind === 'variable_dictionary') {
+    if (
+      block.kind === 'kpi_strip'
+      || block.kind === 'ranked_candidates'
+      || block.kind === 'variable_dictionary'
+      || block.kind === 'generative_layout'
+    ) {
       const payloadRec = asRecord(block.payload);
       components.push({
         id: compId,

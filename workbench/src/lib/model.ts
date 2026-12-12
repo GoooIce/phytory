@@ -1106,8 +1106,34 @@ function replaceMarkdownTablesWithSummaries(value: string, locale: 'zh' | 'en' =
   return out.join('\n');
 }
 
+function replacePhytoryUiFencesWithSummaries(value: string, locale: 'zh' | 'en' = 'zh'): string {
+  if (!value.includes('phytory-ui')) return value;
+  const lines = value.split(/\r?\n/);
+  const out: string[] = [];
+  let skipMarker: string | null = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (skipMarker !== null) {
+      const closeMatch = FENCE_LINE_RE.exec(line);
+      if (closeMatch && closeMatch[1][0] === skipMarker[0] && closeMatch[1].length >= skipMarker.length) {
+        skipMarker = null;
+      }
+      continue;
+    }
+    const openMatch = /^[ \t]*(`{3,}|~{3,})[ \t]*phytory-ui(?:\s.*)?$/i.exec(line);
+    if (openMatch) {
+      skipMarker = openMatch[1];
+      out.push(locale === 'en' ? 'Generative exploration block' : '生成式探索块');
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 export function stripMarkdown(value: string, locale: 'zh' | 'en' = 'zh'): string {
-  return replaceMarkdownTablesWithSummaries(value, locale)
+  return replaceMarkdownTablesWithSummaries(replacePhytoryUiFencesWithSummaries(value, locale), locale)
     .replace(/^[ \t]*(?:`{3,}|~{3,})[^\r\n]*$/gm, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')

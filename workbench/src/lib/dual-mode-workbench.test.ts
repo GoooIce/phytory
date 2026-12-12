@@ -811,6 +811,6 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
     withLedgerExtensionHtml,
     ledgerPresentationHtml,
   ]) {
-    assert.doesNotMatch(html, /CopilotKit|A2UI/i, 'rendered workbench UI must never expose CopilotKit or A2UI brand strings');
+    assert.doesNotMatch(html, /CopilotKit|A2UI|OpenUI/i, 'rendered workbench UI must never expose CopilotKit, A2UI, or OpenUI brand strings');
   }
 });

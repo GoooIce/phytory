@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { z } from 'zod';
 import { useWorkbench } from '../../store.ts';
 import { inspectCanvasDraft, prepareCanvasDraft, type ResearchComposition } from '../canvas-drafts.ts';
 import type { CanvasExecution } from '../canvas-execution-state.ts';
@@ -15,8 +14,6 @@ import { collectTimeline } from '../timeline.ts';
 import {
   CONDITION_LABEL,
   SAME_CONDITION_SEMANTIC_BADGE,
-  SurfaceCatalog,
-  SurfaceProcessor,
   VERIFICATION_GOAL,
   attachCanvasPredictions,
   buildImplicitVerificationCriterion,
@@ -26,7 +23,6 @@ import {
   comparisonNextStep,
   comparisonReadState,
   composeQuestion,
-  createResearchPreviewSurface,
   createVerificationScope,
   entityText,
   evaluateResearchRevision,
@@ -47,7 +43,6 @@ import {
   reconcileResearchTaskStatus,
   researchIdentityIssues,
   researchNodeIdentity,
-  researchPreviewVersion,
   researchQuestionIdentityIssues,
   researchRevisionShape,
   resolveCurrentResearchLocator,
@@ -60,6 +55,7 @@ import {
   resolveVerificationRecovery,
   resolveVerificationScopeDisplay,
   savedCanvasPredictions,
+  validateBoundResearchPreview,
   validateResearchGoal,
   verificationContext,
   verificationNodeSummary,
@@ -70,7 +66,6 @@ import {
   verificationSummary,
   writeGoalBuffer,
   type InvestigationArtifactCandidate,
-  type ProcessableMessage,
   type ResearchCondition,
   type ResearchEntryMode,
   type ResearchInvestigationProjection,
@@ -927,37 +922,19 @@ test('inspectStructuredResearchNode reconciles lookups, observation loss, invest
   });
   assert.ok(composedNoLinks.ok && composedNoLinks.recordTargets.size === 0);
 
-  // Surface processor & bound preview surface enforce schema, version, and locator immutability
-  const catalogId = 'urn:genieyumi:bound-location-test:1';
-  const catalog = new SurfaceCatalog(catalogId, researchPreviewVersion, [{ name: 'Scope', schema: z.object({}).strict() }]);
-  const processor = new SurfaceProcessor([catalog]);
-  const createMsg: ProcessableMessage = {
-    version: researchPreviewVersion,
-    createSurface: { surfaceId: 'view', catalogId, components: [{ id: 'root', component: 'Scope' }] },
-  };
-  try {
-    assert.throws(() => processor.processMessages({ ...createMsg, version: 'v0.9' }));
-    processor.processMessages([createMsg, { version: researchPreviewVersion, updateDataModel: { surfaceId: 'view', path: '/status', value: 'ok' } }]);
-    assert.throws(() => processor.processMessages({ version: researchPreviewVersion, deleteSurface: { surfaceId: 'view' } }));
-    assert.equal(processor.getSurface('view')?.dataModel.get('/status'), 'ok');
-  } finally {
-    processor.dispose();
-  }
-
+  // Bound preview validator enforces schema, ownership, and locator immutability
   const previewData = inspected.preview!.data;
-  const surface = createResearchPreviewSurface(
-    catalog,
-    { surfaceId: 'view', catalogId, components: [{ id: 'root', component: 'Scope' }] },
-    () => ({ owner: 'selected', data: previewData }),
+  const nativeRecord = { owner: 'selected', data: previewData };
+  const verifiedPreview = validateBoundResearchPreview(nativeRecord, 'selected', previewData);
+  assert.deepEqual(verifiedPreview.steps, previewData.steps);
+  assert.throws(() => validateBoundResearchPreview(nativeRecord, 'other', previewData), /归属/);
+  assert.throws(
+    () => validateBoundResearchPreview(nativeRecord, 'selected', {
+      ...previewData,
+      steps: [{ ...previewData.steps[0], id: 'changed' }],
+    }),
+    /证据定位/,
   );
-  try {
-    surface.publish('selected', previewData);
-    assert.throws(() => surface.publish('other', previewData), /归属/);
-    assert.throws(() => surface.publish('selected', { ...previewData, steps: [{ ...previewData.steps[0], id: 'changed' }] }), /证据定位/);
-    assert.deepEqual(surface.surface.dataModel.get('/preview/steps'), previewData.steps);
-  } finally {
-    surface.dispose();
-  }
 });
 
 // ---------------------------------------------------------------------------

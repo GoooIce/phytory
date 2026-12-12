@@ -1,5 +1,5 @@
 /**
- * ADR 0038 — `LiteratureAuditCard` (CopilotKit surface component for `literature-review/1`).
+ * ADR 0038 / ADR 0032 — `LiteratureAuditCard` (typed surface component for `literature-review/1`).
  *
  * Supports three variants:
  * - `compact` (408px canvas card): boundary banner, status count strip, top 3 items,

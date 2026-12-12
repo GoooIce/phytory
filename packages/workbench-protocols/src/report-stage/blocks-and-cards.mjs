@@ -6,6 +6,7 @@ import {
   ANALYSIS_CHART_SCHEMA_VERSION,
   validateAnalysisChartPayload,
 } from '../analysis-chart-contract.mjs';
+import { validateGenerativeLayoutPayload } from '../phytory-ui-contract.mjs';
 import {
   BLOCK_ID_RE,
   CARD_SPAN_SET,
@@ -688,6 +689,10 @@ export function validateStageBlock(rawBlock, index) {
       const dictCheck = validateVariableDictionaryBlockPayload(rawBlock.payload, rawId);
       if (!dictCheck.ok) return { ok: false, error: dictCheck.error };
       payload = dictCheck.payload;
+    } else if (kind === 'generative_layout') {
+      const genCheck = validateGenerativeLayoutPayload(rawBlock.payload, rawId);
+      if (!genCheck.ok) return { ok: false, error: genCheck.error };
+      payload = genCheck.payload;
     } else if (isAnalysisChartBlock) {
       const chartCheck = validateSafeChartPayload(rawBlock.payload, { requireProvenance: false });
       if (!chartCheck.ok) return { ok: false, error: chartCheck.error };
@@ -695,6 +700,10 @@ export function validateStageBlock(rawBlock, index) {
     } else {
       payload = rawBlock.payload;
     }
+  }
+
+  if (kind === 'generative_layout' && payload === undefined) {
+    return { ok: false, error: `generative_layout block "${rawId}" requires a valid payload.code` };
   }
 
   let source;

@@ -1,5 +1,5 @@
 /**
- * `InteractiveNomogram` — CopilotKit-registered Logistic & Cox nomogram
+ * `InteractiveNomogram` — typed Logistic & Cox nomogram
  * component with live predictor sliders/selectors (ADR 0036).
  */
 import { useMemo, useState, type ReactNode } from 'react';

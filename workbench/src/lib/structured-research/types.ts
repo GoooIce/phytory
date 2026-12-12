@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import type { CanvasPrediction } from '../../../../packages/workbench-protocols/src/canvas-view-control.mjs';
 import type { ResearchComposition } from '../canvas-drafts.ts';
 import type { CanvasExecutionView } from '../canvas-turn/types.ts';
@@ -346,39 +345,6 @@ export interface ResearchPreviewProjection {
   figures: ResearchPreviewFigure[];
   locators?: ResearchEvidenceLocator[];
 }
-
-export const researchPreviewVersion = 'v1.0' as const;
-
-export const ChildListSchema = z.array(z.string().min(1));
-
-export interface SurfaceComponentApi {
-  name: string;
-  schema: z.ZodTypeAny;
-}
-
-export interface SurfaceComponentNode {
-  id: string;
-  component: string;
-  properties: Record<string, unknown>;
-}
-
-export type CreateSurfacePayload = {
-  surfaceId: string;
-  catalogId: string;
-  components: Array<{ id: string; component: string } & Record<string, unknown>>;
-};
-
-export type UpdateDataModelPayload = {
-  surfaceId: string;
-  path: string;
-  value: unknown;
-};
-
-export type ProcessableMessage =
-  | { version: string; createSurface: CreateSurfacePayload }
-  | { version: string; updateDataModel: UpdateDataModelPayload }
-  | { version: string; deleteSurface: { surfaceId: string } }
-  | ({ version: string } & Record<string, unknown>);
 
 // ---------------------------------------------------------------------------
 // 4. Verification, Revision, Criterion, & Recovery Types

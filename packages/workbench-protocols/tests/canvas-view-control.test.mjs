@@ -14,10 +14,11 @@ import { apply as applyCanvasView, name as canvasViewPluginName } from '../src/c
 
 test('readCanvasViewDeclaration preserves valid declarations and rejects malformed or scientific fields', () => {
   assert.ok(CANVAS_VIEW_PRESETS.includes('ResearchScope'))
-  assert.equal(COMPOSED_VIEW_BLOCK_KINDS.length, 10)
+  assert.equal(COMPOSED_VIEW_BLOCK_KINDS.length, 11)
   assert.ok(COMPOSED_VIEW_BLOCK_KINDS.includes('kpi_strip'))
   assert.ok(COMPOSED_VIEW_BLOCK_KINDS.includes('ranked_candidates'))
   assert.ok(COMPOSED_VIEW_BLOCK_KINDS.includes('variable_dictionary'))
+  assert.ok(COMPOSED_VIEW_BLOCK_KINDS.includes('generative_layout'))
   const valid = {
     view_id: 'view-1',
     layout: 'row',
@@ -36,6 +37,7 @@ test('readCanvasViewDeclaration preserves valid declarations and rejects malform
       { id: 'b-kpi', kind: 'kpi_strip', source: { type: 'inline' }, title: '核心指标', payload: { items: [{ label: '样本量', value: 120 }] } },
       { id: 'b-ranked', kind: 'ranked_candidates', source: { type: 'inline' }, title: '候选排序', payload: { items: [{ id: 'E1', label: 'Entity 1', score: 0.92 }] } },
       { id: 'b-dict', kind: 'variable_dictionary', source: { type: 'inline' }, title: '变量字典', payload: { variables: [{ name: 'score', label: '评分' }] } },
+      { id: 'b-gen', kind: 'generative_layout', source: { type: 'inline' }, title: '探索视图', payload: { code: 'm = Metric("样本", 42)\nroot = Stack([m])' } },
       { id: 'b-ext', kind: 'extension', source: { type: 'inline' }, extension_type: 'custom_widget', title: 'Custom Widget' },
     ],
   }
@@ -50,6 +52,8 @@ test('readCanvasViewDeclaration preserves valid declarations and rejects malform
     { ...valid, components: [{ id: 'a', kind: 'quote', source: { type: 'request' }, actions: ['draft_verification'] }] },
     { ...valid, components: [{ id: 'a', kind: 'preset', source: { type: 'request' }, preset: 'UnknownPreset' }] },
     { ...valid, components: [{ id: 'a', kind: 'extension', source: { type: 'inline' } }] }, // missing extension_type
+    { ...valid, components: [{ id: 'a', kind: 'generative_layout', source: { type: 'inline' } }] }, // missing payload.code
+    { ...valid, components: [{ id: 'a', kind: 'generative_layout', source: { type: 'inline' }, payload: { code: 'q = Query("sql")\nroot = Stack([q])' } }] }, // banned Query
     { ...valid, components: [{ id: 'a', kind: 'summary', source: { type: 'inline' }, title: '' }] }, // empty title
   ]) {
     assert.equal(readCanvasViewDeclaration(bad), null)
