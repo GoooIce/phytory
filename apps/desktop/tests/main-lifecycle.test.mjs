@@ -1404,3 +1404,63 @@ test('restricted native text context menu stays silent on blank canvas/cards and
   assert.equal(pkgFixture.contextMenuPopups.length, 1);
   assert.deepEqual(pkgFixture.contextMenuPopups[0].template, [{ role: 'copy', label: 'Copy' }]);
 });
+
+test('Electron 44 navigation events ignore subframe did-navigate-in-page and did-start-navigation while flipping surface on main-frame navigations', async (t) => {
+  const fixture = await electronShellFixture(t, { osLocale: 'zh-CN', platform: 'darwin' });
+  await fixture.start();
+  assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, true);
+
+  const menusBeforeSubframe = fixture.appliedMenus.length;
+
+  // 1. Subframe did-navigate-in-page uses Electron 44 signature:
+  //    (event, url, isMainFrame, frameProcessId, frameRoutingId)
+  //    Passing truthy frameProcessId (12) as arg 4 must NOT be mistaken for isMainFrame.
+  fixture.window.webContents.emit('did-navigate-in-page', {}, 'about:blank#hash', false, 12, 34);
+  fixture.window.webContents.emit('did-navigate-in-page', {}, 'https://sandbox.invalid/#view', false, 56, 78);
+  assert.equal(fixture.appliedMenus.length, menusBeforeSubframe, 'subframe in-page navigation must not rebuild menu');
+  assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, true);
+
+  // 2. Subframe did-start-navigation (both Electron 44 Event details object and legacy positional args)
+  fixture.window.webContents.emit('did-start-navigation', {
+    url: 'https://sandbox.invalid/panel',
+    isSameDocument: false,
+    isMainFrame: false,
+  });
+  fixture.window.webContents.emit('did-start-navigation', {}, 'about:blank', false, false, 12, 34);
+  assert.equal(fixture.appliedMenus.length, menusBeforeSubframe, 'subframe did-start-navigation must not rebuild menu');
+  assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, true);
+
+  // Workbench command dispatch still succeeds while on app surface
+  fixture.sentEvents.length = 0;
+  findMenuItemById(fixture.latestMenu, 'new-canvas').click();
+  assert.deepEqual(fixture.sentEvents, [
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'new-canvas' },
+  ]);
+
+  // 3. Main-frame did-navigate-in-page DOES flip surface to shell (fail-closed)
+  fixture.window.webContents.emit(
+    'did-navigate-in-page',
+    {},
+    `${DESKTOP_SHELL_ORIGIN}/recovery.html#err`,
+    true,
+    12,
+    34,
+  );
+  assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, false);
+  fixture.sentEvents.length = 0;
+  findMenuItemById(fixture.latestMenu, 'new-canvas').click();
+  assert.deepEqual(fixture.sentEvents, []);
+
+  // Main-frame did-navigate-in-page back to app origin restores app surface
+  fixture.window.webContents.emit('did-navigate-in-page', {}, `${DESKTOP_APP_ORIGIN}/#canvas`, true, 12, 34);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, true);
+
+  // 4. Main-frame did-start-navigation (Electron 44 Event details object) flips surface to shell
+  fixture.window.webContents.emit('did-start-navigation', {
+    url: `${DESKTOP_SHELL_ORIGIN}/loading.html`,
+    isSameDocument: false,
+    isMainFrame: true,
+  });
+  assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, false);
+});

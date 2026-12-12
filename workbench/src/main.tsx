@@ -79,8 +79,6 @@ export {
   createDesktopMenuController,
   getDefaultDesktopMenuController,
   startDesktopMenuController,
-  type DesktopMenuCommandContext,
-  type DesktopMenuCommandHandler,
   type DesktopMenuController,
   type DesktopMenuControllerOptions,
   type DesktopMenuHostAdapter,

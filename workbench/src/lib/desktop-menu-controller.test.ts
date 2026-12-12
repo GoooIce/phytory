@@ -17,6 +17,7 @@ import { createSessionStageStore, stageWorkspaceKey } from './session-stage-stor
 import { createEmptyWorkspaceStageSlice } from './session-stage/types.ts';
 import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 import { PROJECT_KEY_PREFIX, type WorkbenchNode } from './model.ts';
+import { applyCanvasCameraInit } from '../canvas/CanvasRoute.tsx';
 import { useWorkbench } from '../store.ts';
 import { emptyHistory, recordHistory } from './history.ts';
 import { subscribeSidebarSearchFocus } from './sidebar-bridge.ts';
@@ -44,6 +45,8 @@ function resetWorkbenchForMenuTest(overrides: Record<string, unknown> = {}) {
     nodes: [],
     edges: [],
     history: emptyHistory(),
+    fitRequest: 0,
+    fitHandledNonce: 0,
     confirmRequest: null,
     toasts: [],
     settingsCategory: 'all',
@@ -843,7 +846,7 @@ test('toggle-presentation independently toggles Canvas recordPresentation (with 
   }
 });
 
-test('controller gates import-reference-sources strictly to writable active Canvas Mode and suppresses when blocked (T3)', async () => {
+test('controller gates import-reference-sources strictly to writable active Canvas Mode and suppresses when blocked', async () => {
   const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
@@ -911,7 +914,7 @@ test('controller gates import-reference-sources strictly to writable active Canv
   }
 });
 
-test('controller handles import-domain-pack by mounting workbench, auto-exiting guided tutorial, and navigating to Settings desktop-domain-packs (T3)', async () => {
+test('controller handles import-domain-pack by mounting workbench, auto-exiting guided tutorial, and navigating to Settings desktop-domain-packs', async () => {
   const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
@@ -962,7 +965,7 @@ test('controller handles import-domain-pack by mounting workbench, auto-exiting 
   assert.equal(useWorkbench.getState().route, 'canvas');
 });
 
-test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks tutorial/recovery, and gates sensitive paths behind workbench requestConfirm (T3)', async () => {
+test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks tutorial/recovery, and gates sensitive paths behind workbench requestConfirm', async () => {
   const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const cleanNodes: WorkbenchNode[] = [
@@ -1112,4 +1115,100 @@ test('controller handles export-canvas-json and export-canvas-html across routes
   assert.equal(env.downloads[3].mimeType, 'text/html');
   assert.match(env.downloads[3].text, /\/Users\/operator\/lab\/raw\.csv/);
   assert.equal(useWorkbench.getState().toasts[0]?.kind, 'success');
+});
+
+test('unmounted fit-canvas-view and canvas toggle-presentation preserve unhandled fitRequest across CanvasRoute mount/init without re-fitting on unrelated remounts', async () => {
+  const presentationStore = createPresentationModeStore();
+  const fakeMenu = makeFakeDesktopMenuBridge();
+  const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
+  let workbenchActive = false;
+  let openWorkbenchCalls = 0;
+
+  const controller = createDesktopMenuController({
+    env,
+    store: useWorkbench,
+    presentationStore,
+    hostAdapter: {
+      isWorkbenchPanelActive: () => workbenchActive,
+      openWorkbench: () => {
+        openWorkbenchCalls += 1;
+        workbenchActive = true;
+      },
+    },
+    hasOpenModal: () => false,
+  });
+
+  // 1. Trigger fit-canvas-view while workbench panel is unmounted and viewport was previously restored
+  resetWorkbenchForMenuTest({
+    route: 'canvas',
+    restoredViewport: true,
+    recordPresentation: false,
+    fitRequest: 5,
+    fitHandledNonce: 5,
+  });
+  assert.equal(await controller.handleCommand('fit-canvas-view'), true);
+  assert.equal(openWorkbenchCalls, 1);
+  assert.equal(useWorkbench.getState().fitRequest, 6);
+  assert.equal(useWorkbench.getState().fitHandledNonce, 5);
+
+  // Simulate CanvasRoute mounting and initializing React Flow with restoredViewport: true
+  let fitCalls = 0;
+  let cameraReadyCalls = 0;
+  applyCanvasCameraInit({
+    state: useWorkbench.getState(),
+    restoredViewport: true,
+    markFitHandled: useWorkbench.getState().markFitHandled,
+    fitAll: () => { fitCalls += 1; },
+    setCameraReady: () => { cameraReadyCalls += 1; },
+  });
+  assert.equal(fitCalls, 1, 'pending pre-mount fit-canvas-view must execute on CanvasRoute init even with restoredViewport');
+  assert.equal(cameraReadyCalls, 0);
+  assert.equal(useWorkbench.getState().fitHandledNonce, 6);
+
+  // Unrelated remount after fit was already handled must NOT re-trigger fitAll
+  applyCanvasCameraInit({
+    state: useWorkbench.getState(),
+    restoredViewport: true,
+    markFitHandled: useWorkbench.getState().markFitHandled,
+    fitAll: () => { fitCalls += 1; },
+    setCameraReady: () => { cameraReadyCalls += 1; },
+  });
+  assert.equal(fitCalls, 1, 'already-handled fitRequest must not re-fire on unrelated remount');
+  assert.equal(cameraReadyCalls, 1);
+
+  // 2. Trigger canvas toggle-presentation (entering recordPresentation) while unmounted
+  workbenchActive = false;
+  assert.equal(await controller.handleCommand('toggle-presentation'), true);
+  assert.equal(openWorkbenchCalls, 2);
+  assert.equal(useWorkbench.getState().recordPresentation, true);
+  assert.equal(useWorkbench.getState().fitRequest, 7);
+  assert.equal(useWorkbench.getState().fitHandledNonce, 6);
+
+  applyCanvasCameraInit({
+    state: useWorkbench.getState(),
+    restoredViewport: true,
+    markFitHandled: useWorkbench.getState().markFitHandled,
+    fitAll: () => { fitCalls += 1; },
+    setCameraReady: () => { cameraReadyCalls += 1; },
+  });
+  assert.equal(fitCalls, 2, 'pending pre-mount recordPresentation fit must execute on CanvasRoute init');
+  assert.equal(useWorkbench.getState().fitHandledNonce, 7);
+
+  // markFitHandled is monotonic and ignores older nonces
+  useWorkbench.getState().markFitHandled(2);
+  assert.equal(useWorkbench.getState().fitHandledNonce, 7);
+
+  // Exiting recordPresentation leaves no pending fit, so subsequent remount keeps restoredViewport
+  assert.equal(await controller.handleCommand('toggle-presentation'), true);
+  assert.equal(useWorkbench.getState().recordPresentation, false);
+  assert.equal(useWorkbench.getState().fitRequest, 7);
+  applyCanvasCameraInit({
+    state: useWorkbench.getState(),
+    restoredViewport: true,
+    markFitHandled: useWorkbench.getState().markFitHandled,
+    fitAll: () => { fitCalls += 1; },
+    setCameraReady: () => { cameraReadyCalls += 1; },
+  });
+  assert.equal(fitCalls, 2);
+  assert.equal(cameraReadyCalls, 2);
 });

@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isAllowedOriginSender, shouldAutoStartDesktopApp } from '../src/main.mjs';
+import {
+  classifyDesktopSurface,
+  isAllowedAppOriginSender,
+  isAllowedOriginSender,
+  isRecoveryShellUrl,
+  shouldAutoStartDesktopApp,
+} from '../src/main.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '..');
@@ -175,4 +181,21 @@ test('isAllowedOriginSender accepts phytory-app://app and phytory-app://shell ma
   assert.equal(isAllowedOriginSender(subFrame.event, subFrame.mainWindow), false);
   const wrongSender = makeFixture('phytory-app://app/', { sameSender: false });
   assert.equal(isAllowedOriginSender(wrongSender.event, wrongSender.mainWindow), false);
+
+  // isAllowedAppOriginSender narrows to phytory-app://app only
+  const appSender = makeFixture('phytory-app://app/thoughtdag');
+  assert.equal(isAllowedAppOriginSender(appSender.event, appSender.mainWindow), true);
+  const shellSender = makeFixture('phytory-app://shell/recovery.html');
+  assert.equal(isAllowedAppOriginSender(shellSender.event, shellSender.mainWindow), false);
+  assert.equal(isAllowedAppOriginSender(subFrame.event, subFrame.mainWindow), false);
+
+  // classifyDesktopSurface and isRecoveryShellUrl share canonical origin validation
+  assert.equal(classifyDesktopSurface('phytory-app://app/'), 'app');
+  assert.equal(classifyDesktopSurface('phytory-app://user@app/'), 'shell');
+  assert.equal(classifyDesktopSurface('phytory-app://shell/recovery.html'), 'shell');
+  assert.equal(isRecoveryShellUrl('phytory-app://shell/recovery.html'), true);
+  assert.equal(isRecoveryShellUrl('phytory-app://shell/recovery.html#err'), true);
+  assert.equal(isRecoveryShellUrl('phytory-app://shell/loading.html'), false);
+  assert.equal(isRecoveryShellUrl('phytory-app://user@shell/recovery.html'), false);
+  assert.equal(isRecoveryShellUrl('phytory-app://app/recovery.html'), false);
 });

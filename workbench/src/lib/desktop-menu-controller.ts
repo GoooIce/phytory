@@ -9,6 +9,7 @@
 import {
   areDesktopMenuStatesEqual,
   isValidDesktopMenuCommandId,
+  resolveDesktopMenuEnablement,
   type DesktopMenuCommandId,
   type DesktopMenuRoute,
   type DesktopMenuState,
@@ -49,30 +50,13 @@ export interface DesktopMenuHostAdapter {
   openWorkbench?: () => void;
   /** Whether the Phytory native workbench panel is currently active/mounted. */
   isWorkbenchPanelActive?: () => boolean;
-  /** Toggle the shared left sidebar via host layout (used by T2). */
+  /** Toggle the shared left sidebar via host layout. */
   toggleSidebar?: () => void;
   /** Create a new session scoped to workspaceId in Session Mode (reuses host shell createNewSessionInScope). */
   createSessionInScope?: (
     options?: { workspaceId?: string | null },
   ) => Promise<string | null | void> | string | null | void;
 }
-
-export interface DesktopMenuCommandContext {
-  readonly state: WorkbenchStoreState;
-  readonly effectiveReadOnly: boolean;
-  readonly isWorkbenchActive: boolean;
-  readonly hostAdapter: DesktopMenuHostAdapter;
-  readonly env: HostEnvironmentPort;
-  readonly openWorkbench: () => void;
-  readonly exitTutorialIfNeeded: (options?: {
-    skipProjectRestore?: boolean;
-    preserveRoute?: boolean;
-  }) => void;
-}
-
-export type DesktopMenuCommandHandler = (
-  ctx: DesktopMenuCommandContext,
-) => void | boolean | Promise<void | boolean>;
 
 export interface DesktopMenuControllerOptions {
   env?: HostEnvironmentPort;
@@ -86,7 +70,6 @@ export interface DesktopMenuControllerOptions {
   hasOpenModal?: () => boolean;
   getActiveElement?: () => unknown;
   createCanvas?: (name?: string, options?: { workspaceId?: string | null }) => Promise<string | null>;
-  commandHandlers?: Partial<Record<DesktopMenuCommandId, DesktopMenuCommandHandler>>;
 }
 
 export interface DesktopMenuController {
@@ -96,7 +79,6 @@ export interface DesktopMenuController {
   syncNow(): boolean;
   handleCommand(commandId: DesktopMenuCommandId): Promise<boolean>;
   updateHostAdapter(adapter: DesktopMenuHostAdapter): void;
-  registerCommandHandler(commandId: DesktopMenuCommandId, handler: DesktopMenuCommandHandler): () => void;
 }
 
 export function normalizeDesktopMenuRoute(route: unknown): DesktopMenuRoute {
@@ -186,15 +168,6 @@ export function createDesktopMenuController(
   const getActiveElement = options.getActiveElement ?? defaultGetActiveElement;
   const createCanvas = options.createCanvas ?? createSidebarCanvas;
   let hostAdapter: DesktopMenuHostAdapter = { ...(options.hostAdapter ?? {}) };
-  const customHandlers = new Map<DesktopMenuCommandId, DesktopMenuCommandHandler>();
-
-  if (options.commandHandlers) {
-    for (const [id, handler] of Object.entries(options.commandHandlers)) {
-      if (isValidDesktopMenuCommandId(id) && typeof handler === 'function') {
-        customHandlers.set(id, handler);
-      }
-    }
-  }
 
   let started = false;
   let lastSynced: DesktopMenuState | null = null;
@@ -240,13 +213,18 @@ export function createDesktopMenuController(
 
     const modalOpen = Boolean(hasOpenModal()) || store.getState().confirmRequest !== null;
     // Blocking <dialog open> silently suppresses all navigation/creation/search/import/export/
-    // presentation/tutorial/sidebar commands; undo/redo delegate to native fallback in T2.
+    // presentation/tutorial/sidebar commands; undo/redo delegate to native webContents fallback.
     if (modalOpen && commandId !== 'undo' && commandId !== 'redo') {
       return false;
     }
 
     const state = store.getState();
-    const effectiveReadOnly = Boolean(state.readOnly) && !state.tutorialActive;
+    const menuState = computeDesktopMenuState(state, presentationStore.getSnapshot());
+    const enablement = resolveDesktopMenuEnablement({ surface: 'app', menuState });
+    if (!enablement.commands[commandId]) {
+      return false;
+    }
+    const workbenchActive = isWorkbenchActive();
 
     const exitTutorialIfNeeded = (exitOpts?: {
       skipProjectRestore?: boolean;
@@ -257,22 +235,6 @@ export function createDesktopMenuController(
       }
     };
 
-    const ctx: DesktopMenuCommandContext = {
-      state,
-      effectiveReadOnly,
-      isWorkbenchActive: isWorkbenchActive(),
-      hostAdapter,
-      env,
-      openWorkbench,
-      exitTutorialIfNeeded,
-    };
-
-    const custom = customHandlers.get(commandId);
-    if (custom) {
-      const outcome = await custom(ctx);
-      return outcome !== false;
-    }
-
     switch (commandId) {
       case 'switch-canvas-mode': {
         openWorkbench();
@@ -280,14 +242,12 @@ export function createDesktopMenuController(
         return true;
       }
       case 'switch-session-mode': {
-        if (effectiveReadOnly) return false;
         exitTutorialIfNeeded({ preserveRoute: true });
         openWorkbench();
         store.getState().enterSessionMode();
         return true;
       }
       case 'new-canvas': {
-        if (effectiveReadOnly) return false;
         // Skip restoring previous project so createCanvas -> switchProject never collides
         // with an in-flight tutorial exit switchProject().
         exitTutorialIfNeeded({ skipProjectRestore: true });
@@ -296,7 +256,6 @@ export function createDesktopMenuController(
         return createdId !== null;
       }
       case 'new-session': {
-        if (effectiveReadOnly) return false;
         const resolvedWorkspaceId = state.sidebarWorkspaceFilter.trim()
           || state.sessionModeWorkspaceId?.trim()
           || null;
@@ -310,14 +269,11 @@ export function createDesktopMenuController(
         return true;
       }
       case 'import-reference-sources': {
-        if (!ctx.isWorkbenchActive) return false;
-        if (state.route !== 'canvas') return false;
-        if (!canWriteGraph(state, 'graph-edit', { requireReady: true }).ok) return false;
+        if (!workbenchActive) return false;
         env.events.emitOpenImportMaterials({ position: { x: 160, y: 120 } });
         return true;
       }
       case 'import-domain-pack': {
-        if (effectiveReadOnly) return false;
         exitTutorialIfNeeded({ preserveRoute: true });
         openWorkbench();
         store.getState().openSettingsSection('desktop-domain-packs');
@@ -325,9 +281,7 @@ export function createDesktopMenuController(
       }
       case 'export-canvas-json':
       case 'export-canvas-html': {
-        const snapshot = computeDesktopMenuState(state, presentationStore.getSnapshot());
-        if (!snapshot.hasActiveCanvas || snapshot.tutorialActive) return false;
-        if (!ctx.isWorkbenchActive) {
+        if (!workbenchActive) {
           openWorkbench();
         }
         const format = commandId === 'export-canvas-json' ? 'json' : 'html';
@@ -349,7 +303,6 @@ export function createDesktopMenuController(
         return result.ok;
       }
       case 'open-settings': {
-        if (effectiveReadOnly) return false;
         exitTutorialIfNeeded({ preserveRoute: true });
         openWorkbench();
         store.getState().setRoute('aux');
@@ -364,9 +317,9 @@ export function createDesktopMenuController(
       case 'redo': {
         const activeEl = getActiveElement();
         const canCanvasEdit = !modalOpen
-          && ctx.isWorkbenchActive
-          && state.route === 'canvas'
-          && canWriteGraph(state, 'graph-edit', { requireReady: true }).ok
+          && workbenchActive
+          && menuState.route === 'canvas'
+          && menuState.canWriteCanvas
           && !isNativeEditFocusTarget(activeEl);
         if (canCanvasEdit) {
           if (commandId === 'undo') {
@@ -385,12 +338,10 @@ export function createDesktopMenuController(
       case 'quick-search': {
         return triggerWorkbenchQuickSearch({
           route: state.route,
-          isWorkbenchActive: ctx.isWorkbenchActive,
+          isWorkbenchActive: workbenchActive,
         });
       }
       case 'toggle-sidebar': {
-        const menuState = getMenuState();
-        if (menuState.stagePresentation || menuState.recordPresentation) return false;
         if (typeof hostAdapter.toggleSidebar === 'function') {
           hostAdapter.toggleSidebar();
           return true;
@@ -398,18 +349,13 @@ export function createDesktopMenuController(
         return false;
       }
       case 'fit-canvas-view': {
-        if (state.route !== 'canvas') return false;
         openWorkbench();
         store.getState().requestFit();
         return true;
       }
       case 'toggle-presentation': {
-        if (state.tutorialActive) return false;
-        const normalizedRoute = normalizeDesktopMenuRoute(state.route);
-        if (normalizedRoute === 'aux') return false;
-
-        if (normalizedRoute === 'canvas') {
-          const nextOn = !isRecordPresentationActive(state);
+        if (enablement.presentationKind === 'canvas-record') {
+          const nextOn = !menuState.recordPresentation;
           openWorkbench();
           store.getState().setRecordPresentation(nextOn);
           if (nextOn) {
@@ -418,16 +364,12 @@ export function createDesktopMenuController(
           return true;
         }
 
-        const isPresenting = isPresentationActiveForContext(presentationStore.getSnapshot(), {
-          route: state.route,
-          workspaceId: state.sessionModeWorkspaceId,
-        });
-        if (isPresenting) {
+        if (menuState.stagePresentation) {
           openWorkbench();
           return panelCoordinator.exitPresentation();
         }
 
-        if (normalizedRoute === 'session') {
+        if (menuState.route === 'session') {
           openWorkbench();
           return panelCoordinator.enterStagePresentation(state.sessionModeWorkspaceId);
         }
@@ -483,18 +425,6 @@ export function createDesktopMenuController(
     hostAdapter = { ...hostAdapter, ...adapter };
   };
 
-  const registerCommandHandler = (
-    commandId: DesktopMenuCommandId,
-    handler: DesktopMenuCommandHandler,
-  ): (() => void) => {
-    customHandlers.set(commandId, handler);
-    return () => {
-      if (customHandlers.get(commandId) === handler) {
-        customHandlers.delete(commandId);
-      }
-    };
-  };
-
   return {
     start,
     stop,
@@ -502,7 +432,6 @@ export function createDesktopMenuController(
     syncNow,
     handleCommand,
     updateHostAdapter,
-    registerCommandHandler,
   };
 }
 

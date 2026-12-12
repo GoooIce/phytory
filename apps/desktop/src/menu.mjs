@@ -11,7 +11,10 @@ import {
   DESKTOP_APP_DISPLAY_NAME_ZH,
   DESKTOP_APP_NAME,
   parseDesktopMenuState,
+  resolveDesktopMenuEnablement,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+
+export { resolveDesktopMenuEnablement };
 
 export const DESKTOP_RELEASES_URL = 'https://github.com/GoooIce/phytory/releases';
 
@@ -144,67 +147,6 @@ export function normalizeMenuLocale(locale) {
 
 export function getDesktopMenuCopy(locale = 'zh') {
   return MENU_COPY[normalizeMenuLocale(locale)];
-}
-
-/**
- * Derive dynamic enablement and check states for all 16 allowlisted workbench
- * commands from `{ surface, menuState }` (ADR-0031 §3–§4).
- */
-export function resolveDesktopMenuEnablement({
-  surface = 'app',
-  menuState = DEFAULT_DESKTOP_MENU_STATE,
-} = {}) {
-  const isApp = surface === 'app';
-  const state = parseDesktopMenuState(menuState) ?? DEFAULT_DESKTOP_MENU_STATE;
-  const tutorialActive = state.tutorialActive;
-  const effectiveReadOnly = state.readOnly && !tutorialActive;
-  const presenting = state.stagePresentation || state.recordPresentation;
-  const isCanvas = state.route === 'canvas';
-  const isSession = state.route === 'session';
-  const isAux = state.route === 'aux';
-  const presentationKind = isCanvas ? 'canvas-record' : isAux ? 'none' : 'stage';
-
-  const commands = Object.freeze({
-    'new-canvas': isApp && !effectiveReadOnly,
-    'new-session': isApp && !effectiveReadOnly,
-    'import-reference-sources': isApp
-      && isCanvas
-      && state.canWriteCanvas
-      && !state.readOnly
-      && !state.recordPresentation
-      && !tutorialActive,
-    'import-domain-pack': isApp && !effectiveReadOnly,
-    'export-canvas-json': isApp && state.hasActiveCanvas && !tutorialActive,
-    'export-canvas-html': isApp && state.hasActiveCanvas && !tutorialActive,
-    'open-settings': isApp && !effectiveReadOnly,
-    undo: isApp,
-    redo: isApp,
-    'quick-search': isApp,
-    'toggle-sidebar': isApp && !presenting,
-    'switch-canvas-mode': isApp,
-    'switch-session-mode': isApp && !effectiveReadOnly,
-    'fit-canvas-view': isApp && isCanvas,
-    'toggle-presentation': isApp && !tutorialActive && !isAux,
-    'open-guided-tutorial': isApp,
-  });
-
-  const checked = Object.freeze({
-    canvasMode: isApp && isCanvas,
-    sessionMode: isApp && isSession,
-    presentation: isApp && !tutorialActive && !isAux
-      ? (isCanvas ? state.recordPresentation : state.stagePresentation)
-      : false,
-  });
-
-  return Object.freeze({
-    isApp,
-    tutorialActive,
-    effectiveReadOnly,
-    presenting,
-    presentationKind,
-    commands,
-    checked,
-  });
 }
 
 export function buildDesktopMenuTemplate({

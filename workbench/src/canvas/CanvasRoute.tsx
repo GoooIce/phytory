@@ -379,6 +379,8 @@ function CanvasSurface() {
   const viewport = useWorkbench((state) => state.viewport);
   const restoredViewport = useWorkbench((state) => state.restoredViewport);
   const fitRequest = useWorkbench((state) => state.fitRequest);
+  const fitHandledNonce = useWorkbench((state) => state.fitHandledNonce);
+  const markFitHandled = useWorkbench((state) => state.markFitHandled);
   const focusRequest = useWorkbench((state) => state.focusRequest);
   const focusHandledNonce = useWorkbench((state) => state.focusHandledNonce);
   const markFocusHandled = useWorkbench((state) => state.markFocusHandled);
@@ -495,7 +497,6 @@ function CanvasSurface() {
     if (ids.length > 0) updateNodeInternals(ids);
   }, [tier, updateNodeInternals, blurInlineCanvasEditor]);
   const instanceRef = useRef<ReactFlowInstance<WorkbenchFlowNode, WorkbenchFlowEdge> | null>(null);
-  const fitNonce = useRef(fitRequest);
   const cameraOwner = useRef({ source, projectId });
   const [flowReady, setFlowReady] = useState(false);
   const [composerEntry, setComposerEntry] = useState<CanvasComposerEntry | null>(null);
@@ -648,7 +649,7 @@ function CanvasSurface() {
       useWorkbench.getState().focusNode(visit.draftId);
     }
   }, []);
-  const [cameraReady, setCameraReady] = useState(restoredViewport);
+  const [cameraReady, setCameraReady] = useState(() => restoredViewport && fitRequest <= fitHandledNonce);
   const requestReturnFocus = useRef<{ id: string; nonce: number } | null>(null);
   const [surfaceWidth, setSurfaceWidth] = useState(0);
   useEffect(() => {
@@ -1077,39 +1078,40 @@ function CanvasSurface() {
     instanceRef.current = instance;
     setFlowReady(true);
     syncCssZoom(instance.getViewport().zoom);
-    const { focusRequest: pending, focusHandledNonce: handled, nodes: currentNodes } = useWorkbench.getState();
-    const pendingNode = pending !== null && pending.nonce > handled
-      ? currentNodes.find((node) => node.id === pending.id)
-      : undefined;
-    if (restoredViewport || pendingNode !== undefined) {
-      setCameraReady(true);
-      return;
-    }
-    void fitAll(instance);
-  }, [fitAll, restoredViewport, syncCssZoom]);
+    applyCanvasCameraInit({
+      state: useWorkbench.getState(),
+      restoredViewport,
+      markFitHandled,
+      fitAll: () => { void fitAll(instance); },
+      setCameraReady,
+    });
+  }, [fitAll, markFitHandled, restoredViewport, syncCssZoom]);
 
   useEffect(() => {
     const instance = instanceRef.current;
     if (instance === null || !flowReady) return;
     if (cameraOwner.current.source !== source || cameraOwner.current.projectId !== projectId) {
       cameraOwner.current = { source, projectId };
-      fitNonce.current = fitRequest;
       const view = useWorkbench.getState();
+      const hasPendingFit = view.fitRequest > view.fitHandledNonce;
+      if (hasPendingFit) {
+        markFitHandled(view.fitRequest);
+      }
       // Restore only the camera. Remounting the route would discard an open
       // question composer when it creates its first project.
       void instance.setViewport(view.viewport, { duration: 0 }).then(() => {
         const current = useWorkbench.getState();
         if (current.projectId !== projectId || current.source !== source) return;
         syncCssZoom(view.viewport.zoom);
-        if (view.restoredViewport) setCameraReady(true);
+        if (view.restoredViewport && !hasPendingFit) setCameraReady(true);
         else void fitAll(instance);
       });
       return;
     }
-    if (fitRequest === fitNonce.current) return;
-    fitNonce.current = fitRequest;
+    if (fitRequest <= fitHandledNonce) return;
+    markFitHandled(fitRequest);
     void fitAll(instance);
-  }, [fitAll, fitRequest, flowReady, projectId, source, syncCssZoom]);
+  }, [fitAll, fitHandledNonce, fitRequest, flowReady, markFitHandled, projectId, source, syncCssZoom]);
 
   useEffect(() => {
     if (focusRequest !== null && focusRequest.savedEvidence) {
@@ -2061,6 +2063,52 @@ function CanvasSurface() {
     </div>
     </CanvasDraftActions.Provider>
   );
+}
+
+type CanvasCameraInitState = Pick<
+  ReturnType<typeof useWorkbench.getState>,
+  'focusRequest' | 'focusHandledNonce' | 'fitRequest' | 'fitHandledNonce' | 'nodes'
+>;
+
+/**
+ * Resolve initial React Flow camera placement on `CanvasRoute` mount/init.
+ * Any unhandled `fitRequest` incremented prior to mount executes even when
+ * `restoredViewport` is true, and is marked handled so unrelated remounts
+ * keep the restored viewport.
+ */
+export function applyCanvasCameraInit({
+  state,
+  restoredViewport,
+  markFitHandled,
+  fitAll,
+  setCameraReady,
+}: {
+  state: CanvasCameraInitState;
+  restoredViewport: boolean;
+  markFitHandled: (nonce: number) => void;
+  fitAll: () => void;
+  setCameraReady: (ready: boolean) => void;
+}): void {
+  const {
+    focusRequest: pending,
+    focusHandledNonce: handled,
+    fitRequest: pendingFit,
+    fitHandledNonce: handledFit,
+    nodes: currentNodes,
+  } = state;
+  if (pendingFit > handledFit) {
+    markFitHandled(pendingFit);
+    fitAll();
+    return;
+  }
+  const pendingNode = pending !== null && pending.nonce > handled
+    ? currentNodes.find((node) => node.id === pending.id)
+    : undefined;
+  if (restoredViewport || pendingNode !== undefined) {
+    setCameraReady(true);
+    return;
+  }
+  fitAll();
 }
 
 export function CanvasRoute() {

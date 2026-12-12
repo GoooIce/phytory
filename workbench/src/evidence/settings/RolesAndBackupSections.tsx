@@ -145,6 +145,18 @@ export function CanvasBackupSettingsSection({
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const evidence = countEvidenceNodes(nodes);
   const backupContext = { source, projectId, projectName, tutorialActive, nodes, edges };
+  const handleGuardedExport = (format: 'json' | 'html') => {
+    void exportCanvasWithSensitivePathGuard({
+      format,
+      context: backupContext,
+      locale,
+      env,
+      requestConfirm: onRequestConfirm,
+    }).then((res) => {
+      setShareStatus(res.statusMessage);
+      onNotify(res.toast.kind, res.toast.message);
+    });
+  };
 
   return (
     <section
@@ -160,18 +172,7 @@ export function CanvasBackupSettingsSection({
         <button
           type="button"
           className="wb-toolbar-btn"
-          onClick={() => {
-            void exportCanvasWithSensitivePathGuard({
-              format: 'json',
-              context: backupContext,
-              locale,
-              env,
-              requestConfirm: onRequestConfirm,
-            }).then((res) => {
-              setShareStatus(res.statusMessage);
-              onNotify(res.toast.kind, res.toast.message);
-            });
-          }}
+          onClick={() => handleGuardedExport('json')}
           data-export-snapshot=""
         >
           <Icon name="file" />导出画布 JSON
@@ -179,18 +180,7 @@ export function CanvasBackupSettingsSection({
         <button
           type="button"
           className="wb-toolbar-btn"
-          onClick={() => {
-            void exportCanvasWithSensitivePathGuard({
-              format: 'html',
-              context: backupContext,
-              locale,
-              env,
-              requestConfirm: onRequestConfirm,
-            }).then((res) => {
-              setShareStatus(res.statusMessage);
-              onNotify(res.toast.kind, res.toast.message);
-            });
-          }}
+          onClick={() => handleGuardedExport('html')}
           data-export-html=""
         >
           <Icon name="book" />导出画布 HTML
