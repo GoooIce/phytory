@@ -89,7 +89,12 @@ export function isEditableElement(target: unknown): boolean {
   if (el.isContentEditable === true) return true;
   if (typeof el.getAttribute === 'function') {
     const contentEditable = el.getAttribute('contenteditable');
-    if (contentEditable === '' || contentEditable?.toLowerCase() === 'true') {
+    const normalizedContentEditable = contentEditable?.toLowerCase();
+    if (
+      contentEditable === ''
+      || normalizedContentEditable === 'true'
+      || normalizedContentEditable === 'plaintext-only'
+    ) {
       return true;
     }
     if (el.getAttribute('role') === 'textbox') {
@@ -97,6 +102,25 @@ export function isEditableElement(target: unknown): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Determine whether a target/active element is an `<iframe>` (including opaque-origin
+ * sandboxed Domain Pack isolated panels `<iframe sandbox="allow-scripts">`) without
+ * touching cross-origin `contentDocument`.
+ */
+export function isIframeElement(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: unknown };
+  return typeof el.tagName === 'string' && el.tagName.toUpperCase() === 'IFRAME';
+}
+
+/**
+ * Determine whether a focused element should receive native `webContents` edit actions
+ * (`undo` / `redo`) instead of canvas graph mutations (ADR-0031 §5).
+ */
+export function isNativeEditFocusTarget(target: unknown): boolean {
+  return isEditableElement(target) || isIframeElement(target);
 }
 
 export type ModalDialogQueryRoot = {

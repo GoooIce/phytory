@@ -64,28 +64,80 @@ test('builds 6-column macOS and 5-column Windows/Linux bilingual menu bar struct
   }
 });
 
-test('Edit menu keeps native clipboard roles, removes native undo/redo, and never intercepts Delete/Backspace', () => {
+test('Edit menu provides custom undo/redo + quick-search, keeps native clipboard roles, and never intercepts Delete/Backspace', () => {
   for (const platform of ['darwin', 'win32', 'linux']) {
     for (const locale of ['zh', 'en']) {
       const template = buildDesktopMenuTemplate({ platform, locale, surface: 'app' });
       const all = flattenMenuItems(template);
       const editCol = template.find((col) => col.label === (locale === 'zh' ? '编辑' : 'Edit'));
       assert.ok(editCol);
+
+      const undoItem = findItemById(template, 'undo');
+      const redoItem = findItemById(template, 'redo');
+      const quickSearchItem = findItemById(template, 'quick-search');
+      assert.ok(undoItem);
+      assert.ok(redoItem);
+      assert.ok(quickSearchItem);
+      assert.equal(undoItem.role, undefined, 'undo must never use Electron native role');
+      assert.equal(redoItem.role, undefined, 'redo must never use Electron native role');
+      assert.equal(undoItem.label, locale === 'zh' ? '撤销' : 'Undo');
+      assert.equal(redoItem.label, locale === 'zh' ? '重做' : 'Redo');
+      assert.equal(quickSearchItem.label, locale === 'zh' ? '快速搜索…' : 'Quick Search…');
+      assert.equal(undoItem.accelerator, 'CommandOrControl+Z');
+      assert.equal(redoItem.accelerator, platform === 'darwin' ? 'Shift+CommandOrControl+Z' : 'Control+Y');
+      assert.equal(quickSearchItem.accelerator, 'CommandOrControl+K');
+      assert.equal(undoItem.enabled, true);
+      assert.equal(redoItem.enabled, true);
+      assert.equal(quickSearchItem.enabled, true);
+
       assert.deepEqual(
-        editCol.submenu.map((item) => item.role),
+        editCol.submenu.filter((item) => item.role).map((item) => item.role),
         ['cut', 'copy', 'paste', 'pasteAndMatchStyle', 'selectAll'],
+      );
+      assert.deepEqual(
+        editCol.submenu.map((item) => item.id ?? item.role ?? item.type),
+        [
+          'undo',
+          'redo',
+          'separator',
+          'cut',
+          'copy',
+          'paste',
+          'pasteAndMatchStyle',
+          'selectAll',
+          'separator',
+          'quick-search',
+        ],
       );
       assert.equal(all.some((item) => item.role === 'undo' || item.role === 'redo' || item.role === 'delete'), false);
       assert.equal(
         all.some((item) => typeof item.accelerator === 'string' && /\b(delete|backspace)\b/i.test(item.accelerator)),
         false,
       );
-      // No bare F accelerator on View or anywhere else
+      // No bare F accelerator and no Cmd/Ctrl+\ (collides with dsh pane.split)
       assert.equal(
         all.some((item) => typeof item.accelerator === 'string' && item.accelerator.toLowerCase() === 'f'),
         false,
       );
+      assert.equal(
+        all.some((item) => typeof item.accelerator === 'string' && /\\|backslash/i.test(item.accelerator)),
+        false,
+      );
     }
+  }
+
+  // Undo, redo, and quick-search stay enabled across all app routes even when readOnly/empty history/presenting
+  for (const menuState of [
+    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', readOnly: true, hasActiveCanvas: false, canWriteCanvas: false },
+    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'session', stagePresentation: true },
+    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'ledger', stagePresentation: false },
+    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'aux' },
+    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', readOnly: true, tutorialActive: true },
+  ]) {
+    const template = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app', menuState });
+    assert.equal(findItemById(template, 'undo').enabled, true);
+    assert.equal(findItemById(template, 'redo').enabled, true);
+    assert.equal(findItemById(template, 'quick-search').enabled, true);
   }
 });
 
@@ -139,6 +191,103 @@ test('View menu uses explicit interface zoom labels and radio checkmarks for Can
   });
   assert.equal(findItemById(auxView, 'switch-canvas-mode').checked, false);
   assert.equal(findItemById(auxView, 'switch-session-mode').checked, false);
+});
+
+test('View menu wires Toggle Left Sidebar (Cmd/Ctrl+B), Fit View (no bare F), and route-aware single-slot presentation toggle', () => {
+  // 1. Canvas route: Toggle Left Sidebar enabled, Fit View enabled without bare F, Canvas Read-Only Presentation unchecked
+  for (const locale of ['zh', 'en']) {
+    const canvasIdle = buildDesktopMenuTemplate({
+      platform: 'darwin',
+      locale,
+      surface: 'app',
+      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'canvas', recordPresentation: false },
+    });
+    const toggleSidebar = findItemById(canvasIdle, 'toggle-sidebar');
+    const fitView = findItemById(canvasIdle, 'fit-canvas-view');
+    const presentation = findItemById(canvasIdle, 'toggle-presentation');
+    assert.equal(toggleSidebar.label, locale === 'zh' ? '切换左侧边栏' : 'Toggle Left Sidebar');
+    assert.equal(toggleSidebar.accelerator, 'CommandOrControl+B');
+    assert.equal(toggleSidebar.enabled, true);
+
+    assert.equal(fitView.label, locale === 'zh' ? '适应视图' : 'Fit View');
+    assert.equal(fitView.accelerator, undefined);
+    assert.equal(fitView.enabled, true);
+
+    assert.equal(presentation.type, 'checkbox');
+    assert.equal(presentation.label, locale === 'zh' ? '画布只读展示' : 'Canvas Read-Only Presentation');
+    assert.equal(presentation.enabled, true);
+    assert.equal(presentation.checked, false);
+    assert.equal(presentation.accelerator, undefined);
+
+    // Canvas recordPresentation active -> checked true AND Toggle Left Sidebar disabled
+    const canvasPresenting = buildDesktopMenuTemplate({
+      platform: 'win32',
+      locale,
+      surface: 'app',
+      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'canvas', recordPresentation: true },
+    });
+    assert.equal(findItemById(canvasPresenting, 'toggle-sidebar').enabled, false);
+    assert.equal(findItemById(canvasPresenting, 'fit-canvas-view').enabled, true);
+    const canvasPresItem = findItemById(canvasPresenting, 'toggle-presentation');
+    assert.equal(canvasPresItem.label, locale === 'zh' ? '画布只读展示' : 'Canvas Read-Only Presentation');
+    assert.equal(canvasPresItem.enabled, true);
+    assert.equal(canvasPresItem.checked, true);
+
+    // 2. Session & Ledger routes: Fit View disabled; single slot shows Enter/Exit Presentation Mode linked to stagePresentation
+    for (const route of ['session', 'ledger']) {
+      const stageOff = buildDesktopMenuTemplate({
+        platform: 'darwin',
+        locale,
+        surface: 'app',
+        menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route, stagePresentation: false, recordPresentation: true },
+      });
+      assert.equal(findItemById(stageOff, 'fit-canvas-view').enabled, false);
+      const stageOffPres = findItemById(stageOff, 'toggle-presentation');
+      assert.equal(stageOffPres.type, 'checkbox');
+      assert.equal(stageOffPres.label, locale === 'zh' ? '进入演示态' : 'Enter Presentation Mode');
+      assert.equal(stageOffPres.enabled, true);
+      assert.equal(stageOffPres.checked, false);
+
+      const stageOn = buildDesktopMenuTemplate({
+        platform: 'linux',
+        locale,
+        surface: 'app',
+        menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route, stagePresentation: true, recordPresentation: false },
+      });
+      assert.equal(findItemById(stageOn, 'toggle-sidebar').enabled, false);
+      assert.equal(findItemById(stageOn, 'fit-canvas-view').enabled, false);
+      const stageOnPres = findItemById(stageOn, 'toggle-presentation');
+      assert.equal(stageOnPres.label, locale === 'zh' ? '退出演示态' : 'Exit Presentation Mode');
+      assert.equal(stageOnPres.enabled, true);
+      assert.equal(stageOnPres.checked, true);
+    }
+
+    // 3. Settings (aux) route: Fit View disabled AND presentation slot disabled
+    const auxTemplate = buildDesktopMenuTemplate({
+      platform: 'darwin',
+      locale,
+      surface: 'app',
+      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'aux', stagePresentation: false },
+    });
+    assert.equal(findItemById(auxTemplate, 'toggle-sidebar').enabled, true);
+    assert.equal(findItemById(auxTemplate, 'fit-canvas-view').enabled, false);
+    const auxPres = findItemById(auxTemplate, 'toggle-presentation');
+    assert.equal(auxPres.enabled, false);
+    assert.equal(auxPres.checked, false);
+
+    // 4. Guided tutorial: presentation slot disabled (and unchecked)
+    const tutorialTemplate = buildDesktopMenuTemplate({
+      platform: 'darwin',
+      locale,
+      surface: 'app',
+      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'canvas', readOnly: true, tutorialActive: true },
+    });
+    assert.equal(findItemById(tutorialTemplate, 'fit-canvas-view').enabled, true);
+    const tutPres = findItemById(tutorialTemplate, 'toggle-presentation');
+    assert.equal(tutPres.label, locale === 'zh' ? '画布只读展示' : 'Canvas Read-Only Presentation');
+    assert.equal(tutPres.enabled, false);
+    assert.equal(tutPres.checked, false);
+  }
 });
 
 test('Help menu consolidates Troubleshooting, enforces dev-only reload accelerator, and keeps manual GitHub Releases without Check for Updates', () => {
@@ -196,8 +345,14 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
     'new-canvas',
     'new-session',
     'open-settings',
+    'undo',
+    'redo',
+    'quick-search',
+    'toggle-sidebar',
     'switch-canvas-mode',
     'switch-session-mode',
+    'fit-canvas-view',
+    'toggle-presentation',
     'open-guided-tutorial',
   ]) {
     const item = findItemById(template, wbId);
@@ -206,6 +361,7 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
   }
   assert.equal(findItemById(template, 'switch-canvas-mode').checked, false);
   assert.equal(findItemById(template, 'switch-session-mode').checked, false);
+  assert.equal(findItemById(template, 'toggle-presentation').checked, false);
 
   for (const shellSafeId of [
     'about',
@@ -314,8 +470,14 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     'new-canvas',
     'new-session',
     'open-settings',
+    'undo',
+    'redo',
+    'quick-search',
+    'toggle-sidebar',
     'switch-canvas-mode',
     'switch-session-mode',
+    'fit-canvas-view',
+    'toggle-presentation',
     'open-guided-tutorial',
     'about',
     'open-releases',
@@ -336,8 +498,14 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     ['command', 'new-canvas'],
     ['command', 'new-session'],
     ['command', 'open-settings'],
+    ['command', 'undo'],
+    ['command', 'redo'],
+    ['command', 'quick-search'],
+    ['command', 'toggle-sidebar'],
     ['command', 'switch-canvas-mode'],
     ['command', 'switch-session-mode'],
+    ['command', 'fit-canvas-view'],
+    ['command', 'toggle-presentation'],
     ['command', 'open-guided-tutorial'],
     ['about'],
     ['releases'],

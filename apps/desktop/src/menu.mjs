@@ -31,14 +31,22 @@ const MENU_COPY = Object.freeze({
     newSession: '新建会话',
     closeWindow: '关闭窗口',
     editMenu: '编辑',
+    undo: '撤销',
+    redo: '重做',
     cut: '剪切',
     copy: '复制',
     paste: '粘贴',
     pasteAndMatchStyle: '粘贴并匹配样式',
     selectAll: '全选',
+    quickSearch: '快速搜索…',
     viewMenu: '视图',
+    toggleSidebar: '切换左侧边栏',
     canvasMode: '画布模式',
     sessionMode: '会话模式',
+    fitCanvasView: '适应视图',
+    enterPresentationMode: '进入演示态',
+    exitPresentationMode: '退出演示态',
+    canvasReadOnlyPresentation: '画布只读展示',
     zoomIn: '界面放大',
     zoomOut: '界面缩小',
     resetZoom: '重置界面缩放',
@@ -74,14 +82,22 @@ const MENU_COPY = Object.freeze({
     newSession: 'New Session',
     closeWindow: 'Close Window',
     editMenu: 'Edit',
+    undo: 'Undo',
+    redo: 'Redo',
     cut: 'Cut',
     copy: 'Copy',
     paste: 'Paste',
     pasteAndMatchStyle: 'Paste and Match Style',
     selectAll: 'Select All',
+    quickSearch: 'Quick Search…',
     viewMenu: 'View',
+    toggleSidebar: 'Toggle Left Sidebar',
     canvasMode: 'Canvas Mode',
     sessionMode: 'Session Mode',
+    fitCanvasView: 'Fit View',
+    enterPresentationMode: 'Enter Presentation Mode',
+    exitPresentationMode: 'Exit Presentation Mode',
+    canvasReadOnlyPresentation: 'Canvas Read-Only Presentation',
     zoomIn: 'Zoom In Interface',
     zoomOut: 'Zoom Out Interface',
     resetZoom: 'Reset Interface Zoom',
@@ -230,22 +246,37 @@ export function buildDesktopMenuTemplate({
     ],
   };
 
-  // Keep OS clipboard roles native; omit Electron role: 'undo'/'redo' (custom
-  // focus-aware undo/redo is wired in T2) and never intercept Delete/Backspace.
+  // Custom focus- and route-aware undo/redo (never Electron native role: 'undo'/'redo');
+  // keep OS clipboard roles native and never intercept Delete/Backspace (ADR-0031 §5).
   const editMenu = {
     label: copy.editMenu,
     submenu: [
+      commandItem('undo', copy.undo, { accelerator: 'CommandOrControl+Z' }),
+      commandItem('redo', copy.redo, {
+        accelerator: isMac ? 'Shift+CommandOrControl+Z' : 'Control+Y',
+      }),
+      { type: 'separator' },
       { role: 'cut', label: copy.cut },
       { role: 'copy', label: copy.copy },
       { role: 'paste', label: copy.paste },
       { role: 'pasteAndMatchStyle', label: copy.pasteAndMatchStyle },
       { role: 'selectAll', label: copy.selectAll },
+      { type: 'separator' },
+      commandItem('quick-search', copy.quickSearch, { accelerator: 'CommandOrControl+K' }),
     ],
   };
+
+  const presentationLabel = enablement.presentationKind === 'canvas-record'
+    ? copy.canvasReadOnlyPresentation
+    : enablement.checked.presentation
+      ? copy.exitPresentationMode
+      : copy.enterPresentationMode;
 
   const viewMenu = {
     label: copy.viewMenu,
     submenu: [
+      commandItem('toggle-sidebar', copy.toggleSidebar, { accelerator: 'CommandOrControl+B' }),
+      { type: 'separator' },
       commandItem('switch-canvas-mode', copy.canvasMode, {
         type: 'radio',
         checked: enablement.checked.canvasMode,
@@ -255,6 +286,12 @@ export function buildDesktopMenuTemplate({
         type: 'radio',
         checked: enablement.checked.sessionMode,
         accelerator: 'CommandOrControl+2',
+      }),
+      { type: 'separator' },
+      commandItem('fit-canvas-view', copy.fitCanvasView),
+      commandItem('toggle-presentation', presentationLabel, {
+        type: 'checkbox',
+        checked: enablement.checked.presentation,
       }),
       { type: 'separator' },
       { role: 'zoomIn', label: copy.zoomIn, accelerator: 'CommandOrControl+=' },

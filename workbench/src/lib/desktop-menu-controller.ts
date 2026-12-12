@@ -14,7 +14,11 @@ import {
   type DesktopMenuState,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { useWorkbench } from '../store.ts';
-import { hasOpenModalDialog } from './a11y.ts';
+import {
+  getDeepActiveElement,
+  hasOpenModalDialog,
+  isNativeEditFocusTarget,
+} from './a11y.ts';
 import { canWriteGraph, isRecordPresentationActive } from './canvas-graph-transaction.ts';
 import {
   getDefaultHostEnvironmentPort,
@@ -23,12 +27,19 @@ import {
 import {
   defaultPresentationModeStore,
   isPresentationActiveForContext,
+  type IsolatedPanelCoordinator,
   type PresentationModeState,
 } from './isolated-panel-coordinator.ts';
 import {
   createSessionInMode,
   createSidebarCanvas,
+  triggerWorkbenchQuickSearch,
 } from './sidebar-bridge.ts';
+import { isLedgerWorkbenchRoute } from './ui-slice.ts';
+import {
+  createWorkbenchPanelCoordinator,
+  workbenchPanelCoordinator,
+} from './workbench-panel-coordinator.ts';
 
 export type WorkbenchStoreState = ReturnType<typeof useWorkbench.getState>;
 
@@ -66,8 +77,13 @@ export interface DesktopMenuControllerOptions {
   env?: HostEnvironmentPort;
   store?: Pick<typeof useWorkbench, 'getState' | 'subscribe'>;
   presentationStore?: Pick<typeof defaultPresentationModeStore, 'getSnapshot' | 'subscribe'>;
+  panelCoordinator?: Pick<
+    IsolatedPanelCoordinator,
+    'enterStagePresentation' | 'enterLedgerPresentation' | 'exitPresentation'
+  >;
   hostAdapter?: DesktopMenuHostAdapter;
   hasOpenModal?: () => boolean;
+  getActiveElement?: () => unknown;
   createCanvas?: (name?: string, options?: { workspaceId?: string | null }) => Promise<string | null>;
   commandHandlers?: Partial<Record<DesktopMenuCommandId, DesktopMenuCommandHandler>>;
 }
@@ -141,6 +157,10 @@ function defaultHasOpenModal(): boolean {
   return hasOpenModalDialog(typeof document !== 'undefined' ? document : null);
 }
 
+function defaultGetActiveElement(): Element | null {
+  return getDeepActiveElement(typeof document !== 'undefined' ? document : null);
+}
+
 function invokeDefaultOpenWorkbench(): void {
   if (typeof window !== 'undefined') {
     const host = (window as unknown as { __dshThoughtDagHost?: { openWorkbench?: () => void } }).__dshThoughtDagHost;
@@ -154,7 +174,15 @@ export function createDesktopMenuController(
   const env = options.env ?? getDefaultHostEnvironmentPort();
   const store = options.store ?? useWorkbench;
   const presentationStore = options.presentationStore ?? defaultPresentationModeStore;
+  const panelCoordinator = options.panelCoordinator
+    ?? (presentationStore === defaultPresentationModeStore && store === useWorkbench
+      ? workbenchPanelCoordinator
+      : createWorkbenchPanelCoordinator({
+          presentationStore: presentationStore as typeof defaultPresentationModeStore,
+          workbenchStore: store as typeof useWorkbench,
+        }));
   const hasOpenModal = options.hasOpenModal ?? defaultHasOpenModal;
+  const getActiveElement = options.getActiveElement ?? defaultGetActiveElement;
   const createCanvas = options.createCanvas ?? createSidebarCanvas;
   let hostAdapter: DesktopMenuHostAdapter = { ...(options.hostAdapter ?? {}) };
   const customHandlers = new Map<DesktopMenuCommandId, DesktopMenuCommandHandler>();
@@ -291,6 +319,85 @@ export function createDesktopMenuController(
         openWorkbench();
         store.getState().openGuidedTutorial();
         return true;
+      }
+      case 'undo':
+      case 'redo': {
+        const activeEl = getActiveElement();
+        const canCanvasEdit = !modalOpen
+          && ctx.isWorkbenchActive
+          && state.route === 'canvas'
+          && canWriteGraph(state, 'graph-edit', { requireReady: true }).ok
+          && !isNativeEditFocusTarget(activeEl);
+        if (canCanvasEdit) {
+          if (commandId === 'undo') {
+            store.getState().undo();
+          } else {
+            store.getState().redo();
+          }
+          return true;
+        }
+        const menuBridge = env.getDesktopBridge()?.menu;
+        if (menuBridge && typeof menuBridge.fallbackEditAction === 'function') {
+          return Boolean(await menuBridge.fallbackEditAction(commandId));
+        }
+        return false;
+      }
+      case 'quick-search': {
+        return triggerWorkbenchQuickSearch({
+          route: state.route,
+          isWorkbenchActive: ctx.isWorkbenchActive,
+        });
+      }
+      case 'toggle-sidebar': {
+        const menuState = getMenuState();
+        if (menuState.stagePresentation || menuState.recordPresentation) return false;
+        if (typeof hostAdapter.toggleSidebar === 'function') {
+          hostAdapter.toggleSidebar();
+          return true;
+        }
+        return false;
+      }
+      case 'fit-canvas-view': {
+        if (state.route !== 'canvas') return false;
+        openWorkbench();
+        store.getState().requestFit();
+        return true;
+      }
+      case 'toggle-presentation': {
+        if (state.tutorialActive) return false;
+        const normalizedRoute = normalizeDesktopMenuRoute(state.route);
+        if (normalizedRoute === 'aux') return false;
+
+        if (normalizedRoute === 'canvas') {
+          const nextOn = !isRecordPresentationActive(state);
+          openWorkbench();
+          store.getState().setRecordPresentation(nextOn);
+          if (nextOn) {
+            store.getState().requestFit();
+          }
+          return true;
+        }
+
+        const isPresenting = isPresentationActiveForContext(presentationStore.getSnapshot(), {
+          route: state.route,
+          workspaceId: state.sessionModeWorkspaceId,
+        });
+        if (isPresenting) {
+          openWorkbench();
+          return panelCoordinator.exitPresentation();
+        }
+
+        if (normalizedRoute === 'session') {
+          openWorkbench();
+          return panelCoordinator.enterStagePresentation(state.sessionModeWorkspaceId);
+        }
+
+        if (isLedgerWorkbenchRoute(state.route)) {
+          openWorkbench();
+          return panelCoordinator.enterLedgerPresentation(state.route);
+        }
+
+        return false;
       }
       default:
         return false;
