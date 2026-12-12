@@ -55,7 +55,7 @@ import {
   isEditableElement,
   type ModalDialogQueryRoot,
 } from './lib/a11y.ts';
-import { focusSidebarSearch } from './lib/sidebar-bridge.ts';
+import { triggerWorkbenchQuickSearch } from './lib/sidebar-bridge.ts';
 
 export type PrimaryTab = 'canvas' | 'session' | 'ledger' | 'aux';
 
@@ -97,11 +97,7 @@ export function handleWorkbenchGlobalShortcut(
   }
 
   event.preventDefault();
-  if (useWorkbench.getState().route === 'canvas') {
-    window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
-    return true;
-  }
-  focusSidebarSearch();
+  triggerWorkbenchQuickSearch({ route: useWorkbench.getState().route });
   return true;
 }
 
