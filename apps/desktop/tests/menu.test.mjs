@@ -201,6 +201,11 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
   for (const wbId of [
     'new-canvas',
     'new-session',
+    'import-reference-sources',
+    'import-domain-pack',
+    'export-canvas',
+    'export-canvas-json',
+    'export-canvas-html',
     'open-settings',
     'switch-canvas-mode',
     'switch-session-mode',
@@ -257,6 +262,11 @@ test('distinguishes genuine readOnly snapshots from guided tutorialActive across
   const roTemplate = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app', menuState: readOnlyState });
   assert.equal(findItemById(roTemplate, 'new-canvas').enabled, false);
   assert.equal(findItemById(roTemplate, 'new-session').enabled, false);
+  assert.equal(findItemById(roTemplate, 'import-reference-sources').enabled, false);
+  assert.equal(findItemById(roTemplate, 'import-domain-pack').enabled, false);
+  assert.equal(findItemById(roTemplate, 'export-canvas').enabled, true);
+  assert.equal(findItemById(roTemplate, 'export-canvas-json').enabled, true);
+  assert.equal(findItemById(roTemplate, 'export-canvas-html').enabled, true);
   assert.equal(findItemById(roTemplate, 'switch-session-mode').enabled, false);
   assert.equal(findItemById(roTemplate, 'open-settings').enabled, false);
   assert.equal(findItemById(roTemplate, 'switch-canvas-mode').enabled, true);
@@ -285,6 +295,11 @@ test('distinguishes genuine readOnly snapshots from guided tutorialActive across
   const tutTemplate = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app', menuState: tutorialState });
   assert.equal(findItemById(tutTemplate, 'new-canvas').enabled, true);
   assert.equal(findItemById(tutTemplate, 'new-session').enabled, true);
+  assert.equal(findItemById(tutTemplate, 'import-reference-sources').enabled, false);
+  assert.equal(findItemById(tutTemplate, 'import-domain-pack').enabled, true);
+  assert.equal(findItemById(tutTemplate, 'export-canvas').enabled, false);
+  assert.equal(findItemById(tutTemplate, 'export-canvas-json').enabled, false);
+  assert.equal(findItemById(tutTemplate, 'export-canvas-html').enabled, false);
   assert.equal(findItemById(tutTemplate, 'switch-session-mode').enabled, true);
   assert.equal(findItemById(tutTemplate, 'open-settings').enabled, true);
 
@@ -321,6 +336,10 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
   for (const id of [
     'new-canvas',
     'new-session',
+    'import-reference-sources',
+    'import-domain-pack',
+    'export-canvas-json',
+    'export-canvas-html',
     'open-settings',
     'switch-canvas-mode',
     'switch-session-mode',
@@ -344,6 +363,10 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
   assert.deepEqual(calls, [
     ['command', 'new-canvas'],
     ['command', 'new-session'],
+    ['command', 'import-reference-sources'],
+    ['command', 'import-domain-pack'],
+    ['command', 'export-canvas-json'],
+    ['command', 'export-canvas-html'],
     ['command', 'open-settings'],
     ['command', 'switch-canvas-mode'],
     ['command', 'switch-session-mode'],
@@ -362,6 +385,137 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
 
   assert.equal(getDesktopMenuCopy('en').fileMenu, 'File');
   assert.equal(getDesktopMenuCopy('zh').fileMenu, '文件');
+});
+
+test('File menu wires import-reference-sources (Cmd/Ctrl+I), import-domain-pack, and export-canvas submenu across platforms, locales, and route/capability gates (T3)', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    for (const locale of ['zh', 'en']) {
+      const writableCanvas = buildDesktopMenuTemplate({
+        platform,
+        locale,
+        surface: 'app',
+        menuState: {
+          ...DEFAULT_DESKTOP_MENU_STATE,
+          locale,
+          route: 'canvas',
+          hasActiveCanvas: true,
+          canWriteCanvas: true,
+        },
+      });
+      const fileCol = writableCanvas.find((col) => col.label === (locale === 'zh' ? '文件' : 'File'));
+      assert.ok(fileCol);
+      const topIds = fileCol.submenu.filter((item) => item.id).map((item) => item.id);
+      assert.deepEqual(
+        topIds,
+        platform === 'darwin'
+          ? ['new-canvas', 'new-session', 'import-reference-sources', 'import-domain-pack', 'export-canvas', 'close-window']
+          : ['new-canvas', 'new-session', 'import-reference-sources', 'import-domain-pack', 'export-canvas', 'open-settings', 'close-window', 'quit'],
+      );
+
+      const importRef = findItemById(writableCanvas, 'import-reference-sources');
+      assert.equal(importRef.label, locale === 'zh' ? '导入引用资料…' : 'Import Reference Sources…');
+      assert.equal(importRef.accelerator, 'CommandOrControl+I');
+      assert.equal(importRef.enabled, true);
+
+      const importPack = findItemById(writableCanvas, 'import-domain-pack');
+      assert.equal(importPack.label, locale === 'zh' ? '导入领域包 (.phytorypack)…' : 'Import Domain Pack (.phytorypack)…');
+      assert.equal(importPack.accelerator, undefined);
+      assert.equal(importPack.enabled, true);
+
+      const exportSub = findItemById(writableCanvas, 'export-canvas');
+      assert.equal(exportSub.label, locale === 'zh' ? '导出画布' : 'Export Canvas');
+      assert.equal(exportSub.enabled, true);
+      assert.deepEqual(
+        exportSub.submenu.map((item) => ({ id: item.id, label: item.label, enabled: item.enabled })),
+        [
+          {
+            id: 'export-canvas-json',
+            label: locale === 'zh' ? '导出画布 JSON…' : 'Export Canvas JSON…',
+            enabled: true,
+          },
+          {
+            id: 'export-canvas-html',
+            label: locale === 'zh' ? '导出画布 HTML…' : 'Export Canvas HTML…',
+            enabled: true,
+          },
+        ],
+      );
+    }
+  }
+
+  // Non-canvas routes with active canvas: import-reference-sources disabled, import-domain-pack & export enabled
+  for (const route of ['session', 'aux', 'ledger']) {
+    const template = buildDesktopMenuTemplate({
+      platform: 'darwin',
+      locale: 'zh',
+      surface: 'app',
+      menuState: {
+        ...DEFAULT_DESKTOP_MENU_STATE,
+        route,
+        hasActiveCanvas: true,
+        canWriteCanvas: true,
+      },
+    });
+    assert.equal(findItemById(template, 'import-reference-sources').enabled, false, `expected import-reference-sources disabled on ${route}`);
+    assert.equal(findItemById(template, 'import-domain-pack').enabled, true, `expected import-domain-pack enabled on ${route}`);
+    assert.equal(findItemById(template, 'export-canvas').enabled, true, `expected export-canvas enabled on ${route}`);
+    assert.equal(findItemById(template, 'export-canvas-json').enabled, true, `expected export-canvas-json enabled on ${route}`);
+    assert.equal(findItemById(template, 'export-canvas-html').enabled, true, `expected export-canvas-html enabled on ${route}`);
+  }
+
+  // Record presentation on Canvas Mode disables import-reference-sources even if canWriteCanvas is stale, while keeping export enabled
+  const recordPresTemplate = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    surface: 'app',
+    menuState: {
+      ...DEFAULT_DESKTOP_MENU_STATE,
+      route: 'canvas',
+      recordPresentation: true,
+      hasActiveCanvas: true,
+      canWriteCanvas: false,
+    },
+  });
+  assert.equal(findItemById(recordPresTemplate, 'import-reference-sources').enabled, false);
+  assert.equal(findItemById(recordPresTemplate, 'export-canvas').enabled, true);
+  assert.equal(findItemById(recordPresTemplate, 'export-canvas-json').enabled, true);
+  assert.equal(findItemById(recordPresTemplate, 'export-canvas-html').enabled, true);
+
+  // Defense-in-depth: stale canWriteCanvas=true alongside recordPresentation/readOnly/tutorialActive still disables import-reference-sources
+  for (const override of [
+    { recordPresentation: true },
+    { readOnly: true },
+    { tutorialActive: true },
+  ]) {
+    const res = resolveDesktopMenuEnablement({
+      surface: 'app',
+      menuState: {
+        ...DEFAULT_DESKTOP_MENU_STATE,
+        route: 'canvas',
+        canWriteCanvas: true,
+        ...override,
+      },
+    });
+    assert.equal(res.commands['import-reference-sources'], false);
+  }
+
+  // No active canvas (e.g. projectRecovery / unloaded): export submenu and items disabled
+  const noCanvasTemplate = buildDesktopMenuTemplate({
+    platform: 'win32',
+    locale: 'en',
+    surface: 'app',
+    menuState: {
+      ...DEFAULT_DESKTOP_MENU_STATE,
+      route: 'canvas',
+      hasActiveCanvas: false,
+      canWriteCanvas: false,
+    },
+  });
+  assert.equal(findItemById(noCanvasTemplate, 'import-reference-sources').enabled, false);
+  assert.equal(findItemById(noCanvasTemplate, 'import-domain-pack').enabled, true);
+  assert.equal(findItemById(noCanvasTemplate, 'export-canvas').enabled, false);
+  assert.equal(findItemById(noCanvasTemplate, 'export-canvas-json').enabled, false);
+  assert.equal(findItemById(noCanvasTemplate, 'export-canvas-html').enabled, false);
 });
 
 test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with shell, readOnly, and tutorial enablement', () => {

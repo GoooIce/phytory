@@ -13,6 +13,7 @@ import {
   type BrowserWindowLike,
   type DefaultWorkspaceChangedEventDetail,
   type OpenDrawerEventDetail,
+  type OpenImportMaterialsEventDetail,
   type WorkspaceBoundEventDetail,
   type WorkspaceConventionSavedEventDetail,
 } from './host-environment-port.ts';
@@ -236,33 +237,40 @@ test('cached preset snapshot reflects domain extension registration dynamically 
 test('in-memory HostEnvironmentPort routes typed workbench events cleanly without global window', () => {
   const env = createInMemoryHostEnvironmentPort();
   const drawers: OpenDrawerEventDetail[] = [];
+  const imports: OpenImportMaterialsEventDetail[] = [];
   const bindings: WorkspaceBoundEventDetail[] = [];
   const conventions: WorkspaceConventionSavedEventDetail[] = [];
   const defaults: DefaultWorkspaceChangedEventDetail[] = [];
 
   const offDrawer = env.events.onOpenDrawer((d) => drawers.push(d));
+  const offImport = env.events.onOpenImportMaterials((d) => imports.push(d));
   const offBound = env.events.onWorkspaceBound((d) => bindings.push(d));
   const offConv = env.events.onWorkspaceConventionSaved((d) => conventions.push(d));
   const offDef = env.events.onDefaultWorkspaceChanged((d) => defaults.push(d));
 
   env.events.emitOpenDrawer({ nodeId: 'n-1', tab: 'execution', anchorId: 'a-1' });
+  env.events.emitOpenImportMaterials({ position: { x: 160, y: 120 } });
   env.events.emitWorkspaceBound({ projectId: 'p-1', workspaceId: 'ws-1' });
   env.events.emitWorkspaceConventionSaved({ workspaceId: 'ws-1', version: 3, source: 'settings' });
   env.events.emitDefaultWorkspaceChanged({ defaultWorkspaceId: 'ws-1' });
 
   assert.deepEqual(drawers, [{ nodeId: 'n-1', tab: 'execution', anchorId: 'a-1' }]);
+  assert.deepEqual(imports, [{ position: { x: 160, y: 120 } }]);
   assert.deepEqual(bindings, [{ projectId: 'p-1', workspaceId: 'ws-1' }]);
   assert.deepEqual(conventions, [{ workspaceId: 'ws-1', version: 3, source: 'settings' }]);
   assert.deepEqual(defaults, [{ defaultWorkspaceId: 'ws-1' }]);
 
   offDrawer();
+  offImport();
   offBound();
   offConv();
   offDef();
 
   env.events.emitOpenDrawer({ nodeId: 'n-2', tab: 'content' });
+  env.events.emitOpenImportMaterials({ position: { x: 200, y: 200 } });
   env.events.emitDefaultWorkspaceChanged({ defaultWorkspaceId: null });
   assert.equal(drawers.length, 1);
+  assert.equal(imports.length, 1);
   assert.equal(defaults.length, 1);
 });
 

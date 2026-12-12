@@ -6,11 +6,16 @@
  */
 import { BRAND } from '../brand.ts';
 import {
+  scanSensitivePaths,
+  type SensitivePathFinding,
+} from '../evidence/audit.ts';
+import {
   getDefaultHostEnvironmentPort,
   type HostEnvironmentPort,
 } from '../host-environment-port.ts';
 import { PROJECT_KEY_PREFIX, nodeLabel, type WorkbenchEdge, type WorkbenchNode } from '../model.ts';
 import { buildReadOnlyLink } from '../readonly-link.ts';
+import type { WorkbenchLocale } from '../settings.ts';
 
 export interface CanvasBackupContext {
   readonly source: string | null;
@@ -42,12 +47,59 @@ function escapeHtml(value: unknown): string {
   })[character] ?? character);
 }
 
-export async function exportCanvasSnapshotJson(
+export type CanvasExportFormat = 'json' | 'html';
+
+export interface CanvasExportConfirmOptions {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  defaultFocus?: 'cancel' | 'confirm';
+  tone?: 'default' | 'danger';
+  details?: string[];
+}
+
+export interface GuardedCanvasExportOptions {
+  readonly format: CanvasExportFormat;
+  readonly context: CanvasBackupContext;
+  readonly locale?: WorkbenchLocale;
+  readonly env?: HostEnvironmentPort;
+  readonly requestConfirm?: (options: CanvasExportConfirmOptions) => Promise<boolean>;
+}
+
+export interface GuardedCanvasExportResult {
+  readonly ok: boolean;
+  readonly canceled: boolean;
+  readonly filename: string;
+  readonly findings: readonly SensitivePathFinding[];
+  readonly statusMessage: string;
+  readonly toast: { readonly kind: 'success' | 'info' | 'error'; readonly message: string };
+}
+
+function formatSensitivePathDetails(
+  findings: readonly SensitivePathFinding[],
+  locale: WorkbenchLocale,
+  limit = 5,
+): string[] {
+  const isEn = locale === 'en';
+  const shown = findings.slice(0, limit).map((item) => (
+    isEn ? `${item.path} (${item.pattern})` : `${item.path}（${item.pattern}）`
+  ));
+  if (findings.length > shown.length) {
+    const remaining = findings.length - shown.length;
+    shown.push(isEn ? `…and ${remaining} more` : `…另有 ${remaining} 处`);
+  }
+  return shown;
+}
+
+export async function buildCanvasSnapshotJsonExport(
   input: CanvasBackupContext,
   env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
 ): Promise<{
   filename: string;
   payload: Record<string, unknown>;
+  jsonText: string;
+  counts: { nodes: number; edges: number; evidence: number };
   statusMessage: string;
 }> {
   const { source, projectId, projectName, nodes, edges } = input;
@@ -66,20 +118,40 @@ export async function exportCanvasSnapshotJson(
       : raw,
   };
   const filename = `${BRAND.filePrefix}-canvas-${nowIso.slice(0, 10)}.json`;
-  env.runtime.downloadText(filename, JSON.stringify(payload, null, 2), 'application/json');
+  const jsonText = JSON.stringify(payload, null, 2);
   return {
     filename,
     payload,
+    jsonText,
+    counts: { nodes: nodes.length, edges: edges.length, evidence },
     statusMessage: `已导出 ${nodes.length} 节点 / ${edges.length} 边 / ${evidence} 条证据。`,
   };
 }
 
-export function exportCanvasHtml(
+export async function exportCanvasSnapshotJson(
+  input: CanvasBackupContext,
+  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+): Promise<{
+  filename: string;
+  payload: Record<string, unknown>;
+  statusMessage: string;
+}> {
+  const built = await buildCanvasSnapshotJsonExport(input, env);
+  env.runtime.downloadText(built.filename, built.jsonText, 'application/json');
+  return {
+    filename: built.filename,
+    payload: built.payload,
+    statusMessage: built.statusMessage,
+  };
+}
+
+export function buildCanvasHtmlExport(
   input: CanvasBackupContext,
   env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
 ): {
   filename: string;
   html: string;
+  counts: { nodes: number; edges: number; evidence: number };
   statusMessage: string;
 } {
   const { nodes, edges } = input;
@@ -99,11 +171,120 @@ export function exportCanvasHtml(
 ${rows}
 </tbody></table></body></html>`;
   const filename = `${BRAND.filePrefix}-canvas-${env.runtime.now().toISOString().slice(0, 10)}.html`;
-  env.runtime.downloadText(filename, html, 'text/html');
   return {
     filename,
     html,
+    counts: { nodes: nodes.length, edges: edges.length, evidence },
     statusMessage: `已导出 HTML：${nodes.length} 节点 / ${edges.length} 边 / ${evidence} 条证据。`,
+  };
+}
+
+export function exportCanvasHtml(
+  input: CanvasBackupContext,
+  env: HostEnvironmentPort = getDefaultHostEnvironmentPort(),
+): {
+  filename: string;
+  html: string;
+  statusMessage: string;
+} {
+  const built = buildCanvasHtmlExport(input, env);
+  env.runtime.downloadText(built.filename, built.html, 'text/html');
+  return {
+    filename: built.filename,
+    html: built.html,
+    statusMessage: built.statusMessage,
+  };
+}
+
+/**
+ * Serialize the active canvas as JSON or HTML, scan the serialized export
+ * payload for suspected local absolute paths (`scanSensitivePaths`), and gate
+ * download behind standard workbench boundary confirmation (`requestConfirm`)
+ * when any finding is present (ADR-0031).
+ */
+export async function exportCanvasWithSensitivePathGuard(
+  options: GuardedCanvasExportOptions,
+): Promise<GuardedCanvasExportResult> {
+  const locale: WorkbenchLocale = options.locale === 'en' ? 'en' : 'zh';
+  const isEn = locale === 'en';
+  const env = options.env ?? getDefaultHostEnvironmentPort();
+  const formatLabel = options.format === 'json' ? 'JSON' : 'HTML';
+
+  const serialized = options.format === 'json'
+    ? await (async () => {
+        const built = await buildCanvasSnapshotJsonExport(options.context, env);
+        return {
+          filename: built.filename,
+          text: built.jsonText,
+          mimeType: 'application/json',
+          counts: built.counts,
+          findings: scanSensitivePaths(built.payload),
+        };
+      })()
+    : (() => {
+        const built = buildCanvasHtmlExport(options.context, env);
+        return {
+          filename: built.filename,
+          text: built.html,
+          mimeType: 'text/html',
+          counts: built.counts,
+          findings: scanSensitivePaths(built.html),
+        };
+      })();
+
+  const { filename, text, mimeType, counts, findings } = serialized;
+
+  if (findings.length > 0) {
+    const confirmFn = options.requestConfirm;
+    const confirmed = confirmFn
+      ? await confirmFn({
+          title: isEn
+            ? `Canvas ${formatLabel} Export Contains Suspected Local Paths`
+            : `画布 ${formatLabel} 导出包含疑似本机路径`,
+          message: isEn
+            ? `${findings.length} field(s) contain suspected local absolute paths (source text will not be rewritten). Continuing will include these paths in the exported ${formatLabel} file. Continue anyway?`
+            : `${findings.length} 处内容含疑似本机绝对路径（原文不会被改写）。继续导出会将这些路径写入 ${formatLabel} 文件，是否继续？`,
+          details: formatSensitivePathDetails(findings, locale),
+          confirmLabel: isEn ? 'Export Anyway' : '仍然导出',
+          cancelLabel: isEn ? 'Cancel' : '取消',
+          defaultFocus: 'cancel',
+          tone: 'danger',
+        })
+      : false;
+
+    if (!confirmed) {
+      const canceledMsg = isEn
+        ? `Export canceled: ${findings.length} suspected local absolute path(s) detected.`
+        : `已取消导出：检测到 ${findings.length} 处疑似本机绝对路径。`;
+      return {
+        ok: false,
+        canceled: true,
+        filename,
+        findings,
+        statusMessage: canceledMsg,
+        toast: { kind: 'info', message: canceledMsg },
+      };
+    }
+  }
+
+  env.runtime.downloadText(filename, text, mimeType);
+
+  const acknowledged = findings.length > 0;
+  const successMsg = isEn
+    ? acknowledged
+      ? `Exported canvas ${formatLabel} (local paths acknowledged): ${counts.nodes} nodes / ${counts.edges} edges / ${counts.evidence} evidence records.`
+      : `Exported canvas ${formatLabel}: ${counts.nodes} nodes / ${counts.edges} edges / ${counts.evidence} evidence records.`
+    : acknowledged
+      ? `已导出画布 ${formatLabel}（已确认含本机路径）：${counts.nodes} 节点 / ${counts.edges} 边 / ${counts.evidence} 条证据。`
+      : `已导出画布 ${formatLabel}：${counts.nodes} 节点 / ${counts.edges} 边 / ${counts.evidence} 条证据。`;
+
+  return {
+    ok: true,
+    canceled: false,
+    filename,
+    findings,
+    statusMessage: successMsg,
+    toast: { kind: 'success', message: successMsg },
   };
 }
 

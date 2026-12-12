@@ -25,6 +25,7 @@ import {
   countEvidenceNodes,
   exportCanvasHtml,
   exportCanvasSnapshotJson,
+  exportCanvasWithSensitivePathGuard,
 } from './canvas-backup-slice.ts';
 import {
   createDesktopPacksController,
@@ -609,6 +610,235 @@ test('CanvasBackupSlice exports IDB JSON snapshot, XSS-escaped HTML, share summa
   const linkErr = await copyCanvasReadOnlyLink({ nodes, edges }, failingEnv);
   assert.equal(linkErr.ok, false);
   assert.equal(linkErr.toast.kind, 'error');
+});
+
+test('Slice 6 guarded export scans serialized JSON/HTML for sensitive local paths and gates download on boundary confirmation', async () => {
+  const cleanNodes: WorkbenchNode[] = [
+    {
+      id: 'n-clean',
+      position: { x: 0, y: 0 },
+      data: {
+        kind: 'thought',
+        question: 'Compare cohort metrics',
+        response: 'Stored in workspace relative path data/cohort.csv',
+        summary: 'Clean summary',
+        record: null,
+      } as unknown as WorkbenchNode['data'],
+    },
+  ];
+  const edges: WorkbenchEdge[] = [];
+  const cleanEnv = createInMemoryHostEnvironmentPort({
+    now: () => new Date('2026-12-12T10:00:00.000Z'),
+  });
+  let confirmCalls = 0;
+
+  // 1. Clean JSON (zh) & HTML (en) download immediately without prompting confirmation
+  const cleanJson = await exportCanvasWithSensitivePathGuard({
+    format: 'json',
+    context: {
+      source: 'project',
+      projectId: 'proj-clean',
+      projectName: 'Clean Canvas',
+      tutorialActive: false,
+      nodes: cleanNodes,
+      edges,
+    },
+    locale: 'zh',
+    env: cleanEnv,
+    requestConfirm: async () => {
+      confirmCalls += 1;
+      return true;
+    },
+  });
+  assert.equal(confirmCalls, 0);
+  assert.equal(cleanJson.ok, true);
+  assert.equal(cleanJson.canceled, false);
+  assert.equal(cleanJson.findings.length, 0);
+  assert.equal(cleanJson.toast.kind, 'success');
+  assert.match(cleanJson.toast.message, /JSON/);
+  assert.equal(cleanEnv.downloads.length, 1);
+  assert.equal(cleanEnv.downloads[0].filename, 'phytory-canvas-2026-12-12.json');
+  assert.equal(cleanEnv.downloads[0].mimeType, 'application/json');
+
+  const cleanHtml = await exportCanvasWithSensitivePathGuard({
+    format: 'html',
+    context: {
+      source: 'project',
+      projectId: 'proj-clean',
+      projectName: 'Clean Canvas',
+      tutorialActive: false,
+      nodes: cleanNodes,
+      edges,
+    },
+    locale: 'en',
+    env: cleanEnv,
+    requestConfirm: async () => {
+      confirmCalls += 1;
+      return true;
+    },
+  });
+  assert.equal(confirmCalls, 0);
+  assert.equal(cleanHtml.ok, true);
+  assert.equal(cleanHtml.canceled, false);
+  assert.equal(cleanHtml.findings.length, 0);
+  assert.equal(cleanHtml.toast.kind, 'success');
+  assert.match(cleanHtml.toast.message, /Exported canvas HTML/i);
+  assert.equal(cleanEnv.downloads.length, 2);
+  assert.equal(cleanEnv.downloads[1].filename, 'phytory-canvas-2026-12-12.html');
+  assert.equal(cleanEnv.downloads[1].mimeType, 'text/html');
+
+  // 2. Sensitive path present in node content: cancel blocks download, confirm proceeds unrewritten
+  const leakyNodes: WorkbenchNode[] = [
+    {
+      id: 'n-leak',
+      position: { x: 0, y: 0 },
+      data: {
+        kind: 'thought',
+        question: 'Inspect /Users/operator/private/cohort.csv',
+        response: 'Also read C:\\Users\\operator\\notes.txt',
+        summary: '',
+        record: {
+          id: 'rec-leak',
+          summary: 'Evidence loaded from /Users/operator/private/cohort.csv',
+          validation: { state: 'verified' },
+        },
+      } as unknown as WorkbenchNode['data'],
+    },
+  ];
+  const leakyEnv = createInMemoryHostEnvironmentPort({
+    now: () => new Date('2026-12-12T10:00:00.000Z'),
+  });
+  const confirmPrompts: Array<{ title: string; message: string; details?: string[]; defaultFocus?: string }> = [];
+
+  const canceledJson = await exportCanvasWithSensitivePathGuard({
+    format: 'json',
+    context: {
+      source: 'project',
+      projectId: 'proj-leak',
+      projectName: 'Leaky Canvas',
+      tutorialActive: false,
+      nodes: leakyNodes,
+      edges,
+    },
+    locale: 'zh',
+    env: leakyEnv,
+    requestConfirm: async (opts) => {
+      confirmPrompts.push(opts);
+      return false;
+    },
+  });
+  assert.equal(canceledJson.ok, false);
+  assert.equal(canceledJson.canceled, true);
+  assert.ok(canceledJson.findings.length >= 2);
+  assert.equal(leakyEnv.downloads.length, 0, 'canceling boundary confirmation must block JSON download');
+  assert.equal(canceledJson.toast.kind, 'info');
+  assert.equal(confirmPrompts.length, 1);
+  assert.equal(confirmPrompts[0].defaultFocus, 'cancel');
+  assert.ok(confirmPrompts[0].details && confirmPrompts[0].details.length > 0);
+
+  const confirmedJson = await exportCanvasWithSensitivePathGuard({
+    format: 'json',
+    context: {
+      source: 'project',
+      projectId: 'proj-leak',
+      projectName: 'Leaky Canvas',
+      tutorialActive: false,
+      nodes: leakyNodes,
+      edges,
+    },
+    locale: 'en',
+    env: leakyEnv,
+    requestConfirm: async (opts) => {
+      confirmPrompts.push(opts);
+      return true;
+    },
+  });
+  assert.equal(confirmedJson.ok, true);
+  assert.equal(confirmedJson.canceled, false);
+  assert.ok(confirmedJson.findings.length >= 2);
+  assert.equal(confirmedJson.toast.kind, 'success');
+  assert.match(confirmedJson.toast.message, /local paths acknowledged/i);
+  assert.equal(leakyEnv.downloads.length, 1);
+  assert.match(leakyEnv.downloads[0].text, /\/Users\/operator\/private\/cohort\.csv/);
+
+  // 3. HTML export boundary confirmation: cancel blocks, confirm downloads
+  const canceledHtml = await exportCanvasWithSensitivePathGuard({
+    format: 'html',
+    context: {
+      source: 'project',
+      projectId: 'proj-leak',
+      projectName: 'Leaky Canvas',
+      tutorialActive: false,
+      nodes: leakyNodes,
+      edges,
+    },
+    locale: 'zh',
+    env: leakyEnv,
+    requestConfirm: async () => false,
+  });
+  assert.equal(canceledHtml.ok, false);
+  assert.equal(canceledHtml.canceled, true);
+  assert.ok(canceledHtml.findings.length >= 1);
+  assert.equal(leakyEnv.downloads.length, 1, 'canceling boundary confirmation must block HTML download');
+
+  const confirmedHtml = await exportCanvasWithSensitivePathGuard({
+    format: 'html',
+    context: {
+      source: 'project',
+      projectId: 'proj-leak',
+      projectName: 'Leaky Canvas',
+      tutorialActive: false,
+      nodes: leakyNodes,
+      edges,
+    },
+    locale: 'zh',
+    env: leakyEnv,
+    requestConfirm: async () => true,
+  });
+  assert.equal(confirmedHtml.ok, true);
+  assert.equal(confirmedHtml.canceled, false);
+  assert.equal(leakyEnv.downloads.length, 2);
+  assert.equal(leakyEnv.downloads[1].mimeType, 'text/html');
+  assert.match(leakyEnv.downloads[1].text, /\/Users\/operator\/private\/cohort\.csv/);
+
+  // 4. HTML export only scans actual HTML payload (does not false-positive on fields omitted from HTML)
+  const responseOnlyLeakNodes: WorkbenchNode[] = [
+    {
+      id: 'n-resp-only',
+      position: { x: 0, y: 0 },
+      data: {
+        kind: 'thought',
+        question: 'Clean question title',
+        response: 'Raw response mentions /Users/operator/private.txt',
+        summary: '',
+        record: null,
+      } as unknown as WorkbenchNode['data'],
+    },
+  ];
+  let htmlOnlyConfirmCalls = 0;
+  const htmlOnlyEnv = createInMemoryHostEnvironmentPort({
+    now: () => new Date('2026-12-12T10:00:00.000Z'),
+  });
+  const htmlNoLeak = await exportCanvasWithSensitivePathGuard({
+    format: 'html',
+    context: {
+      source: 'project',
+      projectId: 'proj-resp',
+      projectName: 'Clean Title',
+      tutorialActive: false,
+      nodes: responseOnlyLeakNodes,
+      edges,
+    },
+    locale: 'zh',
+    env: htmlOnlyEnv,
+    requestConfirm: async () => {
+      htmlOnlyConfirmCalls += 1;
+      return false;
+    },
+  });
+  assert.equal(htmlOnlyConfirmCalls, 0);
+  assert.equal(htmlNoLeak.ok, true);
+  assert.equal(htmlOnlyEnv.downloads.length, 1);
 });
 
 // ── 7. SettingsRoute Integration via Fake Environment Port (Zero Window Mocks) ──
