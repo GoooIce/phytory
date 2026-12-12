@@ -31,6 +31,8 @@ const MENU_COPY = Object.freeze({
     newSession: '新建会话',
     closeWindow: '关闭窗口',
     editMenu: '编辑',
+    undo: '撤销',
+    redo: '重做',
     cut: '剪切',
     copy: '复制',
     paste: '粘贴',
@@ -58,6 +60,10 @@ const MENU_COPY = Object.freeze({
     reloadWindow: '重新加载界面',
     toggleDevTools: '切换开发者工具',
     restartEngine: '重启后台引擎',
+    restartSafeMode: '以安全模式重启…',
+    showMainWindow: '显示主窗口',
+    switchToSessionMode: '切换至会话模式',
+    inspectElement: '检查元素',
   }),
   en: Object.freeze({
     appMenu: DESKTOP_APP_NAME,
@@ -74,6 +80,8 @@ const MENU_COPY = Object.freeze({
     newSession: 'New Session',
     closeWindow: 'Close Window',
     editMenu: 'Edit',
+    undo: 'Undo',
+    redo: 'Redo',
     cut: 'Cut',
     copy: 'Copy',
     paste: 'Paste',
@@ -101,6 +109,10 @@ const MENU_COPY = Object.freeze({
     reloadWindow: 'Reload Window',
     toggleDevTools: 'Toggle Developer Tools',
     restartEngine: 'Restart Backend Engine',
+    restartSafeMode: 'Restart in Safe Mode…',
+    showMainWindow: 'Show Main Window',
+    switchToSessionMode: 'Switch to Session Mode',
+    inspectElement: 'Inspect Element',
   }),
 });
 
@@ -182,6 +194,7 @@ export function buildDesktopMenuTemplate({
   onOpenBackupsDir,
   onReload,
   onRestartEngine,
+  onRestartSafeMode,
   onCloseWindow,
   onQuit,
 } = {}) {
@@ -296,6 +309,7 @@ export function buildDesktopMenuTemplate({
       { id: 'toggle-devtools', role: 'toggleDevTools', label: copy.toggleDevTools },
       { type: 'separator' },
       { id: 'restart-engine', label: copy.restartEngine, click: () => onRestartEngine?.() },
+      { id: 'restart-safe-mode', label: copy.restartSafeMode, click: () => onRestartSafeMode?.() },
     ],
   };
 
@@ -350,4 +364,87 @@ export function buildDesktopMenuTemplate({
   }
 
   return [fileMenu, editMenu, viewMenu, windowMenu, helpMenu];
+}
+
+export function buildDesktopTrayMenuTemplate({
+  locale,
+  surface = 'app',
+  menuState = DEFAULT_DESKTOP_MENU_STATE,
+  onShowWindow,
+  onCommand,
+  onRestartEngine,
+  onOpenLogsDir,
+  onQuit,
+} = {}) {
+  const normalizedState = parseDesktopMenuState(menuState) ?? DEFAULT_DESKTOP_MENU_STATE;
+  const effectiveLocale = normalizeMenuLocale(locale ?? normalizedState.locale);
+  const copy = getDesktopMenuCopy(effectiveLocale);
+  const enablement = resolveDesktopMenuEnablement({ surface, menuState: normalizedState });
+
+  return [
+    { id: 'show-main-window', label: copy.showMainWindow, click: () => onShowWindow?.() },
+    {
+      id: 'new-canvas',
+      label: copy.newCanvas,
+      enabled: enablement.commands['new-canvas'],
+      click: () => onCommand?.('new-canvas'),
+    },
+    {
+      id: 'new-session',
+      label: copy.newSession,
+      enabled: enablement.commands['new-session'],
+      click: () => onCommand?.('new-session'),
+    },
+    {
+      id: 'switch-session-mode',
+      label: copy.switchToSessionMode,
+      enabled: enablement.commands['switch-session-mode'],
+      click: () => onCommand?.('switch-session-mode'),
+    },
+    { type: 'separator' },
+    { id: 'restart-engine', label: copy.restartEngine, click: () => onRestartEngine?.() },
+    { id: 'open-logs-dir', label: copy.openLogsDir, click: () => onOpenLogsDir?.() },
+    { type: 'separator' },
+    { id: 'quit', label: copy.quit, click: () => onQuit?.() },
+  ];
+}
+
+export function buildDesktopContextMenuTemplate({
+  isEditable = false,
+  selectionText = '',
+  isPackaged = false,
+  locale = 'zh',
+  onInspectElement,
+} = {}) {
+  const hasSelection = typeof selectionText === 'string' && selectionText.trim().length > 0;
+  if (!isEditable && !hasSelection) {
+    return [];
+  }
+
+  const copy = getDesktopMenuCopy(locale);
+  const items = isEditable
+    ? [
+        { role: 'undo', label: copy.undo },
+        { role: 'redo', label: copy.redo },
+        { type: 'separator' },
+        { role: 'cut', label: copy.cut },
+        { role: 'copy', label: copy.copy },
+        { role: 'paste', label: copy.paste },
+        { type: 'separator' },
+        { role: 'selectAll', label: copy.selectAll },
+      ]
+    : [{ role: 'copy', label: copy.copy }];
+
+  if (!isPackaged) {
+    items.push(
+      { type: 'separator' },
+      {
+        id: 'inspect-element',
+        label: copy.inspectElement,
+        click: () => onInspectElement?.(),
+      },
+    );
+  }
+
+  return items;
 }
