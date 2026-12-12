@@ -17,6 +17,12 @@
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import type {
+  DesktopMenuBridge,
+  DesktopMenuCommandId,
+  DesktopMenuFallbackEditAction,
+  DesktopMenuLocale,
+  DesktopMenuRoute,
+  DesktopMenuState,
   DesktopReleaseInfo,
   DesktopReleaseInfoBridge,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
@@ -68,7 +74,16 @@ import { DEFAULT_AGENT_MODEL, type WorkbenchLocale } from './settings.ts';
 import { readCanvasStorage } from './shared-canvas-client.ts';
 
 export { reconcileReasoningEffort, resolveModelCatalogEntry };
-export type { DesktopReleaseInfo, DesktopReleaseInfoBridge };
+export type {
+  DesktopMenuBridge,
+  DesktopMenuCommandId,
+  DesktopMenuFallbackEditAction,
+  DesktopMenuLocale,
+  DesktopMenuRoute,
+  DesktopMenuState,
+  DesktopReleaseInfo,
+  DesktopReleaseInfoBridge,
+};
 
 // ── Typed Desktop Preload Bridge Contracts ───────────────────────────────────
 
@@ -199,6 +214,7 @@ export interface DesktopBridge {
   releaseInfo?: DesktopReleaseInfoBridge;
   workspace?: DesktopWorkspaceBridge;
   wizard?: DesktopWizardBridge;
+  menu?: DesktopMenuBridge;
 }
 
 // ── Typed Workbench Events ───────────────────────────────────────────────────

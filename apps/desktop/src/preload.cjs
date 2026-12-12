@@ -30,7 +30,29 @@ const CHANNELS = {
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
   WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
   WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url',
+  MENU_COMMAND: 'phytory:menu:command',
+  MENU_SYNC_STATE: 'phytory:menu:sync-state',
+  MENU_FALLBACK_EDIT_ACTION: 'phytory:menu:fallback-edit-action',
 };
+
+const ALLOWED_MENU_COMMANDS = new Set([
+  'new-canvas',
+  'new-session',
+  'import-reference-sources',
+  'import-domain-pack',
+  'export-canvas-json',
+  'export-canvas-html',
+  'open-settings',
+  'undo',
+  'redo',
+  'quick-search',
+  'toggle-sidebar',
+  'switch-canvas-mode',
+  'switch-session-mode',
+  'fit-canvas-view',
+  'toggle-presentation',
+  'open-guided-tutorial',
+]);
 
 function subscribe(channel, listener) {
   if (typeof listener !== 'function') return () => {};
@@ -114,5 +136,17 @@ contextBridge.exposeInMainWorld('phytoryDesktop', Object.freeze({
     writeSecret: (payload) => ipcRenderer.invoke(CHANNELS.WIZARD_WRITE_SECRET, payload),
     probeKeys: (keys) => ipcRenderer.invoke(CHANNELS.WIZARD_PROBE_KEYS, keys),
     openExternalUrl: (url) => ipcRenderer.invoke(CHANNELS.WIZARD_OPEN_EXTERNAL_URL, url),
+  }),
+  menu: Object.freeze({
+    onCommand: (listener) => {
+      if (typeof listener !== 'function') return () => {};
+      return subscribe(CHANNELS.MENU_COMMAND, (commandId) => {
+        if (typeof commandId === 'string' && ALLOWED_MENU_COMMANDS.has(commandId)) {
+          listener(commandId);
+        }
+      });
+    },
+    syncState: (state) => ipcRenderer.invoke(CHANNELS.MENU_SYNC_STATE, state),
+    fallbackEditAction: (action) => ipcRenderer.invoke(CHANNELS.MENU_FALLBACK_EDIT_ACTION, action),
   }),
 }));

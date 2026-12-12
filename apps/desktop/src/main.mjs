@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_DESKTOP_MENU_STATE,
   DESKTOP_APP_DISPLAY_NAME_ZH,
   DESKTOP_APP_NAME,
   DESKTOP_APP_ORIGIN,
@@ -17,12 +18,16 @@ import {
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
+  isValidDesktopMenuCommandId,
+  isValidDesktopMenuFallbackEditAction,
+  parseDesktopMenuState,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import {
   createDesktopEngineSession,
   resolveDesktopBootstrapOptions,
 } from './desktop-engine-session.mjs';
-import { buildDesktopMenuTemplate } from './menu.mjs';
+import { loadDesktopPrefs, resolveOsLocale, saveDesktopPrefs } from './desktop-prefs.mjs';
+import { buildDesktopMenuTemplate, DESKTOP_RELEASES_URL } from './menu.mjs';
 import { privilegedSchemeSpec } from './protocol-proxy.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
@@ -32,7 +37,7 @@ const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
-const RELEASES_URL = 'https://github.com/GoooIce/phytory/releases';
+const RELEASES_URL = DESKTOP_RELEASES_URL;
 
 export { resolveDesktopBootstrapOptions };
 
@@ -59,21 +64,36 @@ export function resolveDesktopIconPath({
   return existsSync(brandFallback) ? brandFallback : null;
 }
 
+function extractCanonicalOrigin(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  try {
+    const u = new URL(rawUrl);
+    if (u.username || u.password || !u.host) return null;
+    return `${u.protocol}//${u.host}`.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function classifyDesktopSurface(rawUrl) {
+  return extractCanonicalOrigin(rawUrl) === DESKTOP_APP_ORIGIN ? 'app' : 'shell';
+}
+
 export function isAllowedOriginSender(event, mainWindow) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (event?.sender !== mainWindow.webContents || event?.senderFrame !== mainWindow.webContents.mainFrame) {
     return false;
   }
-  const frameUrl = event?.senderFrame?.url;
-  if (!frameUrl) return false;
-  try {
-    const u = new URL(frameUrl);
-    if (u.username || u.password || !u.host) return false;
-    const origin = `${u.protocol}//${u.host}`.toLowerCase();
-    return origin === DESKTOP_APP_ORIGIN || origin === DESKTOP_SHELL_ORIGIN;
-  } catch {
+  const origin = extractCanonicalOrigin(event?.senderFrame?.url);
+  return origin === DESKTOP_APP_ORIGIN || origin === DESKTOP_SHELL_ORIGIN;
+}
+
+export function isAllowedAppOriginSender(event, mainWindow) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event?.sender !== mainWindow.webContents || event?.senderFrame !== mainWindow.webContents.mainFrame) {
     return false;
   }
+  return extractCanonicalOrigin(event?.senderFrame?.url) === DESKTOP_APP_ORIGIN;
 }
 
 export function startDesktopApp({
@@ -81,6 +101,7 @@ export function startDesktopApp({
   electron = require('electron'),
   argv = process.argv,
   env = process.env,
+  platform = process.platform,
   resourcesPath = process.resourcesPath,
   isPackaged,
   repoRoot = REPO_ROOT,
@@ -106,7 +127,7 @@ export function startDesktopApp({
   } = electron;
 
   app.setName(DESKTOP_APP_NAME);
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     app.setAppUserModelId(DESKTOP_BUNDLE_ID);
   }
   protocol.registerSchemesAsPrivileged(privilegedSchemeSpec());
@@ -126,6 +147,12 @@ export function startDesktopApp({
   let trayNoticeShown = false;
   let quitting = false;
   let skipQuitConfirmation = false;
+  let currentSurface = 'shell';
+  let currentLocale = resolveOsLocale(typeof app.getLocale === 'function' ? app.getLocale() : '');
+  let persistedLocale = null;
+  let currentMenuState = Object.freeze({ ...DEFAULT_DESKTOP_MENU_STATE, locale: currentLocale });
+  let lastAppliedMenuSignature = null;
+  let prefsSaveChain = Promise.resolve();
 
   function pushDomainPacksStatusChanged(payload = {}) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -166,13 +193,129 @@ export function startDesktopApp({
     mainWindow.focus();
   });
 
+  function dispatchMenuCommand(commandId) {
+    if (!isValidDesktopMenuCommandId(commandId)) return false;
+    if (currentSurface !== 'app') return false;
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (classifyDesktopSurface(mainWindow.webContents.mainFrame?.url) !== 'app') return false;
+    try {
+      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, commandId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function showAboutDialog() {
+    void dialog.showMessageBox(mainWindow ?? undefined, {
+      type: 'info',
+      title: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`,
+      message: `${DESKTOP_APP_DISPLAY_NAME_ZH} v${appVersion}`,
+      detail: `契约版本：hostContractVersion ${DESKTOP_HOST_CONTRACT_VERSION} / Python ${DESKTOP_PYTHON_MINOR}`,
+    });
+  }
+
+  function closeActiveOrMainWindow() {
+    const focused = typeof BrowserWindow?.getFocusedWindow === 'function'
+      ? BrowserWindow.getFocusedWindow()
+      : null;
+    const target = focused && !focused.isDestroyed() ? focused : mainWindow;
+    if (target && !target.isDestroyed()) {
+      target.close?.();
+    }
+  }
+
+  function rebuildApplicationMenu({ force = false } = {}) {
+    const signature = JSON.stringify({
+      platform,
+      locale: currentLocale,
+      isPackaged: packaged,
+      surface: currentSurface,
+      menuState: currentMenuState,
+    });
+    if (!force && signature === lastAppliedMenuSignature) return false;
+    lastAppliedMenuSignature = signature;
+
+    const menuTemplate = buildDesktopMenuTemplate({
+      platform,
+      locale: currentLocale,
+      isPackaged: packaged,
+      surface: currentSurface,
+      menuState: currentMenuState,
+      onCommand: (commandId) => {
+        dispatchMenuCommand(commandId);
+      },
+      onAbout: () => {
+        showAboutDialog();
+      },
+      onOpenReleases: () => {
+        void shell.openExternal(RELEASES_URL);
+      },
+      onOpenDataDir: () => {
+        void shell.openPath(dirs.dataDir);
+      },
+      onOpenLogsDir: () => {
+        void shell.openPath(dirs.logsDir);
+      },
+      onOpenBackupsDir: () => {
+        void engine.ensureBackupsDir().then((backupsDir) => shell.openPath(backupsDir)).catch(() => {});
+      },
+      onReload: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.reload?.();
+        }
+      },
+      onRestartEngine: () => {
+        void restartBackendEngine().catch(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            void loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`).catch(() => {});
+          }
+        });
+      },
+      onCloseWindow: () => {
+        closeActiveOrMainWindow();
+      },
+      onQuit: () => {
+        app.quit();
+      },
+    });
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
+    return true;
+  }
+
+  function updateDesktopSurfaceFromUrl(url) {
+    const nextSurface = classifyDesktopSurface(url);
+    if (nextSurface === currentSurface) return;
+    currentSurface = nextSurface;
+    rebuildApplicationMenu();
+  }
+
+  async function loadMainWindowUrl(url) {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (classifyDesktopSurface(url) === 'shell') {
+      updateDesktopSurfaceFromUrl(url);
+    }
+    await mainWindow.loadURL(url);
+    updateDesktopSurfaceFromUrl(mainWindow.webContents.mainFrame?.url || url);
+  }
+
+  async function persistSyncedLocale(nextLocale) {
+    if (nextLocale === persistedLocale || !dirs.desktopPrefsFile) return;
+    persistedLocale = nextLocale;
+    const writeTask = prefsSaveChain.then(() =>
+      saveDesktopPrefs(dirs.desktopPrefsFile, { locale: nextLocale }).catch(() => false),
+    );
+    prefsSaveChain = writeTask.then(() => {}, () => {});
+    await writeTask;
+  }
+
   async function restartBackendEngine() {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+      await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
     }
     await engine.restart();
     if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
+      await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
     }
   }
 
@@ -182,6 +325,34 @@ export function startDesktopApp({
         throw new Error('Unauthorized IPC sender');
       }
     };
+    const assertTrustedAppSender = (event) => {
+      if (!isAllowedAppOriginSender(event, mainWindow)) {
+        throw new Error('Unauthorized IPC sender');
+      }
+    };
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, async (event, rawState) => {
+      assertTrustedAppSender(event);
+      const parsed = parseDesktopMenuState(rawState);
+      if (!parsed) return false;
+      currentMenuState = parsed;
+      currentLocale = parsed.locale;
+      rebuildApplicationMenu();
+      await persistSyncedLocale(parsed.locale);
+      return true;
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, (event, action) => {
+      assertTrustedAppSender(event);
+      if (!isValidDesktopMenuFallbackEditAction(action)) return false;
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      if (action === 'undo') {
+        mainWindow.webContents.undo?.();
+      } else {
+        mainWindow.webContents.redo?.();
+      }
+      return true;
+    });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
       assertTrustedSender(event);
@@ -325,7 +496,7 @@ export function startDesktopApp({
   async function createMainWindow() {
     const primaryDisplay = screen.getPrimaryDisplay();
     const initialBounds = await loadWindowState(dirs.windowStateFile, primaryDisplay.workArea);
-    const windowIconPath = resolveDesktopIconPath({ preferIco: process.platform === 'win32', resourcesPath });
+    const windowIconPath = resolveDesktopIconPath({ preferIco: platform === 'win32', resourcesPath });
 
     const win = new BrowserWindow({
       x: initialBounds.x,
@@ -370,7 +541,7 @@ export function startDesktopApp({
       if (quitting) return;
       event.preventDefault();
       win.hide();
-      if (process.platform === 'win32' && !trayNoticeShown) {
+      if (platform === 'win32' && !trayNoticeShown) {
         trayNoticeShown = true;
         void dialog.showMessageBox(win, {
           type: 'info',
@@ -381,8 +552,18 @@ export function startDesktopApp({
       }
     });
 
+    if (typeof win.webContents?.on === 'function') {
+      const handleMainFrameNavigation = (_event, url, _isInPlace, isMainFrame) => {
+        if (isMainFrame === false) return;
+        updateDesktopSurfaceFromUrl(url);
+      };
+      win.webContents.on('did-start-navigation', handleMainFrameNavigation);
+      win.webContents.on('did-navigate', (_event, url) => updateDesktopSurfaceFromUrl(url));
+      win.webContents.on('did-navigate-in-page', handleMainFrameNavigation);
+    }
+
     mainWindow = win;
-    await win.loadURL(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+    await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
     return win;
   }
 
@@ -470,36 +651,16 @@ export function startDesktopApp({
 
     protocol.handle('phytory-app', engine.createProtocolHandler());
 
-    const menuTemplate = buildDesktopMenuTemplate({
-      onAbout: () => {
-        void dialog.showMessageBox(mainWindow ?? undefined, {
-          type: 'info',
-          title: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`,
-          message: `${DESKTOP_APP_DISPLAY_NAME_ZH} v${appVersion}`,
-          detail: `契约版本：hostContractVersion ${DESKTOP_HOST_CONTRACT_VERSION} / Python ${DESKTOP_PYTHON_MINOR}`,
-        });
-      },
-      onOpenDataDir: () => {
-        void shell.openPath(dirs.dataDir);
-      },
-      onOpenLogsDir: () => {
-        void shell.openPath(dirs.logsDir);
-      },
-      onRestartEngine: () => {
-        void restartBackendEngine().catch(() => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            void mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`).catch(() => {});
-          }
-        });
-      },
-      onQuit: () => {
-        app.quit();
-      },
-    });
-    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
+    const loadedPrefs = await loadDesktopPrefs(dirs.desktopPrefsFile);
+    persistedLocale = loadedPrefs.locale;
+    currentLocale = persistedLocale
+      ?? resolveOsLocale(typeof app.getLocale === 'function' ? app.getLocale() : '');
+    currentMenuState = Object.freeze({ ...DEFAULT_DESKTOP_MENU_STATE, locale: currentLocale });
+    currentSurface = 'shell';
+    rebuildApplicationMenu({ force: true });
 
     if (
-      process.platform === 'darwin' &&
+      platform === 'darwin' &&
       typeof app.dock?.setIcon === 'function' &&
       typeof nativeImage?.createFromPath === 'function'
     ) {
@@ -512,7 +673,7 @@ export function startDesktopApp({
       }
     }
 
-    if (process.platform === 'win32' && typeof Tray === 'function') {
+    if (platform === 'win32' && typeof Tray === 'function') {
       const iconPath = resolveDesktopIconPath({ preferIco: true, resourcesPath });
       tray = new Tray(iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty());
       tray.setToolTip(DESKTOP_APP_DISPLAY_NAME_ZH);
@@ -530,11 +691,11 @@ export function startDesktopApp({
     try {
       await engine.boot();
       if (mainWindow && !mainWindow.isDestroyed()) {
-        await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
+        await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
       }
     } catch {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+        await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
       }
     }
   });

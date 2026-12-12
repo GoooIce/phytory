@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  DESKTOP_MENU_COMMAND_IDS,
+  DESKTOP_PRELOAD_CHANNELS,
+} from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { buildDesktopMenuTemplate } from '../src/menu.mjs';
 import { loadPreloadBridge } from './test-helpers.mjs';
 
-test('desktop file menu on Windows and Linux has no leading separator', () => {
+test('desktop file menu on Windows and Linux has no leading separator and follows ADR-0031 structure', () => {
   for (const platform of ['win32', 'linux']) {
-    const template = buildDesktopMenuTemplate({ platform });
+    const template = buildDesktopMenuTemplate({ platform, locale: 'zh', surface: 'app' });
     const fileMenu = template.find((item) => item.label === '文件');
     assert.ok(fileMenu, `expected 文件 menu on ${platform}`);
     assert.notEqual(fileMenu.submenu[0]?.type, 'separator');
-    assert.equal(fileMenu.submenu[0]?.label, '打开数据目录');
+    assert.equal(fileMenu.submenu[0]?.label, '新建画布');
+    assert.ok(fileMenu.submenu.some((item) => item.label === '设置…'));
+    assert.ok(fileMenu.submenu.some((item) => item.label === '关闭窗口'));
     assert.ok(fileMenu.submenu.some((item) => item.label === '退出'));
   }
 });
@@ -37,5 +42,53 @@ test('preload release bridge stays idle until requested and exposes immutable lo
   assert.deepEqual(calls, [
     { channel: DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, args: [] },
     { channel: DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE, args: ['https://github.com/GoooIce/phytory/releases'] },
+  ]);
+});
+
+test('preload menu bridge exposes frozen command subscription, state sync, and edit fallback', async () => {
+  const listeners = new Map();
+  const { bridge, calls } = await loadPreloadBridge({
+    invoke: async () => true,
+    on: (channel, fn) => {
+      if (!listeners.has(channel)) listeners.set(channel, new Set());
+      listeners.get(channel).add(fn);
+    },
+    removeListener: (channel, fn) => {
+      listeners.get(channel)?.delete(fn);
+    },
+  });
+
+  assert.equal(Object.isFrozen(bridge.menu), true);
+  assert.deepEqual(Object.keys(bridge.menu).sort(), ['fallbackEditAction', 'onCommand', 'syncState']);
+
+  const received = [];
+  const off = bridge.menu.onCommand((commandId) => received.push(commandId));
+  for (const fn of listeners.get(DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND) ?? []) {
+    for (const allowedId of DESKTOP_MENU_COMMAND_IDS) {
+      fn({}, allowedId);
+    }
+    fn({}, 'not-allowlisted');
+    fn({}, 123);
+  }
+  assert.deepEqual(received, [...DESKTOP_MENU_COMMAND_IDS]);
+  off();
+  assert.equal(listeners.get(DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND)?.size ?? 0, 0);
+
+  const sampleState = {
+    locale: 'zh',
+    route: 'canvas',
+    readOnly: false,
+    recordPresentation: false,
+    stagePresentation: false,
+    tutorialActive: false,
+    hasActiveCanvas: true,
+    canWriteCanvas: true,
+    sidebarCollapsed: false,
+  };
+  assert.equal(await bridge.menu.syncState(sampleState), true);
+  assert.equal(await bridge.menu.fallbackEditAction('undo'), true);
+  assert.deepEqual(calls, [
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, args: [sampleState] },
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, args: ['undo'] },
   ]);
 });

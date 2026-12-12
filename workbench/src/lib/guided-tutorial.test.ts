@@ -20,6 +20,14 @@ type TutorialHarness = Record<string, unknown> & {
     exitedRoute: string;
     exitedProjectsCount: number;
   };
+  runTutorialAutoExitOptions: () => Promise<{
+    skipRestoreActive: boolean;
+    skipRestoreReadOnly: boolean;
+    skipRestoreSwitching: boolean;
+    skipRestoreProjectId: string | null;
+    preserveRouteActive: boolean;
+    preserveRouteFinal: string;
+  }>;
   renderStepper: (step: number, locale?: 'zh' | 'en') => string;
 };
 
@@ -76,6 +84,56 @@ const harnessPromise = loadTsxHarness<TutorialHarness>({
         exitedReadOnly: exited.readOnly,
         exitedRoute: exited.route,
         exitedProjectsCount: exited.projects.length,
+      };
+    }
+
+    export async function runTutorialAutoExitOptions() {
+      // 1. skipProjectRestore avoids kicking off async switchProject (prevents new-canvas switchingProject race)
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: 'proj-prev',
+        projectName: 'Previous Canvas',
+        readOnly: false,
+        route: 'canvas',
+        switchingProject: false,
+        projects: [{ id: 'proj-prev', name: 'Previous Canvas', archived: false, updatedAt: 1, titleLocked: false }],
+        nodes: [],
+        edges: [],
+        history: emptyHistory(),
+        tutorialActive: false,
+        tutorialStep: 0,
+        tutorialReturnSnapshot: null,
+      });
+      useWorkbench.getState().openGuidedTutorial();
+      useWorkbench.getState().exitGuidedTutorial({ skipProjectRestore: true });
+      const afterSkip = useWorkbench.getState();
+
+      // 2. preserveRoute keeps newly chosen route even when return snapshot had another route
+      useWorkbench.setState({
+        ready: true,
+        source: 'project',
+        projectId: null,
+        readOnly: false,
+        route: 'aux',
+        switchingProject: false,
+        tutorialActive: false,
+        tutorialStep: 0,
+        tutorialReturnSnapshot: null,
+      });
+      useWorkbench.getState().openGuidedTutorial();
+      useWorkbench.getState().exitGuidedTutorial({ preserveRoute: true });
+      useWorkbench.getState().enterSessionMode();
+      await Promise.resolve();
+      const afterPreserve = useWorkbench.getState();
+
+      return {
+        skipRestoreActive: afterSkip.tutorialActive,
+        skipRestoreReadOnly: afterSkip.readOnly,
+        skipRestoreSwitching: afterSkip.switchingProject,
+        skipRestoreProjectId: afterSkip.projectId,
+        preserveRouteActive: afterPreserve.tutorialActive,
+        preserveRouteFinal: afterPreserve.route,
       };
     }
 
@@ -159,6 +217,14 @@ test('tutorial store lifecycle is read-only, steps across all 4 landmarks, and n
   assert.equal(res.exitedReadOnly, false);
   assert.equal(res.exitedRoute, 'aux');
   assert.equal(res.exitedProjectsCount, 0);
+
+  const autoExit = await harness.runTutorialAutoExitOptions();
+  assert.equal(autoExit.skipRestoreActive, false);
+  assert.equal(autoExit.skipRestoreReadOnly, false);
+  assert.equal(autoExit.skipRestoreSwitching, false);
+  assert.equal(autoExit.skipRestoreProjectId, null);
+  assert.equal(autoExit.preserveRouteActive, false);
+  assert.equal(autoExit.preserveRouteFinal, 'session');
 });
 
 test('GuidedTutorialStepper renders step controls and exit action', async () => {

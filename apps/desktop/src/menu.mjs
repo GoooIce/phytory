@@ -1,100 +1,353 @@
 /**
- * Native Phytory desktop application menu builder (ADR 0040).
+ * Pure native Phytory desktop menu template builders (ADR-0031).
+ *
+ * All menu builders are side-effect-free functions of
+ * `{ platform, locale, isPackaged, surface, menuState }` so macOS, Windows,
+ * and Linux × `zh` / `en` × `app` / `shell` × `packaged` / `dev` matrices can
+ * be unit-tested deterministically without Electron GUI state.
  */
-import { DESKTOP_APP_DISPLAY_NAME_ZH, DESKTOP_APP_NAME } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  DEFAULT_DESKTOP_MENU_STATE,
+  DESKTOP_APP_DISPLAY_NAME_ZH,
+  DESKTOP_APP_NAME,
+  parseDesktopMenuState,
+} from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+
+export const DESKTOP_RELEASES_URL = 'https://github.com/GoooIce/phytory/releases';
+
+const MENU_COPY = Object.freeze({
+  zh: Object.freeze({
+    appMenu: DESKTOP_APP_NAME,
+    about: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`,
+    settings: '设置…',
+    services: '系统服务',
+    hide: `隐藏 ${DESKTOP_APP_NAME}`,
+    hideOthers: '隐藏其他',
+    unhide: '全部显示',
+    quitApp: `退出 ${DESKTOP_APP_NAME}`,
+    quit: '退出',
+    fileMenu: '文件',
+    newCanvas: '新建画布',
+    newSession: '新建会话',
+    closeWindow: '关闭窗口',
+    editMenu: '编辑',
+    cut: '剪切',
+    copy: '复制',
+    paste: '粘贴',
+    pasteAndMatchStyle: '粘贴并匹配样式',
+    selectAll: '全选',
+    viewMenu: '视图',
+    canvasMode: '画布模式',
+    sessionMode: '会话模式',
+    zoomIn: '界面放大',
+    zoomOut: '界面缩小',
+    resetZoom: '重置界面缩放',
+    toggleFullScreen: '切换全屏',
+    windowMenu: '窗口',
+    minimize: '最小化',
+    zoom: '缩放',
+    front: '前置全部窗口',
+    close: '关闭',
+    helpMenu: '帮助',
+    openGuidedTutorial: '打开教程导览画布',
+    openReleases: '查看版本与手动下载 (GitHub Releases)…',
+    troubleshooting: '故障排查',
+    openDataDir: '打开数据目录',
+    openLogsDir: '打开日志目录',
+    openBackupsDir: '打开备份目录',
+    reloadWindow: '重新加载界面',
+    toggleDevTools: '切换开发者工具',
+    restartEngine: '重启后台引擎',
+  }),
+  en: Object.freeze({
+    appMenu: DESKTOP_APP_NAME,
+    about: `About ${DESKTOP_APP_NAME}`,
+    settings: 'Settings…',
+    services: 'Services',
+    hide: `Hide ${DESKTOP_APP_NAME}`,
+    hideOthers: 'Hide Others',
+    unhide: 'Show All',
+    quitApp: `Quit ${DESKTOP_APP_NAME}`,
+    quit: 'Quit',
+    fileMenu: 'File',
+    newCanvas: 'New Canvas',
+    newSession: 'New Session',
+    closeWindow: 'Close Window',
+    editMenu: 'Edit',
+    cut: 'Cut',
+    copy: 'Copy',
+    paste: 'Paste',
+    pasteAndMatchStyle: 'Paste and Match Style',
+    selectAll: 'Select All',
+    viewMenu: 'View',
+    canvasMode: 'Canvas Mode',
+    sessionMode: 'Session Mode',
+    zoomIn: 'Zoom In Interface',
+    zoomOut: 'Zoom Out Interface',
+    resetZoom: 'Reset Interface Zoom',
+    toggleFullScreen: 'Toggle Full Screen',
+    windowMenu: 'Window',
+    minimize: 'Minimize',
+    zoom: 'Zoom',
+    front: 'Bring All to Front',
+    close: 'Close',
+    helpMenu: 'Help',
+    openGuidedTutorial: 'Open Guided Tutorial',
+    openReleases: 'View Releases & Manual Download (GitHub Releases)…',
+    troubleshooting: 'Troubleshooting',
+    openDataDir: 'Open Data Directory',
+    openLogsDir: 'Open Logs Directory',
+    openBackupsDir: 'Open Backups Directory',
+    reloadWindow: 'Reload Window',
+    toggleDevTools: 'Toggle Developer Tools',
+    restartEngine: 'Restart Backend Engine',
+  }),
+});
+
+export function normalizeMenuLocale(locale) {
+  return locale === 'en' ? 'en' : 'zh';
+}
+
+export function getDesktopMenuCopy(locale = 'zh') {
+  return MENU_COPY[normalizeMenuLocale(locale)];
+}
+
+/**
+ * Derive dynamic enablement and check states for all 16 allowlisted workbench
+ * commands from `{ surface, menuState }` (ADR-0031 §3–§4).
+ */
+export function resolveDesktopMenuEnablement({
+  surface = 'app',
+  menuState = DEFAULT_DESKTOP_MENU_STATE,
+} = {}) {
+  const isApp = surface === 'app';
+  const state = parseDesktopMenuState(menuState) ?? DEFAULT_DESKTOP_MENU_STATE;
+  const tutorialActive = state.tutorialActive;
+  const effectiveReadOnly = state.readOnly && !tutorialActive;
+  const presenting = state.stagePresentation || state.recordPresentation;
+  const isCanvas = state.route === 'canvas';
+  const isSession = state.route === 'session';
+  const isAux = state.route === 'aux';
+  const presentationKind = isCanvas ? 'canvas-record' : isAux ? 'none' : 'stage';
+
+  const commands = Object.freeze({
+    'new-canvas': isApp && !effectiveReadOnly,
+    'new-session': isApp && !effectiveReadOnly,
+    'import-reference-sources': isApp && isCanvas && state.canWriteCanvas,
+    'import-domain-pack': isApp && !effectiveReadOnly,
+    'export-canvas-json': isApp && state.hasActiveCanvas && !tutorialActive,
+    'export-canvas-html': isApp && state.hasActiveCanvas && !tutorialActive,
+    'open-settings': isApp && !effectiveReadOnly,
+    undo: isApp,
+    redo: isApp,
+    'quick-search': isApp,
+    'toggle-sidebar': isApp && !presenting,
+    'switch-canvas-mode': isApp,
+    'switch-session-mode': isApp && !effectiveReadOnly,
+    'fit-canvas-view': isApp && isCanvas,
+    'toggle-presentation': isApp && !tutorialActive && !isAux,
+    'open-guided-tutorial': isApp,
+  });
+
+  const checked = Object.freeze({
+    canvasMode: isApp && isCanvas,
+    sessionMode: isApp && isSession,
+    presentation: isApp && !tutorialActive && !isAux
+      ? (isCanvas ? state.recordPresentation : state.stagePresentation)
+      : false,
+  });
+
+  return Object.freeze({
+    isApp,
+    tutorialActive,
+    effectiveReadOnly,
+    presenting,
+    presentationKind,
+    commands,
+    checked,
+  });
+}
 
 export function buildDesktopMenuTemplate({
   platform = process.platform,
+  locale,
+  isPackaged = false,
+  surface = 'app',
+  menuState = DEFAULT_DESKTOP_MENU_STATE,
+  onCommand,
   onAbout,
+  onOpenReleases,
   onOpenDataDir,
   onOpenLogsDir,
+  onOpenBackupsDir,
+  onReload,
   onRestartEngine,
+  onCloseWindow,
   onQuit,
-}) {
+} = {}) {
+  const normalizedState = parseDesktopMenuState(menuState) ?? DEFAULT_DESKTOP_MENU_STATE;
+  const effectiveLocale = normalizeMenuLocale(locale ?? normalizedState.locale);
+  const copy = getDesktopMenuCopy(effectiveLocale);
+  const enablement = resolveDesktopMenuEnablement({ surface, menuState: normalizedState });
+  const isMac = platform === 'darwin';
+
+  const commandItem = (id, label, extra = {}) => ({
+    id,
+    label,
+    enabled: enablement.commands[id],
+    ...extra,
+    click: () => onCommand?.(id),
+  });
+
   const fileMenu = {
-    label: '文件',
+    label: copy.fileMenu,
     submenu: [
-      { label: '打开数据目录', click: () => onOpenDataDir?.() },
-      { label: '打开日志目录', click: () => onOpenLogsDir?.() },
+      commandItem('new-canvas', copy.newCanvas, { accelerator: 'CommandOrControl+N' }),
+      commandItem('new-session', copy.newSession, { accelerator: 'Shift+CommandOrControl+N' }),
       { type: 'separator' },
-      { label: '重启后台引擎', click: () => onRestartEngine?.() },
-      { type: 'separator' },
-      ...(platform === 'darwin'
+      ...(isMac
         ? []
-        : [{ label: '退出', click: () => onQuit?.() }]),
+        : [
+            commandItem('open-settings', copy.settings, { accelerator: 'CommandOrControl+,' }),
+            { type: 'separator' },
+          ]),
+      {
+        id: 'close-window',
+        label: copy.closeWindow,
+        accelerator: 'CommandOrControl+W',
+        click: () => onCloseWindow?.(),
+      },
+      ...(isMac
+        ? []
+        : [
+            { type: 'separator' },
+            {
+              id: 'quit',
+              label: copy.quit,
+              click: () => onQuit?.(),
+            },
+          ]),
     ],
   };
 
+  // Keep OS clipboard roles native; omit Electron role: 'undo'/'redo' (custom
+  // focus-aware undo/redo is wired in T2) and never intercept Delete/Backspace.
   const editMenu = {
-    label: '编辑',
+    label: copy.editMenu,
     submenu: [
-      { role: 'undo', label: '撤销' },
-      { role: 'redo', label: '重做' },
-      { type: 'separator' },
-      { role: 'cut', label: '剪切' },
-      { role: 'copy', label: '复制' },
-      { role: 'paste', label: '粘贴' },
-      { role: 'selectAll', label: '全选' },
+      { role: 'cut', label: copy.cut },
+      { role: 'copy', label: copy.copy },
+      { role: 'paste', label: copy.paste },
+      { role: 'pasteAndMatchStyle', label: copy.pasteAndMatchStyle },
+      { role: 'selectAll', label: copy.selectAll },
     ],
   };
 
   const viewMenu = {
-    label: '视图',
+    label: copy.viewMenu,
     submenu: [
-      { role: 'reload', label: '重新加载' },
-      { role: 'toggleDevTools', label: '开发者工具' },
+      commandItem('switch-canvas-mode', copy.canvasMode, {
+        type: 'radio',
+        checked: enablement.checked.canvasMode,
+        accelerator: 'CommandOrControl+1',
+      }),
+      commandItem('switch-session-mode', copy.sessionMode, {
+        type: 'radio',
+        checked: enablement.checked.sessionMode,
+        accelerator: 'CommandOrControl+2',
+      }),
       { type: 'separator' },
-      { role: 'resetZoom', label: '实际大小' },
-      { role: 'zoomIn', label: '放大' },
-      { role: 'zoomOut', label: '缩小' },
+      { role: 'zoomIn', label: copy.zoomIn, accelerator: 'CommandOrControl+=' },
+      { role: 'zoomOut', label: copy.zoomOut, accelerator: 'CommandOrControl+-' },
+      { role: 'resetZoom', label: copy.resetZoom, accelerator: 'CommandOrControl+0' },
       { type: 'separator' },
-      { role: 'togglefullscreen', label: '切换全屏' },
+      { role: 'togglefullscreen', label: copy.toggleFullScreen },
     ],
   };
 
   const windowMenu = {
-    label: '窗口',
+    label: copy.windowMenu,
     submenu: [
-      { role: 'minimize', label: '最小化' },
-      { role: 'zoom', label: '缩放' },
-      ...(platform === 'darwin'
-        ? [{ type: 'separator' }, { role: 'front', label: '前置全部窗口' }]
-        : [{ role: 'close', label: '关闭' }]),
+      { role: 'minimize', label: copy.minimize, accelerator: 'CommandOrControl+M' },
+      ...(isMac
+        ? [
+            { role: 'zoom', label: copy.zoom },
+            { type: 'separator' },
+            { role: 'front', label: copy.front },
+          ]
+        : [{ role: 'close', label: copy.close }]),
     ],
   };
 
-  if (platform === 'darwin') {
-    return [
+  const troubleshootingMenu = {
+    id: 'troubleshooting',
+    label: copy.troubleshooting,
+    submenu: [
+      { id: 'open-data-dir', label: copy.openDataDir, click: () => onOpenDataDir?.() },
+      { id: 'open-logs-dir', label: copy.openLogsDir, click: () => onOpenLogsDir?.() },
+      { id: 'open-backups-dir', label: copy.openBackupsDir, click: () => onOpenBackupsDir?.() },
+      { type: 'separator' },
       {
-        label: DESKTOP_APP_NAME,
-        submenu: [
-          { label: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`, click: () => onAbout?.() },
-          { type: 'separator' },
-          { label: '打开数据目录', click: () => onOpenDataDir?.() },
-          { label: '打开日志目录', click: () => onOpenLogsDir?.() },
-          { label: '重启后台引擎', click: () => onRestartEngine?.() },
-          { type: 'separator' },
-          { role: 'hide', label: `隐藏 ${DESKTOP_APP_NAME}` },
-          { role: 'hideOthers', label: '隐藏其他' },
-          { role: 'unhide', label: '全部显示' },
-          { type: 'separator' },
-          { label: `退出 ${DESKTOP_APP_NAME}`, accelerator: 'CommandOrControl+Q', click: () => onQuit?.() },
-        ],
+        id: 'reload-window',
+        label: copy.reloadWindow,
+        ...(isPackaged ? {} : { accelerator: 'CommandOrControl+R' }),
+        click: () => onReload?.(),
       },
-      editMenu,
-      viewMenu,
-      windowMenu,
-    ];
+      { id: 'toggle-devtools', role: 'toggleDevTools', label: copy.toggleDevTools },
+      { type: 'separator' },
+      { id: 'restart-engine', label: copy.restartEngine, click: () => onRestartEngine?.() },
+    ],
+  };
+
+  const helpMenu = {
+    label: copy.helpMenu,
+    submenu: [
+      commandItem('open-guided-tutorial', copy.openGuidedTutorial),
+      { type: 'separator' },
+      {
+        id: 'open-releases',
+        label: copy.openReleases,
+        click: () => onOpenReleases?.(),
+      },
+      { type: 'separator' },
+      troubleshootingMenu,
+      ...(isMac
+        ? []
+        : [
+            { type: 'separator' },
+            {
+              id: 'about',
+              label: copy.about,
+              click: () => onAbout?.(),
+            },
+          ]),
+    ],
+  };
+
+  if (isMac) {
+    const appMenu = {
+      label: copy.appMenu,
+      submenu: [
+        { id: 'about', label: copy.about, click: () => onAbout?.() },
+        { type: 'separator' },
+        commandItem('open-settings', copy.settings, { accelerator: 'CommandOrControl+,' }),
+        { type: 'separator' },
+        { role: 'services', label: copy.services },
+        { type: 'separator' },
+        { role: 'hide', label: copy.hide },
+        { role: 'hideOthers', label: copy.hideOthers },
+        { role: 'unhide', label: copy.unhide },
+        { type: 'separator' },
+        {
+          id: 'quit',
+          label: copy.quitApp,
+          accelerator: 'CommandOrControl+Q',
+          click: () => onQuit?.(),
+        },
+      ],
+    };
+    return [appMenu, fileMenu, editMenu, viewMenu, windowMenu, helpMenu];
   }
 
-  return [
-    fileMenu,
-    editMenu,
-    viewMenu,
-    windowMenu,
-    {
-      label: '帮助',
-      submenu: [{ label: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`, click: () => onAbout?.() }],
-    },
-  ];
+  return [fileMenu, editMenu, viewMenu, windowMenu, helpMenu];
 }
