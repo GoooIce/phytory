@@ -7,10 +7,12 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import {
+  DEFAULT_DESKTOP_MENU_STATE,
   DESKTOP_APP_ORIGIN,
   DESKTOP_DATA_SCHEMA_VERSION,
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_PYTHON_MINOR,
+  DESKTOP_SHELL_ORIGIN,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { FORMA_DISTRIBUTION_BOUNDARY } from '../src/forma-runtime.mjs';
 import { createDomainPackController } from '../src/domain-packs/controller.mjs';
@@ -40,6 +42,8 @@ async function electronShellFixture(
     extraEnv = {},
     dialogResponse = 1,
     isPackaged = false,
+    osLocale = 'zh-CN',
+    platform = process.platform,
     resourcesPath = undefined,
     repoRoot = undefined,
     createHostSupervisor,
@@ -93,12 +97,17 @@ async function electronShellFixture(
 
   const handlers = new Map();
   const externalUrls = [];
+  const openedPaths = [];
   const dockIcons = [];
   const windowOptions = [];
   const dialogCalls = [];
   const openDialogCalls = [];
   const sentEvents = [];
   const navigationHistory = [];
+  const appliedMenus = [];
+  const editFallbackCalls = [];
+  let reloadCalls = 0;
+  let hideCalls = 0;
   const app = new EventEmitter();
   let boot;
   let window = null;
@@ -113,6 +122,7 @@ async function electronShellFixture(
     setAppUserModelId() {},
     getAppPath: () => root,
     getVersion: () => '0.2.0',
+    getLocale: () => osLocale,
     requestSingleInstanceLock: () => singleInstanceLock,
     dock: { setIcon(img) { dockIcons.push(img); } },
     whenReady: () => ({ then(callback) { boot = Promise.resolve().then(callback); return boot; } }),
@@ -125,17 +135,29 @@ async function electronShellFixture(
       super();
       window = this;
       windowOptions.push(opts);
-      this.webContents = {
+      const wc = new EventEmitter();
+      Object.assign(wc, {
         id: 1,
         mainFrame: { url: '' },
         setWindowOpenHandler() {},
         send(channel, payload) { sentEvents.push({ channel, payload }); },
-      };
+        reload() { reloadCalls += 1; },
+        undo() { editFallbackCalls.push('undo'); },
+        redo() { editFallbackCalls.push('redo'); },
+      });
+      this.webContents = wc;
     }
+    static getFocusedWindow() { return window; }
     isDestroyed() { return false; }
+    hide() { hideCalls += 1; }
+    close() {
+      const ev = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      this.emit('close', ev);
+    }
     async loadURL(url) {
       this.webContents.mainFrame.url = url;
       navigationHistory.push(url);
+      this.webContents.emit('did-navigate', {}, url);
     }
   }
 
@@ -148,7 +170,10 @@ async function electronShellFixture(
     },
     ipcMain: { on() {}, handle(channel, callback) { handlers.set(channel, callback); } },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
-    Menu: { buildFromTemplate: (template) => template, setApplicationMenu() {} },
+    Menu: {
+      buildFromTemplate: (template) => template,
+      setApplicationMenu(menu) { appliedMenus.push(menu); },
+    },
     screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
     session: {
       defaultSession: {
@@ -161,7 +186,10 @@ async function electronShellFixture(
       },
     },
     safeStorage: makeAesCryptoAdapter({ passphrase: 'electron-shell-fixture' }),
-    shell: { openExternal(url) { externalUrls.push(url); }, openPath() {} },
+    shell: {
+      openExternal(url) { externalUrls.push(url); },
+      openPath(targetPath) { openedPaths.push(targetPath); },
+    },
     dialog: {
       showOpenDialog: async (_win, opts) => {
         openDialogCalls.push(opts);
@@ -209,12 +237,15 @@ async function electronShellFixture(
     dirs,
     domainPackController,
     externalUrls,
+    openedPaths,
     dockIcons,
     windowOptions,
     dialogCalls,
     openDialogCalls,
     sentEvents,
     navigationHistory,
+    appliedMenus,
+    editFallbackCalls,
     async start() {
       engine = startDesktopApp({
         electron,
@@ -222,6 +253,7 @@ async function electronShellFixture(
         argv,
         env,
         isPackaged,
+        platform,
         ...(resourcesPath ? { resourcesPath } : {}),
         ...(repoRoot ? { repoRoot } : {}),
         dirs,
@@ -238,6 +270,15 @@ async function electronShellFixture(
     async invokeUntrusted(channel, ...args) {
       return handlers.get(channel)({ sender: {}, senderFrame: { url: 'https://evil.example' } }, ...args);
     },
+    async invokeFromShell(channel, ...args) {
+      const prevUrl = window.webContents.mainFrame.url;
+      window.webContents.mainFrame.url = `${DESKTOP_SHELL_ORIGIN}/recovery.html`;
+      try {
+        return await handlers.get(channel)({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args);
+      } finally {
+        window.webContents.mainFrame.url = prevUrl;
+      }
+    },
     interceptWsHeaders(details) {
       let result = null;
       wsHeaderListener(details, (res) => { result = res; });
@@ -247,7 +288,10 @@ async function electronShellFixture(
     get engine() { return engine; },
     get quitCount() { return quitCount; },
     get stopCalls() { return stopCalls; },
+    get reloadCalls() { return reloadCalls; },
+    get hideCalls() { return hideCalls; },
     get url() { return window?.webContents?.mainFrame?.url ?? null; },
+    get latestMenu() { return appliedMenus.at(-1) ?? null; },
   };
 }
 
@@ -677,4 +721,135 @@ test('desktop main boot resolves Forma runtime in dev (soft fallback & env) and 
   assert.equal(pkgMissingOpts.length, 0);
   const missingRecovery = await pkgMissingFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS);
   assert.match(missingRecovery.detail, /Bundled Forma runtime\.json missing/);
+});
+
+function findMenuItemById(template, id) {
+  for (const item of template ?? []) {
+    if (item.id === id) return item;
+    if (Array.isArray(item.submenu)) {
+      const nested = findMenuItemById(item.submenu, id);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+test('desktop main menu lifecycle: cold-start OS/persisted locale, atomic persistence, deduplicated rebuild, and strict app-origin IPC', async (t) => {
+  // 1. Cold start with OS locale en-US (no prefs file yet) builds English shell-first then app menu
+  const fixture = await electronShellFixture(t, { osLocale: 'en-US', platform: 'darwin' });
+  await fixture.start();
+  assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
+  assert.ok(fixture.appliedMenus.length >= 2, 'expected initial shell menu and post-boot app menu');
+  assert.deepEqual(
+    fixture.appliedMenus[0].map((col) => col.label),
+    ['Phytory', 'File', 'Edit', 'View', 'Window', 'Help'],
+  );
+  assert.equal(findMenuItemById(fixture.appliedMenus[0], 'new-canvas').enabled, false, 'cold-start shell menu must disable workbench items');
+  assert.equal(findMenuItemById(fixture.latestMenu, 'new-canvas').enabled, true, 'app menu enables workbench items');
+
+  // 2. Syncing Chinese menuState rebuilds menu in zh, persists desktop-prefs.json, and deduplicates identical syncs
+  const zhState = {
+    ...DEFAULT_DESKTOP_MENU_STATE,
+    locale: 'zh',
+    route: 'session',
+    hasActiveCanvas: true,
+    canWriteCanvas: false,
+  };
+  const countBeforeSync = fixture.appliedMenus.length;
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, zhState), true);
+  assert.equal(fixture.appliedMenus.length, countBeforeSync + 1);
+  assert.deepEqual(
+    fixture.latestMenu.map((col) => col.label),
+    ['Phytory', '文件', '编辑', '视图', '窗口', '帮助'],
+  );
+  assert.equal(findMenuItemById(fixture.latestMenu, 'switch-session-mode').checked, true);
+
+  // Deduplicated: syncing identical state does not rebuild menu
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, { ...zhState }), true);
+  assert.equal(fixture.appliedMenus.length, countBeforeSync + 1);
+
+  // Persisted locale written atomically to desktopPrefsFile
+  const savedPrefs = JSON.parse(await readFile(fixture.dirs.desktopPrefsFile, 'utf8'));
+  assert.equal(savedPrefs.locale, 'zh');
+
+  // 3. Reject malformed menuState (including deprecated `presentation` field)
+  assert.equal(
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, { ...zhState, presentation: true }),
+    false,
+  );
+
+  // 4. Reject untrusted AND shell-origin senders on app-only menu channels
+  for (const appOnlyChannel of [
+    DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE,
+    DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION,
+  ]) {
+    await assert.rejects(
+      fixture.invokeUntrusted(appOnlyChannel, zhState),
+      /Unauthorized IPC sender/,
+    );
+    await assert.rejects(
+      fixture.invokeFromShell(appOnlyChannel, zhState),
+      /Unauthorized IPC sender/,
+    );
+  }
+
+  // 5. Valid MENU_FALLBACK_EDIT_ACTION invokes webContents.undo / redo and rejects invalid action
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, 'undo'), true);
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, 'redo'), true);
+  assert.equal(await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, 'delete'), false);
+  assert.deepEqual(fixture.editFallbackCalls, ['undo', 'redo']);
+
+  // 6. Clicking app menu dispatches command ID; Troubleshooting + Releases + Close Window work cleanly
+  fixture.sentEvents.length = 0;
+  findMenuItemById(fixture.latestMenu, 'new-canvas').click();
+  findMenuItemById(fixture.latestMenu, 'open-settings').click();
+  assert.deepEqual(fixture.sentEvents, [
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'new-canvas' },
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'open-settings' },
+  ]);
+
+  findMenuItemById(fixture.latestMenu, 'open-releases').click();
+  assert.deepEqual(fixture.externalUrls, ['https://github.com/GoooIce/phytory/releases']);
+  findMenuItemById(fixture.latestMenu, 'reload-window').click();
+  assert.equal(fixture.reloadCalls, 1);
+  findMenuItemById(fixture.latestMenu, 'close-window').click();
+  assert.equal(fixture.hideCalls, 1);
+
+  // 7. Second cold start with persisted zh prefs overrides OS en-US locale
+  const secondFixture = await electronShellFixture(t, {
+    osLocale: 'en-US',
+    platform: 'win32',
+    extraEnv: { PHYTORY_DATA_DIR: fixture.root },
+  });
+  await secondFixture.start();
+  assert.deepEqual(
+    secondFixture.appliedMenus[0].map((col) => col.label),
+    ['文件', '编辑', '视图', '窗口', '帮助'],
+  );
+});
+
+test('desktop main fails closed on recovery and loading shell pages, blocking workbench command dispatch', async (t) => {
+  const fixture = await electronShellFixture(t, { osLocale: 'zh-CN', platform: 'darwin' });
+  await mkdir(fixture.dirs.dataDir, { recursive: true });
+  await writeFile(join(fixture.dirs.dataDir, 'future-schema.json'), JSON.stringify({
+    schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1,
+  }));
+
+  await fixture.start();
+  assert.equal(fixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+  const recoveryMenu = fixture.latestMenu;
+  assert.equal(findMenuItemById(recoveryMenu, 'new-canvas').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'open-settings').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'switch-canvas-mode').enabled, false);
+  assert.notEqual(findMenuItemById(recoveryMenu, 'open-releases').enabled, false);
+  assert.notEqual(findMenuItemById(recoveryMenu, 'restart-engine').enabled, false);
+
+  // Even forcing a click handler on a workbench item while on shell must NOT emit MENU_COMMAND
+  fixture.sentEvents.length = 0;
+  findMenuItemById(recoveryMenu, 'new-canvas').click();
+  findMenuItemById(recoveryMenu, 'open-guided-tutorial').click();
+  assert.deepEqual(
+    fixture.sentEvents.filter((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND),
+    [],
+  );
 });

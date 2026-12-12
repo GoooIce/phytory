@@ -2844,6 +2844,7 @@ export function createSidebarShellComponents({
     PhytoryWelcomeNotice,
     openCanvasWorkbench,
     openSessionWorkbench,
+    createNewSessionInScope,
     syncWorkspaceFilterToWorkbench,
   }
 }

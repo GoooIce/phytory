@@ -44,6 +44,47 @@ export interface SafeCredentialInfo {
   readonly writable: boolean;
 }
 
+export type DesktopMenuCommandId =
+  | 'new-canvas'
+  | 'new-session'
+  | 'import-reference-sources'
+  | 'import-domain-pack'
+  | 'export-canvas-json'
+  | 'export-canvas-html'
+  | 'open-settings'
+  | 'undo'
+  | 'redo'
+  | 'quick-search'
+  | 'toggle-sidebar'
+  | 'switch-canvas-mode'
+  | 'switch-session-mode'
+  | 'fit-canvas-view'
+  | 'toggle-presentation'
+  | 'open-guided-tutorial';
+
+export type DesktopMenuLocale = 'zh' | 'en';
+export type DesktopMenuRoute = 'canvas' | 'session' | 'aux' | 'ledger';
+export type DesktopMenuSurface = 'app' | 'shell';
+export type DesktopMenuFallbackEditAction = 'undo' | 'redo';
+
+export interface DesktopMenuState {
+  readonly locale: DesktopMenuLocale;
+  readonly route: DesktopMenuRoute;
+  readonly readOnly: boolean;
+  readonly recordPresentation: boolean;
+  readonly stagePresentation: boolean;
+  readonly tutorialActive: boolean;
+  readonly hasActiveCanvas: boolean;
+  readonly canWriteCanvas: boolean;
+  readonly sidebarCollapsed: boolean;
+}
+
+export interface DesktopMenuBridge {
+  readonly onCommand: (listener: (commandId: DesktopMenuCommandId) => void) => () => void;
+  readonly syncState: (state: DesktopMenuState) => Promise<boolean>;
+  readonly fallbackEditAction: (action: DesktopMenuFallbackEditAction) => Promise<boolean>;
+}
+
 export declare const DESKTOP_TASK_KINDS: readonly DesktopTaskKind[];
 export declare const DESKTOP_SIDECAR_STATUSES: readonly DesktopSidecarStatus[];
 export declare const DESKTOP_CREDENTIAL_RPC_OPS: readonly DesktopCredentialRpcOp[];
@@ -72,7 +113,18 @@ export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret';
   WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys';
   WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url';
+  MENU_COMMAND: 'phytory:menu:command';
+  MENU_SYNC_STATE: 'phytory:menu:sync-state';
+  MENU_FALLBACK_EDIT_ACTION: 'phytory:menu:fallback-edit-action';
 }>;
+
+export declare const DESKTOP_MENU_COMMAND_IDS: readonly DesktopMenuCommandId[];
+export declare const DESKTOP_MENU_LOCALES: readonly DesktopMenuLocale[];
+export declare const DESKTOP_MENU_ROUTES: readonly DesktopMenuRoute[];
+export declare const DESKTOP_MENU_SURFACES: readonly DesktopMenuSurface[];
+export declare const DESKTOP_MENU_FALLBACK_EDIT_ACTIONS: readonly DesktopMenuFallbackEditAction[];
+export declare const DESKTOP_MENU_STATE_KEYS: readonly (keyof DesktopMenuState)[];
+export declare const DEFAULT_DESKTOP_MENU_STATE: DesktopMenuState;
 
 export declare function isValidActiveTaskSummary(task: unknown): task is ActiveTaskSummary;
 export declare function isValidMainToHostMessage(msg: unknown): boolean;
@@ -82,3 +134,11 @@ export declare function toSafeCredentialInfo(info: {
   source?: string;
   writable?: boolean;
 }): SafeCredentialInfo;
+export declare function isValidDesktopMenuCommandId(value: unknown): value is DesktopMenuCommandId;
+export declare function isValidDesktopMenuLocale(value: unknown): value is DesktopMenuLocale;
+export declare function isValidDesktopMenuRoute(value: unknown): value is DesktopMenuRoute;
+export declare function isValidDesktopMenuSurface(value: unknown): value is DesktopMenuSurface;
+export declare function isValidDesktopMenuFallbackEditAction(value: unknown): value is DesktopMenuFallbackEditAction;
+export declare function isValidDesktopMenuState(value: unknown): value is DesktopMenuState;
+export declare function parseDesktopMenuState(value: unknown): DesktopMenuState | null;
+export declare function areDesktopMenuStatesEqual(a: unknown, b: unknown): boolean;

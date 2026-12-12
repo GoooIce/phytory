@@ -377,7 +377,7 @@ export interface WorkbenchState {
   } | null;
   openGuidedTutorial: () => void;
   setTutorialStep: (index: number) => void;
-  exitGuidedTutorial: () => void;
+  exitGuidedTutorial: (options?: { skipProjectRestore?: boolean; preserveRoute?: boolean }) => void;
   paper: 'plain' | 'grid';
   theme: WorkbenchTheme;
   /** Outer host sidebar collapsed state (defaults false = expanded when standalone/unbridged). */
@@ -3735,28 +3735,33 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         : current.focusRequest,
     });
   },
-  exitGuidedTutorial: () => {
+  exitGuidedTutorial: (options) => {
     const current = get();
     const snapshot = current.tutorialReturnSnapshot;
+    const preserveRoute = options?.preserveRoute === true;
+    const skipProjectRestore = options?.skipProjectRestore === true;
     const returnRoute = snapshot?.route ?? 'canvas';
     set({
       tutorialActive: false,
       tutorialStep: 0,
       tutorialReturnSnapshot: null,
       readOnly: false,
-      route: returnRoute,
+      ...(preserveRoute ? {} : { route: returnRoute }),
       phytorySnapshot: null,
       phytoryWorkspaceId: null,
       workItemConflicts: {},
       bindingEpoch: current.bindingEpoch + 1,
     });
-    if (snapshot?.projectId) {
+    if (!skipProjectRestore && snapshot?.projectId) {
+      const routeAtStart = get().route;
       void get().switchProject(snapshot.projectId).then(() => {
-        if (returnRoute !== 'canvas') set({ route: returnRoute });
+        if (!preserveRoute && returnRoute !== 'canvas' && get().route === routeAtStart) {
+          set({ route: returnRoute });
+        }
       });
       return;
     }
-    if (snapshot?.source === 'corpus' && snapshot.corpusId && snapshot.corpusId !== 'guided-tutorial') {
+    if (!skipProjectRestore && snapshot?.source === 'corpus' && snapshot.corpusId && snapshot.corpusId !== 'guided-tutorial') {
       const restored = corpusGraph(snapshot.corpusId);
       set({
         source: 'corpus',
@@ -3772,7 +3777,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         selectedIds: [],
         selectedEdgeId: null,
         dirty: false,
-        route: returnRoute,
+        ...(preserveRoute ? {} : { route: returnRoute }),
       });
       return;
     }
@@ -3791,7 +3796,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       selectedIds: [],
       selectedEdgeId: null,
       dirty: false,
-      route: returnRoute,
+      ...(preserveRoute ? {} : { route: returnRoute }),
     });
   },
   deleteCanvas: async (projectId) => {

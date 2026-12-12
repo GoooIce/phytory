@@ -6873,6 +6873,7 @@
       PhytoryWelcomeNotice,
       openCanvasWorkbench,
       openSessionWorkbench,
+      createNewSessionInScope,
       syncWorkspaceFilterToWorkbench
     };
   }
@@ -7207,6 +7208,36 @@
           restore.forEach((dispose) => dispose());
         };
       });
+      ctx.effect(() => {
+        let alive = true;
+        let dispose = null;
+        void loadWorkbench().then((module) => {
+          if (!alive || typeof module?.startDesktopMenuController !== "function") return;
+          dispose = module.startDesktopMenuController({
+            openWorkbench: () => hostBridge.hostApi.openWorkbench?.(),
+            isWorkbenchPanelActive: () => hostBridge.isWorkbenchPanelActive(),
+            toggleSidebar: () => ctx.layout?.toggleSidebar?.(),
+            createSessionInScope: async ({ workspaceId } = {}) => {
+              const wsItems = ctx.workspaces?.list?.getSnapshot?.()?.items ?? [];
+              const rawWsId = typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : "";
+              const targetWs = rawWsId ? wsItems.find((ws) => ws.workspaceId === rawWsId) ?? null : null;
+              return shellComponents.createNewSessionInScope({
+                workspace: targetWs,
+                workspaceId: targetWs ? targetWs.workspaceId : rawWsId || null,
+                bridge: module.sidebarBridge ?? null
+              });
+            }
+          });
+        }).catch(() => {
+        });
+        return () => {
+          alive = false;
+          try {
+            dispose?.();
+          } catch {
+          }
+        };
+      }, "dsh-thoughtdag: desktop menu command bridge");
       ctx.slots.inject("main", () => ctx.slots.register({
         name: "main",
         key: WORKBENCH_PANEL_ID,

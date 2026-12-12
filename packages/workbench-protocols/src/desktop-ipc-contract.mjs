@@ -61,7 +61,60 @@ export const DESKTOP_PRELOAD_CHANNELS = Object.freeze({
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret',
   WIZARD_PROBE_KEYS: 'phytory:wizard:probe-keys',
   WIZARD_OPEN_EXTERNAL_URL: 'phytory:wizard:open-external-url',
+  MENU_COMMAND: 'phytory:menu:command',
+  MENU_SYNC_STATE: 'phytory:menu:sync-state',
+  MENU_FALLBACK_EDIT_ACTION: 'phytory:menu:fallback-edit-action',
 });
+
+export const DESKTOP_MENU_COMMAND_IDS = Object.freeze([
+  'new-canvas',
+  'new-session',
+  'import-reference-sources',
+  'import-domain-pack',
+  'export-canvas-json',
+  'export-canvas-html',
+  'open-settings',
+  'undo',
+  'redo',
+  'quick-search',
+  'toggle-sidebar',
+  'switch-canvas-mode',
+  'switch-session-mode',
+  'fit-canvas-view',
+  'toggle-presentation',
+  'open-guided-tutorial',
+]);
+
+export const DESKTOP_MENU_LOCALES = Object.freeze(['zh', 'en']);
+export const DESKTOP_MENU_ROUTES = Object.freeze(['canvas', 'session', 'aux', 'ledger']);
+export const DESKTOP_MENU_SURFACES = Object.freeze(['app', 'shell']);
+export const DESKTOP_MENU_FALLBACK_EDIT_ACTIONS = Object.freeze(['undo', 'redo']);
+export const DESKTOP_MENU_STATE_KEYS = Object.freeze([
+  'locale',
+  'route',
+  'readOnly',
+  'recordPresentation',
+  'stagePresentation',
+  'tutorialActive',
+  'hasActiveCanvas',
+  'canWriteCanvas',
+  'sidebarCollapsed',
+]);
+
+export const DEFAULT_DESKTOP_MENU_STATE = Object.freeze({
+  locale: 'zh',
+  route: 'canvas',
+  readOnly: false,
+  recordPresentation: false,
+  stagePresentation: false,
+  tutorialActive: false,
+  hasActiveCanvas: false,
+  canWriteCanvas: false,
+  sidebarCollapsed: false,
+});
+
+const DESKTOP_MENU_COMMAND_ID_SET = new Set(DESKTOP_MENU_COMMAND_IDS);
+const DESKTOP_MENU_STATE_KEY_SET = new Set(DESKTOP_MENU_STATE_KEYS);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -154,4 +207,69 @@ export function toSafeCredentialInfo(info) {
     return { configured: true, source: info.source, writable };
   }
   return { configured, writable };
+}
+
+export function isValidDesktopMenuCommandId(value) {
+  return typeof value === 'string' && DESKTOP_MENU_COMMAND_ID_SET.has(value);
+}
+
+export function isValidDesktopMenuLocale(value) {
+  return value === 'zh' || value === 'en';
+}
+
+export function isValidDesktopMenuRoute(value) {
+  return typeof value === 'string' && DESKTOP_MENU_ROUTES.includes(value);
+}
+
+export function isValidDesktopMenuSurface(value) {
+  return value === 'app' || value === 'shell';
+}
+
+export function isValidDesktopMenuFallbackEditAction(value) {
+  return value === 'undo' || value === 'redo';
+}
+
+export function isValidDesktopMenuState(value) {
+  if (!isPlainObject(value)) return false;
+  if (Object.hasOwn(value, 'presentation')) return false;
+  const keys = Object.keys(value);
+  if (keys.length !== DESKTOP_MENU_STATE_KEYS.length) return false;
+  for (const key of keys) {
+    if (!DESKTOP_MENU_STATE_KEY_SET.has(key)) return false;
+  }
+  return (
+    isValidDesktopMenuLocale(value.locale) &&
+    isValidDesktopMenuRoute(value.route) &&
+    typeof value.readOnly === 'boolean' &&
+    typeof value.recordPresentation === 'boolean' &&
+    typeof value.stagePresentation === 'boolean' &&
+    typeof value.tutorialActive === 'boolean' &&
+    typeof value.hasActiveCanvas === 'boolean' &&
+    typeof value.canWriteCanvas === 'boolean' &&
+    typeof value.sidebarCollapsed === 'boolean'
+  );
+}
+
+export function parseDesktopMenuState(value) {
+  if (!isValidDesktopMenuState(value)) return null;
+  return Object.freeze({
+    locale: value.locale,
+    route: value.route,
+    readOnly: value.readOnly,
+    recordPresentation: value.recordPresentation,
+    stagePresentation: value.stagePresentation,
+    tutorialActive: value.tutorialActive,
+    hasActiveCanvas: value.hasActiveCanvas,
+    canWriteCanvas: value.canWriteCanvas,
+    sidebarCollapsed: value.sidebarCollapsed,
+  });
+}
+
+export function areDesktopMenuStatesEqual(a, b) {
+  if (a === b) return true;
+  if (!isValidDesktopMenuState(a) || !isValidDesktopMenuState(b)) return false;
+  for (const key of DESKTOP_MENU_STATE_KEYS) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
 }

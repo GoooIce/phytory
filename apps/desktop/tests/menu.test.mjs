@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DEFAULT_DESKTOP_MENU_STATE } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import {
+  buildDesktopMenuTemplate,
+  getDesktopMenuCopy,
+  resolveDesktopMenuEnablement,
+} from '../src/menu.mjs';
+
+function flattenMenuItems(items) {
+  const out = [];
+  for (const item of items ?? []) {
+    out.push(item);
+    if (Array.isArray(item.submenu)) {
+      out.push(...flattenMenuItems(item.submenu));
+    }
+  }
+  return out;
+}
+
+function findItemById(template, id) {
+  return flattenMenuItems(template).find((item) => item.id === id) ?? null;
+}
+
+test('builds 6-column macOS and 5-column Windows/Linux bilingual menu bar structure (ADR-0031)', () => {
+  const macZh = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app' });
+  assert.deepEqual(
+    macZh.map((col) => col.label),
+    ['Phytory', '文件', '编辑', '视图', '窗口', '帮助'],
+  );
+  assert.ok(macZh[0].submenu.some((item) => item.id === 'about'));
+  assert.ok(macZh[0].submenu.some((item) => item.id === 'open-settings' && item.accelerator === 'CommandOrControl+,'));
+  assert.ok(macZh[0].submenu.some((item) => item.role === 'services'));
+  assert.ok(macZh[0].submenu.some((item) => item.id === 'quit' && item.accelerator === 'CommandOrControl+Q'));
+  assert.equal(macZh[1].submenu.some((item) => item.id === 'open-settings'), false);
+  assert.equal(macZh[1].submenu.some((item) => item.id === 'quit'), false);
+  assert.equal(macZh[5].submenu.some((item) => item.id === 'about'), false);
+
+  const macEn = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'en', surface: 'app' });
+  assert.deepEqual(
+    macEn.map((col) => col.label),
+    ['Phytory', 'File', 'Edit', 'View', 'Window', 'Help'],
+  );
+
+  for (const platform of ['win32', 'linux']) {
+    const zh = buildDesktopMenuTemplate({ platform, locale: 'zh', surface: 'app' });
+    assert.deepEqual(
+      zh.map((col) => col.label),
+      ['文件', '编辑', '视图', '窗口', '帮助'],
+    );
+    assert.notEqual(zh[0].submenu[0]?.type, 'separator');
+    assert.equal(zh[0].submenu[0]?.id, 'new-canvas');
+    assert.ok(zh[0].submenu.some((item) => item.id === 'open-settings' && item.accelerator === 'CommandOrControl+,'));
+    assert.equal(zh[0].submenu.at(-1)?.id, 'quit');
+    assert.equal(zh[4].submenu.at(-1)?.id, 'about');
+
+    const en = buildDesktopMenuTemplate({ platform, locale: 'en', surface: 'app' });
+    assert.deepEqual(
+      en.map((col) => col.label),
+      ['File', 'Edit', 'View', 'Window', 'Help'],
+    );
+    assert.equal(en[0].submenu[0]?.label, 'New Canvas');
+    assert.equal(en[4].submenu.at(-1)?.label, 'About Phytory');
+  }
+});
+
+test('Edit menu keeps native clipboard roles, removes native undo/redo, and never intercepts Delete/Backspace', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    for (const locale of ['zh', 'en']) {
+      const template = buildDesktopMenuTemplate({ platform, locale, surface: 'app' });
+      const all = flattenMenuItems(template);
+      const editCol = template.find((col) => col.label === (locale === 'zh' ? '编辑' : 'Edit'));
+      assert.ok(editCol);
+      assert.deepEqual(
+        editCol.submenu.map((item) => item.role),
+        ['cut', 'copy', 'paste', 'pasteAndMatchStyle', 'selectAll'],
+      );
+      assert.equal(all.some((item) => item.role === 'undo' || item.role === 'redo' || item.role === 'delete'), false);
+      assert.equal(
+        all.some((item) => typeof item.accelerator === 'string' && /\b(delete|backspace)\b/i.test(item.accelerator)),
+        false,
+      );
+      // No bare F accelerator on View or anywhere else
+      assert.equal(
+        all.some((item) => typeof item.accelerator === 'string' && item.accelerator.toLowerCase() === 'f'),
+        false,
+      );
+    }
+  }
+});
+
+test('View menu uses explicit interface zoom labels and radio checkmarks for Canvas/Session Mode', () => {
+  const canvasZh = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    surface: 'app',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale: 'zh', route: 'canvas' },
+  });
+  const canvasItem = findItemById(canvasZh, 'switch-canvas-mode');
+  const sessionItem = findItemById(canvasZh, 'switch-session-mode');
+  assert.equal(canvasItem.type, 'radio');
+  assert.equal(canvasItem.checked, true);
+  assert.equal(canvasItem.accelerator, 'CommandOrControl+1');
+  assert.equal(sessionItem.type, 'radio');
+  assert.equal(sessionItem.checked, false);
+  assert.equal(sessionItem.accelerator, 'CommandOrControl+2');
+
+  const viewCol = canvasZh.find((col) => col.label === '视图');
+  const zoomIn = viewCol.submenu.find((item) => item.role === 'zoomIn');
+  const zoomOut = viewCol.submenu.find((item) => item.role === 'zoomOut');
+  const resetZoom = viewCol.submenu.find((item) => item.role === 'resetZoom');
+  const fullscreen = viewCol.submenu.find((item) => item.role === 'togglefullscreen');
+  assert.equal(zoomIn?.label, '界面放大');
+  assert.equal(zoomIn?.accelerator, 'CommandOrControl+=');
+  assert.equal(zoomOut?.label, '界面缩小');
+  assert.equal(zoomOut?.accelerator, 'CommandOrControl+-');
+  assert.equal(resetZoom?.label, '重置界面缩放');
+  assert.equal(resetZoom?.accelerator, 'CommandOrControl+0');
+  assert.equal(fullscreen?.label, '切换全屏');
+
+  const sessionEn = buildDesktopMenuTemplate({
+    platform: 'win32',
+    locale: 'en',
+    surface: 'app',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale: 'en', route: 'session' },
+  });
+  assert.equal(findItemById(sessionEn, 'switch-canvas-mode').checked, false);
+  assert.equal(findItemById(sessionEn, 'switch-session-mode').checked, true);
+  const viewEn = sessionEn.find((col) => col.label === 'View');
+  assert.equal(viewEn.submenu.find((item) => item.role === 'zoomIn')?.label, 'Zoom In Interface');
+  assert.equal(viewEn.submenu.find((item) => item.role === 'zoomOut')?.label, 'Zoom Out Interface');
+  assert.equal(viewEn.submenu.find((item) => item.role === 'resetZoom')?.label, 'Reset Interface Zoom');
+
+  const auxView = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    surface: 'app',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'aux' },
+  });
+  assert.equal(findItemById(auxView, 'switch-canvas-mode').checked, false);
+  assert.equal(findItemById(auxView, 'switch-session-mode').checked, false);
+});
+
+test('Help menu consolidates Troubleshooting, enforces dev-only reload accelerator, and keeps manual GitHub Releases without Check for Updates', () => {
+  for (const isPackaged of [false, true]) {
+    for (const locale of ['zh', 'en']) {
+      const template = buildDesktopMenuTemplate({
+        platform: 'darwin',
+        locale,
+        isPackaged,
+        surface: 'app',
+      });
+      const all = flattenMenuItems(template);
+      assert.equal(
+        all.some((item) => typeof item.label === 'string' && /检查更新|check for updates/i.test(item.label)),
+        false,
+        'must never include a Check for Updates item (ADR-0007)',
+      );
+
+      const releases = findItemById(template, 'open-releases');
+      assert.ok(releases);
+      assert.match(releases.label, /GitHub Releases/);
+
+      const troubleshooting = findItemById(template, 'troubleshooting');
+      assert.ok(troubleshooting && Array.isArray(troubleshooting.submenu));
+      const tsIds = troubleshooting.submenu.filter((item) => item.id).map((item) => item.id);
+      assert.deepEqual(tsIds, [
+        'open-data-dir',
+        'open-logs-dir',
+        'open-backups-dir',
+        'reload-window',
+        'toggle-devtools',
+        'restart-engine',
+      ]);
+
+      const reload = findItemById(template, 'reload-window');
+      assert.equal(reload.role, undefined, 'must not use role: reload which forces CmdOrCtrl+R in packaged builds');
+      if (isPackaged) {
+        assert.equal(reload.accelerator, undefined);
+      } else {
+        assert.equal(reload.accelerator, 'CommandOrControl+R');
+      }
+    }
+  }
+});
+
+test('shell surface disables every workbench item while keeping Quit, About, Window, Releases, and Troubleshooting enabled', () => {
+  const template = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    surface: 'shell',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', hasActiveCanvas: true, canWriteCanvas: true },
+  });
+
+  for (const wbId of [
+    'new-canvas',
+    'new-session',
+    'open-settings',
+    'switch-canvas-mode',
+    'switch-session-mode',
+    'open-guided-tutorial',
+  ]) {
+    const item = findItemById(template, wbId);
+    assert.ok(item, `expected menu item ${wbId}`);
+    assert.equal(item.enabled, false, `expected ${wbId} disabled on shell surface`);
+  }
+  assert.equal(findItemById(template, 'switch-canvas-mode').checked, false);
+  assert.equal(findItemById(template, 'switch-session-mode').checked, false);
+
+  for (const shellSafeId of [
+    'about',
+    'quit',
+    'close-window',
+    'open-releases',
+    'open-data-dir',
+    'open-logs-dir',
+    'open-backups-dir',
+    'reload-window',
+    'restart-engine',
+  ]) {
+    const item = findItemById(template, shellSafeId);
+    assert.ok(item, `expected shell-safe item ${shellSafeId}`);
+    assert.notEqual(item.enabled, false, `expected ${shellSafeId} enabled on shell surface`);
+  }
+});
+
+test('distinguishes genuine readOnly snapshots from guided tutorialActive across enablement matrix', () => {
+  // Genuine read-only snapshot (readOnly: true, tutorialActive: false)
+  const readOnlyState = {
+    ...DEFAULT_DESKTOP_MENU_STATE,
+    route: 'canvas',
+    readOnly: true,
+    tutorialActive: false,
+    hasActiveCanvas: true,
+    canWriteCanvas: false,
+  };
+  const roEnablement = resolveDesktopMenuEnablement({ surface: 'app', menuState: readOnlyState });
+  assert.equal(roEnablement.effectiveReadOnly, true);
+  assert.equal(roEnablement.commands['new-canvas'], false);
+  assert.equal(roEnablement.commands['new-session'], false);
+  assert.equal(roEnablement.commands['switch-session-mode'], false);
+  assert.equal(roEnablement.commands['open-settings'], false);
+  assert.equal(roEnablement.commands['import-reference-sources'], false);
+  assert.equal(roEnablement.commands['import-domain-pack'], false);
+  assert.equal(roEnablement.commands['switch-canvas-mode'], true);
+  assert.equal(roEnablement.commands['open-guided-tutorial'], true);
+  assert.equal(roEnablement.commands['export-canvas-json'], true);
+  assert.equal(roEnablement.commands['export-canvas-html'], true);
+
+  const roTemplate = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app', menuState: readOnlyState });
+  assert.equal(findItemById(roTemplate, 'new-canvas').enabled, false);
+  assert.equal(findItemById(roTemplate, 'new-session').enabled, false);
+  assert.equal(findItemById(roTemplate, 'switch-session-mode').enabled, false);
+  assert.equal(findItemById(roTemplate, 'open-settings').enabled, false);
+  assert.equal(findItemById(roTemplate, 'switch-canvas-mode').enabled, true);
+
+  // Guided tutorial (readOnly: true AND tutorialActive: true)
+  const tutorialState = {
+    ...DEFAULT_DESKTOP_MENU_STATE,
+    route: 'canvas',
+    readOnly: true,
+    tutorialActive: true,
+    hasActiveCanvas: false,
+    canWriteCanvas: false,
+  };
+  const tutEnablement = resolveDesktopMenuEnablement({ surface: 'app', menuState: tutorialState });
+  assert.equal(tutEnablement.effectiveReadOnly, false);
+  assert.equal(tutEnablement.commands['new-canvas'], true);
+  assert.equal(tutEnablement.commands['new-session'], true);
+  assert.equal(tutEnablement.commands['switch-session-mode'], true);
+  assert.equal(tutEnablement.commands['open-settings'], true);
+  assert.equal(tutEnablement.commands['import-domain-pack'], true);
+  assert.equal(tutEnablement.commands['import-reference-sources'], false);
+  assert.equal(tutEnablement.commands['export-canvas-json'], false);
+  assert.equal(tutEnablement.commands['export-canvas-html'], false);
+  assert.equal(tutEnablement.commands['toggle-presentation'], false);
+
+  const tutTemplate = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app', menuState: tutorialState });
+  assert.equal(findItemById(tutTemplate, 'new-canvas').enabled, true);
+  assert.equal(findItemById(tutTemplate, 'new-session').enabled, true);
+  assert.equal(findItemById(tutTemplate, 'switch-session-mode').enabled, true);
+  assert.equal(findItemById(tutTemplate, 'open-settings').enabled, true);
+
+  // Presentation mode disables toggle-sidebar (for T2 seam verification)
+  const presentingEnablement = resolveDesktopMenuEnablement({
+    surface: 'app',
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, route: 'session', stagePresentation: true },
+  });
+  assert.equal(presentingEnablement.commands['toggle-sidebar'], false);
+  assert.equal(presentingEnablement.commands['toggle-presentation'], true);
+  assert.equal(presentingEnablement.checked.presentation, true);
+  assert.equal(presentingEnablement.presentationKind, 'stage');
+});
+
+test('menu clicks invoke expected command IDs and desktop shell callbacks', () => {
+  const calls = [];
+  const template = buildDesktopMenuTemplate({
+    platform: 'darwin',
+    locale: 'zh',
+    surface: 'app',
+    onCommand: (id) => calls.push(['command', id]),
+    onAbout: () => calls.push(['about']),
+    onOpenReleases: () => calls.push(['releases']),
+    onOpenDataDir: () => calls.push(['data-dir']),
+    onOpenLogsDir: () => calls.push(['logs-dir']),
+    onOpenBackupsDir: () => calls.push(['backups-dir']),
+    onReload: () => calls.push(['reload']),
+    onRestartEngine: () => calls.push(['restart']),
+    onCloseWindow: () => calls.push(['close-window']),
+    onQuit: () => calls.push(['quit']),
+  });
+
+  for (const id of [
+    'new-canvas',
+    'new-session',
+    'open-settings',
+    'switch-canvas-mode',
+    'switch-session-mode',
+    'open-guided-tutorial',
+    'about',
+    'open-releases',
+    'open-data-dir',
+    'open-logs-dir',
+    'open-backups-dir',
+    'reload-window',
+    'restart-engine',
+    'close-window',
+    'quit',
+  ]) {
+    const item = findItemById(template, id);
+    assert.ok(item && typeof item.click === 'function', `expected clickable item ${id}`);
+    item.click();
+  }
+
+  assert.deepEqual(calls, [
+    ['command', 'new-canvas'],
+    ['command', 'new-session'],
+    ['command', 'open-settings'],
+    ['command', 'switch-canvas-mode'],
+    ['command', 'switch-session-mode'],
+    ['command', 'open-guided-tutorial'],
+    ['about'],
+    ['releases'],
+    ['data-dir'],
+    ['logs-dir'],
+    ['backups-dir'],
+    ['reload'],
+    ['restart'],
+    ['close-window'],
+    ['quit'],
+  ]);
+
+  assert.equal(getDesktopMenuCopy('en').fileMenu, 'File');
+  assert.equal(getDesktopMenuCopy('zh').fileMenu, '文件');
+});
