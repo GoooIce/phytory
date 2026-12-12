@@ -29,6 +29,11 @@ const MENU_COPY = Object.freeze({
     fileMenu: '文件',
     newCanvas: '新建画布',
     newSession: '新建会话',
+    importReferenceSources: '导入引用资料…',
+    importDomainPack: '导入领域包 (.phytorypack)…',
+    exportCanvas: '导出画布',
+    exportCanvasJson: '导出画布 JSON…',
+    exportCanvasHtml: '导出画布 HTML…',
     closeWindow: '关闭窗口',
     editMenu: '编辑',
     cut: '剪切',
@@ -72,6 +77,11 @@ const MENU_COPY = Object.freeze({
     fileMenu: 'File',
     newCanvas: 'New Canvas',
     newSession: 'New Session',
+    importReferenceSources: 'Import Reference Sources…',
+    importDomainPack: 'Import Domain Pack (.phytorypack)…',
+    exportCanvas: 'Export Canvas',
+    exportCanvasJson: 'Export Canvas JSON…',
+    exportCanvasHtml: 'Export Canvas HTML…',
     closeWindow: 'Close Window',
     editMenu: 'Edit',
     cut: 'Cut',
@@ -133,7 +143,12 @@ export function resolveDesktopMenuEnablement({
   const commands = Object.freeze({
     'new-canvas': isApp && !effectiveReadOnly,
     'new-session': isApp && !effectiveReadOnly,
-    'import-reference-sources': isApp && isCanvas && state.canWriteCanvas,
+    'import-reference-sources': isApp
+      && isCanvas
+      && state.canWriteCanvas
+      && !state.readOnly
+      && !state.recordPresentation
+      && !tutorialActive,
     'import-domain-pack': isApp && !effectiveReadOnly,
     'export-canvas-json': isApp && state.hasActiveCanvas && !tutorialActive,
     'export-canvas-html': isApp && state.hasActiveCanvas && !tutorialActive,
@@ -204,6 +219,19 @@ export function buildDesktopMenuTemplate({
     submenu: [
       commandItem('new-canvas', copy.newCanvas, { accelerator: 'CommandOrControl+N' }),
       commandItem('new-session', copy.newSession, { accelerator: 'Shift+CommandOrControl+N' }),
+      { type: 'separator' },
+      commandItem('import-reference-sources', copy.importReferenceSources, { accelerator: 'CommandOrControl+I' }),
+      commandItem('import-domain-pack', copy.importDomainPack),
+      { type: 'separator' },
+      {
+        id: 'export-canvas',
+        label: copy.exportCanvas,
+        enabled: enablement.commands['export-canvas-json'] || enablement.commands['export-canvas-html'],
+        submenu: [
+          commandItem('export-canvas-json', copy.exportCanvasJson),
+          commandItem('export-canvas-html', copy.exportCanvasHtml),
+        ],
+      },
       { type: 'separator' },
       ...(isMac
         ? []

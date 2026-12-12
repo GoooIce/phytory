@@ -3,14 +3,14 @@ import { Icon } from '../../canvas/icons.tsx';
 import type { HostEnvironmentPort } from '../../lib/host-environment-port.ts';
 import type { WorkbenchEdge, WorkbenchNode } from '../../lib/model.ts';
 import { ROLE_TEMPLATES } from '../../lib/roles.ts';
-import type { AgentRoleChoice } from '../../lib/settings.ts';
+import type { AgentRoleChoice, WorkbenchLocale } from '../../lib/settings.ts';
 import {
   copyCanvasReadOnlyLink,
   copyCanvasShareSummary,
   countEvidenceNodes,
-  exportCanvasHtml,
-  exportCanvasSnapshotJson,
+  exportCanvasWithSensitivePathGuard,
   resolveCanvasBackupLabel,
+  type CanvasExportConfirmOptions,
 } from '../../lib/settings-slices/canvas-backup-slice.ts';
 import { useRoleLibraryController } from '../../lib/settings-slices/role-library-slice.ts';
 
@@ -124,8 +124,10 @@ export function CanvasBackupSettingsSection({
   tutorialActive,
   nodes,
   edges,
+  locale = 'zh',
   focused,
   onNotify,
+  onRequestConfirm,
   env,
 }: {
   source: string | null;
@@ -134,8 +136,10 @@ export function CanvasBackupSettingsSection({
   tutorialActive: boolean;
   nodes: readonly WorkbenchNode[];
   edges: readonly WorkbenchEdge[];
+  locale?: WorkbenchLocale;
   focused: boolean;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
+  onRequestConfirm?: (options: CanvasExportConfirmOptions) => Promise<boolean>;
   env?: HostEnvironmentPort;
 }) {
   const [shareStatus, setShareStatus] = useState<string | null>(null);
@@ -157,7 +161,16 @@ export function CanvasBackupSettingsSection({
           type="button"
           className="wb-toolbar-btn"
           onClick={() => {
-            void exportCanvasSnapshotJson(backupContext, env).then((res) => setShareStatus(res.statusMessage));
+            void exportCanvasWithSensitivePathGuard({
+              format: 'json',
+              context: backupContext,
+              locale,
+              env,
+              requestConfirm: onRequestConfirm,
+            }).then((res) => {
+              setShareStatus(res.statusMessage);
+              onNotify(res.toast.kind, res.toast.message);
+            });
           }}
           data-export-snapshot=""
         >
@@ -167,8 +180,16 @@ export function CanvasBackupSettingsSection({
           type="button"
           className="wb-toolbar-btn"
           onClick={() => {
-            const res = exportCanvasHtml(backupContext, env);
-            setShareStatus(res.statusMessage);
+            void exportCanvasWithSensitivePathGuard({
+              format: 'html',
+              context: backupContext,
+              locale,
+              env,
+              requestConfirm: onRequestConfirm,
+            }).then((res) => {
+              setShareStatus(res.statusMessage);
+              onNotify(res.toast.kind, res.toast.message);
+            });
           }}
           data-export-html=""
         >

@@ -802,10 +802,37 @@ test('desktop main menu lifecycle: cold-start OS/persisted locale, atomic persis
   // 6. Clicking app menu dispatches command ID; Troubleshooting + Releases + Close Window work cleanly
   fixture.sentEvents.length = 0;
   findMenuItemById(fixture.latestMenu, 'new-canvas').click();
+  findMenuItemById(fixture.latestMenu, 'import-domain-pack').click();
+  findMenuItemById(fixture.latestMenu, 'export-canvas-json').click();
+  findMenuItemById(fixture.latestMenu, 'export-canvas-html').click();
   findMenuItemById(fixture.latestMenu, 'open-settings').click();
   assert.deepEqual(fixture.sentEvents, [
     { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'new-canvas' },
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'import-domain-pack' },
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'export-canvas-json' },
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'export-canvas-html' },
     { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'open-settings' },
+  ]);
+  // On session route (`zhState`), import-reference-sources is disabled while export remains enabled
+  assert.equal(findMenuItemById(fixture.latestMenu, 'import-reference-sources').enabled, false);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'export-canvas').enabled, true);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'export-canvas-json').enabled, true);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'export-canvas-html').enabled, true);
+
+  // Syncing writable Canvas state enables import-reference-sources and dispatches command ID cleanly
+  assert.equal(
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+      ...zhState,
+      route: 'canvas',
+      canWriteCanvas: true,
+    }),
+    true,
+  );
+  assert.equal(findMenuItemById(fixture.latestMenu, 'import-reference-sources').enabled, true);
+  fixture.sentEvents.length = 0;
+  findMenuItemById(fixture.latestMenu, 'import-reference-sources').click();
+  assert.deepEqual(fixture.sentEvents, [
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'import-reference-sources' },
   ]);
 
   findMenuItemById(fixture.latestMenu, 'open-releases').click();
@@ -839,6 +866,11 @@ test('desktop main fails closed on recovery and loading shell pages, blocking wo
   assert.equal(fixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
   const recoveryMenu = fixture.latestMenu;
   assert.equal(findMenuItemById(recoveryMenu, 'new-canvas').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'import-reference-sources').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'import-domain-pack').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'export-canvas').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'export-canvas-json').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'export-canvas-html').enabled, false);
   assert.equal(findMenuItemById(recoveryMenu, 'open-settings').enabled, false);
   assert.equal(findMenuItemById(recoveryMenu, 'switch-canvas-mode').enabled, false);
   assert.notEqual(findMenuItemById(recoveryMenu, 'open-releases').enabled, false);
@@ -847,6 +879,10 @@ test('desktop main fails closed on recovery and loading shell pages, blocking wo
   // Even forcing a click handler on a workbench item while on shell must NOT emit MENU_COMMAND
   fixture.sentEvents.length = 0;
   findMenuItemById(recoveryMenu, 'new-canvas').click();
+  findMenuItemById(recoveryMenu, 'import-reference-sources').click();
+  findMenuItemById(recoveryMenu, 'import-domain-pack').click();
+  findMenuItemById(recoveryMenu, 'export-canvas-json').click();
+  findMenuItemById(recoveryMenu, 'export-canvas-html').click();
   findMenuItemById(recoveryMenu, 'open-guided-tutorial').click();
   assert.deepEqual(
     fixture.sentEvents.filter((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND),
