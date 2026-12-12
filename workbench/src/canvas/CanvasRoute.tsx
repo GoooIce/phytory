@@ -15,6 +15,7 @@ import {
   type OnMoveEnd,
   type ReactFlowInstance,
 } from '@xyflow/react';
+import { hasOpenModalDialog, type ModalDialogQueryRoot } from '../lib/a11y.ts';
 import { computeArrowMarkerSize } from '../lib/edge-path.ts';
 import { getDefaultHostEnvironmentPort } from '../lib/host-environment-port.ts';
 import { FRAME_DEFAULT_HEIGHT, FRAME_DEFAULT_WIDTH, NODE_WIDTH, canConnect, canReconnectEdge, connectionProblem, nodeRect } from '../lib/graph.ts';
@@ -620,10 +621,22 @@ function CanvasSurface() {
         ...(nextAnchorId ? { anchorId: nextAnchorId, anchorNonce: (prev?.anchorNonce ?? 0) + 1 } : {}),
       }));
     });
+    const offOpenImportMaterials = env.events.onOpenImportMaterials((detail) => {
+      const state = useWorkbench.getState();
+      if (state.route !== 'canvas' || !canWriteGraph(state, 'graph-edit', { requireReady: true }).ok) return;
+      if (state.confirmRequest !== null) return;
+      const root = canvasRef.current?.getRootNode();
+      const queryRoot = root && typeof (root as ModalDialogQueryRoot).querySelector === 'function'
+        ? (root as ModalDialogQueryRoot)
+        : null;
+      if (hasOpenModalDialog(queryRoot)) return;
+      setImportPrompt({ position: detail?.position ?? { x: 160, y: 120 } });
+    });
     window.addEventListener('wb-open-quick-search', onOpenSearch);
     return () => {
       window.removeEventListener('wb-open-quick-search', onOpenSearch);
       offOpenDrawer();
+      offOpenImportMaterials();
     };
   }, []);
   useEffect(() => {

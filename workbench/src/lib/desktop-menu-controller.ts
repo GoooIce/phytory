@@ -35,6 +35,7 @@ import {
   createSidebarCanvas,
   triggerWorkbenchQuickSearch,
 } from './sidebar-bridge.ts';
+import { exportCanvasWithSensitivePathGuard } from './settings-slices/canvas-backup-slice.ts';
 import { isLedgerWorkbenchRoute } from './ui-slice.ts';
 import {
   createWorkbenchPanelCoordinator,
@@ -237,7 +238,7 @@ export function createDesktopMenuController(
   const handleCommand = async (commandId: DesktopMenuCommandId): Promise<boolean> => {
     if (!isValidDesktopMenuCommandId(commandId)) return false;
 
-    const modalOpen = Boolean(hasOpenModal());
+    const modalOpen = Boolean(hasOpenModal()) || store.getState().confirmRequest !== null;
     // Blocking <dialog open> silently suppresses all navigation/creation/search/import/export/
     // presentation/tutorial/sidebar commands; undo/redo delegate to native fallback in T2.
     if (modalOpen && commandId !== 'undo' && commandId !== 'redo') {
@@ -307,6 +308,45 @@ export function createDesktopMenuController(
         }
         createSessionInMode(resolvedWorkspaceId);
         return true;
+      }
+      case 'import-reference-sources': {
+        if (!ctx.isWorkbenchActive) return false;
+        if (state.route !== 'canvas') return false;
+        if (!canWriteGraph(state, 'graph-edit', { requireReady: true }).ok) return false;
+        env.events.emitOpenImportMaterials({ position: { x: 160, y: 120 } });
+        return true;
+      }
+      case 'import-domain-pack': {
+        if (effectiveReadOnly) return false;
+        exitTutorialIfNeeded({ preserveRoute: true });
+        openWorkbench();
+        store.getState().openSettingsSection('desktop-domain-packs');
+        return true;
+      }
+      case 'export-canvas-json':
+      case 'export-canvas-html': {
+        const snapshot = computeDesktopMenuState(state, presentationStore.getSnapshot());
+        if (!snapshot.hasActiveCanvas || snapshot.tutorialActive) return false;
+        if (!ctx.isWorkbenchActive) {
+          openWorkbench();
+        }
+        const format = commandId === 'export-canvas-json' ? 'json' : 'html';
+        const result = await exportCanvasWithSensitivePathGuard({
+          format,
+          context: {
+            source: state.source,
+            projectId: state.projectId,
+            projectName: state.projectName,
+            tutorialActive: state.tutorialActive,
+            nodes: state.nodes,
+            edges: state.edges,
+          },
+          locale: state.locale,
+          env,
+          requestConfirm: (confirmOptions) => store.getState().requestConfirm(confirmOptions),
+        });
+        store.getState().notify(result.toast.kind, result.toast.message);
+        return result.ok;
       }
       case 'open-settings': {
         if (effectiveReadOnly) return false;

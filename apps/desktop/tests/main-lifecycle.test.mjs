@@ -106,6 +106,14 @@ async function electronShellFixture(
   const navigationHistory = [];
   const appliedMenus = [];
   const editFallbackCalls = [];
+  const relaunchCalls = [];
+  const clipboardWrites = [];
+  const trayMenus = [];
+  const trayTooltips = [];
+  const trayInstances = [];
+  const contextMenuPopups = [];
+  const inspectElementCalls = [];
+  const windowEvents = [];
   let reloadCalls = 0;
   let hideCalls = 0;
   const app = new EventEmitter();
@@ -127,29 +135,51 @@ async function electronShellFixture(
     dock: { setIcon(img) { dockIcons.push(img); } },
     whenReady: () => ({ then(callback) { boot = Promise.resolve().then(callback); return boot; } }),
     quit() { quitCount += 1; },
-    relaunch() {},
+    relaunch(opts) { relaunchCalls.push(opts ?? null); },
   });
+
+  class Tray extends EventEmitter {
+    constructor(icon) {
+      super();
+      this.icon = icon;
+      trayInstances.push(this);
+    }
+    setToolTip(tip) { trayTooltips.push(tip); }
+    setContextMenu(menu) { trayMenus.push(menu); }
+  }
 
   class BrowserWindow extends EventEmitter {
     constructor(opts) {
       super();
       window = this;
+      this._minimized = false;
+      this._visible = true;
       windowOptions.push(opts);
       const wc = new EventEmitter();
       Object.assign(wc, {
         id: 1,
         mainFrame: { url: '' },
         setWindowOpenHandler() {},
-        send(channel, payload) { sentEvents.push({ channel, payload }); },
+        send(channel, payload) {
+          sentEvents.push({ channel, payload });
+          windowEvents.push(`send:${channel}:${String(payload)}`);
+        },
         reload() { reloadCalls += 1; },
         undo() { editFallbackCalls.push('undo'); },
         redo() { editFallbackCalls.push('redo'); },
+        inspectElement(x, y) { inspectElementCalls.push({ x, y }); },
       });
       this.webContents = wc;
     }
     static getFocusedWindow() { return window; }
     isDestroyed() { return false; }
-    hide() { hideCalls += 1; }
+    isMinimized() { return this._minimized; }
+    isVisible() { return this._visible; }
+    minimize() { this._minimized = true; windowEvents.push('minimize'); }
+    restore() { this._minimized = false; windowEvents.push('restore'); }
+    show() { this._visible = true; windowEvents.push('show'); }
+    focus() { windowEvents.push('focus'); }
+    hide() { this._visible = false; hideCalls += 1; windowEvents.push('hide'); }
     close() {
       const ev = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
       this.emit('close', ev);
@@ -164,6 +194,10 @@ async function electronShellFixture(
   const electron = {
     app,
     BrowserWindow,
+    Tray,
+    clipboard: {
+      writeText(text) { clipboardWrites.push(text); },
+    },
     nativeImage: {
       createFromPath: (p) => ({ path: p, isEmpty: () => false }),
       createEmpty: () => ({ path: '', isEmpty: () => true }),
@@ -171,7 +205,14 @@ async function electronShellFixture(
     ipcMain: { on() {}, handle(channel, callback) { handlers.set(channel, callback); } },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     Menu: {
-      buildFromTemplate: (template) => template,
+      buildFromTemplate: (template) => {
+        Object.defineProperty(template, 'popup', {
+          value: (opts) => contextMenuPopups.push({ template, opts }),
+          enumerable: false,
+          configurable: true,
+        });
+        return template;
+      },
       setApplicationMenu(menu) { appliedMenus.push(menu); },
     },
     screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
@@ -246,6 +287,14 @@ async function electronShellFixture(
     navigationHistory,
     appliedMenus,
     editFallbackCalls,
+    relaunchCalls,
+    clipboardWrites,
+    trayMenus,
+    trayTooltips,
+    trayInstances,
+    contextMenuPopups,
+    inspectElementCalls,
+    windowEvents,
     async start() {
       engine = startDesktopApp({
         electron,
@@ -285,6 +334,13 @@ async function electronShellFixture(
       return result;
     },
     quit: () => app.listeners('before-quit')[0]({ preventDefault() {} }),
+    emitContextMenu(params = {}) {
+      window.webContents.emit('context-menu', {}, params);
+    },
+    async navigateTo(url) {
+      await window.loadURL(url);
+    },
+    get window() { return window; },
     get engine() { return engine; },
     get quitCount() { return quitCount; },
     get stopCalls() { return stopCalls; },
@@ -292,6 +348,7 @@ async function electronShellFixture(
     get hideCalls() { return hideCalls; },
     get url() { return window?.webContents?.mainFrame?.url ?? null; },
     get latestMenu() { return appliedMenus.at(-1) ?? null; },
+    get latestTrayMenu() { return trayMenus.at(-1) ?? null; },
   };
 }
 
@@ -802,10 +859,37 @@ test('desktop main menu lifecycle: cold-start OS/persisted locale, atomic persis
   // 6. Clicking app menu dispatches command ID; Troubleshooting + Releases + Close Window work cleanly
   fixture.sentEvents.length = 0;
   findMenuItemById(fixture.latestMenu, 'new-canvas').click();
+  findMenuItemById(fixture.latestMenu, 'import-domain-pack').click();
+  findMenuItemById(fixture.latestMenu, 'export-canvas-json').click();
+  findMenuItemById(fixture.latestMenu, 'export-canvas-html').click();
   findMenuItemById(fixture.latestMenu, 'open-settings').click();
   assert.deepEqual(fixture.sentEvents, [
     { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'new-canvas' },
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'import-domain-pack' },
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'export-canvas-json' },
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'export-canvas-html' },
     { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'open-settings' },
+  ]);
+  // On session route (`zhState`), import-reference-sources is disabled while export remains enabled
+  assert.equal(findMenuItemById(fixture.latestMenu, 'import-reference-sources').enabled, false);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'export-canvas').enabled, true);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'export-canvas-json').enabled, true);
+  assert.equal(findMenuItemById(fixture.latestMenu, 'export-canvas-html').enabled, true);
+
+  // Syncing writable Canvas state enables import-reference-sources and dispatches command ID cleanly
+  assert.equal(
+    await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+      ...zhState,
+      route: 'canvas',
+      canWriteCanvas: true,
+    }),
+    true,
+  );
+  assert.equal(findMenuItemById(fixture.latestMenu, 'import-reference-sources').enabled, true);
+  fixture.sentEvents.length = 0;
+  findMenuItemById(fixture.latestMenu, 'import-reference-sources').click();
+  assert.deepEqual(fixture.sentEvents, [
+    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'import-reference-sources' },
   ]);
 
   findMenuItemById(fixture.latestMenu, 'open-releases').click();
@@ -839,6 +923,11 @@ test('desktop main fails closed on recovery and loading shell pages, blocking wo
   assert.equal(fixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
   const recoveryMenu = fixture.latestMenu;
   assert.equal(findMenuItemById(recoveryMenu, 'new-canvas').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'import-reference-sources').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'import-domain-pack').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'export-canvas').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'export-canvas-json').enabled, false);
+  assert.equal(findMenuItemById(recoveryMenu, 'export-canvas-html').enabled, false);
   assert.equal(findMenuItemById(recoveryMenu, 'open-settings').enabled, false);
   assert.equal(findMenuItemById(recoveryMenu, 'switch-canvas-mode').enabled, false);
   assert.notEqual(findMenuItemById(recoveryMenu, 'open-releases').enabled, false);
@@ -847,6 +936,10 @@ test('desktop main fails closed on recovery and loading shell pages, blocking wo
   // Even forcing a click handler on a workbench item while on shell must NOT emit MENU_COMMAND
   fixture.sentEvents.length = 0;
   findMenuItemById(recoveryMenu, 'new-canvas').click();
+  findMenuItemById(recoveryMenu, 'import-reference-sources').click();
+  findMenuItemById(recoveryMenu, 'import-domain-pack').click();
+  findMenuItemById(recoveryMenu, 'export-canvas-json').click();
+  findMenuItemById(recoveryMenu, 'export-canvas-html').click();
   findMenuItemById(recoveryMenu, 'open-guided-tutorial').click();
   assert.deepEqual(
     fixture.sentEvents.filter((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND),
@@ -918,4 +1011,396 @@ test('desktop main T2 menu integration: dispatches undo/redo/quick-search/toggle
   assert.equal(findMenuItemById(fixture.latestMenu, 'fit-canvas-view').enabled, false);
   assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation').label, '退出演示态');
   assert.equal(findMenuItemById(fixture.latestMenu, 'toggle-presentation').checked, true);
+});
+
+async function waitFor(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error('Timed out waiting for desktop shell condition');
+    }
+    await setImmediate();
+  }
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 8; i += 1) {
+    await setImmediate();
+  }
+}
+
+test('unified restart backend engine gate checks active tasks across Troubleshooting menu, Windows tray, and IPC', async (t) => {
+  let hasActiveTasks = true;
+  let dialogReply = 0;
+  const fixture = await electronShellFixture(t, {
+    platform: 'win32',
+    osLocale: 'zh-CN',
+    activeTasks: () => hasActiveTasks,
+    dialogResponse: () => dialogReply,
+  });
+  await fixture.start();
+  assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
+
+  // 1. IPC DOMAIN_PACKS_RESTART_ENGINE with active tasks -> cancel aborts cleanly
+  const canceledRes = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE);
+  assert.deepEqual(canceledRes, { ok: false, canceled: true });
+  assert.equal(fixture.dialogCalls.length, 1);
+  assert.equal(fixture.dialogCalls[0].type, 'warning');
+  assert.match(fixture.dialogCalls[0].message, /重启后台引擎/);
+  assert.equal(fixture.stopCalls, 0);
+  assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
+
+  // 2. Troubleshooting menu restart-engine with active tasks -> cancel aborts cleanly
+  findMenuItemById(fixture.latestMenu, 'restart-engine').click();
+  await waitFor(() => fixture.dialogCalls.length === 2);
+  await flushMicrotasks();
+  assert.equal(fixture.stopCalls, 0);
+  assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
+
+  // 3. Switch to English and confirm via IPC -> transitions loading.html -> engine.restart() -> phytory-app://app/
+  await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+    ...DEFAULT_DESKTOP_MENU_STATE,
+    locale: 'en',
+  });
+  dialogReply = 1;
+  fixture.navigationHistory.length = 0;
+  const confirmedRes = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE);
+  assert.deepEqual(confirmedRes, { ok: true });
+  assert.equal(fixture.dialogCalls.length, 3);
+  assert.match(fixture.dialogCalls[2].message, /Restart the backend engine/i);
+  assert.deepEqual(fixture.navigationHistory, [
+    `${DESKTOP_SHELL_ORIGIN}/loading.html`,
+    `${DESKTOP_APP_ORIGIN}/`,
+  ]);
+  assert.equal(fixture.stopCalls, 1);
+
+  // 4. Idle (no active tasks) via Troubleshooting menu -> restarts immediately without prompting
+  hasActiveTasks = false;
+  fixture.navigationHistory.length = 0;
+  findMenuItemById(fixture.latestMenu, 'restart-engine').click();
+  await waitFor(() => fixture.stopCalls === 2 && fixture.url === `${DESKTOP_APP_ORIGIN}/`);
+  assert.equal(fixture.dialogCalls.length, 3, 'idle restart must not prompt confirmation');
+  assert.deepEqual(fixture.navigationHistory, [
+    `${DESKTOP_SHELL_ORIGIN}/loading.html`,
+    `${DESKTOP_APP_ORIGIN}/`,
+  ]);
+  assert.equal(fixture.stopCalls, 2);
+});
+
+test('unified Safe Mode restart gate always prompts on app surface (with active-task warning when running) and skips prompt on recovery.html', async (t) => {
+  // 1. On phytory-app://app/ with activeTasks = false -> always prompts Domain Pack suspension notice
+  let hasActiveTasks = false;
+  let dialogReply = 0;
+  const appFixture = await electronShellFixture(t, {
+    osLocale: 'zh-CN',
+    platform: 'darwin',
+    activeTasks: () => hasActiveTasks,
+    dialogResponse: () => dialogReply,
+  });
+  await appFixture.start();
+
+  // Untrusted IPC sender rejected
+  await assert.rejects(
+    appFixture.invokeUntrusted(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE),
+    /Unauthorized IPC sender/,
+  );
+
+  // Menu trigger while idle -> prompts Domain Pack suspension notice without active-task warning; cancel aborts
+  findMenuItemById(appFixture.latestMenu, 'restart-safe-mode').click();
+  await waitFor(() => appFixture.dialogCalls.length === 1);
+  await flushMicrotasks();
+  assert.equal(appFixture.dialogCalls.length, 1);
+  assert.equal(appFixture.dialogCalls[0].type, 'warning');
+  assert.match(appFixture.dialogCalls[0].detail, /领域包/);
+  assert.doesNotMatch(appFixture.dialogCalls[0].detail, /中断/);
+  assert.equal(appFixture.relaunchCalls.length, 0);
+  assert.equal(appFixture.quitCount, 0);
+  assert.equal(appFixture.stopCalls, 0);
+
+  // IPC trigger while activeTasks = true in English -> appends active-task interruption warning; cancel returns false
+  await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+    ...DEFAULT_DESKTOP_MENU_STATE,
+    locale: 'en',
+  });
+  hasActiveTasks = true;
+  const canceledSafe = await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
+  assert.equal(canceledSafe, false);
+  assert.equal(appFixture.dialogCalls.length, 2);
+  assert.match(appFixture.dialogCalls[1].detail, /Domain Packs/i);
+  assert.match(appFixture.dialogCalls[1].detail, /still running|interrupted/i);
+  assert.equal(appFixture.relaunchCalls.length, 0);
+  assert.equal(appFixture.quitCount, 0);
+
+  // Confirm -> stops engine, relaunches with --safe-mode, and quits
+  dialogReply = 1;
+  const confirmedSafe = await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
+  assert.equal(confirmedSafe, true);
+  assert.equal(appFixture.stopCalls, 1);
+  assert.equal(appFixture.relaunchCalls.length, 1);
+  assert.deepEqual(appFixture.relaunchCalls[0], { args: ['.', '--safe-mode'] });
+  assert.equal(appFixture.quitCount, 1);
+
+  // 2. On phytory-app://shell/recovery.html -> skips confirmation and relaunches directly into --safe-mode
+  const recoveryFixture = await electronShellFixture(t, {
+    osLocale: 'zh-CN',
+    platform: 'darwin',
+    safeModeArg: true, // verify --safe-mode is not duplicated
+  });
+  await mkdir(recoveryFixture.dirs.dataDir, { recursive: true });
+  await writeFile(join(recoveryFixture.dirs.dataDir, 'future-schema.json'), JSON.stringify({
+    schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1,
+  }));
+  await recoveryFixture.start();
+  assert.equal(recoveryFixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+
+  // Via IPC button on recovery.html
+  const recIpcRes = await recoveryFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
+  assert.equal(recIpcRes, true);
+  assert.equal(recoveryFixture.dialogCalls.length, 0, 'recovery.html must relaunch directly without confirmation');
+  assert.equal(recoveryFixture.relaunchCalls.length, 1);
+  assert.deepEqual(recoveryFixture.relaunchCalls[0], { args: ['.', '--safe-mode'] });
+  assert.equal(recoveryFixture.quitCount, 1);
+
+  // Via Troubleshooting menu item while on recovery.html
+  findMenuItemById(recoveryFixture.latestMenu, 'restart-safe-mode').click();
+  await waitFor(() => recoveryFixture.quitCount === 2);
+  assert.equal(recoveryFixture.dialogCalls.length, 0, 'Troubleshooting menu on recovery.html must also skip confirmation');
+  assert.equal(recoveryFixture.relaunchCalls.length, 2);
+  assert.equal(recoveryFixture.quitCount, 2);
+});
+
+test('enhanced native About dialog works on app and recovery shell pages in zh/en, copies sanitized diagnostics, and opens allowlisted Releases URL', async (t) => {
+  const workDir = await mkdtemp(join(tmpdir(), 'phytory-main-about-'));
+  t.after(() => rm(workDir, { recursive: true, force: true }));
+  const pkgResources = join(workDir, 'pkg-resources');
+  await seedPackagedResources(pkgResources);
+
+  let dialogReply = 0;
+  const capturedOpts = [];
+  const fixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    osLocale: 'zh-CN',
+    isPackaged: true,
+    resourcesPath: pkgResources,
+    dialogResponse: () => dialogReply,
+    ...makeStubBootDeps(capturedOpts),
+  });
+  await fixture.start();
+  assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
+
+  // 1. OK button (0) in zh on app page: shows bundled Python 3.13.1 + Forma 0.4.6 + MIT + THIRD_PARTY_NOTICES.md
+  dialogReply = 0;
+  findMenuItemById(fixture.latestMenu, 'about').click();
+  await waitFor(() => fixture.dialogCalls.length === 1);
+  await flushMicrotasks();
+  const zhAbout = fixture.dialogCalls[0];
+  assert.equal(zhAbout.title, '关于 禾络（Phytory）');
+  assert.equal(zhAbout.message, '禾络（Phytory） v0.2.0');
+  assert.deepEqual(zhAbout.buttons, ['确定', '复制诊断信息', '打开 GitHub Releases']);
+  assert.match(zhAbout.detail, /hostContractVersion 2\.0\.0/);
+  assert.match(zhAbout.detail, /常规模式/);
+  assert.match(zhAbout.detail, /Python.*3\.13\.1/);
+  assert.match(zhAbout.detail, /Forma CLI.*0\.4\.6/);
+  assert.match(zhAbout.detail, /MIT/);
+  assert.match(zhAbout.detail, /THIRD_PARTY_NOTICES\.md/);
+  assert.equal(fixture.clipboardWrites.length, 0);
+  assert.equal(fixture.externalUrls.length, 0);
+
+  // 2. Switch to English and click "Copy Diagnostic Info" (1): writes sanitized text with zero private paths
+  await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+    ...DEFAULT_DESKTOP_MENU_STATE,
+    locale: 'en',
+  });
+  dialogReply = 1;
+  findMenuItemById(fixture.latestMenu, 'about').click();
+  await waitFor(() => fixture.clipboardWrites.length === 1);
+  const enAbout = fixture.dialogCalls[1];
+  assert.equal(enAbout.title, 'About Phytory');
+  assert.deepEqual(enAbout.buttons, ['OK', 'Copy Diagnostic Info', 'Open GitHub Releases']);
+  const diag = fixture.clipboardWrites[0];
+  assert.match(diag, /0\.2\.0/);
+  assert.match(diag, /hostContractVersion 2\.0\.0/);
+  assert.match(diag, /Python 3\.13\.1.*bundled/i);
+  assert.match(diag, /Forma CLI.*available=true.*0\.4\.6.*bundled/i);
+  assert.match(diag, /THIRD_PARTY_NOTICES\.md/);
+  assert.equal(diag.includes(fixture.root), false, 'diagnostics must never contain private data root path');
+  assert.equal(diag.includes(fixture.dirs.dataDir), false, 'diagnostics must never contain dataDir');
+  assert.equal(diag.includes(pkgResources), false, 'diagnostics must never contain resourcesPath');
+
+  // 3. Click "Open GitHub Releases" (2): opens exact ADR-0007 allowlisted URL
+  dialogReply = 2;
+  findMenuItemById(fixture.latestMenu, 'about').click();
+  await waitFor(() => fixture.externalUrls.length === 1);
+  assert.deepEqual(fixture.externalUrls, ['https://github.com/GoooIce/phytory/releases']);
+
+  // 4. Works zero-dependency on recovery.html shell page in Safe Mode
+  const recFixture = await electronShellFixture(t, {
+    platform: 'win32',
+    osLocale: 'zh-CN',
+    safeMode: true,
+    dialogResponse: 1,
+  });
+  await mkdir(recFixture.dirs.dataDir, { recursive: true });
+  await writeFile(join(recFixture.dirs.dataDir, 'future-schema.json'), JSON.stringify({
+    schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1,
+  }));
+  await recFixture.start();
+  assert.equal(recFixture.url, `${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+
+  findMenuItemById(recFixture.latestMenu, 'about').click();
+  await waitFor(() => recFixture.clipboardWrites.length === 1);
+  assert.match(recFixture.dialogCalls[0].detail, /安全模式/);
+  assert.match(recFixture.dialogCalls[0].detail, /Python 3\.13/);
+  assert.match(recFixture.dialogCalls[0].detail, /Forma CLI/);
+  assert.match(recFixture.clipboardWrites[0], /Run Mode: safe-mode/i);
+  assert.equal(recFixture.clipboardWrites[0].includes(recFixture.root), false);
+});
+
+test('Windows system tray menu syncs dynamically with locale/surface/readOnly, restores/shows/focuses before command dispatch, and shares restart gate', async (t) => {
+  let hasActiveTasks = true;
+  let dialogReply = 0;
+  const fixture = await electronShellFixture(t, {
+    platform: 'win32',
+    osLocale: 'zh-CN',
+    activeTasks: () => hasActiveTasks,
+    dialogResponse: () => dialogReply,
+  });
+  await fixture.start();
+  assert.equal(fixture.trayInstances.length, 1);
+  assert.ok(fixture.trayMenus.length >= 2, 'expected cold-start shell tray menu and post-boot app tray menu');
+
+  // 1. Cold-start shell tray menu had 7 items in 3 groups with workbench entries disabled
+  const shellTray = fixture.trayMenus[0];
+  assert.deepEqual(
+    shellTray.map((item) => (item.type === 'separator' ? '---' : `${item.id}:${item.label}`)),
+    [
+      'show-main-window:显示主窗口',
+      'new-canvas:新建画布',
+      'new-session:新建会话',
+      'switch-session-mode:切换至会话模式',
+      '---',
+      'restart-engine:重启后台引擎',
+      'open-logs-dir:打开日志目录',
+      '---',
+      'quit:退出',
+    ],
+  );
+  assert.equal(findMenuItemById(shellTray, 'new-canvas').enabled, false);
+  assert.equal(findMenuItemById(shellTray, 'new-session').enabled, false);
+  assert.equal(findMenuItemById(shellTray, 'switch-session-mode').enabled, false);
+  assert.notEqual(findMenuItemById(shellTray, 'show-main-window').enabled, false);
+  assert.notEqual(findMenuItemById(shellTray, 'restart-engine').enabled, false);
+
+  // 2. Post-boot app tray menu enables workbench entries
+  assert.equal(findMenuItemById(fixture.latestTrayMenu, 'new-canvas').enabled, true);
+  assert.equal(findMenuItemById(fixture.latestTrayMenu, 'new-session').enabled, true);
+  assert.equal(findMenuItemById(fixture.latestTrayMenu, 'switch-session-mode').enabled, true);
+
+  // 3. Minimized + hidden window: triggering tray workbench command restores -> shows -> focuses -> dispatches command
+  fixture.window.minimize();
+  fixture.window.hide();
+  fixture.windowEvents.length = 0;
+  fixture.sentEvents.length = 0;
+  findMenuItemById(fixture.latestTrayMenu, 'new-canvas').click();
+  assert.deepEqual(fixture.windowEvents, [
+    'restore',
+    'show',
+    'focus',
+    `send:${DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND}:new-canvas`,
+  ]);
+
+  // 4. Syncing English + readOnly rebuilds tray in en and disables workbench entries
+  const trayCountBefore = fixture.trayMenus.length;
+  await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+    ...DEFAULT_DESKTOP_MENU_STATE,
+    locale: 'en',
+    readOnly: true,
+    tutorialActive: false,
+  });
+  assert.equal(fixture.trayMenus.length, trayCountBefore + 1);
+  assert.equal(findMenuItemById(fixture.latestTrayMenu, 'show-main-window').label, 'Show Main Window');
+  assert.equal(findMenuItemById(fixture.latestTrayMenu, 'switch-session-mode').label, 'Switch to Session Mode');
+  assert.equal(findMenuItemById(fixture.latestTrayMenu, 'new-canvas').enabled, false);
+  assert.equal(findMenuItemById(fixture.latestTrayMenu, 'new-session').enabled, false);
+  assert.equal(findMenuItemById(fixture.latestTrayMenu, 'switch-session-mode').enabled, false);
+
+  // 5. Tray restart-engine shares unified active-task confirmation gate; open-logs-dir opens logsDir
+  findMenuItemById(fixture.latestTrayMenu, 'restart-engine').click();
+  await waitFor(() => fixture.dialogCalls.length === 1);
+  await flushMicrotasks();
+  assert.equal(fixture.dialogCalls[0].type, 'warning');
+  assert.equal(fixture.stopCalls, 0);
+
+  findMenuItemById(fixture.latestTrayMenu, 'open-logs-dir').click();
+  assert.deepEqual(fixture.openedPaths, [fixture.dirs.logsDir]);
+});
+
+test('restricted native text context menu stays silent on blank canvas/cards and pops up localized edit/selection menus with dev-only Inspect Element', async (t) => {
+  // 1. Development mode (isPackaged: false)
+  const devFixture = await electronShellFixture(t, {
+    platform: 'darwin',
+    osLocale: 'zh-CN',
+    isPackaged: false,
+  });
+  await devFixture.start();
+
+  // Blank canvas / unselected node card -> zero native popup even in dev mode
+  devFixture.emitContextMenu({ isEditable: false, selectionText: '', x: 300, y: 200 });
+  devFixture.emitContextMenu({ isEditable: false, selectionText: '   \n  ', x: 310, y: 210 });
+  assert.equal(devFixture.contextMenuPopups.length, 0);
+
+  // Editable input in zh dev mode -> 6 edit roles + Inspect Element
+  devFixture.emitContextMenu({ isEditable: true, selectionText: '', x: 120, y: 240 });
+  assert.equal(devFixture.contextMenuPopups.length, 1);
+  const editablePopup = devFixture.contextMenuPopups[0];
+  assert.deepEqual(
+    editablePopup.template.filter((i) => i.type !== 'separator').map((i) => `${i.role ?? i.id}:${i.label}`),
+    [
+      'undo:撤销',
+      'redo:重做',
+      'cut:剪切',
+      'copy:复制',
+      'paste:粘贴',
+      'selectAll:全选',
+      'inspect-element:检查元素',
+    ],
+  );
+  editablePopup.template.at(-1).click();
+  assert.deepEqual(devFixture.inspectElementCalls, [{ x: 120, y: 240 }]);
+
+  // Switch locale to en -> read-only selection shows Copy + Inspect Element
+  await devFixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
+    ...DEFAULT_DESKTOP_MENU_STATE,
+    locale: 'en',
+  });
+  devFixture.emitContextMenu({ isEditable: false, selectionText: 'Selected citation', x: 50, y: 60 });
+  assert.equal(devFixture.contextMenuPopups.length, 2);
+  const roDevPopup = devFixture.contextMenuPopups[1];
+  assert.deepEqual(
+    roDevPopup.template.filter((i) => i.type !== 'separator').map((i) => `${i.role ?? i.id}:${i.label}`),
+    ['copy:Copy', 'inspect-element:Inspect Element'],
+  );
+  roDevPopup.template.at(-1).click();
+  assert.deepEqual(devFixture.inspectElementCalls, [{ x: 120, y: 240 }, { x: 50, y: 60 }]);
+
+  // 2. Packaged mode (isPackaged: true) -> never includes Inspect Element
+  const workDir = await mkdtemp(join(tmpdir(), 'phytory-main-ctx-pkg-'));
+  t.after(() => rm(workDir, { recursive: true, force: true }));
+  const pkgResources = join(workDir, 'pkg-resources');
+  await seedPackagedResources(pkgResources);
+  const pkgFixture = await electronShellFixture(t, {
+    platform: 'win32',
+    osLocale: 'en-US',
+    isPackaged: true,
+    resourcesPath: pkgResources,
+    ...makeStubBootDeps([]),
+  });
+  await pkgFixture.start();
+
+  pkgFixture.emitContextMenu({ isEditable: false, selectionText: '', x: 10, y: 10 });
+  assert.equal(pkgFixture.contextMenuPopups.length, 0);
+
+  pkgFixture.emitContextMenu({ isEditable: false, selectionText: 'Read-only quote', x: 40, y: 80 });
+  assert.equal(pkgFixture.contextMenuPopups.length, 1);
+  assert.deepEqual(pkgFixture.contextMenuPopups[0].template, [{ role: 'copy', label: 'Copy' }]);
 });

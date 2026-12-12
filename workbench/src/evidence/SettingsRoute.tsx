@@ -123,6 +123,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const setSettingsCategory = useWorkbench((state) => state.setSettingsCategory);
   const clearSettingsFocusSection = useWorkbench((state) => state.clearSettingsFocusSection);
   const requestFit = useWorkbench((state) => state.requestFit);
+  const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
 
   const settingsRootRef = useRef<HTMLElement>(null);
@@ -467,8 +468,10 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             tutorialActive={tutorialActive}
             nodes={nodes}
             edges={edges}
+            locale={locale}
             focused={focusedSection === 'data'}
             onNotify={notify}
+            onRequestConfirm={requestConfirm}
             env={activeEnv}
           />
         ) : null}
