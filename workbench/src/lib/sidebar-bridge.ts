@@ -626,6 +626,29 @@ export function focusSidebarSearch(): boolean {
   return dispatched;
 }
 
+/**
+ * Single cross-mode Quick Search (`⌘K`) semantics shared between
+ * `handleWorkbenchGlobalShortcut` and the Desktop Menu `quick-search` command
+ * (ADR-0025 / ADR-0031): Canvas Mode opens Canvas Quick Search; Session Mode,
+ * Settings, Extension Panels, or inactive workbench panels expand and focus
+ * the shared left sidebar search input.
+ */
+export function triggerWorkbenchQuickSearch(options?: {
+  route?: WorkbenchRoute | string;
+  isWorkbenchActive?: boolean;
+}): boolean {
+  const route = options?.route ?? useWorkbench.getState().route;
+  const workbenchActive = options?.isWorkbenchActive ?? true;
+  if (workbenchActive && route === 'canvas') {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('wb-open-quick-search'));
+      return true;
+    }
+    return false;
+  }
+  return focusSidebarSearch();
+}
+
 export const sidebarBridge = {
   sessionLabel,
   snapshot: readSidebarProjects,

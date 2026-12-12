@@ -74,6 +74,15 @@ export function unmountWorkbench(): void {
 
 /** Host-side sidebar bridge: projects only, no graph or evidence payloads. */
 export { sidebarBridge } from './lib/sidebar-bridge.ts';
+export {
+  computeDesktopMenuState,
+  createDesktopMenuController,
+  getDefaultDesktopMenuController,
+  startDesktopMenuController,
+  type DesktopMenuController,
+  type DesktopMenuControllerOptions,
+  type DesktopMenuHostAdapter,
+} from './lib/desktop-menu-controller.ts';
 export { BRAND } from './lib/brand.ts';
 export type {
   DomainPackHealthSummary,

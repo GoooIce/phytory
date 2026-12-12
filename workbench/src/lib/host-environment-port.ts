@@ -17,6 +17,12 @@
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import type {
+  DesktopMenuBridge,
+  DesktopMenuCommandId,
+  DesktopMenuFallbackEditAction,
+  DesktopMenuLocale,
+  DesktopMenuRoute,
+  DesktopMenuState,
   DesktopReleaseInfo,
   DesktopReleaseInfoBridge,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
@@ -68,7 +74,16 @@ import { DEFAULT_AGENT_MODEL, type WorkbenchLocale } from './settings.ts';
 import { readCanvasStorage } from './shared-canvas-client.ts';
 
 export { reconcileReasoningEffort, resolveModelCatalogEntry };
-export type { DesktopReleaseInfo, DesktopReleaseInfoBridge };
+export type {
+  DesktopMenuBridge,
+  DesktopMenuCommandId,
+  DesktopMenuFallbackEditAction,
+  DesktopMenuLocale,
+  DesktopMenuRoute,
+  DesktopMenuState,
+  DesktopReleaseInfo,
+  DesktopReleaseInfoBridge,
+};
 
 // ── Typed Desktop Preload Bridge Contracts ───────────────────────────────────
 
@@ -199,6 +214,7 @@ export interface DesktopBridge {
   releaseInfo?: DesktopReleaseInfoBridge;
   workspace?: DesktopWorkspaceBridge;
   wizard?: DesktopWizardBridge;
+  menu?: DesktopMenuBridge;
 }
 
 // ── Typed Workbench Events ───────────────────────────────────────────────────
@@ -219,6 +235,10 @@ export interface OpenDrawerEventDetail {
   anchorId?: string;
 }
 
+export interface OpenImportMaterialsEventDetail {
+  position?: { x: number; y: number };
+}
+
 export interface WorkspaceBoundEventDetail {
   projectId?: string;
   workspaceId?: string;
@@ -237,6 +257,8 @@ export interface DefaultWorkspaceChangedEventDetail {
 export interface HostEnvironmentEventsPort {
   emitOpenDrawer(detail: OpenDrawerEventDetail): void;
   onOpenDrawer(listener: (detail: OpenDrawerEventDetail) => void): () => void;
+  emitOpenImportMaterials(detail?: OpenImportMaterialsEventDetail): void;
+  onOpenImportMaterials(listener: (detail: OpenImportMaterialsEventDetail) => void): () => void;
   emitWorkspaceBound(detail: WorkspaceBoundEventDetail): void;
   onWorkspaceBound(listener: (detail: WorkspaceBoundEventDetail) => void): () => void;
   emitWorkspaceConventionSaved(detail: WorkspaceConventionSavedEventDetail): void;
@@ -718,6 +740,7 @@ export interface BrowserHostEnvironmentOptions {
 
 function createBrowserEventBus(getWindow: () => BrowserWindowLike | undefined): HostEnvironmentEventsPort {
   const openDrawerListeners = new Set<(detail: OpenDrawerEventDetail) => void>();
+  const openImportMaterialsListeners = new Set<(detail: OpenImportMaterialsEventDetail) => void>();
   const workspaceBoundListeners = new Set<(detail: WorkspaceBoundEventDetail) => void>();
   const conventionSavedListeners = new Set<(detail: WorkspaceConventionSavedEventDetail) => void>();
   const defaultWorkspaceListeners = new Set<(detail: DefaultWorkspaceChangedEventDetail) => void>();
@@ -798,6 +821,21 @@ function createBrowserEventBus(getWindow: () => BrowserWindowLike | undefined): 
       openDrawerListeners.add(listener);
       return () => {
         openDrawerListeners.delete(listener);
+      };
+    },
+    emitOpenImportMaterials(detail = {}) {
+      for (const listener of [...openImportMaterialsListeners]) {
+        try {
+          listener(detail);
+        } catch {
+          /* subscriber owns errors */
+        }
+      }
+    },
+    onOpenImportMaterials(listener) {
+      openImportMaterialsListeners.add(listener);
+      return () => {
+        openImportMaterialsListeners.delete(listener);
       };
     },
     emitWorkspaceBound(detail) {
@@ -1148,6 +1186,7 @@ export function createInMemoryHostEnvironmentPort(
       : createInMemoryStorage(options.storage as Record<string, string> | undefined);
 
   const openDrawerListeners = new Set<(detail: OpenDrawerEventDetail) => void>();
+  const openImportMaterialsListeners = new Set<(detail: OpenImportMaterialsEventDetail) => void>();
   const workspaceBoundListeners = new Set<(detail: WorkspaceBoundEventDetail) => void>();
   const conventionSavedListeners = new Set<(detail: WorkspaceConventionSavedEventDetail) => void>();
   const defaultWorkspaceListeners = new Set<(detail: DefaultWorkspaceChangedEventDetail) => void>();
@@ -1160,6 +1199,13 @@ export function createInMemoryHostEnvironmentPort(
     onOpenDrawer(listener) {
       openDrawerListeners.add(listener);
       return () => { openDrawerListeners.delete(listener); };
+    },
+    emitOpenImportMaterials(detail = {}) {
+      for (const listener of [...openImportMaterialsListeners]) listener(detail);
+    },
+    onOpenImportMaterials(listener) {
+      openImportMaterialsListeners.add(listener);
+      return () => { openImportMaterialsListeners.delete(listener); };
     },
     emitWorkspaceBound(detail) {
       for (const listener of [...workspaceBoundListeners]) listener(detail);

@@ -3,14 +3,14 @@ import { Icon } from '../../canvas/icons.tsx';
 import type { HostEnvironmentPort } from '../../lib/host-environment-port.ts';
 import type { WorkbenchEdge, WorkbenchNode } from '../../lib/model.ts';
 import { ROLE_TEMPLATES } from '../../lib/roles.ts';
-import type { AgentRoleChoice } from '../../lib/settings.ts';
+import type { AgentRoleChoice, WorkbenchLocale } from '../../lib/settings.ts';
 import {
   copyCanvasReadOnlyLink,
   copyCanvasShareSummary,
   countEvidenceNodes,
-  exportCanvasHtml,
-  exportCanvasSnapshotJson,
+  exportCanvasWithSensitivePathGuard,
   resolveCanvasBackupLabel,
+  type CanvasExportConfirmOptions,
 } from '../../lib/settings-slices/canvas-backup-slice.ts';
 import { useRoleLibraryController } from '../../lib/settings-slices/role-library-slice.ts';
 
@@ -124,8 +124,10 @@ export function CanvasBackupSettingsSection({
   tutorialActive,
   nodes,
   edges,
+  locale = 'zh',
   focused,
   onNotify,
+  onRequestConfirm,
   env,
 }: {
   source: string | null;
@@ -134,13 +136,27 @@ export function CanvasBackupSettingsSection({
   tutorialActive: boolean;
   nodes: readonly WorkbenchNode[];
   edges: readonly WorkbenchEdge[];
+  locale?: WorkbenchLocale;
   focused: boolean;
   onNotify: (kind: 'success' | 'error' | 'info', message: string) => void;
+  onRequestConfirm?: (options: CanvasExportConfirmOptions) => Promise<boolean>;
   env?: HostEnvironmentPort;
 }) {
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const evidence = countEvidenceNodes(nodes);
   const backupContext = { source, projectId, projectName, tutorialActive, nodes, edges };
+  const handleGuardedExport = (format: 'json' | 'html') => {
+    void exportCanvasWithSensitivePathGuard({
+      format,
+      context: backupContext,
+      locale,
+      env,
+      requestConfirm: onRequestConfirm,
+    }).then((res) => {
+      setShareStatus(res.statusMessage);
+      onNotify(res.toast.kind, res.toast.message);
+    });
+  };
 
   return (
     <section
@@ -156,9 +172,7 @@ export function CanvasBackupSettingsSection({
         <button
           type="button"
           className="wb-toolbar-btn"
-          onClick={() => {
-            void exportCanvasSnapshotJson(backupContext, env).then((res) => setShareStatus(res.statusMessage));
-          }}
+          onClick={() => handleGuardedExport('json')}
           data-export-snapshot=""
         >
           <Icon name="file" />导出画布 JSON
@@ -166,10 +180,7 @@ export function CanvasBackupSettingsSection({
         <button
           type="button"
           className="wb-toolbar-btn"
-          onClick={() => {
-            const res = exportCanvasHtml(backupContext, env);
-            setShareStatus(res.statusMessage);
-          }}
+          onClick={() => handleGuardedExport('html')}
           data-export-html=""
         >
           <Icon name="book" />导出画布 HTML

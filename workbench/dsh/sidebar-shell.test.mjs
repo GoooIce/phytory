@@ -1830,3 +1830,31 @@ test('CanvasSidebar bridges live collapsed state to sidebarBridge across toggle,
   assert.match(collapsedBrandRule, /\bheight:\s*auto;/, 'collapsed brand row must reset height: auto so 56px rail icons are not crushed')
   assert.match(collapsedBrandRule, /\bborder-bottom:\s*0;/, 'collapsed brand row must clear border-bottom to avoid double border with rail actions')
 })
+
+test('ADR-0031 T2: desktop menu toggleSidebar flips collapsed state end-to-end and quick-search expands collapsed sidebar and focuses #td-sidebar-search', async t => {
+  const s = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    initialMode: { route: 'session', workspaceId: 'ws-1', stagePresentation: false },
+  })
+  assert.ok(s.desktopMenuAdapter, 'entry.mjs must wire desktop menu hostAdapter')
+  assert.equal(s.collapsed, false)
+  assert.equal(s.bridgedSidebarCollapsed, false)
+
+  // Desktop menu View -> Toggle Left Sidebar (Cmd/Ctrl+B) collapses and syncs sidebarCollapsed
+  s.desktopMenuAdapter.toggleSidebar()
+  await s.flush()
+  assert.equal(s.collapsed, true)
+  assert.equal(s.bridgedSidebarCollapsed, true)
+
+  // Desktop menu Edit -> Quick Search (Cmd/Ctrl+K) on non-Canvas route expands collapsed sidebar and focuses #td-sidebar-search
+  s.focusLog.length = 0
+  s.triggerSidebarSearchFocus()
+  await s.flush()
+  assert.equal(s.collapsed, false)
+  assert.equal(s.bridgedSidebarCollapsed, false)
+  assert.ok(
+    s.focusLog.some((el) => el.props?.id === 'td-sidebar-search'),
+    'expanding sidebar via quick-search must focus #td-sidebar-search',
+  )
+})

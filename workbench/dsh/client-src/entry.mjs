@@ -358,6 +358,27 @@ export function createDshThoughtDagPlugin(requireFn, runtime = {}) {
       return () => { active = false; restore.forEach(dispose => dispose()) }
     })
 
+    ctx.effect(() => {
+      let alive = true
+      let dispose = null
+      void loadWorkbench().then((module) => {
+        if (!alive || typeof module?.startDesktopMenuController !== 'function') return
+        dispose = module.startDesktopMenuController({
+          openWorkbench: () => hostBridge.hostApi.openWorkbench?.(),
+          isWorkbenchPanelActive: () => hostBridge.isWorkbenchPanelActive(),
+          toggleSidebar: () => ctx.layout?.toggleSidebar?.(),
+          createSessionInScope: async ({ workspaceId } = {}) => shellComponents.createNewSessionInScope({
+            workspaceId,
+            bridge: module.sidebarBridge ?? null,
+          }),
+        })
+      }).catch(() => {})
+      return () => {
+        alive = false
+        try { dispose?.() } catch { /* ignore */ }
+      }
+    }, 'dsh-thoughtdag: desktop menu command bridge')
+
     ctx.slots.inject('main', () => ctx.slots.register({
       name: 'main',
       key: WORKBENCH_PANEL_ID,

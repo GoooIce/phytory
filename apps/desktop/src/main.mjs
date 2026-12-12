@@ -13,16 +13,20 @@ import {
   DESKTOP_APP_NAME,
   DESKTOP_APP_ORIGIN,
   DESKTOP_BUNDLE_ID,
-  DESKTOP_HOST_CONTRACT_VERSION,
   DESKTOP_PRELOAD_CHANNELS,
-  DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import {
   createDesktopEngineSession,
   resolveDesktopBootstrapOptions,
 } from './desktop-engine-session.mjs';
-import { buildDesktopMenuTemplate } from './menu.mjs';
+import { DESKTOP_RELEASES_URL } from './menu.mjs';
+import {
+  classifyDesktopSurface,
+  createDesktopMenuShellController,
+  extractCanonicalOrigin,
+  isRecoveryShellUrl,
+} from './menu-shell-controller.mjs';
 import { privilegedSchemeSpec } from './protocol-proxy.mjs';
 import { loadWindowState, MIN_WINDOW_BOUNDS, saveWindowState } from './window-state.mjs';
 import { registerWizardSecretIpcHandlers } from './wizard-secret-ipc.mjs';
@@ -32,9 +36,9 @@ const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(__dirname, '..');
 const REPO_ROOT = resolve(APP_ROOT, '..', '..');
-const RELEASES_URL = 'https://github.com/GoooIce/phytory/releases';
+const RELEASES_URL = DESKTOP_RELEASES_URL;
 
-export { resolveDesktopBootstrapOptions };
+export { classifyDesktopSurface, isRecoveryShellUrl, resolveDesktopBootstrapOptions };
 
 export function resolveDesktopIconPath({
   preferIco = false,
@@ -59,21 +63,21 @@ export function resolveDesktopIconPath({
   return existsSync(brandFallback) ? brandFallback : null;
 }
 
-export function isAllowedOriginSender(event, mainWindow) {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
+function getMainWindowSenderOrigin(event, mainWindow) {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
   if (event?.sender !== mainWindow.webContents || event?.senderFrame !== mainWindow.webContents.mainFrame) {
-    return false;
+    return null;
   }
-  const frameUrl = event?.senderFrame?.url;
-  if (!frameUrl) return false;
-  try {
-    const u = new URL(frameUrl);
-    if (u.username || u.password || !u.host) return false;
-    const origin = `${u.protocol}//${u.host}`.toLowerCase();
-    return origin === DESKTOP_APP_ORIGIN || origin === DESKTOP_SHELL_ORIGIN;
-  } catch {
-    return false;
-  }
+  return extractCanonicalOrigin(event?.senderFrame?.url);
+}
+
+export function isAllowedOriginSender(event, mainWindow) {
+  const origin = getMainWindowSenderOrigin(event, mainWindow);
+  return origin === DESKTOP_APP_ORIGIN || origin === DESKTOP_SHELL_ORIGIN;
+}
+
+export function isAllowedAppOriginSender(event, mainWindow) {
+  return getMainWindowSenderOrigin(event, mainWindow) === DESKTOP_APP_ORIGIN;
 }
 
 export function startDesktopApp({
@@ -81,6 +85,7 @@ export function startDesktopApp({
   electron = require('electron'),
   argv = process.argv,
   env = process.env,
+  platform = process.platform,
   resourcesPath = process.resourcesPath,
   isPackaged,
   repoRoot = REPO_ROOT,
@@ -93,6 +98,7 @@ export function startDesktopApp({
   const {
     app,
     BrowserWindow,
+    clipboard,
     dialog,
     ipcMain,
     Menu,
@@ -106,7 +112,7 @@ export function startDesktopApp({
   } = electron;
 
   app.setName(DESKTOP_APP_NAME);
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     app.setAppUserModelId(DESKTOP_BUNDLE_ID);
   }
   protocol.registerSchemesAsPrivileged(privilegedSchemeSpec());
@@ -122,7 +128,6 @@ export function startDesktopApp({
   }
 
   let mainWindow = null;
-  let tray = null;
   let trayNoticeShown = false;
   let quitting = false;
   let skipQuitConfirmation = false;
@@ -159,22 +164,42 @@ export function startDesktopApp({
 
   const { dirs } = engine;
 
-  app.on('second-instance', () => {
+  async function loadMainWindowUrl(url) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (!mainWindow.isVisible()) mainWindow.show();
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    if (classifyDesktopSurface(url) === 'shell') {
+      menuShell.updateSurfaceFromUrl(url);
+    }
+    await mainWindow.loadURL(url);
+    menuShell.updateSurfaceFromUrl(mainWindow.webContents.mainFrame?.url || url);
+  }
+
+  const menuShell = createDesktopMenuShellController({
+    app,
+    BrowserWindow,
+    clipboard,
+    dialog,
+    Menu,
+    nativeImage,
+    shell,
+    Tray,
+    argv,
+    platform,
+    packaged,
+    appVersion,
+    resourcesPath,
+    dirs,
+    engine,
+    getMainWindow: () => mainWindow,
+    loadMainWindowUrl,
+    resolveDesktopIconPath,
+    onSkipQuitConfirmation: () => {
+      skipQuitConfirmation = true;
+    },
   });
 
-  async function restartBackendEngine() {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
-    }
-    await engine.restart();
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
-    }
-  }
+  app.on('second-instance', () => {
+    menuShell.showAndFocusMainWindow();
+  });
 
   function registerIpcHandlers() {
     const assertTrustedSender = (event) => {
@@ -182,6 +207,21 @@ export function startDesktopApp({
         throw new Error('Unauthorized IPC sender');
       }
     };
+    const assertTrustedAppSender = (event) => {
+      if (!isAllowedAppOriginSender(event, mainWindow)) {
+        throw new Error('Unauthorized IPC sender');
+      }
+    };
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, async (event, rawState) => {
+      assertTrustedAppSender(event);
+      return menuShell.syncMenuState(rawState);
+    });
+
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, (event, action) => {
+      assertTrustedAppSender(event);
+      return menuShell.runFallbackEditAction(action);
+    });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RELEASE_INFO, (event) => {
       assertTrustedSender(event);
@@ -245,12 +285,10 @@ export function startDesktopApp({
       return true;
     });
 
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE, (event) => {
+    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE, async (event) => {
       assertTrustedSender(event);
-      app.relaunch({ args: [...argv.slice(1).filter((a) => a !== '--safe-mode'), '--safe-mode'] });
-      skipQuitConfirmation = true;
-      app.quit();
-      return true;
+      const res = await menuShell.restartInSafeMode();
+      return res.ok;
     });
 
     registerWorkspaceOpenIpcHandler({
@@ -269,8 +307,7 @@ export function startDesktopApp({
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE, async (event) => {
       assertTrustedSender(event);
-      await restartBackendEngine();
-      return { ok: true };
+      return menuShell.restartBackendEngine();
     });
 
     ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST, async (event, arg) => {
@@ -325,7 +362,7 @@ export function startDesktopApp({
   async function createMainWindow() {
     const primaryDisplay = screen.getPrimaryDisplay();
     const initialBounds = await loadWindowState(dirs.windowStateFile, primaryDisplay.workArea);
-    const windowIconPath = resolveDesktopIconPath({ preferIco: process.platform === 'win32', resourcesPath });
+    const windowIconPath = resolveDesktopIconPath({ preferIco: platform === 'win32', resourcesPath });
 
     const win = new BrowserWindow({
       x: initialBounds.x,
@@ -370,7 +407,7 @@ export function startDesktopApp({
       if (quitting) return;
       event.preventDefault();
       win.hide();
-      if (process.platform === 'win32' && !trayNoticeShown) {
+      if (platform === 'win32' && !trayNoticeShown) {
         trayNoticeShown = true;
         void dialog.showMessageBox(win, {
           type: 'info',
@@ -381,8 +418,10 @@ export function startDesktopApp({
       }
     });
 
+    menuShell.attachWebContentsListeners(win);
+
     mainWindow = win;
-    await win.loadURL(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
+    await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/loading.html`);
     return win;
   }
 
@@ -470,36 +509,10 @@ export function startDesktopApp({
 
     protocol.handle('phytory-app', engine.createProtocolHandler());
 
-    const menuTemplate = buildDesktopMenuTemplate({
-      onAbout: () => {
-        void dialog.showMessageBox(mainWindow ?? undefined, {
-          type: 'info',
-          title: `关于 ${DESKTOP_APP_DISPLAY_NAME_ZH}`,
-          message: `${DESKTOP_APP_DISPLAY_NAME_ZH} v${appVersion}`,
-          detail: `契约版本：hostContractVersion ${DESKTOP_HOST_CONTRACT_VERSION} / Python ${DESKTOP_PYTHON_MINOR}`,
-        });
-      },
-      onOpenDataDir: () => {
-        void shell.openPath(dirs.dataDir);
-      },
-      onOpenLogsDir: () => {
-        void shell.openPath(dirs.logsDir);
-      },
-      onRestartEngine: () => {
-        void restartBackendEngine().catch(() => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            void mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`).catch(() => {});
-          }
-        });
-      },
-      onQuit: () => {
-        app.quit();
-      },
-    });
-    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate));
+    await menuShell.initializeShellControls();
 
     if (
-      process.platform === 'darwin' &&
+      platform === 'darwin' &&
       typeof app.dock?.setIcon === 'function' &&
       typeof nativeImage?.createFromPath === 'function'
     ) {
@@ -512,29 +525,16 @@ export function startDesktopApp({
       }
     }
 
-    if (process.platform === 'win32' && typeof Tray === 'function') {
-      const iconPath = resolveDesktopIconPath({ preferIco: true, resourcesPath });
-      tray = new Tray(iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty());
-      tray.setToolTip(DESKTOP_APP_DISPLAY_NAME_ZH);
-      tray.setContextMenu(
-        Menu.buildFromTemplate([
-          { label: `打开 ${DESKTOP_APP_DISPLAY_NAME_ZH}`, click: () => { mainWindow?.show(); mainWindow?.focus(); } },
-          { label: '退出', click: () => app.quit() },
-        ]),
-      );
-      tray.on('double-click', () => { mainWindow?.show(); mainWindow?.focus(); });
-    }
-
     await createMainWindow();
 
     try {
       await engine.boot();
       if (mainWindow && !mainWindow.isDestroyed()) {
-        await mainWindow.loadURL(`${DESKTOP_APP_ORIGIN}/`);
+        await loadMainWindowUrl(`${DESKTOP_APP_ORIGIN}/`);
       }
     } catch {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        await mainWindow.loadURL(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
+        await loadMainWindowUrl(`${DESKTOP_SHELL_ORIGIN}/recovery.html`);
       }
     }
   });

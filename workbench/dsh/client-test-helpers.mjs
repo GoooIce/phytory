@@ -321,7 +321,9 @@ export async function mountSidebarDirect(t, options = {}) {
   }
   const modeListeners = new Set()
   const sidebarCollapsedListeners = new Set()
+  const sidebarSearchFocusListeners = new Set()
   let sidebarCollapsedState = false
+  let desktopMenuAdapter = null
   const notifyMode = () => { for (const fn of modeListeners) fn() }
 
   const brand = options.brand ?? {
@@ -399,6 +401,11 @@ export async function mountSidebarDirect(t, options = {}) {
       for (const fn of sidebarCollapsedListeners) fn(normalized)
     },
     subscribeSidebarCollapsed(fn) { sidebarCollapsedListeners.add(fn); return () => sidebarCollapsedListeners.delete(fn) },
+    subscribeSidebarSearchFocus(fn) { sidebarSearchFocusListeners.add(fn); return () => sidebarSearchFocusListeners.delete(fn) },
+    focusSidebarSearch() {
+      for (const fn of sidebarSearchFocusListeners) fn()
+      return sidebarSearchFocusListeners.size > 0
+    },
     openSettingsSection(section, category) {
       calls.push({ kind: 'openSettingsSection', section, category: category ?? null })
       if (options.openSettingsSectionResult === false) return false
@@ -476,15 +483,21 @@ export async function mountSidebarDirect(t, options = {}) {
   let rejectDeferredWorkbench
   const workbenchLoadMode = options.workbenchLoadMode ?? 'resolve'
   const workbenchError = options.workbenchError ?? new Error('workbench bundle failed to load')
+  const startDesktopMenuController = (adapter) => {
+    desktopMenuAdapter = adapter
+    return () => {
+      if (desktopMenuAdapter === adapter) desktopMenuAdapter = null
+    }
+  }
   const importWorkbench = () => {
     if (workbenchLoadMode === 'reject') return Promise.reject(workbenchError)
     if (workbenchLoadMode === 'deferred') {
       return new Promise((resolve, reject) => {
-        resolveDeferredWorkbench = () => resolve({ BRAND: brand, sidebarBridge })
+        resolveDeferredWorkbench = () => resolve({ BRAND: brand, sidebarBridge, startDesktopMenuController })
         rejectDeferredWorkbench = (err = workbenchError) => reject(err)
       })
     }
-    return Promise.resolve({ BRAND: brand, sidebarBridge })
+    return Promise.resolve({ BRAND: brand, sidebarBridge, startDesktopMenuController })
   }
 
   let mounted = null
@@ -779,6 +792,11 @@ export async function mountSidebarDirect(t, options = {}) {
     get activePanel() { return activePanel },
     get collapsed() { return collapsed },
     get bridgedSidebarCollapsed() { return sidebarCollapsedState },
+    get desktopMenuAdapter() { return desktopMenuAdapter },
+    triggerSidebarSearchFocus() {
+      for (const fn of sidebarSearchFocusListeners) fn()
+      return mounted.rerender()
+    },
     setActivePanel(panelId) { activePanel = panelId; return mounted.rerender() },
     setCollapsed(next) { collapsed = next; return mounted.rerender() },
     setLocale(next) { currentLocale = next; for (const fn of localeListeners) fn(); return mounted.rerender() },

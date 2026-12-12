@@ -976,3 +976,94 @@ test('validateClientCssSyntax accepts client.css and rejects malformed CSS in bu
     'compileDshClientBundle must fail closed when client.css has syntax errors',
   )
 })
+
+test('entry.mjs mounts desktop menu controller persistently and wires openWorkbench/toggleSidebar/createSessionInScope', async () => {
+  const { createDshThoughtDagPlugin } = await import('./client-src/entry.mjs')
+  const selectedPanels = []
+  let activePanelId = 'dsh-settings'
+  let toggleSidebarCalls = 0
+  const createdSessions = []
+  let startedAdapter = null
+  let disposed = false
+  const openedSessions = []
+
+  const plugin = createDshThoughtDagPlugin(
+    (name) => {
+      if (name === 'react') return { createElement() {} }
+      if (name === 'react-dom') return { createPortal(node) { return node } }
+      throw new Error(`unexpected require: ${name}`)
+    },
+    {
+      win: { setTimeout() { return 1 }, clearTimeout() {}, addEventListener() {}, removeEventListener() {} },
+      doc: { title: 'DeepSeek Harness', head: { querySelector: () => null, querySelectorAll: () => [], append() {} }, createElement: () => ({ setAttribute() {}, getAttribute: () => null }) },
+      storage: { getItem: () => null, setItem() {} },
+      loc: { search: '?tdPanel=off', protocol: 'phytory-app:', origin: 'phytory-app://app' },
+      importWorkbench: async () => ({
+        sidebarBridge: {
+          openSessionMode: (sessionId, options) => openedSessions.push({ sessionId, options }),
+        },
+        startDesktopMenuController: (adapter) => {
+          startedAdapter = adapter
+          return () => { disposed = true }
+        },
+      }),
+    },
+  )
+
+  const cleanups = []
+  plugin.apply({
+    sessions: {
+      list: { getSnapshot: () => ({ byId: {} }) },
+      create: async (opts) => {
+        createdSessions.push(opts)
+        return { sessionId: 'sess-created-1' }
+      },
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    workspaces: {
+      list: {
+        getSnapshot: () => ({
+          phase: 'ready',
+          state: 'ready',
+          items: [{ workspaceId: 'ws-1', path: '/tmp/ws-1', title: 'Lab 1', sessionIds: [] }],
+        }),
+      },
+    },
+    uiWorkspace: {},
+    slots: {
+      inject(_name, fn) { cleanups.push(fn()) },
+      register() { return () => {} },
+    },
+    layout: {
+      panelInfo: { getSnapshot: () => ({ activePanelId }) },
+      selectPanel: (panelId) => {
+        activePanelId = panelId
+        selectedPanels.push(panelId)
+      },
+      toggleSidebar: () => { toggleSidebarCalls += 1 },
+    },
+    locale: { register: () => () => {}, bind: () => (k) => k },
+    remote: { session: {} },
+    effect(fn) { cleanups.push(fn()) },
+  })
+
+  // Wait for importWorkbench promise microtask to settle
+  await new Promise((resolve) => setTimeout(resolve, 10))
+
+  assert.ok(startedAdapter, 'expected entry.mjs to start desktop menu controller even while workbench panel is unmounted')
+  assert.equal(startedAdapter.isWorkbenchPanelActive(), false)
+  startedAdapter.openWorkbench()
+  assert.deepEqual(selectedPanels, [WORKBENCH_PANEL_ID])
+  assert.equal(startedAdapter.isWorkbenchPanelActive(), true)
+
+  startedAdapter.toggleSidebar()
+  assert.equal(toggleSidebarCalls, 1)
+
+  const sid = await startedAdapter.createSessionInScope({ workspaceId: 'ws-1' })
+  assert.equal(sid, 'sess-created-1')
+  assert.deepEqual(createdSessions, [{ workspaceId: 'ws-1', cwd: '/tmp/ws-1' }])
+  assert.deepEqual(openedSessions, [{ sessionId: 'sess-created-1', options: { workspaceId: 'ws-1', createNew: false } }])
+
+  for (const cleanup of cleanups.reverse()) cleanup?.()
+  assert.equal(disposed, true)
+})
