@@ -65,6 +65,10 @@ import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
+import {
+  dispatchSessionSurfaceIntent,
+  isSessionReadOnlyLocked,
+} from './session-surface-intent.ts';
 
 export interface SessionChatPaneProps {
   workspaceId: string | null;
@@ -332,37 +336,17 @@ export function applySessionChatGenerativeIntent(
     onDraftApplied?: (prompt: string) => void;
   },
 ): 'blocked' | 'applied' | 'queued_prefill' {
-  if (options.writeBlocked || !canWriteGraph(useWorkbench.getState(), 'graph-edit').ok) {
-    return 'blocked';
-  }
-  const store = useSessionStageStore.getState();
-  if (intent.type === 'stage_action') {
-    void store.applyStageAction(options.workspaceId, {
-      action: intent.actionName,
-      ...intent.params,
-    });
-    return 'applied';
-  }
-  if (intent.type === 'cite_entity') {
-    store.citeReport(options.workspaceId, {
-      reportId: `chat:entity:${intent.entity.key}:${intent.entity.value}`,
-      title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-      snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-    });
-    return 'applied';
-  }
-  if (intent.type === 'prefill_followup') {
-    const currentDraft = getSessionComposerDraft(options.workspaceId, options.sessionId);
-    if (currentDraft.trim() !== '') {
-      store.setComposerPrefillDraft(options.workspaceId, { text: intent.prompt });
-      return 'queued_prefill';
-    }
-    setSessionComposerDraft(options.workspaceId, options.sessionId, intent.prompt);
-    store.consumeComposerPrefillDraft(options.workspaceId);
-    options.onDraftApplied?.(intent.prompt);
-    return 'applied';
-  }
-  return 'applied';
+  const result = dispatchSessionSurfaceIntent(intent, {
+    workspaceId: options.workspaceId,
+    citationSourceId: 'chat',
+    writeBlocked: options.writeBlocked,
+    prefillTarget: {
+      mode: 'composer-direct',
+      sessionId: options.sessionId,
+      onDraftApplied: options.onDraftApplied,
+    },
+  });
+  return result === 'delegated' ? 'applied' : result;
 }
 
 export function SessionChatPane({
@@ -391,6 +375,7 @@ export function SessionChatPane({
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const writeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
+  const readOnlyIntentBlocked = useWorkbench((state) => isSessionReadOnlyLocked(state));
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
   const domainExtensions = useDomainExtensions();
@@ -812,9 +797,14 @@ export function SessionChatPane({
 
   const effectiveSessionId = sessionId ?? parsedSession.sessionId ?? null;
 
+  const canDispatchChatIntent = useCallback(
+    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) =>
+      intent.type === 'prefill_followup' ? !writeBlocked : !readOnlyIntentBlocked,
+    [readOnlyIntentBlocked, writeBlocked],
+  );
+
   const handleChatGenerativeIntent = useCallback<NonNullable<MarkdownGenerativeUiOptions['onIntent']>>(
     (intent) => {
-      if (writeBlocked) return;
       applySessionChatGenerativeIntent(intent, {
         workspaceId,
         sessionId,
@@ -1143,6 +1133,7 @@ export function SessionChatPane({
                           mode: 'interactive',
                           isStreaming: false,
                           readOnly: writeBlocked,
+                          canDispatchIntent: canDispatchChatIntent,
                           onIntent: handleChatGenerativeIntent,
                           onPinToStage: ({ code, blockIndex }) => {
                             const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);

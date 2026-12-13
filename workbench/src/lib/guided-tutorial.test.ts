@@ -203,6 +203,12 @@ test('buildGuidedTutorialGraph produces valid wiring, valid static Composed View
   assert.equal(serialized.includes('maize'), false);
   assert.equal(serialized.includes('/ask-hl'), false);
   assert.equal(serialized.includes('copilotkit'), false);
+  assert.equal(serialized.includes('显式升格'), false);
+  assert.equal(serialized.includes('探索否定'), false);
+  assert.equal(JSON.stringify(GUIDED_TUTORIAL_STEPS).includes('显式升格'), false);
+  assert.equal(JSON.stringify(GUIDED_TUTORIAL_STEPS).includes('探索否定'), false);
+  assert.match(GUIDED_TUTORIAL_STEPS[3].description, /转为工作项/);
+  assert.match(GUIDED_TUTORIAL_STEPS[3].descriptionEn, /convert/i);
 });
 
 test('tutorial store lifecycle is read-only, steps across all 4 landmarks, and never persists a project', async () => {

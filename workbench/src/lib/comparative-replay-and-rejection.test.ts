@@ -627,6 +627,12 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
     assert.equal(out.htmlDrawerCompleted.includes('转为工作项'), false);
 
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-section'), true);
+    assert.equal(out.htmlDrawerRejected.includes('data-drawer-markdown-response'), true);
+    assert.ok(
+      out.htmlDrawerRejected.indexOf('data-drawer-rejected-section')
+        < out.htmlDrawerRejected.indexOf('data-drawer-markdown-response'),
+      'RejectedExplorationDrawerSection must appear at the top of the Thought Node detail drawer BEFORE the answer body',
+    );
     assert.equal(out.htmlDrawerRejected.includes('已排除分支'), true);
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-reason-input'), true);
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-reason-save'), true);
@@ -1122,4 +1128,127 @@ test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Ente
     init.readOnly = prevInitReadOnly;
     useWorkbench.setState({ locale: 'zh', readOnly: false, recordPresentation: false, tutorialActive: false, toasts: [] });
   }
+});
+
+test('store updateNodeRejectedExplorationReason & setNodeRejectedExploration return accurate boolean change flags and honor write guards', () => {
+  mountTestGraph({
+    nodes: [
+      {
+        id: 'seam-plain',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: '普通分支', response: '回答', dshTurnState: 'completed' },
+      },
+      {
+        id: 'seam-archived',
+        position: { x: 400, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '归档分支',
+          response: '回答',
+          dshTurnState: 'completed',
+          archived: true,
+          rejectedExploration: { rejectedAt: '2026-12-10T08:00:00.000Z', reason: '归档原说明' },
+        },
+      },
+    ],
+    edges: [],
+  });
+
+  const store = useWorkbench.getState();
+
+  // updateNodeRejectedExplorationReason on a non-rejected node MUST return false and NOT mark it rejected
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-plain', '不应误标'), false);
+  assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'seam-plain')?.data.rejectedExploration, undefined);
+
+  // setNodeRejectedExploration returns true on actual change, false on no-op
+  assert.equal(store.setNodeRejectedExploration('seam-plain', true, '初版原因'), true);
+  assert.equal(store.setNodeRejectedExploration('seam-plain', true, '  初版原因  '), false);
+
+  // updateNodeRejectedExplorationReason updates trimmed reason and returns true only when changed
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-plain', '  修订原因  '), true);
+  assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'seam-plain')?.data.rejectedExploration?.reason, '修订原因');
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-plain', '修订原因'), false);
+
+  // Blocked states return false without mutating
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-archived', '不得修改归档'), false);
+  useWorkbench.setState({ readOnly: true });
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-plain', '只读不得修改'), false);
+  assert.equal(store.setNodeRejectedExploration('seam-plain', false), false);
+  useWorkbench.setState({ readOnly: false });
+
+  // Clearing returns true once, false on repeat
+  assert.equal(store.setNodeRejectedExploration('seam-plain', false), true);
+  assert.equal(store.setNodeRejectedExploration('seam-plain', false), false);
+});
+
+test('toggleNodeRejectedExplorationWithUndo scopes undo toast to captured projectId and bindingEpoch', async () => {
+  const { toggleNodeRejectedExplorationWithUndo } = await import('../canvas/NodeContextMenu.tsx');
+
+  mountTestGraph({
+    nodes: [
+      {
+        id: 'shared-node-id',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: '项目 A 节点', response: '回答 A', dshTurnState: 'completed' },
+      },
+    ],
+    edges: [],
+  });
+  useWorkbench.setState({
+    projectId: 'proj-alpha',
+    bindingEpoch: 10,
+    locale: 'zh',
+    toasts: [],
+    tutorialActive: false,
+    readOnly: false,
+    recordPresentation: false,
+  });
+
+  // 1) Switching projectId invalidates stale undo toast so it never mutates the new project's node
+  const excludeA = toggleNodeRejectedExplorationWithUndo('shared-node-id', 'zh');
+  assert.deepEqual(excludeA, { changed: true, rejected: true });
+  const toastA = useWorkbench.getState().toasts[0]!;
+  assert.equal(toastA.undoable, true);
+
+  // Simulate switching to proj-beta that happens to contain a rejected node with the same id
+  useWorkbench.setState({
+    projectId: 'proj-beta',
+    bindingEpoch: 10,
+    nodes: useWorkbench.getState().nodes.map((n) => ({
+      ...n,
+      data: {
+        ...n.data,
+        rejectedExploration: { rejectedAt: '2026-12-12T10:00:00.000Z', reason: '项目 B 真实排雷记录' },
+      },
+    })),
+  });
+  useWorkbench.getState().triggerToastUndo(toastA.id);
+  assert.equal(
+    useWorkbench.getState().nodes.find((n) => n.id === 'shared-node-id')?.data.rejectedExploration?.reason,
+    '项目 B 真实排雷记录',
+    'stale undo toast from proj-alpha must NOT unmark a node after switching to proj-beta',
+  );
+
+  // 2) Incrementing bindingEpoch also invalidates stale undo toast on the same projectId
+  useWorkbench.setState({
+    projectId: 'proj-alpha',
+    bindingEpoch: 20,
+    toasts: [],
+    nodes: useWorkbench.getState().nodes.map((n) => {
+      const nextData = { ...n.data };
+      delete nextData.rejectedExploration;
+      return { ...n, data: nextData };
+    }),
+  });
+  const excludeEpoch20 = toggleNodeRejectedExplorationWithUndo('shared-node-id', 'zh');
+  assert.deepEqual(excludeEpoch20, { changed: true, rejected: true });
+  const toastEpoch20 = useWorkbench.getState().toasts[0]!;
+
+  useWorkbench.setState({ bindingEpoch: 21 });
+  useWorkbench.getState().triggerToastUndo(toastEpoch20.id);
+  assert.ok(
+    useWorkbench.getState().nodes.find((n) => n.id === 'shared-node-id')?.data.rejectedExploration,
+    'stale undo toast from bindingEpoch 20 must NOT mutate after bindingEpoch advances to 21',
+  );
+  useWorkbench.setState({ toasts: [] });
 });

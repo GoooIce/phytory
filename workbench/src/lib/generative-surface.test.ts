@@ -1048,3 +1048,272 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
   }
 });
 
+test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage presentationMode, and Canvas recordPresentation does NOT block read-only @StageAction/@CiteEntity in Session Mode', async () => {
+  const { WorkspaceReportStage } = await import('../session/WorkspaceReportStage.tsx');
+  const {
+    ReportStageBlocksSurface,
+    ReportStageCard,
+    dispatchReportStageSurfaceIntent,
+  } = await import('../session/ReportStageCard.tsx');
+  const { SessionChatPane, applySessionChatGenerativeIntent } = await import('../session/SessionChatPane.tsx');
+  const { buildComposedReportArtifactCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+  const { stageWorkspaceKey, useSessionStageStore } = await import('./session-stage-store.ts');
+  const { getSessionComposerDraft, setSessionComposerDraft } = await import('./session-draft-store.ts');
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { workbenchPanelCoordinator } = await import('./workbench-panel-coordinator.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const prevState = useWorkbench.getState();
+  const wsId = 'ws-stage-pres-and-ro';
+  const sessionId = 'sess-stage-pres-and-ro';
+
+  const code = [
+    '$tab = "a"',
+    'bLocal = ActionButton("本地切换", @Set($tab, "b"), "neutral")',
+    'bStage = ActionButton("切到聚焦视图", @StageAction("focus_report", { reportId: "grid-card-1" }), "neutral")',
+    'bCite = ActionButton("引用样本", @CiteEntity("sample", "S-101", "样本 S-101"), "neutral")',
+    'bPrefill = ActionButton("追问预填", @PrefillFollowup("/wayfinder 核对样本 S-101"), "primary")',
+    'root = Stack([bLocal, bStage, bCite, bPrefill])',
+  ].join('\n');
+
+  const card = buildComposedReportArtifactCard(
+    {
+      id: 'grid-card-1',
+      title: '网格演示门禁测试卡',
+      blocks: [{ id: 'g1', kind: 'generative_layout', title: '操作区', payload: { code } }],
+    },
+    { sessionId },
+  );
+  assert.ok(card);
+
+  const chatMd = `结论：\n\n\`\`\`phytory-ui\n${code}\n\`\`\``;
+  const logText = [
+    JSON.stringify({ type: 'session/meta', seq: 1, data: { sessionId, workspaceId: wsId } }),
+    JSON.stringify({ type: 'user/message', seq: 2, data: { id: 'u1', content: [{ type: 'text', text: '展示候选' }] } }),
+    JSON.stringify({ type: 'assistant/message', seq: 3, data: { message: { id: 'a1', content: [{ type: 'text', text: chatMd }] } } }),
+  ].join('\n');
+
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      tutorialActive: false,
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessionId,
+    });
+    useSessionStageStore.getState().reset();
+    useSessionStageStore.getState().seedCards(wsId, [card]);
+    useSessionStageStore.getState().seedStageState(wsId, { loadedOnce: true });
+    useSessionStageStore.getState().focusReport(wsId, null);
+    setSessionComposerDraft(wsId, sessionId, '');
+    sessionTurnRegistry.reset();
+    sessionTurnRegistry.seedSessionSnapshot(sessionId, {
+      workspaceId: wsId,
+      logText,
+      ingestStageEvents: false,
+    });
+
+    // 1. ReportStageCard directly in presentationMode disables @PrefillFollowup while keeping local @Set enabled
+    const cardPresHtml = await renderWithLiveStores(
+      React.createElement(ReportStageCard, {
+        card,
+        pinned: false,
+        cited: false,
+        presentationMode: true,
+        workspaceId: wsId,
+        locale: 'zh',
+        onFocus: () => {},
+        onCite: () => {},
+        onTogglePin: () => {},
+        onRefresh: () => {},
+        onSendToCanvas: () => {},
+      }),
+    );
+    assert.match(
+      cardPresHtml,
+      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
+      'ReportStageCard in presentationMode must disable @PrefillFollowup',
+    );
+    assert.match(
+      cardPresHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">本地切换<\/button>/,
+      'ReportStageCard in presentationMode must keep local @Set enabled',
+    );
+
+    // 2. WorkspaceReportStage grid view in Stage Presentation Mode passes presentationMode down to grid cards
+    workbenchPanelCoordinator.enterStagePresentation(wsId, { reportId: null, notice: '演示中' });
+    useSessionStageStore.getState().focusReport(wsId, null);
+    const stageGridPresHtml = await renderWithLiveStores(
+      React.createElement(WorkspaceReportStage, {
+        workspaceId: wsId,
+        locale: 'zh',
+        canSendToCanvas: true,
+        onBindWorkspace: () => {},
+        onSendReportToCanvas: () => {},
+        onEnterCanvasMode: () => {},
+      }),
+    );
+    assert.match(stageGridPresHtml, /data-stage-presentation="on"/);
+    assert.match(stageGridPresHtml, /data-report-stage-grid=""/);
+    assert.match(
+      stageGridPresHtml,
+      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
+      'WorkspaceReportStage grid view in presentationMode must disable @PrefillFollowup on grid ReportStageCards',
+    );
+    workbenchPanelCoordinator.exitPresentation();
+
+    // 3. Canvas-only recordPresentation=true does NOT break read-only @StageAction / @CiteEntity in Session Mode,
+    //    while still disabling & blocking @PrefillFollowup!
+    useWorkbench.setState({
+      readOnly: false,
+      recordPresentation: true,
+      switchingProject: false,
+      projectRecovery: null,
+      tutorialActive: false,
+    });
+
+    const stageRecPresHtml = await renderWithLiveStores(
+      React.createElement(ReportStageBlocksSurface, {
+        cardId: card.id,
+        blocks: card.blocks ?? [],
+        workspaceId: wsId,
+        locale: 'zh',
+      }),
+    );
+    assert.match(
+      stageRecPresHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切到聚焦视图<\/button>/,
+      'Canvas recordPresentation must NOT disable read-only @StageAction in ReportStageBlocksSurface',
+    );
+    assert.match(
+      stageRecPresHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">引用样本<\/button>/,
+      'Canvas recordPresentation must NOT disable read-only @CiteEntity in ReportStageBlocksSurface',
+    );
+    assert.match(
+      stageRecPresHtml,
+      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
+      'recordPresentation must still disable @PrefillFollowup in ReportStageBlocksSurface',
+    );
+
+    const chatRecPresHtml = await renderWithLiveStores(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.match(
+      chatRecPresHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切到聚焦视图<\/button>/,
+      'Canvas recordPresentation must NOT disable read-only @StageAction in SessionChatPane',
+    );
+    assert.match(
+      chatRecPresHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">引用样本<\/button>/,
+      'Canvas recordPresentation must NOT disable read-only @CiteEntity in SessionChatPane',
+    );
+    assert.match(
+      chatRecPresHtml,
+      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">追问预填<\/button>/,
+      'recordPresentation must still disable @PrefillFollowup in SessionChatPane',
+    );
+
+    // Dispatchers: @StageAction & @CiteEntity succeed under recordPresentation=true; @PrefillFollowup is blocked
+    const stageActionRes = dispatchReportStageSurfaceIntent(
+      { type: 'stage_action', actionName: 'focus_report', params: { reportId: card.id } },
+      { cardId: card.id, workspaceId: wsId, readOnly: false },
+    );
+    assert.equal(stageActionRes, 'applied');
+    assert.equal(
+      useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(wsId)]?.focusedReportId,
+      card.id,
+    );
+
+    const citeRes = dispatchReportStageSurfaceIntent(
+      { type: 'cite_entity', entity: { key: 'sample', value: 'S-101', label: '样本 S-101' } },
+      { cardId: card.id, workspaceId: wsId, readOnly: false },
+    );
+    assert.equal(citeRes, 'applied');
+    assert.ok(
+      useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(wsId)]?.citedReports.some(
+        (c) => c.reportId === `${card.id}:entity:sample:S-101`,
+      ),
+    );
+
+    const chatCiteRes = applySessionChatGenerativeIntent(
+      { type: 'cite_entity', entity: { key: 'sample', value: 'S-202', label: '样本 S-202' } },
+      { workspaceId: wsId, sessionId, writeBlocked: true },
+    );
+    assert.equal(chatCiteRes, 'applied');
+    assert.ok(
+      useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(wsId)]?.citedReports.some(
+        (c) => c.reportId === 'chat:entity:sample:S-202',
+      ),
+    );
+
+    const blockedStagePrefill = dispatchReportStageSurfaceIntent(
+      { type: 'prefill_followup', prompt: '/wayfinder 不得写入' },
+      { cardId: card.id, workspaceId: wsId, readOnly: false },
+    );
+    assert.equal(blockedStagePrefill, 'blocked');
+    assert.equal(
+      useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(wsId)]?.composerPrefillDraft ?? null,
+      null,
+    );
+
+    const blockedChatPrefill = applySessionChatGenerativeIntent(
+      { type: 'prefill_followup', prompt: '/wayfinder 不得写入' },
+      { workspaceId: wsId, sessionId, writeBlocked: false },
+    );
+    assert.equal(blockedChatPrefill, 'blocked');
+    assert.equal(getSessionComposerDraft(wsId, sessionId), '');
+
+    // 4. Global readOnly / switchingProject / projectRecovery / tutorialActive strictly block ALL external intents
+    for (const [label, patch] of [
+      ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, projectRecovery: null, tutorialActive: false }],
+      ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, projectRecovery: null, tutorialActive: false }],
+      ['projectRecovery', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: 'missing' as const, tutorialActive: false }],
+      ['tutorialActive', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: null, tutorialActive: true }],
+    ] as const) {
+      useWorkbench.setState(patch);
+      assert.equal(
+        dispatchReportStageSurfaceIntent(
+          { type: 'prefill_followup', prompt: '/grill-me blocked' },
+          { cardId: card.id, workspaceId: wsId, readOnly: false },
+        ),
+        'blocked',
+        `expected prefill_followup blocked under ${label}`,
+      );
+      assert.equal(
+        applySessionChatGenerativeIntent(
+          { type: 'stage_action', actionName: 'focus_report', params: { reportId: card.id } },
+          { workspaceId: wsId, sessionId, writeBlocked: false },
+        ),
+        'blocked',
+        `expected stage_action blocked under ${label}`,
+      );
+    }
+  } finally {
+    workbenchPanelCoordinator.exitPresentation();
+    sessionTurnRegistry.reset();
+    useSessionStageStore.getState().reset();
+    setSessionComposerDraft(wsId, sessionId, '');
+    useWorkbench.setState({
+      ready: prevState.ready,
+      readOnly: prevState.readOnly,
+      recordPresentation: prevState.recordPresentation,
+      switchingProject: prevState.switchingProject,
+      projectRecovery: prevState.projectRecovery,
+      tutorialActive: prevState.tutorialActive,
+      sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
+      sessionModeSessionId: prevState.sessionModeSessionId,
+    });
+  }
+});
+

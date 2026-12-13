@@ -25,7 +25,6 @@ import {
 import {
   openBranchDraft,
   openComparativeReplayDraft,
-  setNodeRejectedExploration,
 } from '../lib/canvas-draft-store.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
@@ -60,13 +59,18 @@ export function toggleNodeRejectedExplorationWithUndo(
   nodeId: string,
   locale: 'zh' | 'en' = useWorkbench.getState().locale,
 ): { changed: boolean; rejected: boolean } {
-  const beforeNode = useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId);
+  const beforeState = useWorkbench.getState();
+  const beforeNode = beforeState.nodes.find((candidate) => candidate.id === nodeId);
   if (!beforeNode) return { changed: false, rejected: false };
   const wasRejected = Boolean(beforeNode.data.rejectedExploration);
   const nextRejected = !wasRejected;
-  const afterState = setNodeRejectedExploration(nodeId, nextRejected);
-  const isNowRejected = Boolean(afterState);
-  if (isNowRejected === wasRejected) {
+  const capturedProjectId = beforeState.projectId ?? null;
+  const capturedBindingEpoch = beforeState.bindingEpoch;
+  const changed = useWorkbench.getState().setNodeRejectedExploration(nodeId, nextRejected);
+  const isNowRejected = Boolean(
+    useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId)?.data.rejectedExploration,
+  );
+  if (!changed) {
     return { changed: false, rejected: isNowRejected };
   }
   const copy = getCanvasCopy(locale).contextMenu;
@@ -75,7 +79,14 @@ export function toggleNodeRejectedExplorationWithUndo(
       undoable: true,
       actionLabel: copy.toastUndo,
       onUndo: () => {
-        setNodeRejectedExploration(nodeId, false);
+        const live = useWorkbench.getState();
+        if (
+          (live.projectId ?? null) !== capturedProjectId
+          || live.bindingEpoch !== capturedBindingEpoch
+        ) {
+          return;
+        }
+        live.setNodeRejectedExploration(nodeId, false);
       },
     });
   } else {

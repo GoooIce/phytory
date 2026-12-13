@@ -36,14 +36,18 @@ import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
-  useSessionStageStore,
   type PackStageActionEnvelope,
   type SelectedVariableRef,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
-import { canWriteGraph, useWorkbench } from '../store.ts';
+import { useWorkbench } from '../store.ts';
+import {
+  dispatchSessionSurfaceIntent,
+  isSessionPrefillBlocked,
+  isSessionReadOnlyLocked,
+} from './session-surface-intent.ts';
 import {
   StageKpiStripBlockView,
   StageRankedCandidatesBlockView,
@@ -72,6 +76,7 @@ interface StageSurfaceContextValue {
   focused: boolean;
   locale: WorkbenchLocale;
   readOnly: boolean;
+  canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   selectedRows: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
   packAction?: PackStageActionEnvelope | null;
@@ -653,6 +658,7 @@ function StageBlockSurfaceSlot({
           source={{ kind: 'phytory-ui', code, isStreaming: false }}
           locale={surfaceCtx.locale}
           readOnly={surfaceCtx.readOnly}
+          canDispatchIntent={surfaceCtx.canDispatchIntent}
           onIntent={surfaceCtx.onSurfaceIntent}
           fallback={() => (
             <div className="wb-report-block-fallback" data-report-block-fallback="generative_layout" role="status">
@@ -716,44 +722,16 @@ export function dispatchReportStageSurfaceIntent(
     onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
   },
 ): 'blocked' | 'delegated' | 'applied' {
-  if (options.readOnly || !canWriteGraph(useWorkbench.getState(), 'graph-edit').ok) {
-    return 'blocked';
-  }
-  if (options.onSurfaceIntent) {
-    options.onSurfaceIntent(intent);
-    return 'delegated';
-  }
-  const targetWsId = options.workspaceId ?? options.fallbackWorkspaceId ?? null;
-  const store = useSessionStageStore.getState();
-  if (intent.type === 'stage_action') {
-    void store.applyStageAction(targetWsId, {
-      action: intent.actionName,
-      ...intent.params,
-    });
-    return 'applied';
-  }
-  if (intent.type === 'cite_entity') {
-    if (options.onCiteEntity) {
-      options.onCiteEntity({
-        reportId: `${options.cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
-        title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-        snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-      });
-    } else {
-      store.citeReport(targetWsId, {
-        reportId: `${options.cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
-        title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-        snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-      });
-    }
-    return 'applied';
-  }
-  if (intent.type === 'prefill_followup') {
-    store.setComposerPrefillDraft(targetWsId, {
-      text: intent.prompt,
-    });
-  }
-  return 'applied';
+  const result = dispatchSessionSurfaceIntent(intent, {
+    workspaceId: options.workspaceId,
+    fallbackWorkspaceId: options.fallbackWorkspaceId,
+    citationSourceId: options.cardId,
+    readOnly: options.readOnly,
+    onCiteEntity: options.onCiteEntity,
+    onSurfaceIntent: options.onSurfaceIntent,
+    prefillTarget: { mode: 'stage-queue' },
+  });
+  return result === 'queued_prefill' ? 'applied' : result;
 }
 
 /**
@@ -805,8 +783,17 @@ export function ReportStageBlocksSurface({
   onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }) {
   const activeWsId = useWorkbench((state) => state.sessionModeWorkspaceId);
-  const storeWriteBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
-  const effectiveReadOnly = Boolean(readOnly || storeWriteBlocked);
+  const storePrefillBlocked = useWorkbench((state) => isSessionPrefillBlocked(state));
+  const storeReadOnlyBlocked = useWorkbench((state) => isSessionReadOnlyLocked(state));
+  const callerReadOnly = Boolean(readOnly);
+  const effectiveReadOnly = Boolean(callerReadOnly || storePrefillBlocked);
+  const readOnlyIntentBlocked = Boolean(callerReadOnly || storeReadOnlyBlocked);
+
+  const canDispatchStageIntent = useCallback(
+    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) =>
+      intent.type === 'prefill_followup' ? !effectiveReadOnly : !readOnlyIntentBlocked,
+    [effectiveReadOnly, readOnlyIntentBlocked],
+  );
 
   const handleSurfaceIntent = useCallback(
     (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => {
@@ -814,12 +801,12 @@ export function ReportStageBlocksSurface({
         cardId,
         workspaceId,
         fallbackWorkspaceId: activeWsId,
-        readOnly: effectiveReadOnly,
+        readOnly: callerReadOnly,
         onCiteEntity,
         onSurfaceIntent,
       });
     },
-    [activeWsId, cardId, effectiveReadOnly, onCiteEntity, onSurfaceIntent, workspaceId],
+    [activeWsId, callerReadOnly, cardId, onCiteEntity, onSurfaceIntent, workspaceId],
   );
 
   const structuredSource = useMemo(
@@ -849,6 +836,7 @@ export function ReportStageBlocksSurface({
       focused,
       locale,
       readOnly: effectiveReadOnly,
+      canDispatchIntent: canDispatchStageIntent,
       selectedRows,
       onToggleRow,
       packAction,
@@ -869,6 +857,7 @@ export function ReportStageBlocksSurface({
       focused,
       locale,
       effectiveReadOnly,
+      canDispatchStageIntent,
       selectedRows,
       onToggleRow,
       packAction,
@@ -969,6 +958,7 @@ export interface ReportStageCardProps {
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
   workspaceId?: string | null;
+  presentationMode?: boolean;
   locale: WorkbenchLocale;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
@@ -1015,6 +1005,7 @@ export function ReportStageCard({
   onQueryVariableDictionary,
   entityKeyHint = null,
   workspaceId = null,
+  presentationMode = false,
   locale,
   onFocus,
   onCite,
@@ -1060,7 +1051,7 @@ export function ReportStageCard({
       focusedEntity,
       excludeSemanticMissing: effectiveCardExcludeMissing,
       compact: true,
-      presentationMode: false,
+      presentationMode,
       workspaceId,
       packId: card.packId,
       isolatedPanelUrl: card.isolatedPanelUrl,
@@ -1073,6 +1064,7 @@ export function ReportStageCard({
       resolvedCardSharedFilters,
       focusedEntity,
       effectiveCardExcludeMissing,
+      presentationMode,
       workspaceId,
     ],
   );
@@ -1183,6 +1175,7 @@ export function ReportStageCard({
             stageAction={packAction}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact
+            presentationMode={presentationMode}
           />
         ) : hasContent ? (
           <ReportStageBlocksSurface
@@ -1190,6 +1183,7 @@ export function ReportStageCard({
             blocks={blocks}
             focused={false}
             locale={locale}
+            readOnly={presentationMode}
             workspaceId={workspaceId}
             packAction={packAction}
             focusedEntity={focusedEntity}

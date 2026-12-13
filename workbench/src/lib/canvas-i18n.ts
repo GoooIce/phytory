@@ -872,6 +872,23 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       premiseDriftNote: en
         ? 'Non-blocking notice · original snapshot remains readable'
         : '非阻断提醒 · 原快照仍可阅读或追问',
+      premiseDriftReasonLabel: (code: string, fallback: string) => {
+        if (!en) return fallback;
+        switch (code) {
+          case 'source-file-updated':
+            return 'Reference source content updated';
+          case 'source-columns-stale':
+            return 'Selected table columns became stale';
+          case 'upstream-replayed':
+            return 'Upstream node has a comparative replay';
+          case 'upstream-archived':
+            return 'Upstream node was archived';
+          case 'upstream-rejected':
+            return 'Upstream branch was excluded';
+          default:
+            return fallback;
+        }
+      },
       directUpstream: en ? 'Direct upstream' : '直接上游',
       transitiveHops: (hops: number) => (en ? `Propagated · ${hops} hops` : `传递 · ${hops} 跳`),
       jumpSource: en ? 'Locate source' : '定位源头',
