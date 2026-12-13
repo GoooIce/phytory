@@ -353,6 +353,11 @@ test('ActiveDrawerNodeContext exposes activeDrawerNodeId and CanvasRoute wires s
   assert.match(canvasRouteSrc, /activeDrawerNodeId=\{drawerOpen/);
   assert.match(canvasRouteSrc, /pinned=\{drawerPinned\}/);
   assert.match(canvasRouteSrc, /onTogglePin=/);
+  assert.match(
+    canvasRouteSrc,
+    /if\s*\(\s*sourceReader\s*!==\s*null\s*&&\s*drawerState\s*!==\s*null\s*\)\s*\{[\s\S]*?setDrawerPinned\(false\)[\s\S]*?setDrawerState\(null\)/,
+    'Source Reader opening must reset drawerPinned along with drawerState',
+  );
 });
 
 test('CanvasRightDrawer displays node identity, Pin toggle, Fullscreen bridge, hides expand on overlay, and removes host chat footer (zh/en)', async () => {
@@ -617,12 +622,55 @@ test('ThoughtNodeCard, WorkItemNodeCard, and CanvasComposedViewCard highlight ac
     assert.doesNotMatch(composedIdle, /is-inspecting/);
     assert.match(composedIdle, /data-card-open-drawer="c-inspect"[^>]*>详情</);
 
-    // Source-level verification of wb-open-card-fullscreen listener + fullscreen headerActions across the 3 fullscreen-capable cards
+    // Non-file ContentNodeCard (note/link) and FrameNodeCard show inspecting ring + 查看中 / Viewing header pill; file cards do not
+    const { ContentNodeCard } = await import('../canvas/nodes/ContentNodeCard.tsx');
+    const { FrameNodeCard } = await import('../canvas/nodes/FrameNodeCard.tsx');
+    const noteNode = makeNode('n-inspect', { kind: 'note', question: '实验便签' });
+    const fileNode = makeNode('f-inspect', { kind: 'file', question: 'paper.pdf', attachmentNames: ['paper.pdf'] });
+    const frameNode = makeNode('fr-inspect', { kind: 'frame', question: '探索区域' });
+
+    const noteActiveZh = wrap('n-inspect', React.createElement(ContentNodeCard, { id: 'n-inspect', data: noteNode.data as never, selected: false } as never));
+    const noteIdleZh = wrap(null, React.createElement(ContentNodeCard, { id: 'n-inspect', data: noteNode.data as never, selected: false } as never));
+    assert.match(noteActiveZh, /is-inspecting/);
+    assert.match(noteActiveZh, /data-card-inspecting-badge=""[^>]*>查看中</);
+    assert.doesNotMatch(noteIdleZh, /data-card-inspecting-badge/);
+
+    const fileActiveZh = wrap('f-inspect', React.createElement(ContentNodeCard, { id: 'f-inspect', data: fileNode.data as never, selected: false } as never));
+    assert.doesNotMatch(fileActiveZh, /data-card-inspecting-badge/);
+
+    const frameActiveZh = wrap('fr-inspect', React.createElement(FrameNodeCard, { id: 'fr-inspect', data: frameNode.data as never, selected: false } as never));
+    const frameIdleZh = wrap(null, React.createElement(FrameNodeCard, { id: 'fr-inspect', data: frameNode.data as never, selected: false } as never));
+    assert.match(frameActiveZh, /wb-frame[^"]*is-inspecting/);
+    assert.match(frameActiveZh, /data-card-inspecting-badge=""[^>]*>查看中</);
+    assert.doesNotMatch(frameIdleZh, /is-inspecting/);
+    assert.doesNotMatch(frameIdleZh, /data-card-inspecting-badge/);
+
+    // EN parity for ContentNodeCard & FrameNodeCard inspecting badge
+    syncWorkbenchSsrState({
+      ready: true,
+      source: 'project',
+      projectId: 'p-inspect',
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      locale: 'en',
+      nodes: [thought, workItem, composed, noteNode, fileNode, frameNode],
+      edges: [],
+    });
+    const noteActiveEn = wrap('n-inspect', React.createElement(ContentNodeCard, { id: 'n-inspect', data: noteNode.data as never, selected: false } as never));
+    const frameActiveEn = wrap('fr-inspect', React.createElement(FrameNodeCard, { id: 'fr-inspect', data: frameNode.data as never, selected: false } as never));
+    assert.match(noteActiveEn, /data-card-inspecting-badge=""[^>]*>Viewing</);
+    assert.match(frameActiveEn, /data-card-inspecting-badge=""[^>]*>Viewing</);
+
+    // Source-level verification of shared useCardFullscreenBridge + fullscreen headerActions across the 3 fullscreen-capable cards
+    const modalSrc = readFileSync(resolve(import.meta.dirname, '../canvas/CardFullscreenModal.tsx'), 'utf8');
     const thoughtSrc = readFileSync(resolve(import.meta.dirname, '../canvas/nodes/ThoughtNodeCard.tsx'), 'utf8');
     const contentSrc = readFileSync(resolve(import.meta.dirname, '../canvas/nodes/ContentNodeCard.tsx'), 'utf8');
     const composedSrc = readFileSync(resolve(import.meta.dirname, '../canvas/CanvasComposedViewCard.tsx'), 'utf8');
+    assert.match(modalSrc, /export function useCardFullscreenBridge/, 'CardFullscreenModal must export shared useCardFullscreenBridge');
+    assert.match(modalSrc, /OPEN_CARD_FULLSCREEN_EVENT/, 'useCardFullscreenBridge must listen for wb-open-card-fullscreen');
     for (const [label, src] of [['ThoughtNodeCard', thoughtSrc], ['ContentNodeCard', contentSrc], ['CanvasComposedViewCard', composedSrc]] as const) {
-      assert.match(src, /OPEN_CARD_FULLSCREEN_EVENT/, `${label} must listen for wb-open-card-fullscreen`);
+      assert.match(src, /useCardFullscreenBridge\(/, `${label} must use shared useCardFullscreenBridge`);
       assert.match(src, /data-fullscreen-open-drawer=""/, `${label} fullscreen modal must offer 返回详情`);
     }
     assert.match(thoughtSrc, /data-fullscreen-copy-response=""/, 'ThoughtNodeCard fullscreen modal must offer 复制回答');
@@ -641,6 +689,8 @@ test('workbench.css defines drawer identity header, card is-inspecting ring, ful
   assert.match(css, /\.wb-drawer-head-title\s*\{[^}]*truncate/);
   assert.match(css, /\.wb-right-drawer-actions\s*\{/);
   assert.match(css, /\.wb-node\.is-inspecting\s*\{[^}]*border-botanical/);
+  assert.match(css, /\.wb-frame\.is-inspecting\s*\{[^}]*border-botanical/);
+  assert.match(css, /\.wb-card-inspecting-badge\s*\{/);
   assert.match(css, /\.wb-card-fullscreen-actions\s*\{/);
   assert.match(css, /\.wb-markdown-view\s+\.wb-md-table-wrap\s*\{[^}]*overflow-x-auto/);
   assert.match(css, /\.wb-markdown-view\s+th\s*\{[^}]*whitespace-nowrap/);

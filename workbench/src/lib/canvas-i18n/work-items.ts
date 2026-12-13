@@ -399,7 +399,7 @@ export function getWorkItemCardCopy(locale: WorkbenchLocale = 'zh') {
       notifyUnclaimed: (id: string) => (en ? `Released claim on ${id}` : `已释放 ${id} 的认领归属`),
     },
     drawerEditor: {
-      heading: en ? 'Work-item details' : '工作项详情与操作',
+      heading: en ? 'Work-item editing & actions' : '工作项编辑与操作',
       bodyHeading: en ? 'Details' : '工作项正文',
       emptyBody: en ? 'No body content recorded yet.' : '暂无正文内容。',
       linkedArtifactsHeading: en ? 'Linked artifacts' : '关联产物',

@@ -684,6 +684,7 @@ function CanvasSurface() {
   // Keep right drawer and Source Reader drawer strictly single-instance.
   useEffect(() => {
     if (sourceReader !== null && drawerState !== null) {
+      setDrawerPinned(false);
       setDrawerState(null);
     }
   }, [sourceReader, drawerState]);

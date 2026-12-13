@@ -7,6 +7,7 @@ import { useWorkbench } from '../../store.ts';
 import { isImeComposing } from '../../lib/a11y.ts';
 import { getCanvasCopy, localizeFrameColorLabel } from '../../lib/canvas-i18n.ts';
 import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
+import { useIsActiveDrawerNode } from '../CanvasSemanticContexts.tsx';
 import { Icon } from '../icons.tsx';
 import { FRAME_COLORS, frameColorClass } from '../node-meta.ts';
 import type { WorkbenchCardProps } from '../types.ts';
@@ -29,6 +30,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.question);
   const [specQuizOpen, setSpecQuizOpen] = useState(false);
+  const isInspecting = useIsActiveDrawerNode(id);
 
   const syntheticNode = useMemo<WorkbenchNode>(() => ({
     id,
@@ -99,6 +101,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
         frameColorClass(data.frameColor),
         `wb-frame--${tier}`,
         region ? `wb-frame--region wb-frame--region-${region.kind}` : '',
+        isInspecting ? 'is-inspecting' : '',
         selected ? 'is-selected' : '',
       ].filter(Boolean).join(' ')}
       data-workbench-node-id={id}
@@ -187,6 +190,11 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <span className="wb-frame-title-text">{frameTitle}</span>
           </span>
         )}
+        {isInspecting ? (
+          <span className="wb-card-inspecting-badge" data-card-inspecting-badge="">
+            {copy.viewing}
+          </span>
+        ) : null}
         {tier === 'work' && canMutate ? (
           <button
             type="button"

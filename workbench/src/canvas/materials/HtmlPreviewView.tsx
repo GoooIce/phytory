@@ -33,7 +33,7 @@ import type {
   SourceHighlightTarget,
 } from '../../lib/materials/types.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
-import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { resolveDegradationRecoveryProps, SourceDegradationCard } from './SourceDegradationCard.tsx';
 import { canWriteGraph, useWorkbench } from '../../store.ts';
 
 const MAX_READER_HTML_BYTES = 512 * 1024;
@@ -451,8 +451,14 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
     setSelectionCapture({ text, anchor });
   };
 
-  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
-  const canOpenBrowser = canOpenSystemApp && Boolean((workspaceId && desc.hasWorkspacePath) || desc.handleId);
+  const degradationRecovery = resolveDegradationRecoveryProps({
+    readOnly,
+    workspaceId,
+    hasWorkspacePath: desc.hasWorkspacePath,
+    readerContext,
+    entry,
+  });
+  const canOpenBrowser = degradationRecovery.canOpenSystemApp && Boolean((workspaceId && desc.hasWorkspacePath) || desc.handleId);
 
   if (loadFailure && rawSource === null) {
     return (
@@ -463,9 +469,8 @@ export function HtmlPreviewView(props: MaterialPreviewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={canOpenSystemApp ? () => readerContext?.onOpenSystemApp?.(entry) : undefined}
+        {...degradationRecovery}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );

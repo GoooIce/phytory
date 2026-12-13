@@ -1064,12 +1064,114 @@ test('F4: CardInteractiveSurface caps option_matrix and action_checklist at 4 it
           onUpdateLocalState: noop,
         }));
 
+        // EN parity & title dedup for CardFollowupChoicesView + CardCalloutBlockView
+        const enFollowupCalloutAnswer = [
+          'Pick the cohort constraint you want to prioritize next:',
+          '',
+          '- Focus on longitudinal cohort',
+          '- Focus on cross-sectional cohort',
+          '',
+          '> Check sample size before fitting mixed effects models.',
+        ].join('\\n');
+        const enSliced = sliceMarkdownForCardView(enFollowupCalloutAnswer);
+        const syntheticFollowup = {
+          id: 'blk-followup-en',
+          rawKind: 'followup_prompt' as const,
+          compatibleWidgets: ['followup_choices' as const],
+          title: '',
+          anchorId: 'anc-followup-en',
+          anchorMatch: { blockIndex: 0 },
+          data: {
+            choices: [
+              { key: 'c1', label: 'Longitudinal cohort', draftPrompt: 'Analyze longitudinal cohort' },
+              { key: 'c2', label: 'Cross-sectional cohort', draftPrompt: 'Analyze cross-sectional cohort' },
+            ],
+          },
+        };
+        const syntheticFollowupDupTitle = {
+          ...syntheticFollowup,
+          id: 'blk-followup-dup',
+          title: 'Pick the cohort constraint you want to prioritize next',
+        };
+        const syntheticCallout = {
+          id: 'blk-callout-en',
+          rawKind: 'callout' as const,
+          compatibleWidgets: ['callout' as const],
+          title: '',
+          anchorId: 'anc-callout-en',
+          anchorMatch: { blockIndex: 1 },
+          data: {
+            title: '',
+            summary: 'Check sample size first',
+            body: 'Check sample size before fitting mixed effects models.',
+          },
+        };
+        const enCustomSliced = {
+          ...enSliced,
+          leadText: 'Pick the cohort constraint you want to prioritize next:',
+          blocks: [syntheticFollowup, syntheticFollowupDupTitle, syntheticCallout],
+        };
+        const htmlFollowupEn = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-followup-en',
+          locale: 'en',
+          sliced: enCustomSliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: enCustomSliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: syntheticFollowup.id, widgetKind: 'followup_choices' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+        const htmlFollowupDup = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-followup-dup',
+          locale: 'en',
+          sliced: enCustomSliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: enCustomSliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: syntheticFollowupDupTitle.id, widgetKind: 'followup_choices' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+        const htmlCalloutEn = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-callout-en',
+          locale: 'en',
+          sliced: enCustomSliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: enCustomSliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: syntheticCallout.id, widgetKind: 'callout' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
         return {
           maxVisible: CARD_VIEW_MAX_VISIBLE_ITEMS,
           htmlTableZh,
           htmlTableEn,
           htmlChecklistPrimary,
           htmlDupChecklist,
+          htmlFollowupEn,
+          htmlFollowupDup,
+          htmlCalloutEn,
           tableBlockId: tableBlock.id,
           tableAnchorId: tableBlock.anchorId,
           checklistBlockId: checklistBlock.id,
@@ -1122,6 +1224,20 @@ test('F4: CardInteractiveSurface caps option_matrix and action_checklist at 4 it
     const htmlDupChecklist = String(res.htmlDupChecklist);
     assert.equal(htmlDupChecklist.includes('wb-card-block-title'), false, 'checklist block title duplicating leadText must be omitted');
     assert.match(htmlDupChecklist, /还有 1 项 · 查看完整内容/);
+
+    // 3b. CardFollowupChoicesView & CardCalloutBlockView EN parity + followup title dedup
+    const htmlFollowupEn = String(res.htmlFollowupEn);
+    assert.match(htmlFollowupEn, /Clarify premises/);
+    assert.doesNotMatch(htmlFollowupEn, /[\u4e00-\u9fff]/, 'EN CardFollowupChoicesView must not leak Chinese');
+
+    const htmlFollowupDup = String(res.htmlFollowupDup);
+    assert.equal(htmlFollowupDup.includes('wb-card-block-title'), false, 'followup block title duplicating leadText must be omitted');
+    assert.doesNotMatch(htmlFollowupDup, /[\u4e00-\u9fff]/, 'EN deduped CardFollowupChoicesView must not leak Chinese');
+
+    const htmlCalloutEn = String(res.htmlCalloutEn);
+    assert.match(htmlCalloutEn, /Caveat/);
+    assert.match(htmlCalloutEn, /Locate section in drawer/);
+    assert.doesNotMatch(htmlCalloutEn, /[\u4e00-\u9fff]/, 'EN CardCalloutBlockView must not leak Chinese');
 
     // 4. CSS WCAG 2.2 SC 2.5.8 target size: .wb-card-view-mode-btn min-height >= 24px
     const css = readFileSync(resolve(LIB_DIR, '../styles/workbench.css'), 'utf8');

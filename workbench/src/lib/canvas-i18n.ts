@@ -517,6 +517,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       textExcerpt: en ? 'Text excerpt' : '段落摘录',
       read: en ? 'Read' : '阅读',
       reading: en ? 'Reading' : '阅读中',
+      viewing: en ? 'Viewing' : '查看中',
       readAria: (title: string) => (en ? `Read ${title}` : `阅读 ${title}`),
       ask: en ? 'Ask' : '提问',
       askChartTitle: en ? 'Start a linked question from this chart' : '基于此图表新建关联提问',
@@ -582,6 +583,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
     },
     frame: {
       untitled: en ? 'Untitled frame' : '未命名区域',
+      viewing: en ? 'Viewing' : '查看中',
       aria: (title: string) => (en ? `Frame: ${title}` : `区域：${title}`),
       regionEffort: en ? 'Wayfinder Map' : '探索地图',
       regionSpec: en ? 'Spec' : '规格',
@@ -908,7 +910,6 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       plainExplaining: en ? 'Explaining…' : '解释中…',
       handoff: en ? 'Create handoff' : '交接续跑',
       handoffBusy: en ? 'Creating…' : '生成中…',
-      openHostChat: en ? 'Open in host chat' : '在原生宿主对话打开',
       premiseDriftBadge: (n: number) => (en ? `Premise drift · ${n}` : `前提漂移 · ${n}`),
       premiseDriftNote: en
         ? 'Non-blocking notice · original snapshot remains readable'

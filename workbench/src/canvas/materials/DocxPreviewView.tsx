@@ -25,7 +25,7 @@ import type {
 } from '../../lib/materials/types.ts';
 import { sha256Hex } from '../../lib/materials/workspace-reference.ts';
 import { canWriteGraph, useWorkbench } from '../../store.ts';
-import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { resolveDegradationRecoveryProps, SourceDegradationCard } from './SourceDegradationCard.tsx';
 
 function renderDocxRuns(runs: readonly DocxInlineRun[], keyPrefix: string, fallbackText = ''): ReactNode {
   if (runs.length === 0) return fallbackText;
@@ -537,10 +537,13 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
     }
   };
 
-  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
-  const handleOpenSystemApp = canOpenSystemApp
-    ? () => readerContext?.onOpenSystemApp?.(entry)
-    : undefined;
+  const degradationRecovery = resolveDegradationRecoveryProps({
+    readOnly,
+    workspaceId,
+    hasWorkspacePath: desc.hasWorkspacePath,
+    readerContext,
+    entry,
+  });
 
   if (isLegacy) {
     return (
@@ -551,9 +554,8 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
         code="legacy-binary"
         legacyFormat="doc"
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={handleOpenSystemApp}
+        {...degradationRecovery}
       />
     );
   }
@@ -567,9 +569,8 @@ export function DocxPreviewView(props: MaterialPreviewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={handleOpenSystemApp}
+        {...degradationRecovery}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );

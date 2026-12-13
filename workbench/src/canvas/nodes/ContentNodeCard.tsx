@@ -19,7 +19,7 @@ import { KIND_LABEL } from '../node-meta.ts';
 import { OverviewCardShell, type OverviewAccentTone } from './OverviewCardShell.tsx';
 import { FIXED_CARD_WIDTH, overviewCardSummary } from '../../lib/canvas-card-layout.ts';
 import type { WorkbenchCardProps } from '../types.ts';
-import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
+import { CardFullscreenModal, useCardFullscreenBridge } from '../CardFullscreenModal.tsx';
 import { commitNoteEdit, readNoteVersion } from '../../lib/canvas-notes.ts';
 import { submitsBranchKey } from '../../lib/canvas-drafts.ts';
 import { openBranchDraft } from '../../lib/canvas-draft-store.ts';
@@ -33,7 +33,6 @@ import { formatByteSize, validateWorkspacePathDraft } from '../../lib/materials/
 import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
 import { useIsActiveDrawerNode, useNodeLineageState } from '../CanvasSemanticContexts.tsx';
 import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
-import { OPEN_CARD_FULLSCREEN_EVENT, type OpenCardFullscreenDetail } from '../../lib/drawer-shell-sync.ts';
 import {
   buildSourceHighlightFromExcerpt,
   formatSourceExcerptAnchorLabel,
@@ -186,19 +185,17 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || kind === null || kind === 'file') return undefined;
-    const onOpenFullscreen = (event: Event) => {
-      const detail = (event as CustomEvent<OpenCardFullscreenDetail>).detail;
-      if (detail?.nodeId !== id) return;
-      const rootNode = fullscreenBtnRef.current?.getRootNode() ?? cardRootRef.current?.getRootNode() ?? document;
-      setFullscreenRoot(rootNode instanceof ShadowRoot || rootNode instanceof Document ? rootNode : document);
-      fullscreenReturnFocusRef.current = detail.returnFocusEl ?? fullscreenBtnRef.current ?? cardRootRef.current;
+  useCardFullscreenBridge({
+    nodeId: id,
+    enabled: kind !== null && kind !== 'file',
+    triggerRef: fullscreenBtnRef,
+    cardRootRef,
+    returnFocusRef: fullscreenReturnFocusRef,
+    onOpen: (root) => {
+      setFullscreenRoot(root);
       setFullscreen(true);
-    };
-    window.addEventListener(OPEN_CARD_FULLSCREEN_EVENT, onOpenFullscreen);
-    return () => window.removeEventListener(OPEN_CARD_FULLSCREEN_EVENT, onOpenFullscreen);
-  }, [id, kind]);
+    },
+  });
 
   if (kind === null) return null;
 
@@ -948,6 +945,11 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               </div>
             ) : (
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} className="nodrag nopan">
+                {isInspecting ? (
+                  <span className="wb-card-inspecting-badge" data-card-inspecting-badge="">
+                    {copy.viewing}
+                  </span>
+                ) : null}
                 {isChartExcerpt && capabilities.canBranchFollowUp ? (
                   <button
                     type="button"

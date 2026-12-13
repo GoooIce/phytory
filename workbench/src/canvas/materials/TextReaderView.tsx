@@ -24,7 +24,7 @@ import {
   readLineRangeFromSelection,
   readShadowAwareSelection,
 } from './LinedTextView.tsx';
-import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { resolveDegradationRecoveryProps, SourceDegradationCard } from './SourceDegradationCard.tsx';
 import { canWriteGraph, useWorkbench } from '../../store.ts';
 
 export type TextReaderViewProps = MaterialPreviewProps & {
@@ -196,8 +196,6 @@ export function TextReaderView(props: TextReaderViewProps) {
     });
   };
 
-  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
-
   if (loadFailure && !chunkState) {
     return (
       <SourceDegradationCard
@@ -207,9 +205,14 @@ export function TextReaderView(props: TextReaderViewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={canOpenSystemApp ? () => readerContext?.onOpenSystemApp?.(entry) : undefined}
+        {...resolveDegradationRecoveryProps({
+          readOnly,
+          workspaceId,
+          hasWorkspacePath: desc.hasWorkspacePath,
+          readerContext,
+          entry,
+        })}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );
