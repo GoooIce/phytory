@@ -127,8 +127,43 @@ const RUNTIME_CHROME_CSS_CONTRACTS = Object.freeze([
     stylesheetFile: 'workbench/src/styles/workbench.css',
   },
   {
+    componentFile: 'workbench/src/FeedbackLayer.tsx',
+    className: 'wb-toasts',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+  {
+    componentFile: 'workbench/src/FeedbackLayer.tsx',
+    className: 'wb-toast-undo-btn',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+  {
     componentFile: 'workbench/src/canvas/ThoughtEdgeView.tsx',
     className: 'wb-wire-motion-path',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+  {
+    componentFile: 'workbench/src/canvas/PhytorySpecHandoffPanel.tsx',
+    className: 'wb-spec-handoff-panel',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+  {
+    componentFile: 'workbench/src/canvas/PhytorySpecTicketsPanel.tsx',
+    className: 'wb-spec-workflow-panel',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+  {
+    componentFile: 'workbench/src/canvas/PhytorySpecTicketsPanel.tsx',
+    className: 'wb-work-mini-btn',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+  {
+    componentFile: 'workbench/src/canvas/HandoffPanel.tsx',
+    className: 'wb-handoff-panel',
+    stylesheetFile: 'workbench/src/styles/workbench.css',
+  },
+  {
+    componentFile: 'workbench/src/canvas/WaitWhatInlineBox.tsx',
+    className: 'wb-wait-what-box',
     stylesheetFile: 'workbench/src/styles/workbench.css',
   },
 ]);
