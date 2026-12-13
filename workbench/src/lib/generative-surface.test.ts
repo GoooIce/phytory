@@ -12,6 +12,23 @@ import {
   evaluateSurface,
 } from './generative-surface/index.ts';
 
+async function renderWithLiveStores(element: React.ReactElement): Promise<string> {
+  const { useWorkbench } = await import('../store.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const wbInit = useWorkbench.getInitialState();
+  const stageInit = useSessionStageStore.getInitialState();
+  const prevWbInit = { ...wbInit };
+  const prevStageInit = { ...stageInit };
+  Object.assign(wbInit, useWorkbench.getState());
+  Object.assign(stageInit, useSessionStageStore.getState());
+  try {
+    return renderToStaticMarkup(element);
+  } finally {
+    Object.assign(wbInit, prevWbInit);
+    Object.assign(stageInit, prevStageInit);
+  }
+}
+
 test('evaluateSurface validates both StructuredBlocksAdapter and OpenUILangStreamAdapter across the single seam', () => {
   // 1. StructuredBlocksAdapter
   const structuredOk = evaluateSurface(
@@ -331,6 +348,700 @@ test('SafeMarkdownView, ReportStageBlocksSurface, and Session-to-Canvas handoff 
       source: prevState.source,
       projectId: prevState.projectId,
       switchingProject: prevState.switchingProject,
+      nodes: prevState.nodes,
+      edges: prevState.edges,
+    });
+  }
+});
+
+test('SessionChatPane @PrefillFollowup prefills editable drafts (incl. /grill-me, /wayfinder, /to-spec) without overwriting unsent text or auto-sending, and gates under writeBlocked', async () => {
+  const { SessionChatPane, applySessionChatGenerativeIntent } = await import('../session/SessionChatPane.tsx');
+  const { getSessionComposerDraft, setSessionComposerDraft } = await import('./session-draft-store.ts');
+  const { stageWorkspaceKey, useSessionStageStore } = await import('./session-stage-store.ts');
+  const getPendingPrefill = (targetWsId: string) =>
+    useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(targetWsId)]?.composerPrefillDraft ?? null;
+  const { sessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const wsId = 'ws-prefill-chat';
+  const sessionId = 'sess-prefill-chat';
+  const prevState = useWorkbench.getState();
+
+  const prefillFence = [
+    '先按候选方案对比边界：',
+    '',
+    '```phytory-ui',
+    '$route = "grill"',
+    'tg = ToggleGroup("推进方式", $route, ["grill", "wayfinder", "spec"])',
+    'bPlain = ActionButton("核对样本清单", @PrefillFollowup("先统计当前数据集中缺失值比例最高的 5 个字段并列出排查建议"), "neutral")',
+    'bGrill = ActionButton("访谈收敛范围", @PrefillFollowup("/grill-me 梳理当前科研与工程项目的边界和排除项", "收敛"), "primary")',
+    'bWayfinder = ActionButton("探索路线图", @PrefillFollowup("/wayfinder 比较三条候选建模路线的验证成本"))',
+    'bSpec = ActionButton("起草规格", @ToAssistant("/to-spec 冻结最终分析规格与验收标准"))',
+    'root = Stack([tg, bPlain, bGrill, bWayfinder, bSpec])',
+    '```',
+  ].join('\n');
+
+  const logText = [
+    JSON.stringify({ type: 'session/meta', seq: 1, data: { sessionId, workspaceId: wsId } }),
+    JSON.stringify({ type: 'user/message', seq: 2, data: { id: 'u1', content: [{ type: 'text', text: '我有个半成型的项目想法' }] } }),
+    JSON.stringify({ type: 'assistant/message', seq: 3, data: { message: { id: 'a1', content: [{ type: 'text', text: prefillFence }] } } }),
+  ].join('\n');
+
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      tutorialActive: false,
+      sessionModeWorkspaceId: wsId,
+      sessionModeSessionId: sessionId,
+    });
+    useSessionStageStore.getState().setComposerPrefillDraft(wsId, null);
+    setSessionComposerDraft(wsId, sessionId, '');
+    sessionTurnRegistry.reset();
+    sessionTurnRegistry.seedSessionSnapshot(sessionId, {
+      workspaceId: wsId,
+      logText,
+      ingestStageEvents: false,
+    });
+
+    // 1. Writable SessionChatPane renders enabled ActionButtons for @PrefillFollowup and downgraded @ToAssistant
+    const writableHtml = await renderWithLiveStores(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.match(writableHtml, /data-phytory-ui-fence="settled"/);
+    assert.match(writableHtml, /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">访谈收敛范围<\/button>/);
+    assert.match(writableHtml, /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">起草规格<\/button>/);
+
+    // 2. Empty composer: plain + slash-command prefills populate draft directly & sync caret without auto-sending
+    const syncedPrompts: string[] = [];
+    for (const prompt of [
+      '先统计当前数据集中缺失值比例最高的 5 个字段并列出排查建议',
+      '/grill-me 梳理当前科研与工程项目的边界和排除项',
+      '/wayfinder 比较三条候选建模路线的验证成本',
+      '/to-spec 冻结最终分析规格与验收标准',
+    ]) {
+      setSessionComposerDraft(wsId, sessionId, '');
+      const status = applySessionChatGenerativeIntent(
+        { type: 'prefill_followup', prompt },
+        {
+          workspaceId: wsId,
+          sessionId,
+          writeBlocked: false,
+          onDraftApplied: (applied) => syncedPrompts.push(applied),
+        },
+      );
+      assert.equal(status, 'applied');
+      assert.equal(getSessionComposerDraft(wsId, sessionId), prompt);
+      assert.equal(getPendingPrefill(wsId), null);
+    }
+    assert.equal(syncedPrompts.length, 4);
+    assert.equal(sessionTurnRegistry.getSessionSnapshot(sessionId).sending, false);
+
+    // 3. Non-empty composer: NEVER overwrites user draft; queues non-overwriting prefill bar instead
+    setSessionComposerDraft(wsId, sessionId, '用户正在编辑的未发送问题');
+    const queuedStatus = applySessionChatGenerativeIntent(
+      { type: 'prefill_followup', prompt: '/grill-me 追加方案权衡' },
+      {
+        workspaceId: wsId,
+        sessionId,
+        writeBlocked: false,
+      },
+    );
+    assert.equal(queuedStatus, 'queued_prefill');
+    assert.equal(getSessionComposerDraft(wsId, sessionId), '用户正在编辑的未发送问题');
+    assert.equal(
+      getPendingPrefill(wsId)?.text,
+      '/grill-me 追加方案权衡',
+    );
+    const pendingBarHtml = await renderWithLiveStores(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.match(pendingBarHtml, /data-composer-prefill-pending=""/);
+    assert.match(pendingBarHtml, /\/grill-me 追加方案权衡/);
+
+    // 4. Write-blocked / read-only gates disable ActionButtons and block intent execution
+    useSessionStageStore.getState().setComposerPrefillDraft(wsId, null);
+    setSessionComposerDraft(wsId, sessionId, '');
+    useWorkbench.setState({ readOnly: true });
+    const blockedHtml = await renderWithLiveStores(
+      React.createElement(SessionChatPane, {
+        workspaceId: wsId,
+        sessionId,
+        locale: 'zh',
+        onSelectSession: () => {},
+        onSendTurnToCanvas: () => {},
+      }),
+    );
+    assert.match(blockedHtml, /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">访谈收敛范围<\/button>/);
+    const blockedStatus = applySessionChatGenerativeIntent(
+      { type: 'prefill_followup', prompt: '/to-spec 不得写入' },
+      {
+        workspaceId: wsId,
+        sessionId,
+        writeBlocked: false, // Even if caller forgets writeBlocked, live store guard blocks it
+      },
+    );
+    assert.equal(blockedStatus, 'blocked');
+    assert.equal(getSessionComposerDraft(wsId, sessionId), '');
+    assert.equal(getPendingPrefill(wsId), null);
+  } finally {
+    sessionTurnRegistry.reset();
+    useSessionStageStore.getState().setComposerPrefillDraft(wsId, null);
+    setSessionComposerDraft(wsId, sessionId, '');
+    useWorkbench.setState({
+      ready: prevState.ready,
+      readOnly: prevState.readOnly,
+      recordPresentation: prevState.recordPresentation,
+      switchingProject: prevState.switchingProject,
+      projectRecovery: prevState.projectRecovery,
+      tutorialActive: prevState.tutorialActive,
+      sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
+      sessionModeSessionId: prevState.sessionModeSessionId,
+    });
+  }
+});
+
+test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce readOnly/presentationMode gates, honor onSurfaceIntent, and target explicit workspaceId', async () => {
+  const {
+    ReportStageBlocksSurface,
+    ReportStageCard,
+    dispatchReportStageSurfaceIntent,
+  } = await import('../session/ReportStageCard.tsx');
+  const { ReportFocusedView } = await import('../session/ReportFocusedView.tsx');
+  const { buildComposedReportArtifactCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+  const { stageWorkspaceKey, useSessionStageStore } = await import('./session-stage-store.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const prevState = useWorkbench.getState();
+  const activeWsId = 'ws-stage-active';
+  const explicitWsId = 'ws-stage-explicit';
+  const getPendingPrefill = (wsId: string) =>
+    useSessionStageStore.getState().byWorkspace[stageWorkspaceKey(wsId)]?.composerPrefillDraft ?? null;
+
+  const code = [
+    '$mode = "a"',
+    'bLocal = ActionButton("切换视图", @Set($mode, "b"), "neutral")',
+    'bPrefill = ActionButton("预填 /wayfinder", @PrefillFollowup("/wayfinder 比较三条候选路径"), "primary")',
+    'root = Stack([bLocal, bPrefill])',
+  ].join('\n');
+  const card = buildComposedReportArtifactCard(
+    {
+      id: 'stage-prefill-card',
+      title: '路线对焦探索卡',
+      blocks: [{ id: 'g1', kind: 'generative_layout', title: '候选路线', payload: { code } }],
+    },
+    { sessionId: 'sess-stage-1' },
+  );
+  assert.ok(card);
+
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      tutorialActive: false,
+      sessionModeWorkspaceId: activeWsId,
+    });
+    useSessionStageStore.getState().setComposerPrefillDraft(activeWsId, null);
+    useSessionStageStore.getState().setComposerPrefillDraft(explicitWsId, null);
+
+    // 1. Writable ReportStageCard & ReportFocusedView enable @PrefillFollowup button
+    const cardWritableHtml = await renderWithLiveStores(
+      React.createElement(ReportStageCard, {
+        card,
+        pinned: false,
+        cited: false,
+        workspaceId: explicitWsId,
+        locale: 'zh',
+        onFocus: () => {},
+        onCite: () => {},
+        onTogglePin: () => {},
+        onRefresh: () => {},
+        onSendToCanvas: () => {},
+      }),
+    );
+    assert.match(
+      cardWritableHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">预填 \/wayfinder<\/button>/,
+    );
+
+    // 2. ReportFocusedView in presentationMode disables @PrefillFollowup while keeping local @Set enabled
+    const focusedPresentationHtml = await renderWithLiveStores(
+      React.createElement(ReportFocusedView, {
+        card,
+        pinned: false,
+        cited: false,
+        activeFilters: {},
+        sharedFilters: {},
+        updatedByAgent: false,
+        selectedRows: [],
+        workspaceId: explicitWsId,
+        presentationMode: true,
+        locale: 'zh',
+        onBack: () => {},
+        onTogglePin: () => {},
+        onCite: () => {},
+        onSendToCanvas: () => {},
+        onRefresh: () => {},
+        onApplyFilters: () => {},
+        onToggleRow: () => {},
+        onClearRows: () => {},
+      }),
+    );
+    assert.match(
+      focusedPresentationHtml,
+      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">预填 \/wayfinder<\/button>/,
+    );
+    assert.match(
+      focusedPresentationHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切换视图<\/button>/,
+    );
+
+    // 3. ReportStageBlocksSurface respects store readOnly / recordPresentation / tutorialActive gates
+    for (const lockPatch of [
+      { readOnly: true, recordPresentation: false, tutorialActive: false },
+      { readOnly: false, recordPresentation: true, tutorialActive: false },
+      { readOnly: false, recordPresentation: false, tutorialActive: true },
+    ]) {
+      useWorkbench.setState(lockPatch);
+      const lockedHtml = await renderWithLiveStores(
+        React.createElement(ReportStageBlocksSurface, {
+          cardId: card.id,
+          blocks: card.blocks ?? [],
+          workspaceId: explicitWsId,
+          locale: 'zh',
+        }),
+      );
+      assert.match(
+        lockedHtml,
+        /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">预填 \/wayfinder<\/button>/,
+      );
+    }
+
+    // 4. Intent dispatcher resolves workspaceId ?? activeWsId, honors onSurfaceIntent, and blocks when readOnly
+    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    const dispatched = dispatchReportStageSurfaceIntent(
+      { type: 'prefill_followup', prompt: '/wayfinder 比较三条候选路径' },
+      {
+        cardId: card.id,
+        workspaceId: explicitWsId,
+        fallbackWorkspaceId: activeWsId,
+        readOnly: false,
+      },
+    );
+    assert.equal(dispatched, 'applied');
+    assert.equal(getPendingPrefill(explicitWsId)?.text, '/wayfinder 比较三条候选路径');
+    assert.equal(getPendingPrefill(activeWsId), null);
+
+    // Explicit onSurfaceIntent override is honored
+    const customCaptured: unknown[] = [];
+    const customRes = dispatchReportStageSurfaceIntent(
+      { type: 'prefill_followup', prompt: '/to-spec 冻结范围' },
+      {
+        cardId: card.id,
+        workspaceId: explicitWsId,
+        fallbackWorkspaceId: activeWsId,
+        readOnly: false,
+        onSurfaceIntent: (intent) => customCaptured.push(intent),
+      },
+    );
+    assert.equal(customRes, 'delegated');
+    assert.equal(customCaptured.length, 1);
+    assert.equal(getPendingPrefill(explicitWsId)?.text, '/wayfinder 比较三条候选路径');
+
+    // readOnly prop blocks dispatch (neither mutates store nor calls onSurfaceIntent)
+    const blockedRes = dispatchReportStageSurfaceIntent(
+      { type: 'prefill_followup', prompt: '/grill-me 不得生效' },
+      {
+        cardId: card.id,
+        workspaceId: explicitWsId,
+        fallbackWorkspaceId: activeWsId,
+        readOnly: true,
+        onSurfaceIntent: (intent) => customCaptured.push(intent),
+      },
+    );
+    assert.equal(blockedRes, 'blocked');
+    assert.equal(customCaptured.length, 1);
+  } finally {
+    useSessionStageStore.getState().setComposerPrefillDraft(activeWsId, null);
+    useSessionStageStore.getState().setComposerPrefillDraft(explicitWsId, null);
+    useWorkbench.setState({
+      ready: prevState.ready,
+      readOnly: prevState.readOnly,
+      recordPresentation: prevState.recordPresentation,
+      switchingProject: prevState.switchingProject,
+      projectRecovery: prevState.projectRecovery,
+      tutorialActive: prevState.tutorialActive,
+      sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
+    });
+  }
+});
+
+test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsent Thought Node draft + provenance edge, and disables under readOnly/archived/recordPresentation/tutorial', async () => {
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const {
+    CanvasComposedViewCard,
+    dispatchComposedViewGenerativeIntent,
+  } = await import('../canvas/CanvasComposedViewCard.tsx');
+  const { buildComposedReportArtifactCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+  const { sendReportCardToCanvas } = await import('./session-canvas-handoff.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const prevState = useWorkbench.getState();
+  const code = [
+    '$choice = "a"',
+    'bLocal = ActionButton("切候选", @Set($choice, "b"), "neutral")',
+    'bPrefill = ActionButton("转入访谈", @PrefillFollowup("/grill-me 核对组合视图中的关键假设与排除范围"), "primary")',
+    'root = Stack([bLocal, bPrefill])',
+  ].join('\n');
+
+  const card = buildComposedReportArtifactCard(
+    {
+      id: 'composed-prefill-1',
+      title: '组合视图探索卡',
+      blocks: [{ id: 'g1', kind: 'generative_layout', title: '假设权衡', payload: { code } }],
+    },
+    { sessionId: 'sess-composed-1' },
+  );
+  assert.ok(card);
+
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      tutorialActive: false,
+      source: 'project',
+      projectId: 'proj-composed-prefill',
+      nodes: [],
+      edges: [],
+    });
+
+    const sent = sendReportCardToCanvas(card, { workspaceId: 'ws-composed-prefill' });
+    assert.equal(sent.ok, true);
+    const composedNode = useWorkbench.getState().nodes.find((n) => n.id === sent.nodeId);
+    assert.ok(composedNode);
+
+    // 1. Mutable Composed View renders enabled @PrefillFollowup ActionButton
+    const writableHtml = await renderWithLiveStores(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(CanvasComposedViewCard, {
+          id: composedNode.id,
+          data: composedNode.data,
+          selected: false,
+        }),
+      ),
+    );
+    assert.match(
+      writableHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">转入访谈<\/button>/,
+    );
+
+    // 2. Dispatching @PrefillFollowup spawns an unsent Thought Node draft + provenance edge and invokes onCloseFullscreen
+    let closedFullscreen = false;
+    const spawned = dispatchComposedViewGenerativeIntent(
+      { type: 'prefill_followup', prompt: '/grill-me 核对组合视图中的关键假设与排除范围' },
+      {
+        nodeId: composedNode.id,
+        canMutate: true,
+        cardArchived: false,
+        onCloseFullscreen: () => {
+          closedFullscreen = true;
+        },
+      },
+    );
+    assert.equal(spawned.status, 'spawned');
+    assert.equal(closedFullscreen, true);
+    const stateAfterSpawn = useWorkbench.getState();
+    const draftNode = stateAfterSpawn.nodes.find((n) => n.id === spawned.draftId);
+    assert.ok(draftNode);
+    assert.equal(draftNode.data.kind, 'thought');
+    assert.equal(draftNode.data.questionDraft?.branchDraftText, '/grill-me 核对组合视图中的关键假设与排除范围');
+    assert.equal(draftNode.data.dshTurnState ?? 'idle', 'idle'); // Never auto-sent!
+    assert.equal(
+      stateAfterSpawn.edges.some(
+        (e) => e.source === composedNode.id && e.target === spawned.draftId,
+      ),
+      true,
+      'expected provenance edge from Composed View to spawned Thought Node draft',
+    );
+
+    // 3. Strictly disabled & blocked under readOnly, recordPresentation, tutorialActive, and archived
+    const countBeforeLocks = useWorkbench.getState().nodes.length;
+    for (const [label, lockPatch] of [
+      ['readOnly', { readOnly: true, recordPresentation: false, tutorialActive: false }],
+      ['recordPresentation', { readOnly: false, recordPresentation: true, tutorialActive: false }],
+      ['tutorialActive', { readOnly: false, recordPresentation: false, tutorialActive: true }],
+    ] as const) {
+      useWorkbench.setState(lockPatch);
+      const lockedHtml = await renderWithLiveStores(
+        React.createElement(
+          ReactFlowProvider,
+          null,
+          React.createElement(CanvasComposedViewCard, {
+            id: composedNode.id,
+            data: composedNode.data,
+            selected: false,
+          }),
+        ),
+      );
+      assert.match(
+        lockedHtml,
+        /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">转入访谈<\/button>/,
+        `expected disabled ActionButton under ${label}`,
+      );
+      // Local @Set button stays interactive even under read-only
+      assert.match(
+        lockedHtml,
+        /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切候选<\/button>/,
+      );
+      const blocked = dispatchComposedViewGenerativeIntent(
+        { type: 'prefill_followup', prompt: '/to-spec 不应生成草稿' },
+        { nodeId: composedNode.id, canMutate: true, cardArchived: false },
+      );
+      assert.equal(blocked.status, 'blocked', `expected blocked dispatch under ${label}`);
+    }
+
+    // Archived composed node gate
+    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    const archivedData = { ...composedNode.data, archived: true };
+    const archivedHtml = await renderWithLiveStores(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(CanvasComposedViewCard, {
+          id: composedNode.id,
+          data: archivedData,
+          selected: false,
+        }),
+      ),
+    );
+    assert.match(
+      archivedHtml,
+      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">转入访谈<\/button>/,
+    );
+    const archivedBlocked = dispatchComposedViewGenerativeIntent(
+      { type: 'prefill_followup', prompt: '/to-spec 归档卡不得生成草稿' },
+      { nodeId: composedNode.id, canMutate: false, cardArchived: true },
+    );
+    assert.equal(archivedBlocked.status, 'blocked');
+    assert.equal(useWorkbench.getState().nodes.length, countBeforeLocks);
+  } finally {
+    useWorkbench.setState({
+      ready: prevState.ready,
+      readOnly: prevState.readOnly,
+      recordPresentation: prevState.recordPresentation,
+      switchingProject: prevState.switchingProject,
+      projectRecovery: prevState.projectRecovery,
+      tutorialActive: prevState.tutorialActive,
+      source: prevState.source,
+      projectId: prevState.projectId,
+      nodes: prevState.nodes,
+      edges: prevState.edges,
+    });
+  }
+});
+
+test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve slash commands, spawn unsent branch drafts, and gate readOnly/archived/recordPresentation/tutorial', async () => {
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
+  const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
+  const { openBranchDraft } = await import('./canvas-draft-store.ts');
+  const { decodeGraph } = await import('./model.ts');
+  const { resolveNodeActionCapabilities } = await import('./node-action-policy.ts');
+  const { useWorkbench } = await import('../store.ts');
+
+  const prevState = useWorkbench.getState();
+  const responseMd = [
+    '按项目范围拆出候选推进入口：',
+    '',
+    '```phytory-ui',
+    '$track = "grill"',
+    'bLocal = ActionButton("切轨道", @Set($track, "spec"), "neutral")',
+    'bGrill = ActionButton("访谈收敛", @PrefillFollowup("/grill-me 收敛实验变量与排除标准"), "primary")',
+    'bWay = ActionButton("路线探索", @PrefillFollowup("/wayfinder 对比三条备选实现路线"))',
+    'bSpec = ActionButton("冻结规格", @ToAssistant("/to-spec 冻结项目规格书"))',
+    'root = Stack([bLocal, bGrill, bWay, bSpec])',
+    '```',
+  ].join('\n');
+
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'thought-drawer-prefill',
+        position: { x: 100, y: 120 },
+        data: {
+          stepKind: 'thought',
+          question: '帮我梳理这个半成型的项目方案',
+          response: responseMd,
+          summary: '候选推进路线已整理',
+          dshTurnState: 'completed',
+        },
+      },
+    ],
+    edges: [],
+  });
+  assert.ok(decoded);
+  const thoughtNode = decoded.nodes[0];
+
+  try {
+    useWorkbench.setState({
+      ready: true,
+      readOnly: false,
+      recordPresentation: false,
+      switchingProject: false,
+      projectRecovery: null,
+      tutorialActive: false,
+      source: 'project',
+      projectId: 'proj-drawer-prefill',
+      nodes: [thoughtNode],
+      edges: [],
+    });
+
+    // 1. Mutable CanvasRightDrawer renders enabled @PrefillFollowup and downgraded @ToAssistant buttons
+    const drawerWritableHtml = await renderWithLiveStores(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(CanvasRightDrawer, {
+          node: thoughtNode,
+          onClose: () => {},
+        }),
+      ),
+    );
+    assert.match(drawerWritableHtml, /data-drawer-markdown-response=""/);
+    assert.match(drawerWritableHtml, /data-phytory-ui-fence="settled"/);
+    assert.match(
+      drawerWritableHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">访谈收敛<\/button>/,
+    );
+    assert.match(
+      drawerWritableHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">路线探索<\/button>/,
+    );
+    assert.match(
+      drawerWritableHtml,
+      /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">冻结规格<\/button>/,
+    );
+
+    // 2. openBranchDraft (wired in CanvasRightDrawer + ThoughtNodeCard fullscreen modal) spawns unsent child draft for plain + slash prompts
+    for (const prompt of [
+      '先拉取对照组与处理组的缺失率对比表',
+      '/grill-me 收敛实验变量与排除标准',
+      '/wayfinder 对比三条备选实现路线',
+      '/to-spec 冻结项目规格书',
+    ]) {
+      const draftId = openBranchDraft(thoughtNode.id, { initialGoal: prompt });
+      const st = useWorkbench.getState();
+      const child = st.nodes.find((n) => n.id === draftId);
+      assert.ok(child);
+      assert.equal(child.data.questionDraft?.branchDraftText, prompt);
+      assert.equal(child.data.questionDraft?.branchQuestionText, prompt);
+      assert.equal(child.data.dshTurnState ?? 'idle', 'idle'); // Never auto-sent!
+      assert.equal(
+        st.edges.some((e) => e.source === thoughtNode.id && e.target === draftId),
+        true,
+      );
+    }
+
+    // 3. Strictly gated under readOnly, recordPresentation, tutorialActive, and archived (drawer + fullscreen SafeMarkdownView + openBranchDraft)
+    for (const [label, lockPatch] of [
+      ['readOnly', { readOnly: true, recordPresentation: false, tutorialActive: false }],
+      ['recordPresentation', { readOnly: false, recordPresentation: true, tutorialActive: false }],
+      ['tutorialActive', { readOnly: false, recordPresentation: false, tutorialActive: true }],
+    ] as const) {
+      useWorkbench.setState(lockPatch);
+      const lockedDrawerHtml = await renderWithLiveStores(
+        React.createElement(
+          ReactFlowProvider,
+          null,
+          React.createElement(CanvasRightDrawer, {
+            node: thoughtNode,
+            onClose: () => {},
+          }),
+        ),
+      );
+      assert.match(
+        lockedDrawerHtml,
+        /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">访谈收敛<\/button>/,
+        `expected CanvasRightDrawer ActionButton disabled under ${label}`,
+      );
+      assert.match(
+        lockedDrawerHtml,
+        /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切轨道<\/button>/,
+      );
+
+      // Verify ThoughtNodeCard fullscreen modal capability gate disables SafeMarkdownView ActionButtons identically
+      const caps = resolveNodeActionCapabilities(thoughtNode, {
+        ...lockPatch,
+        switchingProject: false,
+        projectRecovery: null,
+        projectId: 'proj-drawer-prefill',
+      });
+      assert.equal(caps.canMutateNode, false);
+      const fullscreenMdHtml = renderToStaticMarkup(
+        React.createElement(SafeMarkdownView, {
+          text: responseMd,
+          generativeUi: { mode: 'interactive', isStreaming: false, readOnly: !caps.canMutateNode },
+        }),
+      );
+      assert.match(
+        fullscreenMdHtml,
+        /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">访谈收敛<\/button>/,
+      );
+      assert.throws(() => openBranchDraft(thoughtNode.id, { initialGoal: '/grill-me 不得创建' }));
+    }
+
+    // Archived thought node gate
+    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    const archivedNode = { ...thoughtNode, data: { ...thoughtNode.data, archived: true } };
+    useWorkbench.setState({ nodes: [archivedNode] });
+    const archivedDrawerHtml = await renderWithLiveStores(
+      React.createElement(
+        ReactFlowProvider,
+        null,
+        React.createElement(CanvasRightDrawer, {
+          node: archivedNode,
+          onClose: () => {},
+        }),
+      ),
+    );
+    assert.match(
+      archivedDrawerHtml,
+      /<button type="button" disabled="" class="wb-gen-action-btn wb-gen-action-btn--primary nodrag nopan" data-gen-block="ActionButton">访谈收敛<\/button>/,
+    );
+    assert.throws(() => openBranchDraft(archivedNode.id, { initialGoal: '/to-spec 归档节点不得分支' }));
+  } finally {
+    useWorkbench.setState({
+      ready: prevState.ready,
+      readOnly: prevState.readOnly,
+      recordPresentation: prevState.recordPresentation,
+      switchingProject: prevState.switchingProject,
+      projectRecovery: prevState.projectRecovery,
+      tutorialActive: prevState.tutorialActive,
+      source: prevState.source,
+      projectId: prevState.projectId,
       nodes: prevState.nodes,
       edges: prevState.edges,
     });

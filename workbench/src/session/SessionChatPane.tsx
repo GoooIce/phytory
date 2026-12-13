@@ -9,6 +9,7 @@ import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
 import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView, type MarkdownGenerativeUiOptions } from '../canvas/materials/SafeMarkdownView.tsx';
+import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { buildComposedReportArtifactCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
@@ -322,6 +323,48 @@ function InlineRuntimeApprovalCard({
   );
 }
 
+export function applySessionChatGenerativeIntent(
+  intent: Exclude<SurfaceIntent, { type: 'local_state' }>,
+  options: {
+    workspaceId: string | null;
+    sessionId: string | null;
+    writeBlocked: boolean;
+    onDraftApplied?: (prompt: string) => void;
+  },
+): 'blocked' | 'applied' | 'queued_prefill' {
+  if (options.writeBlocked || !canWriteGraph(useWorkbench.getState(), 'graph-edit').ok) {
+    return 'blocked';
+  }
+  const store = useSessionStageStore.getState();
+  if (intent.type === 'stage_action') {
+    void store.applyStageAction(options.workspaceId, {
+      action: intent.actionName,
+      ...intent.params,
+    });
+    return 'applied';
+  }
+  if (intent.type === 'cite_entity') {
+    store.citeReport(options.workspaceId, {
+      reportId: `chat:entity:${intent.entity.key}:${intent.entity.value}`,
+      title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
+      snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
+    });
+    return 'applied';
+  }
+  if (intent.type === 'prefill_followup') {
+    const currentDraft = getSessionComposerDraft(options.workspaceId, options.sessionId);
+    if (currentDraft.trim() !== '') {
+      store.setComposerPrefillDraft(options.workspaceId, { text: intent.prompt });
+      return 'queued_prefill';
+    }
+    setSessionComposerDraft(options.workspaceId, options.sessionId, intent.prompt);
+    store.consumeComposerPrefillDraft(options.workspaceId);
+    options.onDraftApplied?.(intent.prompt);
+    return 'applied';
+  }
+  return 'applied';
+}
+
 export function SessionChatPane({
   workspaceId,
   sessionId,
@@ -443,9 +486,10 @@ export function SessionChatPane({
     return map;
   }, [slice.actionLog]);
 
-  // Apply draft-only prefill from `phytory:stage-cite` ONLY when the composer draft is empty
-  // (never silently overwrite existing user draft; NEVER auto-submit).
+  // Apply draft-only prefill from `phytory:stage-cite` / Report Stage ONLY when writable
+  // and the composer draft is empty (never silently overwrite existing user draft; NEVER auto-submit).
   useEffect(() => {
+    if (writeBlocked) return;
     const pending = slice.composerPrefillDraft;
     if (!pending) return;
     if (draft.trim() !== '') return;
@@ -454,6 +498,7 @@ export function SessionChatPane({
     consumeComposerPrefillDraft(workspaceId, pending.id);
     restoreComposerFocusAndCaret(pending.text.length);
   }, [
+    writeBlocked,
     slice.composerPrefillDraft,
     draft,
     workspaceId,
@@ -769,28 +814,18 @@ export function SessionChatPane({
 
   const handleChatGenerativeIntent = useCallback<NonNullable<MarkdownGenerativeUiOptions['onIntent']>>(
     (intent) => {
-      const store = useSessionStageStore.getState();
-      if (intent.type === 'stage_action') {
-        void store.applyStageAction(workspaceId, {
-          action: intent.actionName,
-          ...intent.params,
-        });
-        return;
-      }
-      if (intent.type === 'cite_entity') {
-        store.citeReport(workspaceId, {
-          reportId: `chat:entity:${intent.entity.key}:${intent.entity.value}`,
-          title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-          snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-        });
-        return;
-      }
-      if (intent.type === 'prefill_followup') {
-        setSessionComposerDraft(workspaceId, sessionId, intent.prompt);
-        textareaRef.current?.focus();
-      }
+      if (writeBlocked) return;
+      applySessionChatGenerativeIntent(intent, {
+        workspaceId,
+        sessionId,
+        writeBlocked,
+        onDraftApplied: (prompt) => {
+          syncComposerCursor(prompt.length);
+          restoreComposerFocusAndCaret(prompt.length);
+        },
+      });
     },
-    [sessionId, workspaceId],
+    [restoreComposerFocusAndCaret, sessionId, syncComposerCursor, workspaceId, writeBlocked],
   );
 
   const buildExplorationCardFromFence = useCallback(
@@ -1448,11 +1483,13 @@ export function SessionChatPane({
           )
         ) : null}
 
-        {/* Non-overwriting draft suggestion from isolated panel `phytory:stage-cite` when user has unsent text */}
-        {slice.composerPrefillDraft && draft.trim() !== '' ? (
+        {/* Non-overwriting draft suggestion from isolated panel or phytory-ui when user has unsent text */}
+        {!writeBlocked && slice.composerPrefillDraft && draft.trim() !== '' ? (
           <div className="wb-session-prefill-bar" role="status" data-composer-prefill-pending="">
             <span className="wb-session-prefill-text">
-              {isEn ? 'Suggested draft from panel: ' : '微面板建议追问草稿（未覆盖当前输入）：'}
+              {slice.composerPrefillDraft.panelId
+                ? (isEn ? 'Suggested draft from panel: ' : '微面板建议追问草稿（未覆盖当前输入）：')
+                : (isEn ? 'Suggested follow-up draft (current input preserved): ' : '建议追问草稿（未覆盖当前输入）：')}
               {slice.composerPrefillDraft.text}
             </span>
             <div className="wb-session-prefill-actions">

@@ -603,6 +603,8 @@ export function ReportFocusedView({
                 blocks={blocks}
                 focused
                 locale={locale}
+                readOnly={presentationMode}
+                workspaceId={workspaceId}
                 selectedRows={selectedRows}
                 onToggleRow={onToggleRow}
                 packAction={packAction}
