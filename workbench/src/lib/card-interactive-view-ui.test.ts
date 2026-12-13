@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   sliceMarkdownForCardView,
@@ -68,8 +69,10 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
         buildChecklistStepFollowupPrompt,
         buildOptionCompareFollowupPrompt,
         buildOptionSingleFollowupPrompt,
+        resolveChecklistFollowupTarget,
         toggleCheckedStepIndices,
         toggleExpandedCalloutIds,
+        toggleExpandedSecondaryBlockIds,
         toggleSelectedOptionKeys,
       } from '../canvas/CardInteractiveSurface.tsx';
 
@@ -103,6 +106,45 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
           onUpdateLocalState: noop,
         }));
 
+        const htmlPair1ExpandedSecondary = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-1',
+          sliced,
+          defaultExpandedSecondaryBlockIds: [followupBlock.id],
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+              { blockId: followupBlock.id, widgetKind: 'followup_choices' },
+            ],
+            localState: {
+              selectedOptionKeys: ['row-1'],
+            },
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        const htmlPair1ZeroSelected = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-1-zero',
+          sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
         const htmlPair1TwoSelected = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
           nodeId: 'n-1',
           sliced,
@@ -126,6 +168,28 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
         const htmlPair2Collapsed = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
           nodeId: 'n-2',
           sliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'llm',
+            selectedBlocks: [
+              { blockId: checklistBlock.id, widgetKind: 'action_checklist' },
+              { blockId: calloutBlock.id, widgetKind: 'callout' },
+            ],
+            localState: {
+              checkedStepIndices: [0, 2],
+            },
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        const htmlPair2SecondaryExpanded = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-2',
+          sliced,
+          defaultExpandedSecondaryBlockIds: [calloutBlock.id],
           record: {
             version: 1,
             mode: 'interactive',
@@ -232,11 +296,18 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
         const stepPrompt = buildChecklistStepFollowupPrompt(checklistBlock.data.items[0]);
         const stepsChecked = toggleCheckedStepIndices([2], 0);
         const calloutIds = toggleExpandedCalloutIds([], calloutBlock.id);
+        const secondaryExpanded = toggleExpandedSecondaryBlockIds([], followupBlock.id);
+        const secondaryCollapsed = toggleExpandedSecondaryBlockIds(secondaryExpanded, followupBlock.id);
+        const nextTarget = resolveChecklistFollowupTarget(checklistBlock.data.items, [0], null);
+        const focusedTarget = resolveChecklistFollowupTarget(checklistBlock.data.items, [0], 2);
 
         return {
           htmlPair1,
+          htmlPair1ExpandedSecondary,
+          htmlPair1ZeroSelected,
           htmlPair1TwoSelected,
           htmlPair2Collapsed,
+          htmlPair2SecondaryExpanded,
           htmlPair2Expanded,
           htmlOverLimit,
           htmlIncompatible,
@@ -244,6 +315,8 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
           tableAnchorId: tableBlock.anchorId,
           checklistAnchorId: checklistBlock.anchorId,
           calloutAnchorId: calloutBlock.anchorId,
+          followupBlockId: followupBlock.id,
+          calloutBlockId: calloutBlock.id,
           sel1,
           sel2,
           selCap,
@@ -253,6 +326,10 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
           stepPrompt,
           stepsChecked,
           calloutIds,
+          secondaryExpanded,
+          secondaryCollapsed,
+          nextTarget,
+          focusedTarget,
         };
       }
     `,
@@ -265,15 +342,28 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
     assert.match(htmlPair1, /data-card-interactive-surface=""/);
     assert.match(htmlPair1, /data-card-block-count="2"/);
     assert.match(htmlPair1, /data-card-widget="option_matrix"/);
-    assert.match(htmlPair1, /data-card-widget="followup_choices"/);
+    // F4: slot 1 is collapsed by default behind a clickable disclosure summary strip
+    assert.match(htmlPair1, new RegExp(`data-card-block-disclosure="${res.followupBlockId}"`));
+    assert.match(htmlPair1, /aria-expanded="false"/);
+    assert.equal(htmlPair1.includes('data-card-widget="followup_choices"'), false, 'secondary block must stay collapsed by default');
+    assert.equal(htmlPair1.includes('data-card-option-ask='), false, 'per-row repeated 追问 buttons must be removed from option_matrix');
     assert.match(htmlPair1, /研究问题与候选方法/);
     assert.match(htmlPair1, /单选追问 · 多选 2 项对比/);
     assert.match(htmlPair1, /基于已选 1 项派生追问/);
     assert.match(htmlPair1, /定位右侧对照表/);
     assert.match(htmlPair1, new RegExp(`data-card-jump-anchor="${res.tableAnchorId}"`));
     assert.match(htmlPair1, /data-card-option-row="row-1" data-selected="true"/);
-    assert.match(htmlPair1, /data-card-followup-chip="choice-0"/);
     assert.match(htmlPair1, /快速明确研究前提/);
+
+    const htmlPair1ExpandedSecondary = String(res.htmlPair1ExpandedSecondary);
+    assert.match(htmlPair1ExpandedSecondary, new RegExp(`data-card-block-disclosure="${res.followupBlockId}"`));
+    assert.match(htmlPair1ExpandedSecondary, /aria-expanded="true"/);
+    assert.match(htmlPair1ExpandedSecondary, /data-card-widget="followup_choices"/);
+    assert.match(htmlPair1ExpandedSecondary, /data-card-followup-chip="choice-0"/);
+
+    const htmlPair1ZeroSelected = String(res.htmlPair1ZeroSelected);
+    assert.match(htmlPair1ZeroSelected, /勾选 1 项追问或 2 项对比/);
+    assert.equal(htmlPair1ZeroSelected.includes('data-card-option-ask='), false);
 
     const htmlPair1TwoSelected = String(res.htmlPair1TwoSelected);
     assert.match(htmlPair1TwoSelected, /对比已选 2 项派生追问/);
@@ -284,11 +374,19 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
     assert.match(htmlPair2Collapsed, /已勾选 2 \/ 3/);
     assert.match(htmlPair2Collapsed, /data-card-checklist-row="0" data-checked="true"/);
     assert.match(htmlPair2Collapsed, /data-card-checklist-row="1" data-checked="false"/);
+    assert.equal(htmlPair2Collapsed.includes('data-card-step-ask='), false, 'per-row repeated 追问 buttons must be removed from action_checklist');
+    assert.match(htmlPair2Collapsed, /data-card-checklist-followup=""/);
+    assert.match(htmlPair2Collapsed, /从下一步追问/);
     assert.match(htmlPair2Collapsed, /定位右侧步骤/);
-    assert.match(htmlPair2Collapsed, /data-card-widget="callout"/);
-    assert.match(htmlPair2Collapsed, /data-expanded="false"/);
-    assert.match(htmlPair2Collapsed, /定位右侧段落/);
-    assert.equal(htmlPair2Collapsed.includes('data-card-callout-body='), false);
+    // F4: slot 1 callout is collapsed behind secondary block disclosure strip by default
+    assert.match(htmlPair2Collapsed, new RegExp(`data-card-block-disclosure="${res.calloutBlockId}"`));
+    assert.equal(htmlPair2Collapsed.includes('data-card-widget="callout"'), false);
+
+    const htmlPair2SecondaryExpanded = String(res.htmlPair2SecondaryExpanded);
+    assert.match(htmlPair2SecondaryExpanded, /data-card-widget="callout"/);
+    assert.match(htmlPair2SecondaryExpanded, /data-expanded="false"/);
+    assert.match(htmlPair2SecondaryExpanded, /定位右侧段落/);
+    assert.equal(htmlPair2SecondaryExpanded.includes('data-card-callout-body='), false);
 
     const htmlPair2Expanded = String(res.htmlPair2Expanded);
     assert.match(htmlPair2Expanded, /data-expanded="true"/);
@@ -301,7 +399,15 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
     assert.equal(res.htmlStaleFp, '');
 
     // Zero CopilotKit / Jev brand strings in user-visible HTML
-    for (const html of [htmlPair1, htmlPair1TwoSelected, htmlPair2Collapsed, htmlPair2Expanded]) {
+    for (const html of [
+      htmlPair1,
+      htmlPair1ExpandedSecondary,
+      htmlPair1ZeroSelected,
+      htmlPair1TwoSelected,
+      htmlPair2Collapsed,
+      htmlPair2SecondaryExpanded,
+      htmlPair2Expanded,
+    ]) {
       assert.equal(/copilotkit/i.test(html), false, 'Must not expose CopilotKit brand text');
       assert.equal(/\bjev\b/i.test(html), false, 'Must not expose Jev brand text');
     }
@@ -312,6 +418,12 @@ test('CardInteractiveSurface renders all 4 widgets via headless CopilotSurface, 
     assert.deepEqual(res.selCap, ['row-2', 'row-3']);
     assert.deepEqual(res.selUncheck, ['row-3']);
     assert.deepEqual(res.stepsChecked, [0, 2]);
+    assert.deepEqual(res.secondaryExpanded, [res.followupBlockId]);
+    assert.deepEqual(res.secondaryCollapsed, []);
+    assert.equal((res.nextTarget as { mode: string; item: { index: number } }).mode, 'next');
+    assert.equal((res.nextTarget as { mode: string; item: { index: number } }).item.index, 1);
+    assert.equal((res.focusedTarget as { mode: string; item: { index: number } }).mode, 'selected');
+    assert.equal((res.focusedTarget as { mode: string; item: { index: number } }).item.index, 2);
     assert.match(String(res.singlePrompt), /线性混合效应模型/);
     assert.match(String(res.singlePrompt), /认知评分等连续指标随访变化/);
     assert.match(String(res.comparePrompt), /对比/);
@@ -819,6 +931,204 @@ test('SafeMarkdownView and CanvasRightDrawer attach data-card-anchor and is-card
     const htmlMenuRunning = String(res.htmlMenuRunning);
     assert.equal(htmlMenuRunning.includes('data-workbench-menu-toggle-card-view='), false);
     assert.equal(htmlMenuRunning.includes('data-workbench-menu-regenerate-card-view='), false);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('F4: CardInteractiveSurface caps option_matrix and action_checklist at 4 items with overflow cue, deduplicates lead-matching titles, and enforces >=24px mode-switch CSS', async () => {
+  const LONG_OVERFLOW_DUPLICATE_TITLE_ANSWER = [
+    '以下 6 个分析方案与 6 步推进路线供参考对照：',
+    '',
+    '| 研究方案 | 适用场景 |',
+    '| --- | --- |',
+    '| 方案 A：线性混合效应模型 | 连续随访指标 |',
+    '| 方案 B：广义估计方程 GEE | 边际二分类结局 |',
+    '| 方案 C：Cox 比例风险模型 | 生存时间与删失 |',
+    '| 方案 D：倾向评分加权 IPTW | 观察性队列混杂 |',
+    '| 方案 E：工具变量两阶段回归 | 未观测混杂偏倚 |',
+    '| 方案 F：贝叶斯层次模型 | 小样本分层收缩 |',
+    '',
+    '1. 核查受试者主键与访视时间窗一致性。',
+    '2. 统计各协变量的缺失比例与缺失机制。',
+    '3. 检查基线协变量在不同分组间的平衡度。',
+    '4. 拟合主模型并提取随机截距与斜率方差。',
+    '5. 执行跨中心留一法敏感性分析。',
+    '6. 归档复现脚本与模型诊断残差图。',
+  ].join('\n');
+
+  const harness = await loadTsxHarness<{
+    runF4Tests: () => Record<string, unknown>;
+  }>({
+    resolveDir: LIB_DIR,
+    contents: `
+      import React from 'react';
+      import { renderToStaticMarkup } from 'react-dom/server';
+      import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+      import {
+        CARD_VIEW_MAX_VISIBLE_ITEMS,
+        CardInteractiveSurface,
+        isBlockTitleRedundantWithLead,
+      } from '../canvas/CardInteractiveSurface.tsx';
+
+      export function runF4Tests() {
+        const sliced = sliceMarkdownForCardView(${JSON.stringify(LONG_OVERFLOW_DUPLICATE_TITLE_ANSWER)});
+        const tableBlock = sliced.blocks.find(b => b.rawKind === 'table')!;
+        const checklistBlock = sliced.blocks.find(b => b.rawKind === 'checklist')!;
+        const noop = () => {};
+
+        const htmlTableZh = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-f4-zh',
+          sliced,
+          locale: 'zh',
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+              { blockId: checklistBlock.id, widgetKind: 'action_checklist' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        const htmlTableEn = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-f4-en',
+          sliced,
+          locale: 'en',
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: tableBlock.id, widgetKind: 'option_matrix' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        const htmlChecklistPrimary = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-f4-check',
+          sliced,
+          locale: 'zh',
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: sliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: checklistBlock.id, widgetKind: 'action_checklist' },
+            ],
+            localState: {
+              checkedStepIndices: [0],
+            },
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        // Duplicate checklist title case: checklist directly follows matching lead sentence
+        const dupChecklistAnswer = [
+          '建议按以下 5 个核查步骤依次推进：',
+          '',
+          '1. 第一步核查。',
+          '2. 第二步核查。',
+          '3. 第三步核查。',
+          '4. 第四步核查。',
+          '5. 第五步核查。',
+        ].join('\\n');
+        const dupChecklistSliced = sliceMarkdownForCardView(dupChecklistAnswer);
+        const dupChecklistBlock = dupChecklistSliced.blocks.find(b => b.rawKind === 'checklist')!;
+        const htmlDupChecklist = renderToStaticMarkup(React.createElement(CardInteractiveSurface, {
+          nodeId: 'n-f4-dup-check',
+          sliced: dupChecklistSliced,
+          record: {
+            version: 1,
+            mode: 'interactive',
+            responseFingerprint: dupChecklistSliced.responseFingerprint,
+            driver: 'decisions',
+            selectedBlocks: [
+              { blockId: dupChecklistBlock.id, widgetKind: 'action_checklist' },
+            ],
+          },
+          onFollowupDraft: noop,
+          onJumpAnchor: noop,
+          onUpdateLocalState: noop,
+        }));
+
+        return {
+          maxVisible: CARD_VIEW_MAX_VISIBLE_ITEMS,
+          htmlTableZh,
+          htmlTableEn,
+          htmlChecklistPrimary,
+          htmlDupChecklist,
+          tableBlockId: tableBlock.id,
+          tableAnchorId: tableBlock.anchorId,
+          checklistBlockId: checklistBlock.id,
+          checklistAnchorId: checklistBlock.anchorId,
+          redundantExact: isBlockTitleRedundantWithLead('以下 6 个分析方案与 6 步推进路线供参考对照', sliced.leadText),
+          redundantPrefix: isBlockTitleRedundantWithLead('以下 6 个分析方案…', sliced.leadText),
+          redundantDistinct: isBlockTitleRedundantWithLead('研究问题与候选方法', sliced.leadText),
+        };
+      }
+    `,
+  });
+
+  try {
+    const res = harness.exports.runF4Tests();
+    assert.equal(res.maxVisible, 4);
+    assert.equal(res.redundantExact, true);
+    assert.equal(res.redundantPrefix, true);
+    assert.equal(res.redundantDistinct, false);
+
+    // 1. Option matrix caps to 4 visible rows + overflow cue + suppresses duplicate block title
+    const htmlTableZh = String(res.htmlTableZh);
+    const renderedOptionRows = htmlTableZh.match(/data-card-option-row="/g) ?? [];
+    assert.equal(renderedOptionRows.length, 4, 'option_matrix must cap visible rows at 4');
+    assert.equal(htmlTableZh.includes('方案 E：工具变量两阶段回归'), false, '5th row must not render inline');
+    assert.equal(htmlTableZh.includes('方案 F：贝叶斯层次模型'), false, '6th row must not render inline');
+    assert.match(htmlTableZh, new RegExp(`data-card-overflow-cue="${res.tableBlockId}"`));
+    assert.match(htmlTableZh, /data-card-overflow-count="2"/);
+    assert.match(htmlTableZh, /还有 2 项 · 查看完整内容/);
+    assert.equal(htmlTableZh.includes('wb-card-block-title'), false, 'block title duplicating leadText must be omitted');
+    // Secondary checklist block stays collapsed behind disclosure strip
+    assert.match(htmlTableZh, new RegExp(`data-card-block-disclosure="${res.checklistBlockId}"`));
+    assert.match(htmlTableZh, /6 步/);
+    assert.equal(htmlTableZh.includes('data-card-widget="action_checklist"'), false);
+
+    // English overflow copy
+    const htmlTableEn = String(res.htmlTableEn);
+    assert.match(htmlTableEn, /\+2 more · View full content/);
+
+    // 2. Action checklist caps to 4 visible steps + overflow cue + keeps total progress
+    const htmlChecklistPrimary = String(res.htmlChecklistPrimary);
+    const renderedSteps = htmlChecklistPrimary.match(/data-card-checklist-row="/g) ?? [];
+    assert.equal(renderedSteps.length, 4, 'action_checklist must cap visible steps at 4');
+    assert.equal(htmlChecklistPrimary.includes('执行跨中心留一法敏感性分析'), false, '5th step must not render inline');
+    assert.match(htmlChecklistPrimary, /已勾选 1 \/ 6/);
+    assert.match(htmlChecklistPrimary, new RegExp(`data-card-overflow-cue="${res.checklistBlockId}"`));
+    assert.match(htmlChecklistPrimary, /data-card-overflow-count="2"/);
+    assert.match(htmlChecklistPrimary, /还有 2 项 · 查看完整内容/);
+
+    // 3. Action checklist suppresses duplicate title matching leadText
+    const htmlDupChecklist = String(res.htmlDupChecklist);
+    assert.equal(htmlDupChecklist.includes('wb-card-block-title'), false, 'checklist block title duplicating leadText must be omitted');
+    assert.match(htmlDupChecklist, /还有 1 项 · 查看完整内容/);
+
+    // 4. CSS WCAG 2.2 SC 2.5.8 target size: .wb-card-view-mode-btn min-height >= 24px
+    const css = readFileSync(resolve(LIB_DIR, '../styles/workbench.css'), 'utf8');
+    const modeBtnBlock = css.match(/\.wb-card-view-mode-btn\s*\{[^}]*\}/);
+    assert.ok(modeBtnBlock, '.wb-card-view-mode-btn rule must exist in workbench.css');
+    const minHeightMatch = modeBtnBlock[0].match(/min-height\s*:\s*(\d+(?:\.\d+)?)px/);
+    assert.ok(minHeightMatch && Number(minHeightMatch[1]) >= 24, '.wb-card-view-mode-btn must declare min-height >= 24px');
   } finally {
     await harness.dispose();
   }

@@ -275,6 +275,18 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
               },
             },
             {
+              id: 't-session-copy-only',
+              position: { x: 480, y: 200 },
+              data: {
+                kind: 'thought',
+                question: '仅来自会话副本导入的普通思维节点',
+                response: '普通已完成回答。',
+                dshTurnState: 'completed',
+                importSessionId: 'sess-import-2',
+                importTurn: 2,
+              },
+            },
+            {
               id: 't-collapsed',
               position: { x: 960, y: 0 },
               data: {
@@ -441,6 +453,9 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
         const thoughtBadgedWork = withStoreState(commonWork, () =>
           renderWithContexts(React.createElement(ThoughtNodeCard, { id: 't-badged', data: byId.get('t-badged')!.data, selected: false })),
         );
+        const thoughtSessionCopyOnlyWork = withStoreState(commonWork, () =>
+          renderWithContexts(React.createElement(ThoughtNodeCard, { id: 't-session-copy-only', data: byId.get('t-session-copy-only')!.data, selected: false })),
+        );
         const thoughtCollapsedWork = withStoreState(commonWork, () =>
           renderWithContexts(React.createElement(ThoughtNodeCard, { id: 't-collapsed', data: byId.get('t-collapsed')!.data, selected: false })),
         );
@@ -482,6 +497,7 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
           headerTutorial,
           thoughtCleanWork,
           thoughtBadgedWork,
+          thoughtSessionCopyOnlyWork,
           thoughtCollapsedWork,
           thoughtOverview,
           fileAliasedWork,
@@ -547,8 +563,9 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
     assert.match(out.thoughtBadgedWork, /data-rejected-exploration-reason=""/);
     assert.match(metaStripHtml, /data-premise-drift-pill="t-badged"/);
     assert.match(metaStripHtml, /data-smart-zone=/);
-    assert.match(metaStripHtml, /data-session-copy-origin=""/);
-    assert.match(metaStripHtml, /查看原会话 · 第 3 轮/);
+    // F11: low-frequency session-copy origin/remove actions are removed from card face meta-strip
+    assert.doesNotMatch(out.thoughtBadgedWork, /data-session-copy-origin|data-session-copy-remove/, 'session-copy origin/remove buttons must not clutter card face meta strip');
+    assert.doesNotMatch(out.thoughtSessionCopyOnlyWork, /data-node-meta-strip=/, 'thought node with only importSessionId must not render an empty meta strip on card face');
 
     // 4. ThoughtNodeCard collapsed: title clearly visible + compact status dot, NO meta strip or body
     assert.match(out.thoughtCollapsedWork, /data-thought-semantic-title="t-collapsed"[^>]*>验证：低表达过滤阈值敏感性</);

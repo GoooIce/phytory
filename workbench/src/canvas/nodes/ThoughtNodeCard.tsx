@@ -24,8 +24,6 @@ import { ResearchCanvasSourceReturns } from '../ResearchCanvasSourceReturns.tsx'
 import { researchCanvasExample } from '../../lib/research-canvas-examples.ts';
 import { getDomainCanvasExamples, useDomainExtensions } from '../../lib/domain-extensions.ts';
 import { ResearchCanvasExamplePanel } from '../ResearchCanvasExamplePanel.tsx';
-import { removeSessionCopyTurn } from '../../lib/session-copy-runtime.ts';
-import { beginSessionCopyVisit } from '../../lib/session-copies.ts';
 import { ResearchAnswerExcerpt } from '../ResearchAnswerExcerpt.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from '../ResearchSubmissionSnapshot.tsx';
 import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
@@ -543,8 +541,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     || evidence?.fixture
     || archived
     || pendingLabel !== null
-    || badge !== undefined
-    || data.importSessionId,
+    || badge !== undefined,
   );
 
   const collapsedStatusSummary = (() => {
@@ -824,22 +821,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </button>
               ) : null}
               <SmartZoneBadge tokens={data.tokenCount} />
-              {data.importSessionId ? (
-                <>
-                  <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {
-                    event.stopPropagation();
-                    const state = useWorkbench.getState();
-                    if (!state.projectId || !data.importSessionId) return;
-                    beginSessionCopyVisit({ projectId: state.projectId, sessionId: data.importSessionId, turn: data.importTurn });
-                    state.enterSessionMode({ sessionId: data.importSessionId });
-                  }}>{copy.viewOriginSession(data.importTurn ?? (data.importTurnIndex ?? 0) + 1)}</button>
-                  <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-remove="" disabled={!canMutate} onClick={event => {
-                    event.stopPropagation();
-                    if (!canMutate) return;
-                    removeSessionCopyTurn(id);
-                  }}>{copy.removeFromCopy}</button>
-                </>
-              ) : null}
               <ValidationBadge state={validation} />
               {data.canvasAnswerLive && data.dshTurnState !== 'running' ? <span className="wb-pill wb-pill--pending">{copy.generating}</span> : null}
               {stale ? <span className="wb-pill wb-pill--stale" data-stale-badge="">stale</span> : null}
@@ -995,6 +976,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         nodeId={id}
                         record={activeCardView}
                         sliced={slicedCardMarkdown}
+                        locale={locale}
                         readOnly={!canMutate}
                         fallback={(
                           <div
