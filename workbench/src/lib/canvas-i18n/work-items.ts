@@ -245,42 +245,42 @@ export function getTriageAndPromotionCopy(locale: WorkbenchLocale = 'zh') {
       ),
       notifyPromotedWayfinder: (title: string) => (
         en
-          ? `Promoted to Wayfinder Map "${title}"; original triage closed with provenance edge`
-          : `已显式升格为探索地图「${title}」，原接诊单已关闭并保留溯源边`
+          ? `Converted to Wayfinder Map "${title}"; original triage closed with provenance edge`
+          : `已转为探索地图「${title}」，原接诊单已关闭并保留溯源边`
       ),
       notifyExitDraft: (target: 'implement' | 'grill-with-docs', id: string) => (
         en
           ? (target === 'implement'
             ? `Routed ${id} directly to /implement (no shell Spec) with provenance edge`
-            : `Closed triage ${id} and promoted to /grill-with-docs`)
+            : `Closed triage ${id} and moved into /grill-with-docs`)
           : (target === 'implement'
             ? `已从 ${id} 直达 /implement（无空壳规格）并连出溯源引用边`
-            : `已关闭原接诊单 ${id} 并显式升格进入 /grill-with-docs`)
+            : `已关闭原接诊单 ${id} 并转入 /grill-with-docs`)
       ),
     },
     promotion: {
-      title: en ? 'Promote thought node' : '显式升格思维节点',
+      title: en ? 'Convert to work item' : '转为工作项',
       noteBeforeCode: en
-        ? 'The original thought node remains untouched in place; promotion creates a standalone record under local '
-        : '原思维节点会完整保留在原地，不修改原有正文；升格后会在本地 ',
+        ? 'The original thought node remains untouched in place; converting creates a standalone record under local '
+        : '原思维节点会完整保留在原地，不修改原有正文；转换后会在本地 ',
       noteAfterCode: en
-        ? ' linked by a non-blocking provenance edge. The same node can be promoted multiple times.'
-        : ' 生成独立条目，并连出一条非阻塞的溯源引用边。同一思维节点可以重复升格多项工作。',
-      targetGroupAria: en ? 'Select promotion target kind' : '选择升格目标类型',
+        ? ' linked by a non-blocking provenance edge. The same node can be converted into multiple work items.'
+        : ' 生成独立条目，并连出一条非阻塞的溯源引用边。同一思维节点可多次转为不同工作项。',
+      targetGroupAria: en ? 'Select target work item kind' : '选择目标工作项类型',
       targets: promotionTargets,
       effortLabel: en ? 'Target Wayfinder Map' : '所属探索地图',
       noEffortsOption: en ? 'No Wayfinder Maps in this workspace yet' : '当前工作区暂无探索地图',
       effortOption: (title: string, slug: string) => (en ? `${title} (${slug})` : `${title}（${slug}）`),
       titleFieldLabel: en ? 'Title' : '标题',
       bodyFieldLabel: en ? 'Body / excerpt' : '正文 / 摘录',
-      errEmptyTitle: en ? 'Please enter a title for the promoted item' : '请输入升格后的标题',
+      errEmptyTitle: en ? 'Please enter a title for the work item' : '请输入工作项标题',
       errNoEffort: en
         ? 'No Wayfinder Map exists in this workspace yet; create one first or choose Triage item / Context pointer'
         : '当前工作区还没有探索地图，请先创建探索地图或改选接诊单 / 上下文指针',
-      errFailed: en ? 'Promotion failed' : '升格失败',
+      errFailed: en ? 'Failed to convert to work item' : '转为工作项失败',
       cancel: en ? 'Cancel' : '取消',
-      submitting: en ? 'Promoting…' : '升格中…',
-      submit: en ? 'Confirm promotion' : '确认升格',
+      submitting: en ? 'Converting…' : '转换中…',
+      submit: en ? 'Convert to work item' : '确认转为工作项',
     },
   };
 }

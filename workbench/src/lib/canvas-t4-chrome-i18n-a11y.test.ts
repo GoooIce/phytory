@@ -344,7 +344,7 @@ test('F12 empty hub leads with task-oriented headline, demotes /ask-phytory to s
   }
 });
 
-test('F12 right drawer hides single-tab bar, offers 复制回答/Copy answer, collapses empty provenance into 1 line, and strips /wait-what & /handoff', async () => {
+test('F12 right drawer hides single-tab bar, offers 复制回答/Copy answer, collapses empty provenance into 1 line, and omits removed bottom toolbox', async () => {
   const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
   const graph = decodeGraph({
     nodes: [
@@ -400,9 +400,7 @@ test('F12 right drawer hides single-tab bar, offers 复制回答/Copy answer, co
     assert.match(singleZh, /data-drawer-copy-response=""/);
     assert.match(singleZh, /复制回答/);
     assert.match(singleZh, /data-provenance-compact-empty="true"/, 'empty input snapshot + empty tool receipt must collapse into 1 compact line');
-    assert.doesNotMatch(singleZh, /\/wait-what|\/handoff/, 'drawer action buttons must strip raw slash command suffixes');
-    assert.match(singleZh, /白话解释/);
-    assert.match(singleZh, /交接续跑/);
+    assert.doesNotMatch(singleZh, /\/wait-what|\/handoff|白话解释|交接续跑|节点扩展操作/, 'drawer must omit removed bottom toolbox actions');
 
     const multiZh = renderToStaticMarkup(createElement(CanvasRightDrawer, {
       node: graph.nodes[1],
@@ -427,8 +425,7 @@ test('F12 right drawer hides single-tab bar, offers 复制回答/Copy answer, co
     }));
     assert.match(singleEn, /Node details/);
     assert.match(singleEn, /Copy answer/);
-    assert.match(singleEn, /Plain explanation/);
-    assert.match(singleEn, /Create handoff/);
+    assert.doesNotMatch(singleEn, /Plain explanation|Create handoff|Node actions/);
     assert.doesNotMatch(singleEn, /[\u4e00-\u9fff]/, 'en right drawer shell must have zero leaked Chinese characters');
   } finally {
     resetWorkbenchStore();

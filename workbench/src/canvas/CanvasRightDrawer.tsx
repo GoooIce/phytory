@@ -64,10 +64,7 @@ import { SmartZoneBadge } from './SmartZoneBadge.tsx';
 import { DeliveryBriefDrawerPanel } from './PhytoryReviewDeliveryPanel.tsx';
 import { CanvasComposedViewControls } from './CanvasComposedViewControls.tsx';
 import { savedCanvasView } from '../lib/canvas-composed-view.ts';
-import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
-import { SessionToSpecInlineTrigger } from './PhytorySpecHandoffPanel.tsx';
 import { DiagnosticLoopCard } from './nodes/DiagnosticLoopCard.tsx';
-import { createHandoffPacketApi, requestWaitWhat } from '../lib/phytory-handoff-client.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
@@ -926,9 +923,6 @@ export function CanvasRightDrawer({
             {isThoughtDetailNode ? (
               <TurnProvenancePanel node={node} />
             ) : null}
-            {isThoughtDetailNode ? (
-              <ThoughtDrawerActions node={node} capabilities={capabilities} locale={locale} notify={notify} />
-            ) : null}
             {node.data.workItemProjection ? (
               <WorkItemDrawerPanel node={node} capabilities={capabilities} notify={notify} phytoryWorkspaceId={effectiveWorkspaceId} />
             ) : null}
@@ -1264,7 +1258,7 @@ function RejectedExplorationDrawerSection({
               data-drawer-rejected-reason-save=""
               onClick={() => {
                 setNodeRejectedExploration(nodeId, true, reasonDraft);
-                notify('info', locale === 'en' ? 'Updated rejection note' : '已更新探索否定说明');
+                notify('info', locale === 'en' ? 'Updated exclusion note' : '已更新排除原因说明');
               }}
             >
               {copy.drawer.saveNote}
@@ -1275,7 +1269,7 @@ function RejectedExplorationDrawerSection({
               data-drawer-reject-toggle=""
               onClick={() => {
                 setNodeRejectedExploration(nodeId, false);
-                notify('info', locale === 'en' ? 'Removed rejected mark' : '已取消探索否定标记');
+                notify('info', locale === 'en' ? 'Restored branch' : '已恢复此分支');
               }}
             >
               {copy.drawer.unmarkRejected}
@@ -1283,160 +1277,6 @@ function RejectedExplorationDrawerSection({
           </div>
         </div>
       )}
-    </section>
-  );
-}
-
-function ThoughtDrawerActions({
-  node,
-  capabilities,
-  locale,
-  notify,
-}: {
-  node: WorkbenchNode;
-  capabilities: NodeActionCapabilities;
-  locale: 'zh' | 'en';
-  notify: (tone: 'success' | 'info' | 'error', message: string) => void;
-}) {
-  const copy = getCanvasCopy(locale);
-  const [waitWhatBusy, setWaitWhatBusy] = useState(false);
-  const [handoffBusy, setHandoffBusy] = useState(false);
-  const question = node.data.question ?? '';
-  const response = node.data.response ?? '';
-
-  if (!capabilities.canRunThoughtTools) return null;
-
-  return (
-    <section className="wb-drawer-section">
-      <div className="wb-drawer-section-title">{copy.drawer.nodeActions}</div>
-      <div className="wb-drawer-btn-row">
-        {capabilities.canComparativeReplay ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-drawer-comparative-replay=""
-            onClick={() => {
-              try {
-                openComparativeReplayDraft(node.id);
-              } catch (error) {
-                notify('error', error instanceof Error ? error.message : String(error));
-              }
-            }}
-          >
-            {copy.drawer.comparativeReplay}
-          </button>
-        ) : null}
-        {capabilities.canToggleRejectedExploration && !node.data.rejectedExploration ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-drawer-reject-toggle=""
-            onClick={() => {
-              setNodeRejectedExploration(node.id, true);
-              notify('info', locale === 'en' ? 'Marked as rejected' : '已标记为探索否定');
-            }}
-          >
-            {copy.drawer.markRejected}
-          </button>
-        ) : null}
-        {capabilities.canPromoteToWorkItem ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            onClick={() => useWorkbench.getState().openPromotionPrompt(node.id)}
-          >
-            {copy.drawer.promote}
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="wb-toolbar-btn"
-          data-drawer-wait-what=""
-          disabled={waitWhatBusy}
-          onClick={() => {
-            if (waitWhatBusy) return;
-            setWaitWhatBusy(true);
-            const wb = useWorkbench.getState();
-            const wsId = wb.phytoryWorkspaceId
-              || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [node.id], wb.nodes) : null);
-            void requestWaitWhat({
-              workspaceId: wsId,
-              query: question || response.slice(0, 120),
-              contextText: `${question}\n${response}`,
-            })
-              .then((res) => {
-                wb.updateNodeData(node.id, { waitWhatResult: res }, false);
-                notify('success', locale === 'en' ? 'Plain explanation generated' : '白话解释已生成');
-              })
-              .catch((error) => {
-                notify('error', error instanceof Error ? error.message : (locale === 'en' ? 'Plain explanation failed' : '白话解释失败'));
-              })
-              .finally(() => setWaitWhatBusy(false));
-          }}
-        >
-          {waitWhatBusy ? copy.drawer.plainExplaining : copy.drawer.plainExplain}
-        </button>
-        <button
-          type="button"
-          className="wb-toolbar-btn"
-          data-drawer-handoff=""
-          disabled={handoffBusy}
-          onClick={() => {
-            if (handoffBusy) return;
-            setHandoffBusy(true);
-            const wb = useWorkbench.getState();
-            const wsId = wb.phytoryWorkspaceId
-              || (wb.projectId ? inheritedCanvasWorkspace(wb.projectId, [node.id], wb.nodes) : null);
-            const en = locale === 'en';
-            void createHandoffPacketApi({
-              workspaceId: wsId,
-              sourceNodeId: node.id,
-              sourceSessionId: node.data.dshSessionId ?? node.data.researchSessionId ?? null,
-              title: en
-                ? `Handoff: ${(question || node.data.summary || 'Current session').slice(0, 48)}`
-                : `交接：${(question || node.data.summary || '当前会话').slice(0, 48)}`,
-              summary: response.slice(0, 600),
-              currentState: [
-                question
-                  ? (en ? `Original question: ${question.slice(0, 120)}` : `原问题：${question.slice(0, 120)}`)
-                  : (en ? 'Completed this discussion round on the current node' : '当前节点已完成本轮讨论'),
-              ],
-              nextSteps: [en ? 'Continue in a clean Fresh window using the context pointers' : '在干净的 Fresh 窗口对照上下文指针继续下一步'],
-              pointers: [
-                { label: en ? 'Source Thought Node' : '来源思维节点', ref: node.id, kind: 'node' },
-                ...(wsId ? [{ label: en ? 'Workspace Wiki index' : '工作区百科索引', ref: '.phytory/wiki/index.md', kind: 'wiki' as const }] : []),
-              ],
-              suggestedSkills: [{ skill: 'ask-phytory', reason: en ? 'Choose the next phase entry in a fresh window' : '进入干净窗口后按阶段选择下一步入口' }],
-            })
-              .then((res) => {
-                wb.updateNodeData(node.id, {
-                  handoffPacket: res.packet,
-                  handoffMarkdown: res.markdown,
-                }, false);
-                notify('success', locale === 'en'
-                  ? `Handoff packet created (${res.relativePath ?? res.exportPath}).`
-                  : `已生成脱敏交接包（${res.relativePath ?? res.exportPath}）。`);
-              })
-              .catch((error) => {
-                notify('error', error instanceof Error ? error.message : (locale === 'en' ? 'Failed to create handoff packet' : '生成交接包失败'));
-              })
-              .finally(() => setHandoffBusy(false));
-          }}
-        >
-          {handoffBusy ? copy.drawer.handoffBusy : copy.drawer.handoff}
-        </button>
-      </div>
-      {capabilities.canTriggerSessionToSpec ? (
-        <div className="wb-drawer-spec-trigger">
-          <SessionToSpecInlineTrigger
-            nodeId={node.id}
-            question={question}
-            summary={node.data.summary}
-            response={response}
-            readOnly={!capabilities.canTriggerSessionToSpec}
-          />
-        </div>
-      ) : null}
     </section>
   );
 }

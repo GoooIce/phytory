@@ -217,7 +217,7 @@ test('NodeContextMenu renders node actions for a valid node and renders empty wi
   assert.match(nodeHtml, /aria-label="节点菜单"/);
   assert.match(nodeHtml, /data-node-context-menu=""/);
   assert.match(nodeHtml, /继续追问/);
-  assert.match(nodeHtml, /显式升格为工作项…/);
+  assert.match(nodeHtml, /转为工作项…/);
   assert.match(nodeHtml, /在右侧查看详情/);
   assert.match(nodeHtml, /居中聚焦/);
   assert.match(nodeHtml, /折叠节点/);

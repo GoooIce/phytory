@@ -543,7 +543,7 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
                 title: rejectedNode.data.question,
                 summary: rejectedNode.data.response,
                 status: 'done',
-                trailing: React.createElement('span', { className: 'wb-pill wb-pill--rejected', 'data-rejected-exploration-badge': '' }, '探索否定'),
+                trailing: React.createElement('span', { className: 'wb-pill wb-pill--rejected', 'data-rejected-exploration-badge': '' }, '已排除'),
               }),
             ),
           );
@@ -592,7 +592,8 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
     assert.equal(out.htmlRejectedWorkCard.includes('data-node-rejected="true"'), true);
     assert.equal(out.htmlRejectedWorkCard.includes('data-rejected-exploration-reason'), true);
     assert.equal(out.htmlRejectedWorkCard.includes('data-rejected-exploration-badge'), false, 'expanded work tier must not duplicate rejected pill above inline reason banner');
-    assert.equal(out.htmlRejectedWorkCard.includes('探索否定'), true);
+    assert.equal(out.htmlRejectedWorkCard.includes('已排除'), true);
+    assert.equal(out.htmlRejectedWorkCard.includes('探索否定'), false);
     assert.equal(out.htmlRejectedWorkCard.includes('未控制批次变量'), true);
 
     assert.equal(out.htmlRejectedOverviewCard.includes('data-node-tier="overview"'), true);
@@ -606,19 +607,32 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
 
     assert.equal(out.htmlMenuCompleted.includes('data-workbench-menu-comparative-replay'), true);
     assert.equal(out.htmlMenuCompleted.includes('对照重跑'), true);
+    assert.equal(out.htmlMenuCompleted.includes('data-workbench-menu-promote'), true);
+    assert.equal(out.htmlMenuCompleted.includes('转为工作项…'), true);
+    assert.equal(out.htmlMenuCompleted.includes('显式升格'), false);
     assert.equal(out.htmlMenuCompleted.includes('data-workbench-menu-reject-exploration'), true);
-    assert.equal(out.htmlMenuCompleted.includes('标记为探索否定'), true);
+    assert.equal(out.htmlMenuCompleted.includes('排除此分支'), true);
+    assert.equal(out.htmlMenuCompleted.includes('标记为探索否定'), false);
 
-    assert.equal(out.htmlMenuRejected.includes('取消探索否定'), true);
+    assert.equal(out.htmlMenuRejected.includes('恢复此分支'), true);
+    assert.equal(out.htmlMenuRejected.includes('取消探索否定'), false);
 
-    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-comparative-replay'), true);
-    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-reject-toggle'), true);
-    assert.equal(out.htmlDrawerCompleted.includes('标记为探索否定'), true);
+    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-comparative-replay'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-reject-toggle'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-wait-what'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-handoff'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('data-session-to-spec-open'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('排除此分支'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('标记为探索否定'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('转为工作项'), false);
 
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-section'), true);
+    assert.equal(out.htmlDrawerRejected.includes('已排除分支'), true);
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-reason-input'), true);
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-reason-save'), true);
-    assert.equal(out.htmlDrawerRejected.includes('取消探索否定'), true);
+    assert.equal(out.htmlDrawerRejected.includes('data-drawer-reject-toggle'), true);
+    assert.equal(out.htmlDrawerRejected.includes('恢复此分支'), true);
+    assert.equal(out.htmlDrawerRejected.includes('取消探索否定'), false);
   } finally {
     await harness.dispose();
   }
