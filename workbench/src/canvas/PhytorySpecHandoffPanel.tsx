@@ -1,12 +1,10 @@
 /**
- * Inline `/to-spec` handoff panels for both entrypoints (Spec #33, Ticket #40):
- *   1. Wayfinder Exploration Map Fresh handoff (`WayfinderToSpecInlinePanel`):
- *      - Default hard-block when open decision tickets remain (lists every open ticket)
- *      - Unlocks only after explicit user confirmation ("仅就已定子集产出局部规格")
- *      - Losslessly reads full resolved decision bodies + research reports + prototype excerpts
- *      - Keeps source Exploration Map open and adds "已交接规格" pointer chip
- *   2. Single-session `/grill-with-docs` continuous handoff (`SessionToSpecInlineTrigger`):
- *      - Creates `draft` Spec directly from a completed grilling Thought Node + optional prototype excerpt
+ * Inline `/to-spec` handoff panel for Wayfinder Exploration Map Fresh handoff
+ * (`WayfinderToSpecInlinePanel`, Spec #33, Ticket #40):
+ *   - Default hard-block when open decision tickets remain (lists every open ticket)
+ *   - Unlocks only after explicit user confirmation ("仅就已定子集产出局部规格")
+ *   - Losslessly reads full resolved decision bodies + research reports + prototype excerpts
+ *   - Keeps source Exploration Map open and adds "已交接规格" pointer chip
  */
 import { useState } from 'react';
 import type { PhytoryRegionFrameMeta } from '../lib/model.ts';
@@ -255,142 +253,6 @@ export function WayfinderToSpecInlinePanel({
       ) : null}
 
       {errorText ? <p className="wb-spec-error" role="alert">{errorText}</p> : null}
-    </section>
-  );
-}
-
-export function SessionToSpecInlineTrigger({
-  nodeId,
-  question,
-  summary,
-  response,
-  readOnly: readOnlyProp,
-}: {
-  nodeId: string;
-  question: string;
-  summary: string;
-  response: string;
-  readOnly?: boolean;
-}) {
-  const locale = useWorkbench((state) => state.locale);
-  const copy = getSpecWorkflowCopy(locale).handoff;
-  const storeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
-  const nodeArchived = useWorkbench((state) => Boolean(state.nodes.find((n) => n.id === nodeId)?.data.archived));
-  const readOnly = Boolean(readOnlyProp || storeBlocked || nodeArchived);
-  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const initialized = useWorkbench((state) => state.phytorySnapshot?.initialized === true);
-  const addProvenanceEdge = useWorkbench((state) => state.addProvenanceEdge);
-  const focusNode = useWorkbench((state) => state.focusNode);
-  const notify = useWorkbench((state) => state.notify);
-
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState(() => {
-    const cleaned = question.replace(/^\/[a-z0-9-]+\s*/i, '').trim();
-    return copy.sessionDefaultTitle(cleaned);
-  });
-  const [prototypeExcerpt, setPrototypeExcerpt] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  if (readOnly || !phytoryWorkspaceId || !initialized) return null;
-
-  const handleSubmit = async () => {
-    if (readOnly || submitting || !title.trim()) return;
-    const startState = useWorkbench.getState();
-    const capturedProjectId = startState.projectId;
-    const capturedEpoch = startState.bindingEpoch;
-    setSubmitting(true);
-    try {
-      const res = await createDraftSpecApi(phytoryWorkspaceId, {
-        sourceMode: 'session',
-        sourceNodeId: nodeId,
-        title: title.trim(),
-        problemStatement: summary.trim() || question.trim(),
-        sessionDecisions: [
-          {
-            id: `session-${nodeId}`,
-            title: question.replace(/^\/[a-z0-9-]+\s*/i, '').trim() || copy.sessionDecisionFallback,
-            body: response.trim() || summary.trim() || question.trim(),
-          },
-        ],
-        ...(prototypeExcerpt.trim()
-          ? { prototypeExcerpts: [{ title: copy.sessionProtoTitle, summary: prototypeExcerpt.trim() }] }
-          : {}),
-      });
-      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
-        projectId: capturedProjectId,
-        bindingEpoch: capturedEpoch,
-      });
-      const specFrameId = phytoryRegionFrameId('spec', res.spec.slug);
-      addProvenanceEdge(nodeId, specFrameId);
-      focusNode(specFrameId);
-      setOpen(false);
-      notify('success', copy.notifyCreatedFromSession(res.spec.id));
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  if (!open) {
-    return (
-      <div className="wb-session-to-spec-trigger nodrag nopan" onClick={(event) => event.stopPropagation()}>
-        <button
-          type="button"
-          className="wb-work-mini-btn wb-spec-action-btn"
-          data-session-to-spec-open={nodeId}
-          onClick={() => setOpen(true)}
-        >
-          {copy.sessionTriggerBtn}
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <section
-      className="wb-spec-handoff-panel wb-spec-handoff-panel--compact nodrag nopan"
-      data-session-to-spec-panel={nodeId}
-      onClick={(event) => event.stopPropagation()}
-    >
-      <div className="wb-spec-panel-head">
-        <strong>{copy.sessionHeading}</strong>
-        <button type="button" className="wb-link-btn" onClick={() => setOpen(false)}>
-          {copy.cancel}
-        </button>
-      </div>
-      <label className="wb-spec-field">
-        <span>{copy.specTitleLabel}</span>
-        <input
-          type="text"
-          className="wb-spec-input"
-          value={title}
-          data-session-to-spec-title={nodeId}
-          onChange={(event) => setTitle(event.target.value)}
-        />
-      </label>
-      <label className="wb-spec-field">
-        <span>{copy.sessionProtoLabel}</span>
-        <input
-          type="text"
-          className="wb-spec-input"
-          value={prototypeExcerpt}
-          placeholder={copy.sessionProtoPlaceholder}
-          data-session-to-spec-proto={nodeId}
-          onChange={(event) => setPrototypeExcerpt(event.target.value)}
-        />
-      </label>
-      <div className="wb-spec-panel-actions">
-        <button
-          type="button"
-          className="wb-toolbar-btn wb-toolbar-btn--primary"
-          data-session-to-spec-submit={nodeId}
-          disabled={submitting || !title.trim()}
-          onClick={() => void handleSubmit()}
-        >
-          {submitting ? copy.creatingSessionDraft : copy.createSessionDraftBtn}
-        </button>
-      </div>
     </section>
   );
 }

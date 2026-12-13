@@ -227,27 +227,6 @@ export function getSpecWorkflowCopy(locale: WorkbenchLocale = 'zh') {
         : '若中途拉过 /prototype 旁路，可在此附精简原型结论',
       creatingDraft: en ? 'Writing draft Spec…' : '写入规格草稿…',
       createDraftBtn: en ? 'Create draft Spec (proceed to seam lock)' : '生成规格草稿（进入验证接缝锁稿）',
-      sessionDefaultTitle: (cleaned: string) => (
-        en
-          ? (cleaned ? `${cleaned.slice(0, 32)} — Spec` : 'Single-session Spec')
-          : (cleaned ? `${cleaned.slice(0, 32)} — 规格` : '单会话立题规格')
-      ),
-      sessionDecisionFallback: en ? 'Single-session scoping outcome' : '单会话立题结论',
-      sessionProtoTitle: en ? 'Side prototype excerpt' : '旁路原型决策片段',
-      notifyCreatedFromSession: (id: string) => (
-        en
-          ? `Created draft Spec ${id} directly from session; confirm Verification Seam in the Spec frame to lock.`
-          : `已从单会话立题直连生成规格草稿 ${id}，请在规格区域框确认验证接缝后锁稿。`
-      ),
-      sessionTriggerBtn: en ? '/to-spec Lock Spec' : '/to-spec 冻结规格',
-      sessionHeading: en ? '/to-spec · Single-session direct handoff' : '/to-spec · 单会话立题同窗直连',
-      cancel: en ? 'Cancel' : '取消',
-      sessionProtoLabel: en ? 'Prototype excerpt (if /prototype was used)' : '原型决策片段（如有 /prototype 旁路）',
-      sessionProtoPlaceholder: en
-        ? 'Optional: summary from Handoff Packet or prototype check'
-        : '可选：填写便携交接包或原型验证结论摘要',
-      creatingSessionDraft: en ? 'Creating…' : '生成中…',
-      createSessionDraftBtn: en ? 'Create draft Spec with provenance edge' : '生成规格草稿并连出溯源边',
     },
     sliceControls: {
       executableFrontier: en ? 'Executable frontier' : '可执行前沿',

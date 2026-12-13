@@ -22,8 +22,6 @@ const MUTATING_AND_HOST_CAPABILITIES: readonly (keyof NodeActionCapabilities)[] 
   'canOverrideExecutionChannel',
   'canEditComposedView',
   'canReorderComposedViewBlocks',
-  'canRunThoughtTools',
-  'canTriggerSessionToSpec',
   'canExtractCharts',
   'canPopoutSingleChart',
   'canSyncDshTurn',
@@ -365,8 +363,8 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   assert.equal(completed.canToggleRejectedExploration, true);
   assert.equal(completed.canPromoteToWorkItem, true);
   assert.equal(completed.canOverrideExecutionChannel, true);
-  assert.equal(completed.canRunThoughtTools, true);
-  assert.equal(completed.canTriggerSessionToSpec, true);
+  assert.equal('canRunThoughtTools' in completed, false);
+  assert.equal('canTriggerSessionToSpec' in completed, false);
   assert.equal(completed.canExtractCharts, true);
   assert.equal(completed.canLocateLinkedChartViewer, true);
   assert.equal(completed.canToggleCollapse, true);
@@ -393,7 +391,6 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   assert.equal(running.canSyncDshTurn, true);
   assert.equal(running.canCancelDshTurn, true);
   assert.equal(running.canComparativeReplay, false);
-  assert.equal(running.canTriggerSessionToSpec, false);
 
   const errThought = resolveNodeActionCapabilities(fixtures.thoughtError.node, {
     ...fixtures.thoughtError.ctx,
@@ -707,17 +704,6 @@ test('linkNode, thoughtDraft, waiting/cancelled states, unlinked charts, domainD
   });
   assert.equal(unlinkedChartsCaps.canLocateLinkedChartViewer, false);
   assert.equal(unlinkedChartsCaps.canExtractCharts, true);
-
-  const receiptsOnlyNode = makeNode({
-    id: 'thought-receipts-1',
-    data: {
-      kind: 'thought',
-      question: '领域文档回执',
-      domainDocReceipts: [{ receiptId: 'r1', target: 'glossary', relativePath: 'GLOSSARY.md', summary: '新增术语' }],
-    },
-  });
-  const receiptsCaps = resolveNodeActionCapabilities(receiptsOnlyNode, { readOnly: false, projectId: 'proj-1' });
-  assert.equal(receiptsCaps.canTriggerSessionToSpec, true);
 
   const diagNode = makeNode({
     id: 'work-diag-1',

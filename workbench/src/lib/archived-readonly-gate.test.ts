@@ -200,7 +200,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
     const editableDrawerButtons = extractTagTexts(out.editable.drawerHtml, 'button');
     assert.ok(editableMenuButtons.includes('继续追问'));
     assert.ok(editableMenuButtons.includes('对照重跑'));
-    assert.ok(editableMenuButtons.includes('取消探索否定'));
+    assert.ok(editableMenuButtons.includes('恢复此分支'));
     assert.ok(editableDrawerButtons.includes('按新前提重跑此分支'));
     assert.ok(editableDrawerButtons.includes('保存说明'));
     assert.ok(countFormControls(out.editable.drawerHtml) > 0);
@@ -673,7 +673,7 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
     // Gated states: readOnly, presentation, switchingProject, and archived MUST suppress every mutation/host trigger.
     for (const key of ['readOnly', 'presentation', 'switchingProject', 'archived'] as const) {
       const sample = out[key];
-      assert.doesNotMatch(sample.menuHtml, /继续追问|对照重跑|标记为探索否定|显式升格为工作项|覆盖本节点执行通道|折叠节点|展开节点|复制节点/, `${key} menu leaked mutation`);
+      assert.doesNotMatch(sample.menuHtml, /继续追问|对照重跑|排除此分支|恢复此分支|转为工作项|标记为探索否定|显式升格为工作项|覆盖本节点执行通道|折叠节点|展开节点|复制节点/, `${key} menu leaked mutation`);
       assert.doesNotMatch(sample.runningDrawerHtml, /data-drawer-dsh-sync|data-drawer-dsh-cancel/, `${key} running drawer leaked sync/cancel`);
       assert.doesNotMatch(sample.errorDrawerHtml, /data-drawer-dsh-sync/, `${key} error drawer leaked sync`);
       assert.doesNotMatch(sample.chartsUnlinkedDrawerHtml, /data-drawer-extract-viewer-btn|引出为画布查看器/, `${key} unlinked charts drawer leaked viewer extract`);
@@ -1349,10 +1349,10 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
     }
 
     const tut = harness.exports.renderGuidedTutorial();
-    assert.doesNotMatch(tut.menuHtml, /继续追问|对照重跑|标记为探索否定|显式升格为工作项|覆盖本节点执行通道|折叠节点|展开节点|复制节点|归档节点|删除节点/);
+    assert.doesNotMatch(tut.menuHtml, /继续追问|对照重跑|排除此分支|恢复此分支|转为工作项|标记为探索否定|显式升格为工作项|覆盖本节点执行通道|折叠节点|展开节点|复制节点|归档节点|删除节点/);
     for (const drawerHtml of [tut.drawerBranchHtml, tut.drawerNoteHtml, tut.drawerComposedHtml]) {
       assert.equal(countFormControls(drawerHtml), 0, 'Guided Tutorial drawer must not render form controls');
-      assert.doesNotMatch(drawerHtml, /data-drawer-composed-controls|data-drawer-comparative-replay|data-drawer-reject-toggle|显式升格|白话解释|交接续跑/);
+      assert.doesNotMatch(drawerHtml, /data-drawer-composed-controls|data-drawer-comparative-replay|data-drawer-reject-toggle|data-drawer-wait-what|data-drawer-handoff|data-session-to-spec-open|转为工作项|显式升格|白话解释|交接续跑/);
     }
     assert.doesNotMatch(tut.noteCardHtml, /<button[^>]*data-note-body|aria-label="删除节点"/);
     for (const thoughtHtml of [tut.thoughtRootHtml, tut.thought4Html]) {
