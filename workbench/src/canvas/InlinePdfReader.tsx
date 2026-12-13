@@ -295,6 +295,8 @@ export interface InlinePdfReaderProps {
   onNotify?: (kind: 'info' | 'success' | 'error', text: string) => void;
   onLoadedMetadata?: (meta: { pageCount: number; fileVersion: string }) => void;
   onOpenSystemApp?: () => Promise<void> | void;
+  onBindWorkspace?: () => void;
+  onRelocatePath?: () => void;
   onReportDegradation?: (failure: SourceReaderDegradationReport) => void;
   host?: MaterialsHost;
   /** Optional version seed for deterministic SSR/unit verification. */
@@ -320,6 +322,8 @@ export function InlinePdfReader({
   onNotify,
   onLoadedMetadata,
   onOpenSystemApp,
+  onBindWorkspace,
+  onRelocatePath,
   onReportDegradation,
   host,
   initialVersionForTest,
@@ -801,6 +805,8 @@ export function InlinePdfReader({
           canOpenSystemApp={!readOnly && !node?.data.archived && Boolean(onOpenSystemApp) && loadFailure.code !== 'missing'}
           handleId={effectiveHandleId}
           onOpenSystemApp={!readOnly && !node?.data.archived ? onOpenSystemApp : undefined}
+          onBindWorkspace={!readOnly && !node?.data.archived && !workspaceId && desc.hasWorkspacePath ? onBindWorkspace : undefined}
+          onRelocatePath={!readOnly && !node?.data.archived ? onRelocatePath : undefined}
           onRetry={loadFailure.code !== 'missing' ? () => setRetryNonce(n => n + 1) : undefined}
         />
       ) : null}

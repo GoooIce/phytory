@@ -510,6 +510,26 @@ export function SourceReaderPanel({
     }
   };
 
+  const canBindWorkspace = !readOnly && !workspaceId && targetDescriptor.hasWorkspacePath;
+  const handleBindWorkspace = useCallback(() => {
+    if (!canBindWorkspace) return;
+    useWorkbench.getState().openWorkspaceInitPrompt({
+      mode: 'bind',
+      command: 'read-source',
+      reason: copy.degradation.bindWorkspaceReason,
+      sourceNodeId: node.id,
+    });
+  }, [canBindWorkspace, copy.degradation.bindWorkspaceReason, node.id]);
+
+  const handleRelocateFromDegradation = useCallback(() => {
+    if (!capabilities.canRelocateSourcePath) return;
+    setDegradation({
+      code: 'missing',
+      message: copy.missingMessage,
+    });
+    setRelocatingPath(true);
+  }, [capabilities.canRelocateSourcePath, copy.missingMessage]);
+
   const readerContext = useMemo<SourceReaderPluginContext>(() => ({
     readerMode: mode,
     workspaceId,
@@ -521,6 +541,8 @@ export function SourceReaderPanel({
     onRefreshMetadata: handleRefreshMetadata,
     onDetachFolderEntry: capabilities.canDetachFolderEntry ? handleDetachFolderEntry : undefined,
     onOpenSystemApp: capabilities.canOpenSourceWithSystemApp ? handleOpenSystemApp : undefined,
+    onBindWorkspace: canBindWorkspace ? handleBindWorkspace : undefined,
+    onRelocatePath: capabilities.canRelocateSourcePath ? handleRelocateFromDegradation : undefined,
     onReportDegradation: (failure) => setDegradation(failure),
     onCreateTextExcerpt: capabilities.canCreateSourceExcerpt ? handleCreateTextExcerpt : undefined,
   }), [
@@ -534,7 +556,11 @@ export function SourceReaderPanel({
     handleRefreshMetadata,
     capabilities.canDetachFolderEntry,
     capabilities.canOpenSourceWithSystemApp,
+    capabilities.canRelocateSourcePath,
     capabilities.canCreateSourceExcerpt,
+    canBindWorkspace,
+    handleBindWorkspace,
+    handleRelocateFromDegradation,
     handleDetachFolderEntry,
     handleOpenSystemApp,
     handleCreateTextExcerpt,
@@ -644,6 +670,7 @@ export function SourceReaderPanel({
             canOpenSystemApp={capabilities.canOpenSourceWithSystemApp}
             handleId={targetDescriptor.handleId}
             onOpenSystemApp={capabilities.canOpenSourceWithSystemApp ? () => handleOpenSystemApp() : undefined}
+            onBindWorkspace={canBindWorkspace ? handleBindWorkspace : undefined}
             onRetry={() => {
               setDegradation(null);
               setReloadNonce((n) => n + 1);
@@ -701,6 +728,7 @@ export function SourceReaderPanel({
             canOpenSystemApp={capabilities.canOpenSourceWithSystemApp}
             handleId={targetDescriptor.handleId}
             onOpenSystemApp={capabilities.canOpenSourceWithSystemApp ? () => handleOpenSystemApp() : undefined}
+            onBindWorkspace={canBindWorkspace ? handleBindWorkspace : undefined}
             onRetry={() => {
               reset();
               setReloadNonce((n) => n + 1);

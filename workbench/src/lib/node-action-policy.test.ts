@@ -424,6 +424,7 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   assert.equal(composed.canOpenDetails, false);
   assert.equal(composed.canEditComposedView, true);
   assert.equal(composed.canReorderComposedViewBlocks, true);
+  assert.equal(composed.canToggleCollapse, true);
   assert.equal(composed.canBranchFollowUp, false);
 
   const note = resolveNodeActionCapabilities(fixtures.stickyNote.node, {
@@ -433,7 +434,8 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   });
   assert.equal(note.canEditStickyNote, true);
   assert.equal(note.canBranchFollowUp, true);
-  assert.equal(note.canOverrideExecutionChannel, true);
+  assert.equal(note.canToggleCollapse, false);
+  assert.equal(note.canOverrideExecutionChannel, false);
   assert.equal(note.canOpenFullscreen, true);
 
   const chartExcerpt = resolveNodeActionCapabilities(fixtures.chartExcerpt.node, {
@@ -444,6 +446,8 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   assert.equal(chartExcerpt.canEditStickyNote, false);
   assert.equal(chartExcerpt.canExtractCharts, false);
   assert.equal(chartExcerpt.canPopoutSingleChart, true);
+  assert.equal(chartExcerpt.canToggleCollapse, false);
+  assert.equal(chartExcerpt.canOverrideExecutionChannel, false);
   assert.equal(chartExcerpt.canBranchFollowUp, true);
 
   const importedFile = resolveNodeActionCapabilities(fixtures.fileImported.node, {
@@ -452,6 +456,8 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
     presentation: false,
   });
   assert.equal(importedFile.canOpenSourceReader, true);
+  assert.equal(importedFile.canToggleCollapse, false);
+  assert.equal(importedFile.canOverrideExecutionChannel, false);
   assert.equal(importedFile.canEditWorkspacePath, true);
   assert.equal(importedFile.canRelocateSourcePath, true);
   assert.equal(importedFile.canReplaceSourceCopy, true);
@@ -653,7 +659,7 @@ test('linkNode, thoughtDraft, waiting/cancelled states, unlinked charts, domainD
   assert.equal(linkCaps.canBranchFollowUp, true);
   assert.equal(linkCaps.canOpenFullscreen, true);
   assert.equal(linkCaps.canPromoteToWorkItem, true);
-  assert.equal(linkCaps.canToggleCollapse, true);
+  assert.equal(linkCaps.canToggleCollapse, false);
   assert.equal(linkCaps.canOverrideExecutionChannel, false);
   assert.equal(linkCaps.canEditStickyNote, false);
 

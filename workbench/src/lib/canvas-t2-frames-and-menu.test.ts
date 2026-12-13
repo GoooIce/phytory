@@ -667,7 +667,7 @@ test('F3 NodeContextMenu groups Thought, File, Note, Composed View, and Frame me
       '重新决策卡面视图',
       '覆盖本节点执行通道…',
       '居中聚焦',
-      '在原生宿主对话打开',
+      '查看原始会话',
     ]) {
       assert.ok(moreSubmenu.includes(expected), `更多 submenu must preserve "${expected}"`);
     }
@@ -680,7 +680,9 @@ test('F3 NodeContextMenu groups Thought, File, Note, Composed View, and Frame me
     assert.match(out.fileNode, /在资料阅读器中打开/);
     assert.match(out.fileNode, /data-workbench-menu-edit-alias=""/);
     assert.match(out.fileNode, /data-workbench-menu-clear-alias=""/);
-    assert.match(out.noteNode, /data-workbench-menu-override-channel=""/);
+    assert.doesNotMatch(out.fileNode, /data-workbench-menu-collapse=""/);
+    assert.doesNotMatch(out.noteNode, /data-workbench-menu-collapse=""/);
+    assert.doesNotMatch(out.noteNode, /data-workbench-menu-override-channel=""/);
     assert.match(out.composedNode, /在右侧整理视图/);
     assert.match(out.composedNode, /data-workbench-menu-move-composed-block-up=""/);
     assert.match(out.composedNode, /data-workbench-menu-hide-composed-view=""/);

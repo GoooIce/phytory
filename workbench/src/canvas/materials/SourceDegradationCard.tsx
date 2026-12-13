@@ -16,6 +16,7 @@ export interface SourceDegradationCardProps {
   canOpenSystemApp?: boolean;
   handleId?: string;
   onOpenSystemApp?: () => Promise<void> | void;
+  onBindWorkspace?: () => void;
   onRetry?: () => void;
   onRelocatePath?: () => void;
 }
@@ -31,6 +32,7 @@ export function SourceDegradationCard({
   canOpenSystemApp = false,
   handleId,
   onOpenSystemApp,
+  onBindWorkspace,
   onRetry,
   onRelocatePath,
 }: SourceDegradationCardProps) {
@@ -39,10 +41,40 @@ export function SourceDegradationCard({
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
 
+  const hasSystemAppAction = Boolean(canOpenSystemApp && onOpenSystemApp);
+  const hasBindWorkspaceAction = Boolean(onBindWorkspace);
+  const hasRelocateAction = code === 'missing' && Boolean(onRelocatePath);
+  const hasRetryAction = Boolean(onRetry && code !== 'legacy-binary' && code !== 'unsupported');
+  const hasRetrieveOriginalAction = !hasSystemAppAction && Boolean(handleId);
+  const hasAnyAction = hasSystemAppAction
+    || hasBindWorkspaceAction
+    || hasRelocateAction
+    || hasRetryAction
+    || hasRetrieveOriginalAction;
+
   const heading = legacyFormat
     ? copy.legacyHeading(legacyFormat)
     : copy.headings[code];
-  const detail = reason?.trim() || copy.reasons[code];
+  const explicitReason = reason?.trim();
+  const explicitReasonMentionsSystemApp = Boolean(
+    explicitReason && /系统默认应用|system default app/i.test(explicitReason),
+  );
+  const usableExplicitReason = explicitReason && (hasSystemAppAction || !explicitReasonMentionsSystemApp)
+    ? explicitReason
+    : undefined;
+  const detail = usableExplicitReason || (
+    hasSystemAppAction
+      ? copy.reasons[code]
+      : hasBindWorkspaceAction
+        ? copy.reasonsWithoutSystemApp.bindWorkspace
+        : code === 'unbound'
+          ? copy.reasonsWithoutSystemApp.unboundReadOnly
+          : hasRelocateAction
+            ? copy.reasonsWithoutSystemApp.missingRelocate
+            : hasRetrieveOriginalAction
+              ? copy.reasonsWithoutSystemApp.retrieveCopy
+              : copy.reasonsWithoutSystemApp.byCode[code]
+  );
 
   const handleOpenSystem = async () => {
     if (!onOpenSystemApp || opening) return;
@@ -76,51 +108,66 @@ export function SourceDegradationCard({
         <div className="wb-source-degradation-path">@{resolvedPath}</div>
       ) : null}
       <p className="wb-source-degradation-reason">{detail}</p>
-      <div className="wb-source-degradation-actions">
-        {canOpenSystemApp && onOpenSystemApp ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn wb-toolbar-btn--primary"
-            data-open-system-app=""
-            disabled={opening}
-            onClick={(event) => {
-              event.stopPropagation();
-              void handleOpenSystem();
-            }}
-          >
-            {opening ? copy.opening : copy.openSystemApp}
-          </button>
-        ) : null}
-        {code === 'missing' && onRelocatePath ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-degradation-relocate=""
-            onClick={(event) => {
-              event.stopPropagation();
-              onRelocatePath();
-            }}
-          >
-            {copy.relocatePath}
-          </button>
-        ) : null}
-        {onRetry && code !== 'legacy-binary' && code !== 'unsupported' ? (
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-degradation-retry=""
-            onClick={(event) => {
-              event.stopPropagation();
-              onRetry();
-            }}
-          >
-            {copy.retryRead}
-          </button>
-        ) : null}
-        {!canOpenSystemApp && handleId ? (
-          <RetrieveOriginalButton handleId={handleId} filename={title} />
-        ) : null}
-      </div>
+      {hasAnyAction ? (
+        <div className="wb-source-degradation-actions">
+          {hasSystemAppAction ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn wb-toolbar-btn--primary"
+              data-open-system-app=""
+              disabled={opening}
+              onClick={(event) => {
+                event.stopPropagation();
+                void handleOpenSystem();
+              }}
+            >
+              {opening ? copy.opening : copy.openSystemApp}
+            </button>
+          ) : null}
+          {hasBindWorkspaceAction ? (
+            <button
+              type="button"
+              className={`wb-toolbar-btn${!hasSystemAppAction ? ' wb-toolbar-btn--primary' : ''}`}
+              data-degradation-bind-workspace=""
+              onClick={(event) => {
+                event.stopPropagation();
+                onBindWorkspace?.();
+              }}
+            >
+              {copy.bindWorkspace}
+            </button>
+          ) : null}
+          {hasRelocateAction ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-degradation-relocate=""
+              onClick={(event) => {
+                event.stopPropagation();
+                onRelocatePath?.();
+              }}
+            >
+              {copy.relocatePath}
+            </button>
+          ) : null}
+          {hasRetryAction ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-degradation-retry=""
+              onClick={(event) => {
+                event.stopPropagation();
+                onRetry?.();
+              }}
+            >
+              {copy.retryRead}
+            </button>
+          ) : null}
+          {hasRetrieveOriginalAction && handleId ? (
+            <RetrieveOriginalButton handleId={handleId} filename={title} />
+          ) : null}
+        </div>
+      ) : null}
       {openError ? (
         <p role="alert" className="wb-retrieve-error">{openError}</p>
       ) : null}

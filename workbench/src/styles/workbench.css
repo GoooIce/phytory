@@ -2558,6 +2558,10 @@
     @apply flex flex-wrap items-center gap-1.5 border-b border-line/80 px-3 py-2;
   }
 
+  .wb-work-card-head {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
   .wb-node-head--thought {
     @apply flex-nowrap gap-1.5;
   }
@@ -3096,6 +3100,21 @@
 
   .wb-frame-head {
     @apply flex items-center gap-2 border-b border-dashed border-line px-3 py-2;
+  }
+
+  .wb-frame--overview {
+    overflow: visible;
+  }
+
+  .wb-frame--overview > .wb-frame-head {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    margin-bottom: 6px;
+    border-bottom: 0;
+    padding: 4px 10px;
+    z-index: 2;
   }
 
   .wb-frame-landmark,
@@ -3897,6 +3916,20 @@
 
   .wb-fullscreen-text {
     @apply m-0 whitespace-pre-wrap break-words font-sans text-[13.5px] leading-relaxed text-ink;
+  }
+
+  .wb-sticky-body {
+    @apply block w-full rounded-[var(--radius-control)] border border-transparent bg-transparent px-2 py-1.5 font-sans text-[13px] leading-relaxed text-ink whitespace-pre-wrap break-words transition-colors duration-150;
+    text-align: left;
+  }
+
+  button.wb-sticky-body {
+    @apply cursor-text hover:bg-wash/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-sticky-input {
+    @apply block w-full resize-y rounded-[var(--radius-control)] border border-botanical bg-surface px-2 py-1.5 font-sans text-[13px] leading-relaxed text-ink outline-none ring-2 ring-botanical/15;
+    text-align: left;
   }
 
   .wb-sticky-input--full {

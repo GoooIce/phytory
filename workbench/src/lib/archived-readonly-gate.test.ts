@@ -208,7 +208,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
     // Strictly allowlisted controls for archived nodes on a writable canvas (inspection + archive lifecycle only).
     const ARCHIVED_MENU_ALLOWLIST = new Set([
       '在右侧查看详情',
-      '在原生宿主对话打开',
+      '查看原始会话',
       '居中聚焦',
       '复制内容',
       '取消归档',
@@ -217,7 +217,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
     // Strictly allowlisted controls for any node on a read-only or presentation canvas (zero canvas mutations).
     const READONLY_MENU_ALLOWLIST = new Set([
       '在右侧查看详情',
-      '在原生宿主对话打开',
+      '查看原始会话',
       '居中聚焦',
       '复制内容',
     ]);
@@ -658,10 +658,10 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
     assert.match(out.writable.composedDrawerHtml, /data-drawer-composed-controls=""/);
     assert.match(out.writable.fileCardHtml, /data-workspace-path-pill=""/);
     assert.match(out.writable.fileCardHtml, /data-material-ask-btn=""/);
-    assert.match(out.writable.fileCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.writable.fileCardHtml, /aria-label="删除节点"/);
     assert.match(out.writable.stickyNoteCardHtml, /<button[^>]*data-note-body="n-sticky-note"/);
-    assert.match(out.writable.stickyNoteCardHtml, /aria-label="删除节点"/);
-    assert.match(out.writable.linkCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.writable.stickyNoteCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.writable.linkCardHtml, /aria-label="删除节点"/);
     assert.match(out.writable.chartExcerptCardHtml, /data-chart-ask-btn=""/);
     assert.match(out.writable.chartExcerptCardHtml, /data-chart-viewer-popout=""/);
     assert.match(out.writable.readerHtml, /data-reader-replace-file=""/);
@@ -699,9 +699,9 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
     }
     assert.match(out.archived.menuHtml, /取消归档/);
     assert.match(out.archived.menuHtml, /删除节点/);
-    assert.match(out.archived.fileCardHtml, /aria-label="删除节点"/);
-    assert.match(out.archived.stickyNoteCardHtml, /aria-label="删除节点"/);
-    assert.match(out.archived.linkCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.archived.fileCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.archived.stickyNoteCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.archived.linkCardHtml, /aria-label="删除节点"/);
   } finally {
     await harness.dispose();
   }

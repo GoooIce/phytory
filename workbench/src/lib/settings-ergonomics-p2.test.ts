@@ -869,8 +869,8 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   // 2. NodeContextMenu without replay context hides replay items and moves raw host chat below copy
   assert.match(out.thoughtMenuNoReplayHtml, /data-context-continue-in-session=""/);
   assert.doesNotMatch(out.thoughtMenuNoReplayHtml, /data-context-replay-view|data-context-replay-presentation/);
-  assert.doesNotMatch(out.thoughtMenuNoReplayHtml, /在对话会话中打开/);
-  assert.match(out.thoughtMenuNoReplayHtml, /在原生宿主对话打开/);
+  assert.doesNotMatch(out.thoughtMenuNoReplayHtml, /在对话会话中打开|在原生宿主对话打开/);
+  assert.match(out.thoughtMenuNoReplayHtml, /查看原始会话/);
   const copyIdx = out.thoughtMenuNoReplayHtml.indexOf('data-workbench-menu-copy=""');
   const hostOpenIdx = out.thoughtMenuNoReplayHtml.indexOf('data-workbench-menu-open-dsh=""');
   assert.ok(copyIdx >= 0 && hostOpenIdx > copyIdx, 'raw host chat button must sit in lower secondary area after Copy');
@@ -878,7 +878,7 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   // 3. NodeContextMenu with replay context shows replay actions while keeping raw host chat secondary
   assert.match(out.thoughtMenuWithReplayHtml, /data-context-replay-view=""/);
   assert.match(out.thoughtMenuWithReplayHtml, /data-context-replay-presentation=""/);
-  assert.match(out.thoughtMenuWithReplayHtml, /在原生宿主对话打开/);
+  assert.match(out.thoughtMenuWithReplayHtml, /查看原始会话/);
 
   // 4. CanvasRightDrawer keeps primary session CTA in header and moves host chat to lower secondary footer
   const drawerHead = out.drawerHtml.match(/<header class="wb-right-drawer-head">([\s\S]*?)<\/header>/)?.[1] ?? '';

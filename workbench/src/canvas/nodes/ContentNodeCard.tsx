@@ -957,20 +957,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </button>
               </div>
             )}
-            {capabilities.canDelete ? (
-              <button
-                type="button"
-                className="wb-icon-btn wb-icon-btn--danger nodrag"
-                aria-label={copy.deleteNode}
-                title={copy.deleteNode}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  deleteNodes([id]);
-                }}
-              >
-                <Icon name="close" />
-              </button>
-            ) : null}
           </div>
 
           {kind === 'file' ? (
