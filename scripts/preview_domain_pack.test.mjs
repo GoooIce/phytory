@@ -255,3 +255,50 @@ test('buildPreviewOverlay propagates safeMode and disabledDomainPackIds for 403 
   assert.deepEqual(safeThoughtdag.config.domainPackBindings, {});
   assert.equal(safeOverlay.some((entry) => entry.id === 'extra-patch-1'), false);
 });
+
+test('parsePreviewArgs and buildPreviewOverlay support --default-model and PHYTORY_TEST_DEFAULT_MODEL override', () => {
+  const fromCli = parsePreviewArgs(
+    [
+      '--pack', 'a.phytorypack',
+      '--default-model', 'magpie:group/qwen4un',
+      '--default-reasoning-effort', 'high',
+    ],
+    { PHYTORY_TEST_DEFAULT_MODEL: 'magpie:group/ignored' },
+  );
+  assert.equal(fromCli.defaultModel, 'magpie:group/qwen4un');
+  assert.equal(fromCli.defaultReasoningEffort, 'high');
+
+  const fromEnv = parsePreviewArgs(
+    ['--pack', 'a.phytorypack'],
+    {
+      PHYTORY_TEST_DEFAULT_MODEL: 'magpie:group/qwen4un',
+      PHYTORY_TEST_DEFAULT_REASONING_EFFORT: 'low',
+    },
+  );
+  assert.equal(fromEnv.defaultModel, 'magpie:group/qwen4un');
+  assert.equal(fromEnv.defaultReasoningEffort, 'low');
+
+  assert.throws(
+    () => parsePreviewArgs(['--pack', 'a.phytorypack', '--default-model', 'bad-spec'], {}),
+    /Invalid defaultModel spec/,
+  );
+
+  const overlay = buildPreviewOverlay({
+    repoRoot: REPO_ROOT,
+    stateDir: '/tmp/preview-state',
+    defaultModel: fromCli.defaultModel,
+    defaultReasoningEffort: fromCli.defaultReasoningEffort,
+  });
+  assert.deepEqual(
+    overlay.find((entry) => entry.id === 'agent-default-model'),
+    {
+      id: 'agent-default-model',
+      name: '@deepseek-ai/dsh-agent-default-model',
+      config: {
+        provider: 'magpie',
+        model: 'group/qwen4un',
+        reasoningEffort: 'high',
+      },
+    },
+  );
+});

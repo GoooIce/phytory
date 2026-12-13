@@ -26,6 +26,7 @@ import { hasConfinedAssetRouteCapability } from '../packages/workbench-protocols
 import {
   DSH_RUNTIME_MODES,
   buildDshRuntimeOverlay,
+  parseDefaultModelSpec,
   writePreviewRuntimeOverlay,
 } from '../packages/workbench-protocols/src/dsh-runtime-overlay.mjs';
 import {
@@ -37,6 +38,8 @@ import {
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = resolve(SCRIPT_DIR, '..');
+const DEFAULT_MODEL_ENV = 'PHYTORY_TEST_DEFAULT_MODEL';
+const DEFAULT_REASONING_EFFORT_ENV = 'PHYTORY_TEST_DEFAULT_REASONING_EFFORT';
 
 export function printHelp() {
   process.stdout.write(
@@ -44,16 +47,18 @@ export function printHelp() {
       'Usage: node scripts/preview_domain_pack.mjs --pack <archive.phytorypack> [options]',
       '',
       'Options:',
-      '  --pack <path>            Path to .phytorypack archive (repeatable)',
-      '  --bind <spec>            Bind dataset slot: <slotId>=<dir> or <packId>:<slotId>=<dir> (repeatable)',
-      '  --port <number>          Loopback port for dsh web (default: 3095)',
-      '  --host <addr>            Bind host (default: 127.0.0.1)',
-      '  --data-dir <dir>         Isolated PHYTORY_DATA_DIR (default: fresh temp dir)',
-      '  --default-preset <id>    Default agent preset (default: standard)',
-      '  --dsh-bin <path>         Explicit dsh CLI executable path',
-      '  --overlay-only           Import packs, write overlay JSON, print metadata JSON, and exit',
-      '  --keep-temp              Keep temporary directory on exit',
-      '  -h, --help               Show this help message',
+      '  --pack <path>                      Path to .phytorypack archive (repeatable)',
+      '  --bind <spec>                      Bind dataset slot: <slotId>=<dir> or <packId>:<slotId>=<dir> (repeatable)',
+      '  --port <number>                    Loopback port for dsh web (default: 3095)',
+      '  --host <addr>                      Bind host (default: 127.0.0.1)',
+      '  --data-dir <dir>                   Isolated PHYTORY_DATA_DIR (default: fresh temp dir)',
+      '  --default-preset <id>              Default agent preset (default: standard)',
+      `  --default-model <provider:model>   Override dsh default model (env: ${DEFAULT_MODEL_ENV})`,
+      `  --default-reasoning-effort <id>    Optional reasoningEffort for --default-model (env: ${DEFAULT_REASONING_EFFORT_ENV})`,
+      '  --dsh-bin <path>                   Explicit dsh CLI executable path',
+      '  --overlay-only                     Import packs, write overlay JSON, print metadata JSON, and exit',
+      '  --keep-temp                        Keep temporary directory on exit',
+      '  -h, --help                         Show this help message',
       '',
     ].join('\n'),
   );
@@ -79,7 +84,7 @@ export function parseBindSpec(rawSpec) {
   return { packId: null, requirementId: left, directoryPath };
 }
 
-export function parsePreviewArgs(argv) {
+export function parsePreviewArgs(argv, env = process.env) {
   const opts = {
     packs: [],
     bindings: [],
@@ -87,6 +92,8 @@ export function parsePreviewArgs(argv) {
     host: '127.0.0.1',
     dataDir: null,
     defaultPreset: 'standard',
+    defaultModel: null,
+    defaultReasoningEffort: null,
     dshBin: null,
     overlayOnly: false,
     keepTemp: false,
@@ -154,6 +161,19 @@ export function parsePreviewArgs(argv) {
       opts.defaultPreset = val;
       continue;
     }
+    if (arg === '--default-model' || arg.startsWith('--default-model=')) {
+      const val = readVal('--default-model').trim();
+      parseDefaultModelSpec(val);
+      if (!val) throw new Error('--default-model requires a non-empty <provider>:<model> value');
+      opts.defaultModel = val;
+      continue;
+    }
+    if (arg === '--default-reasoning-effort' || arg.startsWith('--default-reasoning-effort=')) {
+      const val = readVal('--default-reasoning-effort').trim();
+      if (!val) throw new Error('--default-reasoning-effort requires a non-empty value');
+      opts.defaultReasoningEffort = val;
+      continue;
+    }
     if (arg === '--dsh-bin' || arg.startsWith('--dsh-bin=')) {
       const val = readVal('--dsh-bin').trim();
       if (!val) throw new Error('--dsh-bin requires a non-empty path');
@@ -165,6 +185,19 @@ export function parsePreviewArgs(argv) {
 
   if (!opts.help && opts.packs.length === 0) {
     throw new Error('At least one --pack <archive.phytorypack> argument is required');
+  }
+  if (!opts.defaultModel && env && typeof env[DEFAULT_MODEL_ENV] === 'string' && env[DEFAULT_MODEL_ENV].trim()) {
+    const envModel = env[DEFAULT_MODEL_ENV].trim();
+    parseDefaultModelSpec(envModel);
+    opts.defaultModel = envModel;
+  }
+  if (
+    !opts.defaultReasoningEffort
+    && env
+    && typeof env[DEFAULT_REASONING_EFFORT_ENV] === 'string'
+    && env[DEFAULT_REASONING_EFFORT_ENV].trim()
+  ) {
+    opts.defaultReasoningEffort = env[DEFAULT_REASONING_EFFORT_ENV].trim();
   }
   return opts;
 }
@@ -182,6 +215,8 @@ export function buildPreviewOverlay({
   disabledDomainPackIds = [],
   extraPatches = [],
   defaultPreset = 'standard',
+  defaultModel = null,
+  defaultReasoningEffort = null,
 } = {}) {
   return buildDshRuntimeOverlay({
     mode: DSH_RUNTIME_MODES.PREVIEW_WEB,
@@ -198,6 +233,8 @@ export function buildPreviewOverlay({
     disabledDomainPackIds,
     extraPatches,
     defaultPreset,
+    defaultModel,
+    defaultReasoningEffort,
   });
 }
 
@@ -290,6 +327,8 @@ export async function prepareDomainPackPreview({
   dataDir = null,
   repoRoot = DEFAULT_REPO_ROOT,
   defaultPreset = 'standard',
+  defaultModel = null,
+  defaultReasoningEffort = null,
   env = process.env,
 }) {
   const createdTempDir = !dataDir;
@@ -380,6 +419,8 @@ export async function prepareDomainPackPreview({
     disabledDomainPackIds: overlayContribution.disabledDomainPackIds,
     extraPatches: overlayContribution.extraPatches,
     defaultPreset,
+    defaultModel,
+    defaultReasoningEffort,
   });
 
   const { overlayFile } = await writePreviewRuntimeOverlay({
@@ -420,6 +461,8 @@ async function main() {
     dataDir: opts.dataDir,
     repoRoot: DEFAULT_REPO_ROOT,
     defaultPreset: opts.defaultPreset,
+    defaultModel: opts.defaultModel,
+    defaultReasoningEffort: opts.defaultReasoningEffort,
   });
 
   const cleanupTemp = async () => {
