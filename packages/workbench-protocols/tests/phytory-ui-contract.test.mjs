@@ -200,3 +200,68 @@ test('validateGenerativeLayoutPayload, validateStageBlock, and validateStageActi
     false,
   );
 });
+
+test('compilePhytoryUiPromptSlice includes upper-layer project visualization alignment & @PrefillFollowup assignment guidance', () => {
+  const prompt = compilePhytoryUiPromptSlice();
+
+  // Unified rigor across scientific research and software engineering, Session Mode + Canvas Mode
+  assert.match(prompt, /scientific research/i);
+  assert.match(prompt, /software engineering/i);
+  assert.match(prompt, /Session Mode/i);
+  assert.match(prompt, /Canvas Mode/i);
+
+  // Adaptive guidance for half-formed ideas, trade-offs/scope boundaries, and compact visualization patterns
+  assert.match(prompt, /half-formed|trade-off|scope boundar/i);
+  assert.match(prompt, /@Set\(/);
+  assert.match(prompt, /verification checklist/i);
+
+  // ActionButton + @PrefillFollowup guidance covering concrete tasks and downstream methodology commands
+  assert.match(prompt, /@PrefillFollowup\(prompt,\s*label\?\)/);
+  assert.match(prompt, /\/grill-me\b/);
+  assert.match(prompt, /\/wayfinder\b/);
+  assert.match(prompt, /\/to-spec\b/);
+
+  // Explicit Push Right / human sign-off safety boundary: never auto-send, never mutate .phytory/work/
+  assert.match(prompt, /never auto-send/i);
+  assert.match(prompt, /\.phytory\/work\//);
+  assert.match(prompt, /Push Right|human sign-off|editable draft/i);
+
+  // Zero template placeholders that would break interpolation & zero third-party brand names
+  assert.doesNotMatch(prompt, /\{\{[^}]+\}\}/);
+  assert.doesNotMatch(prompt, /CopilotKit|OpenUI|A2UI/i);
+
+  // @PrefillFollowup and downgraded @ToAssistant with methodology slash commands evaluate cleanly
+  const program = [
+    '$route = "grill"',
+    'tabs = ToggleGroup("路线", $route, ["grill", "wayfinder", "spec"])',
+    'btn1 = ActionButton("先访谈收敛", @PrefillFollowup("/grill-me 梳理当前项目范围与排除边界", "追问"), "primary")',
+    'btn2 = ActionButton("绘制路线图", @PrefillFollowup("/wayfinder 探索并行实验路径与决策点"))',
+    'btn3 = ActionButton("沉淀规格", @ToAssistant("/to-spec 冻结最终实验规格", "规格草案"))',
+    'root = Stack([tabs, btn1, btn2, btn3])',
+  ].join('\n');
+  const parsed = parsePhytoryUi(program, { isStreaming: false });
+  assert.equal(parsed.ok, true, parsed.errors.join('; '));
+  const evaluated = evaluatePhytoryUiProgram(parsed);
+  assert.equal(evaluated.ok, true);
+  assert.deepEqual(evaluated.evaluatedNodes.get('btn1').props.action, [
+    {
+      type: 'prefill_followup',
+      prompt: '/grill-me 梳理当前项目范围与排除边界',
+      label: '追问',
+    },
+  ]);
+  assert.deepEqual(evaluated.evaluatedNodes.get('btn2').props.action, [
+    {
+      type: 'prefill_followup',
+      prompt: '/wayfinder 探索并行实验路径与决策点',
+    },
+  ]);
+  assert.deepEqual(evaluated.evaluatedNodes.get('btn3').props.action, [
+    {
+      type: 'prefill_followup',
+      prompt: '/to-spec 冻结最终实验规格',
+      label: '规格草案',
+      downgradedFrom: 'ToAssistant',
+    },
+  ]);
+});

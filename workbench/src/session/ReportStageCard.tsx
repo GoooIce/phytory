@@ -43,7 +43,7 @@ import {
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
-import { useWorkbench } from '../store.ts';
+import { canWriteGraph, useWorkbench } from '../store.ts';
 import {
   StageKpiStripBlockView,
   StageRankedCandidatesBlockView,
@@ -71,6 +71,7 @@ interface StageSurfaceContextValue {
   cardId: string;
   focused: boolean;
   locale: WorkbenchLocale;
+  readOnly: boolean;
   selectedRows: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
   packAction?: PackStageActionEnvelope | null;
@@ -91,6 +92,7 @@ const StageSurfaceContext = createContext<StageSurfaceContextValue>({
   cardId: '',
   focused: false,
   locale: 'zh',
+  readOnly: false,
   selectedRows: [],
 });
 
@@ -650,6 +652,7 @@ function StageBlockSurfaceSlot({
         <GenerativeSurface
           source={{ kind: 'phytory-ui', code, isStreaming: false }}
           locale={surfaceCtx.locale}
+          readOnly={surfaceCtx.readOnly}
           onIntent={surfaceCtx.onSurfaceIntent}
           fallback={() => (
             <div className="wb-report-block-fallback" data-report-block-fallback="generative_layout" role="status">
@@ -702,6 +705,57 @@ const stageSurfaceCatalog = createBlockCatalog(
   ],
 );
 
+export function dispatchReportStageSurfaceIntent(
+  intent: Exclude<SurfaceIntent, { type: 'local_state' }>,
+  options: {
+    cardId: string;
+    workspaceId?: string | null;
+    fallbackWorkspaceId?: string | null;
+    readOnly: boolean;
+    onCiteEntity?: (chip: StageEntityCitePayload) => void;
+    onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
+  },
+): 'blocked' | 'delegated' | 'applied' {
+  if (options.readOnly || !canWriteGraph(useWorkbench.getState(), 'graph-edit').ok) {
+    return 'blocked';
+  }
+  if (options.onSurfaceIntent) {
+    options.onSurfaceIntent(intent);
+    return 'delegated';
+  }
+  const targetWsId = options.workspaceId ?? options.fallbackWorkspaceId ?? null;
+  const store = useSessionStageStore.getState();
+  if (intent.type === 'stage_action') {
+    void store.applyStageAction(targetWsId, {
+      action: intent.actionName,
+      ...intent.params,
+    });
+    return 'applied';
+  }
+  if (intent.type === 'cite_entity') {
+    if (options.onCiteEntity) {
+      options.onCiteEntity({
+        reportId: `${options.cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
+        title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
+        snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
+      });
+    } else {
+      store.citeReport(targetWsId, {
+        reportId: `${options.cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
+        title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
+        snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
+      });
+    }
+    return 'applied';
+  }
+  if (intent.type === 'prefill_followup') {
+    store.setComposerPrefillDraft(targetWsId, {
+      text: intent.prompt,
+    });
+  }
+  return 'applied';
+}
+
 /**
  * Headless `<GenerativeSurface>` block renderer for Workspace Report Stage cards and focused views.
  * Evaluates its validated surface synchronously in `useMemo` so both SSR and browser rendering succeed
@@ -712,6 +766,8 @@ export function ReportStageBlocksSurface({
   blocks,
   focused = false,
   locale = 'zh',
+  readOnly = false,
+  workspaceId = null,
   selectedRows = [],
   onToggleRow,
   packAction = null,
@@ -725,11 +781,14 @@ export function ReportStageBlocksSurface({
   dictionaryLoading = false,
   onQueryVariableDictionary,
   entityKeyHint = null,
+  onSurfaceIntent,
 }: {
   cardId: string;
   blocks: readonly ReportStageBlock[];
   focused?: boolean;
   locale?: WorkbenchLocale;
+  readOnly?: boolean;
+  workspaceId?: string | null;
   selectedRows?: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
   packAction?: PackStageActionEnvelope | null;
@@ -746,40 +805,21 @@ export function ReportStageBlocksSurface({
   onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }) {
   const activeWsId = useWorkbench((state) => state.sessionModeWorkspaceId);
+  const storeWriteBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
+  const effectiveReadOnly = Boolean(readOnly || storeWriteBlocked);
 
   const handleSurfaceIntent = useCallback(
     (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => {
-      const store = useSessionStageStore.getState();
-      if (intent.type === 'stage_action') {
-        void store.applyStageAction(activeWsId, {
-          action: intent.actionName,
-          ...intent.params,
-        });
-        return;
-      }
-      if (intent.type === 'cite_entity') {
-        if (onCiteEntity) {
-          onCiteEntity({
-            reportId: `${cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
-            title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-            snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-          });
-        } else {
-          store.citeReport(activeWsId, {
-            reportId: `${cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
-            title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-            snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-          });
-        }
-        return;
-      }
-      if (intent.type === 'prefill_followup') {
-        store.setComposerPrefillDraft(activeWsId, {
-          text: intent.prompt,
-        });
-      }
+      dispatchReportStageSurfaceIntent(intent, {
+        cardId,
+        workspaceId,
+        fallbackWorkspaceId: activeWsId,
+        readOnly: effectiveReadOnly,
+        onCiteEntity,
+        onSurfaceIntent,
+      });
     },
-    [activeWsId, cardId, onCiteEntity],
+    [activeWsId, cardId, effectiveReadOnly, onCiteEntity, onSurfaceIntent, workspaceId],
   );
 
   const structuredSource = useMemo(
@@ -808,6 +848,7 @@ export function ReportStageBlocksSurface({
       cardId,
       focused,
       locale,
+      readOnly: effectiveReadOnly,
       selectedRows,
       onToggleRow,
       packAction,
@@ -827,6 +868,7 @@ export function ReportStageBlocksSurface({
       cardId,
       focused,
       locale,
+      effectiveReadOnly,
       selectedRows,
       onToggleRow,
       packAction,
@@ -1148,6 +1190,7 @@ export function ReportStageCard({
             blocks={blocks}
             focused={false}
             locale={locale}
+            workspaceId={workspaceId}
             packAction={packAction}
             focusedEntity={focusedEntity}
             onFocusEntity={onFocusEntity}

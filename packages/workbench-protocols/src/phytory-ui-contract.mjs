@@ -1739,7 +1739,12 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
   }
   return [
     `## Generative Exploration Blocks (\`\`\`${PHYTORY_UI_FENCE_LANG})`,
-    `When presenting interactive multi-metric comparisons, local filterable tables, or exploratory KPI summaries in Session Mode, you may emit a fenced \`\`\`${PHYTORY_UI_FENCE_LANG} block.`,
+    'Treat both scientific research inquiries and software engineering tasks with unified project rigor across Session Mode and Canvas Mode.',
+    `When a user's idea is still half-formed, involves route trade-offs or scope boundaries, prepares a next-step assignment, or benefits from interactive multi-metric comparisons, local filterable tables, or exploratory KPI summaries, adaptively emit a compact fenced \`\`\`${PHYTORY_UI_FENCE_LANG} block instead of a wall of prose.`,
+    'Project visualization alignment & assignment guidance:',
+    '- Use compact visual layouts to clarify options and boundaries: candidate route cards (`Grid`, `Tabs`, `Callout`), scope & exclusion comparison tables (`DataTable`), local ephemeral toggles (`@Set($var, val)` with `ToggleGroup` or `FilterSelect`), and verification checklists (`KeyValueList` or `RankedList`).',
+    '- Pair aligned options with `ActionButton(label, @PrefillFollowup(prompt, label?))` so the user can assign a clear, concrete next-step prompt in one click — use direct task instructions when scope is clear, or prefill `/grill-me ...` (converge ambiguous decisions), `/wayfinder ...` (map multi-route explorations), or `/to-spec ...` (freeze an agreed specification) according to scope and ambiguity.',
+    '- Push Right / human sign-off safety: `@PrefillFollowup` buttons ONLY prefill an editable draft (Session composer or Canvas Thought Node draft) for human review — they never auto-send turns, never silently mutate `.phytory/work/` truth files, and never replace explicit human approval.',
     'Rules:',
     '- Line-oriented positional statements: `$var = literal` for local ephemeral UI state, `id = BlockName(arg1, arg2, ...)` for nodes, and a required `root = ...` entry node.',
     '- Stream friendly: define `root = Stack([...])` early or at the end; child slots take node identifiers (`[kpis, table]`).',
