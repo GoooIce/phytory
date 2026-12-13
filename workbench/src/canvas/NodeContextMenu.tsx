@@ -56,6 +56,34 @@ export { clampContextMenuPosition, computeSubmenuPosition };
 
 const SUBMENU_CLOSE_DELAY_MS = 160;
 
+export function toggleNodeRejectedExplorationWithUndo(
+  nodeId: string,
+  locale: 'zh' | 'en' = useWorkbench.getState().locale,
+): { changed: boolean; rejected: boolean } {
+  const beforeNode = useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId);
+  if (!beforeNode) return { changed: false, rejected: false };
+  const wasRejected = Boolean(beforeNode.data.rejectedExploration);
+  const nextRejected = !wasRejected;
+  const afterState = setNodeRejectedExploration(nodeId, nextRejected);
+  const isNowRejected = Boolean(afterState);
+  if (isNowRejected === wasRejected) {
+    return { changed: false, rejected: isNowRejected };
+  }
+  const copy = getCanvasCopy(locale).contextMenu;
+  if (isNowRejected) {
+    useWorkbench.getState().notify('info', copy.toastBranchRejected, {
+      undoable: true,
+      actionLabel: copy.toastUndo,
+      onUndo: () => {
+        setNodeRejectedExploration(nodeId, false);
+      },
+    });
+  } else {
+    useWorkbench.getState().notify('info', copy.toastBranchRestored);
+  }
+  return { changed: true, rejected: isNowRejected };
+}
+
 export function NodeContextMenu({
   onOpenDrawer,
 }: {
@@ -509,7 +537,7 @@ export function NodeContextMenu({
         data-workbench-menu-reject-exploration=""
         onMouseEnter={onHoverPlainTopItem}
         onClick={run(() => {
-          setNodeRejectedExploration(node.id, !node.data.rejectedExploration);
+          toggleNodeRejectedExplorationWithUndo(node.id, locale);
         })}
       >
         <Icon name={node.data.rejectedExploration ? 'unarchive' : 'close'} />

@@ -137,17 +137,58 @@ export function getIdPrefixForKind(kind) {
   return isWorkItemKind(kind) ? ID_PREFIX_BY_KIND[kind] : 'wi'
 }
 
-export function slugifyWorkItemTitle(title, fallback = 'item') {
-  if (typeof title !== 'string') return fallback
-  const ascii = title
+function fnv1aHex32(text) {
+  let hash = 0x811c9dc5
+  const feed = (byte) => {
+    hash ^= byte
+    hash = Math.imul(hash, 0x01000193)
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const cp = text.codePointAt(i)
+    if (cp > 0xffff) i += 1
+    if (cp <= 0x7f) {
+      feed(cp)
+    } else if (cp <= 0x7ff) {
+      feed(0xc0 | (cp >> 6))
+      feed(0x80 | (cp & 0x3f))
+    } else if (cp <= 0xffff) {
+      feed(0xe0 | (cp >> 12))
+      feed(0x80 | ((cp >> 6) & 0x3f))
+      feed(0x80 | (cp & 0x3f))
+    } else {
+      feed(0xf0 | (cp >> 18))
+      feed(0x80 | ((cp >> 12) & 0x3f))
+      feed(0x80 | ((cp >> 6) & 0x3f))
+      feed(0x80 | (cp & 0x3f))
+    }
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+function sanitizeAsciiSlug(text, maxLen = 48) {
+  return text
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 48)
+    .slice(0, maxLen)
     .replace(/-+$/g, '')
-  return ascii || fallback
+}
+
+export function slugifyWorkItemTitle(title, fallback = 'item') {
+  if (typeof title !== 'string') return fallback
+  const ascii = sanitizeAsciiSlug(title, 48)
+  if (ascii) return ascii
+
+  const normalized = title.normalize('NFKC').trim().replace(/\s+/g, ' ')
+  if (!/[\p{L}\p{N}]/u.test(normalized)) {
+    return fallback
+  }
+
+  const hash = fnv1aHex32(normalized.toLowerCase())
+  const prefix = typeof fallback === 'string' ? sanitizeAsciiSlug(fallback, 48) : ''
+  return prefix ? `${prefix}-${hash}` : hash
 }
 
 export function validateWorkItemFrontmatter(fm) {
