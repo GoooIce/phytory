@@ -590,7 +590,7 @@ const catalog = createBlockCatalog(catalogId, [
   ),
 ]);
 
-function ComposedSurface({ view, receipt, cardArchived }: { view: SavedCanvasView; receipt: CanvasViewReceipt; cardArchived?: boolean }) {
+export function ComposedSurface({ view, receipt, cardArchived }: { view: SavedCanvasView; receipt: CanvasViewReceipt; cardArchived?: boolean }) {
   const nodes = useWorkbench(state => state.nodes);
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);

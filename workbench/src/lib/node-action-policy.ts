@@ -228,6 +228,9 @@ export function resolveNodeActionCapabilities(
   const hasDshSessionId = typeof data.dshSessionId === 'string' && data.dshSessionId.length > 0;
   const isDshActive = data.dshTurnState === 'running' || data.dshTurnState === 'waiting';
   const isDshError = data.dshTurnState === 'error' && Boolean(data.dshTurnError);
+  const isEmptyFailedOrCancelledThought = isFreeThought
+    && (data.dshTurnState === 'error' || data.dshTurnState === 'cancelled')
+    && (data.response ?? '').trim() === '';
 
   const isExcerptCard = hasResearchExcerpt(data.researchExcerpt);
   const isChartExcerpt = isAnswerChartExcerpt(data.researchExcerpt);
@@ -296,12 +299,12 @@ export function resolveNodeActionCapabilities(
     canBranchFollowUp: canMutateNode && !isFrame && !isComposedView && canBranchSourceEligible,
     canComparativeReplay: canMutateNode && isFreeThought && isCompletedThoughtNode(node),
     canRerunFromPremiseDrift: canMutateNode && isFreeThought,
-    canToggleRejectedExploration: canMutateNode && isFreeThought,
-    canPromoteToWorkItem: canMutateNode && !isFrame && !isWorkItem,
+    canToggleRejectedExploration: canMutateNode && isFreeThought && !isEmptyFailedOrCancelledThought,
+    canPromoteToWorkItem: canMutateNode && !isFrame && !isWorkItem && !isEmptyFailedOrCancelledThought,
     canOverrideExecutionChannel: canMutateNode && (isThought || Boolean(data.questionDraft)),
     canEditComposedView,
     canReorderComposedViewBlocks: canEditComposedView && composedOrderedCount > 1,
-    canRunThoughtTools: canMutateNode && isFreeThought,
+    canRunThoughtTools: canMutateNode && isFreeThought && !isEmptyFailedOrCancelledThought,
     canTriggerSessionToSpec: canMutateNode && isFreeThought && Boolean(
       data.dshTurnState === 'completed'
       || Boolean(data.response)
