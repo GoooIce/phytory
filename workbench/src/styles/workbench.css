@@ -5452,7 +5452,79 @@
   }
 
   .wb-drawer-section--work {
-    @apply gap-2.5;
+    @apply gap-2.5 first:mt-0 first:border-t-0 first:pt-0;
+  }
+
+  .wb-drawer-typed-section {
+    @apply grid min-w-0 gap-2;
+  }
+
+  .wb-drawer-work-meta {
+    @apply grid gap-2 rounded-[var(--radius-control)] border border-line bg-wash/50 p-2.5;
+  }
+
+  .wb-drawer-work-meta-head {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-drawer-work-artifacts {
+    @apply grid gap-1.5 border-t border-line/70 pt-2;
+  }
+
+  .wb-drawer-work-body {
+    @apply min-w-0;
+  }
+
+  .wb-drawer-composed-surface {
+    @apply min-w-0 rounded-[var(--radius-control)] border border-line bg-surface p-2.5;
+  }
+
+  .wb-drawer-excerpt-meta {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-drawer-excerpt-quote {
+    @apply m-0 border-l-2 border-botanical-line bg-wash/50 px-3 py-2 text-[13px] leading-relaxed text-ink whitespace-pre-wrap break-words;
+  }
+
+  .wb-drawer-excerpt-img {
+    @apply max-w-full rounded-[var(--radius-control)] border border-line;
+  }
+
+  .wb-drawer-note-history {
+    @apply mt-1;
+  }
+
+  .wb-drawer-link-title {
+    @apply text-[14px] font-semibold leading-snug text-ink break-words;
+  }
+
+  .wb-drawer-link-url {
+    @apply text-[12.5px] leading-snug text-botanical underline decoration-botanical/40 underline-offset-2 break-all hover:decoration-botanical;
+  }
+
+  .wb-drawer-link-url.is-plain {
+    @apply text-ink-muted no-underline;
+  }
+
+  .wb-drawer-link-note-block {
+    @apply grid gap-1 border-t border-line pt-2;
+  }
+
+  .wb-drawer-link-note {
+    @apply text-[13px] leading-relaxed text-ink whitespace-pre-wrap break-words;
+  }
+
+  .wb-drawer-frame-title {
+    @apply text-[14px] font-semibold leading-snug text-ink break-words;
+  }
+
+  .wb-drawer-cancelled-box {
+    @apply grid gap-1.5 rounded-[var(--radius-control)] border border-line-strong bg-wash px-2.5 py-2 text-[12.5px] leading-relaxed text-ink;
+  }
+
+  .wb-drawer-empty-caption {
+    @apply m-0 text-[12.5px] italic text-ink-muted;
   }
 
   .wb-drawer-section-head {

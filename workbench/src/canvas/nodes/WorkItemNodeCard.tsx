@@ -24,7 +24,7 @@ import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
 import { useIsActiveDrawerNode } from '../CanvasSemanticContexts.tsx';
 
-function resolveStatusBadge(
+export function resolveWorkItemStatusBadge(
   props: NonNullable<WorkbenchCardProps['data']['workItemProjection']>,
   copy: ReturnType<typeof getWorkItemCardCopy>,
 ): {
@@ -216,7 +216,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   if (!projection) return null;
 
   const { item, blockers, isFrontier, isAttention, activeLease, isRecoverable, linkedArtifacts } = projection;
-  const status = resolveStatusBadge(projection, copy);
+  const status = resolveWorkItemStatusBadge(projection, copy);
   const kindLabel = copy.kindLabels[item.kind] ?? item.kind;
   const packIds = Object.keys(item.extensions ?? {});
   const bodySummary = summarizeBody(item.body);

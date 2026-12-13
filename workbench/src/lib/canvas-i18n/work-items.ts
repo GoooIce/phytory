@@ -399,7 +399,10 @@ export function getWorkItemCardCopy(locale: WorkbenchLocale = 'zh') {
       notifyUnclaimed: (id: string) => (en ? `Released claim on ${id}` : `已释放 ${id} 的认领归属`),
     },
     drawerEditor: {
-      heading: en ? 'Work-item editor & actions' : '工作项编辑与操作',
+      heading: en ? 'Work-item details' : '工作项详情与操作',
+      bodyHeading: en ? 'Details' : '工作项正文',
+      emptyBody: en ? 'No body content recorded yet.' : '暂无正文内容。',
+      linkedArtifactsHeading: en ? 'Linked artifacts' : '关联产物',
       errEmptyTitle: en ? 'Work-item title cannot be empty' : '工作项标题不能为空',
       notifySaved: (title: string) => (en ? `Saved "${title}" atomically to disk` : `已将「${title}」原子写回磁盘真源`),
       diagTitlePrefix: (title: string) => (en ? `Diagnostic: ${title}` : `诊断：${title}`),

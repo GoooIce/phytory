@@ -135,12 +135,32 @@ test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer e
           onClose: () => {},
         }));
 
+        const htmlDrawerThoughtCompleted = wrap(React.createElement(CanvasRightDrawer, {
+          node: {
+            id: 't-done',
+            type: 'thought',
+            position: { x: 0, y: 0 },
+            data: {
+              kind: 'thought',
+              question: 'Q',
+              attachmentNames: [],
+              branchContext: '',
+              evidence: null,
+              response: 'Completed answer',
+              dshTurnState: 'completed',
+              dshSessionId: 'sess-done',
+            },
+          },
+          onClose: () => {},
+        }));
+
         return {
           htmlThought,
           htmlThoughtErr,
           htmlContent,
           htmlWork,
           htmlDrawerThought,
+          htmlDrawerThoughtCompleted,
           htmlDrawerWork,
         };
       }
@@ -169,13 +189,20 @@ test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer e
     assert.equal(res.htmlWork.includes('data-work-wizard-btn'), false);
 
     assert.equal(res.htmlDrawerThought.includes('data-drawer-dsh-sync'), true);
-    assert.equal(res.htmlDrawerThought.includes('data-drawer-wait-what'), true);
-    assert.equal(res.htmlDrawerThought.includes('白话解释'), true);
-    assert.equal(res.htmlDrawerThought.includes('data-drawer-handoff'), true);
-    assert.equal(res.htmlDrawerThought.includes('交接续跑'), true);
-    assert.equal(res.htmlDrawerThought.includes('/wait-what'), false);
-    assert.equal(res.htmlDrawerThought.includes('/handoff'), false);
+    assert.equal(res.htmlDrawerThought.includes('data-drawer-dsh-resume'), true);
+    assert.equal(res.htmlDrawerThought.includes('data-drawer-dsh-edit-retry'), true);
+    assert.equal(res.htmlDrawerThought.includes('data-drawer-wait-what'), false);
+    assert.equal(res.htmlDrawerThought.includes('data-drawer-handoff'), false);
 
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-drawer-wait-what'), true);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('白话解释'), true);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-drawer-handoff'), true);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('交接续跑'), true);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('/wait-what'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('/handoff'), false);
+
+    assert.equal(res.htmlDrawerWork.includes('data-drawer-work-meta'), true);
+    assert.equal(res.htmlDrawerWork.includes('data-drawer-work-body'), true);
     assert.equal(res.htmlDrawerWork.includes('编辑标题与正文'), true);
     assert.equal(res.htmlDrawerWork.includes('人工向导'), true);
     assert.equal(res.htmlDrawerWork.includes('转故障诊断环'), true);

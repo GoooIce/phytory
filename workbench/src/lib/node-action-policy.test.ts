@@ -809,3 +809,67 @@ test('linkNode, thoughtDraft, waiting/cancelled states, unlinked charts, domainD
   });
   assert.equal(fileLocalHandle.canOpenSourceWithSystemApp, true);
 });
+
+test('ADR-0033 F3: empty-response error/cancelled thoughts suppress thought tools, promote, and reject while partial-response thoughts preserve them', () => {
+  const emptyErrorThought = makeNode({
+    id: 'thought-empty-error',
+    data: {
+      kind: 'thought',
+      question: '504 超时问题',
+      response: '   ',
+      dshSessionId: 'sess-504',
+      dshTurnState: 'error',
+      dshTurnError: 'HTTP 504 Gateway Timeout',
+    },
+  });
+  const emptyErrorCaps = resolveNodeActionCapabilities(emptyErrorThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(emptyErrorCaps.canMutateNode, true);
+  assert.equal(emptyErrorCaps.canSyncDshTurn, true);
+  assert.equal(emptyErrorCaps.canRunThoughtTools, false);
+  assert.equal(emptyErrorCaps.canPromoteToWorkItem, false);
+  assert.equal(emptyErrorCaps.canToggleRejectedExploration, false);
+
+  const emptyCancelledThought = makeNode({
+    id: 'thought-empty-cancelled',
+    data: {
+      kind: 'thought',
+      question: '被手动中断的问题',
+      response: '',
+      dshSessionId: 'sess-cancel-empty',
+      dshTurnState: 'cancelled',
+    },
+  });
+  const emptyCancelledCaps = resolveNodeActionCapabilities(emptyCancelledThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(emptyCancelledCaps.canMutateNode, true);
+  assert.equal(emptyCancelledCaps.canRunThoughtTools, false);
+  assert.equal(emptyCancelledCaps.canPromoteToWorkItem, false);
+  assert.equal(emptyCancelledCaps.canToggleRejectedExploration, false);
+
+  const partialErrorThought = makeNode({
+    id: 'thought-partial-error',
+    data: {
+      kind: 'thought',
+      question: '中途断流但有有效输出',
+      response: '已经产出初步统计结论 p = 0.002。',
+      dshSessionId: 'sess-partial',
+      dshTurnState: 'error',
+      dshTurnError: 'Stream interrupted',
+    },
+  });
+  const partialErrorCaps = resolveNodeActionCapabilities(partialErrorThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(partialErrorCaps.canRunThoughtTools, true);
+  assert.equal(partialErrorCaps.canPromoteToWorkItem, true);
+  assert.equal(partialErrorCaps.canToggleRejectedExploration, true);
+});

@@ -880,6 +880,26 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       errorHeading: en ? 'Turn failed' : '执行出错',
       modelPrefix: (name: string) => (en ? `Model: ${name}` : `模型：${name}`),
       syncResult: en ? 'Sync session result' : '同步会话结果',
+      cancelledHeading: en ? 'Generation cancelled' : '已取消生成',
+      cancelledGuidance: en
+        ? 'You can edit the prompt or switch the execution channel before retrying.'
+        : '可修改问题或切换执行通道后重新发起。',
+      composedPreview: en ? 'View content' : '视图内容',
+      composedUnavailable: en
+        ? 'Composed view fell back to a readable summary because its declaration or source turn is unavailable in this canvas.'
+        : '组合视图已回退为可读摘要：当前画布无法核对视图声明对应的项目、请求或执行尝试。',
+      noteContent: en ? 'Note' : '便签正文',
+      excerptContent: en ? 'Excerpt' : '资料摘录',
+      excerptOpenSource: en ? 'Open source' : '定位来源',
+      linkDetails: en ? 'Link' : '链接信息',
+      linkNote: en ? 'Note' : '附注',
+      frameSummary: en ? 'Region frame' : '区域框概览',
+      frameRegionCounts: (resolved: number, total: number, frontier: number) => (
+        en
+          ? `${resolved}/${total} resolved · ${frontier} frontier`
+          : `已决 ${resolved}/${total} · 前沿 ${frontier}`
+      ),
+      sessionCopyHeading: en ? 'Session copy origin' : '会话副本来源',
       nodeActions: en ? 'Node actions' : '节点扩展操作',
       comparativeReplay: en ? 'Comparative replay' : '对照重跑',
       markRejected: en ? 'Mark as rejected' : '标记为探索否定',
