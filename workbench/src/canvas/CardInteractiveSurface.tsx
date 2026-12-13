@@ -31,6 +31,7 @@ import {
 import { Icon } from './icons.tsx';
 
 const MAX_SELECTED_OPTIONS = 2;
+export const CARD_VIEW_MAX_VISIBLE_ITEMS = 4;
 const HAN_CHAR_RE = /\p{Script=Han}/u;
 
 interface ResolvedCardBlockSlot {
@@ -38,8 +39,12 @@ interface ResolvedCardBlockSlot {
   block: CardCandidateBlock;
 }
 
+export type CardInteractiveLocale = 'zh' | 'en';
+
 interface CardInteractiveHostContextValue {
   nodeId: string;
+  locale: CardInteractiveLocale;
+  leadText: string;
   localState: CardInteractiveViewLocalState;
   readOnly: boolean;
   optionMatrixCount: number;
@@ -93,6 +98,67 @@ export function toggleExpandedCalloutIds(
     return base.filter((id) => id !== blockId);
   }
   return [...base, blockId];
+}
+
+export function toggleExpandedSecondaryBlockIds(
+  currentIds: readonly string[] | undefined,
+  blockId: string,
+): string[] {
+  const base = currentIds ?? [];
+  if (base.includes(blockId)) {
+    return base.filter((id) => id !== blockId);
+  }
+  return [...base, blockId];
+}
+
+export interface ChecklistFollowupTarget {
+  item: CardChecklistItem;
+  mode: 'selected' | 'next';
+}
+
+function normalizeLeadTitleText(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/(?:\.{2,}|…)+$/u, '')
+    .replace(/[:：。.;；!！?？]+$/u, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function isBlockTitleRedundantWithLead(
+  blockTitle: string | undefined,
+  leadText: string | undefined,
+): boolean {
+  const normTitle = normalizeLeadTitleText(blockTitle);
+  const normLead = normalizeLeadTitleText(leadText);
+  if (!normTitle || !normLead) return false;
+  if (normTitle === normLead) return true;
+  if (normLead.includes(normTitle)) return true;
+  if (normLead.length >= 6 && normTitle.startsWith(normLead)) return true;
+  return false;
+}
+
+export function resolveChecklistFollowupTarget(
+  items: readonly CardChecklistItem[],
+  checkedIndices: readonly number[] | undefined,
+  focusedStepIndex: number | null,
+): ChecklistFollowupTarget | null {
+  if (items.length === 0) return null;
+  if (focusedStepIndex !== null) {
+    const focused = items.find((item) => item.index === focusedStepIndex);
+    if (focused) {
+      return { item: focused, mode: 'selected' };
+    }
+  }
+  const checkedSet = new Set(checkedIndices ?? []);
+  const firstUnchecked = items.find((item) => !checkedSet.has(item.index));
+  if (firstUnchecked) {
+    return { item: firstUnchecked, mode: 'next' };
+  }
+  return { item: items[items.length - 1], mode: 'next' };
 }
 
 export function cleanCardLocalState(
@@ -222,25 +288,29 @@ function CardOptionMatrixView({ block }: { block: CardTableCandidateBlock }) {
     }));
   };
 
+  const isEn = host.locale === 'en';
+  const visibleRows = block.data.rows.slice(0, CARD_VIEW_MAX_VISIBLE_ITEMS);
+  const hiddenCount = Math.max(0, block.data.rows.length - visibleRows.length);
+  const omitBlockTitle = isBlockTitleRedundantWithLead(block.title, host.leadText);
   const deriveButtonLabel = selectedCount >= 2
-    ? '对比已选 2 项派生追问'
-    : selectedCount === 1
-      ? '基于已选 1 项派生追问'
-      : '选择 1–2 项派生追问';
+    ? (isEn ? 'Compare 2 selected' : '对比已选 2 项派生追问')
+    : (isEn ? 'Follow up on selected' : '基于已选 1 项派生追问');
 
   return (
     <section
       className="wb-card-option-matrix nodrag nopan"
       data-card-widget="option_matrix"
       data-card-block-id={block.id}
-      aria-label={block.title || '候选方案对比'}
+      aria-label={block.title || (isEn ? 'Candidate options' : '候选方案对比')}
     >
-      <div className="wb-card-block-head">
-        <span className="wb-card-block-title">{block.title || '候选方案对比'}</span>
-        <span className="wb-card-block-hint">单选追问 · 多选 2 项对比</span>
+      <div className={`wb-card-block-head${omitBlockTitle ? ' is-title-omitted' : ''}`}>
+        {omitBlockTitle ? null : (
+          <span className="wb-card-block-title">{block.title || (isEn ? 'Candidate options' : '候选方案对比')}</span>
+        )}
+        <span className="wb-card-block-hint">{isEn ? 'Pick 1 to ask · 2 to compare' : '单选追问 · 多选 2 项对比'}</span>
       </div>
-      <div className="wb-card-option-list" role="group" aria-label="可选项列表">
-        {block.data.rows.map((row) => {
+      <div className="wb-card-option-list" role="group" aria-label={isEn ? 'Option list' : '可选项列表'}>
+        {visibleRows.map((row) => {
           const scopedKey = optionRowSelectionKey(block.id, row.key, host.optionMatrixCount);
           const isSelected = blockSelectedKeys.includes(scopedKey);
           return (
@@ -262,7 +332,7 @@ function CardOptionMatrixView({ block }: { block: CardTableCandidateBlock }) {
                   data-card-option-checkbox={row.key}
                   checked={isSelected}
                   disabled={host.readOnly}
-                  aria-label={`选择方案：${row.label}`}
+                  aria-label={isEn ? `Select option: ${row.label}` : `选择方案：${row.label}`}
                   onChange={() => handleToggleRow(row.key)}
                 />
                 <span className="wb-card-option-text">
@@ -270,45 +340,54 @@ function CardOptionMatrixView({ block }: { block: CardTableCandidateBlock }) {
                   {row.detail ? <span className="wb-card-option-detail">{row.detail}</span> : null}
                 </span>
               </label>
-              <button
-                type="button"
-                className="wb-card-option-ask nodrag nopan"
-                data-card-option-ask={row.key}
-                disabled={host.readOnly}
-                aria-label={`针对「${row.label}」发起追问`}
-                onPointerDown={stopCanvasPropagation}
-                onMouseDown={stopCanvasPropagation}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (host.readOnly) return;
-                  host.onFollowupDraft(buildOptionSingleFollowupPrompt(row), row.label);
-                }}
-              >
-                追问
-              </button>
             </div>
           );
         })}
       </div>
-      <div className="wb-card-option-actions">
+      {hiddenCount > 0 ? (
         <button
           type="button"
-          className="wb-card-action-primary nodrag nopan"
-          data-card-option-derive=""
-          data-selected-count={selectedCount}
-          disabled={host.readOnly || selectedCount === 0}
+          className="wb-card-overflow-cue nodrag nopan"
+          data-card-overflow-cue={block.id}
+          data-card-overflow-count={hiddenCount}
+          data-card-jump-anchor={block.anchorId}
           onPointerDown={stopCanvasPropagation}
           onMouseDown={stopCanvasPropagation}
           onClick={(event) => {
             event.stopPropagation();
-            if (host.readOnly || selectedCount === 0) return;
-            const promptText = buildOptionCompareFollowupPrompt(selectedRows);
-            const label = selectedRows.map((row) => row.label).join(' / ');
-            host.onFollowupDraft(promptText, label);
+            host.onJumpAnchor(block.anchorId);
           }}
         >
-          {deriveButtonLabel}
+          {isEn
+            ? `+${hiddenCount} more · View full content`
+            : `还有 ${hiddenCount} 项 · 查看完整内容`}
         </button>
+      ) : null}
+      <div className="wb-card-option-actions">
+        {selectedCount > 0 ? (
+          <button
+            type="button"
+            className="wb-card-action-primary nodrag nopan"
+            data-card-option-derive=""
+            data-selected-count={selectedCount}
+            disabled={host.readOnly}
+            onPointerDown={stopCanvasPropagation}
+            onMouseDown={stopCanvasPropagation}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (host.readOnly || selectedCount === 0) return;
+              const promptText = buildOptionCompareFollowupPrompt(selectedRows);
+              const label = selectedRows.map((row) => row.label).join(' / ');
+              host.onFollowupDraft(promptText, label);
+            }}
+          >
+            {deriveButtonLabel}
+          </button>
+        ) : (
+          <span className="wb-card-option-hint" data-card-option-derive-hint="">
+            {isEn ? 'Select 1 to follow up or 2 to compare' : '勾选 1 项追问或 2 项对比'}
+          </span>
+        )}
         <button
           type="button"
           className="wb-card-action-secondary nodrag nopan"
@@ -320,7 +399,7 @@ function CardOptionMatrixView({ block }: { block: CardTableCandidateBlock }) {
             host.onJumpAnchor(block.anchorId);
           }}
         >
-          定位右侧对照表
+          {isEn ? 'Locate table in drawer' : '定位右侧对照表'}
         </button>
       </div>
     </section>
@@ -329,12 +408,22 @@ function CardOptionMatrixView({ block }: { block: CardTableCandidateBlock }) {
 
 function CardActionChecklistView({ block }: { block: CardChecklistCandidateBlock }) {
   const host = useContext(CardInteractiveHostContext);
+  const [focusedStepIndex, setFocusedStepIndex] = useState<number | null>(null);
   if (!host) return null;
 
+  const isEn = host.locale === 'en';
   const validIndices = new Set(block.data.items.map((item) => item.index));
   const checkedSet = new Set((host.localState.checkedStepIndices ?? []).filter((idx) => validIndices.has(idx)));
   const total = block.data.items.length;
+  const visibleItems = block.data.items.slice(0, CARD_VIEW_MAX_VISIBLE_ITEMS);
+  const hiddenCount = Math.max(0, total - visibleItems.length);
+  const omitBlockTitle = isBlockTitleRedundantWithLead(block.title, host.leadText);
   const checkedCount = checkedSet.size;
+  const followupTarget = resolveChecklistFollowupTarget(
+    block.data.items,
+    host.localState.checkedStepIndices,
+    focusedStepIndex,
+  );
 
   const handleToggleStep = (stepIndex: number) => {
     if (host.readOnly) return;
@@ -350,67 +439,111 @@ function CardActionChecklistView({ block }: { block: CardChecklistCandidateBlock
       className="wb-card-checklist nodrag nopan"
       data-card-widget="action_checklist"
       data-card-block-id={block.id}
-      aria-label={block.title || '推进路线与步骤'}
+      aria-label={block.title || (isEn ? 'Action steps' : '推进路线与步骤')}
     >
-      <div className="wb-card-block-head">
-        <span className="wb-card-block-title">{block.title || '推进路线与步骤'}</span>
+      <div className={`wb-card-block-head${omitBlockTitle ? ' is-title-omitted' : ''}`}>
+        {omitBlockTitle ? null : (
+          <span className="wb-card-block-title">{block.title || (isEn ? 'Action steps' : '推进路线与步骤')}</span>
+        )}
         <span className="wb-card-block-hint wb-tabular" data-card-checklist-progress="">
-          已勾选 {checkedCount} / {total}
+          {isEn ? `${checkedCount} / ${total} done` : `已勾选 ${checkedCount} / ${total}`}
         </span>
       </div>
-      <div className="wb-card-checklist-list" role="group" aria-label="步骤清单">
-        {block.data.items.map((item) => {
+      <div className="wb-card-checklist-list" role="group" aria-label={isEn ? 'Step checklist' : '步骤清单'}>
+        {visibleItems.map((item) => {
           const isChecked = checkedSet.has(item.index);
+          const isFocused = focusedStepIndex === item.index;
           return (
             <div
               key={item.index}
-              className={`wb-card-checklist-row nodrag nopan${isChecked ? ' is-checked' : ''}`}
+              className={`wb-card-checklist-row nodrag nopan${isChecked ? ' is-checked' : ''}${isFocused ? ' is-focused' : ''}`}
               data-card-checklist-row={item.index}
               data-checked={isChecked ? 'true' : 'false'}
+              data-focused={isFocused ? 'true' : 'false'}
               onPointerDown={stopCanvasPropagation}
               onMouseDown={stopCanvasPropagation}
             >
-              <label
-                className="wb-card-checklist-main nodrag nopan"
+              <input
+                type="checkbox"
+                className="wb-card-option-checkbox nodrag nopan"
+                data-card-checklist-checkbox={item.index}
+                checked={isChecked}
+                disabled={host.readOnly}
+                aria-label={isEn ? `Mark step ${item.index + 1}: ${item.text}` : `标记步骤 ${item.index + 1}：${item.text}`}
                 onClick={stopCanvasPropagation}
+                onChange={() => handleToggleStep(item.index)}
+              />
+              <button
+                type="button"
+                className="wb-card-checklist-main wb-card-checklist-select nodrag nopan"
+                data-card-checklist-select={item.index}
+                aria-pressed={isFocused}
+                onPointerDown={stopCanvasPropagation}
+                onMouseDown={stopCanvasPropagation}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setFocusedStepIndex((prev) => (prev === item.index ? null : item.index));
+                }}
               >
-                <input
-                  type="checkbox"
-                  className="wb-card-option-checkbox nodrag nopan"
-                  data-card-checklist-checkbox={item.index}
-                  checked={isChecked}
-                  disabled={host.readOnly}
-                  aria-label={`标记步骤 ${item.index + 1}：${item.text}`}
-                  onChange={() => handleToggleStep(item.index)}
-                />
                 {item.ordered ? (
                   <span className="wb-card-checklist-step-num" aria-hidden="true">
                     {item.index + 1}
                   </span>
                 ) : null}
                 <span className="wb-card-checklist-text">{item.text}</span>
-              </label>
-              <button
-                type="button"
-                className="wb-card-step-ask nodrag nopan"
-                data-card-step-ask={item.index}
-                disabled={host.readOnly}
-                aria-label={`从第 ${item.index + 1} 步追问`}
-                onPointerDown={stopCanvasPropagation}
-                onMouseDown={stopCanvasPropagation}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (host.readOnly) return;
-                  host.onFollowupDraft(buildChecklistStepFollowupPrompt(item), item.text);
-                }}
-              >
-                追问
               </button>
             </div>
           );
         })}
       </div>
+      {hiddenCount > 0 ? (
+        <button
+          type="button"
+          className="wb-card-overflow-cue nodrag nopan"
+          data-card-overflow-cue={block.id}
+          data-card-overflow-count={hiddenCount}
+          data-card-jump-anchor={block.anchorId}
+          onPointerDown={stopCanvasPropagation}
+          onMouseDown={stopCanvasPropagation}
+          onClick={(event) => {
+            event.stopPropagation();
+            host.onJumpAnchor(block.anchorId);
+          }}
+        >
+          {isEn
+            ? `+${hiddenCount} more · View full content`
+            : `还有 ${hiddenCount} 项 · 查看完整内容`}
+        </button>
+      ) : null}
       <div className="wb-card-checklist-footer">
+        {followupTarget ? (
+          <button
+            type="button"
+            className="wb-card-action-primary nodrag nopan"
+            data-card-checklist-followup=""
+            data-target-step-index={followupTarget.item.index}
+            disabled={host.readOnly}
+            aria-label={
+              isEn
+                ? `Follow up from step ${followupTarget.item.index + 1}: ${followupTarget.item.text}`
+                : `从第 ${followupTarget.item.index + 1} 步追问：${followupTarget.item.text}`
+            }
+            onPointerDown={stopCanvasPropagation}
+            onMouseDown={stopCanvasPropagation}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (host.readOnly) return;
+              host.onFollowupDraft(
+                buildChecklistStepFollowupPrompt(followupTarget.item),
+                followupTarget.item.text,
+              );
+            }}
+          >
+            {followupTarget.mode === 'selected'
+              ? (isEn ? 'Follow up selected step' : '从选中步骤追问')
+              : (isEn ? 'Follow up next step' : '从下一步追问')}
+          </button>
+        ) : null}
         <button
           type="button"
           className="wb-card-action-secondary nodrag nopan"
@@ -422,7 +555,7 @@ function CardActionChecklistView({ block }: { block: CardChecklistCandidateBlock
             host.onJumpAnchor(block.anchorId);
           }}
         >
-          定位右侧步骤
+          {isEn ? 'Locate steps in drawer' : '定位右侧步骤'}
         </button>
       </div>
     </section>
@@ -559,11 +692,104 @@ function renderResolvedCardSlot(slot: ResolvedCardBlockSlot): ReactNode {
   return null;
 }
 
+function describeSecondarySlot(
+  slot: ResolvedCardBlockSlot,
+  locale: CardInteractiveLocale,
+): { kindLabel: string; title: string; countLabel: string } {
+  const isEn = locale === 'en';
+  if (slot.widgetKind === 'option_matrix' && slot.block.rawKind === 'table') {
+    const n = slot.block.data.rows.length;
+    return {
+      kindLabel: isEn ? 'Options' : '方案对比',
+      title: slot.block.title || (isEn ? 'Candidate options' : '候选方案对比'),
+      countLabel: isEn ? `${n} items` : `${n} 项`,
+    };
+  }
+  if (slot.widgetKind === 'action_checklist' && slot.block.rawKind === 'checklist') {
+    const n = slot.block.data.items.length;
+    return {
+      kindLabel: isEn ? 'Steps' : '推进步骤',
+      title: slot.block.title || (isEn ? 'Action steps' : '推进路线与步骤'),
+      countLabel: isEn ? `${n} steps` : `${n} 步`,
+    };
+  }
+  if (slot.widgetKind === 'followup_choices' && slot.block.rawKind === 'followup_prompt') {
+    const n = slot.block.data.choices.length;
+    return {
+      kindLabel: isEn ? 'Follow-up' : '快捷追问',
+      title: slot.block.title || (isEn ? 'Clarify premises' : '快速明确研究前提'),
+      countLabel: isEn ? `${n} choices` : `${n} 项`,
+    };
+  }
+  if (slot.widgetKind === 'callout' && slot.block.rawKind === 'callout') {
+    return {
+      kindLabel: isEn ? 'Note' : '注意事项',
+      title: slot.block.data.title || slot.block.title || (isEn ? 'Caveat' : '注意事项'),
+      countLabel: isEn ? '1 note' : '1 条',
+    };
+  }
+  return {
+    kindLabel: isEn ? 'Block' : '交互块',
+    title: slot.block.title || slot.block.id,
+    countLabel: '',
+  };
+}
+
+function CardSecondaryBlockDisclosure({
+  slot,
+  expanded,
+  locale,
+  onToggle,
+}: {
+  slot: ResolvedCardBlockSlot;
+  expanded: boolean;
+  locale: CardInteractiveLocale;
+  onToggle: () => void;
+}) {
+  const meta = describeSecondarySlot(slot, locale);
+  return (
+    <div
+      className={`wb-card-disclosure nodrag nopan${expanded ? ' is-expanded' : ''}`}
+      data-card-block-disclosure-wrap={slot.block.id}
+    >
+      <button
+        type="button"
+        className="wb-card-disclosure-toggle nodrag nopan"
+        data-card-block-disclosure={slot.block.id}
+        data-card-block-kind={slot.widgetKind}
+        aria-expanded={expanded}
+        onPointerDown={stopCanvasPropagation}
+        onMouseDown={stopCanvasPropagation}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggle();
+        }}
+      >
+        <span className="wb-card-disclosure-kind">{meta.kindLabel}</span>
+        <span className="wb-card-disclosure-title">{meta.title}</span>
+        {meta.countLabel ? (
+          <span className="wb-card-disclosure-count wb-tabular">{meta.countLabel}</span>
+        ) : null}
+        <span className="wb-card-disclosure-chevron" aria-hidden="true">
+          <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={12} />
+        </span>
+      </button>
+      {expanded ? (
+        <div className="wb-card-disclosure-body">
+          {renderResolvedCardSlot(slot)}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export interface CardInteractiveSurfaceProps {
   nodeId: string;
   record: CardInteractiveViewRecord;
   sliced: SlicedCardMarkdown;
+  locale?: CardInteractiveLocale;
   readOnly?: boolean;
+  defaultExpandedSecondaryBlockIds?: readonly string[];
   fallback?: ReactNode;
   onFollowupDraft: (promptText: string, label: string) => void;
   onJumpAnchor: (anchorId: string) => void;
@@ -574,12 +800,18 @@ export function CardInteractiveSurface({
   nodeId,
   record,
   sliced,
+  locale = 'zh',
   readOnly = false,
+  defaultExpandedSecondaryBlockIds,
   fallback = null,
   onFollowupDraft,
   onJumpAnchor,
   onUpdateLocalState,
 }: CardInteractiveSurfaceProps) {
+  const [expandedSecondaryBlockIds, setExpandedSecondaryBlockIds] = useState<string[]>(
+    () => [...(defaultExpandedSecondaryBlockIds ?? [])],
+  );
+
   const resolvedSlots = useMemo(
     () => resolveCardInteractiveSlots(record, sliced),
     [record, sliced],
@@ -592,13 +824,15 @@ export function CardInteractiveSurface({
 
   const hostValue = useMemo<CardInteractiveHostContextValue>(() => ({
     nodeId,
+    locale,
+    leadText: sliced.leadText,
     localState: record.localState ?? {},
     readOnly,
     optionMatrixCount,
     onFollowupDraft,
     onJumpAnchor,
     onUpdateLocalState,
-  }), [nodeId, record.localState, readOnly, optionMatrixCount, onFollowupDraft, onJumpAnchor, onUpdateLocalState]);
+  }), [nodeId, locale, sliced.leadText, record.localState, readOnly, optionMatrixCount, onFollowupDraft, onJumpAnchor, onUpdateLocalState]);
 
   if (!resolvedSlots) {
     return <>{fallback}</>;
@@ -613,7 +847,16 @@ export function CardInteractiveSurface({
       >
         {resolvedSlots.map((slot, index) => (
           <Fragment key={`${slot.block.id}:${slot.widgetKind}:${index}`}>
-            {renderResolvedCardSlot(slot)}
+            {index === 0 ? (
+              renderResolvedCardSlot(slot)
+            ) : (
+              <CardSecondaryBlockDisclosure
+                slot={slot}
+                expanded={expandedSecondaryBlockIds.includes(slot.block.id)}
+                locale={locale}
+                onToggle={() => setExpandedSecondaryBlockIds((prev) => toggleExpandedSecondaryBlockIds(prev, slot.block.id))}
+              />
+            )}
           </Fragment>
         ))}
       </div>
