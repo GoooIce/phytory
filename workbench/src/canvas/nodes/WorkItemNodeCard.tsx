@@ -22,6 +22,7 @@ import type { WorkbenchCardProps } from '../types.ts';
 import { PhytorySliceControls } from '../PhytorySliceControls.tsx';
 import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
+import { useIsActiveDrawerNode } from '../CanvasSemanticContexts.tsx';
 
 function resolveStatusBadge(
   props: NonNullable<WorkbenchCardProps['data']['workItemProjection']>,
@@ -112,6 +113,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const workItemId = data.workItemProjection?.item.id ?? null;
   const conflict = useWorkbench((state) => (workItemId ? state.workItemConflicts[workItemId] ?? null : null));
+  const isInspecting = useIsActiveDrawerNode(id);
 
   const [saving, setSaving] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
@@ -278,6 +280,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
         conflict ? 'is-conflict' : '',
         blockers.length > 0 ? 'is-blocked' : '',
         selected ? 'is-selected' : '',
+        isInspecting ? 'is-inspecting' : '',
       ].filter(Boolean).join(' ')}
       data-workbench-node-id={id}
       data-node-kind="work-item"
@@ -470,15 +473,16 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   </button>
                   <button
                     type="button"
-                    className="wb-work-mini-btn"
+                    className={`wb-work-mini-btn${isInspecting ? ' wb-toolbar-btn--primary' : ''}`}
                     data-card-open-drawer={id}
+                    aria-pressed={isInspecting}
                     onClick={(event) => {
                       event.stopPropagation();
                       useWorkbench.getState().select(id);
                       emitOpenDrawer({ nodeId: id, tab: 'content' });
                     }}
                   >
-                    {copy.card.details}
+                    {isInspecting ? copy.card.viewing : copy.card.details}
                   </button>
                 </div>
               ) : null}

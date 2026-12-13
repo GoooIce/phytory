@@ -880,13 +880,10 @@ test('#F11 NodeContextMenu & CanvasRightDrawer viewport clamping, session action
   assert.match(out.thoughtMenuWithReplayHtml, /data-context-replay-presentation=""/);
   assert.match(out.thoughtMenuWithReplayHtml, /在原生宿主对话打开/);
 
-  // 4. CanvasRightDrawer keeps primary session CTA in header and moves host chat to lower secondary footer
+  // 4. CanvasRightDrawer keeps primary session CTA in header and removes host chat footer (ADR-0033 F5)
   const drawerHead = out.drawerHtml.match(/<header class="wb-right-drawer-head">([\s\S]*?)<\/header>/)?.[1] ?? '';
-  const drawerSecondary = out.drawerHtml.match(/<footer class="wb-right-drawer-secondary"[^>]*>([\s\S]*?)<\/footer>/)?.[1] ?? '';
   assert.match(drawerHead, /data-drawer-continue-in-session=""/);
-  assert.doesNotMatch(drawerHead, /data-drawer-open-dsh|在对话中打开/);
-  assert.match(drawerSecondary, /data-drawer-open-dsh=""/);
-  assert.match(drawerSecondary, /在原生宿主对话打开/);
+  assert.doesNotMatch(out.drawerHtml, /data-drawer-open-dsh|在原生宿主对话打开|data-drawer-secondary-actions/);
 
   // 5. CSS max-height scroll, CanvasRoute viewport clientX/clientY coordinates, and copy toast contract
   const css = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');

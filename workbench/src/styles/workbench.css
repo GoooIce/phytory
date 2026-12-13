@@ -2677,7 +2677,7 @@
   }
 
   .wb-drawer-markdown {
-    @apply min-w-0 text-[13px] leading-relaxed text-ink break-words;
+    @apply min-w-0 max-w-full text-[13px] leading-relaxed text-ink break-words;
   }
 
   .wb-node-foot {
@@ -3613,12 +3613,34 @@
     @apply absolute bottom-0 left-0 top-0 z-20 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-botanical/25;
   }
 
-  .wb-right-drawer-head,
+  .wb-right-drawer-head {
+    @apply flex flex-col items-stretch gap-2 border-b border-line px-4 py-3;
+  }
+
   .wb-inspector-head {
     @apply flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3;
   }
 
-  .wb-right-drawer-head strong,
+  .wb-right-drawer-identity {
+    @apply flex min-w-0 w-full items-center gap-1.5;
+  }
+
+  .wb-drawer-kind-badge {
+    @apply shrink-0 whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-wash px-1.5 py-0.5 text-[11px] font-medium leading-tight text-ink-muted;
+  }
+
+  .wb-drawer-head-title {
+    @apply min-w-0 flex-1 truncate text-[13.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-right-drawer-close-btn {
+    @apply shrink-0;
+  }
+
+  .wb-right-drawer-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
   .wb-inspector-head strong {
     @apply shrink-0 whitespace-nowrap;
   }
@@ -3877,6 +3899,10 @@
 
   .wb-card-fullscreen-head {
     @apply flex shrink-0 items-center justify-between gap-3 border-b border-line bg-paper px-5 py-3.5;
+  }
+
+  .wb-card-fullscreen-actions {
+    @apply flex shrink-0 items-center gap-1.5;
   }
 
   .wb-card-fullscreen-title,
@@ -5409,7 +5435,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .wb-node--source-summary.is-reading {
+  .wb-node--source-summary.is-reading,
+  .wb-node.is-inspecting {
     @apply border-botanical ring-1 ring-botanical/35;
   }
 
@@ -6028,7 +6055,8 @@
   }
 
   .wb-markdown-view .wb-md-table-wrap {
-    @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+    @apply block w-full max-w-full overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+    overscroll-behavior-x: contain;
   }
 
   .wb-markdown-view table {
@@ -6037,11 +6065,17 @@
 
   .wb-markdown-view th,
   .wb-markdown-view td {
-    @apply border-b border-line px-2.5 py-1.5 text-left;
+    @apply border-b border-line px-2.5 py-1.5 text-left align-top;
   }
 
   .wb-markdown-view th {
-    @apply bg-wash font-semibold text-ink;
+    @apply bg-wash font-semibold text-ink whitespace-nowrap;
+    word-break: keep-all;
+  }
+
+  .wb-drawer-markdown .wb-md-table-wrap th,
+  .wb-drawer-markdown .wb-md-table-wrap td {
+    min-width: 78px;
   }
 
   .wb-markdown-view .wb-md-footnotes {

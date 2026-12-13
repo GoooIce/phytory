@@ -223,9 +223,11 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
     ]);
     // Strictly allowlisted controls inside CanvasRightDrawer when archived or read-only.
     const READONLY_DRAWER_ALLOWLIST = new Set([
+      '固定',
+      '已固定',
+      '全屏',
       '加宽',
       '收窄',
-      '在原生宿主对话打开',
       '关闭',
       '完整内容',
       '复制回答',

@@ -18,6 +18,8 @@ import { nodeDisplayTitle, stripMarkdown } from '../lib/model.ts';
 import { getCanvasCopy, localizeComposedBlockKind, localizeComposedPresetLabel } from '../lib/canvas-i18n.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
+import { OPEN_CARD_FULLSCREEN_EVENT, type OpenCardFullscreenDetail } from '../lib/drawer-shell-sync.ts';
+import { useIsActiveDrawerNode } from './CanvasSemanticContexts.tsx';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
 import { evidenceAnatomy } from '../lib/evidence/anatomy.ts';
 import type { EvidenceRecord } from '../lib/evidence/types.ts';
@@ -761,7 +763,10 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
   );
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
+  const cardRootRef = useRef<HTMLDivElement | null>(null);
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
+  const isInspecting = useIsActiveDrawerNode(id);
   const [editingAlias, setEditingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState('');
   const aliasInputRef = useRef<HTMLInputElement | null>(null);
@@ -895,7 +900,21 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle, workHeadTitle]);
 
-  return <div className={`wb-node wb-node--thought wb-node--composed wb-node--${tier}${collapsed && tier === 'work' ? ' is-collapsed' : ''} wb-composed-view${selected ? ' is-selected' : ''}`}
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onOpenFullscreen = (event: Event) => {
+      const detail = (event as CustomEvent<OpenCardFullscreenDetail>).detail;
+      if (detail?.nodeId !== id) return;
+      const rootNode = fullscreenTriggerRef.current?.getRootNode() ?? cardRootRef.current?.getRootNode() ?? document;
+      setFullscreenRoot(rootNode instanceof ShadowRoot || rootNode instanceof Document ? rootNode : document);
+      fullscreenReturnFocusRef.current = detail.returnFocusEl ?? fullscreenTriggerRef.current ?? cardRootRef.current;
+      setFullscreen(true);
+    };
+    window.addEventListener(OPEN_CARD_FULLSCREEN_EVENT, onOpenFullscreen);
+    return () => window.removeEventListener(OPEN_CARD_FULLSCREEN_EVENT, onOpenFullscreen);
+  }, [id]);
+
+  return <div ref={cardRootRef} className={`wb-node wb-node--thought wb-node--composed wb-node--${tier}${collapsed && tier === 'work' ? ' is-collapsed' : ''} wb-composed-view${selected ? ' is-selected' : ''}${isInspecting ? ' is-inspecting' : ''}`}
     data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} data-node-tier={tier} role="group" tabIndex={0}
     aria-label={overviewTitle} onClick={() => useWorkbench.getState().select(id)}
     onDoubleClick={(event) => {
@@ -972,8 +991,9 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
           <div className="wb-node-head-actions nodrag nopan">
             <button
               type="button"
-              className="wb-toolbar-btn nodrag nopan"
+              className={`wb-toolbar-btn nodrag nopan${isInspecting ? ' wb-toolbar-btn--primary' : ''}`}
               data-card-open-drawer={id}
+              aria-pressed={isInspecting}
               aria-label={copy.composed.detailsAria}
               onClick={(event) => {
                 event.stopPropagation();
@@ -981,7 +1001,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
                 emitOpenDrawer({ nodeId: id, tab: 'content' });
               }}
             >
-              {copy.composed.details}
+              {isInspecting ? copy.composed.viewing : copy.composed.details}
             </button>
             <button
               ref={fullscreenTriggerRef}
@@ -991,6 +1011,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
               aria-label={copy.composed.fullscreenAria}
               onClick={(event) => {
                 event.stopPropagation();
+                fullscreenReturnFocusRef.current = event.currentTarget;
                 setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
                 setFullscreen(true);
               }}
@@ -1031,18 +1052,34 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
             </> : <p role="status">组合视图已回退为可读摘要：无法核对视图声明对应的项目、请求或执行尝试。</p>}
           </div>
         )}
-        <CardFullscreenModal
-          open={fullscreen}
-          title={overviewTitle}
-          root={fullscreenRoot}
-          returnFocusTo={fullscreenTriggerRef}
-          onClose={() => setFullscreen(false)}
+        </>
+      )}
+    <CardFullscreenModal
+      open={fullscreen}
+      title={overviewTitle}
+      root={fullscreenRoot}
+      returnFocusTo={fullscreenReturnFocusRef}
+      onClose={() => setFullscreen(false)}
+      headerActions={(
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-fullscreen-open-drawer=""
+          aria-label={copy.fullscreen.openDetailsAria}
+          onClick={() => {
+            fullscreenReturnFocusRef.current = null;
+            setFullscreen(false);
+            useWorkbench.getState().select(id);
+            emitOpenDrawer({ nodeId: id, tab: 'content' });
+          }}
         >
-          <div className="wb-composed-body">
-            {available && view && receipt ? <ComposedSurface view={view} receipt={receipt} cardArchived={data.archived} /> : <p role="status">组合视图已回退为可读摘要。</p>}
-          </div>
-        </CardFullscreenModal>
-      </>
-    )}
+          {copy.fullscreen.openDetails}
+        </button>
+      )}
+    >
+      <div className="wb-composed-body">
+        {available && view && receipt ? <ComposedSurface view={view} receipt={receipt} cardArchived={data.archived} /> : <p role="status">组合视图已回退为可读摘要。</p>}
+      </div>
+    </CardFullscreenModal>
   </div>;
 }

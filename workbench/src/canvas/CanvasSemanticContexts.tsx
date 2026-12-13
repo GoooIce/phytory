@@ -20,6 +20,7 @@ import { useWorkbench } from '../store.ts';
 const TopologyContext = createContext<CanvasContextTopology | null>(null);
 const SemanticLineageContext = createContext<SemanticLineagePath | null>(null);
 const PremiseDriftContext = createContext<ReadonlyMap<string, NodePremiseDriftReport> | null>(null);
+const ActiveDrawerNodeContext = createContext<string | null>(null);
 
 interface FallbackSemanticSnapshot {
   nodes: readonly WorkbenchNode[];
@@ -73,22 +74,34 @@ export function CanvasSemanticContextsProvider({
   topology = null,
   semanticLineage,
   premiseDriftMap,
+  activeDrawerNodeId = null,
   children,
 }: {
   topology?: CanvasContextTopology | null;
   semanticLineage: SemanticLineagePath | null;
   premiseDriftMap: ReadonlyMap<string, NodePremiseDriftReport> | null;
+  activeDrawerNodeId?: string | null;
   children: ReactNode;
 }) {
   return (
     <TopologyContext.Provider value={topology}>
       <SemanticLineageContext.Provider value={semanticLineage}>
         <PremiseDriftContext.Provider value={premiseDriftMap}>
-          {children}
+          <ActiveDrawerNodeContext.Provider value={activeDrawerNodeId}>
+            {children}
+          </ActiveDrawerNodeContext.Provider>
         </PremiseDriftContext.Provider>
       </SemanticLineageContext.Provider>
     </TopologyContext.Provider>
   );
+}
+
+export function useActiveDrawerNodeId(): string | null {
+  return useContext(ActiveDrawerNodeContext);
+}
+
+export function useIsActiveDrawerNode(nodeId: string): boolean {
+  return useContext(ActiveDrawerNodeContext) === nodeId;
 }
 
 export function useCanvasTopology(): CanvasContextTopology {
