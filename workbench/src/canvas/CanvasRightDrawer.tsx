@@ -31,7 +31,11 @@ import { ResearchAnswerExcerpt } from './ResearchAnswerExcerpt.tsx';
 import { navigateInlineCitation } from './InlineCitationText.tsx';
 import { shortModelDisplayName } from '../lib/execution-channel.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
-import { openDshSession } from '../lib/host-bridge.ts';
+import {
+  emitOpenCardFullscreen,
+  nodeSupportsCardFullscreenModal,
+  resolveDrawerNodeIdentity,
+} from '../lib/drawer-shell-sync.ts';
 import {
   cancelDshTurn,
   getLiveSessionQaState,
@@ -46,7 +50,7 @@ import {
   openComparativeReplayDraft,
   setNodeRejectedExploration,
 } from '../lib/canvas-draft-store.ts';
-import { resolveNodeActionCapabilities, resolveNodeSessionId, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { resolveNodeActionCapabilities, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
 import {
   continueNodeInSessionMode,
   replayNodeViewInSessionMode,
@@ -111,6 +115,8 @@ export function CanvasRightDrawer({
   focusAnchorNonce,
   width = 380,
   overlay = false,
+  pinned = false,
+  onTogglePin,
   onWidthChange,
   onToggleExpand,
   onClose,
@@ -123,6 +129,8 @@ export function CanvasRightDrawer({
   focusAnchorNonce?: number;
   width?: number;
   overlay?: boolean;
+  pinned?: boolean;
+  onTogglePin?: () => void;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
   onClose: () => void;
@@ -217,7 +225,8 @@ export function CanvasRightDrawer({
   const standaloneArtifacts = useMemo(() => filterStandaloneAcademicArtifacts(node.data), [node.data]);
   const premiseDrift = useNodePremiseDrift(node.id);
   const view = projectId ? views[executionKey(projectId, node.id)] : undefined;
-  const sessionId = resolveNodeSessionId(node.data);
+  const identity = useMemo(() => resolveDrawerNodeIdentity(node, locale), [node, locale]);
+  const supportsCardFullscreen = useMemo(() => nodeSupportsCardFullscreenModal(node), [node]);
   const replayContext = useMemo(
     () => resolveNodeReplayContext(node, effectiveWorkspaceId),
     [node, effectiveWorkspaceId],
@@ -371,7 +380,7 @@ export function CanvasRightDrawer({
       style={overlay ? undefined : { flexBasis: width, width }}
       aria-label={copy.drawer.aria}
     >
-      {onWidthChange ? (
+      {onWidthChange && !overlay ? (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -418,12 +427,51 @@ export function CanvasRightDrawer({
         />
       ) : null}
       <header className="wb-right-drawer-head">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <strong>{copy.drawer.title}</strong>
+        <div className="wb-right-drawer-identity">
+          <span className="wb-drawer-kind-badge" data-drawer-node-kind={identity.kindTone}>
+            {identity.kindLabel}
+          </span>
+          <strong className="wb-drawer-head-title" data-drawer-node-title="" title={identity.title}>
+            {identity.title}
+          </strong>
           <SmartZoneBadge tokens={node.data.tokenCount} />
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-right-drawer-close-btn"
+            data-drawer-close=""
+            aria-label={copy.drawer.closeAria}
+            onClick={onClose}
+          >
+            {copy.drawer.close}
+          </button>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-          {onToggleExpand ? (
+        <div className="wb-right-drawer-actions">
+          {onTogglePin ? (
+            <button
+              type="button"
+              className={`wb-toolbar-btn${pinned ? ' wb-toolbar-btn--primary is-pinned' : ''}`}
+              data-drawer-pin=""
+              aria-pressed={pinned}
+              title={pinned ? copy.drawer.unpinTitle : copy.drawer.pinTitle}
+              onClick={onTogglePin}
+            >
+              {pinned ? copy.drawer.pinned : copy.drawer.pin}
+            </button>
+          ) : null}
+          {capabilities.canOpenFullscreen && supportsCardFullscreen ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-drawer-fullscreen=""
+              title={copy.drawer.fullscreenTitle}
+              onClick={(event) => {
+                emitOpenCardFullscreen(node.id, { returnFocusEl: event.currentTarget });
+              }}
+            >
+              {copy.drawer.fullscreen}
+            </button>
+          ) : null}
+          {onToggleExpand && !overlay ? (
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -445,15 +493,6 @@ export function CanvasRightDrawer({
               {copy.drawer.continueInSession}
             </button>
           ) : null}
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-drawer-close=""
-            aria-label={copy.drawer.closeAria}
-            onClick={onClose}
-          >
-            {copy.drawer.close}
-          </button>
         </div>
       </header>
       {visibleDrawerTabs.length > 1 ? (
@@ -935,18 +974,6 @@ export function CanvasRightDrawer({
           </div>
         )}
       </div>
-      {capabilities.canOpenSession && typeof sessionId === 'string' && sessionId ? (
-        <footer className="wb-right-drawer-secondary" data-drawer-secondary-actions="">
-          <button
-            type="button"
-            className="wb-toolbar-btn wb-drawer-host-chat-btn"
-            data-drawer-open-dsh=""
-            onClick={() => openDshSession(sessionId)}
-          >
-            {locale === 'en' ? 'Open in host chat' : '在原生宿主对话打开'}
-          </button>
-        </footer>
-      ) : null}
     </aside>
   );
 }

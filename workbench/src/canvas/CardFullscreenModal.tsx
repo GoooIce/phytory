@@ -19,6 +19,7 @@ export function CardFullscreenModal({
   root,
   onClose,
   returnFocusTo,
+  headerActions,
   children,
 }: {
   open: boolean;
@@ -26,6 +27,7 @@ export function CardFullscreenModal({
   root: ShadowRoot | Document | null;
   onClose: () => void;
   returnFocusTo?: FocusReturnTarget;
+  headerActions?: ReactNode;
   children: ReactNode;
 }) {
   const theme = useWorkbench(state => state.theme);
@@ -57,14 +59,17 @@ export function CardFullscreenModal({
       <div className="wb-card-fullscreen-inner">
         <header className="wb-card-fullscreen-head">
           <h1 id={titleId} className="wb-card-fullscreen-title">{title}</h1>
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-card-fullscreen-close=""
-            onClick={onClose}
-          >
-            {copy.exit}
-          </button>
+          <div className="wb-card-fullscreen-actions">
+            {headerActions}
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-card-fullscreen-close=""
+              onClick={onClose}
+            >
+              {copy.exit}
+            </button>
+          </div>
         </header>
         <div className="wb-card-fullscreen-body">{children}</div>
       </div>

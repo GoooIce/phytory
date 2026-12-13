@@ -378,6 +378,7 @@ export function getWorkItemCardCopy(locale: WorkbenchLocale = 'zh') {
       unclaim: en ? 'Unclaim' : '取消认领',
       claim: en ? 'Claim' : '认领',
       details: en ? 'Details' : '详情',
+      viewing: en ? 'Viewing' : '查看中',
       diagStageSummary: (recorded: boolean) => (
         en
           ? `Diagnostic stage: ${recorded ? 'Red repro recorded (continue in drawer)' : 'Red repro required'}`
