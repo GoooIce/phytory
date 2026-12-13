@@ -148,6 +148,8 @@ test('computePremiseDriftMap detects all 5 upstream trigger conditions with accu
 
   const rejectedSrc = byKey.get('up-rejected:upstream-rejected')!;
   assert.equal(rejectedSrc.hopDistance, 1);
+  assert.equal(rejectedSrc.reasonLabel, '上游分支已被排除');
+  assert.equal(rejectedSrc.reasonLabel.includes('探索否定'), false);
 
   // Replay sibling itself does NOT drift on its superseded original
   assert.equal(map.get('up-replay')?.drifted, false);

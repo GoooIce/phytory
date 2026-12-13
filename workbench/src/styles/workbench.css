@@ -3824,8 +3824,6 @@
 
   .wb-toasts {
     inset: auto;
-    bottom: 16px;
-    left: 16px;
     margin: 0;
     border: 0;
     padding: 0;

@@ -47,7 +47,7 @@ export function getTriageAndPromotionCopy(locale: WorkbenchLocale = 'zh') {
   const exitLabels: Record<TriageExitTarget, string> = {
     implement: en ? 'Routed to /implement' : '已直达 /implement',
     'diagnosing-bugs': en ? 'Converted to Diagnostic Loop' : '已转为故障诊断环',
-    wayfinder: en ? 'Promoted to Wayfinder Map' : '已升格为探索地图',
+    wayfinder: en ? 'Converted to Wayfinder Map' : '已转为探索地图',
     'grill-with-docs': en ? 'Routed to /grill-with-docs' : '已转入 /grill-with-docs',
   };
   const promotionTargets: ReadonlyArray<{ kind: PromotionTargetKind; label: string; desc: string }> = [
@@ -144,8 +144,8 @@ export function getTriageAndPromotionCopy(locale: WorkbenchLocale = 'zh') {
       exitImplement: en ? 'Direct to /implement' : '直达 /implement',
       exitDiagBusy: en ? 'Converting…' : '转换中…',
       exitDiag: en ? 'Convert to Diagnostic Loop' : '转为故障诊断环',
-      exitWayfinderBusy: en ? 'Promoting…' : '升格中…',
-      exitWayfinder: en ? 'Promote to Wayfinder Map' : '升格为探索地图',
+      exitWayfinderBusy: en ? 'Converting…' : '转换中…',
+      exitWayfinder: en ? 'Convert to Wayfinder Map' : '转为探索地图',
       exitGrillBusy: en ? 'Routing…' : '转入中…',
       exitGrill: en ? 'Route to /grill-with-docs' : '转入 /grill-with-docs',
       step1Title: en ? 'Step 1 · Gather context & 4-source dedup' : '第 1 步 · 收集上下文与四源查重',
@@ -218,8 +218,8 @@ export function getTriageAndPromotionCopy(locale: WorkbenchLocale = 'zh') {
         : '一句话讲清背景、影响面与验收边界',
       briefNextLabel: en ? 'Structured Brief · Recommended next step' : '结构化 Brief · 建议下一步',
       briefNextPlaceholder: en
-        ? 'e.g. Route to /implement, or promote to Wayfinder Map'
-        : '例如：交给 /implement 修复，或升格为探索地图',
+        ? 'e.g. Route to /implement, or convert to Wayfinder Map'
+        : '例如：交给 /implement 修复，或转为探索地图',
       saving: en ? 'Saving…' : '落盘中…',
       saveDecisionBtn: en ? 'Save triage decision' : '落盘分诊结论',
       cancel: en ? 'Cancel' : '取消',

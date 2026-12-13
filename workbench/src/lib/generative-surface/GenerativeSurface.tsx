@@ -1058,8 +1058,12 @@ export function createExplorationCatalog<TContext = unknown>(
         tone: z.enum(['primary', 'neutral']).optional(),
       }),
       render: ({ props, env, dispatch }) => {
-        const hasExternalIntent = props.action.some((act) => act.type !== 'local_state');
-        const disabled = env.isStreaming || (env.readOnly && hasExternalIntent);
+        const hasBlockedIntent = props.action.some((act) => {
+          if (act.type === 'local_state') return false;
+          if (env.canDispatchIntent) return !env.canDispatchIntent(act);
+          return env.readOnly;
+        });
+        const disabled = env.isStreaming || hasBlockedIntent;
         return (
           <button
             type="button"
@@ -1098,6 +1102,7 @@ export interface GenerativeSurfaceProps<TContext = unknown> {
   catalog?: BlockCatalog<TContext>;
   locale?: WorkbenchLocale;
   readOnly?: boolean;
+  canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   hostContext?: TContext;
   maxBlocks?: number;
   fallback: (diagnostics: readonly string[]) => ReactNode;
@@ -1109,6 +1114,7 @@ export function GenerativeSurface<TContext = unknown>({
   catalog = DEFAULT_EXPLORATION_CATALOG as BlockCatalog<TContext>,
   locale = 'zh',
   readOnly = false,
+  canDispatchIntent,
   hostContext,
   maxBlocks,
   fallback,
@@ -1149,10 +1155,10 @@ export function GenerativeSurface<TContext = unknown>({
         });
         return;
       }
-      if (readOnly) return;
+      if (canDispatchIntent ? !canDispatchIntent(intent) : readOnly) return;
       onIntent?.(intent);
     },
-    [evaluation.initialState, onIntent, readOnly, sourceResetKey],
+    [canDispatchIntent, evaluation.initialState, onIntent, readOnly, sourceResetKey],
   );
 
   if (evaluation.status === 'failed') {
@@ -1163,6 +1169,7 @@ export function GenerativeSurface<TContext = unknown>({
     locale,
     readOnly,
     isStreaming: evaluation.status === 'streaming',
+    canDispatchIntent,
     hostContext,
   };
 

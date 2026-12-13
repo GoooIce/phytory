@@ -42,10 +42,7 @@ import {
 } from '../lib/canvas-turn/index.ts';
 import { useCanvasExecutions, executionKey } from '../lib/canvas-turn/index.ts';
 import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
-import {
-  openComparativeReplayDraft,
-  setNodeRejectedExploration,
-} from '../lib/canvas-draft-store.ts';
+import { openComparativeReplayDraft } from '../lib/canvas-draft-store.ts';
 import { resolveNodeActionCapabilities, resolveNodeSessionId, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
 import {
   continueNodeInSessionMode,
@@ -816,6 +813,16 @@ export function CanvasRightDrawer({
                 </section>
               );
             })() : null}
+            {isThoughtDetailNode && node.data.rejectedExploration ? (
+              <RejectedExplorationDrawerSection
+                key={getRejectedExplorationSectionKey(node.id, node.data.rejectedExploration)}
+                nodeId={node.id}
+                rejected={node.data.rejectedExploration}
+                readOnly={!capabilities.canToggleRejectedExploration}
+                locale={locale}
+                notify={notify}
+              />
+            ) : null}
             {isThoughtDetailNode && premiseDrift.drifted ? (
               <PremiseDriftDrawerSection
                 sectionRef={driftSectionRef}
@@ -909,16 +916,6 @@ export function CanvasRightDrawer({
                 <div className="wb-drawer-section-title">{copy.drawer.workspaceArtifacts}</div>
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" readOnly={!capabilities.canMutateNode} />
               </section>
-            ) : null}
-            {isThoughtDetailNode && node.data.rejectedExploration ? (
-              <RejectedExplorationDrawerSection
-                key={getRejectedExplorationSectionKey(node.id, node.data.rejectedExploration)}
-                nodeId={node.id}
-                rejected={node.data.rejectedExploration}
-                readOnly={!capabilities.canToggleRejectedExploration}
-                locale={locale}
-                notify={notify}
-              />
             ) : null}
             {isThoughtDetailNode ? (
               <TurnProvenancePanel node={node} />
@@ -1153,7 +1150,7 @@ function PremiseDriftDrawerSection({
                 </span>
               </div>
               <div className="wb-premise-drift-item-reason">
-                <span>{src.reasonLabel}</span>
+                <span>{copy.drawer.premiseDriftReasonLabel(src.reasonCode, src.reasonLabel)}</span>
                 {src.expectedVersion && src.liveVersion ? (
                   <code className="wb-premise-drift-version wb-tabular">
                     {src.expectedVersion.slice(0, 8)} → {src.liveVersion.slice(0, 8)}
@@ -1249,27 +1246,7 @@ export function createRejectedReasonAutoSaveSession(initial: {
 
   const flush = (): boolean => {
     if (currentReadOnly || skipFlushOnUnmount) return false;
-    const live = useWorkbench.getState();
-    const liveNode = live.nodes.find((candidate) => candidate.id === currentNodeId);
-    if (
-      !liveNode
-      || liveNode.data.kind !== 'thought'
-      || !liveNode.data.rejectedExploration
-      || liveNode.data.archived
-      || liveNode.data.workItemProjection
-      || liveNode.data.canvasResearchView !== undefined
-    ) {
-      return false;
-    }
-    if (!canWriteGraph(live, 'graph-edit', { targetArchived: Boolean(liveNode.data.archived) }).ok) {
-      return false;
-    }
-    const nextTrimmed = currentDraft.trim();
-    const prevTrimmed = (liveNode.data.rejectedExploration.reason ?? '').trim();
-    if (nextTrimmed === prevTrimmed) return false;
-    const beforeRevision = live.revision;
-    setNodeRejectedExploration(currentNodeId, true, nextTrimmed);
-    return useWorkbench.getState().revision !== beforeRevision;
+    return useWorkbench.getState().updateNodeRejectedExplorationReason(currentNodeId, currentDraft);
   };
 
   return {
@@ -1301,11 +1278,9 @@ export function createRejectedReasonAutoSaveSession(initial: {
     },
     restoreBranch() {
       if (currentReadOnly) return false;
-      const beforeNode = useWorkbench.getState().nodes.find((candidate) => candidate.id === currentNodeId);
-      if (!beforeNode?.data.rejectedExploration) return false;
       skipFlushOnUnmount = true;
-      const afterState = setNodeRejectedExploration(currentNodeId, false);
-      if (afterState !== undefined) {
+      const changed = useWorkbench.getState().setNodeRejectedExploration(currentNodeId, false);
+      if (!changed) {
         skipFlushOnUnmount = false;
         return false;
       }
