@@ -290,7 +290,7 @@ export function resolveNodeActionCapabilities(
     canDelete: !canvasReadOnly,
 
     // Graph / Thought / Composed View / Card mutations
-    canToggleCollapse: canMutateNode && !isFrame,
+    canToggleCollapse: canMutateNode && !isFrame && !isFile && !isNote && !isLink,
     canDuplicate: canMutateNode,
     canResize: canMutateNode,
     canBranchFollowUp: canMutateNode && !isFrame && !isComposedView && canBranchSourceEligible,
@@ -298,7 +298,7 @@ export function resolveNodeActionCapabilities(
     canRerunFromPremiseDrift: canMutateNode && isFreeThought,
     canToggleRejectedExploration: canMutateNode && isFreeThought,
     canPromoteToWorkItem: canMutateNode && !isFrame && !isWorkItem,
-    canOverrideExecutionChannel: canMutateNode && (isThought || isNote || Boolean(data.questionDraft)),
+    canOverrideExecutionChannel: canMutateNode && (isThought || Boolean(data.questionDraft)),
     canEditComposedView,
     canReorderComposedViewBlocks: canEditComposedView && composedOrderedCount > 1,
     canRunThoughtTools: canMutateNode && isFreeThought,

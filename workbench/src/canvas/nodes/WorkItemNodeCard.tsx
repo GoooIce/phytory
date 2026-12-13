@@ -330,21 +330,37 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
             >
               {conflict ? copy.status.conflict : status.label}
             </span>
-            {capabilities.canToggleCollapse ? (
+            <span className="wb-spacer" />
+            <div className="wb-node-head-actions nodrag nopan">
               <button
                 type="button"
-                className="wb-icon-btn nodrag"
-                aria-label={data.isCollapsed ? copy.card.expandAria : copy.card.collapseAria}
-                title={data.isCollapsed ? copy.card.expandTitle : copy.card.collapseTitle}
+                className={`wb-toolbar-btn nodrag nopan${isInspecting ? ' wb-toolbar-btn--primary' : ''}`}
+                data-card-open-drawer={id}
+                aria-pressed={isInspecting}
                 onClick={(event) => {
                   event.stopPropagation();
-                  if (!capabilities.canToggleCollapse) return;
-                  toggleCollapse(id);
+                  useWorkbench.getState().select(id);
+                  emitOpenDrawer({ nodeId: id, tab: 'content' });
                 }}
               >
-                <Icon name={data.isCollapsed ? 'chevron-right' : 'chevron-down'} size={13} />
+                {isInspecting ? copy.card.viewing : copy.card.details}
               </button>
-            ) : null}
+              {capabilities.canToggleCollapse ? (
+                <button
+                  type="button"
+                  className="wb-icon-btn nodrag"
+                  aria-label={data.isCollapsed ? copy.card.expandAria : copy.card.collapseAria}
+                  title={data.isCollapsed ? copy.card.expandTitle : copy.card.collapseTitle}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!capabilities.canToggleCollapse) return;
+                    toggleCollapse(id);
+                  }}
+                >
+                  <Icon name={data.isCollapsed ? 'chevron-right' : 'chevron-down'} size={13} />
+                </button>
+              ) : null}
+            </div>
           </header>
 
           {conflict ? (
@@ -470,19 +486,6 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     }}
                   >
                     {item.claimedBy ? copy.card.unclaim : copy.card.claim}
-                  </button>
-                  <button
-                    type="button"
-                    className={`wb-work-mini-btn${isInspecting ? ' wb-toolbar-btn--primary' : ''}`}
-                    data-card-open-drawer={id}
-                    aria-pressed={isInspecting}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      useWorkbench.getState().select(id);
-                      emitOpenDrawer({ nodeId: id, tab: 'content' });
-                    }}
-                  >
-                    {isInspecting ? copy.card.viewing : copy.card.details}
                   </button>
                 </div>
               ) : null}
