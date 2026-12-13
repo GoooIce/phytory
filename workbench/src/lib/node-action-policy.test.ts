@@ -872,4 +872,39 @@ test('ADR-0033 F3: empty-response error/cancelled thoughts suppress thought tool
   assert.equal(partialErrorCaps.canRunThoughtTools, true);
   assert.equal(partialErrorCaps.canPromoteToWorkItem, true);
   assert.equal(partialErrorCaps.canToggleRejectedExploration, true);
+
+  // Empty-error failed turn (`dshTurnState === 'error'` with empty/missing `dshTurnError`) must still allow sync when `dshSessionId` exists
+  const emptyMsgErrorThought = makeNode({
+    id: 'thought-empty-msg-error',
+    data: {
+      kind: 'thought',
+      question: '无错误详情的失败回合',
+      response: '',
+      dshSessionId: 'sess-empty-msg',
+      dshTurnState: 'error',
+      dshTurnError: '',
+    },
+  });
+  const emptyMsgErrorCaps = resolveNodeActionCapabilities(emptyMsgErrorThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(emptyMsgErrorCaps.canSyncDshTurn, true);
+
+  const emptyMsgNoSessionThought = makeNode({
+    id: 'thought-empty-msg-no-sess',
+    data: {
+      kind: 'thought',
+      question: '无会话 ID 的失败回合',
+      response: '',
+      dshTurnState: 'error',
+    },
+  });
+  const emptyMsgNoSessionCaps = resolveNodeActionCapabilities(emptyMsgNoSessionThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(emptyMsgNoSessionCaps.canSyncDshTurn, false);
 });

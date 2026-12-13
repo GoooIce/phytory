@@ -3118,6 +3118,10 @@
     @apply border-botanical ring-2 ring-botanical/15;
   }
 
+  .wb-frame.is-inspecting {
+    @apply border-botanical ring-1 ring-botanical/35;
+  }
+
   .wb-frame-head {
     @apply flex items-center gap-2 border-b border-dashed border-line px-3 py-2;
   }
@@ -5563,6 +5567,10 @@
   .wb-node--source-summary.is-reading,
   .wb-node.is-inspecting {
     @apply border-botanical ring-1 ring-botanical/35;
+  }
+
+  .wb-card-inspecting-badge {
+    @apply inline-flex shrink-0 items-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 text-[11px] font-medium leading-tight text-botanical;
   }
 
   .wb-source-summary-body {

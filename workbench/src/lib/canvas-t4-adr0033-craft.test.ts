@@ -416,12 +416,85 @@ test('F9/F12: sticky note body is left-aligned, overview frame title elevates ab
     const newEnHtml = wrap(createElement(CanvasDraftNodeCard, { id: newBareDraft.id, data: newBareDraft.data, selected: false } as never));
     assert.match(newEnHtml, /New conversation draft \(pending input\)/);
 
-    // F6 bilingual host-chat rename check
+    // F6 bilingual host-chat rename check & unused drawer.openHostChat cleanup
     const { getCanvasCopy } = await import('./canvas-i18n.ts');
     assert.equal(getCanvasCopy('zh').contextMenu.openHostChat, '查看原始会话');
     assert.equal(getCanvasCopy('en').contextMenu.openHostChat, 'View original session');
+    assert.equal('openHostChat' in getCanvasCopy('zh').drawer, false, 'unused drawer.openHostChat must be removed');
   } finally {
     resetWorkbenchStore();
+  }
+});
+
+test('ADR-0033 review fixes: resolveDegradationRecoveryProps gates actions and is wired across all material preview views', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { resolveDegradationRecoveryProps } = await import('../canvas/materials/SourceDegradationCard.tsx');
+
+  let openCalls = 0;
+  const onOpenSystemApp = async () => { openCalls += 1; };
+  const onBindWorkspace = () => {};
+  const onRelocatePath = () => {};
+
+  const unboundWritable = resolveDegradationRecoveryProps({
+    readOnly: false,
+    workspaceId: null,
+    hasWorkspacePath: true,
+    readerContext: { onOpenSystemApp, onBindWorkspace, onRelocatePath },
+  });
+  assert.equal(unboundWritable.canOpenSystemApp, true);
+  assert.equal(typeof unboundWritable.onOpenSystemApp, 'function');
+  assert.equal(unboundWritable.onBindWorkspace, onBindWorkspace);
+  assert.equal(unboundWritable.onRelocatePath, onRelocatePath);
+  await unboundWritable.onOpenSystemApp?.();
+  assert.equal(openCalls, 1);
+
+  const boundWritable = resolveDegradationRecoveryProps({
+    readOnly: false,
+    workspaceId: 'ws-1',
+    hasWorkspacePath: true,
+    readerContext: { onOpenSystemApp, onBindWorkspace, onRelocatePath },
+  });
+  assert.equal(boundWritable.onBindWorkspace, undefined, 'bound workspace should not offer bindWorkspace');
+  assert.equal(boundWritable.onRelocatePath, onRelocatePath);
+
+  const readOnlyProps = resolveDegradationRecoveryProps({
+    readOnly: true,
+    workspaceId: null,
+    hasWorkspacePath: true,
+    readerContext: { onOpenSystemApp, onBindWorkspace, onRelocatePath },
+  });
+  assert.equal(readOnlyProps.canOpenSystemApp, false);
+  assert.equal(readOnlyProps.onOpenSystemApp, undefined);
+  assert.equal(readOnlyProps.onBindWorkspace, undefined);
+  assert.equal(readOnlyProps.onRelocatePath, undefined);
+
+  const suppressedSystemApp = resolveDegradationRecoveryProps({
+    readOnly: false,
+    workspaceId: null,
+    hasWorkspacePath: true,
+    onOpenSystemApp,
+    onBindWorkspace,
+    onRelocatePath,
+    allowOpenSystemApp: false,
+  });
+  assert.equal(suppressedSystemApp.canOpenSystemApp, false);
+  assert.equal(suppressedSystemApp.onOpenSystemApp, undefined);
+  assert.equal(suppressedSystemApp.onBindWorkspace, onBindWorkspace);
+  assert.equal(suppressedSystemApp.onRelocatePath, onRelocatePath);
+
+  for (const relPath of [
+    '../canvas/materials/TablePreviewView.tsx',
+    '../canvas/materials/TextReaderView.tsx',
+    '../canvas/materials/DocxPreviewView.tsx',
+    '../canvas/materials/MarkdownReaderView.tsx',
+    '../canvas/materials/PptxPreviewView.tsx',
+    '../canvas/materials/HtmlPreviewView.tsx',
+    '../canvas/materials/plugin-views.tsx',
+    '../canvas/InlinePdfReader.tsx',
+  ]) {
+    const src = readFileSync(resolve(import.meta.dirname, relPath), 'utf8');
+    assert.match(src, /resolveDegradationRecoveryProps\(/, `${relPath} must use resolveDegradationRecoveryProps`);
   }
 });
 

@@ -18,7 +18,6 @@ import { nodeDisplayTitle, stripMarkdown } from '../lib/model.ts';
 import { getCanvasCopy, localizeComposedBlockKind, localizeComposedPresetLabel } from '../lib/canvas-i18n.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
-import { OPEN_CARD_FULLSCREEN_EVENT, type OpenCardFullscreenDetail } from '../lib/drawer-shell-sync.ts';
 import { useIsActiveDrawerNode } from './CanvasSemanticContexts.tsx';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
 import { evidenceAnatomy } from '../lib/evidence/anatomy.ts';
@@ -31,7 +30,7 @@ import { CanvasResearchSurface, CriterionExcerptAction } from './CanvasResearchS
 import { CanvasViewComparison } from './CanvasViewComparison.tsx';
 import { ResearchVerificationBranch } from './ResearchVerificationBranch.tsx';
 import { ResearchPreview } from './ResearchPreview.tsx';
-import { CardFullscreenModal } from './CardFullscreenModal.tsx';
+import { CardFullscreenModal, useCardFullscreenBridge } from './CardFullscreenModal.tsx';
 import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
 import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
@@ -900,19 +899,16 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle, workHeadTitle]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onOpenFullscreen = (event: Event) => {
-      const detail = (event as CustomEvent<OpenCardFullscreenDetail>).detail;
-      if (detail?.nodeId !== id) return;
-      const rootNode = fullscreenTriggerRef.current?.getRootNode() ?? cardRootRef.current?.getRootNode() ?? document;
-      setFullscreenRoot(rootNode instanceof ShadowRoot || rootNode instanceof Document ? rootNode : document);
-      fullscreenReturnFocusRef.current = detail.returnFocusEl ?? fullscreenTriggerRef.current ?? cardRootRef.current;
+  useCardFullscreenBridge({
+    nodeId: id,
+    triggerRef: fullscreenTriggerRef,
+    cardRootRef,
+    returnFocusRef: fullscreenReturnFocusRef,
+    onOpen: (root) => {
+      setFullscreenRoot(root);
       setFullscreen(true);
-    };
-    window.addEventListener(OPEN_CARD_FULLSCREEN_EVENT, onOpenFullscreen);
-    return () => window.removeEventListener(OPEN_CARD_FULLSCREEN_EVENT, onOpenFullscreen);
-  }, [id]);
+    },
+  });
 
   return <div ref={cardRootRef} className={`wb-node wb-node--thought wb-node--composed wb-node--${tier}${collapsed && tier === 'work' ? ' is-collapsed' : ''} wb-composed-view${selected ? ' is-selected' : ''}${isInspecting ? ' is-inspecting' : ''}`}
     data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} data-node-tier={tier} role="group" tabIndex={0}

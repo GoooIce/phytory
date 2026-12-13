@@ -29,7 +29,7 @@ import type {
 import { readResearchFileReference } from '../../lib/materials/reference-decoders.ts';
 import { canWriteGraph, useWorkbench } from '../../store.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
-import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { resolveDegradationRecoveryProps, SourceDegradationCard } from './SourceDegradationCard.tsx';
 
 interface ParsedTableState {
   profile: TableSheetProfile | null;
@@ -361,10 +361,13 @@ export function TablePreviewView(props: MaterialPreviewProps) {
     : (parsedState?.encoding ?? entry?.encoding ?? node.data.encoding ?? preview?.encoding);
   const encodingLabel = formatEncodingDisplayLabel(rawEncoding);
 
-  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
-  const handleOpenSystemApp = canOpenSystemApp
-    ? () => readerContext?.onOpenSystemApp?.(entry)
-    : undefined;
+  const degradationRecovery = resolveDegradationRecoveryProps({
+    readOnly,
+    workspaceId,
+    hasWorkspacePath: desc.hasWorkspacePath,
+    readerContext,
+    entry,
+  });
 
   if (isLegacy) {
     return (
@@ -375,9 +378,8 @@ export function TablePreviewView(props: MaterialPreviewProps) {
         code="legacy-binary"
         legacyFormat="xls"
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={handleId}
-        onOpenSystemApp={handleOpenSystemApp}
+        {...degradationRecovery}
       />
     );
   }
@@ -392,9 +394,8 @@ export function TablePreviewView(props: MaterialPreviewProps) {
         code={parsedState?.errorCode ?? classifyTableError(effectiveError)}
         reason={effectiveError}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={handleId}
-        onOpenSystemApp={handleOpenSystemApp}
+        {...degradationRecovery}
         onRetry={() => {
           setParsedState(null);
           setRetryNonce((n) => n + 1);

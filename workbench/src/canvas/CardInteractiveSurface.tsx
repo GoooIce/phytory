@@ -29,6 +29,7 @@ import {
   type SlicedCardMarkdown,
 } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import { Icon } from './icons.tsx';
+import type { WorkbenchLocale } from '../lib/settings.ts';
 
 const MAX_SELECTED_OPTIONS = 2;
 export const CARD_VIEW_MAX_VISIBLE_ITEMS = 4;
@@ -39,11 +40,9 @@ interface ResolvedCardBlockSlot {
   block: CardCandidateBlock;
 }
 
-export type CardInteractiveLocale = 'zh' | 'en';
-
 interface CardInteractiveHostContextValue {
   nodeId: string;
-  locale: CardInteractiveLocale;
+  locale: WorkbenchLocale;
   leadText: string;
   localState: CardInteractiveViewLocalState;
   readOnly: boolean;
@@ -566,16 +565,22 @@ function CardFollowupChoicesView({ block }: { block: CardFollowupCandidateBlock 
   const host = useContext(CardInteractiveHostContext);
   if (!host) return null;
 
+  const isEn = host.locale === 'en';
+  const fallbackTitle = isEn ? 'Clarify premises' : '快速明确研究前提';
+  const omitBlockTitle = isBlockTitleRedundantWithLead(block.title, host.leadText);
+
   return (
     <section
       className="wb-card-followup-block nodrag nopan"
       data-card-widget="followup_choices"
       data-card-block-id={block.id}
-      aria-label={block.title || '快速明确研究前提'}
+      aria-label={block.title || fallbackTitle}
     >
-      <div className="wb-card-block-head">
-        <span className="wb-card-block-title">{block.title || '快速明确研究前提'}</span>
-      </div>
+      {omitBlockTitle ? null : (
+        <div className="wb-card-block-head">
+          <span className="wb-card-block-title">{block.title || fallbackTitle}</span>
+        </div>
+      )}
       <div className="wb-card-followup-chips">
         {block.data.choices.map((choice) => (
           <button
@@ -605,9 +610,10 @@ function CardCalloutBlockView({ block }: { block: CardCalloutCandidateBlock }) {
   const [ephemeralExpanded, setEphemeralExpanded] = useState<boolean | null>(null);
   if (!host) return null;
 
+  const isEn = host.locale === 'en';
   const persistedExpanded = (host.localState.expandedCalloutIds ?? []).includes(block.id);
   const isExpanded = host.readOnly && ephemeralExpanded !== null ? ephemeralExpanded : persistedExpanded;
-  const title = block.data.title || block.title || '注意事项';
+  const title = block.data.title || block.title || (isEn ? 'Caveat' : '注意事项');
 
   const handleToggle = (event: { stopPropagation: () => void }) => {
     event.stopPropagation();
@@ -662,7 +668,7 @@ function CardCalloutBlockView({ block }: { block: CardCalloutCandidateBlock }) {
             host.onJumpAnchor(block.anchorId);
           }}
         >
-          定位右侧段落
+          {isEn ? 'Locate section in drawer' : '定位右侧段落'}
         </button>
       </div>
       {isExpanded ? (
@@ -694,7 +700,7 @@ function renderResolvedCardSlot(slot: ResolvedCardBlockSlot): ReactNode {
 
 function describeSecondarySlot(
   slot: ResolvedCardBlockSlot,
-  locale: CardInteractiveLocale,
+  locale: WorkbenchLocale,
 ): { kindLabel: string; title: string; countLabel: string } {
   const isEn = locale === 'en';
   if (slot.widgetKind === 'option_matrix' && slot.block.rawKind === 'table') {
@@ -743,7 +749,7 @@ function CardSecondaryBlockDisclosure({
 }: {
   slot: ResolvedCardBlockSlot;
   expanded: boolean;
-  locale: CardInteractiveLocale;
+  locale: WorkbenchLocale;
   onToggle: () => void;
 }) {
   const meta = describeSecondarySlot(slot, locale);
@@ -787,7 +793,7 @@ export interface CardInteractiveSurfaceProps {
   nodeId: string;
   record: CardInteractiveViewRecord;
   sliced: SlicedCardMarkdown;
-  locale?: CardInteractiveLocale;
+  locale?: WorkbenchLocale;
   readOnly?: boolean;
   defaultExpandedSecondaryBlockIds?: readonly string[];
   fallback?: ReactNode;

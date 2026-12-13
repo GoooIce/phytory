@@ -32,7 +32,7 @@ import type {
 } from '../../lib/materials/types.ts';
 import { canWriteGraph, useWorkbench } from '../../store.ts';
 import { sha256Hex } from '../../lib/materials/workspace-reference.ts';
-import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { resolveDegradationRecoveryProps, SourceDegradationCard } from './SourceDegradationCard.tsx';
 
 function slideMatchesBlockHighlight(
   slide: ParsedPptxSlide,
@@ -574,10 +574,13 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
     setSelectionCapture({ text, anchor });
   };
 
-  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
-  const handleOpenSystemApp = canOpenSystemApp
-    ? () => readerContext?.onOpenSystemApp?.(entry)
-    : undefined;
+  const degradationRecovery = resolveDegradationRecoveryProps({
+    readOnly,
+    workspaceId,
+    hasWorkspacePath: desc.hasWorkspacePath,
+    readerContext,
+    entry,
+  });
 
   if (isLegacy) {
     return (
@@ -588,9 +591,8 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
         code="legacy-binary"
         legacyFormat="ppt"
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={handleOpenSystemApp}
+        {...degradationRecovery}
       />
     );
   }
@@ -604,9 +606,8 @@ export function PptxPreviewView(props: MaterialPreviewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={handleOpenSystemApp}
+        {...degradationRecovery}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );

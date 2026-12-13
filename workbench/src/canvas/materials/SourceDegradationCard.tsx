@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { getCanvasCopy } from '../../lib/canvas-i18n.ts';
 import type { SourceLoadErrorCode } from '../../lib/materials/source-loader.ts';
+import type { MaterialEntry, SourceReaderPluginContext } from '../../lib/materials/types.ts';
 import { formatByteSize } from '../../lib/materials/workspace-match.ts';
 import { useWorkbench } from '../../store.ts';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
@@ -19,6 +20,52 @@ export interface SourceDegradationCardProps {
   onBindWorkspace?: () => void;
   onRetry?: () => void;
   onRelocatePath?: () => void;
+}
+
+export interface DegradationRecoveryInput {
+  readOnly: boolean;
+  workspaceId?: string | null;
+  hasWorkspacePath: boolean;
+  readerContext?: Pick<
+    SourceReaderPluginContext,
+    'onOpenSystemApp' | 'onBindWorkspace' | 'onRelocatePath'
+  >;
+  entry?: MaterialEntry;
+  onOpenSystemApp?: () => Promise<void> | void;
+  onBindWorkspace?: () => void;
+  onRelocatePath?: () => void;
+  allowOpenSystemApp?: boolean;
+}
+
+/** Shared recovery-action resolver for `SourceDegradationCard` across all material preview views. */
+export function resolveDegradationRecoveryProps({
+  readOnly,
+  workspaceId,
+  hasWorkspacePath,
+  readerContext,
+  entry,
+  onOpenSystemApp,
+  onBindWorkspace,
+  onRelocatePath,
+  allowOpenSystemApp = true,
+}: DegradationRecoveryInput): Pick<
+  SourceDegradationCardProps,
+  'canOpenSystemApp' | 'onOpenSystemApp' | 'onBindWorkspace' | 'onRelocatePath'
+> {
+  const effectiveOpenSystemApp = onOpenSystemApp
+    ?? (readerContext?.onOpenSystemApp ? () => readerContext.onOpenSystemApp?.(entry) : undefined);
+  const effectiveBindWorkspace = onBindWorkspace ?? readerContext?.onBindWorkspace;
+  const effectiveRelocatePath = onRelocatePath ?? readerContext?.onRelocatePath;
+
+  const canOpenSystemApp = !readOnly && allowOpenSystemApp && Boolean(effectiveOpenSystemApp);
+  const canBindWorkspace = !readOnly && !workspaceId && hasWorkspacePath && Boolean(effectiveBindWorkspace);
+
+  return {
+    canOpenSystemApp,
+    onOpenSystemApp: canOpenSystemApp ? effectiveOpenSystemApp : undefined,
+    onBindWorkspace: canBindWorkspace ? effectiveBindWorkspace : undefined,
+    onRelocatePath: !readOnly ? effectiveRelocatePath : undefined,
+  };
 }
 
 export function SourceDegradationCard({

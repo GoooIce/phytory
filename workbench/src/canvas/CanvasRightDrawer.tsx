@@ -33,6 +33,7 @@ import { shortModelDisplayName } from '../lib/execution-channel.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
 import {
   emitOpenCardFullscreen,
+  isDeliveryArtifactNodeData,
   nodeSupportsCardFullscreenModal,
   resolveDrawerNodeIdentity,
 } from '../lib/drawer-shell-sync.ts';
@@ -41,12 +42,14 @@ import {
   getLiveSessionQaState,
   getRunningTurnTrail,
   reopenFailedDshDraft,
+  resumeFailedDshTurn,
   sendDshTurn,
   subscribeLiveSessionQaState,
   subscribeRunningTurnTrail,
   syncDshTurnFromSession,
 } from '../lib/canvas-turn/index.ts';
 import { useCanvasExecutions, executionKey } from '../lib/canvas-turn/index.ts';
+import type { SourceHighlightTarget } from '../lib/materials/types.ts';
 import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
 import {
   openComparativeReplayDraft,
@@ -223,8 +226,7 @@ export function CanvasRightDrawer({
     : (node.data.sessionQaRounds ?? []);
   const hasQa = qaRounds.length > 0;
   const hasDelivery = Boolean(
-    node.data.phytoryPinnedArtifact?.category === 'deliveries'
-    || (typeof node.data.phytoryPinnedArtifactPath === 'string' && node.data.phytoryPinnedArtifactPath.includes('/deliveries/'))
+    isDeliveryArtifactNodeData(node.data)
     || node.data.workItemProjection?.linkedArtifacts.some((a) => a.category === 'deliveries'),
   );
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
@@ -902,17 +904,8 @@ export function CanvasRightDrawer({
                             title={copy.thought.resumeSessionTitle}
                             onClick={() => {
                               if (!capabilities.canMutateNode) return;
-                              void sendDshTurn(
-                                node.id,
-                                '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。',
-                                {
-                                  preset: node.data.dshPreset,
-                                  model: node.data.dshModel,
-                                  reasoningEffort: node.data.dshReasoningEffort,
-                                  resumeSessionId: node.data.dshSessionId,
-                                  preserveQuestion: true,
-                                },
-                              ).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                              void resumeFailedDshTurn(node.id, node.data)
+                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
                             }}
                           >
                             {copy.thought.resumeSession}
@@ -1006,7 +999,7 @@ export function CanvasRightDrawer({
                 notify={notify}
               />
             ) : null}
-            {node.data.response ? (
+            {node.data.response && !node.data.workItemProjection ? (
               <section className="wb-drawer-body-section">
                 <div className="wb-drawer-answer-head">
                   <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.answer}</div>
@@ -1675,7 +1668,7 @@ function SourceExcerptDrawerSection({
   select: (nodeId: string) => void;
   openSourceReader: (
     nodeId: string,
-    options?: { entryId?: string; highlight?: ReturnType<typeof buildSourceHighlightFromExcerpt> extends infer T ? Exclude<T, null> : never },
+    options?: { entryId?: string; highlight?: SourceHighlightTarget },
   ) => void;
 }) {
   const copy = getCanvasCopy(locale);
@@ -2020,6 +2013,7 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
 
       {editing && capabilities.canEditWorkItem ? (
         <div className="wb-drawer-editor-stack">
+          <div className="wb-drawer-section-title" style={{ margin: 0 }}>{workCopy.heading}</div>
           <input
             type="text"
             className="wb-work-editor-title"
@@ -2070,41 +2064,44 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
             <p className="wb-drawer-empty-caption" data-drawer-work-body="">{workCopy.emptyBody}</p>
           )}
           {hasActionButtons ? (
-            <div className="wb-drawer-btn-row">
-              {capabilities.canEditWorkItem ? (
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  onClick={() => {
-                    setDraftTitle(item.title);
-                    setDraftBody(item.body);
-                    setEditing(true);
-                  }}
-                >
-                  {workCopy.editBtn}
-                </button>
-              ) : null}
-              {capabilities.canOpenWorkItemWizard ? (
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  data-work-wizard-btn={item.id}
-                  onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
-                >
-                  {workCopy.humanWizardBtn}
-                </button>
-              ) : null}
-              {capabilities.canConvertTriageToDiagnostic ? (
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  data-triage-to-diagnostic={item.id}
-                  disabled={saving}
-                  onClick={() => void handleConvertTriageToDiagnostic()}
-                >
-                  {workCopy.convertDiagBtn}
-                </button>
-              ) : null}
+            <div className="wb-drawer-editor-stack">
+              <div className="wb-drawer-section-title" style={{ margin: 0 }}>{workCopy.heading}</div>
+              <div className="wb-drawer-btn-row">
+                {capabilities.canEditWorkItem ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    onClick={() => {
+                      setDraftTitle(item.title);
+                      setDraftBody(item.body);
+                      setEditing(true);
+                    }}
+                  >
+                    {workCopy.editBtn}
+                  </button>
+                ) : null}
+                {capabilities.canOpenWorkItemWizard ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-work-wizard-btn={item.id}
+                    onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
+                  >
+                    {workCopy.humanWizardBtn}
+                  </button>
+                ) : null}
+                {capabilities.canConvertTriageToDiagnostic ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-triage-to-diagnostic={item.id}
+                    disabled={saving}
+                    onClick={() => void handleConvertTriageToDiagnostic()}
+                  >
+                    {workCopy.convertDiagBtn}
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : null}
         </>

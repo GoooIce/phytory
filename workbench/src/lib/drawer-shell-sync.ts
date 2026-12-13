@@ -135,6 +135,18 @@ export function resolveDrawerSelectionFollowTarget(params: {
   return candidate.id;
 }
 
+/** Shared delivery-artifact path matcher used by drawer tabs and fullscreen eligibility. */
+export function isDeliveryArtifactPath(path: string | undefined): boolean {
+  return typeof path === 'string'
+    && (path.startsWith('.phytory/artifacts/deliveries/') || path.includes('/deliveries/'));
+}
+
+/** Whether node data points to a pinned delivery artifact. */
+export function isDeliveryArtifactNodeData(data: WorkbenchNode['data']): boolean {
+  return data.phytoryPinnedArtifact?.category === 'deliveries'
+    || isDeliveryArtifactPath(data.phytoryPinnedArtifactPath);
+}
+
 /**
  * Whether the node's canvas card component mounts a `CardFullscreenModal` that listens
  * to `wb-open-card-fullscreen` (Thought, non-file Content, and Composed View cards).
@@ -152,11 +164,7 @@ export function nodeSupportsCardFullscreenModal(node: WorkbenchNode): boolean {
   if (data.workItemProjection !== undefined || data.workItemParseError !== undefined) {
     return false;
   }
-  if (
-    data.phytoryPinnedArtifact?.category === 'deliveries'
-    || (typeof data.phytoryPinnedArtifactPath === 'string'
-      && data.phytoryPinnedArtifactPath.startsWith('.phytory/artifacts/deliveries/'))
-  ) {
+  if (isDeliveryArtifactNodeData(data)) {
     return false;
   }
   if (data.questionDraft && (!data.dshTurnState || data.dshTurnState === 'draft')) {

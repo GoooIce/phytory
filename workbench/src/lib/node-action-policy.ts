@@ -227,7 +227,7 @@ export function resolveNodeActionCapabilities(
   const hasSessionId = typeof sessionId === 'string' && sessionId.length > 0;
   const hasDshSessionId = typeof data.dshSessionId === 'string' && data.dshSessionId.length > 0;
   const isDshActive = data.dshTurnState === 'running' || data.dshTurnState === 'waiting';
-  const isDshError = data.dshTurnState === 'error' && Boolean(data.dshTurnError);
+  const isDshError = data.dshTurnState === 'error';
   const isEmptyFailedOrCancelledThought = isFreeThought
     && (data.dshTurnState === 'error' || data.dshTurnState === 'cancelled')
     && (data.response ?? '').trim() === '';

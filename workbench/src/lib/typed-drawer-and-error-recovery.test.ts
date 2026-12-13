@@ -29,7 +29,11 @@ test('ADR-0033 F2: Work-Item Projection Node drawer renders structured meta, ful
 
   const workItem = makeNode(
     'w-full',
-    { kind: 'thought', question: '不应该被标为问题的占位标题' },
+    {
+      kind: 'thought',
+      question: '不应该被标为问题的占位标题',
+      response: '## 背景说明\n\n需要验证 **ComBat** 在 `batch=3` 下的方差保持情况。\n\n- 检查主成分偏移\n- 记录置换检验 p 值',
+    },
     {
       workItemProjection: {
         item: {
@@ -115,6 +119,13 @@ test('ADR-0033 F2: Work-Item Projection Node drawer renders structured meta, ful
       React.createElement(CanvasRightDrawer as never, { node: workItem, onClose: () => {} }),
     );
     assert.doesNotMatch(writableHtml, />问题</, 'work-item drawer must not render "问题" label');
+    assert.doesNotMatch(writableHtml, /data-drawer-markdown-response=""/, 'work-item drawer must not duplicate body in Thought 回答 section');
+    assert.equal(
+      (writableHtml.match(/需要验证 <strong>ComBat<\/strong>/g) ?? []).length,
+      1,
+      'work-item body must render exactly once',
+    );
+    assert.match(writableHtml, /工作项编辑与操作/);
     assert.match(writableHtml, /data-drawer-work-meta=""/);
     assert.match(writableHtml, /DEC-42/);
     assert.match(writableHtml, /决策票/);

@@ -29,11 +29,10 @@ import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from '../Res
 import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
 import { summarizeMaterialContext } from '../../lib/materials/context-summary.ts';
 import { overviewCardSummary, resolveThoughtOverviewStatus, sessionCardLayoutState } from '../../lib/canvas-card-layout.ts';
-import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
+import { CardFullscreenModal, useCardFullscreenBridge } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
 import { useCanvasTopology, useCarriedSessionAncestors, useIsActiveDrawerNode, useNodeLineageState, useNodePremiseDrift } from '../CanvasSemanticContexts.tsx';
-import { OPEN_CARD_FULLSCREEN_EVENT, type OpenCardFullscreenDetail } from '../../lib/drawer-shell-sync.ts';
 import { LiteratureAuditList, PeerReviewChecklistList } from '../../academic/AcademicCardSurface.tsx';
 import { ArtifactPathChips } from '../../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../../academic/DraftPerspectiveForkBar.tsx';
@@ -46,6 +45,7 @@ import {
   getLiveSessionQaState,
   getNodeChannelOverride,
   reopenFailedDshDraft,
+  resumeFailedDshTurn,
   sendDshTurn,
   subscribeLiveSessionQaState,
   syncDshTurnFromSession,
@@ -479,19 +479,16 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditThoughtTitle, data.displayTitle, semanticTitle]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onOpenFullscreen = (event: Event) => {
-      const detail = (event as CustomEvent<OpenCardFullscreenDetail>).detail;
-      if (detail?.nodeId !== id) return;
-      const rootNode = fullscreenTriggerRef.current?.getRootNode() ?? cardRootRef.current?.getRootNode() ?? document;
-      setFullscreenRoot(rootNode instanceof ShadowRoot || rootNode instanceof Document ? rootNode : document);
-      fullscreenReturnFocusRef.current = detail.returnFocusEl ?? fullscreenTriggerRef.current ?? cardRootRef.current;
+  useCardFullscreenBridge({
+    nodeId: id,
+    triggerRef: fullscreenTriggerRef,
+    cardRootRef,
+    returnFocusRef: fullscreenReturnFocusRef,
+    onOpen: (root) => {
+      setFullscreenRoot(root);
       setFullscreen(true);
-    };
-    window.addEventListener(OPEN_CARD_FULLSCREEN_EVENT, onOpenFullscreen);
-    return () => window.removeEventListener(OPEN_CARD_FULLSCREEN_EVENT, onOpenFullscreen);
-  }, [id]);
+    },
+  });
 
   useEffect(() => () => {
     if (copiedFullscreenTimerRef.current !== null) window.clearTimeout(copiedFullscreenTimerRef.current);
@@ -1413,17 +1410,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                             onClick={event => {
                               event.stopPropagation();
                               if (!canMutate) return;
-                              void sendDshTurn(
-                                id,
-                                '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。',
-                                {
-                                  preset: data.dshPreset,
-                                  model: data.dshModel,
-                                  reasoningEffort: data.dshReasoningEffort,
-                                  resumeSessionId: data.dshSessionId,
-                                  preserveQuestion: true,
-                                },
-                              ).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                              void resumeFailedDshTurn(id, data)
+                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
                             }}
                           >
                             {copy.resumeSession}
