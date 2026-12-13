@@ -8,10 +8,10 @@ Use a fresh ephemeral port, `--dsh-home`, and `--state-dir` so verification star
 
 Keep `--host` as an IP literal (`127.0.0.1`, not `localhost`, which `dsh-host-webserver` rejects), and open the printed `?token=...` URL directly in `ego-browser` without probing it with `curl` first (the bootstrap token is single-use).
 
-Build the workbench bundle first (`npm --prefix workbench run build`), then start the launcher directly with `rtk bypass` and unbuffered Python stdout so the startup URL (including its `?token=...` auth query) prints immediately instead of being buffered by `rtk` or delayed behind a rebuild:
+Build the workbench bundle first (`npm --prefix workbench run build`), then start the launcher directly with `rtk bypass` and unbuffered Python stdout so the startup URL (including its `?token=...` auth query) prints immediately instead of being buffered by `rtk` or delayed behind a rebuild. Pass `--default-model magpie:group/qwen4un` (or export `PHYTORY_TEST_DEFAULT_MODEL=magpie:group/qwen4un`) so live verification runs default to Magpie's `qwen4un` routing group:
 
 ```bash
-rtk bypass .venv/bin/python -u -m pipeline.workbench_launcher --port 3089 --dsh-home /tmp/phytory-verify-3089-dsh --state-dir /tmp/phytory-verify-3089-state
+rtk bypass .venv/bin/python -u -m pipeline.workbench_launcher --port 3089 --default-model magpie:group/qwen4un --dsh-home /tmp/phytory-verify-3089-dsh --state-dir /tmp/phytory-verify-3089-state
 ```
 
 Run it as a background daemon (`WaitMsBeforeAsync: 3000`, `IsDaemon: true`), read the printed `dsh web: http://127.0.0.1:3089/?token=...` URL from the daemon log, and drive it with `ego-browser nodejs <<'EOF'` (ESM runtime with top-level `await`, global `taskSpace(...)`, and `await import(...)` for Node built-ins; run `ego-browser skill` first for its compact non-Playwright API):
@@ -112,6 +112,7 @@ To visually verify an external `.phytorypack` (and optional read-only dataset sl
 rtk bypass node scripts/preview_domain_pack.mjs \
   --pack /abs/path/to/dist/<packId>-<semver>.phytorypack \
   --bind <slotId>=/abs/path/to/dataset-dir \
+  --default-model magpie:group/qwen4un \
   --port 3095
 ```
 

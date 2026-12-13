@@ -85,7 +85,7 @@ export function planDependencyEdgeAdd(
   const srcProj = srcNode.data.workItemProjection;
   const dstProj = dstNode.data.workItemProjection;
   if (!srcProj || !dstProj) {
-    return { ok: false, reason: '思维分支边不能跨层接入工作项依赖图，请改用显式升格或溯源引用' };
+    return { ok: false, reason: '思维分支边不能跨层接入工作项依赖图，请改用「转为工作项」或溯源引用' };
   }
   if (srcProj.item.id === dstProj.item.id) {
     return { ok: false, reason: '不能把工作项连接到自身' };
@@ -216,7 +216,7 @@ export function evaluateWorkItemFrameDrop(
     if (targetRegion) {
       return {
         action: 'reject',
-        reason: `思维节点不能直接拖入「${targetRegion.title}」区域框，请改用「显式升格」或立案操作。`,
+        reason: `思维节点不能直接拖入「${targetRegion.title}」区域框，请改用「转为工作项」或立案操作。`,
       };
     }
     return { action: 'noop' };
@@ -231,7 +231,7 @@ export function evaluateWorkItemFrameDrop(
       const regionLabel = REGION_KIND_LABELS[targetRegion.kind] ?? targetRegion.kind;
       return {
         action: 'reject',
-        reason: `「${itemLabel}」不能跨类拖入「${regionLabel}」区域框，请改用显式升格或重新立案操作。`,
+        reason: `「${itemLabel}」不能跨类拖入「${regionLabel}」区域框，请改用「转为工作项」或重新立案操作。`,
       };
     }
     if (item.kind === 'triage' || item.kind === 'diagnostic') {

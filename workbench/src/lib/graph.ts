@@ -340,7 +340,7 @@ export function connectionProblem(
   const sourceIsWorkItem = Boolean(sourceNode.data.workItemId || sourceNode.data.workItemProjection);
   const targetIsWorkItem = Boolean(targetNode.data.workItemId || targetNode.data.workItemProjection);
   if (sourceIsWorkItem !== targetIsWorkItem) {
-    return '思维分支边不能跨层接入工作项依赖图，请改用显式升格或溯源引用';
+    return '思维分支边不能跨层接入工作项依赖图，请改用「转为工作项」或溯源引用';
   }
   if (sourceIsWorkItem && targetIsWorkItem) {
     const srcItem = sourceNode.data.workItemProjection?.item;

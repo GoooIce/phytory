@@ -51,6 +51,52 @@ export const PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS = Object.freeze([
   'llm-deepseek-account',
   'account-controller',
 ]);
+export const AGENT_DEFAULT_MODEL_PLUGIN_ID = 'agent-default-model';
+export const AGENT_DEFAULT_MODEL_PLUGIN_NAME = '@deepseek-ai/dsh-agent-default-model';
+
+/**
+ * Parse `<provider>:<model>` or `{ provider, model, reasoningEffort? }` into a
+ * `@deepseek-ai/dsh-agent-default-model` config object.
+ */
+export function parseDefaultModelSpec(spec, reasoningEffort = null) {
+  if (spec === undefined || spec === null) return null;
+  let provider = '';
+  let model = '';
+  let resolvedEffort = resolveNonEmptyString(reasoningEffort);
+
+  if (typeof spec === 'string') {
+    const trimmed = spec.trim();
+    if (!trimmed) return null;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0 || colonIdx === trimmed.length - 1) {
+      throw new Error(
+        `Invalid defaultModel spec "${spec}": expected "<provider>:<model>" (e.g. "magpie:group/qwen4un")`,
+      );
+    }
+    provider = trimmed.slice(0, colonIdx).trim();
+    model = trimmed.slice(colonIdx + 1).trim();
+    if (!provider || !model) {
+      throw new Error(
+        `Invalid defaultModel spec "${spec}": both provider and model must be non-empty`,
+      );
+    }
+  } else if (typeof spec === 'object' && !Array.isArray(spec)) {
+    provider = resolveNonEmptyString(spec.provider) ?? '';
+    model = resolveNonEmptyString(spec.model) ?? '';
+    if (!provider || !model) {
+      throw new Error('defaultModel object must provide non-empty provider and model');
+    }
+    if (!resolvedEffort) {
+      resolvedEffort = resolveNonEmptyString(spec.reasoningEffort);
+    }
+  } else {
+    throw new TypeError('defaultModel must be a "<provider>:<model>" string, object, or null/undefined');
+  }
+
+  return resolvedEffort
+    ? { provider, model, reasoningEffort: resolvedEffort }
+    : { provider, model };
+}
 
 function normalizeMode(mode) {
   if (mode === DSH_RUNTIME_MODES.DESKTOP || mode === DSH_RUNTIME_MODES.PREVIEW_WEB) {
@@ -95,6 +141,8 @@ export function buildDshRuntimeOverlay({
   disabledDomainPackIds = [],
   extraPatches = [],
   defaultPreset,
+  defaultModel,
+  defaultReasoningEffort,
 } = {}) {
   const normalizedMode = normalizeMode(mode);
   const isDesktop = normalizedMode === DSH_RUNTIME_MODES.DESKTOP;
@@ -220,6 +268,17 @@ export function buildDshRuntimeOverlay({
           config: { default: resolvedDefaultPreset },
         },
       ],
+    });
+  }
+
+  const resolvedDefaultModel = !isDesktop
+    ? parseDefaultModelSpec(defaultModel, defaultReasoningEffort)
+    : null;
+  if (resolvedDefaultModel) {
+    overlay.push({
+      id: AGENT_DEFAULT_MODEL_PLUGIN_ID,
+      name: AGENT_DEFAULT_MODEL_PLUGIN_NAME,
+      config: resolvedDefaultModel,
     });
   }
 

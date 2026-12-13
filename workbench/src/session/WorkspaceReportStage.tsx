@@ -1457,6 +1457,7 @@ export function WorkspaceReportStage({
                 onQueryVariableDictionary={handleQueryVariableDictionary}
                 entityKeyHint={stageEntityKeyHint}
                 workspaceId={workspaceId}
+                presentationMode={presentationMode}
                 locale={locale}
                 onFocus={handleFocusCard}
                 onCite={handleCiteCard}

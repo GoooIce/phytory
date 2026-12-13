@@ -17,6 +17,7 @@ export interface SurfaceEnv<TContext = unknown> {
   readonly locale: WorkbenchLocale;
   readonly readOnly: boolean;
   readonly isStreaming: boolean;
+  readonly canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   readonly hostContext?: TContext;
 }
 

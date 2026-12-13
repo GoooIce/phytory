@@ -151,6 +151,7 @@
 }
 
 :is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-toolbar-btn:disabled,
+:is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-work-mini-btn:disabled,
 :is(.wb-root[data-theme="precision-dark"], .wb-root[data-theme="command-dark"], .wb-shell[data-theme="precision-dark"], .wb-shell[data-theme="command-dark"]) .wb-drawer-composed-controls button:disabled {
   opacity: 1;
   color: var(--color-ink-faint);
@@ -3821,16 +3822,54 @@
     @apply pointer-events-none fixed bottom-4 right-4 z-50 flex max-w-[380px] flex-col gap-2;
   }
 
-  .wb-toast {
-    @apply pointer-events-auto flex items-center gap-2.5 rounded-[var(--radius-card)] border border-line bg-surface px-3.5 py-2.5 text-[12.5px] text-ink shadow-[0_8px_24px_rgba(24,24,27,0.12)];
+  .wb-toasts {
+    inset: auto;
+    margin: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    overflow: visible;
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    @apply pointer-events-none fixed bottom-4 left-4 z-50 flex max-w-[min(420px,calc(100vw-32px))] flex-col gap-2;
   }
 
-  .wb-toast.is-success {
+  .wb-toasts:is(:popover-open, .\:popover-open) {
+    display: flex;
+  }
+
+  .wb-toasts.is-empty {
+    display: none;
+  }
+
+  .wb-toast {
+    @apply pointer-events-auto flex flex-wrap items-center gap-2 rounded-[var(--radius-card)] border border-line-strong bg-surface px-3.5 py-2.5 text-[12.5px] text-ink shadow-[0_8px_24px_rgba(24,24,27,0.12)];
+  }
+
+  .wb-toast.is-success,
+  .wb-toast--success {
     @apply border-botanical-line bg-botanical-tint text-botanical-hover;
   }
 
-  .wb-toast.is-error {
-    @apply border-status-danger/30 bg-status-danger-tint text-status-danger;
+  .wb-toast.is-error,
+  .wb-toast--error {
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-toast--info {
+    @apply border-line-strong bg-surface text-ink;
+  }
+
+  .wb-toast-text {
+    @apply min-w-0 flex-1 break-words leading-snug;
+  }
+
+  .wb-toast-undo-btn {
+    @apply inline-flex min-h-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2 py-0.5 text-[11.5px] font-semibold whitespace-nowrap text-botanical transition-colors hover:border-botanical hover:bg-botanical hover:text-on-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-toast-close-btn {
+    @apply shrink-0 text-[11.5px] text-ink-muted hover:text-ink;
   }
 
   .wb-dialog-backdrop,
@@ -4029,11 +4068,40 @@
   }
 
   .wb-promote-kind-option {
-    @apply flex cursor-pointer flex-col gap-0.5 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2 text-left text-[12.5px] text-ink transition-colors hover:border-line-strong hover:bg-wash;
+    @apply flex cursor-pointer flex-row items-start gap-2.5 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2.5 text-left text-[12.5px] text-ink transition-colors hover:border-line-strong hover:bg-wash;
+  }
+
+  .wb-promote-kind-option:has(input[type='radio']:focus-visible) {
+    @apply outline-2 outline-offset-1 outline-botanical;
+  }
+
+  .wb-promote-kind-option input[type='radio'] {
+    @apply mt-0.5 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
+    accent-color: var(--color-botanical);
+  }
+
+  .wb-promote-kind-option > span {
+    @apply flex min-w-0 flex-1 flex-col gap-0.5;
+  }
+
+  .wb-promote-kind-option strong {
+    @apply block text-[12.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-promote-kind-option small {
+    @apply block text-[11.5px] leading-snug text-ink-muted;
   }
 
   .wb-promote-kind-option.is-selected {
-    @apply border-botanical bg-botanical-tint text-botanical;
+    @apply border-botanical bg-botanical-tint;
+  }
+
+  .wb-promote-kind-option.is-selected strong {
+    @apply text-botanical;
+  }
+
+  .wb-promote-kind-option.is-selected small {
+    @apply text-ink;
   }
 
   .wb-workspace-convention {
@@ -8460,5 +8528,357 @@
     background: var(--wb-accent-tint);
     color: var(--wb-accent);
     font-size: 12px;
+  }
+
+  /* ── Canvas Work Mini Buttons, Chips & Region Strips (Ticket #240) ──────── */
+  .wb-work-mini-btn {
+    @apply inline-flex min-h-[24px] shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-[var(--radius-control)] border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium leading-tight text-ink transition-colors hover:border-botanical-line hover:bg-wash hover:text-ink active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-work-mini-btn.is-active,
+  .wb-work-mini-btn.is-active-mode {
+    @apply border-botanical bg-botanical-tint font-semibold text-botanical hover:border-botanical hover:bg-botanical-tint;
+  }
+
+  .wb-work-mini-btn.wb-spec-action-btn {
+    @apply border-botanical-line bg-botanical-tint text-botanical hover:border-botanical hover:bg-botanical hover:text-on-botanical;
+  }
+
+  .wb-work-mini-btn.wb-spec-implement-all-btn {
+    @apply border-botanical bg-botanical font-semibold text-on-botanical hover:border-botanical-hover hover:bg-botanical-hover;
+  }
+
+  .wb-work-mini-btn.wb-wf-graduate-btn {
+    @apply border-botanical-line bg-botanical-tint text-botanical hover:border-botanical hover:bg-botanical hover:text-on-botanical;
+  }
+
+  .wb-frame-region-strip {
+    @apply flex min-w-0 flex-wrap items-center gap-2 border-b border-dashed border-line bg-surface/65 px-3 py-1.5 text-[11.5px] text-ink;
+  }
+
+  .wb-frame-region-summary {
+    @apply flex min-w-0 flex-1 flex-wrap items-center gap-1.5;
+  }
+
+  .wb-wf-overview-pill-bar {
+    @apply flex min-w-0 flex-wrap items-center gap-1.5 px-3 py-2 text-[11px] text-ink;
+  }
+
+  .wb-wf-top-strip {
+    @apply bg-surface/65;
+  }
+
+  .wb-wf-destination,
+  .wb-wf-overview-dest {
+    @apply inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-1 rounded-[5px] border border-line bg-paper px-2 py-0.5 text-[11px] leading-snug text-ink-muted;
+  }
+
+  .wb-wf-destination strong {
+    @apply font-semibold text-ink;
+  }
+
+  .wb-wf-handed-spec-chip {
+    @apply inline-flex min-h-[24px] max-w-full cursor-pointer items-center gap-1 rounded-[5px] border border-botanical-line bg-botanical-tint px-2 py-0.5 font-mono text-[10.5px] font-medium leading-tight text-botanical transition-colors hover:border-botanical hover:bg-botanical hover:text-on-botanical focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-work-chip {
+    @apply inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-line bg-wash px-1.5 py-0.5 font-mono text-[10.5px] font-medium leading-tight text-ink-muted;
+  }
+
+  .wb-work-chip--neutral {
+    @apply border-line bg-wash text-ink-muted;
+  }
+
+  .wb-work-chip--done,
+  .wb-work-chip--running {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-work-chip--frontier {
+    @apply border-botanical bg-botanical-tint font-semibold text-botanical;
+  }
+
+  .wb-work-chip--attention,
+  .wb-work-chip--recoverable {
+    @apply border-status-warn/35 bg-status-warn-tint text-status-warn;
+  }
+
+  .wb-work-chip--blocked {
+    @apply border-status-danger/35 bg-status-danger-tint text-status-danger;
+  }
+
+  .wb-wf-frontier-highlight {
+    @apply font-semibold;
+  }
+
+  .wb-wf-type-select,
+  .wb-root select.wb-wf-type-select {
+    @apply min-h-[24px] shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium leading-tight text-ink outline-none transition-colors hover:border-botanical-line focus:border-botanical focus:ring-2 focus:ring-botanical/15 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  /* ── Spec Handoff, Seam Lock & Slice Draft Quiz Panels (Ticket #240) ────── */
+  .wb-spec-top-strip {
+    @apply bg-surface/65;
+  }
+
+  .wb-spec-seam-summary {
+    @apply inline-flex min-w-0 max-w-full flex-wrap items-baseline gap-1 rounded-[5px] border border-line bg-paper px-2 py-0.5 text-[11px] leading-snug text-ink-muted;
+  }
+
+  .wb-spec-seam-summary strong {
+    @apply font-semibold text-ink;
+  }
+
+  .wb-spec-header-actions {
+    @apply ml-auto inline-flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-spec-handoff-panel,
+  .wb-spec-workflow-panel {
+    @apply mx-2.5 my-2 flex min-w-0 flex-col gap-2.5 rounded-[var(--radius-card)] border border-line-strong bg-surface p-3 text-[12px] leading-snug text-ink shadow-xs;
+  }
+
+  .wb-to-tickets-quiz {
+    @apply gap-3;
+  }
+
+  .wb-spec-panel-head {
+    @apply flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-line pb-2 text-[12.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-spec-panel-head strong {
+    @apply min-w-0 flex-1 text-[12.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-spec-panel-hint {
+    @apply m-0 text-[11.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-spec-panel-actions {
+    @apply flex flex-wrap items-center justify-end gap-2 pt-1;
+  }
+
+  .wb-spec-block-card {
+    @apply flex flex-col gap-2 rounded-[var(--radius-control)] border border-status-warn/35 bg-status-warn-tint p-2.5 text-[12px] leading-snug text-ink;
+  }
+
+  .wb-spec-block-title {
+    @apply text-[12px] font-semibold leading-snug text-status-warn;
+  }
+
+  .wb-spec-block-desc {
+    @apply m-0 text-[11.5px] leading-relaxed text-ink;
+  }
+
+  .wb-spec-open-list {
+    @apply m-0 flex list-disc flex-col gap-1 pl-4 text-[11.5px] leading-snug text-ink;
+  }
+
+  .wb-spec-open-list code {
+    @apply rounded-[4px] border border-line bg-surface px-1 py-0.5 font-mono text-[10.5px] text-ink;
+  }
+
+  .wb-spec-block-sub {
+    @apply rounded-[var(--radius-control)] border border-status-warn/25 bg-surface/80 px-2 py-1.5 text-[11px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-spec-partial-check {
+    @apply flex cursor-pointer items-start gap-2 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-2 text-[11.5px] leading-snug text-ink;
+  }
+
+  .wb-spec-partial-check input[type='checkbox'] {
+    @apply mt-0.5 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
+    accent-color: var(--color-botanical);
+  }
+
+  .wb-spec-ready-card {
+    @apply flex flex-col gap-2.5 rounded-[var(--radius-control)] border border-botanical-line bg-paper p-2.5;
+  }
+
+  .wb-spec-ingest-summary {
+    @apply flex flex-wrap items-center gap-1.5 border-b border-line pb-2 text-[11px] font-medium text-ink-muted;
+  }
+
+  .wb-spec-ingest-summary > span:not(.wb-work-chip) {
+    @apply inline-flex items-center rounded-[5px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink;
+  }
+
+  .wb-spec-field {
+    @apply flex w-full min-w-0 flex-col gap-1 text-[11.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-spec-field > span {
+    @apply block text-[11.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-spec-input,
+  .wb-root input[type='text'].wb-spec-input {
+    box-sizing: border-box;
+    @apply block w-full min-w-0 rounded-[var(--radius-control)] border border-line-strong bg-surface px-2.5 py-1.5 font-sans text-[12px] font-normal leading-snug text-ink outline-none transition-colors placeholder:text-ink-faint focus:border-botanical focus:ring-2 focus:ring-botanical/15 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-spec-textarea,
+  .wb-root textarea.wb-spec-textarea {
+    box-sizing: border-box;
+    @apply block min-h-[60px] w-full min-w-0 resize-y rounded-[var(--radius-control)] border border-line-strong bg-surface px-2.5 py-1.5 font-sans text-[12px] font-normal leading-relaxed text-ink outline-none transition-colors placeholder:text-ink-faint focus:border-botanical focus:ring-2 focus:ring-botanical/15 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .wb-spec-error {
+    @apply m-0 rounded-[var(--radius-control)] border border-status-danger/35 bg-status-danger-tint px-2.5 py-1.5 text-[11.5px] leading-snug text-status-danger;
+  }
+
+  .wb-quiz-mode-row {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-quiz-slice-list {
+    @apply m-0 flex max-h-[360px] list-none flex-col gap-2 overflow-y-auto p-0;
+  }
+
+  .wb-quiz-slice-row {
+    @apply flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-line bg-paper p-2.5;
+  }
+
+  .wb-quiz-slice-top {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-quiz-num {
+    @apply font-mono text-[11px] font-semibold tabular-nums text-ink-muted;
+  }
+
+  .wb-quiz-key {
+    @apply rounded-[4px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink;
+  }
+
+  .wb-quiz-blockers-row {
+    @apply flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-ink-muted;
+  }
+
+  .wb-quiz-blockers-label {
+    @apply shrink-0 text-[11px] font-medium text-ink-muted;
+  }
+
+  .wb-quiz-blocker-chip {
+    @apply inline-flex cursor-pointer items-center gap-1 rounded-[5px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] leading-tight text-ink transition-colors hover:border-line-strong hover:bg-wash;
+  }
+
+  .wb-quiz-blocker-chip input[type='checkbox'] {
+    @apply m-0 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-botanical;
+    accent-color: var(--color-botanical);
+  }
+
+  .wb-quiz-ready-note {
+    @apply rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-2.5 py-1.5 text-[11.5px] font-medium leading-snug text-botanical;
+  }
+
+  /* ── Work Item Conflict Banner (Ticket #240) ────────────────────────────── */
+  .wb-work-conflict-box {
+    @apply flex flex-col gap-2 rounded-[var(--radius-control)] border border-status-danger/35 bg-status-danger-tint p-2.5 text-[12px] leading-snug text-ink;
+  }
+
+  .wb-work-conflict-title {
+    @apply text-[12px] font-semibold leading-snug text-status-danger;
+  }
+
+  .wb-work-conflict-meta {
+    @apply text-[11.5px] leading-relaxed text-ink-muted;
+  }
+
+  .wb-work-conflict-actions {
+    @apply flex flex-wrap items-center gap-1.5 pt-0.5;
+  }
+
+  /* ── Portable Handoff Envelope Panel (Ticket #240) ──────────────────────── */
+  .wb-handoff-panel {
+    @apply mt-2 flex min-w-0 flex-col gap-2 rounded-[var(--radius-card)] border border-line-strong bg-paper p-3 text-[12px] leading-snug text-ink;
+  }
+
+  .wb-handoff-head {
+    @apply flex flex-wrap items-center gap-1.5 border-b border-line pb-2 text-[12.5px] font-semibold text-ink;
+  }
+
+  .wb-handoff-head strong {
+    @apply text-[12.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-handoff-pill {
+    @apply inline-flex shrink-0 items-center whitespace-nowrap rounded-[5px] border border-line bg-wash px-1.5 py-0.5 font-mono text-[10.5px] font-medium leading-tight text-ink-muted;
+  }
+
+  .wb-handoff-pill.is-safe {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-handoff-summary {
+    @apply m-0 text-[12px] leading-relaxed text-ink;
+  }
+
+  .wb-handoff-path {
+    @apply flex flex-wrap items-baseline gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface px-2.5 py-1.5 text-[11.5px] text-ink-muted;
+  }
+
+  .wb-handoff-path code {
+    @apply min-w-0 break-all font-mono text-[11px] text-ink;
+  }
+
+  .wb-handoff-pointers,
+  .wb-handoff-skills {
+    @apply flex flex-col gap-1;
+  }
+
+  .wb-handoff-label {
+    @apply text-[11px] font-semibold leading-snug text-ink-muted;
+  }
+
+  .wb-handoff-chips {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-handoff-chip {
+    @apply inline-flex max-w-full items-center break-all rounded-[5px] border border-line bg-surface px-2 py-0.5 font-mono text-[10.5px] leading-snug text-ink;
+  }
+
+  .wb-handoff-chip.is-skill {
+    @apply border-botanical-line bg-botanical-tint font-medium text-botanical;
+  }
+
+  .wb-handoff-actions {
+    @apply flex flex-wrap items-center gap-1.5 border-t border-line pt-2;
+  }
+
+  /* ── Inline /wait-what Glossary Explanation Box (Ticket #240) ───────────── */
+  .wb-wait-what-box {
+    @apply mt-2 flex min-w-0 flex-col gap-2 rounded-[var(--radius-card)] border border-botanical-line bg-paper p-3 text-[12px] leading-snug text-ink;
+  }
+
+  .wb-wait-what-head {
+    @apply flex flex-wrap items-center gap-1.5 border-b border-line pb-2 text-[12.5px] font-semibold text-ink;
+  }
+
+  .wb-wait-what-head strong {
+    @apply text-[12.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-wait-what-pill {
+    @apply inline-flex shrink-0 items-center whitespace-nowrap rounded-[5px] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium leading-tight text-botanical;
+  }
+
+  .wb-wait-what-body {
+    @apply flex flex-col gap-1.5 text-[12px] leading-relaxed text-ink;
+  }
+
+  .wb-wait-what-line {
+    @apply m-0 break-words text-[12px] leading-relaxed text-ink;
+  }
+
+  .wb-wait-what-followup {
+    @apply flex items-center gap-1.5 border-t border-line pt-2;
+  }
+
+  .wb-wait-what-input,
+  .wb-root input[type='text'].wb-wait-what-input {
+    box-sizing: border-box;
+    @apply min-w-0 flex-1 rounded-[var(--radius-control)] border border-line-strong bg-surface px-2.5 py-1 font-sans text-[12px] leading-snug text-ink outline-none transition-colors placeholder:text-ink-faint focus:border-botanical focus:ring-2 focus:ring-botanical/15 disabled:cursor-not-allowed disabled:opacity-50;
   }
 }

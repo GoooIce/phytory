@@ -543,7 +543,7 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
                 title: rejectedNode.data.question,
                 summary: rejectedNode.data.response,
                 status: 'done',
-                trailing: React.createElement('span', { className: 'wb-pill wb-pill--rejected', 'data-rejected-exploration-badge': '' }, '探索否定'),
+                trailing: React.createElement('span', { className: 'wb-pill wb-pill--rejected', 'data-rejected-exploration-badge': '' }, '已排除'),
               }),
             ),
           );
@@ -592,7 +592,8 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
     assert.equal(out.htmlRejectedWorkCard.includes('data-node-rejected="true"'), true);
     assert.equal(out.htmlRejectedWorkCard.includes('data-rejected-exploration-reason'), true);
     assert.equal(out.htmlRejectedWorkCard.includes('data-rejected-exploration-badge'), false, 'expanded work tier must not duplicate rejected pill above inline reason banner');
-    assert.equal(out.htmlRejectedWorkCard.includes('探索否定'), true);
+    assert.equal(out.htmlRejectedWorkCard.includes('已排除'), true);
+    assert.equal(out.htmlRejectedWorkCard.includes('探索否定'), false);
     assert.equal(out.htmlRejectedWorkCard.includes('未控制批次变量'), true);
 
     assert.equal(out.htmlRejectedOverviewCard.includes('data-node-tier="overview"'), true);
@@ -606,19 +607,38 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
 
     assert.equal(out.htmlMenuCompleted.includes('data-workbench-menu-comparative-replay'), true);
     assert.equal(out.htmlMenuCompleted.includes('对照重跑'), true);
+    assert.equal(out.htmlMenuCompleted.includes('data-workbench-menu-promote'), true);
+    assert.equal(out.htmlMenuCompleted.includes('转为工作项…'), true);
+    assert.equal(out.htmlMenuCompleted.includes('显式升格'), false);
     assert.equal(out.htmlMenuCompleted.includes('data-workbench-menu-reject-exploration'), true);
-    assert.equal(out.htmlMenuCompleted.includes('标记为探索否定'), true);
+    assert.equal(out.htmlMenuCompleted.includes('排除此分支'), true);
+    assert.equal(out.htmlMenuCompleted.includes('标记为探索否定'), false);
 
-    assert.equal(out.htmlMenuRejected.includes('取消探索否定'), true);
+    assert.equal(out.htmlMenuRejected.includes('恢复此分支'), true);
+    assert.equal(out.htmlMenuRejected.includes('取消探索否定'), false);
 
-    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-comparative-replay'), true);
-    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-reject-toggle'), true);
-    assert.equal(out.htmlDrawerCompleted.includes('标记为探索否定'), true);
+    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-comparative-replay'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-reject-toggle'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-wait-what'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('data-drawer-handoff'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('data-session-to-spec-open'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('排除此分支'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('标记为探索否定'), false);
+    assert.equal(out.htmlDrawerCompleted.includes('转为工作项'), false);
 
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-section'), true);
+    assert.equal(out.htmlDrawerRejected.includes('data-drawer-markdown-response'), true);
+    assert.ok(
+      out.htmlDrawerRejected.indexOf('data-drawer-rejected-section')
+        < out.htmlDrawerRejected.indexOf('data-drawer-markdown-response'),
+      'RejectedExplorationDrawerSection must appear at the top of the Thought Node detail drawer BEFORE the answer body',
+    );
+    assert.equal(out.htmlDrawerRejected.includes('已排除分支'), true);
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-reason-input'), true);
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-rejected-reason-save'), true);
-    assert.equal(out.htmlDrawerRejected.includes('取消探索否定'), true);
+    assert.equal(out.htmlDrawerRejected.includes('data-drawer-reject-toggle'), true);
+    assert.equal(out.htmlDrawerRejected.includes('恢复此分支'), true);
+    assert.equal(out.htmlDrawerRejected.includes('取消探索否定'), false);
   } finally {
     await harness.dispose();
   }
@@ -770,4 +790,465 @@ test('archived thought nodes enforce read-only gating across store, NodeContextM
   } finally {
     await harness.dispose();
   }
+});
+
+test('context-menu branch exclusion emits one-click undo toast that clears rejectedExploration and propagated Premise Drift, and emits zero toasts when blocked', async () => {
+  const { computePremiseDriftMap } = await import('./premise-drift.ts');
+  const { toggleNodeRejectedExplorationWithUndo } = await import('../canvas/NodeContextMenu.tsx');
+  const { FeedbackLayer } = await import('../FeedbackLayer.tsx');
+  const { renderTsxToStaticMarkup } = await import('./test-tsx-ssr.ts');
+  const React = await import('react');
+
+  mountTestGraph({
+    nodes: [
+      {
+        id: 'undo-root',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: '待排除上游节点', response: '上游回答', dshTurnState: 'completed' },
+      },
+      {
+        id: 'undo-child',
+        position: { x: 420, y: 0 },
+        data: { kind: 'thought', question: '直接下游节点', response: '下游回答', dshTurnState: 'completed' },
+      },
+      {
+        id: 'undo-grandchild',
+        position: { x: 840, y: 0 },
+        data: { kind: 'thought', question: '二级下游节点', response: '二级回答', dshTurnState: 'completed' },
+      },
+      {
+        id: 'undo-archived',
+        position: { x: 0, y: 320 },
+        data: { kind: 'thought', question: '已归档节点', response: '归档回答', dshTurnState: 'completed', archived: true },
+      },
+    ],
+    edges: [
+      { id: 'e-rc', source: 'undo-root', target: 'undo-child', data: { edgeRole: 'context', contextPassMode: 'output-citation' } },
+      { id: 'e-cg', source: 'undo-child', target: 'undo-grandchild', data: { edgeRole: 'context', contextPassMode: 'output-citation' } },
+    ],
+  });
+  useWorkbench.setState({ locale: 'zh', toasts: [], tutorialActive: false });
+
+  // 1) Exclude from context menu -> marks rejected, propagates Premise Drift, emits undoable toast
+  const resExclude = toggleNodeRejectedExplorationWithUndo('undo-root', 'zh');
+  assert.deepEqual(resExclude, { changed: true, rejected: true });
+  const afterExclude = useWorkbench.getState();
+  assert.ok(afterExclude.nodes.find((n) => n.id === 'undo-root')?.data.rejectedExploration);
+
+  const driftAfterExclude = computePremiseDriftMap(afterExclude.nodes, afterExclude.edges);
+  assert.equal(driftAfterExclude.get('undo-child')?.drifted, true);
+  assert.equal(driftAfterExclude.get('undo-child')?.sources[0]?.reasonCode, 'upstream-rejected');
+  assert.equal(driftAfterExclude.get('undo-child')?.sources[0]?.hopDistance, 1);
+  assert.equal(driftAfterExclude.get('undo-grandchild')?.drifted, true);
+  assert.equal(driftAfterExclude.get('undo-grandchild')?.sources[0]?.reasonCode, 'upstream-rejected');
+  assert.equal(driftAfterExclude.get('undo-grandchild')?.sources[0]?.hopDistance, 2);
+
+  assert.equal(afterExclude.toasts.length, 1);
+  const undoToast = afterExclude.toasts[0]!;
+  assert.equal(undoToast.kind, 'info');
+  assert.equal(undoToast.undoable, true);
+  assert.equal(undoToast.text, '已排除此分支');
+  assert.equal(undoToast.actionLabel, '撤销');
+
+  // Verify FeedbackLayer renders the undo action button
+  const prevInitToasts = useWorkbench.getInitialState().toasts;
+  useWorkbench.getInitialState().toasts = afterExclude.toasts;
+  try {
+    const toastHtml = await renderTsxToStaticMarkup(React.createElement(FeedbackLayer));
+    assert.equal(toastHtml.includes('data-toast-undo=""'), true);
+    assert.equal(toastHtml.includes('已排除此分支'), true);
+    assert.equal(toastHtml.includes('撤销'), true);
+  } finally {
+    useWorkbench.getInitialState().toasts = prevInitToasts;
+  }
+
+  // 2) Even if another node changes before Undo, clicking Undo clears rejectedExploration & downstream Premise Drift without reverting unrelated edits
+  useWorkbench.getState().setNodeDisplayTitle('undo-child', '下游自定义标题', { record: true });
+  useWorkbench.getState().triggerToastUndo(undoToast.id);
+  const afterUndo = useWorkbench.getState();
+  assert.equal(afterUndo.toasts.length, 0);
+  assert.equal(afterUndo.nodes.find((n) => n.id === 'undo-root')?.data.rejectedExploration, undefined);
+  assert.equal(afterUndo.nodes.find((n) => n.id === 'undo-child')?.data.displayTitle, '下游自定义标题');
+  const driftAfterUndo = computePremiseDriftMap(afterUndo.nodes, afterUndo.edges);
+  assert.equal(driftAfterUndo.get('undo-child')?.drifted, false);
+  assert.deepEqual(driftAfterUndo.get('undo-child')?.sources, []);
+  assert.equal(driftAfterUndo.get('undo-grandchild')?.drifted, false);
+  assert.deepEqual(driftAfterUndo.get('undo-grandchild')?.sources, []);
+
+  // 3) Bilingual EN parity: exclude emits EN undoable toast; restore emits EN info toast
+  useWorkbench.setState({ locale: 'en', toasts: [] });
+  const enExclude = toggleNodeRejectedExplorationWithUndo('undo-root', 'en');
+  assert.deepEqual(enExclude, { changed: true, rejected: true });
+  assert.equal(useWorkbench.getState().toasts[0]?.text, 'Excluded branch');
+  assert.equal(useWorkbench.getState().toasts[0]?.actionLabel, 'Undo');
+  assert.equal(useWorkbench.getState().toasts[0]?.undoable, true);
+
+  const enRestore = toggleNodeRejectedExplorationWithUndo('undo-root', 'en');
+  assert.deepEqual(enRestore, { changed: true, rejected: false });
+  assert.equal(useWorkbench.getState().toasts[0]?.text, 'Restored branch');
+  assert.equal(useWorkbench.getState().toasts[0]?.undoable, false);
+
+  // 4) Guarded read-only / archived / recordPresentation / tutorialActive states emit ZERO toasts
+  for (const [label, nodeId, patch] of [
+    ['archived', 'undo-archived', { readOnly: false, recordPresentation: false, tutorialActive: false }],
+    ['readOnly', 'undo-root', { readOnly: true, recordPresentation: false, tutorialActive: false }],
+    ['recordPresentation', 'undo-root', { readOnly: false, recordPresentation: true, tutorialActive: false }],
+    ['tutorialActive', 'undo-root', { readOnly: false, recordPresentation: false, tutorialActive: true }],
+  ] as const) {
+    useWorkbench.setState({ ...patch, toasts: [] });
+    const blocked = toggleNodeRejectedExplorationWithUndo(nodeId, 'zh');
+    assert.deepEqual(blocked, { changed: false, rejected: false }, `expected no change under ${label}`);
+    assert.equal(useWorkbench.getState().toasts.length, 0, `expected zero toasts under ${label}`);
+  }
+  useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false, toasts: [], locale: 'zh' });
+});
+
+test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Enter, node switch, and drawer close; skips flush on restore; enforces read-only/archived/presentation/tutorial gates', async () => {
+  const {
+    CanvasRightDrawer,
+    createRejectedReasonAutoSaveSession,
+    getRejectedExplorationSectionKey,
+  } = await import('../canvas/CanvasRightDrawer.tsx');
+  const { renderTsxToStaticMarkup } = await import('./test-tsx-ssr.ts');
+  const { ReactFlowProvider } = await import('@xyflow/react');
+  const React = await import('react');
+
+  mountTestGraph({
+    nodes: [
+      {
+        id: 'rej-a',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '分支 A',
+          response: '回答 A',
+          dshTurnState: 'completed',
+          rejectedExploration: { rejectedAt: '2026-12-10T08:00:00.000Z', reason: '初始说明 A' },
+        },
+      },
+      {
+        id: 'rej-b',
+        position: { x: 400, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '分支 B',
+          response: '回答 B',
+          dshTurnState: 'completed',
+          rejectedExploration: { rejectedAt: '2026-12-10T09:00:00.000Z', reason: '初始说明 B' },
+        },
+      },
+      {
+        id: 'rej-archived',
+        position: { x: 800, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '归档排除节点',
+          response: '归档回答',
+          dshTurnState: 'completed',
+          archived: true,
+          rejectedExploration: { rejectedAt: '2026-12-10T10:00:00.000Z', reason: '归档原说明' },
+        },
+      },
+    ],
+    edges: [],
+  });
+  useWorkbench.setState({ locale: 'zh', tutorialActive: false, toasts: [] });
+
+  // 1) Mount key depends only on nodeId + rejectedAt (saving reason does NOT remount; switching node DOES)
+  const keyBeforeSave = getRejectedExplorationSectionKey('rej-a', {
+    rejectedAt: '2026-12-10T08:00:00.000Z',
+    reason: '初始说明 A',
+  });
+  const keyAfterSave = getRejectedExplorationSectionKey('rej-a', {
+    rejectedAt: '2026-12-10T08:00:00.000Z',
+    reason: '失焦自动保存的新说明',
+  });
+  const keyOtherNode = getRejectedExplorationSectionKey('rej-b', {
+    rejectedAt: '2026-12-10T09:00:00.000Z',
+    reason: '初始说明 B',
+  });
+  assert.equal(keyBeforeSave, keyAfterSave, 'updating reason must not remount drawer section');
+  assert.notEqual(keyBeforeSave, keyOtherNode, 'switching selected node must remount drawer section');
+
+  // 2) Auto-save on blur without clicking Save, plus no-op when trimmed text unchanged
+  const sessionA = createRejectedReasonAutoSaveSession({
+    nodeId: 'rej-a',
+    initialReason: '初始说明 A',
+    readOnly: false,
+  });
+  sessionA.setDraft('  失焦自动保存的新说明  ');
+  assert.equal(sessionA.handleBlur(), true);
+  assert.equal(
+    useWorkbench.getState().nodes.find((n) => n.id === 'rej-a')?.data.rejectedExploration?.reason,
+    '失焦自动保存的新说明',
+  );
+  const revAfterBlur = useWorkbench.getState().revision;
+  assert.equal(sessionA.handleBlur(), false, 'unchanged blur must not bump revision');
+  assert.equal(useWorkbench.getState().revision, revAfterBlur);
+
+  // 3) Auto-save on Enter (respecting IME composition guard)
+  sessionA.setDraft('中文输入法候选确认中');
+  let preventedIme = false;
+  assert.equal(
+    sessionA.handleKeyDown({ key: 'Enter', isComposing: true, preventDefault: () => { preventedIme = true; } }),
+    false,
+    'IME composing Enter must not commit prematurely',
+  );
+  assert.equal(preventedIme, false);
+  assert.equal(
+    useWorkbench.getState().nodes.find((n) => n.id === 'rej-a')?.data.rejectedExploration?.reason,
+    '失焦自动保存的新说明',
+  );
+  assert.equal(
+    sessionA.handleKeyDown({ key: 'Enter', keyCode: 229 }),
+    false,
+    'Safari keyCode 229 IME Enter must not commit prematurely',
+  );
+  let preventedReal = false;
+  sessionA.setDraft('回车自动保存说明');
+  assert.equal(
+    sessionA.handleKeyDown({ key: 'Enter', preventDefault: () => { preventedReal = true; } }),
+    true,
+  );
+  assert.equal(preventedReal, true);
+  assert.equal(
+    useWorkbench.getState().nodes.find((n) => n.id === 'rej-a')?.data.rejectedExploration?.reason,
+    '回车自动保存说明',
+  );
+
+  // 4) Auto-save on node switch & drawer close (unmount cleanup without clicking Save or blurring)
+  sessionA.setDraft('切换节点前未点保存的草稿');
+  assert.equal(sessionA.unmount(), true);
+  assert.equal(
+    useWorkbench.getState().nodes.find((n) => n.id === 'rej-a')?.data.rejectedExploration?.reason,
+    '切换节点前未点保存的草稿',
+  );
+
+  // Reopen drawer on rej-a, clear draft, close drawer -> clears stored reason cleanly
+  const sessionAReopen = createRejectedReasonAutoSaveSession({
+    nodeId: 'rej-a',
+    initialReason: '切换节点前未点保存的草稿',
+    readOnly: false,
+  });
+  sessionAReopen.setDraft('   ');
+  assert.equal(sessionAReopen.unmount(), true);
+  assert.equal(
+    useWorkbench.getState().nodes.find((n) => n.id === 'rej-a')?.data.rejectedExploration?.reason,
+    undefined,
+  );
+
+  // External reason sync (e.g. undo/redo while open) updates draft
+  const sessionB = createRejectedReasonAutoSaveSession({
+    nodeId: 'rej-b',
+    initialReason: '初始说明 B',
+    readOnly: false,
+  });
+  assert.equal(sessionB.syncExternalReason('外部同步说明 B'), '外部同步说明 B');
+  assert.equal(sessionB.getDraft(), '外部同步说明 B');
+
+  // 5) Clicking Restore Branch skips blur-to-restore AND skips unmount flush so node is NEVER re-marked excluded
+  sessionB.setDraft('半截未保存输入');
+  assert.equal(sessionB.handleBlur({ movingToRestoreButton: true }), false);
+  assert.equal(sessionB.restoreBranch(), true);
+  assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'rej-b')?.data.rejectedExploration, undefined);
+  assert.equal(sessionB.unmount(), false, 'unmount after Restore must NOT re-mark node excluded');
+  assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'rej-b')?.data.rejectedExploration, undefined);
+
+  // External restore while drawer is open (e.g. Undo toast) -> unmount also does NOT re-mark excluded
+  setNodeRejectedExploration('rej-b', true, '再次排除');
+  const sessionB2 = createRejectedReasonAutoSaveSession({
+    nodeId: 'rej-b',
+    initialReason: '再次排除',
+    readOnly: false,
+  });
+  sessionB2.setDraft('未保存文字');
+  setNodeRejectedExploration('rej-b', false);
+  assert.equal(sessionB2.unmount(), false);
+  assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'rej-b')?.data.rejectedExploration, undefined);
+
+  // 6) Strict zero write-back under readOnly, archived, recordPresentation, and tutorialActive
+  setNodeRejectedExploration('rej-a', true, '门禁基线说明');
+  for (const [label, nodeId, propReadOnly, storePatch] of [
+    ['readOnly-prop', 'rej-a', true, { readOnly: false, recordPresentation: false, tutorialActive: false }],
+    ['readOnly-store', 'rej-a', false, { readOnly: true, recordPresentation: false, tutorialActive: false }],
+    ['recordPresentation', 'rej-a', false, { readOnly: false, recordPresentation: true, tutorialActive: false }],
+    ['tutorialActive', 'rej-a', false, { readOnly: false, recordPresentation: false, tutorialActive: true }],
+    ['archived-node', 'rej-archived', false, { readOnly: false, recordPresentation: false, tutorialActive: false }],
+  ] as const) {
+    useWorkbench.setState({ ...storePatch, dirty: false });
+    const revBefore = useWorkbench.getState().revision;
+    const expectedReason = useWorkbench.getState().nodes.find((n) => n.id === nodeId)?.data.rejectedExploration?.reason;
+    const lockedSession = createRejectedReasonAutoSaveSession({
+      nodeId,
+      initialReason: expectedReason,
+      readOnly: propReadOnly,
+    });
+    lockedSession.setDraft(`不得写回-${label}`);
+    assert.equal(lockedSession.handleBlur(), false, `blur must not write back under ${label}`);
+    assert.equal(lockedSession.handleKeyDown({ key: 'Enter' }), false, `Enter must not write back under ${label}`);
+    assert.equal(lockedSession.unmount(), false, `unmount must not write back under ${label}`);
+    assert.equal(useWorkbench.getState().revision, revBefore, `revision must stay unchanged under ${label}`);
+    assert.equal(useWorkbench.getState().dirty, false, `dirty must stay false under ${label}`);
+    assert.equal(
+      useWorkbench.getState().nodes.find((n) => n.id === nodeId)?.data.rejectedExploration?.reason,
+      expectedReason,
+      `stored reason must stay unchanged under ${label}`,
+    );
+  }
+
+  // 7) Bilingual zh/en SSR rendering of drawer auto-save hint (and zero Chinese leak in EN)
+  useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+  const nodeA = useWorkbench.getState().nodes.find((n) => n.id === 'rej-a')!;
+  const init = useWorkbench.getInitialState();
+  const prevInitLocale = init.locale;
+  const prevInitNodes = init.nodes;
+  const prevInitReadOnly = init.readOnly;
+  try {
+    init.nodes = useWorkbench.getState().nodes;
+    init.readOnly = false;
+    init.locale = 'zh';
+    useWorkbench.setState({ locale: 'zh' });
+    const zhDrawerHtml = await renderTsxToStaticMarkup(
+      React.createElement(ReactFlowProvider, null, React.createElement(CanvasRightDrawer, { node: nodeA, onClose: () => {} })),
+    );
+    assert.equal(zhDrawerHtml.includes('data-drawer-rejected-reason-autosave=""'), true);
+    assert.equal(zhDrawerHtml.includes('失焦或切换节点时自动保存'), true);
+
+    init.locale = 'en';
+    useWorkbench.setState({ locale: 'en' });
+    const enDrawerHtml = await renderTsxToStaticMarkup(
+      React.createElement(ReactFlowProvider, null, React.createElement(CanvasRightDrawer, { node: nodeA, onClose: () => {} })),
+    );
+    assert.equal(enDrawerHtml.includes('data-drawer-rejected-reason-autosave=""'), true);
+    assert.equal(enDrawerHtml.includes('Auto-saves on blur or switch'), true);
+    assert.equal(enDrawerHtml.includes('失焦或切换节点时自动保存'), false);
+  } finally {
+    init.locale = prevInitLocale;
+    init.nodes = prevInitNodes;
+    init.readOnly = prevInitReadOnly;
+    useWorkbench.setState({ locale: 'zh', readOnly: false, recordPresentation: false, tutorialActive: false, toasts: [] });
+  }
+});
+
+test('store updateNodeRejectedExplorationReason & setNodeRejectedExploration return accurate boolean change flags and honor write guards', () => {
+  mountTestGraph({
+    nodes: [
+      {
+        id: 'seam-plain',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: '普通分支', response: '回答', dshTurnState: 'completed' },
+      },
+      {
+        id: 'seam-archived',
+        position: { x: 400, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '归档分支',
+          response: '回答',
+          dshTurnState: 'completed',
+          archived: true,
+          rejectedExploration: { rejectedAt: '2026-12-10T08:00:00.000Z', reason: '归档原说明' },
+        },
+      },
+    ],
+    edges: [],
+  });
+
+  const store = useWorkbench.getState();
+
+  // updateNodeRejectedExplorationReason on a non-rejected node MUST return false and NOT mark it rejected
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-plain', '不应误标'), false);
+  assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'seam-plain')?.data.rejectedExploration, undefined);
+
+  // setNodeRejectedExploration returns true on actual change, false on no-op
+  assert.equal(store.setNodeRejectedExploration('seam-plain', true, '初版原因'), true);
+  assert.equal(store.setNodeRejectedExploration('seam-plain', true, '  初版原因  '), false);
+
+  // updateNodeRejectedExplorationReason updates trimmed reason and returns true only when changed
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-plain', '  修订原因  '), true);
+  assert.equal(useWorkbench.getState().nodes.find((n) => n.id === 'seam-plain')?.data.rejectedExploration?.reason, '修订原因');
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-plain', '修订原因'), false);
+
+  // Blocked states return false without mutating
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-archived', '不得修改归档'), false);
+  useWorkbench.setState({ readOnly: true });
+  assert.equal(store.updateNodeRejectedExplorationReason('seam-plain', '只读不得修改'), false);
+  assert.equal(store.setNodeRejectedExploration('seam-plain', false), false);
+  useWorkbench.setState({ readOnly: false });
+
+  // Clearing returns true once, false on repeat
+  assert.equal(store.setNodeRejectedExploration('seam-plain', false), true);
+  assert.equal(store.setNodeRejectedExploration('seam-plain', false), false);
+});
+
+test('toggleNodeRejectedExplorationWithUndo scopes undo toast to captured projectId and bindingEpoch', async () => {
+  const { toggleNodeRejectedExplorationWithUndo } = await import('../canvas/NodeContextMenu.tsx');
+
+  mountTestGraph({
+    nodes: [
+      {
+        id: 'shared-node-id',
+        position: { x: 0, y: 0 },
+        data: { kind: 'thought', question: '项目 A 节点', response: '回答 A', dshTurnState: 'completed' },
+      },
+    ],
+    edges: [],
+  });
+  useWorkbench.setState({
+    projectId: 'proj-alpha',
+    bindingEpoch: 10,
+    locale: 'zh',
+    toasts: [],
+    tutorialActive: false,
+    readOnly: false,
+    recordPresentation: false,
+  });
+
+  // 1) Switching projectId invalidates stale undo toast so it never mutates the new project's node
+  const excludeA = toggleNodeRejectedExplorationWithUndo('shared-node-id', 'zh');
+  assert.deepEqual(excludeA, { changed: true, rejected: true });
+  const toastA = useWorkbench.getState().toasts[0]!;
+  assert.equal(toastA.undoable, true);
+
+  // Simulate switching to proj-beta that happens to contain a rejected node with the same id
+  useWorkbench.setState({
+    projectId: 'proj-beta',
+    bindingEpoch: 10,
+    nodes: useWorkbench.getState().nodes.map((n) => ({
+      ...n,
+      data: {
+        ...n.data,
+        rejectedExploration: { rejectedAt: '2026-12-12T10:00:00.000Z', reason: '项目 B 真实排雷记录' },
+      },
+    })),
+  });
+  useWorkbench.getState().triggerToastUndo(toastA.id);
+  assert.equal(
+    useWorkbench.getState().nodes.find((n) => n.id === 'shared-node-id')?.data.rejectedExploration?.reason,
+    '项目 B 真实排雷记录',
+    'stale undo toast from proj-alpha must NOT unmark a node after switching to proj-beta',
+  );
+
+  // 2) Incrementing bindingEpoch also invalidates stale undo toast on the same projectId
+  useWorkbench.setState({
+    projectId: 'proj-alpha',
+    bindingEpoch: 20,
+    toasts: [],
+    nodes: useWorkbench.getState().nodes.map((n) => {
+      const nextData = { ...n.data };
+      delete nextData.rejectedExploration;
+      return { ...n, data: nextData };
+    }),
+  });
+  const excludeEpoch20 = toggleNodeRejectedExplorationWithUndo('shared-node-id', 'zh');
+  assert.deepEqual(excludeEpoch20, { changed: true, rejected: true });
+  const toastEpoch20 = useWorkbench.getState().toasts[0]!;
+
+  useWorkbench.setState({ bindingEpoch: 21 });
+  useWorkbench.getState().triggerToastUndo(toastEpoch20.id);
+  assert.ok(
+    useWorkbench.getState().nodes.find((n) => n.id === 'shared-node-id')?.data.rejectedExploration,
+    'stale undo toast from bindingEpoch 20 must NOT mutate after bindingEpoch advances to 21',
+  );
+  useWorkbench.setState({ toasts: [] });
 });

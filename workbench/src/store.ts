@@ -556,7 +556,8 @@ export interface WorkbenchState {
   resizeNode: (id: string, width: number, height: number) => void;
   toggleCollapse: (id: string) => void;
   setArchived: (ids: string[], archived: boolean) => void;
-  setNodeRejectedExploration: (id: string, rejected: boolean, reason?: string) => void;
+  setNodeRejectedExploration: (id: string, rejected: boolean, reason?: string) => boolean;
+  updateNodeRejectedExplorationReason: (id: string, reason?: string) => boolean;
   setNodeDisplayTitle: (
     id: string,
     title: string | null,
@@ -1429,7 +1430,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
       state.openWorkspaceInitPrompt({
         command: 'init-workspace',
-        reason: '显式升格需要把新工作项写入本地 .phytory/ 真源。请先绑定本地工作区目录并完成初始化。',
+        reason: '转为工作项需要把新工作项写入本地 .phytory/ 真源。请先绑定本地工作区目录并完成初始化。',
         sourceNodeId,
       });
       return;
@@ -1507,7 +1508,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
             bindingEpoch: capturedEpoch,
           });
         }
-        get().notify('success', `已显式升格为接诊单 ${res.item.id}，原思维节点完整保留`);
+        get().notify('success', `已转为接诊单 ${res.item.id}，原思维节点完整保留`);
         return { ok: true, targetNodeId: targetId };
       }
 
@@ -1535,7 +1536,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
             bindingEpoch: capturedEpoch,
           });
         }
-        get().notify('success', `已显式升格为决策票 ${res.item.id}，原思维节点完整保留`);
+        get().notify('success', `已转为决策票 ${res.item.id}，原思维节点完整保留`);
         return { ok: true, targetNodeId: targetId };
       }
 
@@ -1584,7 +1585,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
           edges: [...prev.edges, provEdge],
           promotionPrompt: null,
         }));
-        get().notify('success', `已升格为「${activeEffort.title}」的迷雾条目，原思维节点完整保留`);
+        get().notify('success', `已转为「${activeEffort.title}」的迷雾条目，原思维节点完整保留`);
         return { ok: true, targetNodeId: targetFrameId };
       }
 
@@ -1603,7 +1604,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         });
         get().pinArtifactToCanvas(res.artifact, input.sourceNodeId);
       }
-      get().notify('success', `已升格为上下文指针「${res.artifact.title}」，原思维节点完整保留`);
+      get().notify('success', `已转为上下文指针「${res.artifact.title}」，原思维节点完整保留`);
       return { ok: true, targetNodeId: pinnedArtifactNodeId(res.artifact.relativePath) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2131,7 +2132,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     });
   },
   setNodeRejectedExploration: (id, rejected, reason) => {
-    get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+    const tx = get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
       const target = state.nodes.find((node) => node.id === id);
       if (
         !target
@@ -2170,6 +2171,46 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         }),
       };
     });
+    return tx.ok && tx.changed;
+  },
+  updateNodeRejectedExplorationReason: (id, reason) => {
+    const tx = get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {
+      const target = state.nodes.find((node) => node.id === id);
+      if (
+        !target
+        || target.data.kind !== 'thought'
+        || !target.data.rejectedExploration
+        || target.data.archived
+        || target.data.workItemProjection
+        || target.data.canvasResearchView !== undefined
+      ) {
+        return null;
+      }
+      const trimmedReason = typeof reason === 'string' && reason.trim() !== '' ? reason.trim() : undefined;
+      const prevReason = (target.data.rejectedExploration.reason ?? '').trim() || undefined;
+      if (trimmedReason === prevReason) {
+        return null;
+      }
+      const nextRejected = {
+        rejectedAt: target.data.rejectedExploration.rejectedAt,
+        ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}),
+      };
+      return {
+        recordHistory: true,
+        nodes: state.nodes.map((node) => {
+          if (node.id !== id) return node;
+          return {
+            ...node,
+            data: {
+              ...node.data,
+              modifiedAt: new Date().toISOString(),
+              rejectedExploration: nextRejected,
+            },
+          };
+        }),
+      };
+    });
+    return tx.ok && tx.changed;
   },
   setNodeDisplayTitle: (id, title, options = {}) => {
     get().transactGraph('graph-edit', { targetNodeIds: [id] }, (state) => {

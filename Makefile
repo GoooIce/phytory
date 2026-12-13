@@ -92,4 +92,4 @@ web: workbench-build
 	$(PYTHON) -m pipeline.workbench_launcher --port $(PORT)
 
 web-isolated: workbench-build
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m pipeline.workbench_launcher --port $(PORT) --dsh-home /tmp/phytory-verify-$(PORT)-dsh --state-dir /tmp/phytory-verify-$(PORT)-state
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m pipeline.workbench_launcher --port $(PORT) --dsh-home /tmp/phytory-verify-$(PORT)-dsh --state-dir /tmp/phytory-verify-$(PORT)-state $(if $(DEFAULT_MODEL),--default-model $(DEFAULT_MODEL),)

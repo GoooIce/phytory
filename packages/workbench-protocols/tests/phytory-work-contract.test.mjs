@@ -8,6 +8,7 @@ import {
   PHYTORY_GITIGNORE_CONTENT,
   PHYTORY_WORK_API_BASE,
   PHYTORY_WORK_SCHEMA_VERSION,
+  SLUG_RE,
   ARTIFACT_CATEGORIES,
   computeAttentionIds,
   computeBlockedMap,
@@ -166,5 +167,38 @@ test('blocked map, frontier, attention set, and cycle detection match Spec #33 r
   assert.equal(detectDependencyCycle(Object.values(workItems), 'dec-1', 'dec-4'), false)
 
   assert.equal(slugifyWorkItemTitle('Establish .phytory/ Truth Store & Index!'), 'establish-phytory-truth-store-index')
-  assert.equal(slugifyWorkItemTitle('中文标题测试'), 'item')
+  assert.equal(slugifyWorkItemTitle('RNA-seq 质控方案', 'spec'), 'rna-seq')
+
+  // Pure-Chinese / non-ASCII titles produce deterministic, distinct, SLUG_RE-compliant hash slugs
+  const zhDefault = slugifyWorkItemTitle('中文标题测试')
+  assert.match(zhDefault, /^item-[0-9a-f]{8}$/)
+  assert.match(zhDefault, SLUG_RE)
+  assert.equal(slugifyWorkItemTitle('中文标题测试'), zhDefault, 'slugify must be deterministic')
+  assert.equal(slugifyWorkItemTitle('  中文标题测试  '), zhDefault, 'leading/trailing whitespace must normalize')
+
+  const zhSpecA = slugifyWorkItemTitle('介绍一下这个数据 — 规格', 'spec')
+  const zhSpecB = slugifyWorkItemTitle('数据质量核查 — 规格', 'spec')
+  assert.match(zhSpecA, /^spec-[0-9a-f]{8}$/)
+  assert.match(zhSpecB, /^spec-[0-9a-f]{8}$/)
+  assert.notEqual(zhSpecA, 'spec')
+  assert.notEqual(zhSpecB, 'spec')
+  assert.notEqual(zhSpecA, zhSpecB, 'distinct pure-Chinese titles must not collide')
+
+  // Other non-ASCII scripts (Japanese / Korean / Cyrillic) also hash deterministically without collapsing
+  const jpSlug = slugifyWorkItemTitle('データ品質検証', 'spec')
+  const krSlug = slugifyWorkItemTitle('데이터 품질 검증', 'spec')
+  assert.match(jpSlug, /^spec-[0-9a-f]{8}$/)
+  assert.match(krSlug, /^spec-[0-9a-f]{8}$/)
+  assert.notEqual(jpSlug, krSlug)
+
+  // Empty fallback (e.g. delivery-brief slug normalization): returns bare hash without leading hyphen
+  const zhNoFallback = slugifyWorkItemTitle('中文审查简报', '')
+  assert.match(zhNoFallback, /^[0-9a-f]{8}$/)
+  assert.match(zhNoFallback, SLUG_RE)
+
+  // Whitespace / punctuation / empty titles without alphanumeric/word chars return fallback unchanged
+  assert.equal(slugifyWorkItemTitle('', 'spec'), 'spec')
+  assert.equal(slugifyWorkItemTitle('   --- !!! —  ', 'spec'), 'spec')
+  assert.equal(slugifyWorkItemTitle('', ''), '')
+  assert.equal(slugifyWorkItemTitle('   ---  ', ''), '')
 })

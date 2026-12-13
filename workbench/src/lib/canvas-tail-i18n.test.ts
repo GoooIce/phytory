@@ -482,7 +482,7 @@ test('Tail #223 Seam 2: triage, promotion, work-item projection, diagnostic loop
     }
 
     assert.match(createDlgEn, /New triage item/);
-    assert.match(promoteDlgEn, /Promote thought node/);
+    assert.match(promoteDlgEn, /Convert to work item/);
     assert.match(workCardEn, /Triage item/);
     assert.match(drawerWorkEn, /Human Wizard/);
 
@@ -499,7 +499,7 @@ test('Tail #223 Seam 2: triage, promotion, work-item projection, diagnostic loop
       promotionPrompt: { sourceNodeId: 'thought-src' },
     } as never);
     assert.match(renderToStaticMarkup(createElement(TriageCreateDialog)), /新建接诊单/);
-    assert.match(renderToStaticMarkup(createElement(WorkItemPromotionDialog)), /显式升格思维节点/);
+    assert.match(renderToStaticMarkup(createElement(WorkItemPromotionDialog)), /转为工作项/);
     assert.match(renderToStaticMarkup(createElement(CanvasRightDrawer, {
       node: graph.nodes[3],
       initialTab: 'content',
@@ -514,7 +514,9 @@ test('Tail #223 Seam 3: wayfinder, spec/tickets/handoff, execution, review/deliv
   const { WayfinderOverviewHeader, WayfinderBottomPanels } = await import('../canvas/WayfinderMapPanels.tsx');
   const { WayfinderDecisionControls } = await import('../canvas/WayfinderDecisionControls.tsx');
   const { SpecRegionHeader, SpecRegionWorkflowPanel } = await import('../canvas/PhytorySpecTicketsPanel.tsx');
-  const { WayfinderToSpecInlinePanel, SessionToSpecInlineTrigger } = await import('../canvas/PhytorySpecHandoffPanel.tsx');
+  const { WayfinderToSpecInlinePanel } = await import('../canvas/PhytorySpecHandoffPanel.tsx');
+  const { getCanvasCopy } = await import('./canvas-i18n.ts');
+  const { getSpecWorkflowCopy } = await import('./canvas-specialty-i18n.ts');
   const { SpecExecutionBar, SliceExecutionStatus } = await import('../canvas/PhytoryExecutionPanel.tsx');
   const { SpecReviewDeliveryPanel, SliceReviewDeliveryPanel, DeliveryBriefDrawerPanel } = await import('../canvas/PhytoryReviewDeliveryPanel.tsx');
   const { PhytorySliceControls } = await import('../canvas/PhytorySliceControls.tsx');
@@ -740,7 +742,6 @@ test('Tail #223 Seam 3: wayfinder, spec/tickets/handoff, execution, review/deliv
     const specDraftLockEn = renderToStaticMarkup(createElement(SpecRegionWorkflowPanel, { region: draftSpecRegion as never, quizOpen: false, onCloseQuiz: () => {} }));
     const specQuizEn = renderToStaticMarkup(createElement(SpecRegionWorkflowPanel, { region: lockedSpecRegion as never, quizOpen: true, onCloseQuiz: () => {} }));
     const wfToSpecEn = renderToStaticMarkup(createElement(WayfinderToSpecInlinePanel, { region: effortRegion as never, onClose: () => {} }));
-    const sessToSpecEn = renderToStaticMarkup(createElement(SessionToSpecInlineTrigger, { nodeId: 'n-session', question: '/grill-with-docs Schema', summary: 'Schema', response: 'Done' }));
     const execBarEn = renderToStaticMarkup(createElement(SpecExecutionBar, { region: lockedSpecRegion as never }));
     const sliceExecEn = renderToStaticMarkup(createElement(SliceExecutionStatus, { item: sliceItem as never, isBlocked: false }));
     const sliceControlsEn = renderToStaticMarkup(createElement(PhytorySliceControls, { nodeId: 'wi:SL-01', item: sliceItem as never, isBlocked: false, isFrontier: true }));
@@ -760,7 +761,6 @@ test('Tail #223 Seam 3: wayfinder, spec/tickets/handoff, execution, review/deliv
       ['SpecRegionWorkflowPanel draft', specDraftLockEn],
       ['SpecRegionWorkflowPanel quiz', specQuizEn],
       ['WayfinderToSpecInlinePanel', wfToSpecEn],
-      ['SessionToSpecInlineTrigger', sessToSpecEn],
       ['SpecExecutionBar', execBarEn],
       ['SliceExecutionStatus', sliceExecEn],
       ['PhytorySliceControls', sliceControlsEn],
@@ -777,6 +777,25 @@ test('Tail #223 Seam 3: wayfinder, spec/tickets/handoff, execution, review/deliv
     assert.match(specDraftLockEn, /Verification Seam/);
     assert.match(specReviewEn, /Standards axis/);
     assert.match(sliceControlsEn, /Executable frontier/);
+
+    // Bilingual copy consolidation (#242): jargon-free labels & dead drawer/session-to-spec keys removed
+    const enCopy = getCanvasCopy('en');
+    const zhCopy = getCanvasCopy('zh');
+    assert.equal(enCopy.contextMenu.promoteToWorkItem, 'Convert to work item…');
+    assert.equal(zhCopy.contextMenu.promoteToWorkItem, '转为工作项…');
+    assert.equal(enCopy.contextMenu.markRejected, 'Exclude branch');
+    assert.equal(zhCopy.contextMenu.markRejected, '排除此分支');
+    assert.equal(enCopy.contextMenu.unmarkRejected, 'Restore branch');
+    assert.equal(zhCopy.contextMenu.unmarkRejected, '恢复此分支');
+    assert.equal(enCopy.drawer.unmarkRejected, 'Restore branch');
+    assert.equal(zhCopy.drawer.unmarkRejected, '恢复此分支');
+    for (const deadKey of ['nodeActions', 'comparativeReplay', 'markRejected', 'promote', 'plainExplain', 'plainExplaining', 'handoff', 'handoffBusy']) {
+      assert.equal(deadKey in enCopy.drawer, false, `dead drawer key ${deadKey} should be removed`);
+    }
+    const enHandoff = getSpecWorkflowCopy('en').handoff;
+    for (const deadKey of ['sessionDefaultTitle', 'sessionDecisionFallback', 'sessionProtoTitle', 'notifyCreatedFromSession', 'sessionTriggerBtn', 'sessionHeading', 'cancel', 'sessionProtoLabel', 'sessionProtoPlaceholder', 'creatingSessionDraft', 'createSessionDraftBtn']) {
+      assert.equal(deadKey in enHandoff, false, `dead handoff key ${deadKey} should be removed`);
+    }
 
     // ZH parity
     syncWorkbenchSsrState({

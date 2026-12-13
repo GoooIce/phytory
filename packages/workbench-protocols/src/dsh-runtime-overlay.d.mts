@@ -16,6 +16,19 @@ export declare const DESKTOP_PROFILE_BUNDLES: readonly string[];
 export declare const ALWAYS_DISABLED_PLUGIN_IDS: readonly string[];
 export declare const HMR_PLUGIN_IDS: readonly string[];
 export declare const PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS: readonly string[];
+export declare const AGENT_DEFAULT_MODEL_PLUGIN_ID: 'agent-default-model';
+export declare const AGENT_DEFAULT_MODEL_PLUGIN_NAME: '@deepseek-ai/dsh-agent-default-model';
+
+export interface DshDefaultModelSpec {
+  readonly provider: string;
+  readonly model: string;
+  readonly reasoningEffort?: string;
+}
+
+export declare function parseDefaultModelSpec(
+  spec: string | DshDefaultModelSpec | null | undefined,
+  reasoningEffort?: string | null,
+): DshDefaultModelSpec | null;
 
 export interface DshPythonRuntimeSpec {
   readonly executable?: string;
@@ -53,6 +66,8 @@ export interface BuildDshRuntimeOverlayOptions {
   readonly disabledDomainPackIds?: readonly string[];
   readonly extraPatches?: readonly Record<string, unknown>[];
   readonly defaultPreset?: string | null;
+  readonly defaultModel?: string | DshDefaultModelSpec | null;
+  readonly defaultReasoningEffort?: string | null;
 }
 
 export type DshOverlayEntry = Record<string, unknown>;
@@ -67,6 +82,8 @@ export interface WriteDesktopRuntimeConfigOptions
     | 'mode'
     | 'requireHostEntry'
     | 'defaultPreset'
+    | 'defaultModel'
+    | 'defaultReasoningEffort'
     | 'stateDir'
     | 'mountPrefix'
     | 'trustedHosts'

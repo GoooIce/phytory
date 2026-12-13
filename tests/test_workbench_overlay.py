@@ -175,6 +175,87 @@ def test_workbench_launcher_starts_local_web_and_returns_exit_code(tmp_path, mon
     assert host["config"]["trustedHosts"] == []
 
 
+def test_base_overlay_and_launcher_support_default_model_override(tmp_path, monkeypatch, capsys):
+    from pipeline import workbench_launcher, workbench_overlay
+
+    # String spec + reasoning effort
+    overlay = workbench_overlay.build_base_overlay(
+        default_model="magpie:group/qwen4un",
+        default_reasoning_effort="high",
+    )
+    model_patch = next(entry for entry in overlay if entry.get("id") == "agent-default-model")
+    assert model_patch == {
+        "id": "agent-default-model",
+        "name": "@deepseek-ai/dsh-agent-default-model",
+        "config": {
+            "provider": "magpie",
+            "model": "group/qwen4un",
+            "reasoningEffort": "high",
+        },
+    }
+
+    # Mapping spec
+    overlay_map = workbench_overlay.build_base_overlay(
+        default_model={"provider": "magpie", "model": "group/qwen4un", "reasoningEffort": "low"},
+    )
+    assert next(entry for entry in overlay_map if entry.get("id") == "agent-default-model")["config"] == {
+        "provider": "magpie",
+        "model": "group/qwen4un",
+        "reasoningEffort": "low",
+    }
+
+    # Omitted default_model emits no override entry
+    plain = workbench_overlay.build_base_overlay()
+    assert not any(entry.get("id") == "agent-default-model" for entry in plain)
+
+    # Malformed spec raises ValueError
+    with pytest.raises(ValueError, match="expected '<provider>:<model>'"):
+        workbench_overlay.build_base_overlay(default_model="missing-colon")
+
+    # Launcher env fallback
+    monkeypatch.setenv("PHYTORY_TEST_DEFAULT_MODEL", "magpie:group/qwen4un")
+    monkeypatch.setenv("PHYTORY_TEST_DEFAULT_REASONING_EFFORT", "low")
+    code = workbench_launcher.main(["--overlay-only", "--dsh-home", str(tmp_path / "env")])
+    assert code == 0
+    env_doc = json.loads(Path(capsys.readouterr().out.strip()).read_text(encoding="utf-8"))
+    env_patch = next(entry for entry in env_doc if entry.get("id") == "agent-default-model")
+    assert env_patch["config"] == {
+        "provider": "magpie",
+        "model": "group/qwen4un",
+        "reasoningEffort": "low",
+    }
+
+    # CLI flag overrides env var
+    code2 = workbench_launcher.main([
+        "--overlay-only",
+        "--dsh-home",
+        str(tmp_path / "cli"),
+        "--default-model",
+        "magpie:group/never-stuck",
+        "--default-reasoning-effort",
+        "high",
+    ])
+    assert code2 == 0
+    cli_doc = json.loads(Path(capsys.readouterr().out.strip()).read_text(encoding="utf-8"))
+    cli_patch = next(entry for entry in cli_doc if entry.get("id") == "agent-default-model")
+    assert cli_patch["config"] == {
+        "provider": "magpie",
+        "model": "group/never-stuck",
+        "reasoningEffort": "high",
+    }
+
+    # Invalid CLI --default-model exits 1 with stderr error
+    bad_code = workbench_launcher.main([
+        "--overlay-only",
+        "--dsh-home",
+        str(tmp_path / "bad"),
+        "--default-model",
+        "magpie:",
+    ])
+    assert bad_code == 1
+    assert "Invalid default model spec" in capsys.readouterr().err
+
+
 def test_base_python_modules_have_no_forbidden_domain_or_dev_local_strings():
     for rel in (
         "pipeline/workbench_overlay.py",
