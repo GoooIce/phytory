@@ -727,6 +727,13 @@ async function allocateNextSequenceNumber(dirPath) {
   return String(maxSeq + 1).padStart(2, '0')
 }
 
+function formatSuffixedSlug(baseSlug, suffixNum) {
+  const suffix = `-${suffixNum}`
+  const maxBaseLen = Math.max(1, 64 - suffix.length)
+  const trimmedBase = baseSlug.slice(0, maxBaseLen).replace(/-+$/g, '') || baseSlug.slice(0, maxBaseLen)
+  return `${trimmedBase}${suffix}`
+}
+
 function resolveTargetDirParts(kind, slug, parentSlug) {
   if (kind === 'effort') {
     return { dirParts: ['.phytory', 'work', 'efforts', slug], fixedFileName: 'map.md' }
@@ -774,9 +781,11 @@ export async function createWorkItem(workspaceRoot, input) {
     throw new HostRouteError(400, `状态 "${String(state)}" 不属于 ${kind} 所在状态域`)
   }
 
-  const slug = typeof input.slug === 'string' && SLUG_RE.test(input.slug.trim())
+  const hasExplicitSlug = typeof input.slug === 'string' && SLUG_RE.test(input.slug.trim())
+  const baseSlug = hasExplicitSlug
     ? input.slug.trim()
     : slugifyWorkItemTitle(title, kind)
+  const allowAutoSuffix = !hasExplicitSlug || input.allowAutoSuffix === true
   const parentSlug = typeof input.parentSlug === 'string' && input.parentSlug.trim()
     ? input.parentSlug.trim()
     : null
@@ -786,20 +795,32 @@ export async function createWorkItem(workspaceRoot, input) {
   }
 
   const { workspaceReal } = await assertSafeWorkspacePath(workspaceRoot)
-  const { dirParts, fixedFileName } = resolveTargetDirParts(kind, slug, parentSlug)
-  const lockKey = `dir:${workspaceReal}:${dirParts.join('/')}`
+  const { dirParts: initialDirParts, fixedFileName } = resolveTargetDirParts(kind, baseSlug, parentSlug)
+  const lockDirParts = fixedFileName ? initialDirParts.slice(0, -1) : initialDirParts
+  const lockKey = `dir:${workspaceReal}:${lockDirParts.join('/')}`
 
   return withSerialLock(lockKey, async () => {
-    const { targetPath: dirPath } = await assertSafeWorkspacePath(workspaceReal, dirParts)
+    let dirParts = initialDirParts
+    let { targetPath: dirPath } = await assertSafeWorkspacePath(workspaceReal, dirParts)
     let fileName
     if (fixedFileName) {
       fileName = fixedFileName
-      if (existsSync(join(dirPath, fileName))) {
-        throw new HostRouteError(409, `目标真源已存在：${[...dirParts, fileName].join('/')}`)
+      if (!allowAutoSuffix) {
+        if (existsSync(join(dirPath, fileName))) {
+          throw new HostRouteError(409, `目标真源已存在：${[...dirParts, fileName].join('/')}`)
+        }
+      } else {
+        let suffixNum = 2
+        while (existsSync(dirPath) || existsSync(join(dirPath, fileName))) {
+          const candidateSlug = formatSuffixedSlug(baseSlug, suffixNum)
+          dirParts = resolveTargetDirParts(kind, candidateSlug, parentSlug).dirParts
+          dirPath = (await assertSafeWorkspacePath(workspaceReal, dirParts)).targetPath
+          suffixNum += 1
+        }
       }
     } else {
       const seq = await allocateNextSequenceNumber(dirPath)
-      fileName = `${seq}-${slug}.md`
+      fileName = `${seq}-${baseSlug}.md`
     }
 
     const id = typeof input.id === 'string' && WORK_ITEM_ID_RE.test(input.id.trim())

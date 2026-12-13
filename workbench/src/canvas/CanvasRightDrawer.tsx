@@ -6,7 +6,7 @@ import { writeClipboardText } from '../lib/browser-compat.ts';
 import { classifyTurnError, getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { getWorkItemCardCopy } from '../lib/canvas-specialty-i18n.ts';
 import { Icon } from './icons.tsx';
-import { preferredScrollBehavior, resolveTablistArrowTarget, shouldDismissInspectorOnEscape } from '../lib/a11y.ts';
+import { isImeComposing, preferredScrollBehavior, resolveTablistArrowTarget, shouldDismissInspectorOnEscape, type ImeKeyEventLike } from '../lib/a11y.ts';
 import { InspectorPanel } from '../evidence/InspectorPanel.tsx';
 import { CanvasExecutionPanel } from './CanvasExecutionPanel.tsx';
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
@@ -912,7 +912,7 @@ export function CanvasRightDrawer({
             ) : null}
             {isThoughtDetailNode && node.data.rejectedExploration ? (
               <RejectedExplorationDrawerSection
-                key={`${node.id}:${node.data.rejectedExploration.rejectedAt}:${node.data.rejectedExploration.reason ?? ''}`}
+                key={getRejectedExplorationSectionKey(node.id, node.data.rejectedExploration)}
                 nodeId={node.id}
                 rejected={node.data.rejectedExploration}
                 readOnly={!capabilities.canToggleRejectedExploration}
@@ -1213,6 +1213,111 @@ function PremiseDriftDrawerSection({
   );
 }
 
+export function getRejectedExplorationSectionKey(
+  nodeId: string,
+  rejected: RejectedExplorationState,
+): string {
+  return `${nodeId}:${rejected.rejectedAt}`;
+}
+
+export interface RejectedReasonAutoSaveKeyEvent extends ImeKeyEventLike {
+  readonly key: string;
+  readonly preventDefault?: () => void;
+}
+
+export interface RejectedReasonAutoSaveSession {
+  syncContext: (next: { nodeId: string; readOnly: boolean }) => void;
+  syncExternalReason: (externalReason: string | undefined) => string;
+  setDraft: (nextDraft: string) => void;
+  getDraft: () => string;
+  flush: () => boolean;
+  handleBlur: (options?: { movingToRestoreButton?: boolean }) => boolean;
+  handleKeyDown: (event: RejectedReasonAutoSaveKeyEvent, localComposing?: boolean) => boolean;
+  restoreBranch: () => boolean;
+  unmount: () => boolean;
+}
+
+export function createRejectedReasonAutoSaveSession(initial: {
+  nodeId: string;
+  initialReason?: string;
+  readOnly: boolean;
+}): RejectedReasonAutoSaveSession {
+  let currentNodeId = initial.nodeId;
+  let currentReadOnly = initial.readOnly;
+  let currentDraft = initial.initialReason ?? '';
+  let skipFlushOnUnmount = false;
+
+  const flush = (): boolean => {
+    if (currentReadOnly || skipFlushOnUnmount) return false;
+    const live = useWorkbench.getState();
+    const liveNode = live.nodes.find((candidate) => candidate.id === currentNodeId);
+    if (
+      !liveNode
+      || liveNode.data.kind !== 'thought'
+      || !liveNode.data.rejectedExploration
+      || liveNode.data.archived
+      || liveNode.data.workItemProjection
+      || liveNode.data.canvasResearchView !== undefined
+    ) {
+      return false;
+    }
+    if (!canWriteGraph(live, 'graph-edit', { targetArchived: Boolean(liveNode.data.archived) }).ok) {
+      return false;
+    }
+    const nextTrimmed = currentDraft.trim();
+    const prevTrimmed = (liveNode.data.rejectedExploration.reason ?? '').trim();
+    if (nextTrimmed === prevTrimmed) return false;
+    const beforeRevision = live.revision;
+    setNodeRejectedExploration(currentNodeId, true, nextTrimmed);
+    return useWorkbench.getState().revision !== beforeRevision;
+  };
+
+  return {
+    syncContext(next) {
+      currentNodeId = next.nodeId;
+      currentReadOnly = next.readOnly;
+    },
+    syncExternalReason(externalReason) {
+      currentDraft = externalReason ?? '';
+      return currentDraft;
+    },
+    setDraft(nextDraft) {
+      currentDraft = nextDraft;
+    },
+    getDraft() {
+      return currentDraft;
+    },
+    flush,
+    handleBlur(options) {
+      if (options?.movingToRestoreButton) return false;
+      return flush();
+    },
+    handleKeyDown(event, localComposing = false) {
+      if (event.key !== 'Enter' || isImeComposing(event, localComposing)) {
+        return false;
+      }
+      event.preventDefault?.();
+      return flush();
+    },
+    restoreBranch() {
+      if (currentReadOnly) return false;
+      const beforeNode = useWorkbench.getState().nodes.find((candidate) => candidate.id === currentNodeId);
+      if (!beforeNode?.data.rejectedExploration) return false;
+      skipFlushOnUnmount = true;
+      const afterState = setNodeRejectedExploration(currentNodeId, false);
+      if (afterState !== undefined) {
+        skipFlushOnUnmount = false;
+        return false;
+      }
+      return true;
+    },
+    unmount() {
+      if (skipFlushOnUnmount) return false;
+      return flush();
+    },
+  };
+}
+
 function RejectedExplorationDrawerSection({
   nodeId,
   rejected,
@@ -1227,7 +1332,27 @@ function RejectedExplorationDrawerSection({
   notify: (tone: 'success' | 'info' | 'error', message: string) => void;
 }) {
   const copy = getCanvasCopy(locale);
+  const [session] = useState(() => createRejectedReasonAutoSaveSession({
+    nodeId,
+    initialReason: rejected.reason,
+    readOnly,
+  }));
   const [reasonDraft, setReasonDraft] = useState(rejected.reason ?? '');
+  const [autoSaved, setAutoSaved] = useState(false);
+  const imeComposingRef = useRef(false);
+
+  useEffect(() => {
+    session.syncContext({ nodeId, readOnly });
+  }, [session, nodeId, readOnly]);
+
+  useEffect(() => {
+    const synced = session.syncExternalReason(rejected.reason);
+    setReasonDraft(synced);
+  }, [session, rejected.reason]);
+
+  useEffect(() => () => {
+    session.unmount();
+  }, [session]);
 
   return (
     <section className="wb-drawer-section wb-drawer-rejected-box" data-drawer-rejected-section="">
@@ -1249,16 +1374,48 @@ function RejectedExplorationDrawerSection({
             placeholder={copy.drawer.rejectedReasonPlaceholder}
             data-drawer-rejected-reason-input=""
             value={reasonDraft}
-            onChange={(event) => setReasonDraft(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              session.setDraft(next);
+              setReasonDraft(next);
+              setAutoSaved(false);
+            }}
+            onCompositionStart={() => {
+              imeComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              imeComposingRef.current = false;
+            }}
+            onBlur={(event) => {
+              const related = event.relatedTarget;
+              const movingToRestoreButton = Boolean(
+                related
+                && typeof (related as Element).hasAttribute === 'function'
+                && (related as Element).hasAttribute('data-drawer-reject-toggle'),
+              );
+              if (session.handleBlur({ movingToRestoreButton })) {
+                setAutoSaved(true);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (session.handleKeyDown(event, imeComposingRef.current)) {
+                setAutoSaved(true);
+              }
+            }}
           />
+          <span className="wb-drawer-meta-muted" data-drawer-rejected-reason-autosave="">
+            {autoSaved ? copy.drawer.rejectedReasonSaved : copy.drawer.rejectedReasonAutoSaveHint}
+          </span>
           <div className="wb-drawer-btn-row">
             <button
               type="button"
               className="wb-toolbar-btn"
               data-drawer-rejected-reason-save=""
               onClick={() => {
-                setNodeRejectedExploration(nodeId, true, reasonDraft);
-                notify('info', locale === 'en' ? 'Updated exclusion note' : '已更新排除原因说明');
+                if (readOnly) return;
+                session.flush();
+                setAutoSaved(true);
+                notify('info', copy.drawer.toastReasonUpdated);
               }}
             >
               {copy.drawer.saveNote}
@@ -1268,8 +1425,9 @@ function RejectedExplorationDrawerSection({
               className="wb-toolbar-btn"
               data-drawer-reject-toggle=""
               onClick={() => {
-                setNodeRejectedExploration(nodeId, false);
-                notify('info', locale === 'en' ? 'Restored branch' : '已恢复此分支');
+                if (session.restoreBranch()) {
+                  notify('info', copy.drawer.toastBranchRestored);
+                }
               }}
             >
               {copy.drawer.unmarkRejected}
