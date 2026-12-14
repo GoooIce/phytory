@@ -4530,7 +4530,11 @@
 
   /* ── Shared Index Header (Sessions & Settings) ──────────────────────────── */
   .wb-index-head {
-    @apply flex flex-none flex-wrap items-start justify-between gap-4 border-b border-line bg-surface px-6 py-4;
+    @apply flex min-w-0 flex-none flex-wrap items-start justify-between gap-4 border-b border-line bg-surface px-6 py-4;
+  }
+
+  .wb-index-head > div:first-child {
+    @apply min-w-0;
   }
 
   .wb-index-kicker {
@@ -4546,16 +4550,18 @@
   }
 
   .wb-index-actions {
-    @apply flex shrink-0 items-center gap-2;
+    @apply flex shrink-0 flex-wrap items-center gap-2;
   }
 
   /* ── Settings View ──────────────────────────────────────────────────────── */
   .wb-settings {
-    @apply flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-paper;
+    @apply flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-paper;
+    container-type: inline-size;
+    container-name: wb-settings;
   }
 
   .wb-settings-cat-bar {
-    @apply sticky top-0 z-10 border-b border-line bg-surface/95 px-6;
+    @apply sticky top-0 z-10 min-w-0 border-b border-line bg-surface/95 px-6;
   }
 
   .wb-settings-cat-nav {
@@ -4581,12 +4587,13 @@
 
   .wb-settings-grid {
     align-items: start;
-    @apply mx-auto grid w-full max-w-[1120px] grid-cols-[repeat(auto-fill,minmax(360px,1fr))] items-start gap-4 p-6;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+    @apply mx-auto grid w-full min-w-0 max-w-[1120px] items-start gap-4 p-6;
   }
 
   .wb-settings-section,
   .wb-settings-card {
-    @apply flex flex-col gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-5 shadow-[0_1px_2px_rgba(24,24,27,0.03)];
+    @apply flex min-w-0 max-w-full flex-col gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-5 shadow-[0_1px_2px_rgba(24,24,27,0.03)];
     scroll-margin-top: 56px;
   }
 
@@ -4595,7 +4602,7 @@
   }
 
   .wb-card-view-advanced-details {
-    @apply rounded-[var(--radius-control)] border border-line bg-paper/70;
+    @apply min-w-0 rounded-[var(--radius-control)] border border-line bg-paper/70;
   }
 
   .wb-card-view-advanced-summary {
@@ -4607,15 +4614,15 @@
   }
 
   .wb-card-view-advanced-body {
-    @apply flex flex-col gap-3 border-t border-line/70 px-3 py-3;
+    @apply flex min-w-0 flex-col gap-3 border-t border-line/70 px-3 py-3;
   }
 
   .wb-settings-card h2 {
-    @apply m-0 text-[14.5px] font-semibold tracking-[-0.01em] text-ink;
+    @apply m-0 min-w-0 text-[14.5px] font-semibold tracking-[-0.01em] text-ink;
   }
 
   .wb-settings-card-head {
-    @apply flex items-center justify-between gap-2;
+    @apply flex min-w-0 flex-wrap items-center justify-between gap-2;
   }
 
   .wb-settings-effort-unsupported {
@@ -4643,15 +4650,24 @@
   }
 
   .wb-settings-field {
-    @apply flex flex-col gap-1.5 text-[12px] font-medium text-ink;
+    @apply flex min-w-0 flex-col gap-1.5 text-[12px] font-medium text-ink;
   }
 
   .wb-settings-field > span {
     @apply text-[11.5px] text-ink-muted;
   }
 
+  .wb-settings-field select,
+  .wb-settings-field textarea {
+    @apply w-full min-w-0 max-w-full;
+  }
+
   .wb-settings-field input {
-    @apply h-[34px] rounded-[var(--radius-control)] border border-line bg-surface px-2.5 font-mono text-[12.5px] font-medium text-ink focus:border-botanical focus:outline-none;
+    @apply h-[34px] w-full min-w-0 max-w-full rounded-[var(--radius-control)] border border-line bg-surface px-2.5 font-mono text-[12.5px] font-medium text-ink focus:border-botanical focus:outline-none;
+  }
+
+  .wb-settings .wb-toolbar-btn {
+    @apply max-w-full;
   }
 
   .wb-settings-note {
@@ -4667,7 +4683,7 @@
   }
 
   .wb-settings-kv {
-    @apply m-0 grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2.5 text-[12px];
+    @apply m-0 grid min-w-0 grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2.5 text-[12px];
   }
 
   .wb-settings-kv dt {
@@ -4675,7 +4691,8 @@
   }
 
   .wb-settings-kv dd {
-    @apply m-0 font-mono text-[11.5px] text-ink;
+    @apply m-0 min-w-0 font-mono text-[11.5px] text-ink;
+    overflow-wrap: anywhere;
   }
 
   .wb-settings-actions {
@@ -4718,7 +4735,11 @@
 
   .wb-release-list li,
   .wb-runs-root-list li {
-    @apply flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-line bg-paper px-2.5 py-1.5 text-ink-muted;
+    @apply flex min-w-0 flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-line bg-paper px-2.5 py-1.5 text-ink-muted;
+  }
+
+  .wb-runs-root-list li input {
+    @apply min-w-0 max-w-full;
   }
 
   .wb-release-list strong,
@@ -4727,7 +4748,7 @@
   }
 
   .wb-settings-about {
-    @apply col-span-full rounded-[var(--radius-card)] border border-line bg-surface px-5 py-3.5 text-[12.5px] text-ink-muted;
+    @apply col-span-full min-w-0 max-w-full rounded-[var(--radius-card)] border border-line bg-surface px-5 py-3.5 text-[12.5px] text-ink-muted;
   }
 
   .wb-settings-about summary {
@@ -4736,6 +4757,46 @@
 
   .wb-settings-about p {
     @apply m-0 mt-2;
+  }
+
+  @container wb-settings (max-width: 480px) {
+    .wb-index-head {
+      gap: 10px;
+      padding: 12px 16px;
+    }
+
+    .wb-settings-cat-bar {
+      padding-inline: 16px;
+    }
+
+    .wb-settings-grid {
+      gap: 12px;
+      padding: 16px;
+    }
+
+    .wb-settings-section,
+    .wb-settings-card {
+      padding: 16px;
+    }
+
+    .wb-settings-about {
+      padding: 12px 16px;
+    }
+
+    .wb-settings-kv {
+      grid-template-columns: 88px minmax(0, 1fr);
+      column-gap: 10px;
+    }
+
+    .wb-auto-title-event {
+      display: flex;
+      flex-wrap: wrap;
+    }
+
+    .wb-card-view-advanced-summary,
+    .wb-card-view-disclosure-summary {
+      flex-wrap: wrap;
+    }
   }
 
   /* ── Auto-Titling Settings Card (ADR-0013 / #130) ───────────────────────── */
@@ -5021,7 +5082,8 @@
   }
 
   .wb-card-view-manual-panel input {
-    @apply min-w-[200px] flex-1 font-mono text-[12px];
+    min-width: min(100%, 200px);
+    @apply flex-1 font-mono text-[12px];
   }
 
   .wb-card-view-manual-active {
@@ -5029,7 +5091,7 @@
   }
 
   .wb-card-view-disclosure {
-    @apply overflow-hidden rounded-[var(--radius-control)] border border-line bg-paper;
+    @apply min-w-0 overflow-hidden rounded-[var(--radius-control)] border border-line bg-paper;
   }
 
   .wb-card-view-disclosure-summary {
@@ -5041,7 +5103,7 @@
   }
 
   .wb-card-view-disclosure-left {
-    @apply flex items-center gap-1.5 text-ink;
+    @apply flex min-w-0 items-center gap-1.5 text-ink;
   }
 
   .wb-card-view-disclosure-left strong {
@@ -5058,11 +5120,12 @@
   }
 
   .wb-card-view-disclosure-status {
-    @apply font-mono text-[11px] tabular-nums text-ink-muted;
+    @apply min-w-0 font-mono text-[11px] tabular-nums text-ink-muted;
+    overflow-wrap: anywhere;
   }
 
   .wb-card-view-disclosure-body {
-    @apply flex flex-col gap-2 border-t border-line bg-surface px-3 py-2.5;
+    @apply flex min-w-0 flex-col gap-2 border-t border-line bg-surface px-3 py-2.5;
   }
 
   .wb-card-view-endpoint-row {
@@ -5070,7 +5133,8 @@
   }
 
   .wb-card-view-endpoint-row input {
-    @apply min-w-[220px] flex-1 font-mono text-[12px];
+    min-width: min(100%, 220px);
+    @apply flex-1 font-mono text-[12px];
   }
 
   .wb-card-view-endpoint-error {
@@ -5410,7 +5474,8 @@
   }
 
   .wb-settings-field-row > .wb-settings-field {
-    @apply min-w-[180px] flex-1;
+    min-width: min(100%, 180px);
+    @apply flex-1;
   }
 
   .wb-draft-retry-channel {
@@ -8129,6 +8194,31 @@
 
     .wb-agent-activity-pill {
       max-width: 148px;
+    }
+  }
+
+  @container wb-header (max-width: 440px) {
+    .wb-header-inner {
+      gap: 4px;
+      padding-inline: 8px;
+    }
+
+    .wb-tabs {
+      min-width: 0;
+      max-width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .wb-tabs::-webkit-scrollbar {
+      display: none;
+    }
+
+    .wb-tab,
+    .wb-mode-tab {
+      padding-left: 5px;
+      padding-right: 5px;
+      font-size: 12px;
     }
   }
 

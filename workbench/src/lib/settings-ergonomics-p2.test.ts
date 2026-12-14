@@ -644,9 +644,24 @@ test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/s
   for (const section of [
     'models', 'auto-titling', 'card-interactive-view', 'workspace-conventions',
     'roles', 'keys', 'execution-budget', 'notifications', 'appearance',
-    'data', 'presentation', 'tutorial', 'diagnostics', 'operations', 'desktop-domain-packs', 'desktop-release', 'brand',
+    'data', 'tutorial', 'diagnostics', 'desktop-domain-packs', 'desktop-release', 'brand',
   ]) {
     assert.match(out.allHtml, new RegExp(`data-settings-section="${section}"`), `default all tab must retain ${section}`);
+  }
+
+  // #252 / F6: Pure navigation jump filler cards holding zero configuration state (演示 / 会话导入) are removed
+  for (const [tabLabel, html] of [
+    ['all', out.allHtml],
+    ['models-workspace', out.modelsWorkspaceHtml],
+    ['packs', out.packsDesktopHtml],
+    ['appearance', out.appearanceHtml],
+    ['advanced', out.advancedHtml],
+  ] as const) {
+    assert.doesNotMatch(
+      html,
+      /data-settings-section="presentation"|data-enter-presentation|data-exit-presentation|data-settings-section="operations"|data-operation-import/,
+      `${tabLabel} tab must not render non-setting presentation or session-import jump filler cards`,
+    );
   }
 
   // 2. Category filtering isolates expected cards per tab
@@ -668,7 +683,6 @@ test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/s
 
   assert.match(out.appearanceHtml, /data-settings-section="appearance"/);
   assert.match(out.appearanceHtml, /data-settings-section="tutorial"/);
-  assert.match(out.appearanceHtml, /data-settings-section="operations"/);
   assert.doesNotMatch(out.appearanceHtml, /data-settings-section="models"/);
   assert.doesNotMatch(out.appearanceHtml, /data-settings-section="diagnostics"/);
 
@@ -690,8 +704,6 @@ test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/s
 
   // 4. Dead buttons, stale W1-W5 changelog, and jargon removed cleanly
   assert.doesNotMatch(out.allHtml, /data-operation-condense|data-operation-fanout|压缩到 chat|分叉到 chat/);
-  assert.match(out.allHtml, /data-operation-import=""/);
-  assert.match(out.allHtml, /导入会话/);
   assert.doesNotMatch(out.allHtml, /data-release-notes|2026-10-24|W1|W5/);
   assert.doesNotMatch(out.allHtml, /查看只读轨迹/);
   assert.match(out.allHtml, /工作区报表台/);
@@ -701,9 +713,36 @@ test('#F10 SettingsRoute 5-tab category filtering, deep-link landing, and dead/s
     /Judge provider|dsh host|harness extraContext|大屏风格|大屏态|ctx\.llm|\/v1\/decisions|\/v1\/systemone|API 模型未用于原生对话/,
   );
 
-  // 5. CSS align-items: start on .wb-settings-grid prevents 500px stretch on short cards
+  // 5. CSS align-items: start on .wb-settings-grid prevents 500px stretch on short cards,
+  //    and #252 / F6 responsive min(100%, 360px) track + min-width: 0 + narrow container padding
+  //    prevents 375px horizontal overflow
   const css = readFileSync(resolve(WORKBENCH_SRC_DIR, 'styles/workbench.css'), 'utf8');
   assert.match(css, /\.wb-settings-grid\s*\{[^}]*align-items:\s*start;/);
+  assert.doesNotMatch(
+    css,
+    /\.wb-settings-grid\s*\{[^}]*minmax\(\s*360px\s*,/,
+    '.wb-settings-grid must not hardcode rigid 360px minimum column width',
+  );
+  assert.match(
+    css,
+    /\.wb-settings-grid\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*360px\s*\)\s*,\s*1fr\s*\)/,
+    '.wb-settings-grid must bound track minimum to min(100%, 360px) for < 420px narrow viewports',
+  );
+  assert.match(
+    css,
+    /\.wb-settings\s*\{[^}]*container-type:\s*inline-size;/,
+    '.wb-settings must establish inline-size container query context for narrow-pane & split-window adaptation',
+  );
+  assert.match(
+    css,
+    /@container\s+wb-settings\s*\([^)]*480px\)/,
+    'workbench.css must compress .wb-settings horizontal padding inside narrow @container wb-settings',
+  );
+  assert.match(
+    css,
+    /\.wb-settings-section,\s*\.wb-settings-card\s*\{[^}]*\bmin-w-0\b/,
+    '.wb-settings-card grid items must enforce min-width: 0 so inner controls cannot expand 1fr tracks past 100%',
+  );
 });
 
 test('#F10 / ADR-0029 T1 WorkbenchApp header uses 3-column anchor regions and omits redundant left identity on aux and single-panel ledger', async () => {

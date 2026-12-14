@@ -100,7 +100,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const agentModel = useWorkbench((state) => state.agentModel);
   const agentReasoningEffort = useWorkbench((state) => state.agentReasoningEffort);
   const agentRole = useWorkbench((state) => state.agentRole);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const executionBudget = useWorkbench((state) => state.executionBudget);
   const setExecutionBudget = useWorkbench((state) => state.setExecutionBudget);
   const paper = useWorkbench((state) => state.paper);
@@ -109,7 +108,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const setAgentRole = useWorkbench((state) => state.setAgentRole);
-  const setRecordPresentation = useWorkbench((state) => state.setRecordPresentation);
   const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const tutorialDone = useWorkbench((state) => state.tutorialDone);
   const setTutorialDone = useWorkbench((state) => state.setTutorialDone);
@@ -117,12 +115,10 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const setPaper = useWorkbench((state) => state.setPaper);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setLocale = useWorkbench((state) => state.setLocale);
-  const setRoute = useWorkbench((state) => state.setRoute);
   const settingsCategory = useWorkbench((state) => state.settingsCategory);
   const settingsFocusSection = useWorkbench((state) => state.settingsFocusSection);
   const setSettingsCategory = useWorkbench((state) => state.setSettingsCategory);
   const clearSettingsFocusSection = useWorkbench((state) => state.clearSettingsFocusSection);
-  const requestFit = useWorkbench((state) => state.requestFit);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
 
@@ -140,12 +136,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
     snapshot: diagnostics,
     loadDiagnostics,
   } = useHostDiagnosticsController(activeEnv);
-
-  const enterPresentation = () => {
-    setRecordPresentation(true);
-    setRoute('canvas');
-    requestFit();
-  };
 
   useEffect(() => {
     if (!settingsFocusSection) return undefined;
@@ -476,27 +466,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           />
         ) : null}
 
-        {showSection('presentation') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="presentation"
-            data-settings-focused={focusedSection === 'presentation' ? 'true' : undefined}
-          >
-            <h2>演示</h2>
-            <p className="wb-settings-note">隐藏工作台导航栏，只保留画布；画布同时进入只读。</p>
-            <div className="wb-settings-actions">
-              <button type="button" className="wb-toolbar-btn" onClick={enterPresentation} data-enter-presentation="">
-                <Icon name="book" />进入演示模式
-              </button>
-              {recordPresentation ? (
-                <button type="button" className="wb-toolbar-btn" onClick={() => setRecordPresentation(false)} data-exit-presentation="">
-                  退出演示
-                </button>
-              ) : null}
-            </div>
-          </section>
-        ) : null}
-
         {showSection('tutorial') ? (
           <section
             className="wb-settings-card"
@@ -542,22 +511,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
               <dt>本地会话</dt><dd data-diagnostic-sessions="">{diagnostics.sessionCount ?? '未记录'}</dd>
               <dt>运行模式</dt><dd>原生工作台（隔离样式域）</dd>
             </dl>
-          </section>
-        ) : null}
-
-        {showSection('operations') ? (
-          <section
-            className="wb-settings-card"
-            data-settings-section="operations"
-            data-settings-focused={focusedSection === 'operations' ? 'true' : undefined}
-          >
-            <h2>会话导入</h2>
-            <p className="wb-settings-note">将已有本地会话导入当前工作台，在会话模式或画布中继续整理研究脉络。</p>
-            <div className="wb-settings-actions">
-              <button type="button" className="wb-toolbar-btn" onClick={() => setRoute('session')} data-operation-import="">
-                <Icon name="file" />导入会话
-              </button>
-            </div>
           </section>
         ) : null}
 
