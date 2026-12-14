@@ -802,3 +802,92 @@ test('ADR-0034 Clause 2 Session Mode: runSessionModeTurn dispatches prompts and 
   assert.equal(streamHost.mountSkillCalls[0]?.prompt, rawText);
   assert.equal(streamHost.streamFallbackCalls[0]?.question, rawText);
 });
+
+test('SessionTurnRegistry forwards workspace activeStageViews (phytory_ui & artifact + focused viewId) into pre-turn host mount/routing requests', async () => {
+  const { createSessionStageStore } = await import('./session-stage-store.ts');
+  const { createSessionTurnRegistry } = await import('./session-turn-registry.ts');
+  const { emitGenerativeArtifactToStage } = await import('./generative-artifacts-client.ts');
+
+  const stageStore = createSessionStageStore();
+  stageStore.getState().upsertGenerativeStageView('ws-routing-1', {
+    viewId: 'cohort-variance',
+    title: '队列方差分布',
+    code: 'k = Metric("样本数", 120)\nroot = Stack([k])',
+    focus: true,
+  });
+  emitGenerativeArtifactToStage({
+    workspaceId: 'ws-routing-1',
+    sessionId: 'sess-stage-1',
+    descriptor: {
+      artifactId: 'flow-sim',
+      viewId: 'artifact-flow-sim',
+      title: '二维流场仿真微应用',
+      entry: 'index.html',
+    },
+    stageStore,
+    pin: true,
+    focus: true,
+  });
+
+  const host = createInMemoryTurnExecutionPort({
+    available: false,
+    onMountDynamicDomainSkills: async (req) => ({
+      ok: true,
+      phase: 'none',
+      routeKind: 'two_stage',
+      agentPreset: req.agentPreset,
+      mountedSkills: [],
+      decisionDurationMs: 12,
+      reasonCode: 'no_ready_dynamic_skills',
+      driver: 'local',
+      turnUiHint: {
+        modality: 'artifact',
+        placement: 'stage',
+        target: {
+          mode: 'edit',
+          viewId: 'artifact-flow-sim',
+          artifactId: 'flow-sim',
+        },
+        reasonCode: 'ok',
+      },
+    }),
+    onStreamTurnFallback: async () => ({
+      text: '已通过 edit 更新阈值滑块。',
+      sessionId: 'sess-stage-1',
+      turn: null,
+    }),
+  });
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+  });
+
+  const outcome = await registry.sendTurn({
+    sessionId: 'sess-stage-1',
+    workspaceId: 'ws-routing-1',
+    displayPrompt: '给这个微应用加个阈值滑块',
+    outgoingPrompt: '给这个微应用加个阈值滑块',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(host.mountSkillCalls.length, 1);
+  const call = host.mountSkillCalls[0]!;
+  assert.equal(call.focusedStageViewId, 'artifact-flow-sim');
+  assert.ok(Array.isArray(call.activeStageViews));
+  assert.equal(call.activeStageViews.length, 2);
+  assert.deepEqual(call.activeStageViews[0], {
+    viewId: 'artifact-flow-sim',
+    artifactId: 'flow-sim',
+    title: '二维流场仿真微应用',
+    surface: 'artifact',
+    focused: true,
+  });
+  assert.deepEqual(call.activeStageViews[1], {
+    viewId: 'cohort-variance',
+    title: '队列方差分布',
+    surface: 'phytory_ui',
+    focused: false,
+  });
+});

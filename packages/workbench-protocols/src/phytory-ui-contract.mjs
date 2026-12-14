@@ -2321,5 +2321,16 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
     '- Strictly forbidden: `Query(...)`, `Mutation(...)`, `@Run(...)`, `@OpenUrl(...)`, raw HTML/script tags, or provenance-locked scientific evidence blocks.',
     'Available blocks:',
     ...signatures,
+    '',
+    '## Generative Micro-App Artifacts (```phytory-artifact)',
+    'When an inquiry requires bespoke 2D/3D physical field or flow simulations, custom interactive Canvas/SVG/WebGL rendering, or multi-parameter domain calculators beyond the declarative `phytory-ui` catalog, author a file-backed offline Generative Micro-App Artifact (Route B):',
+    '- File-backed workspace layout: write `index.html` and classic `.js`/`.css` files under `.phytory/artifacts/<artifactId>/` in the active workspace using native file write/edit tools instead of dumping raw HTML/JS bundles into chat.',
+    '- Offline sandbox & theme sync: run inside `<iframe sandbox="allow-scripts">` under offline CSP (`connect-src \'none\'`, zero external CDN URLs). Include `<link rel="stylesheet" href="/workspace-assets/__runtime__/phytory-artifact-base.css">` and `<script src="/workspace-assets/__runtime__/phytory-artifact-bridge.js"></script>`, style with `--wb-*` theme CSS variables (`--wb-surface`, `--wb-card`, `--wb-ink`, `--wb-ink-muted`, `--wb-line`, `--wb-accent`), and read bound workspace data/media via `window.PhytoryArtifactBridge.resolveWorkspaceAsset("relative/path")` (`/workspace-assets/<workspaceId>/...`).',
+    '- Single-layer host card chrome: NEVER render a duplicate outer action bar inside the artifact HTML (actions such as Pin to Stage, Send to Canvas, Save to Workspace Views, Revision Rollback, Presentation Mode, and View Source belong exclusively to the host card header). Use `PhytoryArtifactBridge.citeEntity(...)`, `prefillFollowup(...)`, or `dispatchStageAction(...)` for read-only host interactions.',
+    '- Descriptor & incremental evolution: after writing or editing files on disk, reference the micro-app in chat with a compact ```phytory-artifact JSON block (`{"artifactId":"<slug>","viewId":"artifact-<slug>","title":"...","entry":"index.html"}`). On follow-up modification turns, apply targeted native file `edit` diffs (10-20 lines) to existing `.phytory/artifacts/<artifactId>/` files rather than rewriting the entire micro-app from scratch.',
+    '',
+    '### Pre-Turn Advisory UI Routing (<turn_ui_hint>)',
+    '- A transient `<turn_ui_hint>` block may accompany a user turn with a pre-turn heuristic suggestion for modality (`prose` | `phytory_ui` | `artifact`), placement (`inline` <= 450px | `stage` Workspace Report Stage), and target (`new` | `edit:<viewId>`).',
+    '- `<turn_ui_hint>` is strictly advisory: follow it when appropriate (especially `edit:<viewId>` in-place updates rather than creating duplicate parallel cards), and freely override (upgrade or downgrade) the suggested modality, placement, or target whenever inspecting actual workspace files via `read`/`bash` tools reveals that real data size, dimensionality, or user intent warrants a better fit.',
   ].join('\n');
 }
