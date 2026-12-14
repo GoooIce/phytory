@@ -156,3 +156,121 @@ test('parseSessionJsonl ignores skill-invocation messages so original prompt & O
   assert.equal(parsed.turns[0]?.question.includes('<skill_content'), false);
   assert.equal(parsed.turns[0]?.response.includes('<skill_content'), false);
 });
+
+test('mountDynamicDomainSkills forwards activeStageViews & focusedStageViewId and parses turnUiHint, while parseSessionJsonl ignores phytory-turn-ui-hint injections', async () => {
+  const captured: { body: Record<string, unknown> | null } = { body: null };
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    captured.body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({
+      ok: true,
+      phase: 'none',
+      routeKind: 'two_stage',
+      agentPreset: 'standard',
+      mountedSkills: [],
+      decisionDurationMs: 18,
+      reasonCode: 'no_ready_dynamic_skills',
+      driver: 'local',
+      injectionToken: 'tok-ui-1',
+      turnUiHint: {
+        modality: 'artifact',
+        placement: 'stage',
+        target: {
+          mode: 'edit',
+          viewId: 'artifact-flow-sim',
+          artifactId: 'flow-sim',
+        },
+        reasonCode: 'ok',
+      },
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const res = await mountDynamicDomainSkills(
+    {
+      sessionId: 'sess-ui-1',
+      agentPreset: 'standard',
+      prompt: '给这个微应用加个阈值滑块',
+      workspaceId: 'ws-flow',
+      focusedStageViewId: 'artifact-flow-sim',
+      activeStageViews: [
+        {
+          viewId: 'cohort-overview',
+          title: '队列总览',
+          surface: 'phytory_ui',
+          focused: false,
+        },
+        {
+          viewId: 'artifact-flow-sim',
+          artifactId: 'flow-sim',
+          title: '二维流场仿真',
+          surface: 'artifact',
+          focused: true,
+        },
+      ],
+    },
+    { fetchImpl },
+  );
+
+  assert.ok(captured.body);
+  assert.equal(captured.body.focusedStageViewId, 'artifact-flow-sim');
+  assert.equal(Array.isArray(captured.body.activeStageViews), true);
+  assert.equal((captured.body.activeStageViews as unknown[]).length, 2);
+  assert.deepEqual(res.turnUiHint, {
+    modality: 'artifact',
+    placement: 'stage',
+    target: {
+      mode: 'edit',
+      viewId: 'artifact-flow-sim',
+      artifactId: 'flow-sim',
+    },
+    reasonCode: 'ok',
+  });
+
+  // Verify transient <turn_ui_hint> pre-step user/message never pollutes question or Output Citation truth
+  const rawQuestion = '给这个微应用加个阈值滑块';
+  const jsonlWithHint = [
+    JSON.stringify({ type: 'session', seq: 0, data: { id: 'sess-ui-1', cwd: '/tmp/ws' } }),
+    JSON.stringify({ type: 'turn/start', seq: 1, data: { turn: 1 } }),
+    JSON.stringify({
+      type: 'user/message',
+      seq: 2,
+      data: {
+        id: 'u-ui-1',
+        source: { kind: 'user', rpcId: 'rpc-ui-1' },
+        content: [{ type: 'text', text: rawQuestion }],
+      },
+    }),
+    JSON.stringify({
+      type: 'user/message',
+      seq: 3,
+      data: {
+        id: 'hint-ui-1',
+        source: { kind: 'phytory-turn-ui-hint', form: 'advisory' },
+        content: [{
+          type: 'text',
+          text: '<turn_ui_hint modality="artifact" placement="stage" target="edit:artifact-flow-sim" artifactId="flow-sim">\nAdvisory hint\n</turn_ui_hint>',
+        }],
+      },
+    }),
+    JSON.stringify({
+      type: 'assistant/message',
+      seq: 4,
+      data: {
+        message: {
+          id: 'a-ui-1',
+          role: 'assistant',
+          content: [{ type: 'text', text: '已通过增量 edit 更新阈值滑块。' }],
+        },
+      },
+    }),
+    JSON.stringify({ type: 'turn/end', seq: 5, data: { turn: 1 } }),
+  ].join('\n');
+
+  const parsed = parseSessionJsonl(jsonlWithHint);
+  assert.equal(parsed.turns.length, 1);
+  assert.equal(parsed.turns[0]?.question, rawQuestion);
+  assert.equal(parsed.turns[0]?.question.includes('<turn_ui_hint'), false);
+  assert.equal(parsed.turns[0]?.response.includes('<turn_ui_hint'), false);
+});

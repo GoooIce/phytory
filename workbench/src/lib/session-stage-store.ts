@@ -143,9 +143,11 @@ export {
   buildStageContextPrefix,
   buildStageContextSnapshot,
   composeSessionTurnPrompt,
+  extractGenerativeViewsFromMarkdown,
   hasActiveStageContextMetadata,
   parseStageContextBlock,
   splitUserCitedPrefix,
+  summarizeActiveStageViewsForRouting,
 } from './session-stage/stage-context.ts';
 
 export interface CreateSessionStageStoreOptions {

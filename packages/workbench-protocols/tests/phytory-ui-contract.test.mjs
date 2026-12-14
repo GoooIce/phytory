@@ -382,3 +382,25 @@ test('WorkspaceData read-only bindings, scientific exploration blocks (SpecChart
   assert.equal(badFence.viewId, null);
   assert.equal(badFence.title, null);
 });
+
+test('compilePhytoryUiPromptSlice documents dual-track Route B phytory-artifact micro-apps, single-layer host chrome, incremental file edit diffs, and advisory <turn_ui_hint> override authority', () => {
+  const prompt = compilePhytoryUiPromptSlice();
+
+  // Route B file-backed offline Generative Micro-App Artifact guidance
+  assert.match(prompt, /```phytory-artifact/);
+  assert.match(prompt, /\.phytory\/artifacts\//);
+  assert.match(prompt, /\/workspace-assets\/__runtime__\/phytory-artifact-bridge\.js/);
+  assert.match(prompt, /--wb-/);
+  assert.match(prompt, /\/workspace-assets\//);
+  assert.match(prompt, /no external CDN|zero external CDN|connect-src 'none'/i);
+  assert.match(prompt, /duplicate outer action bar|single-layer host/i);
+  assert.match(prompt, /edit/i);
+  assert.match(prompt, /10[–-]20 lines|incremental/i);
+
+  // Advisory <turn_ui_hint> override rule
+  assert.match(prompt, /<turn_ui_hint>/);
+  assert.match(prompt, /advisory/i);
+  assert.match(prompt, /override/i);
+  assert.doesNotMatch(prompt, /\{\{[^}]+\}\}/);
+  assert.doesNotMatch(prompt, /CopilotKit|OpenUI|A2UI/i);
+});

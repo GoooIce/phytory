@@ -1,3 +1,5 @@
+import type { TurnUiRoutingDecision } from './turn-ui-routing-contract.mjs';
+
 export type DynamicSkillMountPhase =
   | 'idle'
   | 'deciding'
@@ -40,6 +42,7 @@ export interface DynamicSkillMountResult {
   readonly reasonCode: string;
   readonly driver: DynamicSkillDriver;
   readonly injectionToken?: string;
+  readonly turnUiHint?: TurnUiRoutingDecision;
 }
 
 export interface DynamicSkillAuditEntry {

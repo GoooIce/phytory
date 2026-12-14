@@ -2759,3 +2759,116 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
     clearDomainExtensions();
   }
 });
+
+test('ADR-0034 Clause 4 Canvas Mode: follow-up Thought Node forwards parent generative views & workspace activeStageViews to host.mountDynamicDomainSkills without mutating node question', async () => {
+  const projectId = 'proj-canvas-turn-ui-routing';
+  const parentResponse = [
+    '已生成流场剖切微应用：',
+    '```phytory-artifact',
+    '{"artifactId":"flow-sim","viewId":"artifact-flow-sim","title":"二维流场仿真","entry":"index.html"}',
+    '```',
+  ].join('\n');
+  const graph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-art',
+        data: {
+          kind: 'thought',
+          question: '构建流场剖切微应用',
+          response: parentResponse,
+          dshSessionId: 'sess-parent-art',
+          dshPreset: 'standard',
+          dshTurnState: 'completed',
+        },
+      },
+      {
+        id: 'child-edit',
+        data: {
+          kind: 'thought',
+          question: '',
+          dshPreset: 'standard',
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'e-parent-child',
+        source: 'parent-art',
+        target: 'child-edit',
+        data: { kind: 'thought', passMode: 'output-citation' },
+      },
+    ],
+  })!;
+
+  const followupText = '给刚才这个流场仿真微应用加个阈值滑块';
+  const completedChildLog = [
+    { type: 'session', id: 'sess-child-edit-1', cwd: '/repo' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u-child-1', source: { kind: 'user', rpcId: 'rpc-child-edit-1' }, content: followupText } },
+    { type: 'assistant/message', seq: 3, data: { message: { id: 'a-child-1', content: '已通过增量 edit 更新阈值滑块。' } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((l) => JSON.stringify(l)).join('\n');
+
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-canvas-ui', files: {} }] },
+    graph: {
+      projectId,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      phytoryWorkspaceId: 'ws-canvas-ui',
+    },
+    host: {
+      onCreateSession: async () => 'sess-child-edit-1',
+      onForkSession: async () => 'sess-child-edit-1',
+      resolveRpcId: () => 'rpc-child-edit-1',
+      sessionLogs: {
+        'sess-parent-art': completedChildLog,
+        'sess-child-edit-1': completedChildLog,
+      },
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'none',
+        routeKind: 'two_stage',
+        agentPreset: req.agentPreset,
+        mountedSkills: [],
+        decisionDurationMs: 11,
+        reasonCode: 'no_ready_dynamic_skills',
+        driver: 'local',
+        turnUiHint: {
+          modality: 'artifact',
+          placement: 'stage',
+          target: {
+            mode: 'edit',
+            viewId: 'artifact-flow-sim',
+            artifactId: 'flow-sim',
+          },
+          reasonCode: 'ok',
+        },
+      }),
+    },
+  });
+
+  await sendDshTurn('child-edit', followupText, {
+    preset: 'standard',
+    sourceNodeIds: ['parent-art'],
+    ports: env.ports,
+  });
+
+  assert.equal(env.host.mountSkillCalls.length, 1);
+  const mountCall = env.host.mountSkillCalls[0]!;
+  assert.equal(mountCall.focusedStageViewId, 'artifact-flow-sim');
+  assert.deepEqual(mountCall.activeStageViews, [
+    {
+      viewId: 'artifact-flow-sim',
+      artifactId: 'flow-sim',
+      title: '二维流场仿真',
+      surface: 'artifact',
+      focused: true,
+    },
+  ]);
+
+  const settledChild = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === 'child-edit')!;
+  assert.equal(settledChild.data.question, followupText);
+  assert.equal(settledChild.data.question.includes('<turn_ui_hint'), false);
+  await cancelDshTurn('child-edit', { ports: env.ports });
+});

@@ -37,6 +37,7 @@ import {
   openDshSession,
   readSessionEventsSince,
   readSessionLog,
+  type ActiveStageViewInput,
   type CanvasHostObserver,
   type CanvasHostSnapshot,
   type DshPresetOption,
@@ -1365,6 +1366,8 @@ export interface RunDynamicSkillMountOptions {
   sessionId?: string | null;
   workspaceId?: string | null;
   workspaceSignals?: readonly string[];
+  activeStageViews?: readonly ActiveStageViewInput[];
+  focusedStageViewId?: string | null;
   knownSkills?: readonly DshSkillOption[];
   /** Prior mount state/record preserved if host mounting fails open (e.g. Canvas `resumeSessionId`). */
   preserveOnFailOpen?: DomainModeTurnMountState | DynamicSkillMountRecord | null;
@@ -1507,6 +1510,8 @@ export async function runDynamicSkillMountForTurn(
       ...(sessionId ? { sessionId } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
+      ...(options.activeStageViews?.length ? { activeStageViews: options.activeStageViews } : {}),
+      ...(options.focusedStageViewId ? { focusedStageViewId: options.focusedStageViewId } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     },
     preMount.turn.routeKind,
@@ -1899,6 +1904,8 @@ export interface RunSessionModeTurnInput {
   workspaceId?: string | null;
   cwd?: string | null;
   workspaceSignals?: readonly string[];
+  activeStageViews?: readonly ActiveStageViewInput[];
+  focusedStageViewId?: string | null;
   knownSkills?: readonly DshSkillOption[];
   initialEvents?: ReadonlyArray<Record<string, unknown>>;
   initialSeq?: number;
@@ -2025,6 +2032,8 @@ export async function runSessionModeTurn(
       sessionId: targetSid,
       workspaceId: input.workspaceId,
       workspaceSignals: input.workspaceSignals,
+      activeStageViews: input.activeStageViews,
+      focusedStageViewId: input.focusedStageViewId,
       knownSkills: input.knownSkills,
       signal: abortController.signal,
       host,

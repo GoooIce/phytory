@@ -24,6 +24,13 @@ import {
   type DynamicSkillRouteKind,
   type MountedSkillSummary,
 } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
+import {
+  normalizeActiveStageViews,
+  normalizeTurnUiRoutingDecision,
+  type ActiveStageViewInput,
+  type ActiveStageViewSummary,
+  type TurnUiRoutingDecision,
+} from '../../../packages/workbench-protocols/src/turn-ui-routing-contract.mjs';
 import type { ResearchQuestion, ResearchQuestionAnswer } from './canvas-execution-state.ts';
 import { getDomainApiBase } from './domain-extensions.ts';
 import {
@@ -1827,12 +1834,15 @@ export async function startResearchLabDraft(prompt: string): Promise<boolean> {
 }
 
 export type {
+  ActiveStageViewInput,
+  ActiveStageViewSummary,
   DynamicSkillAuditEntry,
   DynamicSkillDriver,
   DynamicSkillMountPhase,
   DynamicSkillMountResult,
   DynamicSkillRouteKind,
   MountedSkillSummary,
+  TurnUiRoutingDecision,
 };
 
 export interface DynamicSkillMountRequest {
@@ -1842,6 +1852,8 @@ export interface DynamicSkillMountRequest {
   turnKey?: string;
   workspaceId?: string;
   workspaceSignals?: readonly string[];
+  activeStageViews?: readonly ActiveStageViewInput[];
+  focusedStageViewId?: string | null;
   signal?: AbortSignal;
 }
 
@@ -1905,6 +1917,14 @@ export async function mountDynamicDomainSkills(
     : DYNAMIC_SKILL_TOTAL_TIMEOUT_MS + 1000;
   const signal = makeTimeoutSignal(clientTimeoutMs, request.signal);
 
+  const normalizedStageViews = normalizeActiveStageViews(request.activeStageViews, {
+    focusedStageViewId: request.focusedStageViewId,
+  });
+  const focusedStageViewId = normalizedStageViews.find((v) => v.focused)?.viewId
+    ?? (typeof request.focusedStageViewId === 'string' && request.focusedStageViewId.trim()
+      ? request.focusedStageViewId.trim()
+      : null);
+
   try {
     const response = await fetchFn(endpoint, {
       method: 'POST',
@@ -1917,6 +1937,8 @@ export async function mountDynamicDomainSkills(
         ...(request.turnKey ? { turnKey: request.turnKey } : {}),
         ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}),
         ...(Array.isArray(request.workspaceSignals) ? { workspaceSignals: [...request.workspaceSignals] } : {}),
+        ...(normalizedStageViews.length > 0 ? { activeStageViews: normalizedStageViews } : {}),
+        ...(focusedStageViewId ? { focusedStageViewId } : {}),
       }),
       ...(signal ? { signal } : {}),
     });
@@ -1947,6 +1969,9 @@ export async function mountDynamicDomainSkills(
     const decisionDurationMs = asNumber(rec.decisionDurationMs) ?? Math.max(0, Date.now() - startedAt);
     const reasonCode = asText(rec.reasonCode)?.trim() || 'unknown';
     const injectionToken = asText(rec.injectionToken)?.trim() || undefined;
+    const turnUiHint = rec.turnUiHint !== undefined
+      ? (normalizeTurnUiRoutingDecision(rec.turnUiHint, normalizedStageViews) ?? undefined)
+      : undefined;
 
     return {
       ok: true,
@@ -1958,6 +1983,7 @@ export async function mountDynamicDomainSkills(
       reasonCode,
       driver,
       ...(injectionToken ? { injectionToken } : {}),
+      ...(turnUiHint ? { turnUiHint } : {}),
     };
   } catch (error) {
     const isAbort = error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');

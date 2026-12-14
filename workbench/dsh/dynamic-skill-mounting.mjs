@@ -53,6 +53,18 @@ import {
   sanitizeDynamicSkillAuditEntry,
 } from '../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs'
 import {
+  TURN_UI_HINT_SOURCE_KIND,
+  TURN_UI_ROUTING_MAX_INPUT_BYTES,
+  TURN_UI_ROUTING_TIMEOUT_MS,
+  buildTurnUiDecisionsRequest,
+  buildTurnUiLlmPrompt,
+  buildTurnUiSystemOneRequest,
+  normalizeActiveStageViews,
+  parseTurnUiDecisionResponse,
+  parseTurnUiLlmResponse,
+  renderTurnUiHint,
+} from '../../packages/workbench-protocols/src/turn-ui-routing-contract.mjs'
+import {
   SYMLINK_POLICIES,
   readConfinedFile,
 } from '../../packages/workbench-protocols/src/hardened-local-fs.mjs'
@@ -257,7 +269,7 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
 
   return {
     size: () => entries.size,
-    stage({ presetId, sessionId, turnKey, promptHash, renderedSkills, result }) {
+    stage({ presetId, sessionId, turnKey, promptHash, renderedSkills, renderedTurnUiHint = null, result }) {
       const now = Date.now()
       prune(now)
       const token = randomUUID()
@@ -268,6 +280,7 @@ function createStagingStore({ ttlMs = DEFAULT_STAGING_TTL_MS, maxEntries = DEFAU
         turnKey: turnKey || null,
         promptHash,
         renderedSkills,
+        renderedTurnUiHint: typeof renderedTurnUiHint === 'string' && renderedTurnUiHint ? renderedTurnUiHint : null,
         result,
         createdAt: now,
         expiresAt: now + ttlMs,
@@ -307,6 +320,12 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   const stage1TimeoutMs = toPositiveInt(config.stage1TimeoutMs, DYNAMIC_SKILL_STAGE1_TIMEOUT_MS, 30_000)
   const stage2TimeoutMs = toPositiveInt(config.stage2TimeoutMs, DYNAMIC_SKILL_STAGE2_TIMEOUT_MS, 30_000)
   const totalTimeoutMs = toPositiveInt(config.totalTimeoutMs, DYNAMIC_SKILL_TOTAL_TIMEOUT_MS, 60_000)
+  const turnUiTimeoutMs = toPositiveInt(
+    config.turnUiTimeoutMs,
+    Math.min(TURN_UI_ROUTING_TIMEOUT_MS, stage1TimeoutMs),
+    TURN_UI_ROUTING_TIMEOUT_MS,
+  )
+  const enableTurnUiRouting = config.enableTurnUiRouting !== false
   const maxConcurrent = toPositiveInt(config.maxConcurrent, DEFAULT_MAX_CONCURRENT, 32)
   const maxOutputTokens = toPositiveInt(config.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS, 1024)
   const maxAuditEvents = toPositiveInt(config.maxAuditEvents, DEFAULT_MAX_AUDIT_EVENTS, 2000)
@@ -315,6 +334,9 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
   const renderSkillFn = typeof config.renderSkillContent === 'function'
     ? config.renderSkillContent
     : renderDynamicSkillContent
+  const renderTurnUiHintFn = typeof config.renderTurnUiHint === 'function'
+    ? config.renderTurnUiHint
+    : renderTurnUiHint
   const createUserMessageFn = typeof config.createUserMessage === 'function'
     ? config.createUserMessage
     : defaultCreateUserMessage
@@ -618,6 +640,99 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     return { renderedSkills, mountedSummaries }
   }
 
+  async function isAnyDecisionDriverAvailable({ strategy, customEndpoint }) {
+    if (strategy === 'custom_systemone') {
+      return Boolean(customEndpoint)
+    }
+    const hasProbeApis = typeof decisionClient?.resolveMagpieProfile === 'function'
+      || typeof decisionClient?.isLlmFallbackAvailable === 'function'
+    if (!hasProbeApis) return true
+    if (typeof decisionClient.resolveMagpieProfile === 'function') {
+      try {
+        const profile = await decisionClient.resolveMagpieProfile()
+        if (profile) return true
+      } catch { /* fall through */ }
+    }
+    if (strategy !== 'magpie_only' && typeof decisionClient.isLlmFallbackAvailable === 'function') {
+      try {
+        if (decisionClient.isLlmFallbackAvailable()) return true
+      } catch { /* fall through */ }
+    }
+    return false
+  }
+
+  function buildTurnUiDecisionRequest({
+    prompt,
+    normalizedStageViews,
+    focusedStageViewId,
+    strategy,
+    decisionModel,
+    customEndpoint,
+    fallbackModelOverride,
+    budgetMs,
+  }) {
+    return {
+      strategy,
+      ...(decisionModel ? { decisionModel } : {}),
+      ...(customEndpoint ? { customEndpoint } : {}),
+      ...(fallbackModelOverride ? { fallbackModelOverride } : {}),
+      totalTimeoutMs: budgetMs,
+      callTimeoutMs: budgetMs,
+      maxInputBytes: TURN_UI_ROUTING_MAX_INPUT_BYTES,
+      maxOutputTokens,
+      decisions: {
+        buildRequest: ({ model, maxInputBytes }) => buildTurnUiDecisionsRequest({
+          model,
+          prompt,
+          activeStageViews: normalizedStageViews,
+          focusedStageViewId,
+          maxInputBytes,
+        }),
+        validate: (payload) => parseTurnUiDecisionResponse(payload, normalizedStageViews),
+      },
+      systemone: {
+        buildRequest: ({ model, maxInputBytes }) => buildTurnUiSystemOneRequest({
+          model,
+          prompt,
+          activeStageViews: normalizedStageViews,
+          focusedStageViewId,
+          maxInputBytes,
+        }),
+        validate: (payload) => parseTurnUiDecisionResponse(payload, normalizedStageViews),
+      },
+      llm: {
+        buildPrompt: ({ maxInputBytes }) => buildTurnUiLlmPrompt({
+          prompt,
+          activeStageViews: normalizedStageViews,
+          focusedStageViewId,
+          maxInputBytes,
+        }),
+        validate: (parsedObj) => parseTurnUiLlmResponse(parsedObj, normalizedStageViews),
+      },
+    }
+  }
+
+  function resolveTurnUiOutcome(turnUiRes, normalizedStageViews) {
+    if (!turnUiRes || !turnUiRes.ok || !turnUiRes.value) {
+      return { turnUiHint: null, renderedTurnUiHint: null }
+    }
+    const decision = turnUiRes.value
+    const matchedView = decision.target?.mode === 'edit'
+      ? (normalizedStageViews.find((v) => v.viewId === decision.target.viewId) ?? null)
+      : null
+    let rendered = null
+    try {
+      const text = renderTurnUiHintFn(decision, matchedView)
+      rendered = typeof text === 'string' && text.trim() ? text : null
+    } catch {
+      rendered = null
+    }
+    return {
+      turnUiHint: decision,
+      renderedTurnUiHint: rendered,
+    }
+  }
+
   async function finalizeOutcome({
     agentPreset,
     routeKind,
@@ -626,6 +741,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     reasonCode,
     mountedSkills,
     renderedSkills = [],
+    turnUiHint = null,
+    renderedTurnUiHint = null,
     startedAt,
     forceZeroDuration = false,
     sessionId = null,
@@ -653,6 +770,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       decisionDurationMs,
       reasonCode: safeReason,
       driver,
+      ...(turnUiHint ? { turnUiHint } : {}),
     }
 
     let injectionToken
@@ -663,6 +781,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         turnKey,
         promptHash: hashPrompt(prompt),
         renderedSkills,
+        renderedTurnUiHint,
         result,
       })
     }
@@ -685,6 +804,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
     return {
       result: publicResult,
       renderedSkills,
+      renderedTurnUiHint,
+      turnUiHint,
     }
   }
 
@@ -776,8 +897,86 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       })
     }
 
-    // --- Priority 3: Empty eligible dynamic/research-action skill pool -> 0ms local `none` ---
+    // --- Priority 3: Substantive free-form prompt without configured decision driver -> 0ms fail-open ---
+    const normalizedStageViews = normalizeActiveStageViews(request.activeStageViews, {
+      focusedStageViewId: request.focusedStageViewId,
+    })
+    const focusedStageViewId = normalizedStageViews.find((v) => v.focused)?.viewId ?? null
+    const driverAvailable = await isAnyDecisionDriverAvailable({ strategy, customEndpoint })
+
+    if (!driverAvailable) {
+      if (routableSkills.length === 0) {
+        return finalizeOutcome({
+          agentPreset: rawPreset,
+          routeKind: 'two_stage',
+          phase: 'none',
+          driver: 'local',
+          reasonCode: 'no_ready_dynamic_skills',
+          mountedSkills: [],
+          startedAt,
+          forceZeroDuration: true,
+          sessionId,
+          turnKey,
+          prompt,
+          stage,
+          recordAudit,
+        })
+      }
+      return finalizeOutcome({
+        agentPreset: rawPreset,
+        routeKind: 'two_stage',
+        phase: 'fail_open',
+        driver: 'fallback',
+        reasonCode: strategy === 'magpie_only' ? 'magpie_not_configured' : 'llm_unavailable',
+        mountedSkills: [],
+        startedAt,
+        forceZeroDuration: true,
+        sessionId,
+        turnKey,
+        prompt,
+        stage,
+        recordAudit,
+      })
+    }
+
+    // --- Priority 3b: Empty eligible dynamic skill pool -> run <= 2,500ms fail-open System One UI Router ---
     if (routableSkills.length === 0) {
+      let turnUiHint = null
+      let renderedTurnUiHint = null
+      if (enableTurnUiRouting) {
+        const uiBudget = createDecisionBudget(
+          Math.min(turnUiTimeoutMs, totalTimeoutMs, TURN_UI_ROUTING_TIMEOUT_MS),
+          parentSignal,
+        )
+        try {
+          const uiRem = uiBudget.remainingMs()
+          if (uiRem > 0 && !uiBudget.signal.aborted) {
+            const uiReq = buildTurnUiDecisionRequest({
+              prompt,
+              normalizedStageViews,
+              focusedStageViewId,
+              strategy,
+              decisionModel,
+              customEndpoint,
+              fallbackModelOverride,
+              budgetMs: uiRem,
+            })
+            const uiRes = await decisionClient.decide({
+              ...uiReq,
+              signal: uiBudget.signal,
+            })
+            const resolvedUi = resolveTurnUiOutcome(uiRes, normalizedStageViews)
+            turnUiHint = resolvedUi.turnUiHint
+            renderedTurnUiHint = resolvedUi.renderedTurnUiHint
+          }
+        } catch {
+          turnUiHint = null
+          renderedTurnUiHint = null
+        } finally {
+          uiBudget.dispose()
+        }
+      }
+
       return finalizeOutcome({
         agentPreset: rawPreset,
         routeKind: 'two_stage',
@@ -785,6 +984,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         driver: 'local',
         reasonCode: 'no_ready_dynamic_skills',
         mountedSkills: [],
+        turnUiHint,
+        renderedTurnUiHint,
         startedAt,
         forceZeroDuration: true,
         sessionId,
@@ -797,8 +998,10 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
 
     const routableSkillMap = new Map(routableSkills.map((s) => [s.name, s]))
 
-    // --- Priority 4: Free-form Natural Language Prompt (Two-Stage Parallel Batching) ---
+    // --- Priority 4: Free-form Natural Language Prompt (Parallel Stage-1 + System One Turn UI Routing) ---
     const totalBudget = createDecisionBudget(totalTimeoutMs, parentSignal)
+    let turnUiHint = null
+    let renderedTurnUiHint = null
     try {
       const batches = partitionSkillCatalogIntoBatches(routableSkills, stage1BatchSize)
       const stage1BudgetMs = Math.min(stage1TimeoutMs, totalBudget.remainingMs())
@@ -863,18 +1066,41 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         }
       })
 
-      const stage1BatchRes = await decisionClient.decideBatch(stage1Requests, {
+      const uiBudgetMs = Math.min(turnUiTimeoutMs, stage1BudgetMs, TURN_UI_ROUTING_TIMEOUT_MS)
+      const turnUiReq = enableTurnUiRouting && uiBudgetMs > 0
+        ? buildTurnUiDecisionRequest({
+            prompt,
+            normalizedStageViews,
+            focusedStageViewId,
+            strategy,
+            decisionModel,
+            customEndpoint,
+            fallbackModelOverride,
+            budgetMs: uiBudgetMs,
+          })
+        : null
+      const combinedRequests = turnUiReq ? [...stage1Requests, turnUiReq] : stage1Requests
+
+      const combinedBatchRes = await decisionClient.decideBatch(combinedRequests, {
         totalTimeoutMs: stage1BudgetMs,
         callTimeoutMs: stage1BudgetMs,
-        concurrency: Math.min(batches.length, maxConcurrent),
+        concurrency: Math.min(combinedRequests.length, maxConcurrent),
         signal: totalBudget.signal,
         warmDiscovery: true,
       })
 
-      if (stage1BatchRes.succeededCount === 0) {
-        const firstReason = stage1BatchRes.timedOut || totalBudget.isTimedOut()
+      const stage1Results = combinedBatchRes.results.slice(0, stage1Requests.length)
+      const stage1SucceededCount = stage1Results.filter((r) => r && r.ok).length
+      if (turnUiReq) {
+        const resolvedUi = resolveTurnUiOutcome(combinedBatchRes.results[stage1Requests.length], normalizedStageViews)
+        turnUiHint = resolvedUi.turnUiHint
+        renderedTurnUiHint = resolvedUi.renderedTurnUiHint
+      }
+
+      if (stage1SucceededCount === 0) {
+        const firstReason = combinedBatchRes.timedOut || totalBudget.isTimedOut()
           ? 'timeout'
-          : (stage1BatchRes.results.find((r) => r && r.reason_code)?.reason_code ?? 'stage1_failed')
+          : (stage1Results.find((r) => r && r.reason_code)?.reason_code ?? 'stage1_failed')
         return finalizeOutcome({
           agentPreset: rawPreset,
           routeKind: 'two_stage',
@@ -882,6 +1108,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: 'fallback',
           reasonCode: firstReason,
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -891,8 +1119,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         })
       }
 
-      const stage1Driver = stage1BatchRes.results.find((r) => r.ok)?.driver ?? 'decisions'
-      const candidateLists = stage1BatchRes.results.map((res) => (
+      const stage1Driver = stage1Results.find((r) => r.ok)?.driver ?? 'decisions'
+      const candidateLists = stage1Results.map((res) => (
         res.ok && Array.isArray(res.value?.candidates) ? res.value.candidates : []
       ))
       const topCandidates = aggregateStage1Candidates(candidateLists, stage1TopK)
@@ -908,6 +1136,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: stage1Driver,
           reasonCode: 'stage1_no_match',
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -926,6 +1156,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: 'fallback',
           reasonCode: 'timeout',
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -985,6 +1217,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: 'fallback',
           reasonCode: failReason,
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -1004,6 +1238,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: hadHallucination ? 'fallback' : stage2Res.driver,
           reasonCode: hadHallucination ? 'hallucinated_skill_filtered' : 'no_relevant_skill',
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -1026,6 +1262,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
           driver: 'fallback',
           reasonCode: 'skill_content_unreadable',
           mountedSkills: [],
+          turnUiHint,
+          renderedTurnUiHint,
           startedAt,
           sessionId,
           turnKey,
@@ -1043,6 +1281,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         reasonCode: 'ok',
         mountedSkills: mountedSummaries,
         renderedSkills,
+        turnUiHint,
+        renderedTurnUiHint,
         startedAt,
         sessionId,
         turnKey,
@@ -1058,6 +1298,8 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         driver: 'fallback',
         reasonCode: totalBudget.isTimedOut() ? 'timeout' : 'internal_error',
         mountedSkills: [],
+        turnUiHint,
+        renderedTurnUiHint,
         startedAt,
         sessionId,
         turnKey,
@@ -1116,6 +1358,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
       const effectivePresetId = fixedPresetId ?? resolveAgentPreset(ctx, agent) ?? 'standard'
 
       let renderedSkills = []
+      let renderedTurnUiHint = null
 
       try {
         const staged = stagingStore.consume({
@@ -1126,6 +1369,9 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         })
         if (staged) {
           renderedSkills = Array.isArray(staged.renderedSkills) ? staged.renderedSkills : []
+          renderedTurnUiHint = typeof staged.renderedTurnUiHint === 'string' && staged.renderedTurnUiHint
+            ? staged.renderedTurnUiHint
+            : null
         } else {
           let cwd = null
           const workingDir = safeService(ctx, 'workingDirectory')
@@ -1150,6 +1396,7 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
             { stage: false, recordAudit: true },
           )
           renderedSkills = outcome.renderedSkills
+          renderedTurnUiHint = outcome.renderedTurnUiHint ?? null
         }
       } catch {
         // Strict fail-open: never block step execution on dynamic mounting errors.
@@ -1161,6 +1408,9 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
         existingMessages
           .filter((msg) => msg?.source?.kind === 'skill-invocation' && typeof msg?.source?.name === 'string')
           .map((msg) => msg.source.name),
+      )
+      const alreadyHasTurnUiHint = existingMessages.some(
+        (msg) => msg?.source?.kind === TURN_UI_HINT_SOURCE_KIND,
       )
 
       const injections = []
@@ -1174,6 +1424,15 @@ export function createDynamicSkillMountingService(ctx, config = {}) {
             kind: 'skill-invocation',
             name: item.name,
             form: 'instructions',
+          },
+        }))
+      }
+      if (renderedTurnUiHint && !alreadyHasTurnUiHint) {
+        injections.push(createUserMessageFn({
+          content: [{ type: 'text', text: renderedTurnUiHint }],
+          source: {
+            kind: TURN_UI_HINT_SOURCE_KIND,
+            form: 'advisory',
           },
         }))
       }
@@ -1220,6 +1479,12 @@ function validateMountPayload(body) {
   if (body.workspaceSignals !== undefined && !Array.isArray(body.workspaceSignals)) {
     fail(400, 'workspaceSignals must be an array of strings')
   }
+  if (body.activeStageViews !== undefined && body.activeStageViews !== null && !Array.isArray(body.activeStageViews)) {
+    fail(400, 'activeStageViews must be an array')
+  }
+  if (body.focusedStageViewId !== undefined && body.focusedStageViewId !== null && typeof body.focusedStageViewId !== 'string') {
+    fail(400, 'focusedStageViewId must be a string')
+  }
   return {
     agentPreset: typeof body.agentPreset === 'string' && body.agentPreset.trim() ? body.agentPreset.trim() : 'standard',
     prompt: typeof body.prompt === 'string' ? body.prompt : '',
@@ -1227,6 +1492,10 @@ function validateMountPayload(body) {
     ...(typeof body.turnKey === 'string' && body.turnKey.trim() ? { turnKey: body.turnKey.trim() } : {}),
     ...(typeof body.workspaceId === 'string' && body.workspaceId.trim() ? { workspaceId: body.workspaceId.trim() } : {}),
     ...(Array.isArray(body.workspaceSignals) ? { workspaceSignals: body.workspaceSignals } : {}),
+    ...(Array.isArray(body.activeStageViews) ? { activeStageViews: body.activeStageViews } : {}),
+    ...(typeof body.focusedStageViewId === 'string' && body.focusedStageViewId.trim()
+      ? { focusedStageViewId: body.focusedStageViewId.trim() }
+      : {}),
     ...(typeof body.strategy === 'string' ? { strategy: body.strategy } : {}),
     ...(typeof body.decisionModel === 'string' ? { decisionModel: body.decisionModel } : {}),
     ...(typeof body.customEndpoint === 'string' ? { customEndpoint: body.customEndpoint } : {}),

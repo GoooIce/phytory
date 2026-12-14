@@ -43,12 +43,15 @@ import {
 } from './session-draft-store.ts';
 import { sessionLabel } from './session-label.ts';
 import {
+  extractGenerativeViewsFromMarkdown,
   extractStageEventsFromSessionLog,
   stageWorkspaceKey,
+  summarizeActiveStageViewsForRouting,
   useSessionStageStore,
   type ExtractedSessionStageEvent,
   type SessionStageStoreApi,
 } from './session-stage-store.ts';
+import type { ActiveStageViewInput } from './host-bridge.ts';
 import type { ParsedSession } from './session-turns.ts';
 import type { WorkbenchLocale } from './settings.ts';
 import { extractToolReadReceiptFromLog, type TurnToolReadReceipt } from './tool-read-receipt.ts';
@@ -111,6 +114,8 @@ export interface SendSessionTurnInput {
   reasoningEffort?: string | null;
   cwd?: string | null;
   workspaceSignals?: readonly string[];
+  activeStageViews?: readonly ActiveStageViewInput[];
+  focusedStageViewId?: string | null;
   knownSkills?: readonly DshSkillOption[];
   restoreDraftOnError?: string;
   pollDelayMs?: (elapsedMs: number) => number;
@@ -780,6 +785,21 @@ export function createSessionTurnRegistry(
 
       try {
         const host = getHost();
+        const turnMarkdownViews: ActiveStageViewInput[] = [];
+        const priorTurns = existingSnap?.sessionData.parsed.turns ?? [];
+        for (let i = priorTurns.length - 1; i >= 0 && turnMarkdownViews.length < 16; i -= 1) {
+          const resp = priorTurns[i]?.response;
+          if (resp) {
+            turnMarkdownViews.push(...extractGenerativeViewsFromMarkdown(resp));
+          }
+        }
+        const stageRoutingSummary = summarizeActiveStageViewsForRouting(
+          getStageStore().getState().getWorkspaceSlice(originWorkspaceId),
+          [...(input.activeStageViews ?? []), ...turnMarkdownViews],
+        );
+        const effectiveActiveStageViews = stageRoutingSummary.activeStageViews;
+        const effectiveFocusedStageViewId = input.focusedStageViewId ?? stageRoutingSummary.focusedStageViewId;
+
         const turnResult = await runSessionModeTurn({
           sessionId: initialSessionId,
           turnsCount: expectedTurnIndex,
@@ -792,6 +812,8 @@ export function createSessionTurnRegistry(
           workspaceId: originWorkspaceId,
           cwd: input.cwd,
           workspaceSignals: input.workspaceSignals,
+          activeStageViews: effectiveActiveStageViews,
+          focusedStageViewId: effectiveFocusedStageViewId,
           knownSkills: input.knownSkills,
           initialEvents,
           initialSeq,

@@ -257,7 +257,36 @@ test('Priorities 1/2/3: greetings/acks, explicit /<name>, methodology passthroug
   assert.equal(methodologySlash.reasonCode, 'explicit_slash_passthrough')
   assert.deepEqual(methodologySlash.mountedSkills, [])
 
-  // Priority 3: service with only user-only / zero routable skills returns phase: 'none' in 0ms with zero HTTP calls
+  // Priorities 1 & 2 (greetings/acks, explicit /<name>, methodology passthrough) must make ZERO external HTTP calls
+  assert.equal(mock.requests.length, 0, 'Priorities 1/2 must make ZERO external HTTP calls')
+
+  // Priority 3: service with zero routable dynamic skills returns phase: 'none' & 0ms skill decisionDurationMs
+  // (making zero skill-recall calls while failing open cleanly if Turn UI Routing is attempted against an erroring gateway,
+  // and making ZERO HTTP calls when no decision driver is configured)
+  const emptyNoDriverService = createDynamicSkillMountingService(
+    createMockCtx({}),
+    {
+      dynamicSkills: [
+        {
+          name: 'only-manual-skill',
+          role: 'research-action',
+          description: 'Manual only',
+          invocationPolicy: 'user-only',
+          disableModelInvocation: true,
+        },
+      ],
+      auditFile: join(root, 'audit', 'empty-nodriver.jsonl'),
+    },
+  )
+  const emptyNoDriverRes = await emptyNoDriverService.mountForTurn({
+    agentPreset: 'standard',
+    prompt: 'Analyze cohort variance across experimental strata',
+  })
+  assert.equal(emptyNoDriverRes.phase, 'none')
+  assert.equal(emptyNoDriverRes.driver, 'local')
+  assert.equal(emptyNoDriverRes.decisionDurationMs, 0)
+  assert.equal(mock.requests.length, 0, 'Zero-driver empty pool must make ZERO external HTTP calls')
+
   const emptyPoolService = createDynamicSkillMountingService(
     createMockCtx({ magpieBaseUrl: mock.baseOrigin, apiKey: 'sk-secret' }),
     {
@@ -283,8 +312,6 @@ test('Priorities 1/2/3: greetings/acks, explicit /<name>, methodology passthroug
   assert.equal(emptyRes.reasonCode, 'no_ready_dynamic_skills')
   assert.equal(emptyRes.decisionDurationMs, 0)
   assert.deepEqual(emptyRes.mountedSkills, [])
-
-  assert.equal(mock.requests.length, 0, 'Priorities 1/2/3 must make ZERO external HTTP calls')
 })
 
 test('584-skill catalog runs 5 parallel Stage-1 batches in 1 RTT under standard preset, refines Top-5 in Stage-2 -> 1..3 mounted skills & 0o600 redacted JSONL audit', async (t) => {
@@ -633,6 +660,9 @@ test('Free-form no-match, timeout fail-open, HTTP 429/500, invalid JSON, halluci
     if (parsed.task === 'phytory_dynamic_skill_stage1_recall') {
       return JSON.stringify({ candidates: [{ name: 'neutral-skill-002', score: 0.93 }] })
     }
+    if (parsed.task === 'phytory_turn_ui_routing') {
+      return JSON.stringify({ modality: 'phytory_ui', placement: 'stage', target: 'new', reasonCode: 'ok' })
+    }
     return JSON.stringify({ shouldMount: true, skills: ['neutral-skill-002'] })
   })
   const llmService = createDynamicSkillMountingService(
@@ -647,7 +677,8 @@ test('Free-form no-match, timeout fail-open, HTTP 429/500, invalid JSON, halluci
   assert.equal(llmRes.driver, 'llm')
   assert.equal(llmRes.agentPreset, 'cordis')
   assert.deepEqual(llmRes.mountedSkills.map((s) => s.id), ['neutral-skill-002'])
-  assert.equal(llmCallCount, 2)
+  assert.equal(llmRes.turnUiHint?.modality, 'phytory_ui')
+  assert.equal(llmCallCount, 3)
 })
 
 test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce origin fence, redact paths, and support one-shot staging across Canvas and brand-new Session turns without double-deciding', async (t) => {
@@ -673,6 +704,15 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
         answers: [
           { name: 'has_relevant_skill', probability: 0.9 },
           { name: 'candidate_1', choice: 'neutral-skill-001', probability: 0.9 },
+        ],
+      }))
+      return
+    }
+    if (parsedInput.task === 'phytory_turn_ui_routing') {
+      res.end(JSON.stringify({
+        answers: [
+          { name: 'modality', choice: 'prose' },
+          { name: 'placement', choice: 'inline' },
         ],
       }))
       return
@@ -772,7 +812,7 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
   assert.equal(rawResp.includes(skillsRoot), false)
   assert.equal(rawResp.includes(realRoot), false)
   assert.equal(rawResp.includes(originalPrompt), false)
-  assert.equal(decisionCalls, 2, 'Stage-1 + Stage-2 ran once')
+  assert.equal(decisionCalls, 3, 'Parallel (Stage-1 + Turn-UI) + Stage-2 ran once')
 
   const preStepHandler = service.createPreStepHandler()
   const originalUserMsg = Object.freeze({
@@ -793,17 +833,19 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
     async () => ({ kind: 'enter', messages: [originalUserMsg] }),
   )
 
-  assert.equal(decisionCalls, 2, 'staged turn must NOT double-decide in agent/pre-step')
+  assert.equal(decisionCalls, 3, 'staged turn must NOT double-decide in agent/pre-step')
   assert.equal(preStepOut.kind, 'enter')
   assert.equal(preStepOut.messages[0], originalUserMsg)
   assert.equal(preStepOut.messages[0].content[0].text, originalPrompt)
 
   const injected = preStepOut.messages.slice(1)
-  assert.equal(injected.length, 1)
+  assert.equal(injected.length, 2)
   assert.equal(injected[0].source.kind, 'skill-invocation')
   assert.equal(injected[0].source.name, 'neutral-skill-001')
   assert.ok(injected[0].content[0].text.includes('<skill_content name="neutral-skill-001">'))
   assert.ok(injected[0].content[0].text.includes(join(realRoot, '.dsh', 'skills', 'neutral-skill-001')))
+  assert.equal(injected[1].source.kind, 'phytory-turn-ui-hint')
+  assert.match(injected[1].content[0].text, /<turn_ui_hint /)
 
   // Step 2 (tool-use continuation with NO user message) must NOT inject or call decision engine
   const step2Out = await preStepHandler(
@@ -817,7 +859,7 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
     async () => ({ kind: 'enter', messages: [] }),
   )
   assert.deepEqual(step2Out.messages, [])
-  assert.equal(decisionCalls, 2)
+  assert.equal(decisionCalls, 3)
 
   // 2) Brand-new Session turn: POST /mount BEFORE sessionId exists (no sessionId, no turnKey)
   const sessionPrompt = 'Run brand-new session structured synthesis on beta cohort'
@@ -830,7 +872,7 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
   })
   assert.equal(sessionMountRes.status, 200)
   assert.equal(sessionMountRes.json.phase, 'mounted')
-  assert.equal(decisionCalls, 4)
+  assert.equal(decisionCalls, 6)
 
   const sessionUserMsg = Object.freeze({
     id: 'u-session-1',
@@ -846,9 +888,10 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
     },
     async () => ({ kind: 'enter', messages: [sessionUserMsg] }),
   )
-  assert.equal(decisionCalls, 4, 'Brand-new Session turn must consume staged entry with ZERO re-deciding')
-  assert.equal(sessionPreStep.messages.length, 2)
+  assert.equal(decisionCalls, 6, 'Brand-new Session turn must consume staged entry with ZERO re-deciding')
+  assert.equal(sessionPreStep.messages.length, 3)
   assert.equal(sessionPreStep.messages[1].source.name, 'neutral-skill-001')
+  assert.equal(sessionPreStep.messages[2].source.kind, 'phytory-turn-ui-hint')
   assert.equal(service.stagedCount(), 0)
 
   // 3) Direct headless Turn (WITHOUT calling POST /mount first) still mounts dynamically on the fly
@@ -869,9 +912,10 @@ test('HTTP routes POST /thoughtdag/api/domain-skills/mount & GET /audit enforce 
     },
     async () => ({ kind: 'enter', messages: [turn3UserMsg] }),
   )
-  assert.equal(decisionCalls, 6, 'headless turn runs Stage-1 + Stage-2 directly')
-  assert.equal(turn3Out.messages.length, 2)
+  assert.equal(decisionCalls, 9, 'headless turn runs parallel (Stage-1 + Turn-UI) + Stage-2 directly')
+  assert.equal(turn3Out.messages.length, 3)
   assert.equal(turn3Out.messages[1].source.name, 'neutral-skill-001')
+  assert.equal(turn3Out.messages[2].source.kind, 'phytory-turn-ui-hint')
 
   const auditFetchResp = await fetchHandler(makeFetchReq('GET', `${DYNAMIC_SKILL_AUDIT_PATH}?limit=10`))
   assert.equal(auditFetchResp.status, 200)
