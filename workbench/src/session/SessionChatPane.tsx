@@ -11,6 +11,12 @@ import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView, type MarkdownGenerativeUiOptions } from '../canvas/materials/SafeMarkdownView.tsx';
 import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { buildComposedReportArtifactCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import {
+  buildReportStageCardFromArtifact,
+  emitGenerativeArtifactToStage,
+  extractArtifactTouchPathsFromSessionEvents,
+  syncTurnArtifactTouchesToStage,
+} from '../lib/generative-artifacts-client.ts';
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
@@ -717,6 +723,30 @@ export function SessionChatPane({
   };
 
   const effectiveSessionId = sessionId ?? parsedSession.sessionId ?? null;
+  const processedArtifactEventCountRef = useRef<{ key: string; count: number }>({ key: '', count: 0 });
+
+  useEffect(() => {
+    if (sending) return;
+    const rawEvents = sessionData.rawEvents;
+    const scopeKey = `${workspaceId ?? ''}::${effectiveSessionId ?? ''}`;
+    const prev = processedArtifactEventCountRef.current;
+    const startIdx = prev.key === scopeKey && prev.count <= rawEvents.length ? prev.count : 0;
+    if (startIdx >= rawEvents.length) {
+      processedArtifactEventCountRef.current = { key: scopeKey, count: rawEvents.length };
+      return;
+    }
+    const deltaEvents = rawEvents.slice(startIdx);
+    processedArtifactEventCountRef.current = { key: scopeKey, count: rawEvents.length };
+    const candidatePaths = extractArtifactTouchPathsFromSessionEvents(deltaEvents);
+    if (candidatePaths.length > 0) {
+      syncTurnArtifactTouchesToStage({
+        workspaceId,
+        sessionId: effectiveSessionId,
+        paths: candidatePaths,
+        stageStore: useSessionStageStore,
+      });
+    }
+  }, [sending, sessionData.rawEvents, workspaceId, effectiveSessionId]);
 
   const canDispatchChatIntent = useCallback(
     (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) =>
@@ -1054,8 +1084,53 @@ export function SessionChatPane({
                           mode: 'interactive',
                           isStreaming: false,
                           readOnly: writeBlocked,
+                          workspaceId,
+                          sessionId: effectiveSessionId,
                           canDispatchIntent: canDispatchChatIntent,
                           onIntent: handleChatGenerativeIntent,
+                          onPinArtifactToStage: ({ descriptor }) => {
+                            const res = emitGenerativeArtifactToStage({
+                              workspaceId,
+                              sessionId: effectiveSessionId,
+                              descriptor,
+                              stageStore: useSessionStageStore,
+                              pin: true,
+                              focus: true,
+                            });
+                            if (res.applied && res.reportId) {
+                              focusReport(workspaceId, res.reportId);
+                              notify(
+                                'success',
+                                isEn ? 'Pinned micro-app artifact to Report Stage.' : '已将生成式微应用固定到工作区报表台。',
+                              );
+                            } else {
+                              notify(
+                                'error',
+                                res.fallbackNotice || (isEn ? 'Could not pin micro-app artifact.' : '无法固定该生成式微应用。'),
+                              );
+                            }
+                          },
+                          onSendArtifactToCanvas: ({ descriptor }) => {
+                            const card = buildReportStageCardFromArtifact({
+                              workspaceId,
+                              sessionId: effectiveSessionId,
+                              artifactId: descriptor.artifactId,
+                              viewId: descriptor.viewId,
+                              title: descriptor.title,
+                              subtitle: descriptor.subtitle,
+                              description: descriptor.description,
+                              entry: descriptor.entry,
+                            });
+                            if (!card) {
+                              notify('error', isEn ? 'Invalid micro-app descriptor.' : '微应用引用未通过校验，无法发送到画布。');
+                              return;
+                            }
+                            workbenchPanelCoordinator.handoffReportCardToCanvas(card, {
+                              sessionId: effectiveSessionId,
+                              workspaceId,
+                              locale,
+                            });
+                          },
                           onPinToStage: ({ code, blockIndex }) => {
                             const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);
                             const res = useSessionStageStore.getState().applyStageAction(workspaceId, {
@@ -1237,6 +1312,8 @@ export function SessionChatPane({
                     mode: 'interactive',
                     isStreaming: true,
                     readOnly: true,
+                    workspaceId,
+                    sessionId: effectiveSessionId,
                   }}
                 />
               </div>

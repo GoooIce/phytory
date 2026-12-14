@@ -28,6 +28,7 @@ import {
   DESKTOP_PYTHON_MINOR,
   toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
+import { isSessionArtifactScopeId } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
 import { resolveManagedFormaRuntime } from './forma-runtime.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
@@ -454,6 +455,18 @@ export function createDesktopEngineSession({
   async function resolveWorkspaceRootById(workspaceId) {
     if (!hostSession?.baseUrl || !workspaceId) return null;
     try {
+      if (isSessionArtifactScopeId(workspaceId)) {
+        const scopeUrl = new URL('/thoughtdag/api/workbench/generative-artifacts/scope', hostSession.baseUrl);
+        scopeUrl.searchParams.set('scopeId', workspaceId);
+        const scopeRes = await fetchFn(scopeUrl, {
+          headers: hostSession.cookie ? { cookie: hostSession.cookie } : {},
+        });
+        if (!scopeRes.ok) return null;
+        const scopePayload = await scopeRes.json().catch(() => null);
+        return typeof scopePayload?.scopePath === 'string' && scopePayload.scopePath.trim()
+          ? scopePayload.scopePath.trim()
+          : null;
+      }
       const url = new URL('/thoughtdag/api/phytory/status', hostSession.baseUrl);
       url.searchParams.set('workspaceId', workspaceId);
       const response = await fetchFn(url, {

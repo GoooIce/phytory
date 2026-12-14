@@ -1,5 +1,11 @@
 import { Fragment, useState, type ReactNode } from 'react';
+import {
+  PHYTORY_ARTIFACT_FENCE_LANG,
+  parsePhytoryArtifactDescriptor,
+  type GenerativeArtifactMetadata,
+} from '../../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import { PHYTORY_UI_FENCE_LANG } from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
+import { GenerativeArtifactSurface } from '../../components/generative/GenerativeArtifactSurface.tsx';
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import {
   GenerativeSurface,
@@ -29,10 +35,14 @@ export interface MarkdownGenerativeUiOptions {
   mode: 'interactive' | 'compact-chip';
   isStreaming?: boolean;
   readOnly?: boolean;
+  workspaceId?: string | null;
+  sessionId?: string | null;
   canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   onIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
   onPinToStage?: (payload: { code: string; blockIndex: number }) => void;
   onSendToCanvas?: (payload: { code: string; blockIndex: number }) => void;
+  onPinArtifactToStage?: (payload: { descriptor: GenerativeArtifactMetadata; blockIndex: number }) => void;
+  onSendArtifactToCanvas?: (payload: { descriptor: GenerativeArtifactMetadata; blockIndex: number }) => void;
   onOpenDetail?: () => void;
 }
 
@@ -40,6 +50,13 @@ export function hasPhytoryUiFence(text: string): boolean {
   if (!text || !text.includes(PHYTORY_UI_FENCE_LANG)) return false;
   return parseSafeMarkdown(text).some(
     (b) => b.type === 'code' && b.lang.trim().toLowerCase() === PHYTORY_UI_FENCE_LANG,
+  );
+}
+
+export function hasPhytoryArtifactFence(text: string): boolean {
+  if (!text || !text.includes(PHYTORY_ARTIFACT_FENCE_LANG)) return false;
+  return parseSafeMarkdown(text).some(
+    (b) => b.type === 'code' && b.lang.trim().toLowerCase() === PHYTORY_ARTIFACT_FENCE_LANG,
   );
 }
 
@@ -408,7 +425,105 @@ function renderBlocks(
         );
       }
       case 'code': {
-        const isPhytoryUi = block.lang.trim().toLowerCase() === PHYTORY_UI_FENCE_LANG;
+        const cleanLang = block.lang.trim().toLowerCase();
+        const isPhytoryArtifact = cleanLang === PHYTORY_ARTIFACT_FENCE_LANG;
+        if (isPhytoryArtifact && generativeUi) {
+          const en = locale === 'en';
+          if (generativeUi.mode === 'compact-chip') {
+            return (
+              <button
+                key={key}
+                type="button"
+                className="wb-gen-thought-chip nodrag nopan"
+                data-gen-artifact-thought-chip=""
+                data-card-anchor={cardAnchorId}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  generativeUi.onOpenDetail?.();
+                }}
+              >
+                <span>
+                  {en
+                    ? 'Generative Micro-App · Open details to interact'
+                    : '生成式微应用 · 在详情中交互查看'}
+                </span>
+              </button>
+            );
+          }
+          const artifactStreaming = Boolean(
+            generativeUi.isStreaming && index === blocks.length - 1 && lastFenceUnclosed,
+          );
+          if (artifactStreaming) {
+            return (
+              <div
+                key={key}
+                className="wb-gen-fence-card"
+                data-phytory-artifact-fence="streaming"
+                data-card-anchor={cardAnchorId}
+                role="status"
+              >
+                <div className="wb-gen-fence-head">
+                  <span className="wb-gen-fence-badge">
+                    {en ? 'Generative Micro-App · Authoring files…' : '生成式微应用 · 正在落盘微应用文件…'}
+                  </span>
+                </div>
+              </div>
+            );
+          }
+          const parsedArtifact = parsePhytoryArtifactDescriptor(block.code);
+          if (!parsedArtifact.ok) {
+            return (
+              <div
+                key={key}
+                className="wb-report-block-fallback"
+                data-gen-artifact-fallback=""
+                data-card-anchor={cardAnchorId}
+                role="status"
+              >
+                <p className="wb-report-empty-note">
+                  {en
+                    ? `Micro-app descriptor fell back to raw text (${parsedArtifact.error}).`
+                    : `微应用引用块未通过契约校验，已安全回退为原始文本（${parsedArtifact.error}）。`}
+                </p>
+                <CodeBlockView lang={block.lang} code={block.code} locale={locale} />
+              </div>
+            );
+          }
+          const desc = parsedArtifact.descriptor;
+          return (
+            <div
+              key={key}
+              className={cardAnchorHighlighted ? 'is-card-anchor-highlighted' : undefined}
+              data-phytory-artifact-fence="settled"
+              data-card-anchor={cardAnchorId}
+            >
+              <GenerativeArtifactSurface
+                artifactId={desc.artifactId}
+                viewId={desc.viewId}
+                title={desc.title}
+                subtitle={desc.subtitle}
+                description={desc.description}
+                entry={desc.entry}
+                workspaceId={generativeUi.workspaceId ?? null}
+                sessionId={generativeUi.sessionId ?? null}
+                locale={locale}
+                compact
+                readOnly={generativeUi.readOnly}
+                onPinToStage={
+                  !generativeUi.readOnly && generativeUi.onPinArtifactToStage
+                    ? () => generativeUi.onPinArtifactToStage?.({ descriptor: desc, blockIndex: index })
+                    : undefined
+                }
+                onSendToCanvas={
+                  !generativeUi.readOnly && generativeUi.onSendArtifactToCanvas
+                    ? () => generativeUi.onSendArtifactToCanvas?.({ descriptor: desc, blockIndex: index })
+                    : undefined
+                }
+              />
+            </div>
+          );
+        }
+        const isPhytoryUi = cleanLang === PHYTORY_UI_FENCE_LANG;
         if (isPhytoryUi && generativeUi) {
           const en = locale === 'en';
           if (generativeUi.mode === 'compact-chip') {

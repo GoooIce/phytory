@@ -15,6 +15,28 @@ export const CONFINED_ARTIFACT_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 export const CONFINED_ASSET_ALLOWED_METHODS = Object.freeze(['GET', 'HEAD']);
 export const CONFINED_ASSET_SANDBOX_CSP = "default-src 'none'; sandbox";
 
+const OFFLINE_ARTIFACT_HOST_SOURCES = 'http://127.0.0.1:* http://localhost:* phytory-app:';
+export const CONFINED_ARTIFACT_OFFLINE_CSP = [
+  "default-src 'none'",
+  `script-src ${OFFLINE_ARTIFACT_HOST_SOURCES} 'unsafe-inline' 'wasm-unsafe-eval' blob:`,
+  `style-src ${OFFLINE_ARTIFACT_HOST_SOURCES} 'unsafe-inline'`,
+  `img-src ${OFFLINE_ARTIFACT_HOST_SOURCES} data: blob:`,
+  `font-src ${OFFLINE_ARTIFACT_HOST_SOURCES} data:`,
+  `media-src ${OFFLINE_ARTIFACT_HOST_SOURCES} data: blob:`,
+  `connect-src ${OFFLINE_ARTIFACT_HOST_SOURCES} data: blob:`,
+  'worker-src blob:',
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-src 'none'",
+].join('; ');
+
+export const CONFINED_RUNTIME_WORKSPACE_ID = '__runtime__';
+export const CONFINED_RUNTIME_ASSETS = Object.freeze({
+  'phytory-artifact-bridge.js': 'text/javascript; charset=utf-8',
+  'phytory-artifact-base.css': 'text/css; charset=utf-8',
+});
+
 export const CONFINED_MEDIA_MAX_BYTES = 64 * 1024 * 1024;
 export const CONFINED_SCENE_JSON_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -30,6 +52,8 @@ export const PANEL_MIME_TYPES = Object.freeze({
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
   '.woff2': 'font/woff2',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -39,6 +63,9 @@ export const PANEL_MIME_TYPES = Object.freeze({
   '.txt': 'text/plain; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.obj': 'model/obj',
+  '.stl': 'model/stl',
+  '.pdb': 'chemical/x-pdb',
   '.bin': 'application/octet-stream',
   '.wasm': 'application/wasm',
 });
@@ -48,8 +75,13 @@ export const WORKSPACE_MEDIA_MIME_TYPES = Object.freeze({
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.obj': 'model/obj',
+  '.stl': 'model/stl',
+  '.pdb': 'chemical/x-pdb',
   '.bin': 'application/octet-stream',
   '.wasm': 'application/wasm',
 });
@@ -180,6 +212,27 @@ export function parseConfinedAssetPathname(rawPathname) {
   const fileSegments = decodedSegments.slice(1);
   if (fileSegments.length === 0) {
     return { ok: false, status: 404, reason: 'missing_workspace_asset_path' };
+  }
+
+  // Route 0: Built-in offline runtime scripts/styles (`/workspace-assets/__runtime__/<assetName>`)
+  if (workspaceId === CONFINED_RUNTIME_WORKSPACE_ID) {
+    if (fileSegments.length !== 1 || !Object.hasOwn(CONFINED_RUNTIME_ASSETS, fileSegments[0])) {
+      return { ok: false, status: 404, reason: 'runtime_asset_not_found' };
+    }
+    const assetName = fileSegments[0];
+    const ext = lowercaseExtension(assetName);
+    return {
+      ok: true,
+      kind: 'runtime-asset',
+      workspaceId,
+      assetName,
+      relPath: `${CONFINED_RUNTIME_WORKSPACE_ID}/${assetName}`,
+      segments: [assetName],
+      extension: ext,
+      mimeType: CONFINED_RUNTIME_ASSETS[assetName],
+      maxBytes: CONFINED_SCENE_JSON_MAX_BYTES,
+      sandboxCsp: true,
+    };
   }
 
   // Explicit ledger isolation guard (ADR-0002 / ADR-0022 / ADR-0034)
@@ -364,7 +417,9 @@ export function buildConfinedAssetResponseHeaders({
   if (typeof byteLength === 'number' && Number.isFinite(byteLength) && byteLength >= 0) {
     headers['content-length'] = String(byteLength);
   }
-  if (kind === 'workspace-media' || kind === 'workspace-scene') {
+  if (kind === 'workspace-artifact') {
+    headers['content-security-policy'] = CONFINED_ARTIFACT_OFFLINE_CSP;
+  } else if (kind === 'workspace-media' || kind === 'workspace-scene' || kind === 'runtime-asset') {
     headers['content-security-policy'] = CONFINED_ASSET_SANDBOX_CSP;
   }
   return headers;

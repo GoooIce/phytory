@@ -9096,4 +9096,101 @@
     box-sizing: border-box;
     @apply min-w-0 flex-1 rounded-[var(--radius-control)] border border-line-strong bg-surface px-2.5 py-1 font-sans text-[12px] leading-snug text-ink outline-none transition-colors placeholder:text-ink-faint focus:border-botanical focus:ring-2 focus:ring-botanical/15 disabled:cursor-not-allowed disabled:opacity-50;
   }
+
+  /* ── Route B Generative Micro-App Artifact Surface (Ticket #250) ─────────── */
+  .wb-gen-artifact-surface {
+    @apply flex min-w-0 flex-col overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface text-ink;
+  }
+
+  .wb-gen-artifact-surface.is-embedded-controls {
+    @apply border-0 bg-transparent;
+  }
+
+  .wb-gen-artifact-head {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-line bg-paper px-3 py-2;
+  }
+
+  .wb-gen-artifact-surface.is-embedded-controls > .wb-gen-artifact-head {
+    @apply rounded-t-[var(--radius-control)] border border-line px-2.5 py-1.5;
+  }
+
+  .wb-gen-artifact-identity {
+    @apply flex min-w-0 flex-col gap-1;
+  }
+
+  .wb-gen-artifact-badges {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-gen-artifact-rev-pill {
+    @apply inline-flex items-center whitespace-nowrap rounded-[5px] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 font-mono text-[10.5px] font-medium leading-tight text-botanical;
+  }
+
+  .wb-gen-artifact-sandbox-pill {
+    @apply inline-flex items-center whitespace-nowrap rounded-[5px] border border-line bg-wash px-1.5 py-0.5 text-[10.5px] font-medium leading-tight text-ink-muted;
+  }
+
+  .wb-gen-artifact-hygiene-pill {
+    @apply inline-flex items-center whitespace-nowrap rounded-[5px] border border-status-warn bg-status-warn-tint px-1.5 py-0.5 text-[10.5px] font-medium leading-tight text-status-warn;
+  }
+
+  .wb-gen-artifact-titles {
+    @apply flex min-w-0 flex-col gap-0.5;
+  }
+
+  .wb-gen-artifact-title {
+    @apply m-0 text-[13.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-gen-artifact-subtitle {
+    @apply m-0 text-[12px] leading-snug text-ink-muted;
+  }
+
+  .wb-gen-artifact-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-gen-mini-btn.is-active {
+    @apply border-botanical-line bg-botanical-tint text-botanical;
+  }
+
+  .wb-gen-artifact-source {
+    @apply flex flex-col border-b border-line bg-paper;
+  }
+
+  .wb-gen-artifact-source-tabs {
+    @apply flex flex-wrap items-center gap-1.5 border-b border-line px-3 py-1.5;
+  }
+
+  .wb-gen-artifact-source-path {
+    @apply font-mono text-[11px] text-ink-muted;
+  }
+
+  .wb-gen-artifact-source-code {
+    @apply m-0 max-h-[220px] overflow-auto px-3 py-2 font-mono text-[11.5px] leading-relaxed text-ink;
+  }
+
+  .wb-gen-artifact-frame-wrap {
+    @apply flex min-h-0 flex-1 flex-col bg-surface;
+  }
+
+  .wb-gen-artifact-compact-card {
+    @apply flex max-h-[240px] min-w-0 flex-col gap-2 rounded-[var(--radius-card)] border border-line bg-paper p-3 text-ink;
+  }
+
+  .wb-gen-artifact-compact-head {
+    @apply flex flex-wrap items-center justify-between gap-1.5;
+  }
+
+  .wb-gen-artifact-compact-title {
+    @apply text-[13px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-gen-artifact-compact-desc {
+    @apply m-0 line-clamp-2 text-[12px] leading-snug text-ink-muted;
+  }
+
+  .wb-gen-artifact-compact-actions {
+    @apply flex flex-wrap items-center gap-1.5 pt-1;
+  }
 }

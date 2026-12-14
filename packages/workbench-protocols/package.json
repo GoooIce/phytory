@@ -1,5 +1,10 @@
 {
   "name": "phytory-workbench-protocols",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "exports": {
+    "./generative-artifact-contract": "./src/generative-artifact-contract.mjs",
+    "./src/*": "./src/*",
+    "./*": "./*"
+  }
 }
