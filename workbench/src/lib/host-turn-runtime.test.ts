@@ -1,11 +1,5 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
-import {
-  LocalRedactionGateError,
-  computeConfirmedRedactionTextHash,
-  confirmPendingLocalRedactionPreview,
-  openPendingLocalRedactionPreview,
-} from './local-redaction-policy.ts';
 import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 import { getHostDriftState, resetHostDriftForTests } from './dsh-host-drift.ts';
 import type { DynamicSkillMountRecord } from './domain-mode-mounting.ts';
@@ -714,190 +708,66 @@ test('runtime helpers coordinate fork fallback, session rename, log-with-meta, a
   assert.equal(catalog.defaultSelection?.reasoningEffort, 'high');
 });
 
-test('ADR-0022 Session Mode: runSessionModeTurn fails closed without confirmation (manual or quickTask redactionGate) and dispatches strictly redacted payload after confirmation', async () => {
+test('ADR-0034 Clause 2 Session Mode: runSessionModeTurn dispatches prompts and @ references directly without pre-send redaction gate interception', async () => {
   clearDomainExtensions();
   registerDomainExtension({
-    id: 'neutral-redact-pack',
-    name: '中性脱敏测试包',
+    id: 'neutral-direct-pack',
+    name: '中性直发测试包',
     domainMode: {
-      presetId: 'neutral-redact-mode',
-      name: '中性脱敏模式',
-      description: '用于验证本地前置脱敏门禁',
+      presetId: 'neutral-direct-mode',
+      name: '中性直发模式',
+      description: '验证移除本地前置脱敏门禁后直接进入对话回合',
       basePreset: 'standard',
       skillMounting: 'dynamic',
     },
     quickTasks: [
       {
-        id: 'qt-redacted-brief',
+        id: 'qt-direct-brief',
         group: 'diagnostics',
         groupLabel: '诊断核查',
-        title: '脱敏摘要核查',
-        displayPrompt: '请基于脱敏文本整理核查摘要',
+        title: '摘要核查',
+        displayPrompt: '请整理核查摘要',
         inputMode: 'data',
-        redactionGate: true,
       },
     ],
   });
 
   try {
-    // 1) Programmatic bypass with explicit redactionGateRequired=true and unconfirmed fails closed with 0 host/mount calls
-    const blockedHost = createInMemoryTurnExecutionPort({
-      available: true,
-      onCreateSession: async () => 'sess-must-not-create',
-      onMountDynamicDomainSkills: async () => {
-        throw new Error('must not mount skills before confirmation');
-      },
-      onSubmitPrompt: async () => {
-        throw new Error('must not submit prompt before confirmation');
-      },
-    });
-    await assert.rejects(
-      () => runSessionModeTurn({
-        sessionId: null,
-        turnsCount: 0,
-        displayPrompt: '姓名：张明 手机号：13812345678 @scans/raw.png',
-        outgoingPrompt: '姓名：张明 手机号：13812345678 @scans/raw.png',
-        agentPreset: 'neutral-redact-mode',
-        model: 'harness/agent',
-        redactionGateRequired: true,
-        redactionConfirmed: false,
-        host: blockedHost,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(blockedHost.createCalls.length, 0);
-    assert.equal(blockedHost.mountSkillCalls.length, 0);
-    assert.equal(blockedHost.submittedPrompts.length, 0);
-
-    // 2) Programmatic bypass via redactionGate:true quickTaskId (even without redactionGateRequired flag) fails closed
-    await assert.rejects(
-      () => runSessionModeTurn({
-        sessionId: null,
-        turnsCount: 0,
-        displayPrompt: '姓名：李华 证件号：ID88442211',
-        outgoingPrompt: '姓名：李华 证件号：ID88442211',
-        agentPreset: 'neutral-redact-mode',
-        quickTaskId: 'qt-redacted-brief',
-        model: 'harness/agent',
-        host: blockedHost,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(blockedHost.createCalls.length, 0);
-    assert.equal(blockedHost.mountSkillCalls.length, 0);
-    assert.equal(blockedHost.submittedPrompts.length, 0);
-
-    // 3) Stream fallback path also fails closed before confirmation
-    const streamBlockedHost = createInMemoryTurnExecutionPort({
-      available: false,
-      onStreamTurnFallback: async () => {
-        throw new Error('must not stream before confirmation');
-      },
-    });
-    await assert.rejects(
-      () => runSessionModeTurn({
-        sessionId: null,
-        turnsCount: 0,
-        displayPrompt: '姓名：张明',
-        outgoingPrompt: '姓名：张明',
-        agentPreset: 'standard',
-        model: 'harness/agent',
-        redactionGateRequired: true,
-        host: streamBlockedHost,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(streamBlockedHost.streamFallbackCalls.length, 0);
-    assert.equal(streamBlockedHost.mountSkillCalls.length, 0);
-
-    // 3b) Explicit non-empty attachments fail closed even when confirmed
-    await assert.rejects(
-      () => runSessionModeTurn({
-        sessionId: null,
-        turnsCount: 0,
-        displayPrompt: '脱敏摘要',
-        outgoingPrompt: '脱敏摘要',
-        agentPreset: 'neutral-redact-mode',
-        quickTaskId: 'qt-redacted-brief',
-        model: 'harness/agent',
-        redactionGateRequired: true,
-        redactionConfirmed: true,
-        attachments: [{ path: 'scans/raw.png', kind: 'image' }],
-        host: blockedHost,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_ATTACHMENTS_FORBIDDEN',
-    );
-    assert.equal(blockedHost.createCalls.length, 0);
-    assert.equal(blockedHost.mountSkillCalls.length, 0);
-    assert.equal(blockedHost.submittedPrompts.length, 0);
-
-    // 3c) TOCTOU confirmedTextHash mismatch fails closed before any host/mount call
-    await assert.rejects(
-      () => runSessionModeTurn({
-        sessionId: null,
-        turnsCount: 0,
-        displayPrompt: '篡改后文本：姓名：李华',
-        outgoingPrompt: '篡改后文本：姓名：李华',
-        agentPreset: 'neutral-redact-mode',
-        quickTaskId: 'qt-redacted-brief',
-        model: 'harness/agent',
-        redactionGate: {
-          required: true,
-          confirmed: true,
-          confirmedTextHash: computeConfirmedRedactionTextHash('原始确认文本'),
-        },
-        host: blockedHost,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(blockedHost.createCalls.length, 0);
-    assert.equal(blockedHost.mountSkillCalls.length, 0);
-    assert.equal(blockedHost.submittedPrompts.length, 0);
-
-    // 4) After confirmation, BOTH dynamic skill mounting AND observer.submit receive strictly redacted text and attachments=[]
     const rawText = '机构：北辰中心\n姓名：张明，手机号：13812345678，请查看 @scans/raw-01.png 与表格 @data/metrics.csv';
-    const pendingPreview = openPendingLocalRedactionPreview({
-      sourceText: rawText,
-      triggeredByQuickTask: true,
-      quickTaskTitle: '脱敏摘要核查',
-      meta: null,
-    });
-    const confirmed = confirmPendingLocalRedactionPreview(pendingPreview);
-    const evaluated = pendingPreview.evaluation;
-    const confirmedHost = createInMemoryTurnExecutionPort({
+    const directHost = createInMemoryTurnExecutionPort({
       available: true,
-      onCreateSession: async () => 'sess-redacted-ok',
+      onCreateSession: async () => 'sess-direct-ok',
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
         routeKind: 'quick_task_narrow',
         agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'neutral-brief', subdomain: '核查', packId: 'neutral-redact-pack', summary: '摘要' }],
-        decisionDurationMs: 6,
+        mountedSkills: [{ id: 'neutral-brief', subdomain: '核查', packId: 'neutral-direct-pack', summary: '摘要' }],
+        decisionDurationMs: 4,
         reasonCode: 'ok',
         driver: 'local',
         quickTaskId: req.quickTaskId ?? undefined,
       }),
       onSubmitPrompt: async ({ sessionId }) => {
-        confirmedHost.setSessionEvents(
+        directHost.setSessionEvents(
           sessionId,
           [
             { type: 'turn/start', seq: 1, data: { turn: 1 } },
-            { type: 'user/message', seq: 2, data: { id: 'u-red', content: evaluated.redactedText } },
-            { type: 'assistant/message', seq: 3, data: { message: { id: 'a-red', content: [{ type: 'text', text: '已收到脱敏摘要。' }] } } },
+            { type: 'user/message', seq: 2, data: { id: 'u-dir', content: rawText } },
+            { type: 'assistant/message', seq: 3, data: { message: { id: 'a-dir', content: [{ type: 'text', text: '已直接收到原始输入。' }] } } },
             { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
           ],
-          { type: 'session', id: sessionId, cwd: '/ws', agentPreset: 'neutral-redact-mode' },
+          { type: 'session', id: sessionId, cwd: '/ws', agentPreset: 'neutral-direct-mode' },
         );
         setTimeout(() => {
-          confirmedHost.emitSnapshot(sessionId, {
+          directHost.emitSnapshot(sessionId, {
             openState: 'open',
             running: true,
             removed: false,
             error: null,
             interaction: null,
           });
-          confirmedHost.emitSnapshot(sessionId, {
+          directHost.emitSnapshot(sessionId, {
             openState: 'open',
             running: false,
             removed: false,
@@ -912,30 +782,23 @@ test('ADR-0022 Session Mode: runSessionModeTurn fails closed without confirmatio
     const res = await runSessionModeTurn({
       sessionId: null,
       turnsCount: 0,
-      displayPrompt: confirmed.redactedDisplayText,
-      outgoingPrompt: confirmed.redactedText,
-      agentPreset: 'neutral-redact-mode',
-      quickTaskId: 'qt-redacted-brief',
+      displayPrompt: rawText,
+      outgoingPrompt: rawText,
+      agentPreset: 'neutral-direct-mode',
+      quickTaskId: 'qt-direct-brief',
       model: 'harness/agent',
-      redactionGate: confirmed.gate,
-      attachments: [],
       pollDelayMs: () => 10,
-      host: confirmedHost,
+      host: directHost,
     });
     assert.equal(res.cancelled, false);
-    assert.equal(confirmedHost.mountSkillCalls.length, 1);
-    assert.equal(confirmedHost.submittedPrompts.length, 1);
-    const mountPrompt = confirmedHost.mountSkillCalls[0]!.prompt;
-    const submittedPrompt = confirmedHost.submittedPrompts[0]!.prompt;
-    for (const payload of [mountPrompt, submittedPrompt]) {
-      assert.doesNotMatch(payload, /张明|13812345678|北辰中心|@scans\/raw-01\.png/);
-      assert.match(payload, /\[LOCAL_MEDIA_OMITTED:png\]/);
-      assert.match(payload, /@data\/metrics\.csv/);
-    }
-    assert.deepEqual(confirmedHost.submittedPrompts[0]?.attachments, []);
+    assert.equal(directHost.createCalls.length, 1);
+    assert.equal(directHost.mountSkillCalls.length, 1);
+    assert.equal(directHost.submittedPrompts.length, 1);
+    assert.equal(directHost.mountSkillCalls[0]?.prompt, rawText);
+    assert.equal(directHost.submittedPrompts[0]?.prompt, rawText);
 
-    // 5) Stream fallback with confirmed gate also idempotently scrubs unredacted programmatic input before /stream & skill mount
-    const streamScrubHost = createInMemoryTurnExecutionPort({
+    // Stream fallback path also forwards the prompt verbatim without pre-send scrubbing
+    const streamHost = createInMemoryTurnExecutionPort({
       available: false,
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
@@ -949,7 +812,7 @@ test('ADR-0022 Session Mode: runSessionModeTurn fails closed without confirmatio
       }),
       onStreamTurnFallback: async () => ({
         text: 'ok',
-        sessionId: 'sess-stream-redacted',
+        sessionId: 'sess-stream-direct',
         turn: null,
       }),
     });
@@ -958,23 +821,15 @@ test('ADR-0022 Session Mode: runSessionModeTurn fails closed without confirmatio
       turnsCount: 0,
       displayPrompt: rawText,
       outgoingPrompt: rawText,
-      agentPreset: 'neutral-redact-mode',
-      quickTaskId: 'qt-redacted-brief',
+      agentPreset: 'neutral-direct-mode',
+      quickTaskId: 'qt-direct-brief',
       model: 'harness/agent',
-      redactionGateRequired: true,
-      redactionConfirmed: true,
-      attachments: [],
-      host: streamScrubHost,
+      host: streamHost,
     });
-    assert.equal(streamScrubHost.mountSkillCalls.length, 1);
-    assert.equal(streamScrubHost.streamFallbackCalls.length, 1);
-    for (const payload of [
-      streamScrubHost.mountSkillCalls[0]!.prompt,
-      streamScrubHost.streamFallbackCalls[0]!.question,
-    ]) {
-      assert.doesNotMatch(payload, /张明|13812345678|北辰中心|@scans\/raw-01\.png/);
-      assert.match(payload, /\[LOCAL_MEDIA_OMITTED:png\]/);
-    }
+    assert.equal(streamHost.mountSkillCalls.length, 1);
+    assert.equal(streamHost.streamFallbackCalls.length, 1);
+    assert.equal(streamHost.mountSkillCalls[0]?.prompt, rawText);
+    assert.equal(streamHost.streamFallbackCalls[0]?.question, rawText);
   } finally {
     clearDomainExtensions();
   }

@@ -69,8 +69,6 @@ export interface WorkspaceReportStageProps {
   onBindWorkspace: () => void;
   /** Optional initial open state for the single AudienceExportDialog (SSR/UI testing). */
   initialAudienceExportOpen?: boolean;
-  /** Optional initial redacted-media opt-in override (SSR/UI testing). */
-  initialIncludeRedactedMedia?: boolean;
 }
 
 const INLINE_SHARED_FILTER_LIMIT = 3;
@@ -361,7 +359,6 @@ export function WorkspaceReportStage({
   onEnterCanvasMode,
   onBindWorkspace,
   initialAudienceExportOpen = false,
-  initialIncludeRedactedMedia,
 }: WorkspaceReportStageProps) {
   const isEn = locale === 'en';
   const wsKey = stageWorkspaceKey(workspaceId);
@@ -1505,7 +1502,6 @@ export function WorkspaceReportStage({
         workspaceId={workspaceId}
         focusedEntity={slice.focusedEntity}
         activeFilters={focusedCard ? (slice.filtersByReportId[focusedCard.id] ?? focusedCard.activeFilters) : slice.sharedFilters}
-        initialIncludeRedactedMedia={initialIncludeRedactedMedia}
         onClose={() => setAudienceExportOpen(false)}
       />
     </section>

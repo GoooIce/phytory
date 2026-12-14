@@ -16,11 +16,6 @@ import { DomainModePresetSelector } from '../components/DomainModePresetSelector
 import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
 import {
-  LocalRedactionGatePreview,
-  LocalRedactionGateToggle,
-} from '../components/LocalRedactionGatePreview.tsx';
-import type { LocalRedactionGateToken } from '../lib/local-redaction-policy.ts';
-import {
   isBuiltinPresetId,
 } from '../lib/domain-mode-mounting.ts';
 import {
@@ -77,11 +72,6 @@ export interface SessionChatPaneProps {
   onSelectSession: (sessionId: string | null) => void;
   onSendTurnToCanvas: (turn: SessionTurn, sessionId: string | null) => void;
   onOpenCanvasNode?: (nodeId: string) => void;
-}
-
-interface PendingSessionRedactionMeta {
-  rawDraft: string;
-  activeQuickTaskId: string | null;
 }
 
 function hasUnsafeStageActionMutationFlag(raw: Record<string, unknown>): boolean {
@@ -437,7 +427,7 @@ export function SessionChatPane({
     ? parsedSession.agentPreset
     : agentPreset;
 
-  const composer = useDualModeComposer<PendingSessionRedactionMeta>({
+  const composer = useDualModeComposer({
     draftText: draft,
     onDraftTextChange: updateDraft,
     textareaRef,
@@ -454,7 +444,6 @@ export function SessionChatPane({
   const { syncCursor: syncComposerCursor, restoreFocusAndCaret: restoreComposerFocusAndCaret } = composer;
   const activeDomainMode = composer.view.activeDomainMode;
   const activeQuickTasks = composer.view.activeQuickTasks;
-  const pendingRedactionGate = composer.redaction.pending;
 
   const stageContextSnapshot = useMemo(
     () => buildStageContextSnapshot(workspaceId, slice, locale),
@@ -664,16 +653,12 @@ export function SessionChatPane({
     outgoingPrompt,
     activeQuickTaskId,
     cwd,
-    redactionGateRequired,
-    redactionGate,
     restoreDraftOnError,
   }: {
     displayPrompt: string;
     outgoingPrompt: string;
     activeQuickTaskId: string | null;
     cwd: string | null;
-    redactionGateRequired: boolean;
-    redactionGate?: LocalRedactionGateToken;
     restoreDraftOnError: string;
   }) => {
     const sendScope = { workspaceId, sessionId };
@@ -694,8 +679,6 @@ export function SessionChatPane({
       workspaceSignals: [...composer.view.workspaceSignals],
       knownSkills: [...composer.view.skills],
       activePackId: activeDomainMode?.packId ?? null,
-      ...(redactionGate ? { redactionGate } : {}),
-      redactionGateRequired,
       restoreDraftOnError,
       onSelectSession: (nextSid) => onSelectSession(nextSid),
       onErrorRecovery: ({ sessionId: failedSid, originWorkspaceId }) => {
@@ -707,12 +690,11 @@ export function SessionChatPane({
         const sendScopeCurrentDraft =
           textareaRef.current?.value
           ?? getSessionComposerDraft(originWorkspaceId, failedSid ?? sendScope.sessionId);
-        const recovered = composer.redaction.recoverAfterError({
+        const recovered = composer.recoverAfterError({
           currentDraft: sendScopeCurrentDraft,
           restoreDraftOnError,
           currentPendingQuickTaskId: null,
           submittedQuickTaskId: activeQuickTaskId,
-          redactionGateRequired,
         });
         const targetSid = failedSid ?? sendScope.sessionId;
         if (!getSessionComposerDraft(originWorkspaceId, targetSid) && recovered.draft) {
@@ -730,7 +712,7 @@ export function SessionChatPane({
 
   const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending || writeBlocked || pendingRedactionGate) return;
+    if (!trimmed || sending || writeBlocked) return;
 
     const skillErr = composer.validateSlashInvocation(trimmed);
     if (skillErr) {
@@ -744,54 +726,14 @@ export function SessionChatPane({
       slice,
     });
     const cwd = composer.resolveWorkspaceCwd(workspaceId);
-    const {
-      activeQuickTaskId,
-      matchedQuickTask,
-      triggeredByQuickTask,
-      redactionRequired,
-    } = composer.redaction.evaluateRequirement(trimmed);
-
-    // ADR-0022 Local Redaction Gate: execute strictly BEFORE Dynamic Skill Mounting & host dispatch.
-    if (redactionRequired) {
-      setLocalValidationError(null);
-      sessionTurnRegistry.clearSendError(sessionId);
-      composer.redaction.open({
-        sourceText: outgoingPrompt,
-        workspacePath: cwd,
-        triggeredByQuickTask,
-        quickTaskTitle: matchedQuickTask?.title ?? null,
-        meta: {
-          rawDraft: trimmed,
-          activeQuickTaskId,
-        },
-      });
-      return;
-    }
+    const activeQuickTaskId = composer.resolveQuickTaskForSubmit(trimmed);
 
     await dispatchSessionTurn({
       displayPrompt: trimmed,
       outgoingPrompt,
       activeQuickTaskId,
       cwd,
-      redactionGateRequired: false,
       restoreDraftOnError: trimmed,
-    });
-  };
-
-  const handleConfirmSessionRedaction = async () => {
-    if (!pendingRedactionGate || sending || writeBlocked) return;
-    const confirmed = composer.redaction.confirm({
-      displaySourceText: pendingRedactionGate.meta.rawDraft,
-    });
-    if (!confirmed) return;
-    await dispatchSessionTurn({
-      displayPrompt: confirmed.redactedDisplayText,
-      outgoingPrompt: confirmed.redactedText,
-      activeQuickTaskId: confirmed.meta.activeQuickTaskId,
-      cwd: confirmed.gate.workspacePath ?? null,
-      redactionGateRequired: true,
-      redactionGate: confirmed.gate,
-      restoreDraftOnError: confirmed.meta.rawDraft,
     });
   };
 
@@ -1672,15 +1614,6 @@ export function SessionChatPane({
                 }}
               />
 
-              <LocalRedactionGateToggle
-                scope="session"
-                locale={locale}
-                enabled={composer.redaction.enabled}
-                autoArmed={composer.redaction.autoArmed}
-                disabled={writeBlocked}
-                onToggle={composer.redaction.toggle}
-              />
-
               {sending ? (
                 <button
                   type="button"
@@ -1705,21 +1638,6 @@ export function SessionChatPane({
           </div>
         </div>
       </div>
-
-      <LocalRedactionGatePreview
-        open={pendingRedactionGate !== null}
-        scope="session"
-        locale={locale}
-        evaluation={pendingRedactionGate?.evaluation ?? null}
-        extraTerms={pendingRedactionGate?.extraTerms ?? []}
-        triggeredByQuickTask={pendingRedactionGate?.triggeredByQuickTask ?? false}
-        quickTaskTitle={pendingRedactionGate?.quickTaskTitle ?? null}
-        busy={sending}
-        onAddExtraTerm={composer.redaction.addExtraTerm}
-        onRemoveExtraTerm={composer.redaction.removeExtraTerm}
-        onCancel={composer.redaction.cancel}
-        onConfirm={() => { void handleConfirmSessionRedaction(); }}
-      />
     </aside>
   );
 }

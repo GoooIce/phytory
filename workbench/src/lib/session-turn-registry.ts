@@ -37,7 +37,6 @@ import {
   type HostTurnRuntimePort,
   type SessionTurnController,
 } from './host-turn-runtime.ts';
-import type { LocalRedactionGateToken } from './local-redaction-policy.ts';
 import {
   getSessionComposerDraft,
   setSessionComposerDraft,
@@ -115,8 +114,6 @@ export interface SendSessionTurnInput {
   workspaceSignals?: readonly string[];
   knownSkills?: readonly DshSkillOption[];
   activePackId?: string | null;
-  redactionGate?: LocalRedactionGateToken;
-  redactionGateRequired?: boolean;
   restoreDraftOnError?: string;
   pollDelayMs?: (elapsedMs: number) => number;
   onSelectSession?: (sessionId: string) => void;
@@ -800,10 +797,6 @@ export function createSessionTurnRegistry(
           workspaceSignals: input.workspaceSignals,
           knownSkills: input.knownSkills,
           activePackId: input.activePackId,
-          ...(input.redactionGate ? { redactionGate: input.redactionGate } : {}),
-          redactionGateRequired: input.redactionGateRequired,
-          redactionConfirmed: input.redactionGate?.confirmed === true,
-          attachments: [],
           initialEvents,
           initialSeq,
           pollDelayMs: input.pollDelayMs,

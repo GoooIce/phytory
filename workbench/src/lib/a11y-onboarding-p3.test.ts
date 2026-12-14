@@ -1009,7 +1009,6 @@ test('#F12: target sizes >= 24x24px, zero hardcoded smooth scrollIntoView, and I
 
   // Key Enter-submit input files & unified dual-mode composer engine import/call isImeComposing
   for (const rel of [
-    'components/LocalRedactionGatePreview.tsx',
     'session/SessionChatPane.tsx',
     'canvas/NodeContextMenuPanels.tsx',
     'lib/composer-interaction-engine.ts',
@@ -1371,7 +1370,7 @@ test('ADR-0029 T4 craft & a11y: .wb-tab-kbd >= 4.5:1 contrast across all 3 theme
   const reduceIdx = css.indexOf('@media (prefers-reduced-motion: reduce)');
   assert.ok(noPrefIdx >= 0 && reduceIdx > noPrefIdx);
   const noPrefBlock = css.slice(noPrefIdx, reduceIdx);
-  const reduceBlock = css.slice(reduceIdx, css.indexOf('/* ADR-0022 Local Redaction Gate */', reduceIdx));
+  const reduceBlock = css.slice(reduceIdx, css.indexOf('@layer components', reduceIdx));
   assert.match(noPrefBlock, /\.wb-agent-activity-dot\s*\{[^}]*animation:/);
   assert.match(reduceBlock, /\.wb-agent-activity-dot\s*\{[^}]*animation:\s*none\s*!important[^}]*box-shadow:[^}]*outline:/);
   assert.match(reduceBlock, /\.wb-menu,\s*\n\s*\.wb-menu \*/, 'reduced-motion rule must cover ShadowRoot .wb-menu portals');

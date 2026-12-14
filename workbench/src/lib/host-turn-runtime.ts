@@ -18,10 +18,6 @@
 import type { DynamicSkillRouteKind } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 import { getDomainPresets, isScientificPreset } from './domain-extensions.ts';
 import {
-  sealLocalRedactionDispatchEnvelope,
-  type LocalRedactionGateToken,
-} from './local-redaction-policy.ts';
-import {
   classifyLocalPreMount,
   ensureBlankSessionTargetPreset,
   isBuiltinPresetId,
@@ -1917,10 +1913,6 @@ export interface RunSessionModeTurnInput {
   workspaceSignals?: readonly string[];
   knownSkills?: readonly DshSkillOption[];
   activePackId?: string | null;
-  redactionGate?: LocalRedactionGateToken;
-  redactionGateRequired?: boolean;
-  redactionConfirmed?: boolean;
-  attachments?: readonly unknown[];
   initialEvents?: ReadonlyArray<Record<string, unknown>>;
   initialSeq?: number;
   pollDelayMs?: (elapsedMs: number) => number;
@@ -1953,38 +1945,8 @@ export interface RunSessionModeTurnResult {
 export async function runSessionModeTurn(
   input: RunSessionModeTurnInput,
 ): Promise<RunSessionModeTurnResult> {
-  const effectiveGateToken: LocalRedactionGateToken | undefined = input.redactionGate
-    ? {
-      ...input.redactionGate,
-      required: Boolean(input.redactionGate.required || input.redactionGateRequired),
-      confirmed: input.redactionGate.confirmed ?? input.redactionConfirmed,
-      ...(input.redactionGate.workspacePath !== undefined
-        ? {}
-        : input.cwd
-          ? { workspacePath: input.cwd }
-          : {}),
-    }
-    : (input.redactionGateRequired !== undefined || input.redactionConfirmed !== undefined)
-      ? {
-        required: Boolean(input.redactionGateRequired),
-        confirmed: input.redactionConfirmed === true,
-        ...(input.cwd ? { workspacePath: input.cwd } : {}),
-      }
-      : undefined;
-
-  // Defense-in-depth fail-closed sealed dispatch envelope BEFORE createSession,
-  // Dynamic Skill Mounting, observer.submit, or /stream fallback (ADR-0022).
-  const sealedEnvelope = sealLocalRedactionDispatchEnvelope({
-    agentPreset: input.agentPreset,
-    quickTaskId: input.quickTaskId,
-    redactionGate: effectiveGateToken,
-    promptText: input.outgoingPrompt,
-    displayQuestion: input.displayPrompt,
-    attachments: input.attachments,
-    attachmentPolicy: 'reject',
-  });
-  const effectiveDisplayPrompt = sealedEnvelope.displayQuestion;
-  const effectiveOutgoingPrompt = sealedEnvelope.promptText;
+  const effectiveDisplayPrompt = input.displayPrompt;
+  const effectiveOutgoingPrompt = input.outgoingPrompt;
 
   const host = input.host ?? getDefaultHostTurnPort();
   const normalizedReasoningEffort = typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()
@@ -2164,7 +2126,7 @@ export async function runSessionModeTurn(
         effectiveOutgoingPrompt,
         async () => { /* session id already tracked */ },
         undefined,
-        sealedEnvelope.redactionRequired ? [] : undefined,
+        undefined,
         {
           agentPreset: input.agentPreset,
           model: toCanvasModelId(input.model),

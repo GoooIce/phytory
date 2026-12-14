@@ -13,7 +13,7 @@
  * - Unified IME composition guard (`isImeComposing`), Escape `stopPropagation()`, `Tab` guard,
  *   synchronous active-index clamping, and combobox ARIA attribute derivation
  * - Domain Mode (`activeDomainMode` / `activeQuickTasks`), `pendingQuickTaskId` lifecycle,
- *   and Local Redaction Gate toggle/requirement/error-recovery wiring atop `local-redaction-policy.ts`
+ *   and draft/quick-task error recovery
  */
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { isImeComposing, type ImeKeyEventLike } from './a11y.ts';
@@ -37,7 +37,11 @@ import {
 } from './canvas-slash-skills.ts';
 import type { WorkbenchLocale } from './settings.ts';
 import type { DomainModeSummary } from './domain-extensions.ts';
-import { isBuiltinPresetId, reconcilePendingQuickTask } from './domain-mode-mounting.ts';
+import {
+  isBuiltinPresetId,
+  reconcilePendingQuickTask,
+  restoreSessionDraftOnError,
+} from './domain-mode-mounting.ts';
 import type {
   DshSkillOption,
   WorkspaceSearchResult,
@@ -55,14 +59,6 @@ import {
   type HostTurnRuntimePort,
   type SkillCatalogCache,
 } from './host-turn-runtime.ts';
-import {
-  recoverComposerRedactionAfterError,
-  resolveComposerRedactionRequirement,
-  resolveComposerRedactionToggleState,
-  type ComposerRedactionRecoveryState,
-  type ComposerRedactionRequirement,
-  type ComposerRedactionToggleState,
-} from './local-redaction-policy.ts';
 
 export const COMPOSER_MENTION_DEBOUNCE_MS = 90;
 export const COMPOSER_WORKSPACE_SEARCH_LIMIT = 25;
@@ -198,7 +194,6 @@ export interface ComposerEngineState {
   readonly workspaceMentionLoading: boolean;
   readonly knownWorkspacePaths: ReadonlySet<string>;
   readonly internalPendingQuickTaskId: string | null;
-  readonly manualRedactionGate: boolean;
 }
 
 export interface ComposerDerivedView {
@@ -206,10 +201,6 @@ export interface ComposerDerivedView {
   readonly activeDomainMode: DomainModeSummary | null;
   readonly activeQuickTasks: readonly DomainQuickTaskDef[];
   readonly pendingQuickTaskId: string | null;
-  readonly manualRedactionGate: boolean;
-  readonly redactionToggle: ComposerRedactionToggleState;
-  readonly quickTaskRequiresRedaction: boolean;
-  readonly effectiveRedactionGate: boolean;
   readonly skills: readonly DshSkillOption[];
   readonly workspaceSignals: readonly string[];
   readonly skillsStatus: HostSkillsFetchStatus;
@@ -316,17 +307,14 @@ export interface ComposerInteractionEngine {
   handleKeyDown(event: ComposerKeyDownEventLike): ComposerKeyDownOutcome;
   setPendingQuickTaskId(nextId: string | null): void;
   selectQuickTask(task: DomainQuickTaskDef): ComposerQuickTaskSelectResult;
-  setManualRedactionGate(enabled: boolean): void;
-  toggleManualRedactionGate(): void;
   validateSlashInvocation(draftTextOverride?: string): string | null;
-  evaluateRedactionForSubmit(draftTextOverride?: string): ComposerRedactionRequirement;
-  recoverRedactionAfterError(input: {
+  resolveQuickTaskForSubmit(draftTextOverride?: string): string | null;
+  recoverAfterError(input: {
     currentDraft: string;
     restoreDraftOnError: string;
     submittedQuickTaskId: string | null;
-    redactionGateRequired: boolean;
     currentPendingQuickTaskId?: string | null;
-  }): ComposerRedactionRecoveryState;
+  }): { readonly draft: string; readonly pendingQuickTaskId: string | null };
   resetTransientAfterSubmit(): void;
   /**
    * Cancel pending timers and invalidate in-flight async requests without
@@ -382,12 +370,6 @@ export function deriveComposerView(
     ? rawPendingQuickTaskId
     : null;
 
-  const redactionToggle = resolveComposerRedactionToggleState({
-    manualRedactionGate: state.manualRedactionGate,
-    pendingQuickTaskId,
-    activeQuickTasks,
-  });
-
   const slashMatch = !context.locked && enabled
     ? detectSlashQuery(context.draftText, cursorPos)
     : null;
@@ -438,10 +420,6 @@ export function deriveComposerView(
     activeDomainMode,
     activeQuickTasks,
     pendingQuickTaskId,
-    manualRedactionGate: state.manualRedactionGate,
-    redactionToggle,
-    quickTaskRequiresRedaction: redactionToggle.autoArmed,
-    effectiveRedactionGate: redactionToggle.enabled,
     skills: state.skills,
     workspaceSignals: state.workspaceSignals,
     skillsStatus: state.skillsStatus,
@@ -527,7 +505,6 @@ export function createComposerInteractionEngine(
     workspaceMentionLoading: false,
     knownWorkspacePaths: new Set<string>(),
     internalPendingQuickTaskId: null,
-    manualRedactionGate: false,
   };
 
   const listeners = new Set<() => void>();
@@ -1152,44 +1129,31 @@ export function createComposerInteractionEngine(
       };
     },
 
-    setManualRedactionGate(enabled) {
-      patchState({ manualRedactionGate: Boolean(enabled) });
-    },
-
-    toggleManualRedactionGate() {
-      patchState({ manualRedactionGate: !state.manualRedactionGate });
-    },
-
     validateSlashInvocation(draftTextOverride) {
       return slashSkillInvocationError(draftTextOverride ?? context.draftText);
     },
 
-    evaluateRedactionForSubmit(draftTextOverride) {
+    resolveQuickTaskForSubmit(draftTextOverride) {
       const view = currentView();
-      return resolveComposerRedactionRequirement({
-        manualRedactionGate: state.manualRedactionGate,
-        pendingQuickTaskId: view.pendingQuickTaskId,
-        draftText: draftTextOverride ?? context.draftText,
-        activePreset: context.activePreset,
-        activeQuickTasks: view.activeQuickTasks,
-      });
+      return reconcilePendingQuickTask(
+        view.pendingQuickTaskId,
+        (draftTextOverride ?? context.draftText).trim(),
+        context.activePreset,
+        view.activeQuickTasks,
+      );
     },
 
-    recoverRedactionAfterError(input) {
+    recoverAfterError(input) {
       const view = currentView();
-      const recovered = recoverComposerRedactionAfterError({
+      const currentPending = input.currentPendingQuickTaskId !== undefined
+        ? input.currentPendingQuickTaskId
+        : view.pendingQuickTaskId;
+      const recovered = restoreSessionDraftOnError({
         currentDraft: input.currentDraft,
-        restoreDraftOnError: input.restoreDraftOnError,
-        currentPendingQuickTaskId: input.currentPendingQuickTaskId !== undefined
-          ? input.currentPendingQuickTaskId
-          : view.pendingQuickTaskId,
+        currentPendingQuickTaskId: currentPending,
+        submittedText: input.restoreDraftOnError,
         submittedQuickTaskId: input.submittedQuickTaskId,
-        currentManualRedactionGate: state.manualRedactionGate,
-        redactionGateRequired: input.redactionGateRequired,
       });
-      if (recovered.manualRedactionGate && !state.manualRedactionGate) {
-        patchState({ manualRedactionGate: true });
-      }
       if (recovered.pendingQuickTaskId && recovered.pendingQuickTaskId !== view.pendingQuickTaskId) {
         updatePendingQuickTaskId(recovered.pendingQuickTaskId);
       }

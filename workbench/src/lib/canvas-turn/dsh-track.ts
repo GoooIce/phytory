@@ -18,10 +18,6 @@ import {
   nextTurnPollDelayMs,
   runDynamicSkillMountForTurn,
 } from '../host-turn-runtime.ts';
-import {
-  evaluateRedactionDispatchPreflight,
-  sealLocalRedactionDispatchEnvelope,
-} from '../local-redaction-policy.ts';
 import { isCompletedThoughtNode, isContextEdge, type WorkbenchNode } from '../model.ts';
 import {
   parseSessionJsonl,
@@ -49,7 +45,6 @@ import {
   updateLiveQaForNode,
 } from './state.ts';
 import {
-  DEFAULT_DSH_PRESET,
   isTurnContextWritable,
   isTurnTargetWritable,
   SessionCarryBlockedError,
@@ -328,27 +323,9 @@ export async function executeDshTurnInternal(
     throw new Error('已完成思维节点不可原地重跑，请使用「对照重跑」派生新节点');
   }
 
-  const effectivePreset = (options?.preset ?? node.data.dshPreset ?? ctx.agentPreset ?? DEFAULT_DSH_PRESET).trim()
-    || DEFAULT_DSH_PRESET;
   const sourceNodeIds = options?.sourceNodeIds ?? (node.data.questionDraft?.sourceNodeIds ?? ctx.edges
     .filter(edge => edge.target === nodeId && isContextEdge(edge))
     .map(edge => edge.source));
-  // Defense-in-depth fail-closed guard via unified Local Redaction Gate policy BEFORE
-  // prepareThoughtTurnInternal, createSession, Dynamic Skill Mounting, or observer.submit (ADR-0022).
-  const redactionPreflight = evaluateRedactionDispatchPreflight({
-    agentPreset: effectivePreset,
-    quickTaskId: options?.quickTaskId,
-    redactionGate: options?.redactionGate,
-    rawText: rawQuestion,
-    attachments: [],
-    canvasContext: {
-      nodes: ctx.nodes,
-      edges: ctx.edges,
-      sourceNodeIds,
-      nodeId,
-    },
-  });
-  const excludeSourceNodeIds = [...redactionPreflight.blockedSourceNodeIds];
 
   inFlightTurns.add(turnKey);
   try {
@@ -361,7 +338,6 @@ export async function executeDshTurnInternal(
           nodeId,
           rawQuestion,
           sourceNodeIds,
-          ...(excludeSourceNodeIds.length > 0 ? { excludeSourceNodeIds } : {}),
           preset: options?.preset,
           model: options?.model,
           reasoningEffort: options?.reasoningEffort,
@@ -391,26 +367,11 @@ export async function executeDshTurnInternal(
       preset,
       model,
       reasoningEffort,
-      promptText: preparedPromptText,
-      displayQuestion: preparedDisplayQuestion,
+      promptText,
+      displayQuestion,
       turnProvenance,
       researchSendSnapshot,
     } = prepared;
-
-    // Final fail-closed sealed dispatch envelope: idempotent scrub on promptText &
-    // displayQuestion and strict empty attachments before Dynamic Skill Mounting & observer.submit.
-    const sealedEnvelope = sealLocalRedactionDispatchEnvelope({
-      agentPreset: preset,
-      quickTaskId: options?.quickTaskId,
-      redactionGate: redactionPreflight.gate,
-      promptText: preparedPromptText,
-      displayQuestion: preparedDisplayQuestion,
-      confirmedTextToVerify: rawQuestion,
-      attachments: [],
-      attachmentPolicy: 'strip',
-    });
-    const promptText = sealedEnvelope.promptText;
-    const displayQuestion = sealedEnvelope.displayQuestion;
 
     // Fast in-memory patch for 60fps streaming deltas (#118 TOCTOU guarded in port).
     const patchNodeLive = (patch: Partial<WorkbenchNode['data']>) => {
