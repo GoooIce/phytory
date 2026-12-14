@@ -92,6 +92,7 @@ export function IsolatedDomainPanel({
         theme: currentTheme,
         projectId,
         payload,
+        includeThemeTokens: true,
       }),
       '*',
     );
@@ -173,7 +174,10 @@ export function IsolatedDomainPanel({
     const win = iframeRef.current?.contentWindow;
     if (!win || !safePanel.origin) return;
     lastSentThemeRef.current = nextTheme;
-    win.postMessage(buildIsolatedPanelThemeMessage(panelId, nextTheme), '*');
+    win.postMessage(
+      buildIsolatedPanelThemeMessage(panelId, nextTheme, { includeThemeTokens: true }),
+      '*',
+    );
   }, [ready, theme, panelId, safePanel.origin]);
 
   useEffect(() => {
@@ -205,6 +209,7 @@ export function IsolatedDomainPanel({
       data-isolated-domain-panel={panelId}
       data-isolated-panel-ready={ready ? 'true' : 'false'}
       data-isolated-panel-theme={theme}
+      data-isolated-theme-tokens="archival-light,precision-dark,command-dark"
       data-isolated-has-asset-bases={hasAssetBases ? 'true' : 'false'}
       data-isolated-workspace-id={payloadWorkspaceId}
       data-isolated-stage-action={isValidReadOnlyStageAction(stageAction) ? stageAction.action : ''}

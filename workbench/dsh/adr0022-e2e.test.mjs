@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
+import { CONFINED_ARTIFACT_OFFLINE_CSP } from '../../packages/workbench-protocols/src/confined-asset-contract.mjs'
 import { createDesktopProtocolHandler } from '../../apps/desktop/src/protocol-proxy.mjs'
 import { createConfinedAssetsHandler } from './confined-assets.mjs'
 
@@ -167,12 +168,21 @@ test('ADR-0022 / ADR-0034 Confined Workspace Asset Routes E2E: serves confined w
       assert.equal(res.headers['cross-origin-resource-policy'], 'cross-origin', `${label}: CORP required`)
       assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label}: nosniff required`)
       assert.equal(res.headers['cache-control'], 'no-store', `${label}: no-store required`)
+      assert.equal(res.headers['content-security-policy'], CONFINED_ARTIFACT_OFFLINE_CSP, `${label}: offline artifact CSP required`)
     }
   }
   assert.equal(htmlFetch.desktop.body.toString('utf8'), artifactHtml)
   assert.equal(htmlFetch.dsh.body.toString('utf8'), artifactHtml)
   assert.equal(jsFetch.desktop.body.toString('utf8'), artifactJs)
   assert.equal(jsFetch.dsh.body.toString('utf8'), artifactJs)
+
+  // 1b. Built-in offline runtime bridge script served with Electron/dsh parity
+  const bridgeFetch = await fetchBoth('/workspace-assets/__runtime__/phytory-artifact-bridge.js')
+  for (const [label, res] of Object.entries(bridgeFetch)) {
+    assert.equal(res.status, 200, `${label}: bridge script must return 200`)
+    assert.equal(res.headers['content-type'], 'text/javascript; charset=utf-8')
+    assert.match(res.body.toString('utf8'), /PhytoryArtifactBridge/)
+  }
 
   // 2. Confined workspace media & scene fetches under Origin: null
   const allowedAssets = [

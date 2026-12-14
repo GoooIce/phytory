@@ -921,3 +921,96 @@ test('isolated-panel-coordinator: fail-closed empty allowlist, English toasts, r
   assert.equal(forbiddenPrompt.handled, false);
   assert.equal(forbiddenPrompt.rejected, true);
 });
+
+test('isolated-panel-coordinator: 3-theme CSS token injection, phytory:stage-prefill draft-only Push Right, and read-only phytory:stage-action-request', () => {
+  const { adapter, ensureSlice } = createFakeHost();
+  const wsId = 'ws-artifact-bridge';
+  const slice = ensureSlice(wsId);
+  slice.cards = [PANEL_CARD, SECONDARY_CARD];
+
+  const appliedActions: unknown[] = [];
+  const extendedAdapter: IsolatedPanelHostAdapter = {
+    ...adapter,
+    applyStageAction: (_wsId, action) => {
+      appliedActions.push(action);
+      return { applied: true };
+    },
+  };
+  const coordinator = createIsolatedPanelCoordinator(extendedAdapter, createPresentationModeStore());
+  const stageTarget = {
+    kind: 'stage' as const,
+    workspaceId: wsId,
+    card: PANEL_CARD,
+    sharedFilterDefs: SHARED_FILTER_DEFS,
+  };
+
+  // 1. 3-theme token maps injected on init and theme-changed when includeThemeTokens is enabled
+  const initWithTokens = buildIsolatedPanelInitMessage({
+    panelId: PANEL_CARD.id,
+    locale: 'zh',
+    theme: 'precision-dark',
+    projectId: 'proj-1',
+    payload: { readOnly: true },
+    includeThemeTokens: true,
+  });
+  assert.equal(initWithTokens.theme, 'precision-dark');
+  assert.equal(initWithTokens.themeTokens?.colorScheme, 'dark');
+  assert.ok(initWithTokens.themeTokens?.variables['--wb-surface']);
+  assert.deepEqual(
+    Object.keys(initWithTokens.allThemeTokens ?? {}),
+    ['archival-light', 'precision-dark', 'command-dark'],
+  );
+
+  const themeChangedWithTokens = buildIsolatedPanelThemeMessage(PANEL_CARD.id, 'command-dark', {
+    includeThemeTokens: true,
+  });
+  assert.equal(themeChangedWithTokens.theme, 'command-dark');
+  assert.equal(themeChangedWithTokens.themeTokens?.colorScheme, 'dark');
+  assert.ok(themeChangedWithTokens.themeTokens?.variables['--wb-accent']);
+
+  // 2. phytory:stage-prefill sets composer draft without citing or auto-submitting; rejects autoSend
+  const prefillRes = coordinator.handlePanelReturn(stageTarget, {
+    type: 'phytory:stage-prefill',
+    panelId: PANEL_CARD.id,
+    draftPrompt: '请解释涡量峰值在 t=1.2s 处的突变原因',
+    readOnly: true,
+  });
+  assert.equal(prefillRes.handled, true);
+  assert.equal(slice.composerPrefillDraft?.text, '请解释涡量峰值在 t=1.2s 处的突变原因');
+  assert.equal(slice.composerPrefillDraft?.panelId, PANEL_CARD.id);
+  assert.equal(slice.citedReports.length, 0);
+
+  const autoSendAttempt = coordinator.handlePanelReturn(stageTarget, {
+    type: 'phytory:stage-prefill',
+    panelId: PANEL_CARD.id,
+    draftPrompt: 'auto submit',
+    autoSend: true,
+  });
+  assert.equal(autoSendAttempt.handled, false);
+  assert.equal(autoSendAttempt.rejected, true);
+
+  // 3. phytory:stage-action-request executes validated read-only stage actions and rejects mutations
+  const actionRes = coordinator.handlePanelReturn(stageTarget, {
+    type: 'phytory:stage-action-request',
+    panelId: PANEL_CARD.id,
+    stageAction: {
+      action: 'focus_report',
+      reportId: SECONDARY_CARD.id,
+    },
+    readOnly: true,
+  });
+  assert.equal(actionRes.handled, true);
+  assert.equal(appliedActions.length, 1);
+
+  const mutatingAction = coordinator.handlePanelReturn(stageTarget, {
+    type: 'phytory:stage-action-request',
+    panelId: PANEL_CARD.id,
+    stageAction: {
+      action: 'focus_report',
+      reportId: SECONDARY_CARD.id,
+      writesTruth: true,
+    },
+  });
+  assert.equal(mutatingAction.handled, false);
+  assert.equal(mutatingAction.rejected, true);
+});

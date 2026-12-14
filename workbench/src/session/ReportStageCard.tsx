@@ -18,7 +18,10 @@ import type {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
 import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+import { extractGenerativeArtifactRefFromCard } from '../lib/generative-artifacts-client.ts';
+import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import type {
   IsolatedPanelReturnRejectedInfo,
   IsolatedPanelReturnResult,
@@ -936,7 +939,7 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
 }
 
 export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
-  if (isIsolatedPanelCard(card)) return false;
+  if (isIsolatedPanelCard(card) || extractGenerativeArtifactRefFromCard(card)) return false;
   if (card.viewId) return true;
   return Array.isArray(card.blocks) && card.blocks.some((b) => b.kind === 'generative_layout');
 }
@@ -1029,6 +1032,7 @@ export function ReportStageCard({
 }: ReportStageCardProps) {
   const isEn = locale === 'en';
   const badgeLabel = badgeTextForCard(card, locale);
+  const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
   const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
@@ -1073,6 +1077,55 @@ export function ReportStageCard({
     (rawMessage, transportRejection) => onIsolatedPanelReturn?.(card, rawMessage, transportRejection),
     [onIsolatedPanelReturn, card],
   );
+
+  if (generativeArtifactRef && !loading && !isDegraded) {
+    return (
+      <article
+        className={`wb-report-stage-card wb-report-span-${resolvedSpan} is-generative-artifact${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}`}
+        data-report-stage-card={card.id}
+        data-report-card-kind={card.kind}
+        data-card-span={resolvedSpan}
+        data-report-card-pinned={pinned ? 'true' : 'false'}
+        data-report-card-stale={card.stale ? 'true' : 'false'}
+        data-report-card-status={card.status}
+      >
+        <GenerativeArtifactSurface
+          artifactId={generativeArtifactRef.artifactId}
+          scopeId={generativeArtifactRef.scopeId}
+          workspaceId={workspaceId}
+          viewId={generativeArtifactRef.viewId}
+          title={card.title}
+          subtitle={card.subtitle}
+          description={card.description}
+          entry={generativeArtifactRef.entry}
+          revision={generativeArtifactRef.revision ?? null}
+          panelId={card.id}
+          locale={locale}
+          compact
+          presentationMode={presentationMode}
+          pinned={pinned}
+          sentCanvasNodeId={sentCanvasNodeId}
+          initPayload={isolatedPanelPayload as unknown as Record<string, unknown>}
+          onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
+          onFocusExpand={() => onFocus(card)}
+          onCiteInChat={() => onCite(card)}
+          citedInChat={cited}
+          onPinToStage={() => onTogglePin(card)}
+          onSendToCanvas={canSendToCanvas ? () => onSendToCanvas(card) : undefined}
+          onViewInCanvas={
+            onOpenCanvasNode
+              ? (nodeId) => onOpenCanvasNode(nodeId)
+              : onViewInCanvas
+                ? () => onViewInCanvas()
+                : undefined
+          }
+          onTogglePresentation={() => {
+            workbenchPanelCoordinator.toggleStagePresentation(workspaceId, { reportId: card.id });
+          }}
+        />
+      </article>
+    );
+  }
 
   return (
     <article

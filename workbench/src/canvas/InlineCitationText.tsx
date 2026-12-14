@@ -312,15 +312,23 @@ function flattenCompactBlocks(
       case 'paragraph':
         flattenCompactInlines(block.children, runs);
         break;
-      case 'code':
+      case 'code': {
+        const lowerLang = block.lang.trim().toLowerCase();
         if (parsePhytoryUiFenceInfo(block.lang).isPhytoryUi) {
           if (blocks.length === 1) {
             pushCompactRun(runs, 'literal', locale === 'en' ? 'Generative exploration block' : '生成式探索块');
           }
           break;
         }
+        if (lowerLang === 'phytory-artifact') {
+          if (blocks.length === 1) {
+            pushCompactRun(runs, 'literal', locale === 'en' ? 'Generative micro-app' : '生成式微应用');
+          }
+          break;
+        }
         pushCompactRun(runs, 'literal', block.code);
         break;
+      }
       case 'math-block':
         pushCompactRun(runs, 'literal', block.tex);
         break;

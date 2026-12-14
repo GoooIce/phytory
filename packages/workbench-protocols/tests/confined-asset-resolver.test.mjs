@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  CONFINED_ARTIFACT_OFFLINE_CSP,
+} from '../src/confined-asset-contract.mjs';
+import {
   CONFINED_ASSET_ROUTE_CONTRACT_VERSION,
   buildConfinedAssetErrorResponse,
   createConfinedAssetResolver,
@@ -105,8 +108,31 @@ test('createConfinedAssetResolver serves workspace-artifact, workspace-media, an
   assert.equal(artifactGet.headers['x-content-type-options'], 'nosniff');
   assert.equal(artifactGet.headers['cache-control'], 'no-store');
   assert.equal(artifactGet.headers['content-length'], String(panelHtml.length));
-  assert.equal(Object.hasOwn(artifactGet.headers, 'content-security-policy'), false);
+  assert.equal(artifactGet.headers['content-security-policy'], CONFINED_ARTIFACT_OFFLINE_CSP);
   assert.deepEqual(artifactGet.body, panelHtml);
+
+  // Built-in offline runtime bridge script GET & HEAD work without disk workspace lookup
+  const bridgeGet = await resolver.resolve({
+    method: 'GET',
+    rawUrl: '/workspace-assets/__runtime__/phytory-artifact-bridge.js',
+    origin: 'null',
+    expectedSameOrigin: 'phytory-app://app',
+  });
+  assert.equal(bridgeGet.ok, true);
+  assert.equal(bridgeGet.status, 200);
+  assert.equal(bridgeGet.kind, 'runtime-asset');
+  assert.equal(bridgeGet.headers['content-type'], 'text/javascript; charset=utf-8');
+  assert.match(bridgeGet.body.toString('utf8'), /PhytoryArtifactBridge/);
+
+  const bridgeHead = await resolver.resolve({
+    method: 'HEAD',
+    rawUrl: '/workspace-assets/__runtime__/phytory-artifact-bridge.js',
+    origin: 'null',
+    expectedSameOrigin: 'http://127.0.0.1:3080',
+  });
+  assert.equal(bridgeHead.ok, true);
+  assert.equal(bridgeHead.status, 200);
+  assert.equal(bridgeHead.body, null);
 
   // Workspace artifact HEAD returns content-length and null body
   const artifactHead = await resolver.resolve({

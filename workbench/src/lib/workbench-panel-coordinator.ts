@@ -84,6 +84,8 @@ export function createBrowserIsolatedPanelHostAdapter(
     focusStageReport: (workspaceId, reportId) => {
       stageStore.getState().focusReport(workspaceId, reportId);
     },
+    applyStageAction: (workspaceId, action) =>
+      stageStore.getState().applyStageAction(workspaceId, action),
   };
 }
 

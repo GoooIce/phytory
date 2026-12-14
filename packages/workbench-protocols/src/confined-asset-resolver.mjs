@@ -25,6 +25,7 @@ import {
   parseConfinedAssetPathname,
 } from './confined-asset-contract.mjs';
 import { readConfinedRootAsset } from './confined-asset-fs.mjs';
+import { getConfinedRuntimeAssetSource } from './generative-artifact-contract.mjs';
 
 export const CONFINED_ASSET_ROUTE_CONTRACT_VERSION = '3.0.0';
 
@@ -157,6 +158,33 @@ export function createConfinedAssetResolver(adapter = {}) {
           reason: 'safe_mode_active',
           headOnly,
         });
+      }
+
+      if (parsed.kind === 'runtime-asset') {
+        const runtimeSource = getConfinedRuntimeAssetSource(parsed.assetName);
+        if (typeof runtimeSource !== 'string') {
+          return buildConfinedAssetErrorResponse({
+            status: 404,
+            reason: 'runtime_asset_not_found',
+            headOnly,
+          });
+        }
+        const bodyBuffer = Buffer.from(runtimeSource, 'utf8');
+        const headers = buildConfinedAssetResponseHeaders({
+          mimeType: parsed.mimeType,
+          kind: parsed.kind,
+          byteLength: bodyBuffer.byteLength,
+        });
+        return {
+          ok: true,
+          status: 200,
+          kind: parsed.kind,
+          mimeType: parsed.mimeType,
+          byteLength: bodyBuffer.byteLength,
+          sandboxCsp: parsed.sandboxCsp,
+          headers,
+          body: headOnly ? null : bodyBuffer,
+        };
       }
 
       const wsLookup =

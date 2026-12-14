@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { CONFINED_ARTIFACT_OFFLINE_CSP } from '../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import { DESKTOP_PRELOAD_CHANNELS } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from '../src/credential-vault.mjs';
 import { apply as applyCredentialsPlugin, createProcessCredentialRpc } from '../src/dsh-credentials-plugin.mjs';
@@ -594,8 +595,16 @@ test('Confined Workspace Asset Route serves artifact bundles, extended MIME type
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('cache-control'), 'no-store');
-    assert.equal(res.headers.get('content-security-policy'), null);
+    assert.equal(res.headers.get('content-security-policy'), CONFINED_ARTIFACT_OFFLINE_CSP);
   }
+
+  // Built-in offline runtime bridge route works over phytory-app://app/workspace-assets/__runtime__/...
+  const runtimeBridgeRes = await handler(new Request('phytory-app://app/workspace-assets/__runtime__/phytory-artifact-bridge.js', {
+    headers: { origin: 'null' },
+  }));
+  assert.equal(runtimeBridgeRes.status, 200);
+  assert.equal(runtimeBridgeRes.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.match(await runtimeBridgeRes.text(), /PhytoryArtifactBridge/);
 
   // HEAD returns 200 with empty body and content-length
   const headRes = await handler(new Request('phytory-app://app/workspace-assets/ws-case-01/.phytory/artifacts/viewer-app/models/sample.glb', {

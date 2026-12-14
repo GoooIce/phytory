@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  CONFINED_ARTIFACT_OFFLINE_CSP,
   CONFINED_ASSET_ALLOWED_METHODS,
   CONFINED_ASSET_ROUTE_PREFIX,
   CONFINED_ASSET_SANDBOX_CSP,
@@ -43,6 +44,13 @@ test('extended static MIME allowlists cover 3D, WASM, and raster media while kee
   }
   assert.equal(WORKSPACE_MEDIA_MIME_TYPES['.webp'], 'image/webp');
   assert.equal(WORKSPACE_MEDIA_MIME_TYPES['.glb'], 'model/gltf-binary');
+  assert.equal(WORKSPACE_MEDIA_MIME_TYPES['.csv'], 'text/csv; charset=utf-8');
+  assert.equal(WORKSPACE_MEDIA_MIME_TYPES['.tsv'], 'text/tab-separated-values; charset=utf-8');
+  assert.equal(WORKSPACE_MEDIA_MIME_TYPES['.obj'], 'model/obj');
+  assert.equal(WORKSPACE_MEDIA_MIME_TYPES['.stl'], 'model/stl');
+  assert.equal(WORKSPACE_MEDIA_MIME_TYPES['.pdb'], 'chemical/x-pdb');
+  assert.equal(PANEL_MIME_TYPES['.csv'], 'text/csv; charset=utf-8');
+  assert.equal(PANEL_MIME_TYPES['.tsv'], 'text/tab-separated-values; charset=utf-8');
   assert.deepEqual([...CONFINED_ASSET_ALLOWED_METHODS], ['GET', 'HEAD']);
 });
 
@@ -119,6 +127,30 @@ test('parseConfinedAssetPathname enforces workspace media allowlist, confined .p
   assert.equal(nestedScene.ok, true);
   assert.equal(nestedScene.kind, 'workspace-scene');
 
+  const csvData = parseConfinedAssetPathname('/workspace-assets/ws-case-01/datasets/cohort.csv');
+  assert.equal(csvData.ok, true);
+  assert.equal(csvData.kind, 'workspace-media');
+  assert.equal(csvData.mimeType, 'text/csv; charset=utf-8');
+
+  const tsvData = parseConfinedAssetPathname('/workspace-assets/ws-case-01/datasets/summary.tsv');
+  assert.equal(tsvData.ok, true);
+  assert.equal(tsvData.kind, 'workspace-media');
+  assert.equal(tsvData.mimeType, 'text/tab-separated-values; charset=utf-8');
+
+  const runtimeBridge = parseConfinedAssetPathname('/workspace-assets/__runtime__/phytory-artifact-bridge.js');
+  assert.equal(runtimeBridge.ok, true);
+  assert.equal(runtimeBridge.kind, 'runtime-asset');
+  assert.equal(runtimeBridge.assetName, 'phytory-artifact-bridge.js');
+  assert.equal(runtimeBridge.mimeType, 'text/javascript; charset=utf-8');
+
+  const unknownRuntime = parseConfinedAssetPathname('/workspace-assets/__runtime__/unknown.js');
+  assert.equal(unknownRuntime.ok, false);
+  assert.equal(unknownRuntime.status, 404);
+
+  const ledgerCsv = parseConfinedAssetPathname('/workspace-assets/ws-case-01/.phytory/human-records/private.csv');
+  assert.equal(ledgerCsv.ok, false);
+  assert.equal(ledgerCsv.status, 403);
+
   // Non-whitelisted files, arbitrary JSON, hidden dirs, node_modules, and ledgers -> 403
   for (const badPath of [
     '/workspace-assets/ws-case-01/config.json',
@@ -163,7 +195,7 @@ test('origin/referer checks, size caps, response headers, and relative asset bas
   assert.equal(tooLarge.status, 413);
 
   const artifactHeaders = buildConfinedAssetResponseHeaders({
-    mimeType: 'model/gltf-binary',
+    mimeType: 'text/html; charset=utf-8',
     kind: 'workspace-artifact',
     byteLength: 128,
   });
@@ -172,7 +204,15 @@ test('origin/referer checks, size caps, response headers, and relative asset bas
   assert.equal(artifactHeaders['x-content-type-options'], 'nosniff');
   assert.equal(artifactHeaders['cache-control'], 'no-store');
   assert.equal(artifactHeaders['content-length'], '128');
-  assert.equal(Object.hasOwn(artifactHeaders, 'content-security-policy'), false);
+  assert.equal(artifactHeaders['content-security-policy'], CONFINED_ARTIFACT_OFFLINE_CSP);
+  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /default-src 'none'/);
+  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /http:\/\/127\.0\.0\.1:\*/);
+  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /phytory-app:/);
+  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /object-src 'none'/);
+  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /base-uri 'none'/);
+  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /form-action 'none'/);
+  assert.doesNotMatch(CONFINED_ARTIFACT_OFFLINE_CSP, /'self'/, "opaque Origin: null documents must not rely on 'self'");
+  assert.doesNotMatch(CONFINED_ARTIFACT_OFFLINE_CSP, /\bhttps:|\bwss?:|cdn\./i);
 
   const workspaceHeaders = buildConfinedAssetResponseHeaders({
     mimeType: 'application/json; charset=utf-8',

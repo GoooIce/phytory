@@ -27,6 +27,10 @@ export function createConfinedAssetsHandler(ctx, config = {}) {
       ? config.isSafeMode
       : () => Boolean(config.safeMode),
     lookupWorkspaceRoot: async (workspaceId) => {
+      if (typeof config.resolveArtifactScopeRoot === 'function') {
+        const resolvedScope = await config.resolveArtifactScopeRoot(workspaceId)
+        if (typeof resolvedScope === 'string' && resolvedScope.trim()) return resolvedScope.trim()
+      }
       if (typeof config.resolveWorkspaceRootById === 'function') {
         const resolvedWs = await config.resolveWorkspaceRootById(workspaceId)
         return typeof resolvedWs === 'string' && resolvedWs.trim() ? resolvedWs.trim() : null

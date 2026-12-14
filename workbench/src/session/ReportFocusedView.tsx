@@ -7,7 +7,9 @@ import type {
   ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { Icon } from '../canvas/icons.tsx';
+import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
 import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
+import { extractGenerativeArtifactRefFromCard } from '../lib/generative-artifacts-client.ts';
 import type {
   IsolatedPanelReturnRejectedInfo,
   IsolatedPanelReturnResult,
@@ -173,6 +175,7 @@ export function ReportFocusedView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, activeFiltersKey, filterDefs]);
 
+  const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
   const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
@@ -630,6 +633,26 @@ export function ReportFocusedView({
               </button>
             ) : null}
           </div>
+        ) : generativeArtifactRef ? (
+          <GenerativeArtifactSurface
+            artifactId={generativeArtifactRef.artifactId}
+            scopeId={generativeArtifactRef.scopeId}
+            workspaceId={workspaceId}
+            viewId={generativeArtifactRef.viewId}
+            title={card.title}
+            subtitle={card.subtitle}
+            description={card.description}
+            entry={generativeArtifactRef.entry}
+            revision={generativeArtifactRef.revision ?? null}
+            panelId={card.id}
+            locale={locale}
+            chromeMode="embedded-controls"
+            compact={false}
+            presentationMode={presentationMode}
+            pinned={pinned}
+            initPayload={isolatedPanelPayload as unknown as Record<string, unknown>}
+            onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
+          />
         ) : isolated && card.isolatedPanelUrl ? (
           <IsolatedDomainPanel
             panelId={card.id}
