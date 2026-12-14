@@ -39,7 +39,7 @@ const REASON_LABEL: Record<PremiseDriftReasonCode, string> = {
   'source-columns-stale': '表格选中列已失效',
   'upstream-replayed': '上游节点已产生对照重跑',
   'upstream-archived': '上游节点已归档',
-  'upstream-rejected': '上游节点已标记为探索否定',
+  'upstream-rejected': '上游分支已被排除',
 };
 
 function nonEmpty(value: unknown): string | undefined {

@@ -36,7 +36,6 @@ import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
-  useSessionStageStore,
   type PackStageActionEnvelope,
   type SelectedVariableRef,
   type VariableDictionaryQueryOptions,
@@ -44,6 +43,11 @@ import {
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
+import {
+  dispatchSessionSurfaceIntent,
+  isSessionPrefillBlocked,
+  isSessionReadOnlyLocked,
+} from './session-surface-intent.ts';
 import {
   StageKpiStripBlockView,
   StageRankedCandidatesBlockView,
@@ -71,6 +75,8 @@ interface StageSurfaceContextValue {
   cardId: string;
   focused: boolean;
   locale: WorkbenchLocale;
+  readOnly: boolean;
+  canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   selectedRows: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
   packAction?: PackStageActionEnvelope | null;
@@ -91,6 +97,7 @@ const StageSurfaceContext = createContext<StageSurfaceContextValue>({
   cardId: '',
   focused: false,
   locale: 'zh',
+  readOnly: false,
   selectedRows: [],
 });
 
@@ -650,6 +657,8 @@ function StageBlockSurfaceSlot({
         <GenerativeSurface
           source={{ kind: 'phytory-ui', code, isStreaming: false }}
           locale={surfaceCtx.locale}
+          readOnly={surfaceCtx.readOnly}
+          canDispatchIntent={surfaceCtx.canDispatchIntent}
           onIntent={surfaceCtx.onSurfaceIntent}
           fallback={() => (
             <div className="wb-report-block-fallback" data-report-block-fallback="generative_layout" role="status">
@@ -702,6 +711,29 @@ const stageSurfaceCatalog = createBlockCatalog(
   ],
 );
 
+export function dispatchReportStageSurfaceIntent(
+  intent: Exclude<SurfaceIntent, { type: 'local_state' }>,
+  options: {
+    cardId: string;
+    workspaceId?: string | null;
+    fallbackWorkspaceId?: string | null;
+    readOnly: boolean;
+    onCiteEntity?: (chip: StageEntityCitePayload) => void;
+    onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
+  },
+): 'blocked' | 'delegated' | 'applied' {
+  const result = dispatchSessionSurfaceIntent(intent, {
+    workspaceId: options.workspaceId,
+    fallbackWorkspaceId: options.fallbackWorkspaceId,
+    citationSourceId: options.cardId,
+    readOnly: options.readOnly,
+    onCiteEntity: options.onCiteEntity,
+    onSurfaceIntent: options.onSurfaceIntent,
+    prefillTarget: { mode: 'stage-queue' },
+  });
+  return result === 'queued_prefill' ? 'applied' : result;
+}
+
 /**
  * Headless `<GenerativeSurface>` block renderer for Workspace Report Stage cards and focused views.
  * Evaluates its validated surface synchronously in `useMemo` so both SSR and browser rendering succeed
@@ -712,6 +744,8 @@ export function ReportStageBlocksSurface({
   blocks,
   focused = false,
   locale = 'zh',
+  readOnly = false,
+  workspaceId = null,
   selectedRows = [],
   onToggleRow,
   packAction = null,
@@ -725,11 +759,14 @@ export function ReportStageBlocksSurface({
   dictionaryLoading = false,
   onQueryVariableDictionary,
   entityKeyHint = null,
+  onSurfaceIntent,
 }: {
   cardId: string;
   blocks: readonly ReportStageBlock[];
   focused?: boolean;
   locale?: WorkbenchLocale;
+  readOnly?: boolean;
+  workspaceId?: string | null;
   selectedRows?: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
   packAction?: PackStageActionEnvelope | null;
@@ -746,40 +783,30 @@ export function ReportStageBlocksSurface({
   onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }) {
   const activeWsId = useWorkbench((state) => state.sessionModeWorkspaceId);
+  const storePrefillBlocked = useWorkbench((state) => isSessionPrefillBlocked(state));
+  const storeReadOnlyBlocked = useWorkbench((state) => isSessionReadOnlyLocked(state));
+  const callerReadOnly = Boolean(readOnly);
+  const effectiveReadOnly = Boolean(callerReadOnly || storePrefillBlocked);
+  const readOnlyIntentBlocked = Boolean(callerReadOnly || storeReadOnlyBlocked);
+
+  const canDispatchStageIntent = useCallback(
+    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) =>
+      intent.type === 'prefill_followup' ? !effectiveReadOnly : !readOnlyIntentBlocked,
+    [effectiveReadOnly, readOnlyIntentBlocked],
+  );
 
   const handleSurfaceIntent = useCallback(
     (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => {
-      const store = useSessionStageStore.getState();
-      if (intent.type === 'stage_action') {
-        void store.applyStageAction(activeWsId, {
-          action: intent.actionName,
-          ...intent.params,
-        });
-        return;
-      }
-      if (intent.type === 'cite_entity') {
-        if (onCiteEntity) {
-          onCiteEntity({
-            reportId: `${cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
-            title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-            snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-          });
-        } else {
-          store.citeReport(activeWsId, {
-            reportId: `${cardId}:entity:${intent.entity.key}:${intent.entity.value}`,
-            title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-            snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-          });
-        }
-        return;
-      }
-      if (intent.type === 'prefill_followup') {
-        store.setComposerPrefillDraft(activeWsId, {
-          text: intent.prompt,
-        });
-      }
+      dispatchReportStageSurfaceIntent(intent, {
+        cardId,
+        workspaceId,
+        fallbackWorkspaceId: activeWsId,
+        readOnly: callerReadOnly,
+        onCiteEntity,
+        onSurfaceIntent,
+      });
     },
-    [activeWsId, cardId, onCiteEntity],
+    [activeWsId, callerReadOnly, cardId, onCiteEntity, onSurfaceIntent, workspaceId],
   );
 
   const structuredSource = useMemo(
@@ -808,6 +835,8 @@ export function ReportStageBlocksSurface({
       cardId,
       focused,
       locale,
+      readOnly: effectiveReadOnly,
+      canDispatchIntent: canDispatchStageIntent,
       selectedRows,
       onToggleRow,
       packAction,
@@ -827,6 +856,8 @@ export function ReportStageBlocksSurface({
       cardId,
       focused,
       locale,
+      effectiveReadOnly,
+      canDispatchStageIntent,
       selectedRows,
       onToggleRow,
       packAction,
@@ -927,6 +958,7 @@ export interface ReportStageCardProps {
   onQueryVariableDictionary?: (options: VariableDictionaryQueryOptions) => void;
   entityKeyHint?: string | null;
   workspaceId?: string | null;
+  presentationMode?: boolean;
   locale: WorkbenchLocale;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
@@ -973,6 +1005,7 @@ export function ReportStageCard({
   onQueryVariableDictionary,
   entityKeyHint = null,
   workspaceId = null,
+  presentationMode = false,
   locale,
   onFocus,
   onCite,
@@ -1018,7 +1051,7 @@ export function ReportStageCard({
       focusedEntity,
       excludeSemanticMissing: effectiveCardExcludeMissing,
       compact: true,
-      presentationMode: false,
+      presentationMode,
       workspaceId,
       packId: card.packId,
       isolatedPanelUrl: card.isolatedPanelUrl,
@@ -1031,6 +1064,7 @@ export function ReportStageCard({
       resolvedCardSharedFilters,
       focusedEntity,
       effectiveCardExcludeMissing,
+      presentationMode,
       workspaceId,
     ],
   );
@@ -1141,6 +1175,7 @@ export function ReportStageCard({
             stageAction={packAction}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact
+            presentationMode={presentationMode}
           />
         ) : hasContent ? (
           <ReportStageBlocksSurface
@@ -1148,6 +1183,8 @@ export function ReportStageCard({
             blocks={blocks}
             focused={false}
             locale={locale}
+            readOnly={presentationMode}
+            workspaceId={workspaceId}
             packAction={packAction}
             focusedEntity={focusedEntity}
             onFocusEntity={onFocusEntity}

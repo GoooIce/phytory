@@ -673,3 +673,69 @@ test('design-muted-text-opacity flags active muted/faint text dimmed by opacity 
     },
   );
 });
+
+test('enforces canvas inline panel and undo toast CSS selectors in workbench.css (Ticket #240)', () => {
+  const fixtureComponents = {
+    'workbench/src/FeedbackLayer.tsx': [
+      'export const Toast = () => (',
+      '  <div className="wb-toasts"><button className="wb-toast-undo-btn">Undo</button></div>',
+      ');',
+    ].join('\n'),
+    'workbench/src/canvas/PhytorySpecHandoffPanel.tsx':
+      'export const Panel = () => <section className="wb-spec-handoff-panel" />;\n',
+    'workbench/src/canvas/PhytorySpecTicketsPanel.tsx': [
+      'export const Spec = () => (',
+      '  <section className="wb-spec-workflow-panel"><button className="wb-work-mini-btn">Act</button></section>',
+      ');',
+    ].join('\n'),
+    'workbench/src/canvas/HandoffPanel.tsx':
+      'export const Handoff = () => <section className="wb-handoff-panel" />;\n',
+    'workbench/src/canvas/WaitWhatInlineBox.tsx':
+      'export const WaitWhat = () => <section className="wb-wait-what-box" />;\n',
+  };
+
+  withFixture(
+    {
+      ...fixtureComponents,
+      'workbench/src/styles/workbench.css':
+        '@media (prefers-reduced-motion: reduce) { .wb-root * { transition: none; } }\n',
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, false);
+      const chromeViolations = res.violations
+        .filter((v) => v.rule === 'design-runtime-chrome-css')
+        .map((v) => v.snippet)
+        .sort();
+      assert.deepEqual(chromeViolations, [
+        '.wb-handoff-panel (referenced in workbench/src/canvas/HandoffPanel.tsx)',
+        '.wb-spec-handoff-panel (referenced in workbench/src/canvas/PhytorySpecHandoffPanel.tsx)',
+        '.wb-spec-workflow-panel (referenced in workbench/src/canvas/PhytorySpecTicketsPanel.tsx)',
+        '.wb-toast-undo-btn (referenced in workbench/src/FeedbackLayer.tsx)',
+        '.wb-toasts (referenced in workbench/src/FeedbackLayer.tsx)',
+        '.wb-wait-what-box (referenced in workbench/src/canvas/WaitWhatInlineBox.tsx)',
+        '.wb-work-mini-btn (referenced in workbench/src/canvas/PhytorySpecTicketsPanel.tsx)',
+      ]);
+    },
+  );
+
+  withFixture(
+    {
+      ...fixtureComponents,
+      'workbench/src/styles/workbench.css': [
+        '.wb-toasts { position: fixed; }',
+        '.wb-toast-undo-btn { display: inline-flex; }',
+        '.wb-spec-handoff-panel { display: flex; }',
+        '.wb-spec-workflow-panel { display: flex; }',
+        '.wb-work-mini-btn { display: inline-flex; }',
+        '.wb-handoff-panel { display: flex; }',
+        '.wb-wait-what-box { display: flex; }',
+        '@media (prefers-reduced-motion: reduce) { .wb-root * { transition: none; } }',
+      ].join('\n'),
+    },
+    (root) => {
+      const res = scanDesignTokens({ root });
+      assert.equal(res.ok, true, JSON.stringify(res.violations, null, 2));
+    },
+  );
+});

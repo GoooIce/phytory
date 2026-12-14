@@ -11,12 +11,53 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HOST_ENTRY = PROJECT_ROOT / "workbench" / "dsh" / "index.mjs"
 DEFAULT_HMR_ROOTS = ("workbench/dsh", "packages/workbench-protocols/src")
 DEFAULT_PYTHON_ARGS = ("-s", "-B", "-E")
+AGENT_DEFAULT_MODEL_PLUGIN_ID = "agent-default-model"
+AGENT_DEFAULT_MODEL_PLUGIN_NAME = "@deepseek-ai/dsh-agent-default-model"
+
+
+def parse_default_model_spec(
+    spec: str | Mapping[str, Any] | None,
+    *,
+    reasoning_effort: str | None = None,
+) -> dict[str, str] | None:
+    """Parse `<provider>:<model>` or `{provider, model, reasoningEffort?}` into a dsh config dict."""
+    if spec is None:
+        return None
+    if isinstance(spec, str):
+        raw = spec.strip()
+        if not raw:
+            return None
+        provider, sep, model = raw.partition(":")
+        provider = provider.strip()
+        model = model.strip()
+        if not sep or not provider or not model:
+            raise ValueError(
+                f"Invalid default model spec {spec!r}: expected '<provider>:<model>' (e.g. 'magpie:group/qwen4un')"
+            )
+        config: dict[str, str] = {"provider": provider, "model": model}
+    elif isinstance(spec, Mapping):
+        provider = str(spec.get("provider", "")).strip()
+        model = str(spec.get("model", "")).strip()
+        if not provider or not model:
+            raise ValueError("default_model mapping must provide non-empty 'provider' and 'model'")
+        config = {"provider": provider, "model": model}
+        mapped_effort = spec.get("reasoningEffort", spec.get("reasoning_effort"))
+        if reasoning_effort is None and isinstance(mapped_effort, str) and mapped_effort.strip():
+            reasoning_effort = mapped_effort.strip()
+    else:
+        raise TypeError("default_model must be a '<provider>:<model>' string, mapping, or None")
+
+    if reasoning_effort is not None:
+        cleaned_effort = str(reasoning_effort).strip()
+        if cleaned_effort:
+            config["reasoningEffort"] = cleaned_effort
+    return config
 
 
 def build_base_overlay(
@@ -37,6 +78,8 @@ def build_base_overlay(
     extra_hmr_roots: Sequence[str] = (),
     extra_patches: Sequence[dict[str, Any]] = (),
     default_preset: str | None = "standard",
+    default_model: str | Mapping[str, Any] | None = None,
+    default_reasoning_effort: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build the neutral Phytory dsh --patch overlay without domain coupling."""
     entry = Path(host_entry).resolve()
@@ -113,6 +156,19 @@ def build_base_overlay(
             }
         )
 
+    model_config = parse_default_model_spec(
+        default_model,
+        reasoning_effort=default_reasoning_effort,
+    )
+    if model_config is not None:
+        overlay.append(
+            {
+                "id": AGENT_DEFAULT_MODEL_PLUGIN_ID,
+                "name": AGENT_DEFAULT_MODEL_PLUGIN_NAME,
+                "config": model_config,
+            }
+        )
+
     return overlay
 
 
@@ -129,9 +185,12 @@ def generate_base_overlay(path: str | Path, **kwargs: Any) -> Path:
 
 
 __all__ = [
+    "AGENT_DEFAULT_MODEL_PLUGIN_ID",
+    "AGENT_DEFAULT_MODEL_PLUGIN_NAME",
     "DEFAULT_HOST_ENTRY",
     "DEFAULT_HMR_ROOTS",
     "DEFAULT_PYTHON_ARGS",
     "build_base_overlay",
     "generate_base_overlay",
+    "parse_default_model_spec",
 ]

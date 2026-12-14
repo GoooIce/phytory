@@ -17,6 +17,8 @@ test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer e
       import { ContentNodeCard } from '../canvas/nodes/ContentNodeCard.tsx';
       import { WorkItemNodeCard } from '../canvas/nodes/WorkItemNodeCard.tsx';
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
+      import * as specHandoffPanel from '../canvas/PhytorySpecHandoffPanel.tsx';
+      import { useWorkbench } from '../store.ts';
 
       export function runTests() {
         const wrap = (el: React.ReactElement) => renderToString(React.createElement(ReactFlowProvider, null, el));
@@ -107,6 +109,44 @@ test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer e
           onClose: () => {},
         }));
 
+        const prevState = useWorkbench.getState();
+        const prevWs = prevState.phytoryWorkspaceId;
+        const prevSnap = prevState.phytorySnapshot;
+        const prevReadOnly = prevState.readOnly;
+        useWorkbench.setState({
+          readOnly: false,
+          phytoryWorkspaceId: 'ws-ergonomics',
+          phytorySnapshot: { initialized: true, workItems: [], edges: [], frontierIds: [], attentionIds: [] } as never,
+        });
+        let htmlDrawerThoughtCompleted = '';
+        try {
+          htmlDrawerThoughtCompleted = wrap(React.createElement(CanvasRightDrawer, {
+            node: {
+              id: 't-done',
+              type: 'thought',
+              position: { x: 0, y: 0 },
+              data: {
+                kind: 'thought',
+                question: '介绍一下这个数据',
+                summary: '数据概览',
+                attachmentNames: [],
+                branchContext: '',
+                evidence: null,
+                response: '这里是一段已完成的回答内容。',
+                dshTurnState: 'completed',
+                dshSessionId: 'sess-done',
+              },
+            },
+            onClose: () => {},
+          }));
+        } finally {
+          useWorkbench.setState({
+            readOnly: prevReadOnly,
+            phytoryWorkspaceId: prevWs,
+            phytorySnapshot: prevSnap,
+          });
+        }
+
         const htmlDrawerWork = wrap(React.createElement(CanvasRightDrawer, {
           node: {
             id: 'w-1',
@@ -135,25 +175,6 @@ test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer e
           onClose: () => {},
         }));
 
-        const htmlDrawerThoughtCompleted = wrap(React.createElement(CanvasRightDrawer, {
-          node: {
-            id: 't-done',
-            type: 'thought',
-            position: { x: 0, y: 0 },
-            data: {
-              kind: 'thought',
-              question: 'Q',
-              attachmentNames: [],
-              branchContext: '',
-              evidence: null,
-              response: 'Completed answer',
-              dshTurnState: 'completed',
-              dshSessionId: 'sess-done',
-            },
-          },
-          onClose: () => {},
-        }));
-
         return {
           htmlThought,
           htmlThoughtErr,
@@ -162,13 +183,25 @@ test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer e
           htmlDrawerThought,
           htmlDrawerThoughtCompleted,
           htmlDrawerWork,
+          hasWayfinderPanel: typeof (specHandoffPanel as Record<string, unknown>).WayfinderToSpecInlinePanel === 'function',
+          hasSessionToSpecTrigger: 'SessionToSpecInlineTrigger' in specHandoffPanel,
         };
       }
     `,
   });
 
   try {
-    const res = (harness.exports.runTests as () => Record<string, string>)();
+    const res = (harness.exports.runTests as () => Record<string, unknown>)() as {
+      htmlThought: string;
+      htmlThoughtErr: string;
+      htmlContent: string;
+      htmlWork: string;
+      htmlDrawerThought: string;
+      htmlDrawerThoughtCompleted: string;
+      htmlDrawerWork: string;
+      hasWayfinderPanel: boolean;
+      hasSessionToSpecTrigger: boolean;
+    };
 
     assert.equal(res.htmlThought.includes('data-thought-promote-btn'), false);
     assert.equal(res.htmlThought.includes('data-wait-what-trigger'), false);
@@ -192,14 +225,25 @@ test('ThoughtNodeCard, ContentNodeCard, WorkItemNodeCard and CanvasRightDrawer e
     assert.equal(res.htmlDrawerThought.includes('data-drawer-dsh-resume'), true);
     assert.equal(res.htmlDrawerThought.includes('data-drawer-dsh-edit-retry'), true);
     assert.equal(res.htmlDrawerThought.includes('data-drawer-wait-what'), false);
+    assert.equal(res.htmlDrawerThought.includes('白话解释'), false);
     assert.equal(res.htmlDrawerThought.includes('data-drawer-handoff'), false);
+    assert.equal(res.htmlDrawerThought.includes('交接续跑'), false);
+    assert.equal(res.htmlDrawerThought.includes('/wait-what'), false);
+    assert.equal(res.htmlDrawerThought.includes('/handoff'), false);
 
-    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-drawer-wait-what'), true);
-    assert.equal(res.htmlDrawerThoughtCompleted.includes('白话解释'), true);
-    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-drawer-handoff'), true);
-    assert.equal(res.htmlDrawerThoughtCompleted.includes('交接续跑'), true);
-    assert.equal(res.htmlDrawerThoughtCompleted.includes('/wait-what'), false);
-    assert.equal(res.htmlDrawerThoughtCompleted.includes('/handoff'), false);
+    // Completed free thought node with bound & initialized workspace renders pure reading drawer without bottom toolbox or static /to-spec form.
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-drawer-comparative-replay'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-drawer-reject-toggle'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-drawer-wait-what'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-drawer-handoff'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-session-to-spec-open'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('data-session-to-spec-panel'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('节点扩展操作'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('/to-spec'), false);
+    assert.equal(res.htmlDrawerThoughtCompleted.includes('这里是一段已完成的回答内容。'), true);
+
+    assert.equal(res.hasWayfinderPanel, true);
+    assert.equal(res.hasSessionToSpecTrigger, false);
 
     assert.equal(res.htmlDrawerWork.includes('data-drawer-work-meta'), true);
     assert.equal(res.htmlDrawerWork.includes('data-drawer-work-body'), true);

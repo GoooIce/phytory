@@ -29,6 +29,7 @@ export interface MarkdownGenerativeUiOptions {
   mode: 'interactive' | 'compact-chip';
   isStreaming?: boolean;
   readOnly?: boolean;
+  canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   onIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
   onPinToStage?: (payload: { code: string; blockIndex: number }) => void;
   onSendToCanvas?: (payload: { code: string; blockIndex: number }) => void;
@@ -485,6 +486,7 @@ function renderBlocks(
                 source={{ kind: 'phytory-ui', code: block.code, isStreaming: blockStreaming }}
                 locale={locale}
                 readOnly={generativeUi.readOnly}
+                canDispatchIntent={generativeUi.canDispatchIntent}
                 onIntent={generativeUi.onIntent}
                 fallback={(diagnostics) => (
                   <div

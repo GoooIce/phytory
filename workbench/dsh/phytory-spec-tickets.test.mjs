@@ -529,3 +529,70 @@ test('Q14=A: spec lock and tickets commit enforce optional expectedEtag with 409
   assert.equal(okCommit.status, 201)
   assert.equal(okCommit.json.slices.length, 1)
 })
+
+test('createDraftSpec allocates distinct non-spec slugs for distinct and duplicate pure-Chinese titles across session & map modes while keeping explicit slug collision 409', async (t) => {
+  const wsDir = await createTempWorkspace()
+  t.after(() => rm(wsDir, { recursive: true, force: true }))
+
+  // 1) Session mode: two distinct pure-Chinese titles + one duplicate identical title -> 3 distinct directories & work-frame IDs
+  const draftA = await createDraftSpec(wsDir, {
+    sourceMode: 'session',
+    title: '介绍一下这个数据 — 规格',
+  })
+  const draftB = await createDraftSpec(wsDir, {
+    sourceMode: 'session',
+    title: '模型对比实验 — 规格',
+  })
+  const draftADup = await createDraftSpec(wsDir, {
+    sourceMode: 'session',
+    title: '介绍一下这个数据 — 规格',
+  })
+
+  assert.match(draftA.spec.slug, /^spec-[0-9a-f]{8}$/)
+  assert.match(draftB.spec.slug, /^spec-[0-9a-f]{8}$/)
+  assert.equal(draftADup.spec.slug, `${draftA.spec.slug}-2`)
+  assert.notEqual(draftA.spec.slug, 'spec')
+  assert.notEqual(draftB.spec.slug, 'spec')
+  assert.notEqual(draftA.spec.slug, draftB.spec.slug)
+
+  const sessionSlugs = [draftA.spec.slug, draftB.spec.slug, draftADup.spec.slug]
+  assert.equal(new Set(sessionSlugs).size, 3)
+  assert.equal(new Set(sessionSlugs.map((slug) => `work-frame:spec:${slug}`)).size, 3)
+  for (const draft of [draftA, draftB, draftADup]) {
+    assert.equal(existsSync(join(wsDir, draft.spec.relativePath)), true)
+  }
+
+  // 2) Map mode: pure-Chinese Wayfinder effort + two auto-derived specs from same effort -> non-colliding slugs
+  const { effort } = await createWayfinderEffort(wsDir, {
+    title: '多组学数据探索',
+    destination: '产出多组学质量控制规格',
+  })
+  assert.match(effort.slug, /^effort-[0-9a-f]{8}$/)
+  const mapDraft1 = await createDraftSpec(wsDir, {
+    sourceMode: 'map',
+    effortIdOrSlug: effort.id,
+    allowPartial: true,
+  })
+  const mapDraft2 = await createDraftSpec(wsDir, {
+    sourceMode: 'map',
+    effortIdOrSlug: effort.id,
+    allowPartial: true,
+  })
+  assert.equal(mapDraft1.spec.slug, `${effort.slug}-spec`)
+  assert.equal(mapDraft2.spec.slug, `${effort.slug}-spec-2`)
+
+  // 3) Explicit caller-pinned colliding slug MUST still reject with 409
+  await createDraftSpec(wsDir, {
+    sourceMode: 'session',
+    title: '手动固定标识规格一',
+    slug: 'manual-pinned-spec',
+  })
+  await assert.rejects(
+    () => createDraftSpec(wsDir, {
+      sourceMode: 'session',
+      title: '手动固定标识规格二',
+      slug: 'manual-pinned-spec',
+    }),
+    (err) => err.status === 409,
+  )
+})

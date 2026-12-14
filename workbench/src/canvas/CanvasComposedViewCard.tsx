@@ -4,7 +4,9 @@ import {
   GenerativeSurface,
   createBlockCatalog,
   defineBlockSpec,
+  type SurfaceIntent,
 } from '../lib/generative-surface/index.ts';
+import { openThoughtDraft } from '../lib/canvas-draft-store.ts';
 import type { CanvasViewAction, CanvasViewComponent } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
 import { canvasViewNodeId, canvasViewOrder, canvasViewRequest, savedCanvasView, type CanvasViewReceipt, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
 import { canvasViewFigure, resolveCanvasViewMaterial, resolveCanvasViewPair, type CanvasViewMaterial, type CanvasViewPairSelection } from '../lib/canvas-view-material.ts';
@@ -52,7 +54,55 @@ const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewRe
   delivery_brief: 'ViewDeliveryBrief', kpi_strip: 'ViewKpiStrip', ranked_candidates: 'ViewRankedCandidates',
   variable_dictionary: 'ViewVariableDictionary', generative_layout: 'ViewGenerativeLayout', extension: 'ViewExtension' } as Record<string, string>;
 type Slot = { component: CanvasViewComponent; material: CanvasViewMaterial };
-const Owner = createContext<{ view: SavedCanvasView; receipt: CanvasViewReceipt; cardArchived?: boolean } | null>(null);
+const Owner = createContext<{
+  nodeId: string;
+  view: SavedCanvasView;
+  receipt: CanvasViewReceipt;
+  cardArchived?: boolean;
+  canMutate: boolean;
+  onCloseFullscreen?: () => void;
+} | null>(null);
+
+export function dispatchComposedViewGenerativeIntent(
+  intent: Exclude<SurfaceIntent, { type: 'local_state' }>,
+  options: {
+    nodeId: string;
+    canMutate: boolean;
+    cardArchived?: boolean;
+    onCloseFullscreen?: () => void;
+  },
+): { status: 'ignored' | 'blocked' | 'error' } | { status: 'spawned'; draftId: string } {
+  if (intent.type !== 'prefill_followup') return { status: 'ignored' };
+  if (!options.canMutate || options.cardArchived) return { status: 'blocked' };
+  const state = useWorkbench.getState();
+  const selfNode = state.nodes.find((node) => node.id === options.nodeId);
+  if (!selfNode || selfNode.data.archived) return { status: 'blocked' };
+  if (
+    !canWriteGraph(state, 'graph-edit', {
+      requireReady: true,
+      requireProject: true,
+      targetNodeIds: [options.nodeId],
+      targetArchived: Boolean(options.cardArchived || selfNode.data.archived),
+    }).ok
+  ) {
+    return { status: 'blocked' };
+  }
+  try {
+    const draftId = openThoughtDraft({
+      initialText: intent.prompt,
+      position: {
+        x: Math.round(selfNode.position.x + 480),
+        y: Math.round(selfNode.position.y),
+      },
+    });
+    useWorkbench.getState().addProvenanceEdge(options.nodeId, draftId);
+    options.onCloseFullscreen?.();
+    return { status: 'spawned', draftId };
+  } catch (err) {
+    useWorkbench.getState().notify('error', err instanceof Error ? err.message : String(err));
+    return { status: 'error' };
+  }
+}
 const PairChoice = createContext<{ selected: CanvasViewPairSelection | null; choose: (choice: CanvasViewPairSelection | null) => void } | null>(null);
 function usePairChoice(component: CanvasViewComponent, record: EvidenceRecord | undefined) {
   const choice = useContext(PairChoice);
@@ -385,6 +435,7 @@ function ExtensionBlock({ component, material }: { component: Extract<CanvasView
 function MaterialReading({ slot }: { slot: Slot }) {
   const { component, material } = slot;
   const owner = useContext(Owner)!;
+  const locale = useWorkbench(state => state.locale);
   if (material.issue) return <p role="status" data-view-material-issue="">{material.issue}</p>;
   const key = JSON.stringify([owner.view.projectId, owner.view.viewId, owner.receipt.callId, component.id, material.nodeId]);
   switch (component.kind) {
@@ -466,7 +517,16 @@ function MaterialReading({ slot }: { slot: Slot }) {
         <div data-composed-structured-block="generative_layout">
           <GenerativeSurface
             source={{ kind: 'phytory-ui', code, isStreaming: false }}
-            readOnly
+            locale={locale}
+            readOnly={!owner.canMutate}
+            onIntent={(intent) => {
+              dispatchComposedViewGenerativeIntent(intent, {
+                nodeId: owner.nodeId,
+                canMutate: owner.canMutate,
+                cardArchived: owner.cardArchived,
+                onCloseFullscreen: owner.onCloseFullscreen,
+              });
+            }}
             fallback={() => (
               <div data-composed-fallback="markdown">
                 <SafeMarkdownView text={fallbackMd} />
@@ -559,12 +619,24 @@ function SlotReading({ slot }: { slot: Slot }) {
   </section>;
 }
 
-function DeclarationHistory({ view, receipt, cardArchived }: { view: SavedCanvasView; receipt: CanvasViewReceipt; cardArchived?: boolean }) {
+function DeclarationHistory({
+  nodeId,
+  view,
+  receipt,
+  cardArchived,
+  canMutate,
+}: {
+  nodeId: string;
+  view: SavedCanvasView;
+  receipt: CanvasViewReceipt;
+  cardArchived?: boolean;
+  canMutate: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return <details data-view-declaration-history={receipt.callId} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>历史展示 · 第 {receipt.turn} 回合 · {receipt.callId}</summary>
     <p>请求 {receipt.requestId} · 尝试 {receipt.attemptId} · 原生事件 {receipt.callSeq}–{receipt.resultSeq}</p>
-    {open && <ComposedSurface view={view} receipt={receipt} cardArchived={cardArchived} />}
+    {open && <ComposedSurface nodeId={nodeId} view={view} receipt={receipt} cardArchived={cardArchived} canMutate={canMutate} />}
   </details>;
 }
 
@@ -589,7 +661,21 @@ const catalog = createBlockCatalog(catalogId, [
   ),
 ]);
 
-export function ComposedSurface({ view, receipt, cardArchived }: { view: SavedCanvasView; receipt: CanvasViewReceipt; cardArchived?: boolean }) {
+export function ComposedSurface({
+  nodeId,
+  view,
+  receipt,
+  cardArchived,
+  canMutate,
+  onCloseFullscreen,
+}: {
+  nodeId: string;
+  view: SavedCanvasView;
+  receipt: CanvasViewReceipt;
+  cardArchived?: boolean;
+  canMutate: boolean;
+  onCloseFullscreen?: () => void;
+}) {
   const nodes = useWorkbench(state => state.nodes);
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
@@ -620,7 +706,7 @@ export function ComposedSurface({ view, receipt, cardArchived }: { view: SavedCa
   }, [components, nodes, receipt, view]);
 
   return <div data-composed-runtime={components.length > 0 ? 'surface' : 'unavailable'}>
-    <Owner.Provider value={{ view, receipt, cardArchived: Boolean(cardArchived) }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
+    <Owner.Provider value={{ nodeId, view, receipt, cardArchived: Boolean(cardArchived), canMutate, onCloseFullscreen }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
       {components.length > 0 ? (
         <GenerativeSurface
           source={structuredSource}
@@ -1042,9 +1128,9 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
                   <button type="button" className="wb-source-link" onClick={() => useWorkbench.getState().focusNode(view.ownerNodeId)}>回到原请求</button>
                 </details>
               ) : null}
-              <ComposedSurface view={view} receipt={receipt} cardArchived={data.archived} />
+              <ComposedSurface nodeId={id} view={view} receipt={receipt} cardArchived={data.archived} canMutate={capabilities.canMutateNode} />
               {!isStaticView ? <CanvasViewComparison nodeId={id} view={view} readOnly={!capabilities.canMutateNode} /> : null}
-              {!isStaticView ? view.declarations.slice(0, -1).map(previous => <DeclarationHistory key={previous.callId} view={view} receipt={previous} cardArchived={data.archived} />) : null}
+              {!isStaticView ? view.declarations.slice(0, -1).map(previous => <DeclarationHistory key={previous.callId} nodeId={id} view={view} receipt={previous} cardArchived={data.archived} canMutate={capabilities.canMutateNode} />) : null}
             </> : <p role="status">组合视图已回退为可读摘要：无法核对视图声明对应的项目、请求或执行尝试。</p>}
           </div>
         )}
@@ -1074,7 +1160,16 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
       )}
     >
       <div className="wb-composed-body">
-        {available && view && receipt ? <ComposedSurface view={view} receipt={receipt} cardArchived={data.archived} /> : <p role="status">组合视图已回退为可读摘要。</p>}
+        {available && view && receipt ? (
+          <ComposedSurface
+            nodeId={id}
+            view={view}
+            receipt={receipt}
+            cardArchived={data.archived}
+            canMutate={capabilities.canMutateNode}
+            onCloseFullscreen={() => setFullscreen(false)}
+          />
+        ) : <p role="status">组合视图已回退为可读摘要。</p>}
       </div>
     </CardFullscreenModal>
   </div>;

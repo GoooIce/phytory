@@ -25,7 +25,6 @@ import {
 import {
   openBranchDraft,
   openComparativeReplayDraft,
-  setNodeRejectedExploration,
 } from '../lib/canvas-draft-store.ts';
 import { openDshSession } from '../lib/host-bridge.ts';
 import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
@@ -57,6 +56,46 @@ import {
 export { clampContextMenuPosition, computeSubmenuPosition };
 
 const SUBMENU_CLOSE_DELAY_MS = 160;
+
+export function toggleNodeRejectedExplorationWithUndo(
+  nodeId: string,
+  locale: 'zh' | 'en' = useWorkbench.getState().locale,
+): { changed: boolean; rejected: boolean } {
+  const beforeState = useWorkbench.getState();
+  const beforeNode = beforeState.nodes.find((candidate) => candidate.id === nodeId);
+  if (!beforeNode) return { changed: false, rejected: false };
+  const wasRejected = Boolean(beforeNode.data.rejectedExploration);
+  const nextRejected = !wasRejected;
+  const capturedProjectId = beforeState.projectId ?? null;
+  const capturedBindingEpoch = beforeState.bindingEpoch;
+  const changed = useWorkbench.getState().setNodeRejectedExploration(nodeId, nextRejected);
+  const isNowRejected = Boolean(
+    useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId)?.data.rejectedExploration,
+  );
+  if (!changed) {
+    return { changed: false, rejected: isNowRejected };
+  }
+  const copy = getCanvasCopy(locale).contextMenu;
+  if (isNowRejected) {
+    useWorkbench.getState().notify('info', copy.toastBranchRejected, {
+      undoable: true,
+      actionLabel: copy.toastUndo,
+      onUndo: () => {
+        const live = useWorkbench.getState();
+        if (
+          (live.projectId ?? null) !== capturedProjectId
+          || live.bindingEpoch !== capturedBindingEpoch
+        ) {
+          return;
+        }
+        live.setNodeRejectedExploration(nodeId, false);
+      },
+    });
+  } else {
+    useWorkbench.getState().notify('info', copy.toastBranchRestored);
+  }
+  return { changed: true, rejected: isNowRejected };
+}
 
 export function NodeContextMenu({
   onOpenDrawer,
@@ -516,7 +555,7 @@ export function NodeContextMenu({
         data-workbench-menu-reject-exploration=""
         onMouseEnter={onHoverPlainTopItem}
         onClick={run(() => {
-          setNodeRejectedExploration(node.id, !node.data.rejectedExploration);
+          toggleNodeRejectedExplorationWithUndo(node.id, locale);
         })}
       >
         <Icon name={node.data.rejectedExploration ? 'unarchive' : 'close'} />

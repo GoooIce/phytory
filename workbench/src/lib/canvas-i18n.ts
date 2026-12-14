@@ -359,9 +359,9 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       sectionCleanup: en ? 'Cleanup' : '清理',
       followUp: en ? 'Follow up' : '继续追问',
       comparativeReplay: en ? 'Comparative replay' : '对照重跑',
-      promoteToWorkItem: en ? 'Promote to work item…' : '显式升格为工作项…',
-      markRejected: en ? 'Mark as rejected' : '标记为探索否定',
-      unmarkRejected: en ? 'Unmark rejected' : '取消探索否定',
+      promoteToWorkItem: en ? 'Convert to work item…' : '转为工作项…',
+      markRejected: en ? 'Exclude branch' : '排除此分支',
+      unmarkRejected: en ? 'Restore branch' : '恢复此分支',
       collapseNode: en ? 'Collapse node' : '折叠节点',
       expandNode: en ? 'Expand node' : '展开节点',
       renameTitle: en ? 'Rename title' : '重命名标题',
@@ -435,6 +435,9 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       toastAliasCleared: en ? 'Cleared display alias' : '已清除节点显示别名',
       toastCopied: en ? 'Copied to clipboard' : '已复制到剪贴板',
       toastCopyFailed: en ? 'Copy failed' : '复制失败',
+      toastBranchRejected: en ? 'Excluded branch' : '已排除此分支',
+      toastBranchRestored: en ? 'Restored branch' : '已恢复此分支',
+      toastUndo: en ? 'Undo' : '撤销',
     },
     thought: {
       details: en ? 'Details' : '详情',
@@ -462,10 +465,10 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       generating: en ? 'Generating' : '回答生成中',
       contextNearLimit: en ? 'Context near limit' : '上下文临近上限',
       channelOverridePrefix: (label: string) => (en ? `Channel: ${label}` : `通道覆盖：${label}`),
-      rejectedBadge: en ? 'Rejected' : '探索否定',
+      rejectedBadge: en ? 'Excluded' : '已排除',
       rejectedDefaultReason: en
-        ? ': Marked as a ruled-out branch (kept on canvas only)'
-        : '：已标记为负结果排雷记录，仅保留在画布思维层',
+        ? ': Marked as an excluded branch (kept on canvas only)'
+        : '：已标记为排除分支，仅保留在画布思维层',
       cardViewGroupAria: en ? 'Card view mode' : '卡面视图模式',
       cardViewInteractive: en ? 'Interactive' : '交互视图',
       cardViewCompact: en ? 'Compact text' : '精简原文',
@@ -902,31 +905,44 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
           : `已决 ${resolved}/${total} · 前沿 ${frontier}`
       ),
       sessionCopyHeading: en ? 'Session copy origin' : '会话副本来源',
-      nodeActions: en ? 'Node actions' : '节点扩展操作',
-      comparativeReplay: en ? 'Comparative replay' : '对照重跑',
-      markRejected: en ? 'Mark as rejected' : '标记为探索否定',
-      promote: en ? 'Promote' : '显式升格',
-      plainExplain: en ? 'Plain explanation' : '白话解释',
-      plainExplaining: en ? 'Explaining…' : '解释中…',
-      handoff: en ? 'Create handoff' : '交接续跑',
-      handoffBusy: en ? 'Creating…' : '生成中…',
       premiseDriftBadge: (n: number) => (en ? `Premise drift · ${n}` : `前提漂移 · ${n}`),
       premiseDriftNote: en
         ? 'Non-blocking notice · original snapshot remains readable'
         : '非阻断提醒 · 原快照仍可阅读或追问',
+      premiseDriftReasonLabel: (code: string, fallback: string) => {
+        if (!en) return fallback;
+        switch (code) {
+          case 'source-file-updated':
+            return 'Reference source content updated';
+          case 'source-columns-stale':
+            return 'Selected table columns became stale';
+          case 'upstream-replayed':
+            return 'Upstream node has a comparative replay';
+          case 'upstream-archived':
+            return 'Upstream node was archived';
+          case 'upstream-rejected':
+            return 'Upstream branch was excluded';
+          default:
+            return fallback;
+        }
+      },
       directUpstream: en ? 'Direct upstream' : '直接上游',
       transitiveHops: (hops: number) => (en ? `Propagated · ${hops} hops` : `传递 · ${hops} 跳`),
       jumpSource: en ? 'Locate source' : '定位源头',
       jumpReplacement: en ? 'View replay' : '查看重跑节点',
       rerunPremiseBranch: en ? 'Replay branch with latest premises' : '按新前提重跑此分支',
-      rejectedBadge: en ? 'Rejected exploration' : '探索否定',
+      rejectedBadge: en ? 'Excluded branch' : '已排除分支',
       rejectedNote: en
-        ? 'Kept only on the canvas thought layer as a ruled-out record; never written to formal work items or ledgers.'
-        : '仅保留在画布思维层作为排雷记录，不会自动写入假设裁定账本或正式工作项。',
-      rejectedReasonAria: en ? 'Rejected exploration note' : '探索否定说明',
-      rejectedReasonPlaceholder: en ? 'Optional: brief reason this branch was ruled out' : '可选：简要记录否定或排雷原因',
+        ? 'Kept only on the canvas thought layer as an excluded-branch record; never written to formal work items or ledgers.'
+        : '仅保留在画布思维层作为已排除分支记录，不会自动写入正式工作项或账本。',
+      rejectedReasonAria: en ? 'Exclusion reason note' : '排除原因说明',
+      rejectedReasonPlaceholder: en ? 'Optional: brief reason this branch was excluded' : '可选：简要记录排除此分支的原因',
+      rejectedReasonAutoSaveHint: en ? 'Auto-saves on blur or switch' : '失焦或切换节点时自动保存',
+      rejectedReasonSaved: en ? 'Saved' : '已自动保存',
       saveNote: en ? 'Save note' : '保存说明',
-      unmarkRejected: en ? 'Unmark rejected' : '取消探索否定',
+      unmarkRejected: en ? 'Restore branch' : '恢复此分支',
+      toastReasonUpdated: en ? 'Updated exclusion note' : '已更新排除原因说明',
+      toastBranchRestored: en ? 'Restored branch' : '已恢复此分支',
       replayTitle: en ? 'Snapshot provenance & View Replay' : '快照溯源与视角回放',
       frozenSnapshot: en ? 'Frozen snapshot' : '冻结快照',
       replayBtn: en ? 'Restore view in Session Mode' : '在会话模式恢复此视角',

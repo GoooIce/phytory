@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  AGENT_DEFAULT_MODEL_PLUGIN_ID,
+  AGENT_DEFAULT_MODEL_PLUGIN_NAME,
   ALWAYS_DISABLED_PLUGIN_IDS,
   DEFAULT_PYTHON_ARGS,
   DESKTOP_PROFILE_BUNDLES,
@@ -12,6 +14,7 @@ import {
   HMR_PLUGIN_IDS,
   PRESERVED_DEEPSEEK_ACCOUNT_PLUGIN_IDS,
   buildDshRuntimeOverlay,
+  parseDefaultModelSpec,
   writeDesktopRuntimeConfig,
   writePreviewRuntimeOverlay,
 } from '../src/dsh-runtime-overlay.mjs';
@@ -262,4 +265,55 @@ test('writeDesktopRuntimeConfig preserves existing user cordis.patch.yml across 
     { code: 'ERR_SYMLINK_REJECTED' },
   );
   assert.equal(await readFile(victim, 'utf8'), 'DO_NOT_TOUCH\n');
+});
+
+test('parseDefaultModelSpec and buildDshRuntimeOverlay support Preview Web agent-default-model overrides without mutating Desktop mode', () => {
+  assert.equal(parseDefaultModelSpec(null), null);
+  assert.equal(parseDefaultModelSpec('  '), null);
+  assert.deepEqual(parseDefaultModelSpec('magpie:group/qwen4un'), {
+    provider: 'magpie',
+    model: 'group/qwen4un',
+  });
+  assert.deepEqual(parseDefaultModelSpec('magpie:group/qwen4un', 'high'), {
+    provider: 'magpie',
+    model: 'group/qwen4un',
+    reasoningEffort: 'high',
+  });
+  assert.deepEqual(
+    parseDefaultModelSpec({ provider: 'magpie', model: 'group/qwen4un', reasoningEffort: 'low' }),
+    { provider: 'magpie', model: 'group/qwen4un', reasoningEffort: 'low' },
+  );
+  assert.throws(() => parseDefaultModelSpec('missing-colon'), /Invalid defaultModel spec/);
+  assert.throws(() => parseDefaultModelSpec(':group/qwen4un'), /Invalid defaultModel spec/);
+  assert.throws(() => parseDefaultModelSpec('magpie:'), /Invalid defaultModel spec/);
+
+  const previewOverlay = buildDshRuntimeOverlay({
+    mode: DSH_RUNTIME_MODES.PREVIEW_WEB,
+    repoRoot: REPO_ROOT,
+    stateDir: '/tmp/phytory-state',
+    defaultModel: 'magpie:group/qwen4un',
+    defaultReasoningEffort: 'high',
+  });
+  const modelEntry = previewOverlay.find((entry) => entry.id === AGENT_DEFAULT_MODEL_PLUGIN_ID);
+  assert.deepEqual(modelEntry, {
+    id: AGENT_DEFAULT_MODEL_PLUGIN_ID,
+    name: AGENT_DEFAULT_MODEL_PLUGIN_NAME,
+    config: {
+      provider: 'magpie',
+      model: 'group/qwen4un',
+      reasoningEffort: 'high',
+    },
+  });
+
+  // Desktop mode must not inject a test-time default model override
+  const desktopOverlay = buildDshRuntimeOverlay({
+    mode: DSH_RUNTIME_MODES.DESKTOP,
+    repoRoot: REPO_ROOT,
+    dataDir: '/tmp/phytory-state',
+    defaultModel: 'magpie:group/qwen4un',
+  });
+  assert.equal(
+    desktopOverlay.some((entry) => entry.id === AGENT_DEFAULT_MODEL_PLUGIN_ID),
+    false,
+  );
 });

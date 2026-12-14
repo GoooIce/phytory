@@ -582,3 +582,96 @@ test('getWorkspaceGitInfo skips git subprocesses for non-git workspaces and supp
   assert.equal(mocked.gitHead, 'deadbeef')
   assert.equal(calls.length, 2)
 })
+
+test('pure-Chinese and duplicate auto-derived spec/effort titles allocate distinct non-colliding slugs while explicit colliding slug still returns 409', async t => {
+  const dir = await withTempWorkspace(t, { prefix: 'phytory-zh-slug-' })
+  const workspaces = new Map([['ws-zh', { id: 'ws-zh', path: dir, title: 'ZH WS' }]])
+  const host = await startHostServer(workspaces)
+  registerLifoAfter(t, () => host.close())
+
+  await apiJson(host.baseUrl, '/thoughtdag/api/phytory/init', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh' },
+  })
+
+  // 1) Two distinct pure-Chinese specs -> distinct non-'spec' slugs & directories
+  const s1 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh', kind: 'spec', title: '介绍一下这个数据 — 规格' },
+  })
+  const s2 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh', kind: 'spec', title: '数据质量核查 — 规格' },
+  })
+  assert.equal(s1.status, 201)
+  assert.equal(s2.status, 201)
+  assert.match(s1.data.item.slug, /^spec-[0-9a-f]{8}$/)
+  assert.match(s2.data.item.slug, /^spec-[0-9a-f]{8}$/)
+  assert.notEqual(s1.data.item.slug, 'spec')
+  assert.notEqual(s2.data.item.slug, 'spec')
+  assert.notEqual(s1.data.item.slug, s2.data.item.slug)
+  assert.notEqual(s1.data.item.relativePath, s2.data.item.relativePath)
+
+  // 2) Duplicate identical pure-Chinese titles (including concurrent creates) auto-suffix without 409
+  const dupCreates = await Promise.all([
+    apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+      method: 'POST',
+      body: { workspaceId: 'ws-zh', kind: 'spec', title: '介绍一下这个数据 — 规格' },
+    }),
+    apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+      method: 'POST',
+      body: { workspaceId: 'ws-zh', kind: 'spec', title: '介绍一下这个数据 — 规格' },
+    }),
+  ])
+  for (const res of dupCreates) {
+    assert.equal(res.status, 201)
+  }
+  const allSpecSlugs = [s1, s2, ...dupCreates].map(r => r.data.item.slug)
+  assert.equal(new Set(allSpecSlugs).size, 4)
+  assert.deepEqual(
+    dupCreates.map(r => r.data.item.slug).sort(),
+    [`${s1.data.item.slug}-2`, `${s1.data.item.slug}-3`],
+  )
+  const frameIds = allSpecSlugs.map(slug => `work-frame:spec:${slug}`)
+  assert.equal(new Set(frameIds).size, 4)
+
+  // 3) Same-prefix mixed-ASCII titles also avoid 409 via auto-suffix
+  const mix1 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh', kind: 'spec', title: 'RNA-seq 质控方案' },
+  })
+  const mix2 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh', kind: 'spec', title: 'RNA-seq 差异分析' },
+  })
+  assert.equal(mix1.status, 201)
+  assert.equal(mix2.status, 201)
+  assert.equal(mix1.data.item.slug, 'rna-seq')
+  assert.equal(mix2.data.item.slug, 'rna-seq-2')
+
+  // 4) Duplicate pure-Chinese efforts auto-allocate distinct directories
+  const eff1 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh', kind: 'effort', title: '样本质量探索' },
+  })
+  const eff2 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh', kind: 'effort', title: '样本质量探索' },
+  })
+  assert.equal(eff1.status, 201)
+  assert.equal(eff2.status, 201)
+  assert.match(eff1.data.item.slug, /^effort-[0-9a-f]{8}$/)
+  assert.equal(eff2.data.item.slug, `${eff1.data.item.slug}-2`)
+
+  // 5) Explicit caller-pinned colliding slug MUST preserve 409
+  const pinned1 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh', kind: 'spec', title: '显式固定标识一', slug: 'pinned-spec' },
+  })
+  assert.equal(pinned1.status, 201)
+  const pinned2 = await apiJson(host.baseUrl, '/thoughtdag/api/phytory/work-items', {
+    method: 'POST',
+    body: { workspaceId: 'ws-zh', kind: 'spec', title: '显式固定标识二', slug: 'pinned-spec' },
+  })
+  assert.equal(pinned2.status, 409)
+})

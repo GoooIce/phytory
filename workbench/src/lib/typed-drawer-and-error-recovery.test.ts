@@ -478,14 +478,15 @@ test('ADR-0033 F3 & F11: Error/cancelled drawer offers recovery buttons, suppres
     assert.doesNotMatch(errNoSessHtml, /data-drawer-dsh-resume=|data-drawer-dsh-sync=/);
     assert.doesNotMatch(errNoSessHtml, /data-drawer-wait-what|data-drawer-handoff|显式升格/);
 
-    // Error WITH partial response: keeps both recovery buttons AND thought tools
+    // Error WITH partial response: keeps recovery buttons + partial answer excerpt without retired bottom ThoughtDrawerActions
     const errPartialHtml = renderToStaticMarkup(
       React.createElement(CanvasRightDrawer as never, { node: errorWithPartialResponse, onClose: () => {} }),
     );
     assert.match(errPartialHtml, /data-drawer-dsh-resume=""/);
     assert.match(errPartialHtml, /data-drawer-dsh-edit-retry=""/);
-    assert.match(errPartialHtml, /data-drawer-wait-what=""/);
-    assert.match(errPartialHtml, /data-drawer-handoff=""/);
+    assert.match(errPartialHtml, /data-drawer-markdown-response=""/);
+    assert.match(errPartialHtml, /data-research-answer-excerpt=""/);
+    assert.doesNotMatch(errPartialHtml, /data-drawer-wait-what|data-drawer-handoff/);
 
     // Cancelled empty thought: offers 修改重试, suppresses thought tools
     const cancelledHtml = renderToStaticMarkup(

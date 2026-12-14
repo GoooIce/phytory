@@ -9,6 +9,7 @@ import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
 import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView, type MarkdownGenerativeUiOptions } from '../canvas/materials/SafeMarkdownView.tsx';
+import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { buildComposedReportArtifactCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
@@ -64,6 +65,10 @@ import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { TurnToolReadReceipt } from '../lib/tool-read-receipt.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { useWorkbench } from '../store.ts';
+import {
+  dispatchSessionSurfaceIntent,
+  isSessionReadOnlyLocked,
+} from './session-surface-intent.ts';
 
 export interface SessionChatPaneProps {
   workspaceId: string | null;
@@ -322,6 +327,28 @@ function InlineRuntimeApprovalCard({
   );
 }
 
+export function applySessionChatGenerativeIntent(
+  intent: Exclude<SurfaceIntent, { type: 'local_state' }>,
+  options: {
+    workspaceId: string | null;
+    sessionId: string | null;
+    writeBlocked: boolean;
+    onDraftApplied?: (prompt: string) => void;
+  },
+): 'blocked' | 'applied' | 'queued_prefill' {
+  const result = dispatchSessionSurfaceIntent(intent, {
+    workspaceId: options.workspaceId,
+    citationSourceId: 'chat',
+    writeBlocked: options.writeBlocked,
+    prefillTarget: {
+      mode: 'composer-direct',
+      sessionId: options.sessionId,
+      onDraftApplied: options.onDraftApplied,
+    },
+  });
+  return result === 'delegated' ? 'applied' : result;
+}
+
 export function SessionChatPane({
   workspaceId,
   sessionId,
@@ -348,6 +375,7 @@ export function SessionChatPane({
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const writeBlocked = useWorkbench((state) => !canWriteGraph(state, 'graph-edit').ok);
+  const readOnlyIntentBlocked = useWorkbench((state) => isSessionReadOnlyLocked(state));
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
   const domainExtensions = useDomainExtensions();
@@ -443,9 +471,10 @@ export function SessionChatPane({
     return map;
   }, [slice.actionLog]);
 
-  // Apply draft-only prefill from `phytory:stage-cite` ONLY when the composer draft is empty
-  // (never silently overwrite existing user draft; NEVER auto-submit).
+  // Apply draft-only prefill from `phytory:stage-cite` / Report Stage ONLY when writable
+  // and the composer draft is empty (never silently overwrite existing user draft; NEVER auto-submit).
   useEffect(() => {
+    if (writeBlocked) return;
     const pending = slice.composerPrefillDraft;
     if (!pending) return;
     if (draft.trim() !== '') return;
@@ -454,6 +483,7 @@ export function SessionChatPane({
     consumeComposerPrefillDraft(workspaceId, pending.id);
     restoreComposerFocusAndCaret(pending.text.length);
   }, [
+    writeBlocked,
     slice.composerPrefillDraft,
     draft,
     workspaceId,
@@ -767,30 +797,25 @@ export function SessionChatPane({
 
   const effectiveSessionId = sessionId ?? parsedSession.sessionId ?? null;
 
+  const canDispatchChatIntent = useCallback(
+    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) =>
+      intent.type === 'prefill_followup' ? !writeBlocked : !readOnlyIntentBlocked,
+    [readOnlyIntentBlocked, writeBlocked],
+  );
+
   const handleChatGenerativeIntent = useCallback<NonNullable<MarkdownGenerativeUiOptions['onIntent']>>(
     (intent) => {
-      const store = useSessionStageStore.getState();
-      if (intent.type === 'stage_action') {
-        void store.applyStageAction(workspaceId, {
-          action: intent.actionName,
-          ...intent.params,
-        });
-        return;
-      }
-      if (intent.type === 'cite_entity') {
-        store.citeReport(workspaceId, {
-          reportId: `chat:entity:${intent.entity.key}:${intent.entity.value}`,
-          title: intent.entity.label || `${intent.entity.key}=${intent.entity.value}`,
-          snapshotSummary: `${intent.entity.key}: ${intent.entity.value}`,
-        });
-        return;
-      }
-      if (intent.type === 'prefill_followup') {
-        setSessionComposerDraft(workspaceId, sessionId, intent.prompt);
-        textareaRef.current?.focus();
-      }
+      applySessionChatGenerativeIntent(intent, {
+        workspaceId,
+        sessionId,
+        writeBlocked,
+        onDraftApplied: (prompt) => {
+          syncComposerCursor(prompt.length);
+          restoreComposerFocusAndCaret(prompt.length);
+        },
+      });
     },
-    [sessionId, workspaceId],
+    [restoreComposerFocusAndCaret, sessionId, syncComposerCursor, workspaceId, writeBlocked],
   );
 
   const buildExplorationCardFromFence = useCallback(
@@ -1108,6 +1133,7 @@ export function SessionChatPane({
                           mode: 'interactive',
                           isStreaming: false,
                           readOnly: writeBlocked,
+                          canDispatchIntent: canDispatchChatIntent,
                           onIntent: handleChatGenerativeIntent,
                           onPinToStage: ({ code, blockIndex }) => {
                             const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);
@@ -1448,11 +1474,13 @@ export function SessionChatPane({
           )
         ) : null}
 
-        {/* Non-overwriting draft suggestion from isolated panel `phytory:stage-cite` when user has unsent text */}
-        {slice.composerPrefillDraft && draft.trim() !== '' ? (
+        {/* Non-overwriting draft suggestion from isolated panel or phytory-ui when user has unsent text */}
+        {!writeBlocked && slice.composerPrefillDraft && draft.trim() !== '' ? (
           <div className="wb-session-prefill-bar" role="status" data-composer-prefill-pending="">
             <span className="wb-session-prefill-text">
-              {isEn ? 'Suggested draft from panel: ' : '微面板建议追问草稿（未覆盖当前输入）：'}
+              {slice.composerPrefillDraft.panelId
+                ? (isEn ? 'Suggested draft from panel: ' : '微面板建议追问草稿（未覆盖当前输入）：')
+                : (isEn ? 'Suggested follow-up draft (current input preserved): ' : '建议追问草稿（未覆盖当前输入）：')}
               {slice.composerPrefillDraft.text}
             </span>
             <div className="wb-session-prefill-actions">

@@ -213,7 +213,10 @@ test('dependency edge writeback plans valid additions, rejects cycles and cross-
   // Cross-layer: thought -> dec-1 must be rejected
   const crossPlan = planDependencyEdgeAdd(merged.nodes, merged.edges, 't-1', workItemNodeId('dec-1'));
   assert.equal(crossPlan.ok, false);
-  if (!crossPlan.ok) assert.match(crossPlan.reason, /升格/);
+  if (!crossPlan.ok) {
+    assert.match(crossPlan.reason, /转为工作项/);
+    assert.doesNotMatch(crossPlan.reason, /显式升格/);
+  }
 
   // Parse-error card is strictly read-only
   const errNode = merged.nodes.find(n => n.data.workItemParseError)!;
@@ -285,7 +288,10 @@ test('frame drag-in/out legality allows compatible reparent & detach, preserves 
   };
   const crossReject = evaluateWorkItemFrameDrop(movedToSpec, merged.nodes);
   assert.equal(crossReject.action, 'reject');
-  if (crossReject.action === 'reject') assert.match(crossReject.reason, /升格|立案/);
+  if (crossReject.action === 'reject') {
+    assert.match(crossReject.reason, /转为工作项|立案/);
+    assert.doesNotMatch(crossReject.reason, /显式升格/);
+  }
 
   // 5. Illegal thought node drop into work-item region frame -> reject
   const thoughtInEff: WorkbenchNode = {
@@ -294,7 +300,10 @@ test('frame drag-in/out legality allows compatible reparent & detach, preserves 
   };
   const thoughtReject = evaluateWorkItemFrameDrop(thoughtInEff, merged.nodes);
   assert.equal(thoughtReject.action, 'reject');
-  if (thoughtReject.action === 'reject') assert.match(thoughtReject.reason, /显式升格/);
+  if (thoughtReject.action === 'reject') {
+    assert.match(thoughtReject.reason, /转为工作项/);
+    assert.doesNotMatch(thoughtReject.reason, /显式升格/);
+  }
 });
 
 test('3-tier work-item delete boundary collects affected dependency edges and domain close states, and hiddenWorkItemIds hides view without mutating disk', () => {

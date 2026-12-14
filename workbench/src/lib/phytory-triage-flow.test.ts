@@ -6,6 +6,22 @@ import {
   evaluateManualTriageStateOverride,
   parseTriageNotesFromBody,
 } from './phytory-triage-flow.ts';
+import { getTriageAndPromotionCopy } from './canvas-i18n/work-items.ts';
+
+test('triage and promotion user-facing copy uses unified convert-to-work-item phrasing without residual 升格 jargon', () => {
+  const zh = getTriageAndPromotionCopy('zh');
+  const en = getTriageAndPromotionCopy('en');
+
+  assert.equal(zh.panel.exitLabels.wayfinder, '已转为探索地图');
+  assert.equal(en.panel.exitLabels.wayfinder, 'Converted to Wayfinder Map');
+  assert.equal(zh.panel.exitWayfinder, '转为探索地图');
+  assert.equal(en.panel.exitWayfinder, 'Convert to Wayfinder Map');
+  assert.equal(zh.panel.exitWayfinderBusy, '转换中…');
+  assert.equal(en.panel.exitWayfinderBusy, 'Converting…');
+  assert.match(zh.panel.briefNextPlaceholder, /转为探索地图/);
+  assert.doesNotMatch(zh.panel.briefNextPlaceholder, /升格/);
+  assert.match(en.panel.briefNextPlaceholder, /convert to Wayfinder Map/i);
+});
 
 test('evaluateManualTriageStateOverride is always non-blocking and prompts only when Brief is missing on ready states', () => {
   const missingBrief = evaluateManualTriageStateOverride(

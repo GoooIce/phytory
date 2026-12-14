@@ -39,11 +39,11 @@ export const GUIDED_TUTORIAL_STEPS: readonly GuidedTutorialStep[] = [
   },
   {
     id: 'step-4',
-    title: '/技能、升格与组合视图',
-    titleEn: '/Skills, promotion & composed views',
+    title: '/技能、转为工作项与组合视图',
+    titleEn: '/Skills, work items & composed views',
     landmarkNodeId: 'tut-frame-4',
-    description: '在输入框键入 / 调用技能，右键将好想法显式升格为工作项，或在组合视图节点中集中审阅多块结构化结论。',
-    descriptionEn: 'Type / in the input box to invoke skills, right-click promising ideas to promote them into work items, or review structured multi-block findings in a composed view node.',
+    description: '在输入框键入 / 调用技能，右键将好想法转为工作项，或在组合视图节点中集中审阅多块结构化结论。',
+    descriptionEn: 'Type / in the input box to invoke skills, right-click promising ideas to convert them into work items, or review structured multi-block findings in a composed view node.',
   },
 ];
 
@@ -237,19 +237,19 @@ export function buildGuidedTutorialGraph(): WorkbenchGraph {
       dshTurnState: 'completed',
     }),
 
-    // Step 4: /技能、升格与组合视图
+    // Step 4: /技能、转为工作项与组合视图
     makeTutorialNode('tut-frame-4', 'frame', { x: 1000, y: 460 }, {
       width: 960,
       height: 400,
       frameColor: 'neutral',
-      question: '4. /技能、升格与组合视图',
+      question: '4. /技能、转为工作项与组合视图',
     }),
     makeTutorialNode('tut-node-4-thought', 'thought', { x: 1040, y: 532 }, {
       displayTitle: '方案：/to-spec 规格与组合视图',
       titleSource: 'user',
       question: '/to-spec 将当前讨论沉淀为可验收规格并生成组合视图',
-      response: '输入 / 可调用方法论与专项技能；右键任意思维节点可显式升格为工作项，保留原探索分支与溯源边。',
-      summary: '斜杠技能与显式升格入口。',
+      response: '输入 / 可调用方法论与专项技能；右键任意思维节点可转为工作项，保留原探索分支与溯源边。',
+      summary: '斜杠技能与转为工作项入口。',
       topic: '技能编排',
       dshTurnState: 'completed',
     }),

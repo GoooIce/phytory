@@ -288,7 +288,8 @@ export async function createDraftSpec(workspaceRoot, input = {}) {
     const title = typeof input.title === 'string' && input.title.trim()
       ? input.title.trim()
       : prepared.suggestedTitle
-    const slug = typeof input.slug === 'string' && input.slug.trim()
+    const hasExplicitSlug = typeof input.slug === 'string' && input.slug.trim().length > 0
+    const slug = hasExplicitSlug
       ? slugifyWorkItemTitle(input.slug.trim(), prepared.suggestedSlug)
       : prepared.suggestedSlug
     const verificationSeam = typeof input.verificationSeam === 'string' && input.verificationSeam.trim()
@@ -317,6 +318,7 @@ export async function createDraftSpec(workspaceRoot, input = {}) {
       state: 'draft',
       title,
       slug,
+      ...(hasExplicitSlug ? {} : { allowAutoSuffix: true }),
       verificationSeam,
       sourceMode: 'map',
       sourceEffortId: prepared.effort.id,
@@ -351,9 +353,10 @@ export async function createDraftSpec(workspaceRoot, input = {}) {
   if (!title) {
     throw new HostRouteError(400, '单会话立题生成规格需要提供规格标题')
   }
-  const slug = typeof input.slug === 'string' && input.slug.trim()
+  const hasExplicitSlug = typeof input.slug === 'string' && input.slug.trim().length > 0
+  const slug = hasExplicitSlug
     ? slugifyWorkItemTitle(input.slug.trim(), 'spec')
-    : slugifyWorkItemTitle(title, 'spec')
+    : undefined
   const verificationSeam = typeof input.verificationSeam === 'string' && input.verificationSeam.trim()
     ? input.verificationSeam.trim()
     : '围绕最高层公开接口与真实工作区端到端验证外部可观测行为。'
@@ -380,7 +383,7 @@ export async function createDraftSpec(workspaceRoot, input = {}) {
     kind: 'spec',
     state: 'draft',
     title,
-    slug,
+    ...(slug ? { slug } : {}),
     verificationSeam,
     sourceMode: 'session',
     ...(typeof input.sourceNodeId === 'string' && input.sourceNodeId.trim()

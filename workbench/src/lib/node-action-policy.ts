@@ -71,8 +71,6 @@ export interface NodeActionCapabilities {
   readonly canOverrideExecutionChannel: boolean;
   readonly canEditComposedView: boolean;
   readonly canReorderComposedViewBlocks: boolean;
-  readonly canRunThoughtTools: boolean;
-  readonly canTriggerSessionToSpec: boolean;
   readonly canExtractCharts: boolean;
   readonly canPopoutSingleChart: boolean;
   readonly canSyncDshTurn: boolean;
@@ -304,12 +302,6 @@ export function resolveNodeActionCapabilities(
     canOverrideExecutionChannel: canMutateNode && (isThought || Boolean(data.questionDraft)),
     canEditComposedView,
     canReorderComposedViewBlocks: canEditComposedView && composedOrderedCount > 1,
-    canRunThoughtTools: canMutateNode && isFreeThought && !isEmptyFailedOrCancelledThought,
-    canTriggerSessionToSpec: canMutateNode && isFreeThought && Boolean(
-      data.dshTurnState === 'completed'
-      || Boolean(data.response)
-      || Boolean(data.domainDocReceipts?.length),
-    ),
     canExtractCharts: canMutateNode && hasCharts && !isChartExcerpt,
     canPopoutSingleChart: canMutateNode && isChartExcerpt && chartCount > 1,
     canSyncDshTurn: canMutateNode && hasDshSessionId && (isDshActive || isDshError),
