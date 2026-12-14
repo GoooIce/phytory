@@ -5156,8 +5156,12 @@
     @apply w-full border-collapse text-left text-[12.5px];
   }
 
-  .wb-root th {
+  .wb-root thead th {
     @apply border-b border-line bg-wash/70 px-3 py-2 font-mono text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted;
+  }
+
+  .wb-root :where(tbody th, th[scope='row']) {
+    @apply border-b border-line/70 px-3 py-2 text-left align-top font-sans text-[12.5px] font-medium normal-case tracking-normal text-ink;
   }
 
   .wb-root td {
@@ -6264,11 +6268,13 @@
     @apply w-full border-collapse text-[12px];
   }
 
+  .wb-markdown-view thead th,
   .wb-markdown-view th,
   .wb-markdown-view td {
     @apply border-b border-line px-2.5 py-1.5 text-left align-top;
   }
 
+  .wb-markdown-view thead th,
   .wb-markdown-view th {
     @apply bg-wash font-semibold text-ink whitespace-nowrap;
     word-break: keep-all;
@@ -6344,13 +6350,19 @@
     @apply w-full border-collapse text-[12px];
   }
 
+  .wb-html-table-wrap thead th,
   .wb-html-table-wrap th,
   .wb-html-table-wrap td {
     @apply border-b border-line px-2.5 py-1.5 text-left align-top;
   }
 
-  .wb-html-table-wrap th {
+  .wb-html-table-wrap thead th {
     @apply bg-wash font-semibold text-ink;
+  }
+
+  .wb-html-table-wrap tbody th,
+  .wb-html-table-wrap th[scope='row'] {
+    @apply bg-paper font-medium normal-case tracking-normal text-ink;
   }
 
   .wb-html-inline-img {
@@ -8478,19 +8490,32 @@
     background: var(--wb-wash);
   }
 
+  .wb-gen-table thead th,
+  .wb-gen-table tbody th,
   .wb-gen-table th,
   .wb-gen-table td {
     padding: 6px 10px;
+    padding-inline: 10px;
+    padding-block: 6px;
     text-align: left;
     border-bottom: 1px solid var(--wb-line);
     white-space: nowrap;
+  }
+
+  .wb-gen-table thead th {
+    background: var(--wb-wash);
   }
 
   .wb-gen-table tbody th {
     position: sticky;
     inset-inline-start: 0;
     background: var(--wb-card);
+    color: var(--wb-ink);
+    font-family: var(--font-sans);
+    font-size: inherit;
     font-weight: 500;
+    text-transform: none;
+    letter-spacing: normal;
   }
 
   .wb-gen-table .is-num {
@@ -8509,6 +8534,7 @@
     .wb-gen-table-caption,
     .wb-gen-table tbody,
     .wb-gen-table tr,
+    .wb-gen-table tbody th,
     .wb-gen-table th {
       display: block;
       width: 100%;

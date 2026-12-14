@@ -1317,3 +1317,97 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
   }
 });
 
+test('F7 (#253): phytory-ui DataTable preserves case-sensitive scientific identifiers in <th scope="row"> and workbench.css scopes uppercase headers strictly to thead th', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+
+  const scientificIdentifiers = ['mRNA', 'pH', 'Co', 'CO', 'IC50', 'Ki', 'Channel-A1'] as const;
+  const code = [
+    'tbl = DataTable(',
+    '  ["靶标符号", "测定值", "单位"],',
+    '  [',
+    '    ["mRNA", 14.2, "TPM"],',
+    '    ["pH", 7.38, "—"],',
+    '    ["Co", 0.42, "µmol/L"],',
+    '    ["CO", 1.85, "ppm"],',
+    '    ["IC50", 12.6, "nM"],',
+    '    ["Ki", 3.4, "nM"],',
+    '    ["Channel-A1", 98.1, "%"]',
+    '  ],',
+    '  "大小写敏感科研符号核对表"',
+    ')',
+    'root = Stack([tbl])',
+  ].join('\n');
+
+  const html = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code, isStreaming: false },
+      locale: 'zh',
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  assert.match(html, /data-generative-surface="ready"/);
+  const theadMatch = html.match(/<thead>([\s\S]*?)<\/thead>/);
+  const tbodyMatch = html.match(/<tbody>([\s\S]*?)<\/tbody>/);
+  assert.ok(theadMatch, 'expected DataTable <thead>');
+  assert.ok(tbodyMatch, 'expected DataTable <tbody>');
+
+  const colHeaders = [...theadMatch[1].matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => m[1]);
+  assert.deepEqual(colHeaders, ['靶标符号', '测定值', '单位']);
+
+  const rowHeaders = [...tbodyMatch[1].matchAll(/<th scope="row"(?:\s+class="[^"]*")?>([^<]+)<\/th>/g)].map(
+    (m) => m[1],
+  );
+  assert.deepEqual(
+    rowHeaders,
+    [...scientificIdentifiers],
+    'DataTable <th scope="row"> cells must preserve exact scientific identifier casing (mRNA, pH, Co vs CO, IC50, Ki, Channel-A1)',
+  );
+  assert.doesNotMatch(tbodyMatch[1], />MRNA<|>PH<|>IC50\s*<\/td>|>CHANNEL-A1</);
+
+  // CSS contract: strip comments and verify uppercase table rules in workbench.css are scoped strictly to `thead th`
+  const rawCss = readFileSync(resolve(import.meta.dirname, '../styles/workbench.css'), 'utf8');
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  const leafRuleRe = /([^{}@]+)\{([^{}]*)\}/g;
+  const tableHeaderUppercaseSelectors: string[] = [];
+  for (const match of css.matchAll(leafRuleRe)) {
+    const selectorGroup = match[1].trim();
+    const body = match[2];
+    const hasUppercase =
+      /\buppercase\b/.test(body) || /text-transform\s*:\s*uppercase\b/i.test(body);
+    if (!hasUppercase) continue;
+
+    for (const rawSel of selectorGroup.split(',')) {
+      const sel = rawSel.trim().replace(/\s+/g, ' ');
+      if (!/(?:^|[\s>+~:(])(?:th|td)(?=$|[\s>+~:.#[:)])/.test(sel)) continue;
+      tableHeaderUppercaseSelectors.push(sel);
+      assert.match(
+        sel,
+        /\bthead\s+th\b/,
+        `Table cell uppercase styling in workbench.css must be scoped to "thead th", found: "${sel}"`,
+      );
+      assert.doesNotMatch(
+        sel,
+        /\btbody\b|scope\s*=\s*['"]?row['"]?/i,
+        `Table row headers (tbody th / scope="row") must never receive uppercase styling, found: "${sel}"`,
+      );
+    }
+  }
+
+  assert.ok(
+    tableHeaderUppercaseSelectors.includes('.wb-root thead th'),
+    'expected .wb-root thead th to retain column-header uppercase micro-label styling',
+  );
+  assert.doesNotMatch(
+    css,
+    /(?:^|[},])\s*\.wb-root\s+th\s*\{/m,
+    'bare ".wb-root th" rule must not exist in workbench.css because it leaks column-header styles onto <th scope="row">',
+  );
+  assert.match(
+    css,
+    /\.wb-gen-table\s+tbody\s+th\s*\{[^}]*text-transform:\s*none;[^}]*\}/s,
+    '.wb-gen-table tbody th must explicitly enforce text-transform: none',
+  );
+});
