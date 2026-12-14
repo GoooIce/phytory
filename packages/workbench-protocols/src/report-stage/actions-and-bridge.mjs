@@ -3,6 +3,7 @@
  * contracts, explicit Stage Context chips, and Canvas View Replay provenance validators.
  */
 import {
+  CARD_SPAN_SET,
   FILTER_KEY_RE,
   ISOLATED_PANEL_RETURN_EVENT_TYPES,
   MAX_CANVAS_REPLAY_CONTEXT_BYTES,
@@ -13,6 +14,7 @@ import {
   MAX_STAGE_CONTEXT_CHIP_BYTES,
   REPORT_ID_RE,
   VARIABLE_NAME_RE,
+  VIEW_SLUG_RE,
   cleanShortString,
   containsUnsafeHtmlOrScript,
   hasUnsafeTree,
@@ -268,6 +270,8 @@ export function validateStageAction(rawAction, options = {}) {
       'report',
       'id',
       'reportId',
+      'viewId',
+      'span',
       'title',
       'badge',
       'subtitle',
@@ -292,6 +296,8 @@ export function validateStageAction(rawAction, options = {}) {
     const allowedReportKeys = new Set([
       'id',
       'reportId',
+      'viewId',
+      'span',
       'title',
       'badge',
       'subtitle',
@@ -323,6 +329,26 @@ export function validateStageAction(rawAction, options = {}) {
         return { ok: false, error: `emit_composed_report has invalid report id "${String(rawId)}"` };
       }
       id = cleanId;
+    }
+
+    const rawViewId = reportInput.viewId !== undefined ? reportInput.viewId : rawAction.viewId;
+    let viewId;
+    if (rawViewId !== undefined && rawViewId !== null) {
+      const cleanViewId = typeof rawViewId === 'string' ? rawViewId.trim() : '';
+      if (!cleanViewId || cleanViewId.includes('..') || !VIEW_SLUG_RE.test(cleanViewId)) {
+        return { ok: false, error: `emit_composed_report has invalid viewId "${String(rawViewId)}"` };
+      }
+      viewId = cleanViewId;
+    }
+
+    const rawSpan = reportInput.span !== undefined ? reportInput.span : rawAction.span;
+    let span;
+    if (rawSpan !== undefined && rawSpan !== null) {
+      const cleanSpan = typeof rawSpan === 'string' ? rawSpan.trim() : '';
+      if (!CARD_SPAN_SET.has(cleanSpan)) {
+        return { ok: false, error: `emit_composed_report has invalid span "${String(rawSpan)}"` };
+      }
+      span = cleanSpan;
     }
 
     let badge;
@@ -380,6 +406,8 @@ export function validateStageAction(rawAction, options = {}) {
         action: 'emit_composed_report',
         report: {
           ...(id ? { id } : {}),
+          ...(viewId ? { viewId } : {}),
+          ...(span ? { span } : {}),
           title,
           ...(badge ? { badge } : {}),
           ...(subtitle ? { subtitle } : {}),

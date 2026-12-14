@@ -28,6 +28,7 @@ import {
   type WorkspaceStageSlice,
 } from './types.ts';
 import {
+  applyViewRevisionToSlice,
   cardMatchesStageCategory,
   hasRenderedPayload,
   isQueryablePresetCard,
@@ -598,6 +599,15 @@ export function evaluateStageAction(
       logEntry,
     },
     applySlice: (prev) => {
+      if (normalizedCard.viewId) {
+        return applyViewRevisionToSlice(prev, normalizedCard, {
+          focusOnNew: options.focusEmitted !== false,
+          forceFocus: options.focusEmitted === true,
+          pin: options.pinEmitted === true,
+          eventId: options.eventId,
+          logEntry,
+        });
+      }
       const existingPinned = prev.pinnedReportIds.includes(normalizedCard.id);
       const shouldPin = options.pinEmitted === true || existingPinned;
       const cardWithPin: ReportStageCard = { ...normalizedCard, pinned: shouldPin };

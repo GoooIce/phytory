@@ -400,6 +400,7 @@ test('main-bundle 3D modules contain zero static three imports', async () => {
     './model3d-parser.ts',
     './plugins/model3d.ts',
     '../../canvas/materials/Model3dPreviewView.tsx',
+    '../generative-surface/Viewport3DBlock.tsx',
   ]) {
     const src = await readFile(new URL(rel, import.meta.url), 'utf8');
     assert.equal(/\bfrom\s+['"]three(?:\/|['"])/.test(src), false, `${rel} must not statically import three`);

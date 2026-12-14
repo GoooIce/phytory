@@ -90,6 +90,7 @@ export declare const CHART_TOOL_NAMES: readonly [
 
 export declare const REPORT_ID_RE: RegExp;
 export declare const REPORT_SLUG_RE: RegExp;
+export declare const VIEW_SLUG_RE: RegExp;
 export declare const FILTER_KEY_RE: RegExp;
 export declare const FORBIDDEN_SQL_KEYWORDS: readonly string[];
 
@@ -431,8 +432,28 @@ export interface ReportStageTable {
   truncated: boolean;
 }
 
+export interface WorkspaceSavedViewDef {
+  schemaVersion: WorkspaceReportStageSchemaVersion;
+  viewId: string;
+  id: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  badge?: string;
+  span?: ReportCardSpan;
+  stageViewId?: string;
+  blocks?: ReportStageBlock[];
+  chart?: Record<string, unknown>;
+  table?: ReportStageTable;
+  isolatedPanelUrl?: string;
+  provenance?: Record<string, unknown>;
+  savedAt?: string;
+  readOnly: true;
+}
+
 export interface ReportStageCard {
   id: string;
+  viewId?: string;
   kind: ReportCardKind;
   title: string;
   badge: string;
@@ -495,6 +516,8 @@ export type ValidatedStageAction =
       action: 'emit_composed_report';
       report: {
         id?: string;
+        viewId?: string;
+        span?: ReportCardSpan;
         title: string;
         badge?: string;
         subtitle?: string;
@@ -598,6 +621,14 @@ export declare function canonicalizeReportFilters(filters: unknown): string;
 export declare function validateReportSlug(
   slug: unknown,
 ): { ok: true; slug: string } | { ok: false; error: string };
+
+export declare function validateViewSlug(
+  slug: unknown,
+): { ok: true; slug: string } | { ok: false; error: string };
+
+export declare function validateWorkspaceSavedView(
+  raw: unknown,
+): { ok: true; view: WorkspaceSavedViewDef } | { ok: false; error: string };
 
 export declare function engineForLocalReportPath(rawPath: unknown): LocalReportEngine | null;
 
@@ -820,6 +851,8 @@ export declare function normalizeChartToComposedReportAction(
 export declare function buildComposedReportArtifactCard(
   report: {
     id?: string;
+    viewId?: string;
+    span?: ReportCardSpan;
     title: string;
     badge?: string;
     subtitle?: string;

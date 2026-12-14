@@ -6,6 +6,7 @@ import type { ConfinedAssetBases } from '../../../../packages/workbench-protocol
 import type {
   CanvasReplayContext,
   FocusedEntityRef,
+  ReportCardSpan,
   ReportFilterDef,
   ReportFilterValue,
   ReportStageCard,
@@ -209,6 +210,48 @@ export interface IsolatedPanelInitPayload {
   assetBases?: ConfinedAssetBases;
 }
 
+export interface StageViewHistoryEntry {
+  viewId: string;
+  snapshots: ReportStageCard[];
+  currentIndex: number;
+  savedFingerprint: string | null;
+  saving?: boolean;
+  saveError?: string | null;
+}
+
+export interface StageViewVersionMeta {
+  viewId: string;
+  versionNumber: number;
+  totalVersions: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  isSaved: boolean;
+  hasSavedBefore: boolean;
+  saving: boolean;
+  saveError: string | null;
+}
+
+export interface UpsertGenerativeStageViewInput {
+  viewId?: string;
+  id?: string;
+  title: string;
+  subtitle?: string;
+  code: string;
+  span?: ReportCardSpan;
+  badge?: string;
+  sessionId?: string | null;
+  eventId?: string;
+  focus?: boolean;
+  pin?: boolean;
+}
+
+export interface SaveStageViewResult {
+  ok: boolean;
+  viewId?: string;
+  relativePath?: string | null;
+  error?: string;
+}
+
 export interface WorkspaceStageSlice {
   cards: ReportStageCard[];
   loading: boolean;
@@ -248,6 +291,7 @@ export interface WorkspaceStageSlice {
   actionLog: StageActionLogEntry[];
   fallbackNotices: StageFallbackNotice[];
   appliedEventIds: Record<string, boolean>;
+  viewHistoryByViewId: Record<string, StageViewHistoryEntry>;
   viewReplayBanner: StageViewReplayBanner | null;
   /** True when background Stage Actions or turn completions queued deferred queries for this workspace slice (Q9=A). */
   pendingRefresh: boolean;
@@ -403,6 +447,17 @@ export interface SessionStageStoreState {
     rawAction: unknown,
     options?: ApplyStageActionOptions,
   ) => ApplyStageActionResult;
+  upsertGenerativeStageView: (
+    workspaceId: string | null,
+    input: UpsertGenerativeStageViewInput,
+  ) => { applied: boolean; duplicate?: boolean; reportId?: string; viewId?: string; error?: string };
+  undoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
+  redoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
+  getStageViewVersionMeta: (workspaceId: string | null, viewId: string) => StageViewVersionMeta | null;
+  saveStageViewToWorkspace: (
+    workspaceId: string | null,
+    cardIdOrViewId: string,
+  ) => Promise<SaveStageViewResult>;
   ingestSessionLogEvents: (
     workspaceId: string | null,
     eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
@@ -438,6 +493,30 @@ export const MAX_ACTION_LOG = 60;
 export const MAX_FALLBACK_NOTICES = 6;
 export const MAX_CITED_REPORTS = 8;
 export const MAX_STAGE_CONTEXT_PREFIX_BYTES = 1024;
+export const MAX_STAGE_VIEW_REVISIONS = 16;
+
+export function computeStageViewContentFingerprint(
+  card: Pick<ReportStageCard, 'title' | 'subtitle' | 'span' | 'blocks'>,
+): string {
+  const payload = JSON.stringify({
+    title: card.title ?? '',
+    subtitle: card.subtitle ?? '',
+    span: card.span ?? 'half',
+    blocks: (card.blocks ?? []).map((b) => ({
+      id: b.id,
+      kind: b.kind,
+      title: b.title ?? '',
+      markdown: b.markdown ?? '',
+      payload: b.payload ?? null,
+    })),
+  });
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < payload.length; i++) {
+    hash ^= payload.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `viewfp:${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
 
 let actionSeqCounter = 0;
 
@@ -510,6 +589,7 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     actionLog: [],
     fallbackNotices: [],
     appliedEventIds: {},
+    viewHistoryByViewId: {},
     viewReplayBanner: null,
     pendingRefresh: false,
     pendingRefreshReportIds: [],

@@ -1,4 +1,5 @@
 import { Fragment, useMemo, type ReactNode } from 'react';
+import { parsePhytoryUiFenceInfo } from '../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import { findMountedWorkspacePathNode } from '../lib/canvas-mention-autocomplete.ts';
 import {
   tokenizeInlineCitations,
@@ -312,7 +313,7 @@ function flattenCompactBlocks(
         flattenCompactInlines(block.children, runs);
         break;
       case 'code':
-        if (block.lang.trim().toLowerCase() === 'phytory-ui') {
+        if (parsePhytoryUiFenceInfo(block.lang).isPhytoryUi) {
           if (blocks.length === 1) {
             pushCompactRun(runs, 'literal', locale === 'en' ? 'Generative exploration block' : '生成式探索块');
           }

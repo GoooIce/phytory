@@ -1,8 +1,12 @@
 import { Fragment, useState, type ReactNode } from 'react';
-import { PHYTORY_UI_FENCE_LANG } from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
+import {
+  PHYTORY_UI_FENCE_LANG,
+  parsePhytoryUiFenceInfo,
+} from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import { writeClipboardText } from '../../lib/browser-compat.ts';
 import {
   GenerativeSurface,
+  type GenerativeContainerSurface,
   type SurfaceIntent,
 } from '../../lib/generative-surface/index.ts';
 import type { InlineCitationContext, ResolvedInlineCitation } from '../../lib/inline-citations.ts';
@@ -25,21 +29,31 @@ export interface MarkdownCitationContext extends InlineCitationContext {
   onSelectCitation?: (citation: ResolvedInlineCitation) => void;
 }
 
+export interface PhytoryUiFenceActionPayload {
+  code: string;
+  blockIndex: number;
+  viewId?: string;
+  title?: string;
+  span?: 'full' | 'wide' | 'half' | 'compact';
+}
+
 export interface MarkdownGenerativeUiOptions {
   mode: 'interactive' | 'compact-chip';
   isStreaming?: boolean;
   readOnly?: boolean;
+  workspaceId?: string | null;
+  containerSurface?: GenerativeContainerSurface;
   canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   onIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
-  onPinToStage?: (payload: { code: string; blockIndex: number }) => void;
-  onSendToCanvas?: (payload: { code: string; blockIndex: number }) => void;
+  onPinToStage?: (payload: PhytoryUiFenceActionPayload) => void;
+  onSendToCanvas?: (payload: PhytoryUiFenceActionPayload) => void;
   onOpenDetail?: () => void;
 }
 
 export function hasPhytoryUiFence(text: string): boolean {
-  if (!text || !text.includes(PHYTORY_UI_FENCE_LANG)) return false;
+  if (!text || !text.toLowerCase().includes(PHYTORY_UI_FENCE_LANG)) return false;
   return parseSafeMarkdown(text).some(
-    (b) => b.type === 'code' && b.lang.trim().toLowerCase() === PHYTORY_UI_FENCE_LANG,
+    (b) => b.type === 'code' && parsePhytoryUiFenceInfo(b.lang).isPhytoryUi,
   );
 }
 
@@ -408,7 +422,8 @@ function renderBlocks(
         );
       }
       case 'code': {
-        const isPhytoryUi = block.lang.trim().toLowerCase() === PHYTORY_UI_FENCE_LANG;
+        const fenceInfo = parsePhytoryUiFenceInfo(block.lang);
+        const isPhytoryUi = fenceInfo.isPhytoryUi;
         if (isPhytoryUi && generativeUi) {
           const en = locale === 'en';
           if (generativeUi.mode === 'compact-chip') {
@@ -418,6 +433,7 @@ function renderBlocks(
                 type="button"
                 className="wb-gen-thought-chip nodrag nopan"
                 data-gen-thought-chip=""
+                data-phytory-ui-view-id={fenceInfo.viewId}
                 data-card-anchor={cardAnchorId}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -435,6 +451,13 @@ function renderBlocks(
           const blockStreaming = Boolean(
             generativeUi.isStreaming && index === blocks.length - 1 && lastFenceUnclosed,
           );
+          const actionPayload: PhytoryUiFenceActionPayload = {
+            code: block.code,
+            blockIndex: index,
+            ...(fenceInfo.viewId ? { viewId: fenceInfo.viewId } : {}),
+            ...(fenceInfo.title ? { title: fenceInfo.title } : {}),
+            ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
+          };
           return (
             <div
               key={key}
@@ -443,6 +466,7 @@ function renderBlocks(
                 cardAnchorHighlighted ? 'is-card-anchor-highlighted' : '',
               ].filter(Boolean).join(' ')}
               data-phytory-ui-fence={blockStreaming ? 'streaming' : 'settled'}
+              data-phytory-ui-view-id={fenceInfo.viewId}
               data-card-anchor={cardAnchorId}
             >
               <div className="wb-gen-fence-head">
@@ -450,6 +474,7 @@ function renderBlocks(
                   {blockStreaming
                     ? (en ? 'Generative Exploration · Streaming' : '生成式探索块 · 流式生成中')
                     : (en ? 'Generative Exploration' : '生成式探索块')}
+                  {fenceInfo.viewId ? ` · ${fenceInfo.title ? `${fenceInfo.title} (${fenceInfo.viewId})` : fenceInfo.viewId}` : ''}
                 </span>
                 {!blockStreaming && !generativeUi.readOnly && (generativeUi.onPinToStage || generativeUi.onSendToCanvas) ? (
                   <div className="wb-gen-fence-actions nodrag nopan">
@@ -460,10 +485,12 @@ function renderBlocks(
                         data-gen-pin-stage={index}
                         onClick={(event) => {
                           event.stopPropagation();
-                          generativeUi.onPinToStage?.({ code: block.code, blockIndex: index });
+                          generativeUi.onPinToStage?.(actionPayload);
                         }}
                       >
-                        {en ? 'Pin to Stage' : '固定到报表台'}
+                        {fenceInfo.viewId
+                          ? (en ? 'Focus on Stage' : '在报表台查看')
+                          : (en ? 'Pin to Stage' : '固定到报表台')}
                       </button>
                     ) : null}
                     {generativeUi.onSendToCanvas ? (
@@ -473,7 +500,7 @@ function renderBlocks(
                         data-gen-send-canvas={index}
                         onClick={(event) => {
                           event.stopPropagation();
-                          generativeUi.onSendToCanvas?.({ code: block.code, blockIndex: index });
+                          generativeUi.onSendToCanvas?.(actionPayload);
                         }}
                       >
                         {en ? 'Send to Canvas' : '发送到当前画布'}
@@ -486,6 +513,8 @@ function renderBlocks(
                 source={{ kind: 'phytory-ui', code: block.code, isStreaming: blockStreaming }}
                 locale={locale}
                 readOnly={generativeUi.readOnly}
+                workspaceId={generativeUi.workspaceId}
+                containerSurface={generativeUi.containerSurface ?? 'chat'}
                 canDispatchIntent={generativeUi.canDispatchIntent}
                 onIntent={generativeUi.onIntent}
                 fallback={(diagnostics) => (
@@ -633,8 +662,19 @@ export function SafeMarkdownView({
   generativeUi?: MarkdownGenerativeUiOptions;
 }) {
   const locale = useWorkbench((state) => state.locale);
+  const defaultWorkspaceId = useWorkbench((state) =>
+    state.route === 'session'
+      ? (state.sessionModeWorkspaceId ?? state.phytoryWorkspaceId)
+      : (state.phytoryWorkspaceId ?? state.sessionModeWorkspaceId),
+  );
+  const resolvedGenerativeUi = generativeUi
+    ? {
+        ...generativeUi,
+        workspaceId: generativeUi.workspaceId !== undefined ? generativeUi.workspaceId : defaultWorkspaceId,
+      }
+    : undefined;
   const blocks = parseSafeMarkdown(text);
-  const lastFenceUnclosed = Boolean(generativeUi?.isStreaming && isLastCodeFenceUnclosed(text));
+  const lastFenceUnclosed = Boolean(resolvedGenerativeUi?.isStreaming && isLastCodeFenceUnclosed(text));
   return (
     <div className="markdownText wb-markdown-view" data-safe-markdown="">
       {renderBlocks(
@@ -646,7 +686,7 @@ export function SafeMarkdownView({
         cardAnchors,
         highlightedAnchorId,
         locale,
-        generativeUi,
+        resolvedGenerativeUi,
         lastFenceUnclosed,
       )}
     </div>

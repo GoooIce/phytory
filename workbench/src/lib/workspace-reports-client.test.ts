@@ -421,3 +421,90 @@ test('HTTP transport parses /2 list metadata & forwards linked query params whil
   await store.getState().loadWorkspaceStage('ws-cohort');
   assert.equal(listCalls, 4);
 });
+
+test('createHttpWorkspaceReportsTransport fetchDataSlice and saveView normalize responses and fail closed on 403/unsafe payloads', async () => {
+  const seenCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const transport = createHttpWorkspaceReportsTransport({
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenCalls.push({ url, body });
+      if (url.endsWith('/data-slice')) {
+        if (body.path === 'datasets/symlink-escape.csv') {
+          return jsonResponse({ error: 'symlink targets are not permitted' }, 403);
+        }
+        return jsonResponse({
+          ok: true,
+          sourceKind: 'file',
+          path: 'datasets/cohort.csv',
+          format: 'csv',
+          fingerprint: '100:65536',
+          columns: ['id', 'score'],
+          schema: [
+            { name: 'id', type: 'string', nullable: false },
+            { name: 'score', type: 'number', nullable: false, min: 0.1, max: 0.9 },
+          ],
+          rows: [{ id: '001', score: 0.85 }],
+          totalRows: 500,
+          returnedRows: 1,
+          offset: 0,
+          limit: 200,
+          truncated: true,
+          warnings: [],
+        });
+      }
+      if (url.endsWith('/save-view')) {
+        return jsonResponse(
+          {
+            ok: true,
+            viewId: String(body.viewId),
+            relativePath: `.phytory/views/${String(body.viewId)}.json`,
+          },
+          201,
+        );
+      }
+      return jsonResponse({}, 404);
+    },
+  });
+
+  const sliceOk = await transport.fetchDataSlice!({
+    workspaceId: 'ws-1',
+    path: 'datasets/cohort.csv',
+    limit: 200,
+    offset: 0,
+  });
+  assert.equal(sliceOk.ok, true);
+  assert.deepEqual(sliceOk.columns, ['id', 'score']);
+  assert.equal(sliceOk.rows.length, 1);
+  assert.equal(sliceOk.totalRows, 500);
+  assert.equal(sliceOk.schema[1]?.type, 'number');
+
+  const sliceBlocked = await transport.fetchDataSlice!({
+    workspaceId: 'ws-1',
+    path: 'datasets/symlink-escape.csv',
+  });
+  assert.equal(sliceBlocked.ok, false);
+  assert.equal(sliceBlocked.status, 403);
+  assert.match(sliceBlocked.error ?? '', /symlink/i);
+
+  const unconfirmedView = await transport.saveView!({
+    workspaceId: 'ws-1',
+    viewId: 'cohort-overview',
+    view: { title: 'Cohort' },
+    confirmed: false,
+  });
+  assert.equal(unconfirmedView.ok, false);
+
+  const savedView = await transport.saveView!({
+    workspaceId: 'ws-1',
+    viewId: 'cohort-overview',
+    view: {
+      title: 'Cohort Overview',
+      blocks: [{ id: 's1', kind: 'summary', markdown: 'ok' }],
+    },
+    confirmed: true,
+  });
+  assert.equal(savedView.ok, true);
+  assert.equal(savedView.relativePath, '.phytory/views/cohort-overview.json');
+  assert.equal(seenCalls.length, 3);
+});

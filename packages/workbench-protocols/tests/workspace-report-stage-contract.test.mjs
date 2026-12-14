@@ -1982,3 +1982,110 @@ test('Workspace Report Stage preserves all 4 analysis-chart/1 renderers (flint, 
   assert.equal(buildChartArtifactCard(malformedMeta, { sessionId: 's1', toolName: 'run_statistical_chart', seq: 5 }), null);
   assert.equal(buildChartArtifactCard(xssNomogram, { sessionId: 's1', toolName: 'run_statistical_chart', seq: 6 }), null);
 });
+
+test('validateWorkspaceSavedView, normalizeReportStageCard, and validateStageAction support viewId-addressed generative stage views (.phytory/views/<viewId>.json)', async () => {
+  const {
+    buildComposedReportArtifactCard: buildArtifactCard,
+    normalizeReportStageCard: normCard,
+    validateStageAction: checkStageAction,
+    validateWorkspaceSavedView,
+  } = await import('../src/workspace-report-stage-contract.mjs');
+
+  const validCode = [
+    'd = WorkspaceData("data/metrics.csv", { limit: 100 })',
+    'tbl = DataTable(["metric", "value"], d, "指标明细")',
+    'root = Stack([tbl])',
+  ].join('\n');
+
+  // 1. emit_composed_report with viewId preserves viewId and span cleanly
+  const actionRes = checkStageAction({
+    action: 'emit_composed_report',
+    viewId: 'cohort-overview',
+    span: 'wide',
+    title: '队列探索总览',
+    blocks: [
+      {
+        id: 'gen-1',
+        kind: 'generative_layout',
+        title: '探索表',
+        payload: { code: validCode },
+      },
+    ],
+  });
+  assert.equal(actionRes.ok, true, actionRes.ok ? '' : actionRes.error);
+  if (actionRes.ok && actionRes.action.action === 'emit_composed_report') {
+    assert.equal(actionRes.action.report.viewId, 'cohort-overview');
+    assert.equal(actionRes.action.report.span, 'wide');
+    const built = buildArtifactCard(actionRes.action.report, { sessionId: 's-view' });
+    assert.ok(built);
+    assert.equal(built.viewId, 'cohort-overview');
+    assert.equal(built.id, 'cohort-overview');
+    assert.equal(built.span, 'wide');
+  }
+
+  // 2. validateWorkspaceSavedView validates .phytory/views/<viewId>.json and rejects traversal/writes/XSS
+  const savedOk = validateWorkspaceSavedView({
+    schemaVersion: 'workspace-report-stage/2',
+    viewId: 'cohort-overview',
+    title: '队列探索总览',
+    subtitle: '含本地只读数据切片',
+    span: 'wide',
+    blocks: [
+      {
+        id: 'gen-1',
+        kind: 'generative_layout',
+        title: '探索表',
+        payload: { code: validCode },
+      },
+    ],
+    readOnly: true,
+  });
+  assert.equal(savedOk.ok, true, savedOk.ok ? '' : savedOk.error);
+  if (savedOk.ok) {
+    assert.equal(savedOk.view.viewId, 'cohort-overview');
+    assert.equal(savedOk.view.id, 'cohort-overview');
+    assert.equal(savedOk.view.readOnly, true);
+  }
+
+  // Reject unsafe viewIds, mutating flags, empty blocks, or banned Query() inside saved view
+  assert.equal(validateWorkspaceSavedView({ viewId: '../escape', title: 'Bad', blocks: [] }).ok, false);
+  assert.equal(
+    validateWorkspaceSavedView({
+      viewId: 'cohort-overview',
+      title: 'Mutating',
+      writesTruth: true,
+      blocks: [{ id: 's1', kind: 'summary', markdown: 'hi' }],
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateWorkspaceSavedView({
+      viewId: 'cohort-overview',
+      title: 'Banned Query',
+      blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: 'q = Query("x")\nroot = Stack([q])' } }],
+    }).ok,
+    false,
+  );
+
+  // normalizeReportStageCard preserves valid viewId and rejects traversal viewId
+  const cardOk = normCard({
+    id: 'cohort-overview',
+    viewId: 'cohort-overview',
+    kind: 'preset',
+    title: '队列探索总览',
+    source: 'workspace_view',
+    blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
+  });
+  assert.ok(cardOk);
+  assert.equal(cardOk.viewId, 'cohort-overview');
+  assert.equal(
+    normCard({
+      id: 'cohort-overview',
+      viewId: '../bad',
+      kind: 'preset',
+      title: 'Bad',
+      source: 'workspace_view',
+    }),
+    null,
+  );
+});

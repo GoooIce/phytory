@@ -60,6 +60,7 @@ const Owner = createContext<{
   receipt: CanvasViewReceipt;
   cardArchived?: boolean;
   canMutate: boolean;
+  containerSurface?: 'canvas-card' | 'drawer' | 'fullscreen';
   onCloseFullscreen?: () => void;
 } | null>(null);
 
@@ -513,12 +514,18 @@ function MaterialReading({ slot }: { slot: Slot }) {
         || component.markdown
         || material.markdown
         || '生成式探索块未通过视图校验，已安全回退为文本摘要。';
+      const resolvedWorkspaceId = owner.view.handoffProvenance?.workspaceId
+        ?? useWorkbench.getState().phytoryWorkspaceId
+        ?? useWorkbench.getState().sessionModeWorkspaceId
+        ?? null;
       return (
         <div data-composed-structured-block="generative_layout">
           <GenerativeSurface
             source={{ kind: 'phytory-ui', code, isStreaming: false }}
             locale={locale}
             readOnly={!owner.canMutate}
+            workspaceId={resolvedWorkspaceId}
+            containerSurface={owner.containerSurface ?? 'canvas-card'}
             onIntent={(intent) => {
               dispatchComposedViewGenerativeIntent(intent, {
                 nodeId: owner.nodeId,
@@ -667,6 +674,7 @@ export function ComposedSurface({
   receipt,
   cardArchived,
   canMutate,
+  containerSurface = 'canvas-card',
   onCloseFullscreen,
 }: {
   nodeId: string;
@@ -674,6 +682,7 @@ export function ComposedSurface({
   receipt: CanvasViewReceipt;
   cardArchived?: boolean;
   canMutate: boolean;
+  containerSurface?: 'canvas-card' | 'drawer' | 'fullscreen';
   onCloseFullscreen?: () => void;
 }) {
   const nodes = useWorkbench(state => state.nodes);
@@ -706,7 +715,7 @@ export function ComposedSurface({
   }, [components, nodes, receipt, view]);
 
   return <div data-composed-runtime={components.length > 0 ? 'surface' : 'unavailable'}>
-    <Owner.Provider value={{ nodeId, view, receipt, cardArchived: Boolean(cardArchived), canMutate, onCloseFullscreen }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
+    <Owner.Provider value={{ nodeId, view, receipt, cardArchived: Boolean(cardArchived), canMutate, containerSurface, onCloseFullscreen }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
       {components.length > 0 ? (
         <GenerativeSurface
           source={structuredSource}
@@ -1167,6 +1176,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
             receipt={receipt}
             cardArchived={data.archived}
             canMutate={capabilities.canMutateNode}
+            containerSurface="fullscreen"
             onCloseFullscreen={() => setFullscreen(false)}
           />
         ) : <p role="status">组合视图已回退为可读摘要。</p>}
