@@ -18,11 +18,6 @@ import { getDomainPresets } from '../domain-extensions.ts';
 import { inspectorSelection } from '../evidence/inspector.ts';
 import { datasetVersion } from '../host-bridge.ts';
 import {
-  LocalRedactionGateError,
-  evaluateRedactionDispatchPreflight,
-  excludeBlockedCanvasSources,
-} from '../local-redaction-policy.ts';
-import {
   collectWiredReferenceNodeIds,
   inspectReferenceSourcesForSubmission,
 } from '../materials/reference-submission-gate.ts';
@@ -98,8 +93,7 @@ export function gateDraftSubmissionForWorkspace(input: {
 /**
  * Unified pre-submit gate and dispatch handler shared by both standard Send and blocked-carry
  * Output Citation fallback (`forceOutputCitation: true`), enforcing identical slash-skill,
- * Local Redaction Gate confirmation, workspace binding/init, reference source, `/wait-what`,
- * and `/handoff` gates (ADR-0011 × ADR-0012 × ADR-0022).
+ * workspace binding/init, reference source, `/wait-what`, and `/handoff` gates (ADR-0011 × ADR-0012).
  */
 export async function executeDraftSubmitWithGates(
   input: ExecuteDraftSubmitWithGatesInput,
@@ -112,7 +106,6 @@ export async function executeDraftSubmitWithGates(
     reasoningEffort,
     quickTaskId,
     workspaceSignals,
-    redactionGate,
     forceOutputCitation,
     fetchVersion,
     host,
@@ -131,35 +124,6 @@ export async function executeDraftSubmitWithGates(
   const projectId = initialCtx.projectId;
   const node = wbState.nodes.find(item => item.id === nodeId)!;
   const draft = node.data.questionDraft;
-  const effectivePreset = (preset ?? node.data.dshPreset ?? wbState.agentPreset ?? DEFAULT_DSH_PRESET).trim()
-    || DEFAULT_DSH_PRESET;
-  // Defense-in-depth fail-closed check via unified Local Redaction Gate policy (ADR-0022).
-  let redactionPreflight;
-  try {
-    redactionPreflight = evaluateRedactionDispatchPreflight({
-      agentPreset: effectivePreset,
-      quickTaskId,
-      redactionGate,
-      rawText: text,
-      canvasContext: draft
-        ? {
-          nodes: wbState.nodes,
-          edges: wbState.edges,
-          sourceNodeIds: draft.sourceNodeIds,
-          nodeId,
-        }
-        : undefined,
-    });
-  } catch (caught) {
-    if (caught instanceof LocalRedactionGateError) {
-      return {
-        status: 'blocked-redaction',
-        error: caught.message,
-      };
-    }
-    throw caught;
-  }
-  const confirmedRedactionGate = redactionPreflight.gate;
 
   const effectiveWsId = input.effectiveWorkspaceId
     ?? draft?.workspaceId
@@ -174,19 +138,10 @@ export async function executeDraftSubmitWithGates(
     return { status: 'blocked-workspace' };
   }
 
-  const excludedSources = draft
-    ? excludeBlockedCanvasSources({
-      sourceNodeIds: draft.sourceNodeIds,
-      edges: wbState.edges,
-      nodeId,
-      blockedSourceNodeIds: redactionPreflight.blockedSourceNodeIds,
-    })
-    : { sourceNodeIds: [], edges: wbState.edges, blockedSourceSet: new Set<string>() };
-  const referenceGate = (excludedSources.blockedSourceSet.size === 0 && input.referenceGate)
-    ? input.referenceGate
-    : (draft
-      ? inspectReferenceSourcesForSubmission(wbState.nodes, excludedSources.sourceNodeIds, {
-        edges: excludedSources.edges,
+  const referenceGate = input.referenceGate
+    ?? (draft
+      ? inspectReferenceSourcesForSubmission(wbState.nodes, draft.sourceNodeIds, {
+        edges: wbState.edges,
         requestId: nodeId,
         workspaceId: effectiveWsId,
       })
@@ -286,7 +241,6 @@ export async function executeDraftSubmitWithGates(
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(quickTaskId ? { quickTaskId } : {}),
     ...(workspaceSignals?.length ? { workspaceSignals } : {}),
-    ...(confirmedRedactionGate ? { redactionGate: confirmedRedactionGate } : {}),
     ...(fetchVersion ? { fetchVersion } : {}),
     ...(host ? { host } : {}),
     ...(ports ? { ports } : {}),
@@ -442,7 +396,6 @@ export async function submitInlineCanvasDraft(
         dispatchMode: 'branch',
         ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
         ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-        ...(options.redactionGate ? { redactionGate: options.redactionGate } : {}),
         ports,
       });
       return { status: branchStatus };
@@ -453,7 +406,6 @@ export async function submitInlineCanvasDraft(
     await dispatchCanvasRequest(nodeId, freshDraft.contextText, freshDraft, undefined, {
       ports,
       ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
-      ...(options.redactionGate ? { redactionGate: options.redactionGate } : {}),
     });
     return { status: 'sent' };
   }
@@ -466,7 +418,6 @@ export async function submitInlineCanvasDraft(
       reasoningEffort: options.reasoningEffort,
       ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
       ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-      ...(options.redactionGate ? { redactionGate: options.redactionGate } : {}),
       ports,
     });
     return { status };
@@ -478,7 +429,6 @@ export async function submitInlineCanvasDraft(
     reasoningEffort: options.reasoningEffort,
     ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
     ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-    ...(options.redactionGate ? { redactionGate: options.redactionGate } : {}),
     ports,
   });
   return { status: 'sent' };

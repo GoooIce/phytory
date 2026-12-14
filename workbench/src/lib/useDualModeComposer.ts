@@ -1,5 +1,5 @@
 /**
- * Thin React binding over `composer-interaction-engine.ts` and `useLocalRedactionGate.ts`
+ * Thin React binding over `composer-interaction-engine.ts`
  * shared by Session Mode (`SessionChatPane.tsx`) and Canvas Mode (`ResearchCanvasDraftInput.tsx`).
  */
 import {
@@ -15,7 +15,6 @@ import {
   type RefObject,
 } from 'react';
 import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
-import { useLocalRedactionGate } from '../components/useLocalRedactionGate.ts';
 import type {
   CanvasMentionCandidate,
   MentionAutocompleteOption,
@@ -34,13 +33,6 @@ import {
 import type { WorkbenchLocale } from './settings.ts';
 import type { DomainModeSummary } from './domain-extensions.ts';
 import type { DshSkillOption, WorkspaceTreeEntry } from './host-bridge.ts';
-import type {
-  ComposerRedactionRecoveryState,
-  ComposerRedactionRequirement,
-  ConfirmedLocalRedactionSubmission,
-  OpenPendingLocalRedactionInput,
-  PendingLocalRedactionPreview,
-} from './local-redaction-policy.ts';
 
 export interface UseDualModeComposerOptions {
   draftText: string;
@@ -66,30 +58,7 @@ export interface UseDualModeComposerOptions {
   workspaceSearchLimit?: number;
 }
 
-export interface DualModeComposerRedactionHandle<TRedactionMeta> {
-  readonly manualRedactionGate: boolean;
-  readonly enabled: boolean;
-  readonly autoArmed: boolean;
-  readonly pending: PendingLocalRedactionPreview<TRedactionMeta> | null;
-  setManualRedactionGate(enabled: boolean): void;
-  toggle(): void;
-  open(input: OpenPendingLocalRedactionInput<TRedactionMeta>): void;
-  addExtraTerm(term: string): void;
-  removeExtraTerm(term: string): void;
-  confirm(options?: { displaySourceText?: string }): ConfirmedLocalRedactionSubmission<TRedactionMeta> | null;
-  cancel(): void;
-  clear(): void;
-  evaluateRequirement(draftTextOverride?: string): ComposerRedactionRequirement;
-  recoverAfterError(input: {
-    currentDraft: string;
-    restoreDraftOnError: string;
-    submittedQuickTaskId: string | null;
-    redactionGateRequired: boolean;
-    currentPendingQuickTaskId?: string | null;
-  }): ComposerRedactionRecoveryState;
-}
-
-export interface DualModeComposerHandle<TRedactionMeta = unknown> {
+export interface DualModeComposerHandle {
   readonly engine: ComposerInteractionEngine;
   readonly view: ComposerDerivedView;
   readonly slashMenuId: string;
@@ -122,13 +91,19 @@ export interface DualModeComposerHandle<TRedactionMeta = unknown> {
   setPendingQuickTaskId(nextId: string | null): void;
   resolveWorkspaceCwd(workspaceIdOverride?: string | null): string | null;
   validateSlashInvocation(draftTextOverride?: string): string | null;
+  resolveQuickTaskForSubmit(draftTextOverride?: string): string | null;
+  recoverAfterError(input: {
+    currentDraft: string;
+    restoreDraftOnError: string;
+    submittedQuickTaskId: string | null;
+    currentPendingQuickTaskId?: string | null;
+  }): { readonly draft: string; readonly pendingQuickTaskId: string | null };
   resetTransientAfterSubmit(): void;
-  readonly redaction: DualModeComposerRedactionHandle<TRedactionMeta>;
 }
 
-export function useDualModeComposer<TRedactionMeta = unknown>(
+export function useDualModeComposer(
   options: UseDualModeComposerOptions,
-): DualModeComposerHandle<TRedactionMeta> {
+): DualModeComposerHandle {
   const {
     draftText,
     onDraftTextChange,
@@ -224,16 +199,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     [slashMenuId, mentionMenuId, view],
   );
 
-  const focusTextarea = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el || el.disabled) return;
-    if (focusPreventScroll) {
-      el.focus({ preventScroll: true });
-    } else {
-      el.focus();
-    }
-  }, [textareaRef, focusPreventScroll]);
-
   const restoreFocusAndCaret = useCallback((cursorPos: number) => {
     requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -248,10 +213,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
       }
     });
   }, [textareaRef, focusPreventScroll]);
-
-  const redactionGateUi = useLocalRedactionGate<TRedactionMeta>({
-    onAfterCancel: focusTextarea,
-  });
 
   const syncEngineInputs = useCallback(() => {
     engine.setContextInputs(currentContext);
@@ -338,6 +299,22 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     return engine.validateSlashInvocation(draftTextOverride);
   }, [engine, syncEngineInputs]);
 
+  const resolveQuickTaskForSubmit = useCallback((draftTextOverride?: string) => {
+    syncEngineInputs();
+    return engine.resolveQuickTaskForSubmit(draftTextOverride);
+  }, [engine, syncEngineInputs]);
+
+  const recoverAfterError = useCallback((input: {
+    currentDraft: string;
+    restoreDraftOnError: string;
+    submittedQuickTaskId: string | null;
+    currentPendingQuickTaskId?: string | null;
+  }) => {
+    // Do NOT call syncEngineInputs() here: post-await error recovery runs from a send-time closure,
+    // while `engine` already holds the latest committed context synced by useEffect.
+    return engine.recoverAfterError(input);
+  }, [engine]);
+
   const resetTransientAfterSubmit = useCallback(() => {
     engine.resetTransientAfterSubmit();
   }, [engine]);
@@ -381,31 +358,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     }
   }, [engine, syncEngineInputs, onDraftTextChange, onSelectMentionOption, restoreFocusAndCaret]);
 
-  const evaluateRequirement = useCallback((draftTextOverride?: string) => {
-    syncEngineInputs();
-    return engine.evaluateRedactionForSubmit(draftTextOverride);
-  }, [engine, syncEngineInputs]);
-
-  const recoverAfterError = useCallback((input: {
-    currentDraft: string;
-    restoreDraftOnError: string;
-    submittedQuickTaskId: string | null;
-    redactionGateRequired: boolean;
-    currentPendingQuickTaskId?: string | null;
-  }) => {
-    // Do NOT call syncEngineInputs() here: post-await error recovery runs from a send-time closure,
-    // while `engine` already holds the latest committed context synced by useEffect.
-    return engine.recoverRedactionAfterError(input);
-  }, [engine]);
-
-  const setManualRedactionGate = useCallback((nextEnabled: boolean) => {
-    engine.setManualRedactionGate(nextEnabled);
-  }, [engine]);
-
-  const toggleManualRedactionGate = useCallback(() => {
-    engine.toggleManualRedactionGate();
-  }, [engine]);
-
   const textareaHandlers = useMemo(() => ({
     onChange: handleChange,
     onFocus: syncCursorFromTextarea,
@@ -419,32 +371,6 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     syncCursorFromTextarea,
     handleCompositionStart,
     handleCompositionEnd,
-  ]);
-
-  const redaction = useMemo<DualModeComposerRedactionHandle<TRedactionMeta>>(() => ({
-    manualRedactionGate: view.manualRedactionGate,
-    enabled: view.effectiveRedactionGate,
-    autoArmed: view.quickTaskRequiresRedaction,
-    pending: redactionGateUi.pending,
-    setManualRedactionGate,
-    toggle: toggleManualRedactionGate,
-    open: redactionGateUi.open,
-    addExtraTerm: redactionGateUi.addExtraTerm,
-    removeExtraTerm: redactionGateUi.removeExtraTerm,
-    confirm: redactionGateUi.confirm,
-    cancel: redactionGateUi.cancel,
-    clear: redactionGateUi.clear,
-    evaluateRequirement,
-    recoverAfterError,
-  }), [
-    view.manualRedactionGate,
-    view.effectiveRedactionGate,
-    view.quickTaskRequiresRedaction,
-    redactionGateUi,
-    setManualRedactionGate,
-    toggleManualRedactionGate,
-    evaluateRequirement,
-    recoverAfterError,
   ]);
 
   return {
@@ -469,7 +395,8 @@ export function useDualModeComposer<TRedactionMeta = unknown>(
     setPendingQuickTaskId,
     resolveWorkspaceCwd,
     validateSlashInvocation,
+    resolveQuickTaskForSubmit,
+    recoverAfterError,
     resetTransientAfterSubmit,
-    redaction,
   };
 }

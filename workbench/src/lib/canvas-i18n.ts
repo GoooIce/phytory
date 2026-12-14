@@ -714,9 +714,6 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       queuedWaitingBanner: en
         ? 'Queued: will send automatically with latest results after the parent turn finishes (editable while queued).'
         : '排队等待中：待父轮正常完成后自动纳入最新结果并发出（期间可随时原地修改正文或取消排队）。',
-      queuedRedactionBanner: en
-        ? 'Queued (redaction confirmed): will send after the parent turn finishes. Cancel queue to edit and re-preview redaction.'
-        : '排队等待中（已确认脱敏）：待父轮正常完成后自动发出；正文已锁定，如需修改请先点击「取消排队」并重新预览脱敏。',
       parentRunningHint: en
         ? 'Parent turn is still running: click "Queue send" to dispatch automatically when it completes.'
         : '父轮仍在后台运行：写好问题后可点击「排队发送」，待父轮正常完成后自动发出。',

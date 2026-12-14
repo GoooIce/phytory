@@ -123,13 +123,12 @@ const SAMPLE_QUICK_TASKS: DomainQuickTaskDef[] = [
     inputMode: 'data',
   },
   {
-    id: 'qt-redacted-brief',
-    group: 'privacy',
-    groupLabel: '脱敏核查',
-    title: '脱敏记录摘要',
-    displayPrompt: '请整理脱敏记录',
+    id: 'qt-summary-brief',
+    group: 'summary',
+    groupLabel: '汇总核查',
+    title: '实验记录摘要',
+    displayPrompt: '请整理实验记录摘要',
     inputMode: 'data',
-    redactionGate: true,
   },
 ];
 
@@ -612,9 +611,9 @@ test('IME composition guard, Escape stopPropagation, Tab guard, synchronous clam
   engine.dispose();
 });
 
-test('Domain Quick Task lifecycle (internal + controlled) and Local Redaction Gate toggle/requirement/error-recovery', () => {
+test('Domain Quick Task lifecycle (internal + controlled): selection, submit resolution, slash clear, error recovery, and preset switch clear', () => {
   const lookup: ComposerLookupAdapter = {
-    resolveWorkspaceCwd: () => '/tmp/ws-redact',
+    resolveWorkspaceCwd: () => '/tmp/ws-qt',
     peekSkills: () => ({
       skills: [{ name: 'lit-review', description: 'Lit review', role: 'methodology', source: 'project-dsh' }],
       workspaceSignals: [],
@@ -624,11 +623,11 @@ test('Domain Quick Task lifecycle (internal + controlled) and Local Redaction Ga
     searchWorkspaceFiles: async () => ({ ok: true, workspaceId: 'ws', query: '', items: [], truncated: false }),
   };
 
-  // 1. Uncontrolled mode (Session): quick task selection, redaction auto-arm, slash pick clear, error recovery, preset switch clear
+  // 1. Uncontrolled mode (Session): quick task selection, submit resolution, slash pick clear, error recovery, preset switch clear
   let sessionCtx: ComposerContextInput = {
     draftText: '',
     locked: false,
-    workspaceId: 'ws-redact',
+    workspaceId: 'ws-qt',
     activePreset: 'neutral-lab-mode',
     domainModes: SAMPLE_DOMAIN_MODES,
   };
@@ -636,41 +635,33 @@ test('Domain Quick Task lifecycle (internal + controlled) and Local Redaction Ga
   assert.equal(sessionEngine.getSnapshot().activeDomainMode?.presetId, 'neutral-lab-mode');
   assert.equal(sessionEngine.getSnapshot().activeQuickTasks.length, 2);
 
-  // Pick redactionGate:true quick task -> inserts displayPrompt and auto-arms redaction
+  // Pick quick task -> inserts displayPrompt and tracks pendingQuickTaskId without any redaction gate state
   const picked = sessionEngine.selectQuickTask(SAMPLE_QUICK_TASKS[1]!);
-  assert.equal(picked.nextText, '请整理脱敏记录');
-  assert.equal(picked.nextCursor, '请整理脱敏记录'.length);
+  assert.equal(picked.nextText, '请整理实验记录摘要');
+  assert.equal(picked.nextCursor, '请整理实验记录摘要'.length);
   sessionCtx = { ...sessionCtx, draftText: picked.nextText };
   sessionEngine.setContextInputs(sessionCtx);
-  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, 'qt-redacted-brief');
-  assert.equal(sessionEngine.getSnapshot().quickTaskRequiresRedaction, true);
-  assert.equal(sessionEngine.getSnapshot().effectiveRedactionGate, true);
+  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, 'qt-summary-brief');
+  assert.equal(sessionEngine.resolveQuickTaskForSubmit(), 'qt-summary-brief');
+  assert.equal('manualRedactionGate' in sessionEngine.getSnapshot(), false);
+  assert.equal('effectiveRedactionGate' in sessionEngine.getSnapshot(), false);
 
-  const req = sessionEngine.evaluateRedactionForSubmit();
-  assert.equal(req.redactionRequired, true);
-  assert.equal(req.triggeredByQuickTask, true);
-  assert.equal(req.activeQuickTaskId, 'qt-redacted-brief');
-
-  // Typing `/` and selecting a slash skill clears pendingQuickTaskId
+  // Typing `/` clears pendingQuickTaskId
   sessionCtx = { ...sessionCtx, draftText: '/lit' };
   sessionEngine.handleInputChange('/lit', 4);
   sessionEngine.setContextInputs(sessionCtx);
   assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, null);
 
-  // Manual toggle + error recovery re-arms gate and restores quick task ID
-  sessionEngine.setManualRedactionGate(false);
-  assert.equal(sessionEngine.getSnapshot().effectiveRedactionGate, false);
-  const recovered = sessionEngine.recoverRedactionAfterError({
+  // Error recovery restores draft and pendingQuickTaskId when user has not typed a new draft
+  const recovered = sessionEngine.recoverAfterError({
     currentDraft: '',
-    restoreDraftOnError: '请整理脱敏记录：姓名：张明',
+    restoreDraftOnError: '请整理实验记录摘要：姓名：张明',
     currentPendingQuickTaskId: null,
-    submittedQuickTaskId: 'qt-redacted-brief',
-    redactionGateRequired: true,
+    submittedQuickTaskId: 'qt-summary-brief',
   });
-  assert.equal(recovered.manualRedactionGate, true);
-  assert.equal(recovered.pendingQuickTaskId, 'qt-redacted-brief');
-  assert.equal(sessionEngine.getSnapshot().manualRedactionGate, true);
-  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, 'qt-redacted-brief');
+  assert.equal(recovered.draft, '请整理实验记录摘要：姓名：张明');
+  assert.equal(recovered.pendingQuickTaskId, 'qt-summary-brief');
+  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, 'qt-summary-brief');
 
   // Switching to another domain pack or builtin auto-clears pendingQuickTaskId
   sessionCtx = { ...sessionCtx, activePreset: 'other-domain-mode' };
@@ -690,7 +681,7 @@ test('Domain Quick Task lifecycle (internal + controlled) and Local Redaction Ga
   let canvasCtx: ComposerContextInput = {
     draftText: '',
     locked: false,
-    workspaceId: 'ws-redact',
+    workspaceId: 'ws-qt',
     activePreset: 'neutral-lab-mode',
     domainModes: SAMPLE_DOMAIN_MODES,
     controlledPendingQuickTaskId: externalQuickTaskId,
@@ -945,6 +936,11 @@ test('SSR parity: SessionChatPane & ResearchCanvasDraftInput share grouped `/` p
     assert.match(html, /data-slash-option="lab-skill-15"/, `${label} must render >12 items without silent truncation`);
     assert.match(html, /可组合/, `${label} must display composable invocationPolicy badge`);
     assert.match(html, /仅人工/, `${label} must display user-only invocationPolicy badge`);
+    assert.doesNotMatch(
+      html,
+      /data-session-redaction-toggle|data-draft-redaction-toggle|data-redaction-gate-dialog/,
+      `${label} composer must omit pre-send redaction toggle and preview dialog`,
+    );
   }
 
   assert.match(sessionUnavailablePopupHtml, /data-slash-empty-status="unavailable"/);

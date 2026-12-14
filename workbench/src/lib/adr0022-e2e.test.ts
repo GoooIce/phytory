@@ -8,12 +8,6 @@ import {
   parseZipArchive,
 } from '../../../apps/desktop/src/domain-packs/zip-archive.mjs';
 import {
-  LocalRedactionGateError,
-  computeConfirmedRedactionTextHash,
-  confirmPendingLocalRedactionPreview,
-  openPendingLocalRedactionPreview,
-} from './local-redaction-policy.ts';
-import {
   validateCanvasReplayContext,
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
@@ -100,7 +94,6 @@ interface Adr0022UiHarness {
     sessionPresentationHtml: string;
     sessionAfterExitHtml: string;
     sessionChatShellHtml: string;
-    redactionPreviewHtml: string;
   }>;
 }
 
@@ -122,16 +115,11 @@ const harnessPromise = (async () => {
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
       import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
-      import { LocalRedactionGatePreview } from '../components/LocalRedactionGatePreview.tsx';
       import { SessionChatPane } from '../session/SessionChatPane.tsx';
       import { SessionModeRoute } from '../session/SessionModeRoute.tsx';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
       import { emptyHistory } from './history.ts';
-      import {
-        openPendingLocalRedactionPreview,
-        resolveComposerRedactionRequirement,
-      } from './local-redaction-policy.ts';
       import {
         replayNodeViewInSessionMode,
         sendReportCardToCanvas,
@@ -339,7 +327,7 @@ const harnessPromise = (async () => {
             React.createElement(SessionModeRoute),
           ));
 
-          // Real SessionChatPane shell driven by store-backed session draft (zero test-only composer props)
+          // Real SessionChatPane shell driven by store-backed session draft (zero pre-send redaction capsule or dialog)
           setSessionComposerDraft(
             wsId,
             'sess-smoke-ui-1',
@@ -354,38 +342,6 @@ const harnessPromise = (async () => {
               onSendTurnToCanvas: () => {},
             }),
           ));
-
-          // Policy-driven LocalRedactionGatePreview for smoke-redacted-brief
-          const smokeRedactionDraft = '机构：北辰中心\\n姓名：张明 手机号：13812345678 请核对 @scans/raw-01.png 与 @models/specimen.glb';
-          const smokeReq = resolveComposerRedactionRequirement({
-            manualRedactionGate: false,
-            pendingQuickTaskId: 'smoke-redacted-brief',
-            draftText: smokeRedactionDraft,
-            activePreset: 'smoke-neutral',
-            activeQuickTasks: SMOKE_QUICK_TASKS,
-          });
-          const smokePending = openPendingLocalRedactionPreview({
-            sourceText: smokeRedactionDraft,
-            workspacePath: null,
-            triggeredByQuickTask: smokeReq.triggeredByQuickTask,
-            quickTaskTitle: smokeReq.matchedQuickTask?.title ?? null,
-            meta: null,
-          });
-          const redactionPreviewHtml = renderToStaticMarkup(
-            React.createElement(LocalRedactionGatePreview, {
-              open: true,
-              scope: 'session',
-              locale: 'zh',
-              evaluation: smokePending.evaluation,
-              extraTerms: smokePending.extraTerms,
-              triggeredByQuickTask: smokePending.triggeredByQuickTask,
-              quickTaskTitle: smokePending.quickTaskTitle,
-              onAddExtraTerm: () => {},
-              onRemoveExtraTerm: () => {},
-              onCancel: () => {},
-              onConfirm: () => {},
-            }),
-          );
 
           clearDomainExtensions();
           resetSessionComposerDrafts();
@@ -402,7 +358,6 @@ const harnessPromise = (async () => {
             sessionPresentationHtml,
             sessionAfterExitHtml,
             sessionChatShellHtml,
-            redactionPreviewHtml,
           };
         });
       }
@@ -891,7 +846,7 @@ test('ADR-0022 E2E (2): Frozen Canvas Composed View Node one-click View Replay e
   }
 });
 
-test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before confirmation, blocks raw media @path, and dispatches strictly redacted payload to dynamic skill mount & host submit', async () => {
+test('ADR-0034 Clause 2 × ADR-0022 E2E (3): quick task dispatches free-form prompt and @ references directly to dynamic skill mount & host submit without pre-send redaction gate interception', async () => {
   const { manifest, quickTasksIndex } = loadSmokePackFixtures();
   clearDomainExtensions();
   registerDomainExtension({
@@ -905,78 +860,9 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
   try {
     const rawPrompt = '机构：北辰实验中心\n姓名：张明，手机号：13812345678，参考影像 @scans/raw-01.png 与三维文件 @models/specimen.glb 及表格 @data/summary.csv';
 
-    // 1. Before human confirmation -> fail closed with 0 skill mount & 0 submit calls
-    const blockedHost = createInMemoryTurnExecutionPort({
+    const directHost = createInMemoryTurnExecutionPort({
       available: true,
-      onCreateSession: async () => 'sess-blocked',
-      onMountDynamicDomainSkills: async () => {
-        throw new Error('must not call dynamic skill mount before confirmation');
-      },
-      onSubmitPrompt: async () => {
-        throw new Error('must not submit prompt before confirmation');
-      },
-    });
-    await assert.rejects(
-      () => runSessionModeTurn({
-        sessionId: null,
-        turnsCount: 0,
-        displayPrompt: rawPrompt,
-        outgoingPrompt: rawPrompt,
-        agentPreset: 'smoke-neutral',
-        quickTaskId: 'smoke-redacted-brief',
-        model: 'harness/agent',
-        host: blockedHost,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(blockedHost.createCalls.length, 0);
-    assert.equal(blockedHost.mountSkillCalls.length, 0);
-    assert.equal(blockedHost.submittedPrompts.length, 0);
-
-    // 2. Open & confirm LocalRedactionGate preview via unified policy
-    const pendingPreview = openPendingLocalRedactionPreview({
-      sourceText: rawPrompt,
-      triggeredByQuickTask: true,
-      quickTaskTitle: '脱敏摘要',
-      meta: null,
-    });
-    const evaluated = pendingPreview.evaluation;
-    const confirmed = confirmPendingLocalRedactionPreview(pendingPreview);
-    assert.ok(evaluated.redactedCount >= 5);
-    assert.deepEqual(
-      evaluated.blockedAttachments.map((item) => item.path).sort(),
-      ['models/specimen.glb', 'scans/raw-01.png'],
-    );
-    assert.doesNotMatch(evaluated.redactedText, /张明|13812345678|北辰实验中心|@scans\/raw-01\.png|@models\/specimen\.glb/);
-    assert.match(evaluated.redactedText, /\[LOCAL_MEDIA_OMITTED:png\]/);
-    assert.match(evaluated.redactedText, /\[LOCAL_MEDIA_OMITTED:glb\]/);
-    assert.match(evaluated.redactedText, /@data\/summary\.csv/);
-
-    // 2b. TOCTOU hash mismatch after confirmation fails closed before any host/mount call
-    await assert.rejects(
-      () => runSessionModeTurn({
-        sessionId: null,
-        turnsCount: 0,
-        displayPrompt: '篡改后未脱敏：姓名：李四',
-        outgoingPrompt: '篡改后未脱敏：姓名：李四',
-        agentPreset: 'smoke-neutral',
-        quickTaskId: 'smoke-redacted-brief',
-        model: 'harness/agent',
-        redactionGate: {
-          ...confirmed.gate,
-          confirmedTextHash: computeConfirmedRedactionTextHash(confirmed.redactedText),
-        },
-        host: blockedHost,
-      }),
-      (err: unknown) => err instanceof LocalRedactionGateError && err.code === 'LOCAL_REDACTION_GATE_UNCONFIRMED',
-    );
-    assert.equal(blockedHost.createCalls.length, 0);
-    assert.equal(blockedHost.mountSkillCalls.length, 0);
-    assert.equal(blockedHost.submittedPrompts.length, 0);
-
-    const confirmedHost = createInMemoryTurnExecutionPort({
-      available: true,
-      onCreateSession: async () => 'sess-smoke-redacted',
+      onCreateSession: async () => 'sess-smoke-direct',
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
@@ -989,19 +875,19 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
         quickTaskId: req.quickTaskId ?? undefined,
       }),
       onSubmitPrompt: async ({ sessionId }) => {
-        confirmedHost.setSessionEvents(
+        directHost.setSessionEvents(
           sessionId,
           [
             { type: 'turn/start', seq: 1, data: { turn: 1 } },
-            { type: 'user/message', seq: 2, data: { id: 'u-1', content: evaluated.redactedText } },
-            { type: 'assistant/message', seq: 3, data: { message: { id: 'a-1', content: [{ type: 'text', text: '脱敏摘要已生成。' }] } } },
+            { type: 'user/message', seq: 2, data: { id: 'u-1', content: rawPrompt } },
+            { type: 'assistant/message', seq: 3, data: { message: { id: 'a-1', content: [{ type: 'text', text: '摘要已生成。' }] } } },
             { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
           ],
           { type: 'session', id: sessionId, cwd: '/ws', agentPreset: 'smoke-neutral' },
         );
         setTimeout(() => {
-          confirmedHost.emitSnapshot(sessionId, { openState: 'open', running: true, removed: false, error: null, interaction: null });
-          confirmedHost.emitSnapshot(sessionId, { openState: 'open', running: false, removed: false, error: null, interaction: null });
+          directHost.emitSnapshot(sessionId, { openState: 'open', running: true, removed: false, error: null, interaction: null });
+          directHost.emitSnapshot(sessionId, { openState: 'open', running: false, removed: false, error: null, interaction: null });
         }, 5);
         return { accepted: true };
       },
@@ -1010,35 +896,26 @@ test('ADR-0022 E2E (3): smoke-redacted-brief quick task fails closed before conf
     const result = await runSessionModeTurn({
       sessionId: null,
       turnsCount: 0,
-      displayPrompt: confirmed.redactedDisplayText,
-      outgoingPrompt: confirmed.redactedText,
+      displayPrompt: rawPrompt,
+      outgoingPrompt: rawPrompt,
       agentPreset: 'smoke-neutral',
       quickTaskId: 'smoke-redacted-brief',
       model: 'harness/agent',
-      redactionGate: confirmed.gate,
-      attachments: [],
       pollDelayMs: () => 10,
-      host: confirmedHost,
+      host: directHost,
     });
     assert.equal(result.cancelled, false);
-    assert.equal(confirmedHost.mountSkillCalls.length, 1);
-    assert.equal(confirmedHost.submittedPrompts.length, 1);
-    assert.equal(confirmedHost.mountSkillCalls[0]?.quickTaskId, 'smoke-redacted-brief');
-    for (const dispatched of [
-      confirmedHost.mountSkillCalls[0]!.prompt,
-      confirmedHost.submittedPrompts[0]!.prompt,
-    ]) {
-      assert.doesNotMatch(dispatched, /张明|13812345678|北辰实验中心|@scans\/raw-01\.png|@models\/specimen\.glb/);
-      assert.match(dispatched, /\[LOCAL_MEDIA_OMITTED:png\]/);
-      assert.match(dispatched, /\[LOCAL_MEDIA_OMITTED:glb\]/);
-    }
-    assert.deepEqual(confirmedHost.submittedPrompts[0]?.attachments, []);
+    assert.equal(directHost.mountSkillCalls.length, 1);
+    assert.equal(directHost.submittedPrompts.length, 1);
+    assert.equal(directHost.mountSkillCalls[0]?.quickTaskId, 'smoke-redacted-brief');
+    assert.equal(directHost.mountSkillCalls[0]?.prompt, rawPrompt);
+    assert.equal(directHost.submittedPrompts[0]?.prompt, rawPrompt);
   } finally {
     clearDomainExtensions();
   }
 });
 
-test('ADR-0022 E2E (4): Cross-pillar UI renders View-Replay-to-Presentation buttons in Drawer & ContextMenu, zero WebGL on Canvas card, wired assetBases in Report Stage, Presentation Mode non-unmount, and smoke-redacted-brief preview', async () => {
+test('ADR-0022 E2E (4): Cross-pillar UI renders View-Replay-to-Presentation buttons in Drawer & ContextMenu, zero WebGL on Canvas card, wired assetBases in Report Stage, Presentation Mode non-unmount, and zero pre-send redaction chrome in SessionChatPane', async () => {
   const harness = await harnessPromise;
   const out = await harness.runCrossPillarUiSuite();
 
@@ -1077,15 +954,7 @@ test('ADR-0022 E2E (4): Cross-pillar UI renders View-Replay-to-Presentation butt
   assert.match(out.sessionAfterExitHtml, /data-isolated-domain-panel="smoke-stage-panel"/);
   assert.match(out.sessionAfterExitHtml, /保留中的草稿文本/);
 
-  // 6. SessionChatPane mounts toggle & dialog shell, and smoke-redacted-brief preview masks PII & blocks raw media
-  assert.match(out.sessionChatShellHtml, /data-session-redaction-toggle=""/);
-  assert.match(out.sessionChatShellHtml, /data-redaction-gate-dialog="session"/);
-  assert.match(out.redactionPreviewHtml, /data-redaction-gate-dialog="session"/);
-  assert.match(out.redactionPreviewHtml, /data-redaction-gate-open="true"/);
-  assert.match(out.redactionPreviewHtml, /data-redaction-trigger="quick-task"/);
-  assert.match(out.redactionPreviewHtml, /data-redaction-payload-preview=""/);
-  assert.match(out.redactionPreviewHtml, /data-redaction-blocked-item="scans\/raw-01\.png"/);
-  assert.match(out.redactionPreviewHtml, /data-redaction-blocked-item="models\/specimen\.glb"/);
-  assert.match(out.redactionPreviewHtml, /\[LOCAL_MEDIA_OMITTED:png\]/);
-  assert.match(out.redactionPreviewHtml, /\[LOCAL_MEDIA_OMITTED:glb\]/);
+  // 6. SessionChatPane omits pre-send redaction capsule and redaction preview dialog (ADR-0034 Clause 2)
+  assert.doesNotMatch(out.sessionChatShellHtml, /data-session-redaction-toggle/);
+  assert.doesNotMatch(out.sessionChatShellHtml, /data-redaction-gate-dialog/);
 });
