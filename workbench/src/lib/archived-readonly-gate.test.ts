@@ -208,7 +208,7 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
     // Strictly allowlisted controls for archived nodes on a writable canvas (inspection + archive lifecycle only).
     const ARCHIVED_MENU_ALLOWLIST = new Set([
       '在右侧查看详情',
-      '在原生宿主对话打开',
+      '查看原始会话',
       '居中聚焦',
       '复制内容',
       '取消归档',
@@ -217,15 +217,17 @@ test('archived and read-only thought nodes expose only allowlisted inspection co
     // Strictly allowlisted controls for any node on a read-only or presentation canvas (zero canvas mutations).
     const READONLY_MENU_ALLOWLIST = new Set([
       '在右侧查看详情',
-      '在原生宿主对话打开',
+      '查看原始会话',
       '居中聚焦',
       '复制内容',
     ]);
     // Strictly allowlisted controls inside CanvasRightDrawer when archived or read-only.
     const READONLY_DRAWER_ALLOWLIST = new Set([
+      '固定',
+      '已固定',
+      '全屏',
       '加宽',
       '收窄',
-      '在原生宿主对话打开',
       '关闭',
       '完整内容',
       '复制回答',
@@ -649,19 +651,23 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
     assert.match(out.writable.runningDrawerHtml, /data-drawer-dsh-sync=""/);
     assert.match(out.writable.runningDrawerHtml, /data-drawer-dsh-cancel=""/);
     assert.match(out.writable.errorDrawerHtml, /data-drawer-dsh-sync=""/);
+    assert.match(out.writable.errorDrawerHtml, /data-drawer-dsh-resume=""/);
+    assert.match(out.writable.errorDrawerHtml, /data-drawer-dsh-edit-retry=""/);
     assert.match(out.writable.chartsUnlinkedDrawerHtml, /data-drawer-extract-viewer-btn=""/);
     assert.match(out.writable.chartsLinkedDrawerHtml, /data-drawer-locate-viewer-btn=""/);
     assert.doesNotMatch(out.writable.chartsLinkedDrawerHtml, /data-drawer-extract-viewer-btn/);
+    assert.match(out.writable.workDrawerHtml, /data-drawer-work-meta=""/);
+    assert.match(out.writable.workDrawerHtml, /data-drawer-work-body=""/);
     assert.match(out.writable.workDrawerHtml, /编辑标题与正文/);
     assert.match(out.writable.workDrawerHtml, /data-work-wizard-btn="WI-99"/);
     assert.match(out.writable.workDrawerHtml, /data-triage-to-diagnostic="WI-99"/);
     assert.match(out.writable.composedDrawerHtml, /data-drawer-composed-controls=""/);
     assert.match(out.writable.fileCardHtml, /data-workspace-path-pill=""/);
     assert.match(out.writable.fileCardHtml, /data-material-ask-btn=""/);
-    assert.match(out.writable.fileCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.writable.fileCardHtml, /aria-label="删除节点"/);
     assert.match(out.writable.stickyNoteCardHtml, /<button[^>]*data-note-body="n-sticky-note"/);
-    assert.match(out.writable.stickyNoteCardHtml, /aria-label="删除节点"/);
-    assert.match(out.writable.linkCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.writable.stickyNoteCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.writable.linkCardHtml, /aria-label="删除节点"/);
     assert.match(out.writable.chartExcerptCardHtml, /data-chart-ask-btn=""/);
     assert.match(out.writable.chartExcerptCardHtml, /data-chart-viewer-popout=""/);
     assert.match(out.writable.readerHtml, /data-reader-replace-file=""/);
@@ -675,11 +681,13 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
       const sample = out[key];
       assert.doesNotMatch(sample.menuHtml, /继续追问|对照重跑|排除此分支|恢复此分支|转为工作项|标记为探索否定|显式升格为工作项|覆盖本节点执行通道|折叠节点|展开节点|复制节点/, `${key} menu leaked mutation`);
       assert.doesNotMatch(sample.runningDrawerHtml, /data-drawer-dsh-sync|data-drawer-dsh-cancel/, `${key} running drawer leaked sync/cancel`);
-      assert.doesNotMatch(sample.errorDrawerHtml, /data-drawer-dsh-sync/, `${key} error drawer leaked sync`);
+      assert.doesNotMatch(sample.errorDrawerHtml, /data-drawer-dsh-sync|data-drawer-dsh-resume|data-drawer-dsh-retry|data-drawer-dsh-edit-retry/, `${key} error drawer leaked recovery/sync`);
       assert.doesNotMatch(sample.chartsUnlinkedDrawerHtml, /data-drawer-extract-viewer-btn|引出为画布查看器/, `${key} unlinked charts drawer leaked viewer extract`);
       assert.match(sample.chartsLinkedDrawerHtml, /data-drawer-locate-viewer-btn=""/, `${key} linked charts drawer must preserve locate viewer navigation`);
       assert.doesNotMatch(sample.chartsLinkedDrawerHtml, /data-drawer-extract-viewer-btn|引出为画布查看器/, `${key} linked charts drawer leaked viewer extract`);
-      assert.doesNotMatch(sample.workDrawerHtml, /编辑标题与正文|data-work-wizard-btn|data-triage-to-diagnostic/, `${key} work drawer leaked edit/wizard/convert`);
+      assert.match(sample.workDrawerHtml, /data-drawer-work-meta=""/, `${key} work drawer must preserve read-only metadata`);
+      assert.match(sample.workDrawerHtml, /data-drawer-work-body=""/, `${key} work drawer must preserve read-only body`);
+      assert.doesNotMatch(sample.workDrawerHtml, /编辑标题与正文|data-work-wizard-btn|data-triage-to-diagnostic|data-pin-artifact/, `${key} work drawer leaked edit/wizard/convert/pin`);
       assert.doesNotMatch(sample.composedDrawerHtml, /data-drawer-composed-controls/, `${key} composed drawer leaked edit controls`);
       assert.doesNotMatch(sample.fileCardHtml, /data-workspace-path-pill|data-material-ask-btn/, `${key} file card leaked edit/ask`);
       assert.doesNotMatch(sample.stickyNoteCardHtml, /<button[^>]*data-note-body/, `${key} sticky note leaked button editor`);
@@ -699,9 +707,9 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
     }
     assert.match(out.archived.menuHtml, /取消归档/);
     assert.match(out.archived.menuHtml, /删除节点/);
-    assert.match(out.archived.fileCardHtml, /aria-label="删除节点"/);
-    assert.match(out.archived.stickyNoteCardHtml, /aria-label="删除节点"/);
-    assert.match(out.archived.linkCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.archived.fileCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.archived.stickyNoteCardHtml, /aria-label="删除节点"/);
+    assert.doesNotMatch(out.archived.linkCardHtml, /aria-label="删除节点"/);
   } finally {
     await harness.dispose();
   }

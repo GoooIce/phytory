@@ -29,7 +29,7 @@ import type { WorkbenchNode } from '../lib/model.ts';
 import { excerptPdfImage, excerptPdfText } from '../lib/research-excerpt.ts';
 import { useWorkbench } from '../store.ts';
 import { RetrieveOriginalButton } from './materials/RetrieveOriginalButton.tsx';
-import { SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
+import { resolveDegradationRecoveryProps, SourceDegradationCard } from './materials/SourceDegradationCard.tsx';
 
 const MAX_FULL_PDF_BYTES = 64 * 1024 * 1024;
 
@@ -295,6 +295,8 @@ export interface InlinePdfReaderProps {
   onNotify?: (kind: 'info' | 'success' | 'error', text: string) => void;
   onLoadedMetadata?: (meta: { pageCount: number; fileVersion: string }) => void;
   onOpenSystemApp?: () => Promise<void> | void;
+  onBindWorkspace?: () => void;
+  onRelocatePath?: () => void;
   onReportDegradation?: (failure: SourceReaderDegradationReport) => void;
   host?: MaterialsHost;
   /** Optional version seed for deterministic SSR/unit verification. */
@@ -320,6 +322,8 @@ export function InlinePdfReader({
   onNotify,
   onLoadedMetadata,
   onOpenSystemApp,
+  onBindWorkspace,
+  onRelocatePath,
   onReportDegradation,
   host,
   initialVersionForTest,
@@ -798,9 +802,16 @@ export function InlinePdfReader({
           code={loadFailure.code}
           reason={loadFailure.message}
           resolvedPath={desc.hasWorkspacePath ? (loadFailure.resolvedPath ?? desc.resolvedPath) : undefined}
-          canOpenSystemApp={!readOnly && !node?.data.archived && Boolean(onOpenSystemApp) && loadFailure.code !== 'missing'}
           handleId={effectiveHandleId}
-          onOpenSystemApp={!readOnly && !node?.data.archived ? onOpenSystemApp : undefined}
+          {...resolveDegradationRecoveryProps({
+            readOnly: readOnly || Boolean(node?.data.archived),
+            workspaceId,
+            hasWorkspacePath: desc.hasWorkspacePath,
+            onOpenSystemApp,
+            onBindWorkspace,
+            onRelocatePath,
+            allowOpenSystemApp: loadFailure.code !== 'missing',
+          })}
           onRetry={loadFailure.code !== 'missing' ? () => setRetryNonce(n => n + 1) : undefined}
         />
       ) : null}

@@ -15,6 +15,21 @@ export interface ViewportRect {
   bottom: number;
 }
 
+export function intersectBoundsWithViewport(
+  rect: ViewportRect | null | undefined,
+  viewportWidth: number,
+  viewportHeight: number,
+): ViewportRect {
+  const full: ViewportRect = { left: 0, top: 0, right: viewportWidth, bottom: viewportHeight };
+  if (!rect) return full;
+  const left = Math.max(0, Math.min(viewportWidth, rect.left));
+  const right = Math.max(0, Math.min(viewportWidth, rect.right));
+  const top = Math.max(0, Math.min(viewportHeight, rect.top));
+  const bottom = Math.max(0, Math.min(viewportHeight, rect.bottom));
+  if (right - left <= 0 || bottom - top <= 0) return full;
+  return { left, top, right, bottom };
+}
+
 export function clampContextMenuPosition(
   x: number,
   y: number,
@@ -23,14 +38,18 @@ export function clampContextMenuPosition(
   viewportWidth: number,
   viewportHeight: number,
   margin = MENU_VIEWPORT_MARGIN,
+  bounds?: ViewportRect,
 ): { left: number; top: number } {
   const safeW = menuWidth > 0 ? menuWidth : MENU_WIDTH;
   const safeH = menuHeight > 0 ? menuHeight : MENU_HEIGHT;
-  const maxLeft = Math.max(margin, viewportWidth - safeW - margin);
-  const maxTop = Math.max(margin, viewportHeight - safeH - margin);
+  const container = bounds ?? { left: 0, top: 0, right: viewportWidth, bottom: viewportHeight };
+  const minLeft = container.left + margin;
+  const minTop = container.top + margin;
+  const maxLeft = Math.max(minLeft, container.right - safeW - margin);
+  const maxTop = Math.max(minTop, container.bottom - safeH - margin);
   return {
-    left: Math.max(margin, Math.min(x, maxLeft)),
-    top: Math.max(margin, Math.min(y, maxTop)),
+    left: Math.max(minLeft, Math.min(x, maxLeft)),
+    top: Math.max(minTop, Math.min(y, maxTop)),
   };
 }
 
@@ -45,31 +64,35 @@ export function computeSubmenuPosition(
   submenuHeight: number,
   viewportWidth: number,
   viewportHeight: number,
-  options?: { margin?: number; gap?: number },
+  options?: { margin?: number; gap?: number; bounds?: ViewportRect },
 ): { left: number; top: number; side: SubmenuPlacementSide } {
   const margin = options?.margin ?? MENU_VIEWPORT_MARGIN;
   const gap = options?.gap ?? SUBMENU_GAP;
   const safeW = submenuWidth > 0 ? submenuWidth : SUBMENU_WIDTH;
   const safeH = submenuHeight > 0 ? submenuHeight : SUBMENU_HEIGHT;
+  const container = options?.bounds ?? { left: 0, top: 0, right: viewportWidth, bottom: viewportHeight };
+  const minLeft = container.left + margin;
+  const maxRight = container.right - margin;
+  const minTop = container.top + margin;
 
   const rightX = triggerRect.right + gap;
   const leftX = triggerRect.left - gap - safeW;
-  const maxTop = Math.max(margin, viewportHeight - safeH - margin);
-  const alignedTop = Math.max(margin, Math.min(triggerRect.top - 6, maxTop));
+  const maxTop = Math.max(minTop, container.bottom - safeH - margin);
+  const alignedTop = Math.max(minTop, Math.min(triggerRect.top - 6, maxTop));
 
-  if (rightX + safeW <= viewportWidth - margin) {
-    return { left: Math.round(rightX), top: Math.round(alignedTop), side: 'right' };
+  if (rightX + safeW <= maxRight) {
+    return { left: Math.round(Math.max(minLeft, rightX)), top: Math.round(alignedTop), side: 'right' };
   }
-  if (leftX >= margin) {
+  if (leftX >= minLeft) {
     return { left: Math.round(leftX), top: Math.round(alignedTop), side: 'left' };
   }
 
-  const maxLeft = Math.max(margin, viewportWidth - safeW - margin);
-  const belowLeft = Math.max(margin, Math.min(triggerRect.left + 16, maxLeft));
+  const maxLeft = Math.max(minLeft, container.right - safeW - margin);
+  const belowLeft = Math.max(minLeft, Math.min(triggerRect.left + 16, maxLeft));
   const preferredBelowTop = triggerRect.bottom + gap;
-  const belowTop = preferredBelowTop + safeH <= viewportHeight - margin
+  const belowTop = preferredBelowTop + safeH <= container.bottom - margin
     ? preferredBelowTop
-    : Math.max(margin, Math.min(preferredBelowTop, maxTop));
+    : Math.max(minTop, Math.min(preferredBelowTop, maxTop));
   return {
     left: Math.round(belowLeft),
     top: Math.round(belowTop),

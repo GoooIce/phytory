@@ -1083,3 +1083,20 @@ export async function cancelDshTurn(
   });
   return { ok: true };
 }
+
+export const DSH_RESUME_SESSION_PROMPT =
+  '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。';
+
+/** Resume a failed dsh turn in-place using its existing session and execution channel settings. */
+export function resumeFailedDshTurn(
+  nodeId: string,
+  data: Pick<WorkbenchNode['data'], 'dshPreset' | 'dshModel' | 'dshReasoningEffort' | 'dshSessionId'>,
+): Promise<void> {
+  return sendDshTurn(nodeId, DSH_RESUME_SESSION_PROMPT, {
+    preset: data.dshPreset,
+    model: data.dshModel,
+    reasoningEffort: data.dshReasoningEffort,
+    resumeSessionId: data.dshSessionId,
+    preserveQuestion: true,
+  });
+}

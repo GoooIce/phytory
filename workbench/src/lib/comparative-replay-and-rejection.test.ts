@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useWorkbench } from '../store.ts';
 import { emptyHistory } from './history.ts';
@@ -639,6 +640,21 @@ test('ThoughtNodeCard, CanvasDraftNodeCard, NodeContextMenu, and CanvasRightDraw
     assert.equal(out.htmlDrawerRejected.includes('data-drawer-reject-toggle'), true);
     assert.equal(out.htmlDrawerRejected.includes('恢复此分支'), true);
     assert.equal(out.htmlDrawerRejected.includes('取消探索否定'), false);
+
+    // F11: rejected-exploration CSS must keep badges/buttons at full opacity (no whole-card opacity dimming)
+    const css = readFileSync(resolve(LIB_DIR, '../styles/workbench.css'), 'utf8');
+    const rejectedCardRule = css.match(/\.wb-node\.is-rejected-exploration\s*\{[^}]*\}/);
+    assert.ok(rejectedCardRule, '.wb-node.is-rejected-exploration rule must exist');
+    assert.match(rejectedCardRule[0], /border-style:\s*dashed/);
+    assert.doesNotMatch(rejectedCardRule[0], /\bopacity\s*:/, 'whole-card rejected rule must not apply opacity dimming to badges and buttons');
+
+    const rejectedOverviewRule = css.match(/\.wb-node--overview\.is-rejected-exploration\s+\.wb-overview-card\s*\{[^}]*\}/);
+    assert.ok(rejectedOverviewRule, '.wb-node--overview.is-rejected-exploration .wb-overview-card rule must exist');
+    assert.match(rejectedOverviewRule[0], /border-style:\s*dashed/);
+    assert.doesNotMatch(rejectedOverviewRule[0], /\bopacity\s*:/, 'overview rejected card must not apply whole-card opacity dimming');
+
+    assert.match(css, /\.wb-node\.is-rejected-exploration\s+\.wb-question/, 'rejected exploration should dim question prose via semantic color token');
+    assert.match(css, /\.wb-node\.is-rejected-exploration\s+\.wb-response/, 'rejected exploration should dim response prose via semantic color token');
   } finally {
     await harness.dispose();
   }

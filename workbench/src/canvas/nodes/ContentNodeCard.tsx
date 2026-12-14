@@ -19,7 +19,7 @@ import { KIND_LABEL } from '../node-meta.ts';
 import { OverviewCardShell, type OverviewAccentTone } from './OverviewCardShell.tsx';
 import { FIXED_CARD_WIDTH, overviewCardSummary } from '../../lib/canvas-card-layout.ts';
 import type { WorkbenchCardProps } from '../types.ts';
-import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
+import { CardFullscreenModal, useCardFullscreenBridge } from '../CardFullscreenModal.tsx';
 import { commitNoteEdit, readNoteVersion } from '../../lib/canvas-notes.ts';
 import { submitsBranchKey } from '../../lib/canvas-drafts.ts';
 import { openBranchDraft } from '../../lib/canvas-draft-store.ts';
@@ -31,7 +31,8 @@ import { formatEncodingDisplayLabel } from '../../lib/materials/text-encoding.ts
 import type { MaterialPageRange } from '../../lib/materials/types.ts';
 import { formatByteSize, validateWorkspacePathDraft } from '../../lib/materials/workspace-match.ts';
 import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
-import { useNodeLineageState } from '../CanvasSemanticContexts.tsx';
+import { useIsActiveDrawerNode, useNodeLineageState } from '../CanvasSemanticContexts.tsx';
+import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
 import {
   buildSourceHighlightFromExcerpt,
   formatSourceExcerptAnchorLabel,
@@ -95,7 +96,11 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   // Fullscreen modal state is ONLY used for note/link/excerpt cards (file cards use single-instance Source Reader).
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
+  const cardRootRef = useRef<HTMLDivElement | null>(null);
   const fullscreenBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
+  const activeInDrawer = useIsActiveDrawerNode(id);
+  const isInspecting = kind !== 'file' && activeInDrawer;
   const [fallbackModalRoot, setFallbackModalRoot] = useState<ShadowRoot | Document | null>(null);
   const [fallbackSnapshotModal, setFallbackSnapshotModal] = useState<{
     filename: string;
@@ -179,6 +184,18 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     window.addEventListener('wb-start-node-rename', onStartRename);
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle]);
+
+  useCardFullscreenBridge({
+    nodeId: id,
+    enabled: kind !== null && kind !== 'file',
+    triggerRef: fullscreenBtnRef,
+    cardRootRef,
+    returnFocusRef: fullscreenReturnFocusRef,
+    onOpen: (root) => {
+      setFullscreenRoot(root);
+      setFullscreen(true);
+    },
+  });
 
   if (kind === null) return null;
 
@@ -367,6 +384,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     isStickyNote && noteVersion > 1 ? 'wb-node--note-stacked' : '',
     isPdfCard ? 'wb-node--pdf' : '',
     isReadingThisCard ? 'is-reading' : '',
+    isInspecting ? 'is-inspecting' : '',
     selected ? 'is-selected' : '',
   ].filter(Boolean).join(' ');
 
@@ -788,6 +806,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   return (
     <div
+      ref={cardRootRef}
       className={rootClass}
       style={kind === 'note' ? undefined : MATERIAL_FONT_SIZES}
       data-workbench-node-id={id}
@@ -926,6 +945,11 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               </div>
             ) : (
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} className="nodrag nopan">
+                {isInspecting ? (
+                  <span className="wb-card-inspecting-badge" data-card-inspecting-badge="">
+                    {copy.viewing}
+                  </span>
+                ) : null}
                 {isChartExcerpt && capabilities.canBranchFollowUp ? (
                   <button
                     type="button"
@@ -949,6 +973,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   aria-label={copy.fullscreenAria}
                   onClick={(event) => {
                     event.stopPropagation();
+                    fullscreenReturnFocusRef.current = event.currentTarget;
                     setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
                     setFullscreen(true);
                   }}
@@ -957,20 +982,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </button>
               </div>
             )}
-            {capabilities.canDelete ? (
-              <button
-                type="button"
-                className="wb-icon-btn wb-icon-btn--danger nodrag"
-                aria-label={copy.deleteNode}
-                title={copy.deleteNode}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  deleteNodes([id]);
-                }}
-              >
-                <Icon name="close" />
-              </button>
-            ) : null}
           </div>
 
           {kind === 'file' ? (
@@ -1081,6 +1092,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         charts={[excerptCharts[safeChartIndex]]}
                         variant="drawer"
                         onOpenFullscreen={() => {
+                          fullscreenReturnFocusRef.current = fullscreenBtnRef.current;
                           setFullscreenRoot(fullscreenBtnRef.current?.getRootNode() as ShadowRoot | Document ?? document);
                           setFullscreen(true);
                         }}
@@ -1290,79 +1302,94 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             </div>,
             fallbackPortalTarget,
           ) : null}
-
-          {kind !== 'file' ? (
-            <CardFullscreenModal
-              open={fullscreen}
-              title={`${badgeLabel} · ${displayTitle}`}
-              root={fullscreenRoot}
-              returnFocusTo={fullscreenBtnRef}
-              onClose={() => setFullscreen(false)}
-            >
-              {isChartExcerpt ? (
-                <div style={{ display: 'grid', gap: 10 }}>
-                  {excerptCharts.length > 1 ? (
-                    <div className="wb-chart-viewer-bar">
-                      <div className="wb-chart-viewer-nav">
-                        <button
-                          type="button"
-                          className="wb-toolbar-btn"
-                          disabled={safeChartIndex <= 0}
-                          onClick={() => setActiveChartIndex((prev) => Math.max(0, prev - 1))}
-                        >
-                          {copy.prevChart}
-                        </button>
-                        <span className="wb-chart-viewer-count">{safeChartIndex + 1} / {excerptCharts.length}</span>
-                        <button
-                          type="button"
-                          className="wb-toolbar-btn"
-                          disabled={safeChartIndex >= excerptCharts.length - 1}
-                          onClick={() => setActiveChartIndex((prev) => Math.min(excerptCharts.length - 1, prev + 1))}
-                        >
-                          {copy.nextChart}
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                  <AnalysisChartList
-                    ownerId={`${id}:fullscreen-${safeChartIndex}`}
-                    nodeId={id}
-                    charts={[excerptCharts[safeChartIndex]]}
-                    variant="fullscreen"
-                  />
-                </div>
-              ) : isImageExcerpt && typeof normalizedExcerpt?.image === 'string' ? (
-                <img className="wb-fullscreen-img" src={normalizedExcerpt.image} alt={badgeLabel} />
-              ) : isStickyNote && capabilities.canEditStickyNote ? (
-                <textarea
-                  className="wb-sticky-input wb-sticky-input--full"
-                  aria-label={copy.fullscreenNoteAria}
-                  rows={14}
-                  defaultValue={data.question}
-                  onCompositionStart={() => { noteComposingRef.current = true; }}
-                  onCompositionEnd={() => { noteComposingRef.current = false; }}
-                  onBlur={(event) => finishEditingNote(event.currentTarget.value)}
-                  onKeyDown={(event) => {
-                    event.stopPropagation();
-                    if (submitsBranchKey({
-                      key: event.key,
-                      shiftKey: event.shiftKey,
-                      isComposing: event.nativeEvent.isComposing || noteComposingRef.current,
-                      keyCode: event.nativeEvent.keyCode,
-                    })) {
-                      event.preventDefault();
-                      finishEditingNote(event.currentTarget.value);
-                      setFullscreen(false);
-                    }
-                  }}
-                />
-              ) : (
-                <pre className="wb-fullscreen-text">{data.question || title}</pre>
-              )}
-            </CardFullscreenModal>
-          ) : null}
         </>
       )}
+      {kind !== 'file' ? (
+        <CardFullscreenModal
+          open={fullscreen}
+          title={`${badgeLabel} · ${displayTitle}`}
+          root={fullscreenRoot}
+          returnFocusTo={fullscreenReturnFocusRef}
+          onClose={() => setFullscreen(false)}
+          headerActions={(
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-fullscreen-open-drawer=""
+              aria-label={getCanvasCopy(locale).fullscreen.openDetailsAria}
+              onClick={() => {
+                fullscreenReturnFocusRef.current = null;
+                setFullscreen(false);
+                useWorkbench.getState().select(id);
+                emitOpenDrawer({ nodeId: id, tab: 'content' });
+              }}
+            >
+              {getCanvasCopy(locale).fullscreen.openDetails}
+            </button>
+          )}
+        >
+          {isChartExcerpt ? (
+            <div style={{ display: 'grid', gap: 10 }}>
+              {excerptCharts.length > 1 ? (
+                <div className="wb-chart-viewer-bar">
+                  <div className="wb-chart-viewer-nav">
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn"
+                      disabled={safeChartIndex <= 0}
+                      onClick={() => setActiveChartIndex((prev) => Math.max(0, prev - 1))}
+                    >
+                      {copy.prevChart}
+                    </button>
+                    <span className="wb-chart-viewer-count">{safeChartIndex + 1} / {excerptCharts.length}</span>
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn"
+                      disabled={safeChartIndex >= excerptCharts.length - 1}
+                      onClick={() => setActiveChartIndex((prev) => Math.min(excerptCharts.length - 1, prev + 1))}
+                    >
+                      {copy.nextChart}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              <AnalysisChartList
+                ownerId={`${id}:fullscreen-${safeChartIndex}`}
+                nodeId={id}
+                charts={[excerptCharts[safeChartIndex]]}
+                variant="fullscreen"
+              />
+            </div>
+          ) : isImageExcerpt && typeof normalizedExcerpt?.image === 'string' ? (
+            <img className="wb-fullscreen-img" src={normalizedExcerpt.image} alt={badgeLabel} />
+          ) : isStickyNote && capabilities.canEditStickyNote ? (
+            <textarea
+              className="wb-sticky-input wb-sticky-input--full"
+              aria-label={copy.fullscreenNoteAria}
+              rows={14}
+              defaultValue={data.question}
+              onCompositionStart={() => { noteComposingRef.current = true; }}
+              onCompositionEnd={() => { noteComposingRef.current = false; }}
+              onBlur={(event) => finishEditingNote(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+                if (submitsBranchKey({
+                  key: event.key,
+                  shiftKey: event.shiftKey,
+                  isComposing: event.nativeEvent.isComposing || noteComposingRef.current,
+                  keyCode: event.nativeEvent.keyCode,
+                })) {
+                  event.preventDefault();
+                  finishEditingNote(event.currentTarget.value);
+                  setFullscreen(false);
+                }
+              }}
+            />
+          ) : (
+            <pre className="wb-fullscreen-text">{data.question || title}</pre>
+          )}
+        </CardFullscreenModal>
+      ) : null}
     </div>
   );
 }

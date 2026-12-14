@@ -227,7 +227,17 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
       })
     : null;
 
-  const draftPreview = (draft.branchDraftText ?? '').trim() || title || copy.untitledDraft;
+  const sanitizeOverviewDraftText = (raw: string | undefined): string => {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed || /^[@/\s]+$/.test(trimmed)) return '';
+    return trimmed;
+  };
+  const draftPendingPlaceholder = isFollowUpDraft
+    ? copy.followUpDraftPending
+    : copy.newConversationDraftPending;
+  const sanitizedDraftText = sanitizeOverviewDraftText(draft.branchDraftText);
+  const sanitizedTitle = sanitizeOverviewDraftText(title);
+  const draftPreview = sanitizedDraftText || sanitizedTitle || draftPendingPlaceholder;
   const draftInspection = !sent && !identityMismatch && projectId
     ? inspectCanvasDraft(draft, { projectId, requestId: id, nodes, edges: [...topology.edges] })
     : null;
@@ -235,7 +245,7 @@ export function CanvasDraftNodeCard({ id, data, selected }: WorkbenchCardProps) 
   const overviewTitle = draftPreview;
   const overviewSummary = overviewCardSummary(overviewTitle, [
     verification?.label,
-    title,
+    sanitizedTitle || undefined,
     usedSummary?.caption,
     nextSummary?.caption,
   ]);

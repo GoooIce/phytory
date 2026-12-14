@@ -317,6 +317,12 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
     },
     fullscreen: {
       exit: en ? 'Exit fullscreen' : '退出全屏',
+      openDetails: en ? 'Back to details' : '返回详情',
+      openDetailsAria: en ? 'Close fullscreen and open node details drawer' : '关闭全屏并返回节点详情抽屉',
+      copyAnswer: en ? 'Copy answer' : '复制回答',
+      copied: en ? 'Copied' : '已复制',
+      copySuccess: en ? 'Answer copied to clipboard' : '已复制回答到剪贴板',
+      copyFailed: en ? 'Copy failed' : '复制失败',
     },
     selection: {
       toolbarAria: en ? 'Multi-select actions' : '多选操作',
@@ -403,7 +409,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       replayView: en ? 'Replay view in Session Mode' : '在会话模式恢复此视角',
       replayPresentation: en ? 'Replay in Presentation Mode' : '视角回放并进入演示态',
       focusNode: en ? 'Center & focus' : '居中聚焦',
-      openHostChat: en ? 'Open in host chat' : '在原生宿主对话打开',
+      openHostChat: en ? 'View original session' : '查看原始会话',
       copy: en ? 'Copy' : '复制',
       copySubmenuAria: en ? 'Copy submenu' : '复制子菜单',
       duplicateNode: en ? 'Duplicate node' : '复制节点',
@@ -435,6 +441,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
     },
     thought: {
       details: en ? 'Details' : '详情',
+      viewing: en ? 'Viewing' : '查看中',
       detailsAria: en ? 'Open details drawer' : '在右侧查看详情',
       fullscreen: en ? 'Fullscreen' : '全屏',
       fullscreenAria: en ? 'View fullscreen' : '全屏查看',
@@ -513,6 +520,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       textExcerpt: en ? 'Text excerpt' : '段落摘录',
       read: en ? 'Read' : '阅读',
       reading: en ? 'Reading' : '阅读中',
+      viewing: en ? 'Viewing' : '查看中',
       readAria: (title: string) => (en ? `Read ${title}` : `阅读 ${title}`),
       ask: en ? 'Ask' : '提问',
       askChartTitle: en ? 'Start a linked question from this chart' : '基于此图表新建关联提问',
@@ -578,6 +586,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
     },
     frame: {
       untitled: en ? 'Untitled frame' : '未命名区域',
+      viewing: en ? 'Viewing' : '查看中',
       aria: (title: string) => (en ? `Frame: ${title}` : `区域：${title}`),
       regionEffort: en ? 'Wayfinder Map' : '探索地图',
       regionSpec: en ? 'Spec' : '规格',
@@ -610,6 +619,8 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       resetDefault: en ? 'Reset' : '恢复默认',
       followUpDraft: en ? 'Follow-up draft' : '追问草稿',
       newConversation: en ? 'New conversation' : '新建对话',
+      followUpDraftPending: en ? 'Follow-up draft (pending input)' : '追问草稿（待输入）',
+      newConversationDraftPending: en ? 'New conversation draft (pending input)' : '新对话草稿（待输入）',
       untitledDraft: en ? 'Draft' : '待发送草稿',
       cardAria: (title: string) => (en ? `Draft node: ${title}` : `对话节点：${title}`),
       sent: en ? 'Sent' : '已发送',
@@ -721,6 +732,7 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       overviewAria: (n: number) => (en ? `Composed view overview (${n} blocks)` : `组合视图概览（${n} 个区块）`),
       forestAria: (title: string) => (en ? `Composed view chart thumbnail: ${title}` : `组合视图图表缩略图：${title}`),
       details: en ? 'Details' : '详情',
+      viewing: en ? 'Viewing' : '查看中',
       detailsAria: en ? 'Open details drawer' : '在右侧查看详情',
       fullscreen: en ? 'Fullscreen' : '全屏',
       fullscreenAria: en ? 'View fullscreen' : '全屏查看',
@@ -834,6 +846,12 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       narrow: en ? 'Narrow' : '收窄',
       widenTitle: en ? 'Widen drawer for tables and long reports' : '二次拉开抽屉以阅读宽表格与长报告',
       narrowTitle: en ? 'Return to standard drawer width' : '收窄至标准抽屉宽度',
+      pin: en ? 'Pin' : '固定',
+      pinned: en ? 'Pinned' : '已固定',
+      pinTitle: en ? 'Pin current node so selecting other cards does not switch the drawer' : '固定当前节点，切选画布其他节点时不切换抽屉',
+      unpinTitle: en ? 'Unpin so the drawer follows single-node selection' : '取消固定，恢复跟随画布单选节点切换',
+      fullscreen: en ? 'Fullscreen' : '全屏',
+      fullscreenTitle: en ? 'Open fullscreen reader' : '全屏精读',
       continueInSession: en ? 'Continue in Session Mode' : '在会话模式继续',
       close: en ? 'Close' : '关闭',
       closeAria: en ? 'Close node details' : '关闭节点详情',
@@ -867,7 +885,26 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       errorHeading: en ? 'Turn failed' : '执行出错',
       modelPrefix: (name: string) => (en ? `Model: ${name}` : `模型：${name}`),
       syncResult: en ? 'Sync session result' : '同步会话结果',
-      openHostChat: en ? 'Open in host chat' : '在原生宿主对话打开',
+      cancelledHeading: en ? 'Generation cancelled' : '已取消生成',
+      cancelledGuidance: en
+        ? 'You can edit the prompt or switch the execution channel before retrying.'
+        : '可修改问题或切换执行通道后重新发起。',
+      composedPreview: en ? 'View content' : '视图内容',
+      composedUnavailable: en
+        ? 'Composed view fell back to a readable summary because its declaration or source turn is unavailable in this canvas.'
+        : '组合视图已回退为可读摘要：当前画布无法核对视图声明对应的项目、请求或执行尝试。',
+      noteContent: en ? 'Note' : '便签正文',
+      excerptContent: en ? 'Excerpt' : '资料摘录',
+      excerptOpenSource: en ? 'Open source' : '定位来源',
+      linkDetails: en ? 'Link' : '链接信息',
+      linkNote: en ? 'Note' : '附注',
+      frameSummary: en ? 'Region frame' : '区域框概览',
+      frameRegionCounts: (resolved: number, total: number, frontier: number) => (
+        en
+          ? `${resolved}/${total} resolved · ${frontier} frontier`
+          : `已决 ${resolved}/${total} · 前沿 ${frontier}`
+      ),
+      sessionCopyHeading: en ? 'Session copy origin' : '会话副本来源',
       premiseDriftBadge: (n: number) => (en ? `Premise drift · ${n}` : `前提漂移 · ${n}`),
       premiseDriftNote: en
         ? 'Non-blocking notice · original snapshot remains readable'
@@ -1070,9 +1107,56 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
             ? 'Metadata and @path reference are preserved. Open with the system default application to view full contents.'
             : '已保留文件元信息与 @path 引用；查看完整内容请使用系统默认应用打开。',
         },
+        reasonsWithoutSystemApp: {
+          bindWorkspace: en
+            ? 'This file references a workspace path. Bind a local workspace first to preview it or open it in the default app.'
+            : '该资料指向工作区路径；请先绑定本地工作区，绑定后即可预览或用系统默认应用打开。',
+          unboundReadOnly: en
+            ? 'This canvas is not bound to a local workspace and cannot load workspace files in the current view.'
+            : '画布尚未绑定本地工作区，当前视图下无法直接读取工作区原件。',
+          missingRelocate: en
+            ? 'The workspace file may have been moved, renamed, or deleted. Relocate the path below to restore access.'
+            : '工作区原文件可能已移动、重命名或删除，可点击下方按钮重新定位路径。',
+          retrieveCopy: en
+            ? 'Inline preview is unavailable for this file. A local copy is preserved and can be downloaded below.'
+            : '当前文件暂不支持在线预览；已保留本地副本，可点击下方按钮下载取回原文件。',
+          byCode: {
+            missing: en
+              ? 'The workspace file may have been moved, renamed, or deleted, and cannot be relocated in the current view.'
+              : '工作区原文件可能已移动、重命名或删除，当前视图下无法重新定位路径。',
+            unreadable: en
+              ? 'Unable to read this file in the current view.'
+              : '当前视图暂时无法读取该文件内容。',
+            truncated: en
+              ? 'Only the leading portion is shown to protect performance.'
+              : '为保护画布与浏览器性能，当前仅展示前段内容。',
+            encrypted: en
+              ? 'This file requires a password or contains an encrypted stream that cannot be parsed locally.'
+              : '该文件需要密码或包含受保护的加密流，无法在本地直接解析。',
+            corrupted: en
+              ? 'The parser could not recognize this file structure. It may be damaged or have a mismatched extension.'
+              : '解析器未能识别该文件结构，可能已损坏或扩展名与实际格式不符。',
+            'legacy-binary': en
+              ? 'Legacy binary Office files (.xls / .doc / .ppt) have no built-in inline converter.'
+              : '旧版二进制 Office 文件（.xls / .doc / .ppt）暂不支持内置在线预览。',
+            unbound: en
+              ? 'This canvas is not bound to a local workspace and cannot load workspace files in the current view.'
+              : '画布尚未绑定本地工作区，当前视图下无法直接读取工作区原件。',
+            oversized: en
+              ? 'This file exceeds the inline preview size limit and cannot be rendered in the current view.'
+              : '文件体积超出在线预览上限，当前视图暂无法直接展示。',
+            unsupported: en
+              ? 'Metadata and @path reference are preserved. Inline preview is not supported for this format in the current view.'
+              : '已保留文件元信息与 @path 引用；当前格式暂不支持在此视图在线预览。',
+          },
+        },
         openSystemApp: en ? 'Open in default app' : '用系统默认应用打开',
         opening: en ? 'Opening…' : '正在打开…',
         openSystemAppFailed: en ? 'Failed to open with system default app' : '打开系统默认应用失败',
+        bindWorkspace: en ? 'Bind workspace' : '绑定工作区',
+        bindWorkspaceReason: en
+          ? 'Bind a local workspace to read or open workspace-referenced materials.'
+          : '绑定本地工作区后，即可读取或打开工作区引用的资料文件。',
         relocatePath: en ? 'Relocate path' : '重新定位路径',
         retryRead: en ? 'Retry' : '重试读取',
       },

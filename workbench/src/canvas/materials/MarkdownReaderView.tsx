@@ -27,7 +27,7 @@ import {
   readShadowAwareSelection,
 } from './LinedTextView.tsx';
 import { hasMarkdownAnchorMatch, SafeMarkdownView } from './SafeMarkdownView.tsx';
-import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { resolveDegradationRecoveryProps, SourceDegradationCard } from './SourceDegradationCard.tsx';
 import { canWriteGraph, useWorkbench } from '../../store.ts';
 
 function readClosestHeadingFromNode(
@@ -324,8 +324,6 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
     });
   };
 
-  const canOpenSystemApp = !readOnly && Boolean(readerContext?.onOpenSystemApp);
-
   if (loadFailure && !chunkState) {
     return (
       <SourceDegradationCard
@@ -335,9 +333,14 @@ export function MarkdownReaderView(props: MarkdownReaderViewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={canOpenSystemApp ? () => readerContext?.onOpenSystemApp?.(entry) : undefined}
+        {...resolveDegradationRecoveryProps({
+          readOnly,
+          workspaceId,
+          hasWorkspacePath: desc.hasWorkspacePath,
+          readerContext,
+          entry,
+        })}
         onRetry={() => setRetryNonce((n) => n + 1)}
       />
     );

@@ -2388,18 +2388,38 @@
     border-style: dashed;
     border-color: var(--color-line-strong);
     background-color: var(--color-wash);
-    opacity: 0.78;
+  }
+
+  .wb-node.is-rejected-exploration .wb-question,
+  .wb-node.is-rejected-exploration .wb-card-view-lead-question {
+    color: var(--color-ink-muted);
+  }
+
+  .wb-node.is-rejected-exploration .wb-response,
+  .wb-node.is-rejected-exploration .wb-card-view-lead-text {
+    color: var(--color-ink-faint);
   }
 
   .wb-node--overview.is-rejected-exploration .wb-overview-card {
     border-style: dashed;
     border-color: var(--color-line-strong);
     background-color: var(--color-wash);
-    opacity: 0.78;
+  }
+
+  .wb-node--overview.is-rejected-exploration .wb-overview-title {
+    color: var(--color-ink-muted);
+  }
+
+  .wb-node--overview.is-rejected-exploration .wb-overview-summary {
+    color: var(--color-ink-faint);
   }
 
   .wb-rejected-reason {
-    @apply rounded-[var(--radius-control)] border border-dashed border-line-strong bg-wash px-2.5 py-1.5 text-[11.5px] leading-snug text-ink-faint;
+    @apply rounded-[var(--radius-control)] border border-dashed border-line-strong bg-surface/85 px-2.5 py-1.5 text-[11.5px] leading-snug text-ink-muted;
+  }
+
+  .wb-rejected-reason strong {
+    @apply font-semibold text-ink;
   }
 
   .wb-dsh-cancelled-panel {
@@ -2559,6 +2579,10 @@
     @apply flex flex-wrap items-center gap-1.5 border-b border-line/80 px-3 py-2;
   }
 
+  .wb-work-card-head {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
   .wb-node-head--thought {
     @apply flex-nowrap gap-1.5;
   }
@@ -2678,7 +2702,7 @@
   }
 
   .wb-drawer-markdown {
-    @apply min-w-0 text-[13px] leading-relaxed text-ink break-words;
+    @apply min-w-0 max-w-full text-[13px] leading-relaxed text-ink break-words;
   }
 
   .wb-node-foot {
@@ -3095,8 +3119,27 @@
     @apply border-botanical ring-2 ring-botanical/15;
   }
 
+  .wb-frame.is-inspecting {
+    @apply border-botanical ring-1 ring-botanical/35;
+  }
+
   .wb-frame-head {
     @apply flex items-center gap-2 border-b border-dashed border-line px-3 py-2;
+  }
+
+  .wb-frame--overview {
+    overflow: visible;
+  }
+
+  .wb-frame--overview > .wb-frame-head {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    margin-bottom: 6px;
+    border-bottom: 0;
+    padding: 4px 10px;
+    z-index: 2;
   }
 
   .wb-frame-landmark,
@@ -3614,12 +3657,34 @@
     @apply absolute bottom-0 left-0 top-0 z-20 w-1.5 cursor-col-resize bg-transparent transition-colors hover:bg-botanical/25;
   }
 
-  .wb-right-drawer-head,
+  .wb-right-drawer-head {
+    @apply flex flex-col items-stretch gap-2 border-b border-line px-4 py-3;
+  }
+
   .wb-inspector-head {
     @apply flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3;
   }
 
-  .wb-right-drawer-head strong,
+  .wb-right-drawer-identity {
+    @apply flex min-w-0 w-full items-center gap-1.5;
+  }
+
+  .wb-drawer-kind-badge {
+    @apply shrink-0 whitespace-nowrap rounded-[var(--radius-control)] border border-line bg-wash px-1.5 py-0.5 text-[11px] font-medium leading-tight text-ink-muted;
+  }
+
+  .wb-drawer-head-title {
+    @apply min-w-0 flex-1 truncate text-[13.5px] font-semibold leading-snug text-ink;
+  }
+
+  .wb-right-drawer-close-btn {
+    @apply shrink-0;
+  }
+
+  .wb-right-drawer-actions {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
   .wb-inspector-head strong {
     @apply shrink-0 whitespace-nowrap;
   }
@@ -3918,6 +3983,10 @@
     @apply flex shrink-0 items-center justify-between gap-3 border-b border-line bg-paper px-5 py-3.5;
   }
 
+  .wb-card-fullscreen-actions {
+    @apply flex shrink-0 items-center gap-1.5;
+  }
+
   .wb-card-fullscreen-title,
   .wb-card-fullscreen-head strong,
   .wb-card-fullscreen-head h1 {
@@ -3936,6 +4005,20 @@
 
   .wb-fullscreen-text {
     @apply m-0 whitespace-pre-wrap break-words font-sans text-[13.5px] leading-relaxed text-ink;
+  }
+
+  .wb-sticky-body {
+    @apply block w-full rounded-[var(--radius-control)] border border-transparent bg-transparent px-2 py-1.5 font-sans text-[13px] leading-relaxed text-ink whitespace-pre-wrap break-words transition-colors duration-150;
+    text-align: left;
+  }
+
+  button.wb-sticky-body {
+    @apply cursor-text hover:bg-wash/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-sticky-input {
+    @apply block w-full resize-y rounded-[var(--radius-control)] border border-botanical bg-surface px-2 py-1.5 font-sans text-[13px] leading-relaxed text-ink outline-none ring-2 ring-botanical/15;
+    text-align: left;
   }
 
   .wb-sticky-input--full {
@@ -5441,7 +5524,79 @@
   }
 
   .wb-drawer-section--work {
-    @apply gap-2.5;
+    @apply gap-2.5 first:mt-0 first:border-t-0 first:pt-0;
+  }
+
+  .wb-drawer-typed-section {
+    @apply grid min-w-0 gap-2;
+  }
+
+  .wb-drawer-work-meta {
+    @apply grid gap-2 rounded-[var(--radius-control)] border border-line bg-wash/50 p-2.5;
+  }
+
+  .wb-drawer-work-meta-head {
+    @apply flex flex-wrap items-center gap-1.5;
+  }
+
+  .wb-drawer-work-artifacts {
+    @apply grid gap-1.5 border-t border-line/70 pt-2;
+  }
+
+  .wb-drawer-work-body {
+    @apply min-w-0;
+  }
+
+  .wb-drawer-composed-surface {
+    @apply min-w-0 rounded-[var(--radius-control)] border border-line bg-surface p-2.5;
+  }
+
+  .wb-drawer-excerpt-meta {
+    @apply flex flex-wrap items-center justify-between gap-2;
+  }
+
+  .wb-drawer-excerpt-quote {
+    @apply m-0 border-l-2 border-botanical-line bg-wash/50 px-3 py-2 text-[13px] leading-relaxed text-ink whitespace-pre-wrap break-words;
+  }
+
+  .wb-drawer-excerpt-img {
+    @apply max-w-full rounded-[var(--radius-control)] border border-line;
+  }
+
+  .wb-drawer-note-history {
+    @apply mt-1;
+  }
+
+  .wb-drawer-link-title {
+    @apply text-[14px] font-semibold leading-snug text-ink break-words;
+  }
+
+  .wb-drawer-link-url {
+    @apply text-[12.5px] leading-snug text-botanical underline decoration-botanical/40 underline-offset-2 break-all hover:decoration-botanical;
+  }
+
+  .wb-drawer-link-url.is-plain {
+    @apply text-ink-muted no-underline;
+  }
+
+  .wb-drawer-link-note-block {
+    @apply grid gap-1 border-t border-line pt-2;
+  }
+
+  .wb-drawer-link-note {
+    @apply text-[13px] leading-relaxed text-ink whitespace-pre-wrap break-words;
+  }
+
+  .wb-drawer-frame-title {
+    @apply text-[14px] font-semibold leading-snug text-ink break-words;
+  }
+
+  .wb-drawer-cancelled-box {
+    @apply grid gap-1.5 rounded-[var(--radius-control)] border border-line-strong bg-wash px-2.5 py-2 text-[12.5px] leading-relaxed text-ink;
+  }
+
+  .wb-drawer-empty-caption {
+    @apply m-0 text-[12.5px] italic text-ink-muted;
   }
 
   .wb-drawer-section-head {
@@ -5477,8 +5632,13 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .wb-node--source-summary.is-reading {
+  .wb-node--source-summary.is-reading,
+  .wb-node.is-inspecting {
     @apply border-botanical ring-1 ring-botanical/35;
+  }
+
+  .wb-card-inspecting-badge {
+    @apply inline-flex shrink-0 items-center rounded-[var(--radius-control)] border border-botanical-line bg-botanical-tint px-1.5 py-0.5 text-[11px] font-medium leading-tight text-botanical;
   }
 
   .wb-source-summary-body {
@@ -6096,7 +6256,8 @@
   }
 
   .wb-markdown-view .wb-md-table-wrap {
-    @apply overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+    @apply block w-full max-w-full overflow-x-auto rounded-[var(--radius-control)] border border-line bg-surface;
+    overscroll-behavior-x: contain;
   }
 
   .wb-markdown-view table {
@@ -6105,11 +6266,17 @@
 
   .wb-markdown-view th,
   .wb-markdown-view td {
-    @apply border-b border-line px-2.5 py-1.5 text-left;
+    @apply border-b border-line px-2.5 py-1.5 text-left align-top;
   }
 
   .wb-markdown-view th {
-    @apply bg-wash font-semibold text-ink;
+    @apply bg-wash font-semibold text-ink whitespace-nowrap;
+    word-break: keep-all;
+  }
+
+  .wb-drawer-markdown .wb-md-table-wrap th,
+  .wb-drawer-markdown .wb-md-table-wrap td {
+    min-width: 78px;
   }
 
   .wb-markdown-view .wb-md-footnotes {
@@ -6558,8 +6725,9 @@
   }
 
   .wb-card-view-mode-btn {
+    min-height: 24px;
     transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), box-shadow 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
-    @apply cursor-pointer rounded-[5px] border-0 bg-transparent px-2 py-0.5 text-[11.5px] font-medium leading-snug text-ink-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px;
+    @apply inline-flex cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent px-2.5 py-0.5 text-[11.5px] font-medium leading-snug text-ink-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px;
   }
 
   .wb-card-view-mode-btn.is-active {
@@ -6598,6 +6766,10 @@
 
   .wb-card-block-head {
     @apply flex items-center justify-between gap-2 px-0.5;
+  }
+
+  .wb-card-block-head.is-title-omitted {
+    @apply justify-end;
   }
 
   .wb-card-block-title {
@@ -6657,10 +6829,49 @@
     @apply text-botanical;
   }
 
-  .wb-card-option-ask,
-  .wb-card-step-ask {
-    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1);
-    @apply shrink-0 cursor-pointer rounded-[5px] border border-transparent bg-transparent px-1.5 py-0.5 text-[11px] font-semibold text-botanical hover:border-botanical-line hover:bg-botanical-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical active:translate-y-px disabled:cursor-not-allowed disabled:opacity-45;
+  .wb-card-option-hint {
+    @apply min-w-0 flex-1 text-[11px] font-medium leading-snug text-ink-muted;
+  }
+
+  .wb-card-overflow-cue {
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply flex min-h-6 w-full cursor-pointer items-center justify-center rounded-[6px] border border-dashed border-line bg-surface/80 px-2 py-1 text-[11px] font-medium leading-snug text-botanical hover:border-botanical-line hover:bg-botanical-tint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-card-disclosure {
+    @apply flex flex-col gap-1.5;
+  }
+
+  .wb-card-disclosure-toggle {
+    min-height: 28px;
+    transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+    @apply flex w-full cursor-pointer items-center gap-1.5 rounded-[8px] border border-line/85 bg-wash/75 px-2.5 py-1.5 text-left text-[11.5px] leading-snug text-ink hover:border-line-strong hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
+  }
+
+  .wb-card-disclosure.is-expanded .wb-card-disclosure-toggle {
+    @apply border-botanical-line bg-botanical-tint/60;
+  }
+
+  .wb-card-disclosure-kind {
+    @apply shrink-0 rounded-[4px] border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-ink-muted;
+  }
+
+  .wb-card-disclosure-title {
+    @apply min-w-0 flex-1 truncate font-medium text-ink;
+  }
+
+  .wb-card-disclosure-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    @apply shrink-0 text-[10.5px] font-medium text-ink-faint;
+  }
+
+  .wb-card-disclosure-chevron {
+    @apply inline-flex shrink-0 items-center text-ink-faint;
+  }
+
+  .wb-card-disclosure-body {
+    @apply flex flex-col gap-1.5;
   }
 
   .wb-card-option-actions {
@@ -6694,8 +6905,16 @@
     @apply border-botanical-line bg-botanical-tint/70;
   }
 
+  .wb-card-checklist-row.is-focused {
+    @apply border-botanical bg-botanical-tint;
+  }
+
   .wb-card-checklist-main {
     @apply flex min-w-0 flex-1 cursor-pointer items-start gap-1.5;
+  }
+
+  .wb-card-checklist-select {
+    @apply border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-botanical;
   }
 
   .wb-card-checklist-step-num {
@@ -6713,7 +6932,7 @@
   }
 
   .wb-card-checklist-footer {
-    @apply flex items-center justify-end pt-0.5;
+    @apply flex flex-wrap items-center justify-between gap-1.5 pt-1;
   }
 
   .wb-card-followup-block {

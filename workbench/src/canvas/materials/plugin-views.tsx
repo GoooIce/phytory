@@ -22,7 +22,7 @@ import { MarkdownReaderView } from './MarkdownReaderView.tsx';
 import { Model3dPreviewView } from './Model3dPreviewView.tsx';
 import { PptxPreviewView } from './PptxPreviewView.tsx';
 import { RetrieveOriginalButton } from './RetrieveOriginalButton.tsx';
-import { SourceDegradationCard } from './SourceDegradationCard.tsx';
+import { resolveDegradationRecoveryProps, SourceDegradationCard } from './SourceDegradationCard.tsx';
 import { TablePreviewView } from './TablePreviewView.tsx';
 import { TextReaderView } from './TextReaderView.tsx';
 
@@ -153,7 +153,6 @@ function ImagePreviewBody(props: MaterialPreviewProps) {
 
   const src = imageDataUrl || objectUrl;
   if (loadFailure && !src) {
-    const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
     return (
       <SourceDegradationCard
         title={desc.name}
@@ -162,9 +161,14 @@ function ImagePreviewBody(props: MaterialPreviewProps) {
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={canOpenSystemApp ? () => props.readerContext?.onOpenSystemApp?.(props.entry) : undefined}
+        {...resolveDegradationRecoveryProps({
+          readOnly,
+          workspaceId,
+          hasWorkspacePath: desc.hasWorkspacePath,
+          readerContext: props.readerContext,
+          entry: props.entry,
+        })}
       />
     );
   }
@@ -243,7 +247,6 @@ function MediaPreviewBody({
   }, [kind, loadKey, workspaceId]);
 
   if (loadFailure) {
-    const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
     return (
       <SourceDegradationCard
         title={desc.name}
@@ -252,9 +255,14 @@ function MediaPreviewBody({
         code={loadFailure.code}
         reason={loadFailure.message}
         resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-        canOpenSystemApp={canOpenSystemApp}
         handleId={desc.handleId}
-        onOpenSystemApp={canOpenSystemApp ? () => props.readerContext?.onOpenSystemApp?.(props.entry) : undefined}
+        {...resolveDegradationRecoveryProps({
+          readOnly,
+          workspaceId,
+          hasWorkspacePath: desc.hasWorkspacePath,
+          readerContext: props.readerContext,
+          entry: props.entry,
+        })}
       />
     );
   }
@@ -388,6 +396,8 @@ function PdfCardBody({
       onOpenSystemApp={!readOnly && !node.data.archived && readerContext?.onOpenSystemApp
         ? () => readerContext.onOpenSystemApp?.(entry)
         : undefined}
+      onBindWorkspace={!readOnly && !node.data.archived ? readerContext?.onBindWorkspace : undefined}
+      onRelocatePath={!readOnly && !node.data.archived ? readerContext?.onRelocatePath : undefined}
       onReportDegradation={readerContext?.onReportDegradation}
     />
   );
@@ -457,7 +467,6 @@ function PdfPreviewView(props: MaterialPreviewProps) {
     );
   }
 
-  const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
   return (
     <SourceDegradationCard
       title={desc.name}
@@ -465,8 +474,13 @@ function PdfPreviewView(props: MaterialPreviewProps) {
       size={desc.size}
       code="missing"
       reason="PDF 原文件副本不可用。"
-      canOpenSystemApp={canOpenSystemApp}
-      onOpenSystemApp={canOpenSystemApp ? () => props.readerContext?.onOpenSystemApp?.() : undefined}
+      resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
+      {...resolveDegradationRecoveryProps({
+        readOnly,
+        workspaceId,
+        hasWorkspacePath: desc.hasWorkspacePath,
+        readerContext: props.readerContext,
+      })}
     />
   );
 }
@@ -480,7 +494,6 @@ function GenericFilePreviewView(props: MaterialPreviewProps) {
     entry: props.entry,
     workspaceId,
   });
-  const canOpenSystemApp = !readOnly && Boolean(props.readerContext?.onOpenSystemApp);
 
   return (
     <SourceDegradationCard
@@ -489,9 +502,14 @@ function GenericFilePreviewView(props: MaterialPreviewProps) {
       size={desc.size}
       code="unsupported"
       resolvedPath={desc.hasWorkspacePath ? desc.resolvedPath : undefined}
-      canOpenSystemApp={canOpenSystemApp}
       handleId={desc.handleId}
-      onOpenSystemApp={canOpenSystemApp ? () => props.readerContext?.onOpenSystemApp?.(props.entry) : undefined}
+      {...resolveDegradationRecoveryProps({
+        readOnly,
+        workspaceId,
+        hasWorkspacePath: desc.hasWorkspacePath,
+        readerContext: props.readerContext,
+        entry: props.entry,
+      })}
     />
   );
 }

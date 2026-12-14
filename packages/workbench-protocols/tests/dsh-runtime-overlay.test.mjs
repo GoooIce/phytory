@@ -208,6 +208,65 @@ test('writeDesktopRuntimeConfig and writePreviewRuntimeOverlay write 0o600/0o700
   );
 });
 
+test('writeDesktopRuntimeConfig preserves existing user cordis.patch.yml across restarts and rejects symlinked patch files', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-overlay-preserve-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const desktopHome = join(root, 'desktop-home');
+  const firstOut = await writeDesktopRuntimeConfig({
+    dshHomeDir: desktopHome,
+    repoRoot: REPO_ROOT,
+    dataDir: join(root, 'data'),
+    pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
+  });
+  const patchFile = join(firstOut.profileDir, 'cordis.patch.yml');
+  assert.equal(await readFile(patchFile, 'utf8'), '[]\n');
+
+  const userPatch = [
+    '- id: llm-pi-ai',
+    '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+    '  config:',
+    '    providers:',
+    '      magpie:',
+    '        api: openai-completions',
+    '- id: agent-default-model',
+    '  name: "@deepseek-ai/dsh-agent-default-model"',
+    '  config:',
+    '    provider: magpie',
+    '    model: group/never-stuck',
+    '',
+  ].join('\n');
+  await writeFile(patchFile, userPatch, 'utf8');
+
+  // Subsequent restart must preserve user-persisted model/provider patches
+  await writeDesktopRuntimeConfig({
+    dshHomeDir: desktopHome,
+    repoRoot: REPO_ROOT,
+    dataDir: join(root, 'data'),
+    pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
+  });
+  assert.equal(await readFile(patchFile, 'utf8'), userPatch);
+
+  // Symlinked cordis.patch.yml must still fail closed
+  const symHome = join(root, 'sym-desktop-home');
+  const symProfileDir = join(symHome, 'desktop-profile');
+  await mkdir(symProfileDir, { recursive: true });
+  const victim = join(root, 'victim.yml');
+  await writeFile(victim, 'DO_NOT_TOUCH\n', 'utf8');
+  await symlink(victim, join(symProfileDir, 'cordis.patch.yml'));
+  await assert.rejects(
+    () =>
+      writeDesktopRuntimeConfig({
+        dshHomeDir: symHome,
+        repoRoot: REPO_ROOT,
+        dataDir: join(root, 'data'),
+        pythonRuntime: { executable: '/usr/bin/python3', flags: ['-s', '-B', '-E'] },
+      }),
+    { code: 'ERR_SYMLINK_REJECTED' },
+  );
+  assert.equal(await readFile(victim, 'utf8'), 'DO_NOT_TOUCH\n');
+});
+
 test('parseDefaultModelSpec and buildDshRuntimeOverlay support Preview Web agent-default-model overrides without mutating Desktop mode', () => {
   assert.equal(parseDefaultModelSpec(null), null);
   assert.equal(parseDefaultModelSpec('  '), null);

@@ -24,17 +24,15 @@ import { ResearchCanvasSourceReturns } from '../ResearchCanvasSourceReturns.tsx'
 import { researchCanvasExample } from '../../lib/research-canvas-examples.ts';
 import { getDomainCanvasExamples, useDomainExtensions } from '../../lib/domain-extensions.ts';
 import { ResearchCanvasExamplePanel } from '../ResearchCanvasExamplePanel.tsx';
-import { removeSessionCopyTurn } from '../../lib/session-copy-runtime.ts';
-import { beginSessionCopyVisit } from '../../lib/session-copies.ts';
 import { ResearchAnswerExcerpt } from '../ResearchAnswerExcerpt.tsx';
 import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from '../ResearchSubmissionSnapshot.tsx';
 import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
 import { summarizeMaterialContext } from '../../lib/materials/context-summary.ts';
 import { overviewCardSummary, resolveThoughtOverviewStatus, sessionCardLayoutState } from '../../lib/canvas-card-layout.ts';
-import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
+import { CardFullscreenModal, useCardFullscreenBridge } from '../CardFullscreenModal.tsx';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
-import { useCanvasTopology, useCarriedSessionAncestors, useNodeLineageState, useNodePremiseDrift } from '../CanvasSemanticContexts.tsx';
+import { useCanvasTopology, useCarriedSessionAncestors, useIsActiveDrawerNode, useNodeLineageState, useNodePremiseDrift } from '../CanvasSemanticContexts.tsx';
 import { LiteratureAuditList, PeerReviewChecklistList } from '../../academic/AcademicCardSurface.tsx';
 import { ArtifactPathChips } from '../../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../../academic/DraftPerspectiveForkBar.tsx';
@@ -47,6 +45,7 @@ import {
   getLiveSessionQaState,
   getNodeChannelOverride,
   reopenFailedDshDraft,
+  resumeFailedDshTurn,
   sendDshTurn,
   subscribeLiveSessionQaState,
   syncDshTurnFromSession,
@@ -176,7 +175,12 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [retrying, setRetrying] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
+  const cardRootRef = useRef<HTMLDivElement | null>(null);
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
+  const [copiedFullscreen, setCopiedFullscreen] = useState(false);
+  const copiedFullscreenTimerRef = useRef<number | null>(null);
+  const isInspecting = useIsActiveDrawerNode(id);
   const retryLock = useRef(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -475,6 +479,21 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditThoughtTitle, data.displayTitle, semanticTitle]);
 
+  useCardFullscreenBridge({
+    nodeId: id,
+    triggerRef: fullscreenTriggerRef,
+    cardRootRef,
+    returnFocusRef: fullscreenReturnFocusRef,
+    onOpen: (root) => {
+      setFullscreenRoot(root);
+      setFullscreen(true);
+    },
+  });
+
+  useEffect(() => () => {
+    if (copiedFullscreenTimerRef.current !== null) window.clearTimeout(copiedFullscreenTimerRef.current);
+  }, []);
+
   const overviewIcon = badge?.icon ?? (example ? 'layout' : 'thought');
   const overviewTone = 'thought';
   const overviewTitle = semanticTitle;
@@ -506,6 +525,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     `wb-node--${tier}`,
     tier === 'work' ? (expanded ? 'is-expanded-topic' : 'is-compact-topic') : '',
     selected ? 'is-selected' : '',
+    isInspecting ? 'is-inspecting' : '',
     archived ? 'is-archived' : '',
     rejected ? 'is-rejected-exploration' : '',
     premiseDrift.drifted ? 'is-premise-drifted' : '',
@@ -543,8 +563,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
     || evidence?.fixture
     || archived
     || pendingLabel !== null
-    || badge !== undefined
-    || data.importSessionId,
+    || badge !== undefined,
   );
 
   const collapsedStatusSummary = (() => {
@@ -618,6 +637,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   return (
     <div
+      ref={cardRootRef}
       className={rootClass}
       data-workbench-node-id={id}
       data-node-kind="thought"
@@ -757,8 +777,9 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
             <div className="wb-node-head-actions nodrag nopan">
               <button
                 type="button"
-                className="wb-toolbar-btn nodrag nopan"
+                className={`wb-toolbar-btn nodrag nopan${isInspecting ? ' wb-toolbar-btn--primary' : ''}`}
                 data-card-open-drawer={id}
+                aria-pressed={isInspecting}
                 aria-label={copy.detailsAria}
                 onClick={event => {
                   event.stopPropagation();
@@ -766,7 +787,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   emitOpenDrawer({ nodeId: id, tab: data.record ? 'evidence' : 'content' });
                 }}
               >
-                {copy.details}
+                {isInspecting ? copy.viewing : copy.details}
               </button>
               <button
                 ref={fullscreenTriggerRef}
@@ -776,6 +797,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 aria-label={copy.fullscreenAria}
                 onClick={event => {
                   event.stopPropagation();
+                  fullscreenReturnFocusRef.current = event.currentTarget;
                   setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
                   setFullscreen(true);
                 }}
@@ -824,22 +846,6 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </button>
               ) : null}
               <SmartZoneBadge tokens={data.tokenCount} />
-              {data.importSessionId ? (
-                <>
-                  <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-origin="" onClick={event => {
-                    event.stopPropagation();
-                    const state = useWorkbench.getState();
-                    if (!state.projectId || !data.importSessionId) return;
-                    beginSessionCopyVisit({ projectId: state.projectId, sessionId: data.importSessionId, turn: data.importTurn });
-                    state.enterSessionMode({ sessionId: data.importSessionId });
-                  }}>{copy.viewOriginSession(data.importTurn ?? (data.importTurnIndex ?? 0) + 1)}</button>
-                  <button type="button" className="wb-toolbar-btn nodrag" data-session-copy-remove="" disabled={!canMutate} onClick={event => {
-                    event.stopPropagation();
-                    if (!canMutate) return;
-                    removeSessionCopyTurn(id);
-                  }}>{copy.removeFromCopy}</button>
-                </>
-              ) : null}
               <ValidationBadge state={validation} />
               {data.canvasAnswerLive && data.dshTurnState !== 'running' ? <span className="wb-pill wb-pill--pending">{copy.generating}</span> : null}
               {stale ? <span className="wb-pill wb-pill--stale" data-stale-badge="">stale</span> : null}
@@ -995,6 +1001,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         nodeId={id}
                         record={activeCardView}
                         sliced={slicedCardMarkdown}
+                        locale={locale}
                         readOnly={!canMutate}
                         fallback={(
                           <div
@@ -1403,17 +1410,8 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                             onClick={event => {
                               event.stopPropagation();
                               if (!canMutate) return;
-                              void sendDshTurn(
-                                id,
-                                '请基于当前会话已完成的工具调用与中间结果直接继续并给出完整结论，不要重复已经成功的耗时步骤。',
-                                {
-                                  preset: data.dshPreset,
-                                  model: data.dshModel,
-                                  reasoningEffort: data.dshReasoningEffort,
-                                  resumeSessionId: data.dshSessionId,
-                                  preserveQuestion: true,
-                                },
-                              ).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                              void resumeFailedDshTurn(id, data)
+                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
                             }}
                           >
                             {copy.resumeSession}
@@ -1636,8 +1634,51 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
         open={fullscreen}
         title={semanticTitle}
         root={fullscreenRoot}
-        returnFocusTo={fullscreenTriggerRef}
+        returnFocusTo={fullscreenReturnFocusRef}
         onClose={() => setFullscreen(false)}
+        headerActions={(
+          <>
+            {data.response ? (
+              <button
+                type="button"
+                className="wb-toolbar-btn"
+                data-fullscreen-copy-response=""
+                onClick={() => {
+                  const fsCopy = getCanvasCopy(locale).fullscreen;
+                  void writeClipboardText(data.response)
+                    .then(() => {
+                      setCopiedFullscreen(true);
+                      notify('success', fsCopy.copySuccess);
+                      if (copiedFullscreenTimerRef.current !== null) window.clearTimeout(copiedFullscreenTimerRef.current);
+                      copiedFullscreenTimerRef.current = window.setTimeout(() => {
+                        setCopiedFullscreen(false);
+                        copiedFullscreenTimerRef.current = null;
+                      }, 1800);
+                    })
+                    .catch(() => {
+                      notify('error', fsCopy.copyFailed);
+                    });
+                }}
+              >
+                {copiedFullscreen ? getCanvasCopy(locale).fullscreen.copied : getCanvasCopy(locale).fullscreen.copyAnswer}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-fullscreen-open-drawer=""
+              aria-label={getCanvasCopy(locale).fullscreen.openDetailsAria}
+              onClick={() => {
+                fullscreenReturnFocusRef.current = null;
+                setFullscreen(false);
+                useWorkbench.getState().select(id);
+                emitOpenDrawer({ nodeId: id, tab: 'content' });
+              }}
+            >
+              {getCanvasCopy(locale).fullscreen.openDetails}
+            </button>
+          </>
+        )}
       >
         <div className="wb-node-body">
           {data.revisionInvarianceCheck ? (

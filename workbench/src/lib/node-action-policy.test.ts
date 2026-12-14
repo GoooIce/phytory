@@ -421,6 +421,7 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   assert.equal(composed.canOpenDetails, false);
   assert.equal(composed.canEditComposedView, true);
   assert.equal(composed.canReorderComposedViewBlocks, true);
+  assert.equal(composed.canToggleCollapse, true);
   assert.equal(composed.canBranchFollowUp, false);
 
   const note = resolveNodeActionCapabilities(fixtures.stickyNote.node, {
@@ -430,7 +431,8 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   });
   assert.equal(note.canEditStickyNote, true);
   assert.equal(note.canBranchFollowUp, true);
-  assert.equal(note.canOverrideExecutionChannel, true);
+  assert.equal(note.canToggleCollapse, false);
+  assert.equal(note.canOverrideExecutionChannel, false);
   assert.equal(note.canOpenFullscreen, true);
 
   const chartExcerpt = resolveNodeActionCapabilities(fixtures.chartExcerpt.node, {
@@ -441,6 +443,8 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
   assert.equal(chartExcerpt.canEditStickyNote, false);
   assert.equal(chartExcerpt.canExtractCharts, false);
   assert.equal(chartExcerpt.canPopoutSingleChart, true);
+  assert.equal(chartExcerpt.canToggleCollapse, false);
+  assert.equal(chartExcerpt.canOverrideExecutionChannel, false);
   assert.equal(chartExcerpt.canBranchFollowUp, true);
 
   const importedFile = resolveNodeActionCapabilities(fixtures.fileImported.node, {
@@ -449,6 +453,8 @@ test('writable non-archived nodes receive exact per-kind action capabilities', (
     presentation: false,
   });
   assert.equal(importedFile.canOpenSourceReader, true);
+  assert.equal(importedFile.canToggleCollapse, false);
+  assert.equal(importedFile.canOverrideExecutionChannel, false);
   assert.equal(importedFile.canEditWorkspacePath, true);
   assert.equal(importedFile.canRelocateSourcePath, true);
   assert.equal(importedFile.canReplaceSourceCopy, true);
@@ -650,7 +656,7 @@ test('linkNode, thoughtDraft, waiting/cancelled states, unlinked charts, domainD
   assert.equal(linkCaps.canBranchFollowUp, true);
   assert.equal(linkCaps.canOpenFullscreen, true);
   assert.equal(linkCaps.canPromoteToWorkItem, true);
-  assert.equal(linkCaps.canToggleCollapse, true);
+  assert.equal(linkCaps.canToggleCollapse, false);
   assert.equal(linkCaps.canOverrideExecutionChannel, false);
   assert.equal(linkCaps.canEditStickyNote, false);
 
@@ -788,4 +794,100 @@ test('linkNode, thoughtDraft, waiting/cancelled states, unlinked charts, domainD
     },
   });
   assert.equal(fileLocalHandle.canOpenSourceWithSystemApp, true);
+});
+
+test('ADR-0033 F3: empty-response error/cancelled thoughts suppress promote and reject while partial-response thoughts preserve them', () => {
+  const emptyErrorThought = makeNode({
+    id: 'thought-empty-error',
+    data: {
+      kind: 'thought',
+      question: '504 超时问题',
+      response: '   ',
+      dshSessionId: 'sess-504',
+      dshTurnState: 'error',
+      dshTurnError: 'HTTP 504 Gateway Timeout',
+    },
+  });
+  const emptyErrorCaps = resolveNodeActionCapabilities(emptyErrorThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(emptyErrorCaps.canMutateNode, true);
+  assert.equal(emptyErrorCaps.canSyncDshTurn, true);
+  assert.equal(emptyErrorCaps.canPromoteToWorkItem, false);
+  assert.equal(emptyErrorCaps.canToggleRejectedExploration, false);
+
+  const emptyCancelledThought = makeNode({
+    id: 'thought-empty-cancelled',
+    data: {
+      kind: 'thought',
+      question: '被手动中断的问题',
+      response: '',
+      dshSessionId: 'sess-cancel-empty',
+      dshTurnState: 'cancelled',
+    },
+  });
+  const emptyCancelledCaps = resolveNodeActionCapabilities(emptyCancelledThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(emptyCancelledCaps.canMutateNode, true);
+  assert.equal(emptyCancelledCaps.canPromoteToWorkItem, false);
+  assert.equal(emptyCancelledCaps.canToggleRejectedExploration, false);
+
+  const partialErrorThought = makeNode({
+    id: 'thought-partial-error',
+    data: {
+      kind: 'thought',
+      question: '中途断流但有有效输出',
+      response: '已经产出初步统计结论 p = 0.002。',
+      dshSessionId: 'sess-partial',
+      dshTurnState: 'error',
+      dshTurnError: 'Stream interrupted',
+    },
+  });
+  const partialErrorCaps = resolveNodeActionCapabilities(partialErrorThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(partialErrorCaps.canPromoteToWorkItem, true);
+  assert.equal(partialErrorCaps.canToggleRejectedExploration, true);
+
+  // Empty-error failed turn (`dshTurnState === 'error'` with empty/missing `dshTurnError`) must still allow sync when `dshSessionId` exists
+  const emptyMsgErrorThought = makeNode({
+    id: 'thought-empty-msg-error',
+    data: {
+      kind: 'thought',
+      question: '无错误详情的失败回合',
+      response: '',
+      dshSessionId: 'sess-empty-msg',
+      dshTurnState: 'error',
+      dshTurnError: '',
+    },
+  });
+  const emptyMsgErrorCaps = resolveNodeActionCapabilities(emptyMsgErrorThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(emptyMsgErrorCaps.canSyncDshTurn, true);
+
+  const emptyMsgNoSessionThought = makeNode({
+    id: 'thought-empty-msg-no-sess',
+    data: {
+      kind: 'thought',
+      question: '无会话 ID 的失败回合',
+      response: '',
+      dshTurnState: 'error',
+    },
+  });
+  const emptyMsgNoSessionCaps = resolveNodeActionCapabilities(emptyMsgNoSessionThought, {
+    readOnly: false,
+    projectId: 'proj-1',
+    workspaceId: 'ws-1',
+  });
+  assert.equal(emptyMsgNoSessionCaps.canSyncDshTurn, false);
 });

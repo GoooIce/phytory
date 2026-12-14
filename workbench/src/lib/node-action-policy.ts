@@ -225,7 +225,10 @@ export function resolveNodeActionCapabilities(
   const hasSessionId = typeof sessionId === 'string' && sessionId.length > 0;
   const hasDshSessionId = typeof data.dshSessionId === 'string' && data.dshSessionId.length > 0;
   const isDshActive = data.dshTurnState === 'running' || data.dshTurnState === 'waiting';
-  const isDshError = data.dshTurnState === 'error' && Boolean(data.dshTurnError);
+  const isDshError = data.dshTurnState === 'error';
+  const isEmptyFailedOrCancelledThought = isFreeThought
+    && (data.dshTurnState === 'error' || data.dshTurnState === 'cancelled')
+    && (data.response ?? '').trim() === '';
 
   const isExcerptCard = hasResearchExcerpt(data.researchExcerpt);
   const isChartExcerpt = isAnswerChartExcerpt(data.researchExcerpt);
@@ -288,15 +291,15 @@ export function resolveNodeActionCapabilities(
     canDelete: !canvasReadOnly,
 
     // Graph / Thought / Composed View / Card mutations
-    canToggleCollapse: canMutateNode && !isFrame,
+    canToggleCollapse: canMutateNode && !isFrame && !isFile && !isNote && !isLink,
     canDuplicate: canMutateNode,
     canResize: canMutateNode,
     canBranchFollowUp: canMutateNode && !isFrame && !isComposedView && canBranchSourceEligible,
     canComparativeReplay: canMutateNode && isFreeThought && isCompletedThoughtNode(node),
     canRerunFromPremiseDrift: canMutateNode && isFreeThought,
-    canToggleRejectedExploration: canMutateNode && isFreeThought,
-    canPromoteToWorkItem: canMutateNode && !isFrame && !isWorkItem,
-    canOverrideExecutionChannel: canMutateNode && (isThought || isNote || Boolean(data.questionDraft)),
+    canToggleRejectedExploration: canMutateNode && isFreeThought && !isEmptyFailedOrCancelledThought,
+    canPromoteToWorkItem: canMutateNode && !isFrame && !isWorkItem && !isEmptyFailedOrCancelledThought,
+    canOverrideExecutionChannel: canMutateNode && (isThought || Boolean(data.questionDraft)),
     canEditComposedView,
     canReorderComposedViewBlocks: canEditComposedView && composedOrderedCount > 1,
     canExtractCharts: canMutateNode && hasCharts && !isChartExcerpt,

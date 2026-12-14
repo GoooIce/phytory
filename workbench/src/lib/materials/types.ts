@@ -343,6 +343,10 @@ export interface SourceReaderPluginContext {
   onDetachFolderEntry?: (entry: MaterialEntry) => void;
   /** Open current source (or folder entry) with the system default application (omitted in read-only/archived views). */
   onOpenSystemApp?: (entry?: MaterialEntry) => Promise<void>;
+  /** Trigger workspace binding dialog when a workspace-ref material is viewed on an unbound writable canvas. */
+  onBindWorkspace?: () => void;
+  /** Trigger path relocation when a workspace-ref material path is missing on a writable canvas. */
+  onRelocatePath?: () => void;
   /** Report an unrecoverable parse/encryption/corruption failure for unified honest degradation. */
   onReportDegradation?: (failure: SourceReaderDegradationReport) => void;
   /** Create a cross-format text Source Excerpt card from a user selection in the reader. */

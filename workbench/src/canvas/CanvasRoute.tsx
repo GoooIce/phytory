@@ -61,6 +61,7 @@ import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { workbenchPerf } from '../lib/perf.ts';
 import { CanvasRelationReadingProvider, canvasRelationReadingOwner } from '../evidence/CurrentRelationReading.tsx';
 import { CanvasRightDrawer, type RightDrawerTab } from './CanvasRightDrawer.tsx';
+import { resolveDrawerSelectionFollowTarget } from '../lib/drawer-shell-sync.ts';
 import { SourceReaderPanel } from './SourceReaderPanel.tsx';
 import { CanvasQuickSearch } from './CanvasQuickSearch.tsx';
 import { CanvasToolbar } from './CanvasToolbar.tsx';
@@ -533,6 +534,7 @@ function CanvasSurface() {
     anchorId?: string;
     anchorNonce?: number;
   } | null>(null);
+  const [drawerPinned, setDrawerPinned] = useState(false);
   const [drawerWidth, setDrawerWidth] = useState<number>(380);
   const clampDrawerWidth = useCallback((next: number) => {
     const viewportCap = typeof window !== 'undefined' ? Math.max(460, Math.floor(window.innerWidth * 0.72)) : 960;
@@ -682,6 +684,7 @@ function CanvasSurface() {
   // Keep right drawer and Source Reader drawer strictly single-instance.
   useEffect(() => {
     if (sourceReader !== null && drawerState !== null) {
+      setDrawerPinned(false);
       setDrawerState(null);
     }
   }, [sourceReader, drawerState]);
@@ -695,6 +698,7 @@ function CanvasSurface() {
   }, [focusRequest, focusHandledNonce, closeSourceReader]);
   useEffect(() => {
     setLegendOpen(false);
+    setDrawerPinned(false);
   }, [projectId, source]);
   useEffect(() => {
     if (nodes.length === 0 && legendOpen) setLegendOpen(false);
@@ -721,6 +725,23 @@ function CanvasSurface() {
     };
   }, [legendOpen]);
   const drawerOpen = drawerNode !== undefined && !sourceReaderOpen && !recordPresentation;
+  const prevSelectionKeyRef = useRef<string | null>(selectedIds.length === 1 ? selectedId : null);
+  useEffect(() => {
+    const selectionKey = selectedIds.length === 1 ? selectedId : null;
+    const prevKey = prevSelectionKeyRef.current;
+    prevSelectionKeyRef.current = selectionKey;
+    if (selectionKey === prevKey) return;
+    const nextNodeId = resolveDrawerSelectionFollowTarget({
+      drawerOpen,
+      pinned: drawerPinned,
+      currentDrawerNodeId: drawerNode?.id ?? null,
+      selectedIds,
+      selectedId,
+      nodes,
+    });
+    if (!nextNodeId) return;
+    setDrawerState({ nodeId: nextNodeId, tab: 'content' });
+  }, [drawerOpen, drawerPinned, drawerNode?.id, selectedIds, selectedId, nodes]);
   const inspectorOverlay = isInspectorOverlayWidth(surfaceWidth);
   const inspectorMode: 'docked' | 'overlay' = inspectorOverlay ? 'overlay' : 'docked';
   const inspectorWidth = !inspectorOverlay && (drawerOpen || (sourceReaderOpen && sourceReader?.mode === 'drawer'))
@@ -1520,7 +1541,12 @@ function CanvasSurface() {
           onFanIn={canvasWritable ? () => launchFanInInlineNode(selectedIds) : undefined}
         />
       ) : null}
-      <CanvasSemanticContextsProvider topology={topology} semanticLineage={effectiveSemanticLineage} premiseDriftMap={premiseDriftMap}>
+      <CanvasSemanticContextsProvider
+        topology={topology}
+        semanticLineage={effectiveSemanticLineage}
+        premiseDriftMap={premiseDriftMap}
+        activeDrawerNodeId={drawerOpen && drawerNode ? drawerNode.id : null}
+      >
       <CanvasRelationReadingProvider owner={relationReadingOwner}>
       <div
         ref={bodyRef}
@@ -2009,6 +2035,8 @@ function CanvasSurface() {
           focusAnchorNonce={drawerState?.anchorNonce}
           width={drawerWidth}
           overlay={inspectorOverlay}
+          pinned={drawerPinned}
+          onTogglePin={() => setDrawerPinned(current => !current)}
           onWidthChange={next => setDrawerWidth(clampDrawerWidth(next))}
           onToggleExpand={() => setDrawerWidth(current => (current >= 560 ? 380 : clampDrawerWidth(760)))}
           onReturnRequest={id => {
@@ -2017,6 +2045,7 @@ function CanvasSurface() {
             requestReturnFocus.current = pending?.id === id ? { id, nonce: pending.nonce } : null;
           }}
           onClose={() => {
+            setDrawerPinned(false);
             setDrawerState(null);
             canvasRef.current?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(drawerNode.id)}"]`)?.focus({ preventScroll: true });
           }}

@@ -22,8 +22,9 @@ import type { WorkbenchCardProps } from '../types.ts';
 import { PhytorySliceControls } from '../PhytorySliceControls.tsx';
 import { WayfinderDecisionControls } from '../WayfinderDecisionControls.tsx';
 import { OverviewCardShell, type OverviewStatusTone } from './OverviewCardShell.tsx';
+import { useIsActiveDrawerNode } from '../CanvasSemanticContexts.tsx';
 
-function resolveStatusBadge(
+export function resolveWorkItemStatusBadge(
   props: NonNullable<WorkbenchCardProps['data']['workItemProjection']>,
   copy: ReturnType<typeof getWorkItemCardCopy>,
 ): {
@@ -112,6 +113,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const workItemId = data.workItemProjection?.item.id ?? null;
   const conflict = useWorkbench((state) => (workItemId ? state.workItemConflicts[workItemId] ?? null : null));
+  const isInspecting = useIsActiveDrawerNode(id);
 
   const [saving, setSaving] = useState(false);
   const [showDiff, setShowDiff] = useState(false);
@@ -214,7 +216,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   if (!projection) return null;
 
   const { item, blockers, isFrontier, isAttention, activeLease, isRecoverable, linkedArtifacts } = projection;
-  const status = resolveStatusBadge(projection, copy);
+  const status = resolveWorkItemStatusBadge(projection, copy);
   const kindLabel = copy.kindLabels[item.kind] ?? item.kind;
   const packIds = Object.keys(item.extensions ?? {});
   const bodySummary = summarizeBody(item.body);
@@ -278,6 +280,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
         conflict ? 'is-conflict' : '',
         blockers.length > 0 ? 'is-blocked' : '',
         selected ? 'is-selected' : '',
+        isInspecting ? 'is-inspecting' : '',
       ].filter(Boolean).join(' ')}
       data-workbench-node-id={id}
       data-node-kind="work-item"
@@ -327,21 +330,37 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
             >
               {conflict ? copy.status.conflict : status.label}
             </span>
-            {capabilities.canToggleCollapse ? (
+            <span className="wb-spacer" />
+            <div className="wb-node-head-actions nodrag nopan">
               <button
                 type="button"
-                className="wb-icon-btn nodrag"
-                aria-label={data.isCollapsed ? copy.card.expandAria : copy.card.collapseAria}
-                title={data.isCollapsed ? copy.card.expandTitle : copy.card.collapseTitle}
+                className={`wb-toolbar-btn nodrag nopan${isInspecting ? ' wb-toolbar-btn--primary' : ''}`}
+                data-card-open-drawer={id}
+                aria-pressed={isInspecting}
                 onClick={(event) => {
                   event.stopPropagation();
-                  if (!capabilities.canToggleCollapse) return;
-                  toggleCollapse(id);
+                  useWorkbench.getState().select(id);
+                  emitOpenDrawer({ nodeId: id, tab: 'content' });
                 }}
               >
-                <Icon name={data.isCollapsed ? 'chevron-right' : 'chevron-down'} size={13} />
+                {isInspecting ? copy.card.viewing : copy.card.details}
               </button>
-            ) : null}
+              {capabilities.canToggleCollapse ? (
+                <button
+                  type="button"
+                  className="wb-icon-btn nodrag"
+                  aria-label={data.isCollapsed ? copy.card.expandAria : copy.card.collapseAria}
+                  title={data.isCollapsed ? copy.card.expandTitle : copy.card.collapseTitle}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!capabilities.canToggleCollapse) return;
+                    toggleCollapse(id);
+                  }}
+                >
+                  <Icon name={data.isCollapsed ? 'chevron-right' : 'chevron-down'} size={13} />
+                </button>
+              ) : null}
+            </div>
           </header>
 
           {conflict ? (
@@ -467,18 +486,6 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
                     }}
                   >
                     {item.claimedBy ? copy.card.unclaim : copy.card.claim}
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-work-mini-btn"
-                    data-card-open-drawer={id}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      useWorkbench.getState().select(id);
-                      emitOpenDrawer({ nodeId: id, tab: 'content' });
-                    }}
-                  >
-                    {copy.card.details}
                   </button>
                 </div>
               ) : null}

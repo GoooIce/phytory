@@ -35,11 +35,13 @@ import { resolveThoughtNodeSemanticTitle } from '../lib/title-actions.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
   MENU_HEIGHT,
+  MENU_VIEWPORT_MARGIN,
   MENU_WIDTH,
   SUBMENU_HEIGHT,
   SUBMENU_WIDTH,
   clampContextMenuPosition,
   computeSubmenuPosition,
+  intersectBoundsWithViewport,
   resolveContextMenuKeyAction,
   type ContextSubmenuId,
   type SubmenuPlacementSide,
@@ -214,8 +216,10 @@ export function NodeContextMenu({
     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
     const measuredW = ref.current?.offsetWidth || MENU_WIDTH;
     const measuredH = ref.current?.offsetHeight || MENU_HEIGHT;
+    const stageRect = ref.current?.closest('.wb-stage')?.getBoundingClientRect();
+    const bounds = intersectBoundsWithViewport(stageRect, viewportW, viewportH);
     setPosition(
-      clampContextMenuPosition(menu.x, menu.y, measuredW, measuredH, viewportW, viewportH),
+      clampContextMenuPosition(menu.x, menu.y, measuredW, measuredH, viewportW, viewportH, MENU_VIEWPORT_MARGIN, bounds),
     );
   }, [menu, nodeId, titleEditorMode]);
 
@@ -229,6 +233,8 @@ export function NodeContextMenu({
     const rect = triggerEl.getBoundingClientRect();
     const measuredW = panelEl?.offsetWidth || SUBMENU_WIDTH;
     const measuredH = panelEl?.offsetHeight || SUBMENU_HEIGHT;
+    const stageRect = ref.current?.closest('.wb-stage')?.getBoundingClientRect();
+    const bounds = intersectBoundsWithViewport(stageRect, viewportW, viewportH);
     setSubmenuPosition(
       computeSubmenuPosition(
         { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
@@ -236,6 +242,7 @@ export function NodeContextMenu({
         measuredH,
         viewportW,
         viewportH,
+        { bounds },
       ),
     );
   }, [openSubmenu, position, menu, nodeId, titleEditorMode, overridePickerOpen]);

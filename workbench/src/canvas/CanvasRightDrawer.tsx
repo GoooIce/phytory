@@ -31,19 +31,28 @@ import { ResearchAnswerExcerpt } from './ResearchAnswerExcerpt.tsx';
 import { navigateInlineCitation } from './InlineCitationText.tsx';
 import { shortModelDisplayName } from '../lib/execution-channel.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
-import { openDshSession } from '../lib/host-bridge.ts';
+import {
+  emitOpenCardFullscreen,
+  isDeliveryArtifactNodeData,
+  nodeSupportsCardFullscreenModal,
+  resolveDrawerNodeIdentity,
+} from '../lib/drawer-shell-sync.ts';
 import {
   cancelDshTurn,
   getLiveSessionQaState,
   getRunningTurnTrail,
+  reopenFailedDshDraft,
+  resumeFailedDshTurn,
+  sendDshTurn,
   subscribeLiveSessionQaState,
   subscribeRunningTurnTrail,
   syncDshTurnFromSession,
 } from '../lib/canvas-turn/index.ts';
 import { useCanvasExecutions, executionKey } from '../lib/canvas-turn/index.ts';
+import type { SourceHighlightTarget } from '../lib/materials/types.ts';
 import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
 import { openComparativeReplayDraft } from '../lib/canvas-draft-store.ts';
-import { resolveNodeActionCapabilities, resolveNodeSessionId, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { resolveNodeActionCapabilities, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
 import {
   continueNodeInSessionMode,
   replayNodeViewInSessionMode,
@@ -60,8 +69,18 @@ import { SessionQaDrawerHistory } from './InlineSessionQaCard.tsx';
 import { SmartZoneBadge } from './SmartZoneBadge.tsx';
 import { DeliveryBriefDrawerPanel } from './PhytoryReviewDeliveryPanel.tsx';
 import { CanvasComposedViewControls } from './CanvasComposedViewControls.tsx';
-import { savedCanvasView } from '../lib/canvas-composed-view.ts';
+import { ComposedSurface } from './CanvasComposedViewCard.tsx';
+import { canvasViewNodeId, canvasViewRequest, savedCanvasView } from '../lib/canvas-composed-view.ts';
 import { DiagnosticLoopCard } from './nodes/DiagnosticLoopCard.tsx';
+import { resolveWorkItemStatusBadge } from './nodes/WorkItemNodeCard.tsx';
+import {
+  buildSourceHighlightFromExcerpt,
+  formatSourceExcerptAnchorLabel,
+  isImageExcerptKind,
+  readSourceExcerptProvenance,
+} from '../lib/research-excerpt.ts';
+import { beginSessionCopyVisit } from '../lib/session-copies.ts';
+import { removeSessionCopyTurn } from '../lib/session-copy-runtime.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
@@ -105,6 +124,8 @@ export function CanvasRightDrawer({
   focusAnchorNonce,
   width = 380,
   overlay = false,
+  pinned = false,
+  onTogglePin,
   onWidthChange,
   onToggleExpand,
   onClose,
@@ -117,6 +138,8 @@ export function CanvasRightDrawer({
   focusAnchorNonce?: number;
   width?: number;
   overlay?: boolean;
+  pinned?: boolean;
+  onTogglePin?: () => void;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
   onClose: () => void;
@@ -151,6 +174,7 @@ export function CanvasRightDrawer({
   const notify = useWorkbench(state => state.notify);
   const focusNode = useWorkbench(state => state.focusNode);
   const select = useWorkbench(state => state.select);
+  const openSourceReader = useWorkbench(state => state.openSourceReader);
   const views = useCanvasExecutions(state => state.views);
   const isChartExcerptNode = readAnswerChartExcerpt(node.data.researchExcerpt) !== null;
   const linkedViewerNode = !isChartExcerptNode ? findChartViewerNode(nodes, node.id) : undefined;
@@ -196,8 +220,7 @@ export function CanvasRightDrawer({
     : (node.data.sessionQaRounds ?? []);
   const hasQa = qaRounds.length > 0;
   const hasDelivery = Boolean(
-    node.data.phytoryPinnedArtifact?.category === 'deliveries'
-    || (typeof node.data.phytoryPinnedArtifactPath === 'string' && node.data.phytoryPinnedArtifactPath.includes('/deliveries/'))
+    isDeliveryArtifactNodeData(node.data)
     || node.data.workItemProjection?.linkedArtifacts.some((a) => a.category === 'deliveries'),
   );
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
@@ -211,7 +234,8 @@ export function CanvasRightDrawer({
   const standaloneArtifacts = useMemo(() => filterStandaloneAcademicArtifacts(node.data), [node.data]);
   const premiseDrift = useNodePremiseDrift(node.id);
   const view = projectId ? views[executionKey(projectId, node.id)] : undefined;
-  const sessionId = resolveNodeSessionId(node.data);
+  const identity = useMemo(() => resolveDrawerNodeIdentity(node, locale), [node, locale]);
+  const supportsCardFullscreen = useMemo(() => nodeSupportsCardFullscreenModal(node), [node]);
   const replayContext = useMemo(
     () => resolveNodeReplayContext(node, effectiveWorkspaceId),
     [node, effectiveWorkspaceId],
@@ -365,7 +389,7 @@ export function CanvasRightDrawer({
       style={overlay ? undefined : { flexBasis: width, width }}
       aria-label={copy.drawer.aria}
     >
-      {onWidthChange ? (
+      {onWidthChange && !overlay ? (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -412,12 +436,51 @@ export function CanvasRightDrawer({
         />
       ) : null}
       <header className="wb-right-drawer-head">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <strong>{copy.drawer.title}</strong>
+        <div className="wb-right-drawer-identity">
+          <span className="wb-drawer-kind-badge" data-drawer-node-kind={identity.kindTone}>
+            {identity.kindLabel}
+          </span>
+          <strong className="wb-drawer-head-title" data-drawer-node-title="" title={identity.title}>
+            {identity.title}
+          </strong>
           <SmartZoneBadge tokens={node.data.tokenCount} />
+          <button
+            type="button"
+            className="wb-toolbar-btn wb-right-drawer-close-btn"
+            data-drawer-close=""
+            aria-label={copy.drawer.closeAria}
+            onClick={onClose}
+          >
+            {copy.drawer.close}
+          </button>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-          {onToggleExpand ? (
+        <div className="wb-right-drawer-actions">
+          {onTogglePin ? (
+            <button
+              type="button"
+              className={`wb-toolbar-btn${pinned ? ' wb-toolbar-btn--primary is-pinned' : ''}`}
+              data-drawer-pin=""
+              aria-pressed={pinned}
+              title={pinned ? copy.drawer.unpinTitle : copy.drawer.pinTitle}
+              onClick={onTogglePin}
+            >
+              {pinned ? copy.drawer.pinned : copy.drawer.pin}
+            </button>
+          ) : null}
+          {capabilities.canOpenFullscreen && supportsCardFullscreen ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-drawer-fullscreen=""
+              title={copy.drawer.fullscreenTitle}
+              onClick={(event) => {
+                emitOpenCardFullscreen(node.id, { returnFocusEl: event.currentTarget });
+              }}
+            >
+              {copy.drawer.fullscreen}
+            </button>
+          ) : null}
+          {onToggleExpand && !overlay ? (
             <button
               type="button"
               className="wb-toolbar-btn"
@@ -439,15 +502,6 @@ export function CanvasRightDrawer({
               {copy.drawer.continueInSession}
             </button>
           ) : null}
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-drawer-close=""
-            aria-label={copy.drawer.closeAria}
-            onClick={onClose}
-          >
-            {copy.drawer.close}
-          </button>
         </div>
       </header>
       {visibleDrawerTabs.length > 1 ? (
@@ -662,19 +716,67 @@ export function CanvasRightDrawer({
               />
             ) : null}
             {(() => {
+              if (node.data.canvasResearchView === undefined) return null;
               const savedComposed = savedCanvasView(node.data.canvasResearchView);
-              return savedComposed && capabilities.canEditComposedView
-                ? <CanvasComposedViewControls nodeId={node.id} view={savedComposed} node={node} />
-                : null;
+              const latestReceipt = savedComposed?.declarations.at(-1);
+              const isStaticView = Boolean(savedComposed && latestReceipt && savedComposed.mode === 'static');
+              const composedAvailable = Boolean(savedComposed && latestReceipt && (
+                isStaticView
+                || (node.id === canvasViewNodeId(savedComposed.ownerNodeId, savedComposed.viewId)
+                  && savedComposed.projectId === projectId
+                  && canvasViewRequest(nodes, savedComposed.projectId, latestReceipt))
+              ));
+              return (
+                <>
+                  {savedComposed && capabilities.canEditComposedView ? (
+                    <CanvasComposedViewControls nodeId={node.id} view={savedComposed} node={node} />
+                  ) : null}
+                  <section className="wb-drawer-typed-section wb-drawer-composed-preview" data-drawer-composed-preview="">
+                    <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.composedPreview}</div>
+                    {composedAvailable && savedComposed && latestReceipt ? (
+                      <div className="wb-drawer-composed-surface">
+                        <ComposedSurface
+                          nodeId={node.id}
+                          view={savedComposed}
+                          receipt={latestReceipt}
+                          cardArchived={node.data.archived}
+                          canMutate={capabilities.canMutateNode}
+                        />
+                      </div>
+                    ) : (
+                      <p role="status" className="wb-drawer-empty-caption">{copy.drawer.composedUnavailable}</p>
+                    )}
+                  </section>
+                </>
+              );
             })()}
             {node.data.revisionInvarianceCheck ? (
               <RevisionInvarianceBanner nodeId={node.id} check={node.data.revisionInvarianceCheck} variant="drawer" readOnly={!capabilities.canMutateNode} />
             ) : null}
-            {node.data.question ? (
+            {isThoughtDetailNode && node.data.question ? (
               <section style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-ink-muted)', marginBottom: 4 }}>{copy.drawer.question}</div>
                 <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 13.5, color: 'var(--color-ink)' }}>{node.data.question}</div>
               </section>
+            ) : null}
+            {node.data.kind === 'note' && !node.data.researchExcerpt ? (
+              <StickyNoteDrawerSection node={node} locale={locale} />
+            ) : null}
+            {node.data.kind === 'note' && Boolean(node.data.researchExcerpt) && !isChartExcerptNode ? (
+              <SourceExcerptDrawerSection
+                node={node}
+                nodes={nodes}
+                locale={locale}
+                focusNode={focusNode}
+                select={select}
+                openSourceReader={openSourceReader}
+              />
+            ) : null}
+            {node.data.kind === 'link' ? (
+              <LinkDrawerSection node={node} locale={locale} />
+            ) : null}
+            {node.data.kind === 'frame' ? (
+              <FrameDrawerSection node={node} fallbackTitle={identity.title} locale={locale} />
             ) : null}
             {hasCharts && !isChartExcerptNode ? (
               <AnalysisChartSummaryBar
@@ -768,11 +870,12 @@ export function CanvasRightDrawer({
                 ) : null}
               </section>
             ) : null}
-            {node.data.dshTurnState === 'error' && node.data.dshTurnError ? (() => {
-              const classified = classifyTurnError(node.data.dshTurnError, {
+            {node.data.dshTurnState === 'error' && (node.data.dshTurnError || capabilities.canMutateNode) ? (() => {
+              const classified = classifyTurnError(node.data.dshTurnError || copy.drawer.errorHeading, {
                 locale,
                 hasSessionId: Boolean(node.data.dshSessionId),
               });
+              const showSync = Boolean(node.data.dshSessionId && capabilities.canSyncDshTurn);
               return (
                 <section role="alert" className="wb-drawer-error-box" data-dsh-error-category={classified.category}>
                   <div>
@@ -790,29 +893,100 @@ export function CanvasRightDrawer({
                       </details>
                     ) : null}
                   </div>
-                  {node.data.dshSessionId && capabilities.canSyncDshTurn ? (
-                    <div>
-                      <button
-                        type="button"
-                        className="wb-toolbar-btn"
-                        data-drawer-dsh-sync=""
-                        onClick={() => {
-                          void syncDshTurnFromSession(node.id)
-                            .then(status => {
-                              if (status === 'completed') notify('success', locale === 'en' ? 'Synced latest completed result from session' : '已从会话同步最新完成结果');
-                              else if (status === 'running') notify('info', locale === 'en' ? 'Session is still running; refreshed latest progress' : '会话仍在运行中，已刷新最新进度');
-                              else if (status === 'missing') notify('error', locale === 'en' ? 'Could not find matching turn in session log' : '未在会话日志中找到对应回合');
-                            })
-                            .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
-                        }}
-                      >
-                        {copy.drawer.syncResult}
-                      </button>
+                  {capabilities.canMutateNode || showSync ? (
+                    <div className="wb-drawer-btn-row">
+                      {capabilities.canMutateNode ? (
+                        node.data.dshSessionId ? (
+                          <button
+                            type="button"
+                            className="wb-toolbar-btn wb-toolbar-btn--primary"
+                            data-drawer-dsh-resume=""
+                            title={copy.thought.resumeSessionTitle}
+                            onClick={() => {
+                              if (!capabilities.canMutateNode) return;
+                              void resumeFailedDshTurn(node.id, node.data)
+                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                            }}
+                          >
+                            {copy.thought.resumeSession}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="wb-toolbar-btn wb-toolbar-btn--primary"
+                            data-drawer-dsh-retry=""
+                            onClick={() => {
+                              if (!capabilities.canMutateNode) return;
+                              void sendDshTurn(node.id, node.data.question, {
+                                preset: node.data.dshPreset,
+                                model: node.data.dshModel,
+                                reasoningEffort: node.data.dshReasoningEffort,
+                              }).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                            }}
+                          >
+                            {copy.thought.retry}
+                          </button>
+                        )
+                      ) : null}
+                      {capabilities.canMutateNode ? (
+                        <button
+                          type="button"
+                          className="wb-toolbar-btn"
+                          data-drawer-dsh-edit-retry=""
+                          onClick={() => {
+                            if (!capabilities.canMutateNode) return;
+                            reopenFailedDshDraft(node.id, { openChannelOverride: true });
+                          }}
+                        >
+                          {copy.thought.editRetry}
+                        </button>
+                      ) : null}
+                      {showSync ? (
+                        <button
+                          type="button"
+                          className="wb-toolbar-btn"
+                          data-drawer-dsh-sync=""
+                          onClick={() => {
+                            void syncDshTurnFromSession(node.id)
+                              .then(status => {
+                                if (status === 'completed') notify('success', locale === 'en' ? 'Synced latest completed result from session' : '已从会话同步最新完成结果');
+                                else if (status === 'running') notify('info', locale === 'en' ? 'Session is still running; refreshed latest progress' : '会话仍在运行中，已刷新最新进度');
+                                else if (status === 'missing') notify('error', locale === 'en' ? 'Could not find matching turn in session log' : '未在会话日志中找到对应回合');
+                              })
+                              .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                          }}
+                        >
+                          {copy.drawer.syncResult}
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </section>
               );
             })() : null}
+            {node.data.dshTurnState === 'cancelled' ? (
+              <section role="status" className="wb-drawer-cancelled-box" data-drawer-dsh-cancelled="">
+                <div>
+                  <strong>{copy.drawer.cancelledHeading}</strong>
+                  <p className="wb-dsh-error-guidance">{copy.drawer.cancelledGuidance}</p>
+                </div>
+                {capabilities.canMutateNode ? (
+                  <div className="wb-drawer-btn-row">
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn"
+                      data-drawer-dsh-edit-retry=""
+                      onClick={() => {
+                        if (!capabilities.canMutateNode) return;
+                        reopenFailedDshDraft(node.id, { openChannelOverride: true });
+                      }}
+                    >
+                      {copy.thought.editRetry}
+                    </button>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
             {isThoughtDetailNode && node.data.rejectedExploration ? (
               <RejectedExplorationDrawerSection
                 key={getRejectedExplorationSectionKey(node.id, node.data.rejectedExploration)}
@@ -835,7 +1009,7 @@ export function CanvasRightDrawer({
                 notify={notify}
               />
             ) : null}
-            {node.data.response ? (
+            {node.data.response && !node.data.workItemProjection ? (
               <section className="wb-drawer-body-section">
                 <div className="wb-drawer-answer-head">
                   <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.answer}</div>
@@ -917,6 +1091,9 @@ export function CanvasRightDrawer({
                 <ArtifactPathChips sourceNodeId={node.id} artifacts={standaloneArtifacts} variant="drawer" readOnly={!capabilities.canMutateNode} />
               </section>
             ) : null}
+            {isThoughtDetailNode && node.data.importSessionId ? (
+              <SessionCopyDrawerSection node={node} capabilities={capabilities} locale={locale} />
+            ) : null}
             {isThoughtDetailNode ? (
               <TurnProvenancePanel node={node} />
             ) : null}
@@ -926,18 +1103,6 @@ export function CanvasRightDrawer({
           </div>
         )}
       </div>
-      {capabilities.canOpenSession && typeof sessionId === 'string' && sessionId ? (
-        <footer className="wb-right-drawer-secondary" data-drawer-secondary-actions="">
-          <button
-            type="button"
-            className="wb-toolbar-btn wb-drawer-host-chat-btn"
-            data-drawer-open-dsh=""
-            onClick={() => openDshSession(sessionId)}
-          >
-            {locale === 'en' ? 'Open in host chat' : '在原生宿主对话打开'}
-          </button>
-        </footer>
-      ) : null}
     </aside>
   );
 }
@@ -1414,12 +1579,271 @@ function RejectedExplorationDrawerSection({
   );
 }
 
+function safeExternalHttpUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function StickyNoteDrawerSection({
+  node,
+  locale,
+}: {
+  node: WorkbenchNode;
+  locale: 'zh' | 'en';
+}) {
+  const copy = getCanvasCopy(locale);
+  const noteText = node.data.question ?? '';
+  const noteHistory = Array.isArray(node.data.noteHistory)
+    ? (node.data.noteHistory as Array<{ version: number; text: string; savedAt?: string }>)
+    : [];
+
+  return (
+    <section className="wb-drawer-typed-section" data-drawer-note-body="">
+      <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.noteContent}</div>
+      {noteText.trim() !== '' ? (
+        <div className="wb-drawer-markdown">
+          <SafeMarkdownView text={noteText} />
+        </div>
+      ) : (
+        <p className="wb-drawer-empty-caption">{copy.content.emptyNote}</p>
+      )}
+      {noteHistory.length > 0 ? (
+        <details className="wb-note-history wb-drawer-note-history" data-drawer-note-history="">
+          <summary>{copy.content.noteHistorySummary(noteHistory.length)}</summary>
+          {noteHistory.map((entry) => (
+            <div key={entry.version} className="wb-note-history-item">
+              <strong>{copy.content.noteVersion(entry.version)}</strong>
+              <p>{entry.text}</p>
+            </div>
+          ))}
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
+function SourceExcerptDrawerSection({
+  node,
+  nodes,
+  locale,
+  focusNode,
+  select,
+  openSourceReader,
+}: {
+  node: WorkbenchNode;
+  nodes: WorkbenchNode[];
+  locale: 'zh' | 'en';
+  focusNode: (nodeId: string) => void;
+  select: (nodeId: string) => void;
+  openSourceReader: (
+    nodeId: string,
+    options?: { entryId?: string; highlight?: SourceHighlightTarget },
+  ) => void;
+}) {
+  const copy = getCanvasCopy(locale);
+  const normalized = readSourceExcerptProvenance(node.data.researchExcerpt);
+  const sourceNode = normalized?.sourceNodeId
+    ? nodes.find((item) => item.id === normalized.sourceNodeId && !item.data.archived)
+    : undefined;
+  const anchorLabel = normalized ? formatSourceExcerptAnchorLabel(normalized, locale) : null;
+  const isImage = normalized ? isImageExcerptKind(normalized.kind) && Boolean(normalized.image) : false;
+  const quoteText = (node.data.question ?? '').trim() || normalized?.snapshotText?.trim() || '';
+
+  const handleJumpToSource = () => {
+    if (!sourceNode || !normalized) return;
+    if (sourceNode.data.kind === 'file') {
+      const highlight = buildSourceHighlightFromExcerpt(node.id, node.data.question, node.data.researchExcerpt);
+      if (highlight) {
+        openSourceReader(sourceNode.id, {
+          ...(highlight.entryId ? { entryId: highlight.entryId } : {}),
+          highlight,
+        });
+        return;
+      }
+      openSourceReader(sourceNode.id);
+      return;
+    }
+    select(sourceNode.id);
+    focusNode(sourceNode.id);
+  };
+
+  return (
+    <section className="wb-drawer-typed-section" data-drawer-excerpt-body="">
+      <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.excerptContent}</div>
+      {normalized ? (
+        <div className="wb-drawer-excerpt-meta" data-drawer-excerpt-meta="">
+          <span className="wb-excerpt-anchor-pill">
+            {normalized.filename ? `${normalized.filename} · ` : ''}
+            {anchorLabel}
+          </span>
+          {sourceNode ? (
+            <button
+              type="button"
+              className="wb-toolbar-btn"
+              data-drawer-excerpt-origin=""
+              onClick={handleJumpToSource}
+            >
+              {copy.drawer.excerptOpenSource}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {isImage && normalized?.image ? (
+        <img
+          src={normalized.image}
+          alt={normalized.filename || copy.drawer.excerptContent}
+          className="wb-drawer-excerpt-img"
+        />
+      ) : quoteText ? (
+        <blockquote className="wb-drawer-excerpt-quote">{quoteText}</blockquote>
+      ) : (
+        <p className="wb-drawer-empty-caption">{copy.content.emptyNote}</p>
+      )}
+    </section>
+  );
+}
+
+function LinkDrawerSection({
+  node,
+  locale,
+}: {
+  node: WorkbenchNode;
+  locale: 'zh' | 'en';
+}) {
+  const copy = getCanvasCopy(locale);
+  const title = (node.data.linkTitle ?? '').trim();
+  const rawUrl = (node.data.linkUrl ?? '').trim();
+  const safeHref = safeExternalHttpUrl(rawUrl);
+  const noteText = (node.data.question ?? '').trim();
+
+  return (
+    <section className="wb-drawer-typed-section" data-drawer-link-body="">
+      <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.linkDetails}</div>
+      {title ? <div className="wb-drawer-link-title">{title}</div> : null}
+      {rawUrl ? (
+        safeHref ? (
+          <a
+            href={safeHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="wb-drawer-link-url"
+            data-drawer-link-url=""
+          >
+            {rawUrl}
+          </a>
+        ) : (
+          <span className="wb-drawer-link-url is-plain" data-drawer-link-url-invalid="">
+            {rawUrl}
+          </span>
+        )
+      ) : null}
+      {noteText ? (
+        <div className="wb-drawer-link-note-block">
+          <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.linkNote}</div>
+          <div className="wb-drawer-link-note">{noteText}</div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function FrameDrawerSection({
+  node,
+  fallbackTitle,
+  locale,
+}: {
+  node: WorkbenchNode;
+  fallbackTitle: string;
+  locale: 'zh' | 'en';
+}) {
+  const copy = getCanvasCopy(locale);
+  const region = node.data.phytoryRegion;
+  const frameTitle = region?.title?.trim() || (node.data.question ?? '').trim() || fallbackTitle;
+
+  return (
+    <section className="wb-drawer-typed-section" data-drawer-frame-body="">
+      <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.frameSummary}</div>
+      <div className="wb-drawer-frame-title">{frameTitle}</div>
+      {region ? (
+        <div className="wb-drawer-meta-muted wb-tabular">
+          {copy.drawer.frameRegionCounts(region.resolvedCount, region.totalCount, region.frontierCount)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function SessionCopyDrawerSection({
+  node,
+  capabilities,
+  locale,
+}: {
+  node: WorkbenchNode;
+  capabilities: NodeActionCapabilities;
+  locale: 'zh' | 'en';
+}) {
+  const copy = getCanvasCopy(locale);
+  const importSessionId = node.data.importSessionId;
+  if (!importSessionId) return null;
+  const turnNumber = node.data.importTurn ?? (node.data.importTurnIndex ?? 0) + 1;
+
+  return (
+    <section className="wb-drawer-section wb-drawer-session-copy" data-drawer-session-copy="">
+      <div className="wb-drawer-section-title" style={{ margin: 0 }}>{copy.drawer.sessionCopyHeading}</div>
+      <div className="wb-drawer-btn-row">
+        <button
+          type="button"
+          className="wb-toolbar-btn"
+          data-drawer-session-copy-origin=""
+          onClick={() => {
+            const state = useWorkbench.getState();
+            if (!state.projectId) return;
+            beginSessionCopyVisit({
+              projectId: state.projectId,
+              sessionId: importSessionId,
+              turn: node.data.importTurn,
+            });
+            state.enterSessionMode({ sessionId: importSessionId });
+          }}
+        >
+          {copy.thought.viewOriginSession(turnNumber)}
+        </button>
+        {capabilities.canMutateNode ? (
+          <button
+            type="button"
+            className="wb-toolbar-btn"
+            data-drawer-session-copy-remove=""
+            onClick={() => {
+              if (!capabilities.canMutateNode) return;
+              removeSessionCopyTurn(node.id);
+            }}
+          >
+            {copy.thought.removeFromCopy}
+          </button>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }: { node: WorkbenchNode; capabilities: NodeActionCapabilities; notify: (tone: 'success' | 'info' | 'error', message: string) => void; phytoryWorkspaceId: string | null }) {
   const updateWorkItemTruth = useWorkbench(state => state.updateWorkItemTruth);
+  const pinArtifactToCanvas = useWorkbench(state => state.pinArtifactToCanvas);
   const openWizardDrawer = usePhytoryCollabUi(state => state.openWizardDrawer);
 
   const projection = node.data.workItemProjection;
   const item = projection?.item;
+  const conflict = useWorkbench(state => (item?.id ? state.workItemConflicts[item.id] ?? null : null));
 
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState(item?.title ?? '');
@@ -1434,9 +1858,18 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
   }, [item, editing]);
 
   const locale = useWorkbench(state => state.locale);
-  const workCopy = getWorkItemCardCopy(locale).drawerEditor;
+  const fullWorkCopy = getWorkItemCardCopy(locale);
+  const workCopy = fullWorkCopy.drawerEditor;
 
   if (!projection || !item) return null;
+
+  const status = resolveWorkItemStatusBadge(projection, fullWorkCopy);
+  const kindLabel = fullWorkCopy.kindLabels[item.kind] ?? item.kind;
+  const stateLabel = conflict ? fullWorkCopy.status.conflict : status.label;
+  const shortRelativePath = item.relativePath.replace(/^\.phytory\/work\//, '');
+  const hasActionButtons = capabilities.canEditWorkItem
+    || capabilities.canOpenWorkItemWizard
+    || capabilities.canConvertTriageToDiagnostic;
 
   const commitEdit = async () => {
     if (!capabilities.canEditWorkItem) return;
@@ -1497,12 +1930,69 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
 
   return (
     <section className="wb-drawer-section wb-drawer-section--work">
-      <div className="wb-drawer-section-head">
-        <strong className="wb-drawer-work-heading">{workCopy.heading}</strong>
-        <span className="wb-drawer-meta-muted">{item.id} · {item.kind}</span>
+      <div className="wb-drawer-work-meta" data-drawer-work-meta="">
+        <div className="wb-drawer-work-meta-head">
+          <span className={`wb-work-kind wb-work-kind--${item.domain}`}>{kindLabel}</span>
+          <span className="wb-work-id" title={item.relativePath}>{item.id}</span>
+          <span
+            className={`wb-work-chip wb-work-chip--${conflict ? 'attention' : status.tone}`}
+            data-work-status-chip=""
+          >
+            {stateLabel}
+          </span>
+        </div>
+        <div className="wb-work-meta-row">
+          <span className="wb-work-meta-pill" title={item.relativePath}>
+            {shortRelativePath}
+          </span>
+          {item.claimedBy ? (
+            <span className="wb-work-meta-pill wb-work-meta-pill--claim" data-work-claimed-by={item.claimedBy}>
+              {fullWorkCopy.card.claimedPill(item.claimedBy)}
+            </span>
+          ) : null}
+          {projection.activeLease ? (
+            <span className="wb-work-meta-pill wb-work-meta-pill--lease" data-work-active-lease={projection.activeLease.runId}>
+              {fullWorkCopy.card.leasePill(projection.activeLease.runId)}
+            </span>
+          ) : null}
+        </div>
+        {projection.blockers.length > 0 ? (
+          <div className="wb-work-blockers" data-drawer-work-blockers="">
+            {fullWorkCopy.card.blockersPrefix}
+            {projection.blockers.join(fullWorkCopy.card.blockersSep)}
+          </div>
+        ) : null}
+        {projection.linkedArtifacts.length > 0 ? (
+          <div className="wb-drawer-work-artifacts" data-drawer-work-artifacts="">
+            <div className="wb-drawer-section-title" style={{ margin: 0 }}>{workCopy.linkedArtifactsHeading}</div>
+            <div className="wb-work-artifacts">
+              {projection.linkedArtifacts.map((art) => (
+                <span key={art.id} className="wb-work-artifact-chip">
+                  <span>{fullWorkCopy.artifactCategoryLabels[art.category] ?? art.category} · {art.title}</span>
+                  {capabilities.canMutateNode ? (
+                    <button
+                      type="button"
+                      className="wb-work-pin-btn"
+                      data-pin-artifact={art.relativePath}
+                      onClick={() => {
+                        if (!capabilities.canMutateNode) return;
+                        pinArtifactToCanvas(art, node.id);
+                        notify('info', fullWorkCopy.card.notifyPinned(art.title));
+                      }}
+                    >
+                      {fullWorkCopy.card.pinToCanvas}
+                    </button>
+                  ) : null}
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
+
       {editing && capabilities.canEditWorkItem ? (
         <div className="wb-drawer-editor-stack">
+          <div className="wb-drawer-section-title" style={{ margin: 0 }}>{workCopy.heading}</div>
           <input
             type="text"
             className="wb-work-editor-title"
@@ -1544,42 +2034,56 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
           </div>
         </div>
       ) : (
-        <div className="wb-drawer-btn-row">
-          {capabilities.canEditWorkItem ? (
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              onClick={() => {
-                setDraftTitle(item.title);
-                setDraftBody(item.body);
-                setEditing(true);
-              }}
-            >
-              {workCopy.editBtn}
-            </button>
+        <>
+          {item.body.trim() !== '' ? (
+            <div className="wb-drawer-markdown wb-drawer-work-body" data-drawer-work-body="">
+              <SafeMarkdownView text={item.body} />
+            </div>
+          ) : (
+            <p className="wb-drawer-empty-caption" data-drawer-work-body="">{workCopy.emptyBody}</p>
+          )}
+          {hasActionButtons ? (
+            <div className="wb-drawer-editor-stack">
+              <div className="wb-drawer-section-title" style={{ margin: 0 }}>{workCopy.heading}</div>
+              <div className="wb-drawer-btn-row">
+                {capabilities.canEditWorkItem ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    onClick={() => {
+                      setDraftTitle(item.title);
+                      setDraftBody(item.body);
+                      setEditing(true);
+                    }}
+                  >
+                    {workCopy.editBtn}
+                  </button>
+                ) : null}
+                {capabilities.canOpenWorkItemWizard ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-work-wizard-btn={item.id}
+                    onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
+                  >
+                    {workCopy.humanWizardBtn}
+                  </button>
+                ) : null}
+                {capabilities.canConvertTriageToDiagnostic ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-triage-to-diagnostic={item.id}
+                    disabled={saving}
+                    onClick={() => void handleConvertTriageToDiagnostic()}
+                  >
+                    {workCopy.convertDiagBtn}
+                  </button>
+                ) : null}
+              </div>
+            </div>
           ) : null}
-          {capabilities.canOpenWorkItemWizard ? (
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              data-work-wizard-btn={item.id}
-              onClick={() => openWizardDrawer({ workItemId: item.id, workItemTitle: item.title })}
-            >
-              {workCopy.humanWizardBtn}
-            </button>
-          ) : null}
-          {capabilities.canConvertTriageToDiagnostic ? (
-            <button
-              type="button"
-              className="wb-toolbar-btn"
-              data-triage-to-diagnostic={item.id}
-              disabled={saving}
-              onClick={() => void handleConvertTriageToDiagnostic()}
-            >
-              {workCopy.convertDiagBtn}
-            </button>
-          ) : null}
-        </div>
+        </>
       )}
       {item.kind === 'diagnostic' ? (
         <div className="wb-drawer-spec-trigger">
