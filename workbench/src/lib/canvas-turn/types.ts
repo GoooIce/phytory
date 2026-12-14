@@ -294,7 +294,6 @@ export interface SendDshTurnOptions {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
   resumeSessionId?: string;
   preserveQuestion?: boolean;
@@ -307,7 +306,6 @@ export interface SendDshTurnOptions {
 export interface DispatchCanvasRequestOptions {
   ports?: TurnLifecyclePorts;
   materialsHost?: MaterialsHost;
-  quickTaskId?: string | null;
 }
 
 export interface RequestBranchSendOptions {
@@ -315,7 +313,6 @@ export interface RequestBranchSendOptions {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
   materialsHost?: MaterialsHost;
   ports?: TurnLifecyclePorts;
@@ -332,7 +329,6 @@ export interface SubmitInlineCanvasDraftOptions {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
   fetchVersion?: () => Promise<string | null>;
   host?: MaterialsHost;
@@ -361,7 +357,6 @@ export interface ExecuteDraftSubmitWithGatesInput {
   preset?: string;
   model?: string;
   reasoningEffort?: string;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
   effectiveWorkspaceId?: string;
   referenceGate?: ReferenceSourceGateReport;

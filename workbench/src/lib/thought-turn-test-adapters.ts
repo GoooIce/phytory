@@ -1,4 +1,4 @@
-import { isBuiltinGeneralPreset } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
+import { extractExplicitSlashSkillNames } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
 import { canWriteGraph } from './canvas-graph-transaction.ts';
 import {
   applyCanvasDraftCommand,
@@ -352,31 +352,43 @@ export function createInMemoryTurnExecutionPort(
     async mountDynamicDomainSkills(request) {
       mountSkillCalls.push(request);
       const preset = request.agentPreset.trim() || 'standard';
-      if (isBuiltinGeneralPreset(preset)) {
-        return {
-          ok: true,
-          phase: 'idle',
-          routeKind: 'none',
-          agentPreset: preset,
-          mountedSkills: [],
-          decisionDurationMs: 0,
-          reasonCode: 'builtin_preset',
-          driver: 'local',
-        };
-      }
       if (seed.onMountDynamicDomainSkills) {
         return seed.onMountDynamicDomainSkills(request);
       }
+      if (seed.available === false) {
+        return {
+          ok: true,
+          phase: 'fail_open',
+          routeKind: extractExplicitSlashSkillNames(request.prompt).length > 0 ? 'explicit_slash' : 'two_stage',
+          agentPreset: preset,
+          mountedSkills: [],
+          decisionDurationMs: 0,
+          reasonCode: 'host_unavailable',
+          driver: 'fallback',
+        };
+      }
+      const explicitNames = extractExplicitSlashSkillNames(request.prompt);
+      if (explicitNames.length > 0) {
+        return {
+          ok: true,
+          phase: 'none',
+          routeKind: 'explicit_slash',
+          agentPreset: preset,
+          mountedSkills: [],
+          decisionDurationMs: 0,
+          reasonCode: 'no_dynamic_skills',
+          driver: 'local',
+        };
+      }
       return {
         ok: true,
-        phase: 'fail_open',
-        routeKind: request.quickTaskId ? 'quick_task_narrow' : 'two_stage',
+        phase: 'none',
+        routeKind: 'two_stage',
         agentPreset: preset,
         mountedSkills: [],
         decisionDurationMs: 0,
-        reasonCode: 'host_unavailable',
-        driver: 'fallback',
-        ...(request.quickTaskId ? { quickTaskId: request.quickTaskId } : {}),
+        reasonCode: 'no_dynamic_skills',
+        driver: 'local',
       };
     },
 

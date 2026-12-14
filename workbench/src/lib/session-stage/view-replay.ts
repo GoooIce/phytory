@@ -78,16 +78,6 @@ export function evaluateCanvasViewReplay(
     if ((BASE_STAGE_VIEWS as readonly string[]).includes(requestedView)) {
       resolvedViewId = null;
       resolvedCategory = requestedView as StageCategory;
-    } else if (requestedView.startsWith('pack:')) {
-      const packId = requestedView.slice(5);
-      if (prevSlice.cards.some((card) => card.packId === packId)) {
-        resolvedViewId = null;
-        resolvedCategory = requestedView as StageCategory;
-      } else {
-        missingStageViewId = requestedView;
-        resolvedViewId = null;
-        resolvedCategory = 'overview';
-      }
     } else {
       const matchedView = prevSlice.stageViews.find((view) => view.id === requestedView);
       if (matchedView) {

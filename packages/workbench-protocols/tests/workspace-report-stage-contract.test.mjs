@@ -39,8 +39,6 @@ import {
   unwrapStageActionEnvelope,
   validateAnalysisIndexManifest,
   validateCanvasReplayContext,
-  validateDomainReportPreset,
-  validateDomainStageActionDef,
   validateFocusEntityObject,
   validateIsolatedPanelReturnMessage,
   validateKpiStripPayload,
@@ -259,60 +257,6 @@ test('validateReportFilterDefs & validateReportFilterValues enforce typed fail-c
   assert.equal(validateReportFilterValues(defsRes.filters, { min_score: 10, search: '<script>alert(1)</script>' }).ok, false);
 });
 
-test('validateDomainReportPreset validates sidecar & isolated-panel presets and rejects unsafe inputs', () => {
-  const sidecarOk = validateDomainReportPreset(
-    {
-      id: 'cohort-qc',
-      title: '队列质控总览',
-      mode: 'sidecar',
-      endpoint: '/reports/cohort-qc',
-      method: 'POST',
-      filters: [{ key: 'batch', label: '批次', type: 'text' }],
-    },
-    { packId: 'bio-qc-pack', hasSidecar: true, requireDeclaredSidecar: true },
-  );
-  assert.equal(sidecarOk.ok, true);
-  assert.equal(sidecarOk.preset.readOnly, true);
-  assert.equal(sidecarOk.preset.packId, 'bio-qc-pack');
-
-  const panelOk = validateDomainReportPreset(
-    {
-      id: 'cohort-panel',
-      title: '队列微面板',
-      mode: 'isolated-panel',
-      isolatedPanelUrl: '/domain-packs/bio-qc-pack/mini.html',
-    },
-    { packId: 'bio-qc-pack', hasSidecar: false, requireDeclaredSidecar: true },
-  );
-  assert.equal(panelOk.ok, true);
-
-  // Rejects sidecar preset when pack declares no sidecar
-  assert.equal(
-    validateDomainReportPreset(
-      { id: 'orphan', title: 'Orphan', endpoint: '/reports/x' },
-      { packId: 'bio-qc-pack', hasSidecar: false, requireDeclaredSidecar: true },
-    ).ok,
-    false,
-  );
-  // Rejects readOnly: false, external URLs, path traversal, ledger endpoints
-  assert.equal(
-    validateDomainReportPreset({ id: 'mut', title: 'Mut', endpoint: '/reports/x', readOnly: false }, { packId: 'bio-qc-pack' }).ok,
-    false,
-  );
-  assert.equal(
-    validateDomainReportPreset({ id: 'ext', title: 'Ext', endpoint: 'https://evil.example/x' }, { packId: 'bio-qc-pack' }).ok,
-    false,
-  );
-  assert.equal(
-    validateDomainReportPreset({ id: 'cross', title: 'Cross', mode: 'isolated-panel', isolatedPanelUrl: '/domain-packs/other-pack/x.html' }, { packId: 'bio-qc-pack' }).ok,
-    false,
-  );
-  assert.equal(
-    validateDomainReportPreset({ id: 'ledger', title: 'Ledger', endpoint: '/api/human-records' }, { packId: 'bio-qc-pack' }).ok,
-    false,
-  );
-});
-
 test('validateWorkspaceLocalReportPreset enforces workspace-relative paths, declared SQL params, and maxRows <= 500', () => {
   const valid = validateWorkspaceLocalReportPreset({
     id: 'metric-summary',
@@ -379,55 +323,8 @@ test('validateWorkspaceLocalReportPreset enforces workspace-relative paths, decl
   );
 });
 
-test('validateDomainStageActionDef and validateStageAction enforce namespacing, schema, and HTML/script blocking', () => {
-  const defRes = validateDomainStageActionDef(
-    {
-      name: 'bio-qc-pack:highlight_locus',
-      description: '高亮指定区间',
-      readOnly: true,
-      parameters: {
-        type: 'object',
-        properties: {
-          region: { type: 'string', maxLength: 64 },
-          threshold: { type: 'number', minimum: 0, maximum: 1 },
-          tags: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 32 } },
-        },
-        required: ['region'],
-        additionalProperties: false,
-      },
-    },
-    { packId: 'bio-qc-pack' },
-  );
-  assert.equal(defRes.ok, true);
-
-  // Reject wrong namespace, readOnly: false, nested object schema, additionalProperties: true
-  assert.equal(
-    validateDomainStageActionDef(
-      { ...defRes.actionDef, name: 'other-pack:highlight_locus' },
-      { packId: 'bio-qc-pack' },
-    ).ok,
-    false,
-  );
-  assert.equal(
-    validateDomainStageActionDef(
-      { name: 'bio-qc-pack:write_back', description: 'bad', readOnly: false, parameters: { type: 'object', properties: {} } },
-      { packId: 'bio-qc-pack' },
-    ).ok,
-    false,
-  );
-  assert.equal(
-    validateDomainStageActionDef(
-      {
-        name: 'bio-qc-pack:nested',
-        description: 'bad',
-        parameters: { type: 'object', properties: { obj: { type: 'object' } }, additionalProperties: false },
-      },
-      { packId: 'bio-qc-pack' },
-    ).ok,
-    false,
-  );
-
-  // Validate 4 base actions
+test('validateStageAction validates base read-only actions, blocks HTML/script, and rejects unknown or retired pack actions fail-closed', () => {
+  // Validate base actions
   assert.equal(validateStageAction({ action: 'focus_report', reportId: 'cohort-qc' }).ok, true);
   assert.equal(validateStageAction({ action: 'pin_report', reportId: 'cohort-qc', pinned: true }).ok, true);
   assert.equal(
@@ -442,7 +339,7 @@ test('validateDomainStageActionDef and validateStageAction enforce namespacing, 
       blocks: [
         { id: 'b1', kind: 'summary', title: '结论', markdown: '组间差异显著（p < 0.05）。' },
         { id: 'b2', kind: 'checklist', title: '下一步', payload: { items: ['复核离群样本'] } },
-        { id: 'b3', kind: 'extension', extensionType: 'bio-qc-pack:qc-strip', payload: { status: 'pass' } },
+        { id: 'b3', kind: 'extension', extensionType: 'custom:qc-strip', payload: { status: 'pass' } },
       ],
     },
   });
@@ -477,36 +374,9 @@ test('validateDomainStageActionDef and validateStageAction enforce namespacing, 
     false,
   );
 
-  // Registered namespaced pack action succeeds when valid, fails when unregistered or invalid params
-  const packCallOk = validateStageAction(
-    {
-      action: 'bio-qc-pack:highlight_locus',
-      reportId: 'cohort-qc',
-      params: { region: 'R1:100-200', threshold: 0.05, tags: ['qc'] },
-    },
-    { registeredPackActions: [defRes.actionDef] },
-  );
-  assert.equal(packCallOk.ok, true);
-
+  // Retired namespaced pack actions fail closed
   assert.equal(
-    validateStageAction(
-      { action: 'bio-qc-pack:highlight_locus', params: { region: 'R1' } },
-      { registeredPackActions: [] },
-    ).ok,
-    false,
-  );
-  assert.equal(
-    validateStageAction(
-      { action: 'bio-qc-pack:highlight_locus', params: { region: 'R1', extra: 1 } },
-      { registeredPackActions: [defRes.actionDef] },
-    ).ok,
-    false,
-  );
-  assert.equal(
-    validateStageAction(
-      { action: 'bio-qc-pack:highlight_locus', params: { region: '<svg onload=alert(1)>' } },
-      { registeredPackActions: [defRes.actionDef] },
-    ).ok,
+    validateStageAction({ action: 'retired-pack:highlight_locus', params: { region: 'R1' } }).ok,
     false,
   );
 });
@@ -533,7 +403,7 @@ test('normalizeReportStageCard normalizes valid cards and returns null fail-clos
       id: 'x',
       kind: 'preset',
       title: 'External Panel',
-      source: 'domain_pack',
+      source: 'workspace_local',
       isolatedPanelUrl: 'https://evil.example/panel.html',
     }),
     null,
@@ -646,29 +516,6 @@ test('ADR-0020 /2 filter types (multiselect, range), span, subscribesTo, extende
     }).ok,
     false,
   );
-
-  // Domain preset accepts span, stageViewId, subscribesTo
-  const domV2 = validateDomainReportPreset(
-    {
-      id: 'pack-linked-card',
-      title: '联动微面板',
-      mode: 'isolated-panel',
-      isolatedPanelUrl: '/domain-packs/demo-pack/panel.html',
-      span: 'compact',
-      stageViewId: 'explore',
-      subscribesTo: { sharedFilters: ['batch'], focusEntity: true, focusEntityKey: 'entity_id' },
-    },
-    { packId: 'demo-pack' },
-  );
-  assert.equal(domV2.ok, true);
-  assert.equal(domV2.preset.span, 'compact');
-  assert.equal(domV2.preset.stageViewId, 'explore');
-  assert.deepEqual(domV2.preset.subscribesTo, {
-    sharedFilters: ['batch'],
-    focusEntity: true,
-    focusEntityKey: 'entity_id',
-    respectsSemanticMissing: true,
-  });
 
   // normalizeReportStageCard preserves /2 fields and rejects invalid span
   const cardV2 = normalizeReportStageCard({
@@ -866,21 +713,6 @@ test('validateStageAction supports 3 new base read-only actions and 3 new contro
   const clearFocusAct = validateStageAction({ action: 'focus_entity', entity: null });
   assert.equal(clearFocusAct.ok, true);
   assert.equal(clearFocusAct.action.entity, null);
-
-  // Domain pack cannot shadow new base actions
-  for (const reserved of ['set_shared_filters', 'switch_stage_view', 'focus_entity']) {
-    assert.equal(
-      validateDomainStageActionDef(
-        {
-          name: `demo-pack:${reserved}`,
-          description: 'shadow attempt',
-          parameters: { type: 'object', properties: {}, additionalProperties: false },
-        },
-        { packId: 'demo-pack' },
-      ).ok,
-      false,
-    );
-  }
 
   // New controlled blocks pass validation when well-formed and fail-closed when malformed
   const composedNewBlocks = validateStageAction({
@@ -1783,17 +1615,15 @@ test('canonical session-log decoder unifies host/live artifact card IDs and fail
   assert.equal(canonicalArtifactCardId(undefined, { sessionId: 'sess-1', kind: 'composed', seq: 4 }), 'artifact:sess-1-composed-4');
   assert.equal(canonicalArtifactCardId(undefined, { sessionId: 'sess-1', kind: 'chart', seq: 2 }), 'artifact:sess-1-chart-2');
 
-  // unwrapStageActionEnvelope strips schema_version/echoed pack fields while preserving mutating flags
+  // unwrapStageActionEnvelope strips schema_version while preserving mutating flags
   const unwrappedSafe = unwrapStageActionEnvelope({
     schema_version: 'stage-action/1',
-    action: 'metrics-pack:highlight_window',
-    packId: 'metrics-pack',
-    actionName: 'highlight_window',
-    params: { w: '1' },
+    action: 'focus_report',
+    reportId: 'r1',
     read_only: true,
   });
   assert.equal(Object.hasOwn(unwrappedSafe, 'schema_version'), false);
-  assert.equal(Object.hasOwn(unwrappedSafe, 'packId'), false);
+  assert.equal(validateStageAction(unwrappedSafe).ok, true);
   const unwrappedMut = unwrapStageActionEnvelope({
     schema_version: 'stage-action/1',
     action: 'focus_report',

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -18,11 +18,9 @@ import {
   resolveDesktopBootstrapOptions,
   sanitizeRecoveryDetail,
 } from '../src/desktop-engine-session.mjs';
-import { createDomainPackController } from '../src/domain-packs/controller.mjs';
-import { createSidecarSupervisor } from '../src/domain-packs/sidecar-supervisor.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
 import { SchemaDowngradeBlockedError } from '../src/snapshots.mjs';
-import { buildDomainPackArchive, makeAesCryptoAdapter } from './test-helpers.mjs';
+import { makeAesCryptoAdapter } from './test-helpers.mjs';
 
 async function createTempEngineDirs(t, prefix = 'phytory-engine-session-') {
   const root = await mkdtemp(join(tmpdir(), prefix));
@@ -54,7 +52,6 @@ function makeStubSupervisor({
     isRunning: false,
     startCalls: 0,
     stopCalls: 0,
-    sidecarUpdates: [],
   };
   return {
     state,
@@ -81,10 +78,6 @@ function makeStubSupervisor({
     async quitInspection() {
       if (quitInspectionError) throw quitInspectionError;
       return { activeTasks, scheduledTasks: false, tasks: activeTasks ? [{ id: 'turn-1' }] : [] };
-    },
-    async updateSidecarEndpoint(payload) {
-      state.sidecarUpdates.push(payload);
-      return { ok: true, ...payload };
     },
   };
 }
@@ -114,34 +107,16 @@ test('resolveDesktopBootstrapOptions resolves safeMode, dev HMR, and paths purel
   assert.equal(pkgOpts.dirs.runtimeDir, '/Applications/Phytory.app/Contents/Resources/runtime');
 });
 
-test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, and state transitions without Electron', async (t) => {
+test('createDesktopEngineSession executes exact boot order, vault CRUD, and state transitions without Electron', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t);
   const dshDir = await seedFakeDshDir(root);
   const order = [];
   const stateTransitions = [];
-  const statusEvents = [];
   const supervisor = makeStubSupervisor({
     port: 44100,
     onStart: () => order.push('host-start'),
     onStop: () => order.push('host-stop'),
   });
-
-  const realCtrl = createDomainPackController({ dirs });
-  const wrappedCtrl = {
-    ...realCtrl,
-    async prepareForBoot(args) {
-      order.push('domain-packs-prepare');
-      return realCtrl.prepareForBoot(args);
-    },
-    async startSidecars(args) {
-      order.push('domain-packs-sidecars');
-      return realCtrl.startSidecars(args);
-    },
-    async stopAllSidecars() {
-      order.push('domain-packs-stop-sidecars');
-      return realCtrl.stopAllSidecars();
-    },
-  };
 
   const baseCrypto = makeAesCryptoAdapter({ passphrase: 'engine-order-test' });
   const cryptoAdapter = {
@@ -161,7 +136,6 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
     appVersion: '1.2.3',
     isPackaged: false,
     cryptoAdapter,
-    domainPackController: wrappedCtrl,
     inspectDataCompatibilityFn: async (args) => {
       assert.equal(existsSync(dirs.userCoreDir), true);
       assert.equal(existsSync(dirs.dataDir), true);
@@ -202,7 +176,6 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
       return 'dsh_session=authenticated-1';
     },
     onStateChanged: (ev) => stateTransitions.push(ev.state),
-    onDomainPacksStatusChanged: (ev) => statusEvents.push(ev),
   });
 
   assert.equal(engine.getState(), DESKTOP_ENGINE_STATES.IDLE);
@@ -218,7 +191,6 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
   assert.deepEqual(order, [
     'compatibility',
     'snapshot',
-    'domain-packs-prepare',
     'credential-vault',
     'python-runtime',
     'forma-runtime',
@@ -226,7 +198,6 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
     'runtime-overlay',
     'host-start',
     'host-auth',
-    'domain-packs-sidecars',
   ]);
   assert.equal(capturedOverlayOpts.dshHomeDir, dirs.dshHomeDir);
   assert.equal(capturedOverlayOpts.safeMode, false);
@@ -238,7 +209,6 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
     version: '0.4.6',
     commit: 'deadbeef',
   });
-  assert.ok(statusEvents.some((ev) => ev.source === 'boot'));
 
   // Session snapshot is cloned so callers cannot mutate engine internals
   const session = engine.getHostSession();
@@ -268,10 +238,9 @@ test('createDesktopEngineSession executes exact 9-step boot order, vault CRUD, a
   const cleared = await engine.unsetCredential('MAGPIE_API_KEY');
   assert.equal(cleared.configured, false);
 
-  // Stop reverses order: sidecars BEFORE host supervisor
   order.length = 0;
   await Promise.all([engine.stop(), engine.stop()]);
-  assert.deepEqual(order, ['domain-packs-stop-sidecars', 'host-stop']);
+  assert.deepEqual(order, ['host-stop']);
   assert.equal(supervisor.state.stopCalls, 1, 'concurrent stop() calls must coalesce');
   assert.equal(engine.getState(), DESKTOP_ENGINE_STATES.STOPPED);
   assert.equal(engine.getHostSession(), null);
@@ -300,20 +269,7 @@ test('schema downgrade blocks boot before domain packs and vault, enters recover
   await firstEngine.boot();
   await firstEngine.stop();
 
-  // Now simulate downgrade: future schemaVersion in dataDir + installed domain pack
-  const ctrl = createDomainPackController({ dirs });
-  const archivePath = join(root, 'recovery-pack.phytorypack');
-  await writeFile(
-    archivePath,
-    buildDomainPackArchive({
-      packId: 'recovery-pack',
-      name: 'Recovery Pack',
-      version: '1.0.0',
-      compatibleHostContract: '^2.0.0',
-      dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['recovery_tool'] },
-    }),
-  );
-  assert.equal((await ctrl.importArchive({ archivePath, confirmed: true })).ok, true);
+  // Now simulate downgrade: future schemaVersion in dataDir
   await writeFile(join(dirs.dataDir, 'future.json'), JSON.stringify({ schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1 }));
 
   const states = [];
@@ -321,7 +277,6 @@ test('schema downgrade blocks boot before domain packs and vault, enters recover
     dirs,
     env,
     appVersion: '0.2.0',
-    domainPackController: ctrl,
     cryptoAdapter: {
       isEncryptionAvailable() { vaultChecked += 1; return true; },
       encryptString: (s) => Buffer.from(s),
@@ -347,9 +302,6 @@ test('schema downgrade blocks boot before domain packs and vault, enters recover
   assert.equal(recovery.title, '检测到更高版本的数据结构');
   assert.equal(recovery.foundVersion, DESKTOP_DATA_SCHEMA_VERSION + 1);
   assert.equal(recovery.expectedVersion, DESKTOP_DATA_SCHEMA_VERSION);
-
-  const packs = await engine.listDomainPacks();
-  assert.equal(packs.packs[0].pendingRestart, true, 'prepareForBoot must not run after schema downgrade');
 
   // Quarantine incompatible data and restore the pre-migration snapshot
   const restored = await engine.quarantineAndRestore();
@@ -418,26 +370,25 @@ test('mid-boot failure tears down partial host supervisor, redacts secrets in re
   await engine.stop();
 });
 
-test('safe-mode isolation disables domain packs and fails closed on Confined Asset Route across boot and restart', async (t) => {
+test('safe-mode isolation propagates safeMode to runtime overlay and fails closed on Confined Workspace Asset Route across boot and restart', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t);
   const dshDir = await seedFakeDshDir(root);
   const overlayCalls = [];
 
-  const archivePath = join(root, 'safe-pack.phytorypack');
-  await writeFile(
-    archivePath,
-    buildDomainPackArchive(
-      {
-        packId: 'safe-pack',
-        name: 'Safe Isolation Pack',
-        version: '1.0.0',
-        compatibleHostContract: '^2.0.0',
-        dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['safe_tool'] },
-        isolatedPanels: [{ id: 'safe-panel', entry: 'panel/index.html', routeId: 'safe-panel', labelZh: '面板', labelEn: 'Panel' }],
-      },
-      { includeDefaultPanel: true },
-    ),
-  );
+  const wsSafe = join(root, 'workspace-safe');
+  await mkdir(join(wsSafe, '.phytory', 'scenes'), { recursive: true });
+  await writeFile(join(wsSafe, '.phytory', 'scenes', 'scene.json'), '{"safe":false}\n', 'utf8');
+
+  const fetchFn = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === '/auth') {
+      return new Response(null, { status: 303, headers: { 'set-cookie': 'dsh_session=safe-test; HttpOnly' } });
+    }
+    if (parsed.pathname === '/thoughtdag/api/phytory/status' && parsed.searchParams.get('workspaceId') === 'ws-safe') {
+      return Response.json({ workspacePath: wsSafe });
+    }
+    return new Response(null, { status: 404 });
+  };
 
   const engine = createDesktopEngineSession({
     dirs,
@@ -445,47 +396,41 @@ test('safe-mode isolation disables domain packs and fails closed on Confined Ass
     appVersion: '0.2.0',
     cryptoAdapter: makeAesCryptoAdapter(),
     generateRuntimeConfigFn: async (opts) => {
-      overlayCalls.push({
-        safeMode: opts.safeMode,
-        domainExtensionIds: opts.domainExtensions.map((d) => d.id),
-        disabledDomainPackIds: opts.disabledDomainPackIds,
-      });
+      overlayCalls.push({ safeMode: opts.safeMode });
       return { profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };
     },
     hostSupervisorFactory: () => makeStubSupervisor({ port: 44300 + overlayCalls.length }),
-    authenticateHostSessionFn: async () => 'dsh_session=safe-test',
+    fetchFn,
   });
 
-  const imported = await engine.importDomainPack({ archivePath, confirmed: true });
-  assert.equal(imported.ok, true);
-
-  // 1. Normal boot admits pack and serves its isolated panel
+  // 1. Normal boot serves workspace confined assets
   await engine.boot({ safeMode: false });
   assert.equal(engine.safeMode, false);
   assert.equal(engine.getAppInfo().safeMode, false);
-  assert.deepEqual(overlayCalls[0], {
-    safeMode: false,
-    domainExtensionIds: ['safe-pack'],
-    disabledDomainPackIds: [],
-  });
+  assert.deepEqual(overlayCalls[0], { safeMode: false });
 
   const handleProtocol = engine.createProtocolHandler();
-  const normalPanel = await handleProtocol(new Request('phytory-app://app/domain-packs/safe-pack/index.html'));
-  assert.equal(normalPanel.status, 200);
-  assert.match(await normalPanel.text(), /safe-pack@1\.0\.0/);
+  const normalAsset = await handleProtocol(
+    new Request('phytory-app://app/workspace-assets/ws-safe/.phytory/scenes/scene.json', {
+      headers: { origin: 'null' },
+    }),
+  );
+  assert.equal(normalAsset.status, 200);
+  assert.deepEqual(await normalAsset.json(), { safe: false });
 
-  // 2. Restart into safe mode disables all packs and fails closed with 403 on Confined Asset Route
+  // 2. Restart into safe mode propagates safeMode=true and fails closed with 403 on Confined Asset Route
   await engine.restart({ safeMode: true });
   assert.equal(engine.safeMode, true);
   assert.equal(engine.getAppInfo().safeMode, true);
-  assert.deepEqual(overlayCalls[1], {
-    safeMode: true,
-    domainExtensionIds: [],
-    disabledDomainPackIds: ['safe-pack'],
-  });
+  assert.deepEqual(overlayCalls[1], { safeMode: true });
 
-  const safePanel = await handleProtocol(new Request('phytory-app://app/domain-packs/safe-pack/index.html'));
-  assert.equal(safePanel.status, 403);
+  const safeAsset = await handleProtocol(
+    new Request('phytory-app://app/workspace-assets/ws-safe/.phytory/scenes/scene.json', {
+      headers: { origin: 'null' },
+    }),
+  );
+  assert.equal(safeAsset.status, 403);
+  assert.deepEqual(await safeAsset.json(), { error: 'safe_mode_active' });
   await engine.stop();
 
   // 3. Safe mode triggered automatically from argv `--safe-mode` or env `PHYTORY_SAFE_MODE=1`
@@ -501,7 +446,6 @@ test('safe-mode isolation disables domain packs and fails closed on Confined Ass
       cryptoAdapter: makeAesCryptoAdapter(),
       generateRuntimeConfigFn: async (o) => {
         seenSafeMode = o.safeMode;
-        assert.deepEqual(o.domainExtensions, [], `safe mode via ${label} must exclude domainExtensions`);
         return { profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') };
       },
       hostSupervisorFactory: () => makeStubSupervisor({ port: 44320 }),
@@ -514,24 +458,11 @@ test('safe-mode isolation disables domain packs and fails closed on Confined Ass
   }
 });
 
-test('restart drains sidecars before stopping host supervisor and starting next boot', async (t) => {
+test('restart drains host supervisor before starting next boot and returns 503 while restarting', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t);
   const dshDir = await seedFakeDshDir(root);
   const timeline = [];
-  let pendingClose = null;
-
-  const sidecarSupervisor = createSidecarSupervisor({
-    jobObject: {
-      close: async () => {
-        timeline.push('sidecars-close-start');
-        if (pendingClose) {
-          await pendingClose.promise;
-        }
-        timeline.push('sidecars-close-done');
-      },
-    },
-  });
-  const domainPackController = createDomainPackController({ dirs, sidecarSupervisor });
+  let pendingStop = null;
 
   let bootCount = 0;
   const engine = createDesktopEngineSession({
@@ -539,14 +470,19 @@ test('restart drains sidecars before stopping host supervisor and starting next 
     env: { ...env, PHYTORY_DSH_NODE_MODULES: dshDir },
     appVersion: '0.2.0',
     cryptoAdapter: makeAesCryptoAdapter(),
-    domainPackController,
     generateRuntimeConfigFn: async () => ({ profileDir: dirs.dshHomeDir, overlayFile: join(dirs.dshHomeDir, 'overlay.yaml') }),
     hostSupervisorFactory: () => {
       const idx = ++bootCount;
       return makeStubSupervisor({
         port: 44400 + idx,
         onStart: () => timeline.push(`host-start-${idx}`),
-        onStop: () => timeline.push(`host-stop-${idx}`),
+        onStop: async () => {
+          timeline.push(`host-stop-start-${idx}`);
+          if (pendingStop) {
+            await pendingStop.promise;
+          }
+          timeline.push(`host-stop-done-${idx}`);
+        },
       });
     },
     authenticateHostSessionFn: async (url) => `dsh_session=cookie-${new URL(url).port}`,
@@ -556,8 +492,8 @@ test('restart drains sidecars before stopping host supervisor and starting next 
   assert.equal(engine.getHostSession().cookie, 'dsh_session=cookie-44401');
   timeline.length = 0;
 
-  // Hold sidecar job close open during restart
-  pendingClose = Promise.withResolvers();
+  // Hold host supervisor stop open during restart
+  pendingStop = Promise.withResolvers();
   const handleProtocol = engine.createProtocolHandler();
   const restarting = engine.restart();
 
@@ -565,19 +501,19 @@ test('restart drains sidecars before stopping host supervisor and starting next 
     await setImmediate();
     assert.equal(engine.getState(), DESKTOP_ENGINE_STATES.RESTARTING);
     assert.equal(engine.getHostSession(), null, 'hostSession must clear immediately during restart');
-    assert.deepEqual(timeline, ['sidecars-close-start']);
+    assert.deepEqual(timeline, ['host-stop-start-1']);
     const midRestartRes = await handleProtocol(new Request('phytory-app://app/api/workbench/canvases'));
     assert.equal(midRestartRes.status, 503);
   } finally {
-    pendingClose.resolve();
+    pendingStop.resolve();
     await restarting;
   }
 
   assert.equal(engine.getState(), DESKTOP_ENGINE_STATES.READY);
-  assert.deepEqual(timeline, ['sidecars-close-start', 'sidecars-close-done', 'host-stop-1', 'host-start-2']);
+  assert.deepEqual(timeline, ['host-stop-start-1', 'host-stop-done-1', 'host-start-2']);
   assert.equal(engine.getHostSession().cookie, 'dsh_session=cookie-44402');
 
-  pendingClose = null;
+  pendingStop = null;
   await engine.stop();
 });
 
@@ -585,28 +521,13 @@ test('createProtocolHandler and resolveWorkspaceRootById dynamically track curre
   const { root, env, dirs } = await createTempEngineDirs(t);
   const dshDir = await seedFakeDshDir(root);
 
-  // Create two distinct workspaces with whitelisted scene files for Confined Asset Route verification
+  // Create two distinct workspaces with whitelisted scene files for Confined Workspace Asset Route verification
   const ws1 = join(root, 'workspace-1');
   const ws2 = join(root, 'workspace-2');
   await mkdir(join(ws1, '.phytory', 'scenes'), { recursive: true });
   await mkdir(join(ws2, '.phytory', 'scenes'), { recursive: true });
   await writeFile(join(ws1, '.phytory', 'scenes', 'scene.json'), '{"workspace":"ws-1"}\n');
   await writeFile(join(ws2, '.phytory', 'scenes', 'scene.json'), '{"workspace":"ws-2"}\n');
-
-  const packPath = join(root, 'asset-pack.phytorypack');
-  await writeFile(
-    packPath,
-    buildDomainPackArchive(
-      {
-        packId: 'asset-pack',
-        name: 'Asset Pack',
-        version: '1.0.0',
-        compatibleHostContract: '^2.0.0',
-        isolatedPanels: [{ id: 'asset-panel', entry: 'panel/index.html', routeId: 'asset-panel', labelZh: '资产', labelEn: 'Assets' }],
-      },
-      { includeDefaultPlugin: false, includeDefaultPanel: true },
-    ),
-  );
 
   let bootIdx = 0;
   const seenRequests = [];
@@ -643,8 +564,6 @@ test('createProtocolHandler and resolveWorkspaceRootById dynamically track curre
     fetchFn,
   });
 
-  assert.equal((await engine.importDomainPack({ archivePath: packPath, confirmed: true })).ok, true);
-
   // Register protocol handler ONCE before boot
   const handleProtocol = engine.createProtocolHandler();
   assert.equal((await handleProtocol(new Request('phytory-app://app/api/workbench/canvases'))).status, 503);
@@ -664,7 +583,7 @@ test('createProtocolHandler and resolveWorkspaceRootById dynamically track curre
   assert.equal(await engine.resolveWorkspaceRootById('ws-1'), ws1);
 
   const scene1 = await handleProtocol(
-    new Request('phytory-app://app/domain-packs/asset-pack/workspace/ws-1/.phytory/scenes/scene.json', {
+    new Request('phytory-app://app/workspace-assets/ws-1/.phytory/scenes/scene.json', {
       headers: { origin: 'null' },
     }),
   );
@@ -678,7 +597,7 @@ test('createProtocolHandler and resolveWorkspaceRootById dynamically track curre
   assert.equal(await engine.resolveWorkspaceRootById('ws-2'), ws2);
 
   const scene2 = await handleProtocol(
-    new Request('phytory-app://app/domain-packs/asset-pack/workspace/ws-2/.phytory/scenes/scene.json', {
+    new Request('phytory-app://app/workspace-assets/ws-2/.phytory/scenes/scene.json', {
       headers: { origin: 'null' },
     }),
   );
@@ -691,13 +610,9 @@ test('createProtocolHandler and resolveWorkspaceRootById dynamically track curre
   assert.equal(await engine.resolveWorkspaceRootById('ws-2'), null);
 });
 
-test('importDomainPack rejects symlink archives and inspectActiveTasks handles active, idle, and failed probes', async (t) => {
+test('inspectActiveTasks handles active, idle, and failed probes cleanly', async (t) => {
   const { root, env, dirs } = await createTempEngineDirs(t);
   const dshDir = await seedFakeDshDir(root);
-  const realArchive = join(root, 'real.phytorypack');
-  const linkArchive = join(root, 'link.phytorypack');
-  await writeFile(realArchive, buildDomainPackArchive({ packId: 'sym-pack', name: 'Sym Pack', version: '1.0.0', compatibleHostContract: '^2.0.0' }));
-  await symlink(realArchive, linkArchive);
 
   let mode = 'active';
   const engine = createDesktopEngineSession({
@@ -721,11 +636,6 @@ test('importDomainPack rejects symlink archives and inspectActiveTasks handles a
     }),
     authenticateHostSessionFn: async () => 'dsh_session=probe',
   });
-
-  // Symlink archive must be rejected fail-closed
-  const symRes = await engine.importDomainPack({ archivePath: linkArchive, confirmed: true });
-  assert.equal(symRes.ok, false);
-  assert.match(symRes.error, /regular non-symlink file/);
 
   // Before boot -> activeTasks: false
   assert.equal((await engine.inspectActiveTasks()).activeTasks, false);

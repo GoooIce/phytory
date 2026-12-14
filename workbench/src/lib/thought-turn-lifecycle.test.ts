@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { useWorkbench } from '../store.ts';
-import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
+import { clearDomainExtensions } from './domain-extensions.ts';
 import { decodeGraph } from './model.ts';
 import { applyCanvasDraftCommand, prepareCanvasDraft } from './canvas-drafts.ts';
 import { corpusGraph } from './corpus.ts';
@@ -2166,13 +2166,12 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
-        routeKind: req.quickTaskId ? 'quick_task_narrow' : 'explicit_slash',
+        routeKind: req.prompt.startsWith('/') ? 'explicit_slash' : 'two_stage',
         agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', source: 'workspace', summary: 'QC' }],
         decisionDurationMs: 12,
         reasonCode: 'ok',
         driver: 'decisions',
-        ...(req.quickTaskId ? { quickTaskId: req.quickTaskId } : {}),
       }),
     },
   });
@@ -2180,18 +2179,17 @@ test('Slice 2 regression: Canvas sendDshTurn passes sessionId and omits turnKey 
   env.host.setSessionLog('sess-dm-2', mkCompletedLog('sess-dm-2', 'rpc-fresh-2', '/neutral-skill-001 inspect sample 2', 'Inspect done'));
 
   await sendDshTurn('n-qt', 'Run QC on sample 1', {
-    preset: 'neutral-mode',
-    quickTaskId: 'qt-qc',
+    preset: 'standard',
     ports: env.ports,
   });
   await sendDshTurn('n-cmd', '/neutral-skill-001 inspect sample 2', {
-    preset: 'neutral-mode',
+    preset: 'standard',
     ports: env.ports,
   });
 
   assert.equal(env.host.mountSkillCalls.length, 2);
   assert.equal(env.host.mountSkillCalls[0].sessionId, 'sess-dm-1');
-  assert.equal(env.host.mountSkillCalls[0].quickTaskId, 'qt-qc');
+  assert.equal(env.host.mountSkillCalls[0].agentPreset, 'standard');
   assert.equal(env.host.mountSkillCalls[0].turnKey, undefined, 'Canvas must not pass nodeId as turnKey');
   assert.equal(env.host.mountSkillCalls[1].sessionId, 'sess-dm-2');
   assert.equal(env.host.mountSkillCalls[1].turnKey, undefined, 'Canvas explicit /cmd must not pass nodeId as turnKey');
@@ -2281,7 +2279,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     const priorMount = {
       phase: 'mounted' as const,
       routeKind: 'two_stage' as const,
-      mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+      mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', source: 'workspace', summary: 'QC' }],
       decisionDurationMs: 18,
       reasonCode: 'ok',
     };
@@ -2304,7 +2302,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
             kind: 'thought',
             question: 'Resume prior domain turn',
             dshSessionId: 'sess-existing-2',
-            dshPreset: 'neutral-mode',
+            dshPreset: 'ptc',
             dshTurnState: 'error',
             dynamicSkillMount: priorMount,
           },
@@ -2359,7 +2357,7 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
     );
 
     await sendDshTurn('n-resume-domain', 'Resume prior domain turn', {
-      preset: 'neutral-mode',
+      preset: 'ptc',
       resumeSessionId: 'sess-existing-2',
       ports: env.ports,
     });
@@ -2372,11 +2370,11 @@ test('Slice 5 regression: post-mount writability guard aborts on canvas switch/a
   }
 });
 
-test('Slice 6 regression: queued Canvas branch send retains quickTaskId and workspaceSignals through requestBranchSend dequeue -> sendDshTurn', async () => {
+test('Slice 6 regression: queued Canvas branch send retains workspaceSignals through requestBranchSend dequeue -> sendDshTurn', async () => {
   const projectId = 'proj-queued-qt-signals';
   const base = decodeGraph({
     nodes: [
-      { id: 'p-wait', data: { kind: 'thought', question: 'Parent running', dshTurnState: 'running', dshPreset: 'neutral-mode' } },
+      { id: 'p-wait', data: { kind: 'thought', question: 'Parent running', dshTurnState: 'running', dshPreset: 'standard' } },
     ],
     edges: [],
   })!;
@@ -2397,7 +2395,7 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
   const full = decodeGraph({
     nodes: [
       ...base.nodes,
-      { id: 'c-queued-qt', data: { kind: 'thought', question: draft.question, questionDraft: draft, dshPreset: 'neutral-mode' } },
+      { id: 'c-queued-qt', data: { kind: 'thought', question: draft.question, questionDraft: draft, dshPreset: 'ptc' } },
     ],
     edges: [
       { id: 'e-q-qt', source: 'p-wait', target: 'c-queued-qt', data: { contextPassMode: 'output-citation', edgeRole: 'thought' } },
@@ -2412,13 +2410,12 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
-        routeKind: 'quick_task_narrow',
+        routeKind: 'two_stage',
         agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', packId: 'neutral-pack', summary: 'QC' }],
+        mountedSkills: [{ id: 'neutral-skill-001', subdomain: 'QC', source: 'workspace', summary: 'QC' }],
         decisionDurationMs: 11,
         reasonCode: 'ok',
         driver: 'decisions',
-        ...(req.quickTaskId ? { quickTaskId: req.quickTaskId } : {}),
       }),
       sessionLogs: {
         'sess-qqt-child': [
@@ -2433,8 +2430,7 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
   });
 
   const queuedRes = await submitInlineCanvasDraft('c-queued-qt', {
-    preset: 'neutral-mode',
-    quickTaskId: 'qt-queued-1',
+    preset: 'ptc',
     workspaceSignals: ['git', 'python'],
     ports: env.ports,
   });
@@ -2450,7 +2446,7 @@ test('Slice 6 regression: queued Canvas branch send retains quickTaskId and work
   await drainQueuedCanvasTurn(projectId, 'c-queued-qt', env.ports);
 
   assert.equal(env.host.mountSkillCalls.length, 1);
-  assert.equal(env.host.mountSkillCalls[0].quickTaskId, 'qt-queued-1', 'queued branch send must forward quickTaskId');
+  assert.equal(env.host.mountSkillCalls[0].agentPreset, 'ptc', 'queued branch send must forward preset');
   assert.deepEqual(env.host.mountSkillCalls[0].workspaceSignals, ['git', 'python'], 'queued branch send must forward workspaceSignals');
 });
 
@@ -2476,7 +2472,7 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
           agentPreset: req.agentPreset,
           mountedSkills: [],
           decisionDurationMs: 4,
-          reasonCode: hostPhase === 'skipped' ? 'dataset_not_ready' : 'unknown_skill',
+          reasonCode: hostPhase === 'skipped' ? 'explicit_slash_passthrough' : 'unknown_skill',
           driver: 'local',
         }),
         sessionLogs: {
@@ -2491,7 +2487,7 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
       },
     });
 
-    await sendDshTurn(nodeId, prompt, { preset: 'neutral-mode', ports: env.ports });
+    await sendDshTurn(nodeId, prompt, { preset: 'standard', ports: env.ports });
     const updated = env.graph.getProjectGraph(projectId)!.nodes.find((n) => n.id === nodeId)!;
     assert.equal(
       updated.data.dynamicSkillMount?.phase,
@@ -2504,27 +2500,6 @@ test('Slice 7 regression: explicit /cmd updates node dynamicSkillMount when host
 
 test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-ups dispatch directly with wired media sources and remain editable while queued', async () => {
   clearDomainExtensions();
-  registerDomainExtension({
-    id: 'neutral-canvas-direct',
-    name: '中性画布直发包',
-    domainMode: {
-      presetId: 'neutral-canvas-direct-mode',
-      name: '画布直发模式',
-      description: '验证移除本地前置脱敏门禁后画布直发与排队可编辑行为',
-      basePreset: 'standard',
-      skillMounting: 'dynamic',
-    },
-    quickTasks: [
-      {
-        id: 'qt-direct-canvas',
-        group: 'diagnostics',
-        groupLabel: '诊断核查',
-        title: '画布直发分析',
-        displayPrompt: '请整理记录',
-        inputMode: 'data',
-      },
-    ],
-  });
 
   const projectId = 'proj-canvas-direct';
   const rawText = '机构：北辰实验中心\n姓名：张明，手机号：13812345678\n请对照 @scans/inline-02.jpg 与 @tables/metrics.csv 汇总要点。';
@@ -2558,7 +2533,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
           kind: 'thought',
           question: '父轮仍在运行',
           dshTurnState: 'running',
-          dshPreset: 'neutral-canvas-direct-mode',
+          dshPreset: 'standard',
         },
       },
     ],
@@ -2619,7 +2594,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
         data: {
           kind: 'thought',
           question: rawText,
-          dshPreset: 'neutral-canvas-direct-mode',
+          dshPreset: 'standard',
           questionDraft: dshDraft,
         },
       },
@@ -2628,7 +2603,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
         data: {
           kind: 'thought',
           question: rawText,
-          dshPreset: 'neutral-canvas-direct-mode',
+          dshPreset: 'standard',
           questionDraft: structDraft,
         },
       },
@@ -2637,7 +2612,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
         data: {
           kind: 'thought',
           question: '初始排队问题：姓名：张明',
-          dshPreset: 'neutral-canvas-direct-mode',
+          dshPreset: 'standard',
           questionDraft: queuedDraft,
         },
       },
@@ -2676,13 +2651,12 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
-        routeKind: 'quick_task_narrow',
+        routeKind: 'two_stage',
         agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'neutral-audit', subdomain: '核查', packId: 'neutral-canvas-direct', summary: '核查' }],
+        mountedSkills: [{ id: 'neutral-audit', subdomain: '核查', source: 'workspace', summary: '核查' }],
         decisionDurationMs: 4,
         reasonCode: 'ok',
         driver: 'local',
-        quickTaskId: req.quickTaskId ?? undefined,
       }),
     },
     materials: {
@@ -2714,7 +2688,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
     nodes: graph.nodes,
     edges: graph.edges,
     phytoryWorkspaceId: 'ws-direct',
-    agentPreset: 'neutral-canvas-direct-mode',
+    agentPreset: 'standard',
     history: emptyHistory(),
   });
 
@@ -2723,8 +2697,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
     const dshRes = await executeDraftSubmitWithGates({
       nodeId: 'draft-direct-1',
       text: rawText,
-      preset: 'neutral-canvas-direct-mode',
-      quickTaskId: 'qt-direct-canvas',
+      preset: 'standard',
       effectiveWorkspaceId: 'ws-direct',
       ports: env.ports,
     });
@@ -2743,7 +2716,6 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
     });
     const structRes = await submitInlineCanvasDraft('struct-direct-1', {
       text: rawText,
-      quickTaskId: 'qt-direct-canvas',
       ports: env.ports,
     });
     assert.equal(structRes.status, 'sent');
@@ -2755,8 +2727,7 @@ test('ADR-0034 Clause 2 Canvas Mode: dsh, structured, and queued branch follow-u
     // 3) Queued follow-up queues directly, stays editable in place while waiting, and drains with updated text
     const qRes = await requestBranchSend('queued-direct-1', {
       dispatchMode: 'dsh',
-      preset: 'neutral-canvas-direct-mode',
-      quickTaskId: 'qt-direct-canvas',
+      preset: 'standard',
       ports: env.ports,
     });
     assert.equal(qRes, 'waiting');

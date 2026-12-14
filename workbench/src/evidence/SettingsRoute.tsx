@@ -8,7 +8,6 @@ import {
 import { Icon } from '../canvas/icons.tsx';
 import { preferredScrollBehavior } from '../lib/a11y.ts';
 import { BRAND } from '../lib/brand.ts';
-import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { getHostDriftState, probeHostDriftOnce, subscribeHostDrift } from '../lib/dsh-host-drift.ts';
 import {
   getDefaultHostEnvironmentPort,
@@ -22,14 +21,7 @@ import { resolveSettingsSectionCategory, type SettingsCategory } from '../lib/ui
 import { useWorkbench } from '../store.ts';
 import { AutoTitlingSettingsCard } from './settings/AutoTitlingSection.tsx';
 import { CardInteractiveViewSettingsCard } from './settings/CardInteractiveViewSection.tsx';
-import {
-  DesktopPackMcpAndCredentialsPanel,
-  DesktopPacksAndReleaseSection,
-  type DesktopCredentialStatusInfo,
-  type DesktopPackMcpAndCredentialsPanelProps,
-  type DesktopPackMcpServerSummary,
-  type DesktopPackOptionalCredentialSummary,
-} from './settings/DesktopPacksSection.tsx';
+import { DesktopReleaseSection } from './settings/DesktopReleaseSection.tsx';
 import { CredentialsVaultSection, ModelsSettingsSection } from './settings/ModelsAndCredentialsSection.tsx';
 import { CanvasBackupSettingsSection, RolesSettingsSection } from './settings/RolesAndBackupSections.tsx';
 import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConventionsSection.tsx';
@@ -37,11 +29,7 @@ import { WorkspaceConventionsSettingsCard } from './settings/WorkspaceConvention
 export {
   AutoTitlingSettingsCard,
   CardInteractiveViewSettingsCard,
-  DesktopPackMcpAndCredentialsPanel,
-  type DesktopCredentialStatusInfo,
-  type DesktopPackMcpAndCredentialsPanelProps,
-  type DesktopPackMcpServerSummary,
-  type DesktopPackOptionalCredentialSummary,
+  DesktopReleaseSection,
 };
 
 const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
@@ -51,7 +39,6 @@ const SETTINGS_CATEGORY_TABS: ReadonlyArray<{
 }> = [
   { id: 'all', zh: '全部', en: 'All' },
   { id: 'models-workspace', zh: '模型与工作区', en: 'Models & Workspace' },
-  { id: 'packs', zh: '领域包与数据集', en: 'Packs & Datasets' },
   { id: 'appearance', zh: '外观与引导', en: 'Appearance & Guide' },
   { id: 'advanced', zh: '高级与诊断', en: 'Advanced & Diagnostics' },
 ];
@@ -87,7 +74,6 @@ function SettingsHostDriftNotice() {
  */
 export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const activeEnv = env ?? getDefaultHostEnvironmentPort();
-  const domainExtensions = useDomainExtensions();
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermissionState>(() =>
     activeEnv.runtime.getNotificationPermission(),
   );
@@ -202,7 +188,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
       <header className="wb-index-head">
         <div>
           <div className="wb-index-kicker">{locale === 'en' ? 'Settings' : '设置'}</div>
-          <h1>{locale === 'en' ? 'Models, Packs, Appearance & Diagnostics' : '模型、领域包、外观与诊断'}</h1>
+          <h1>{locale === 'en' ? 'Models, Appearance & Diagnostics' : '模型、外观与诊断'}</h1>
           <p>
             {locale === 'en'
               ? 'API keys and model credentials stay locally on this device and are never written into research evidence.'
@@ -434,8 +420,8 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             </label>
             <p id="wb-locale-beta-note" className="wb-settings-note" data-locale-beta-note="">
               {locale === 'en'
-                ? 'English (Beta): covers navigation and shell chrome; some settings and domain pack panels remain in Chinese (英文界面当前为 Beta，部分设置项与领域包面板仍保留中文)。'
-                : 'English (Beta) 目前覆盖导航与工作台壳层，部分设置项与领域包面板仍为中文（English UI is currently in Beta; some settings and domain pack panels remain in Chinese）。'}
+                ? 'English (Beta): covers navigation and shell chrome; some settings and isolated panels remain in Chinese (英文界面当前为 Beta，部分设置项与隔离面板仍保留中文)。'
+                : 'English (Beta) 目前覆盖导航与工作台壳层，部分设置项与隔离面板仍为中文（English UI is currently in Beta; some settings and isolated panels remain in Chinese）。'}
             </p>
             <label className="wb-settings-field">
               <span>画布纸面</span>
@@ -445,7 +431,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
               </select>
             </label>
             <p className="wb-settings-note">
-              中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、会话报表台与弹窗，并实时同步至已挂载的领域包隔离面板（面板默认跟随宿主，允许局部或场景覆写）。
+              中英切换作用于工作台导航与壳层，证据正文保持原文；工作台主题全局覆盖导航栏、画布、会话报表台与弹窗，并实时同步至已挂载的隔离微应用面板（面板默认跟随宿主，允许局部或场景覆写）。
             </p>
           </section>
         ) : null}
@@ -498,7 +484,7 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             data-settings-focused={focusedSection === 'diagnostics' ? 'true' : undefined}
           >
             <h2>诊断</h2>
-            {diagnostics.error ? <div className="wb-index-warning" data-diagnostics-error="">{diagnostics.error}</div> : null}
+            {diagnostics.error ? <div className="wb-index-warning" role="status" data-diagnostics-error="">{diagnostics.error}</div> : null}
             <SettingsHostDriftNotice />
             <dl className="wb-settings-kv">
               <dt>版本</dt>
@@ -514,15 +500,13 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           </section>
         ) : null}
 
-        <DesktopPacksAndReleaseSection
-          showPacks={showSection('desktop-domain-packs')}
-          showRelease={showSection('desktop-release')}
-          focusedSection={focusedSection}
-          fallbackWhenEmpty={settingsCategory === 'packs'}
-          domainExtensions={domainExtensions}
-          locale={locale}
-          env={activeEnv}
-        />
+        {showSection('desktop-release') ? (
+          <DesktopReleaseSection
+            focused={focusedSection === 'desktop-release'}
+            locale={locale}
+            env={activeEnv}
+          />
+        ) : null}
 
         {showSection('brand') ? (
           <details
@@ -532,11 +516,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
           >
             <summary>关于 {BRAND.displayName}</summary>
             <p>连接科学证据、本地工作区与推理画布，展开可审计的研究探索。</p>
-            <p>
-              {domainExtensions.length > 0
-                ? `已挂载领域包：${domainExtensions.map((extension) => extension.name).join('、')}。`
-                : '当前运行在通用工作台模式（未挂载领域包）。'}
-            </p>
           </details>
         ) : null}
       </div>

@@ -13,11 +13,7 @@ import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
 import { buildComposedReportArtifactCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
-import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
-import {
-  isBuiltinPresetId,
-} from '../lib/domain-mode-mounting.ts';
 import {
   forkRuntimeSession,
   openRuntimeNativeSession,
@@ -35,7 +31,7 @@ import {
   useSessionComposerDraft,
 } from '../lib/session-draft-store.ts';
 import { toCanvasModelId, toSettingsModelId } from '../lib/dsh-model-id.ts';
-import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
+import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { hostRejected } from '../lib/host-bridge.ts';
 import { findExistingTurnHandoffNode } from '../lib/session-canvas-handoff.ts';
 import {
@@ -369,7 +365,6 @@ export function SessionChatPane({
   const canvasNodes = useWorkbench((state) => state.nodes);
   const notify = useWorkbench((state) => state.notify);
   const domainExtensions = useDomainExtensions();
-  const domainModes = useDomainModes();
 
   // Headless per-session turn state (Q6=A, Q7=A, Q9=A, Q10=A): survives unmounts & route/session switches.
   const turnSnap = useSessionTurnSnapshot(sessionId);
@@ -435,15 +430,12 @@ export function SessionChatPane({
     workspaceId,
     sessionId,
     activePreset: effectiveAgentPreset,
-    domainModes,
     domainExtensionsVersion: domainExtensions,
     focusPreventScroll: false,
     locale,
   });
 
   const { syncCursor: syncComposerCursor, restoreFocusAndCaret: restoreComposerFocusAndCaret } = composer;
-  const activeDomainMode = composer.view.activeDomainMode;
-  const activeQuickTasks = composer.view.activeQuickTasks;
 
   const stageContextSnapshot = useMemo(
     () => buildStageContextSnapshot(workspaceId, slice, locale),
@@ -596,7 +588,6 @@ export function SessionChatPane({
       sessionTurnRegistry.resetNewSessionEntry();
     }
     setLocalValidationError(null);
-    composer.setPendingQuickTaskId(null);
     composer.resetTransientAfterSubmit();
     onSelectSession(null);
   };
@@ -612,9 +603,6 @@ export function SessionChatPane({
   const handleSelectSessionPreset = (nextPresetId: string) => {
     if (writeBlocked || isPresetLocked) return;
     setAgentPreset(nextPresetId);
-    if (isBuiltinPresetId(nextPresetId)) {
-      composer.setPendingQuickTaskId(null);
-    }
   };
 
   const handleForkSession = async () => {
@@ -651,19 +639,16 @@ export function SessionChatPane({
   const dispatchSessionTurn = async ({
     displayPrompt,
     outgoingPrompt,
-    activeQuickTaskId,
     cwd,
     restoreDraftOnError,
   }: {
     displayPrompt: string;
     outgoingPrompt: string;
-    activeQuickTaskId: string | null;
     cwd: string | null;
     restoreDraftOnError: string;
   }) => {
     const sendScope = { workspaceId, sessionId };
     setLocalValidationError(null);
-    composer.setPendingQuickTaskId(null);
     composer.resetTransientAfterSubmit();
 
     await sessionTurnRegistry.sendTurn({
@@ -675,10 +660,8 @@ export function SessionChatPane({
       model: agentModel,
       reasoningEffort: agentReasoningEffort,
       cwd,
-      quickTaskId: activeQuickTaskId,
       workspaceSignals: [...composer.view.workspaceSignals],
       knownSkills: [...composer.view.skills],
-      activePackId: activeDomainMode?.packId ?? null,
       restoreDraftOnError,
       onSelectSession: (nextSid) => onSelectSession(nextSid),
       onErrorRecovery: ({ sessionId: failedSid, originWorkspaceId }) => {
@@ -693,8 +676,6 @@ export function SessionChatPane({
         const recovered = composer.recoverAfterError({
           currentDraft: sendScopeCurrentDraft,
           restoreDraftOnError,
-          currentPendingQuickTaskId: null,
-          submittedQuickTaskId: activeQuickTaskId,
         });
         const targetSid = failedSid ?? sendScope.sessionId;
         if (!getSessionComposerDraft(originWorkspaceId, targetSid) && recovered.draft) {
@@ -726,12 +707,10 @@ export function SessionChatPane({
       slice,
     });
     const cwd = composer.resolveWorkspaceCwd(workspaceId);
-    const activeQuickTaskId = composer.resolveQuickTaskForSubmit(trimmed);
 
     await dispatchSessionTurn({
       displayPrompt: trimmed,
       outgoingPrompt,
-      activeQuickTaskId,
       cwd,
       restoreDraftOnError: trimmed,
     });
@@ -1504,7 +1483,6 @@ export function SessionChatPane({
             onSelectSkill={composer.selectSlashSkill}
             onToggleGlobal={composer.toggleGlobalSkills}
             onRetryLoad={composer.retryLoadSkills}
-            onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
           />
         ) : composer.view.mentionMenuOpen ? (
           <ComposerMentionPopup
@@ -1571,7 +1549,6 @@ export function SessionChatPane({
                 scope="session"
                 value={effectiveAgentPreset}
                 presets={presets}
-                domainModes={domainModes}
                 locale={locale}
                 disabled={writeBlocked}
                 locked={isPresetLocked}
@@ -1580,20 +1557,6 @@ export function SessionChatPane({
                 onSelect={handleSelectSessionPreset}
                 onStartNewSession={handleNewSession}
               />
-
-              {activeDomainMode && activeQuickTasks.length > 0 ? (
-                <DomainQuickTasksPopover
-                  scope="session"
-                  modeName={activeDomainMode.name}
-                  capabilities={activeDomainMode.capabilities}
-                  quickTasks={activeQuickTasks}
-                  locale={locale}
-                  disabled={writeBlocked}
-                  compact
-                  openUp
-                  onSelectQuickTask={composer.pickQuickTask}
-                />
-              ) : null}
             </div>
 
             <div className="wb-session-composer-row wb-session-composer-row--secondary" data-session-composer-row="secondary">

@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 import { getSharedActiveTasksRegistry } from '../../../workbench/dsh/active-tasks-registry.mjs';
-import { publishHostSidecarEndpointUpdate } from '../../../workbench/dsh/domain-pack-runtime.mjs';
 
 const MAX_FATAL_DIAGNOSTIC_CHARS = 64 * 1024;
 
@@ -123,22 +122,6 @@ async function main() {
         activeTasks: allTasks.length > 0,
         scheduledTasks: false,
         tasks: allTasks,
-      });
-      return;
-    }
-    if (msg.type === 'sidecar-endpoint-update') {
-      const record = publishHostSidecarEndpointUpdate({
-        packId: msg.packId,
-        baseUrl: msg.baseUrl ?? null,
-        status: msg.status || (msg.baseUrl ? 'ready' : 'stopped'),
-      });
-      bootedCtx?.emit?.('phytory/sidecar-endpoint-updated', record);
-      void send({
-        type: 'sidecar-endpoint-ack',
-        requestId: msg.requestId,
-        packId: record.packId,
-        baseUrl: record.baseUrl,
-        ok: true,
       });
     }
   });

@@ -1,4 +1,4 @@
-export * from './desktop-packs-slice.ts';
+export * from './desktop-release-slice.ts';
 export * from './model-channel-slice.ts';
 export * from './workspace-conventions-slice.ts';
 export * from './role-library-slice.ts';

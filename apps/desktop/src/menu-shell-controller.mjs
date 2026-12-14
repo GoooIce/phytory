@@ -315,8 +315,8 @@ export function createDesktopMenuShellController({
       const inspectRes = await engine.inspectActiveTasks();
       const isEn = currentLocale === 'en';
       const baseDetail = isEn
-        ? 'Safe Mode temporarily disables all external Domain Packs and starts with the MIT base workbench for troubleshooting.'
-        : '安全模式将临时停用全部外部领域包，仅以 MIT 基础工作台启动以便排查故障。';
+        ? 'Safe Mode temporarily suspends custom extensions and patches, starting only the MIT base workbench for troubleshooting.'
+        : '安全模式将临时停用自定义扩展与补丁，仅以 MIT 基础工作台启动以便排查故障。';
       const activeTaskDetail = isEn
         ? '\n\nWarning: Research turns or statistical tasks are still running and will be interrupted by restarting.'
         : '\n\n警告：当前仍有运行中的研究轮次或统计计算任务，立即重启将中断这些任务。';

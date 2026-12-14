@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CanvasRoute } from './canvas/CanvasRoute.tsx';
 import { CanvasTitlePill } from './canvas/CanvasTitlePill.tsx';
 import { Icon } from './canvas/icons.tsx';
 import { WorkspaceBindingChip } from './canvas/WorkspaceBindingChip.tsx';
 import { WorkspaceInitDialog } from './canvas/WorkspaceInitDialog.tsx';
-import { StagePresentationBar } from './components/StagePresentationBar.tsx';
 import { ThemeSwitcherPopover } from './components/ThemeSwitcherPopover.tsx';
 import { SessionHeaderIdentity } from './session/SessionHeaderIdentity.tsx';
 import { SessionModeRoute } from './session/SessionModeRoute.tsx';
@@ -20,32 +19,15 @@ import {
   navigateToUnifiedActivity,
   useUnifiedAgentActivity,
 } from './lib/unified-agent-activity.ts';
-import { useDesktopPacksController, type DegradedDesktopPack } from './lib/settings-slices/desktop-packs-slice.ts';
 import { formatSharedCanvasError, sharedCanvasActive } from './lib/shared-canvas-client.ts';
 import { getCorpora } from './lib/corpus.ts';
 import {
-  getDomainLedgerRoutes,
-  hydrateDomainExtensionsFromHost,
-  resolveLedgerRouteMissingDatasetSlots,
-  resolveLedgerTabRoute,
-  useDomainExtensions,
-  type DomainLedgerRouteDescriptor,
-} from './lib/domain-extensions.ts';
-import {
-  EMPTY_WORKSPACE_STAGE_SLICE,
-  buildIsolatedPanelInitPayload,
-  stageWorkspaceKey,
-  useSessionStageStore,
-} from './lib/session-stage-store.ts';
-import {
   isPresentationActiveForContext,
   usePresentationMode,
-  type IsolatedPanelStageReturnHandler,
 } from './lib/isolated-panel-coordinator.ts';
 import { workbenchPanelCoordinator } from './lib/workbench-panel-coordinator.ts';
-import { IsolatedDomainPanel } from './evidence/IsolatedDomainPanel.tsx';
-import { THEME_KEY, normalizeWorkbenchTheme, type WorkbenchLocale } from './lib/settings.ts';
-import { isLedgerWorkbenchRoute, type WorkbenchRoute } from './lib/ui-slice.ts';
+import { THEME_KEY, normalizeWorkbenchTheme } from './lib/settings.ts';
+import type { WorkbenchRoute } from './lib/ui-slice.ts';
 import { BRAND } from './lib/brand.ts';
 import {
   getDeepActiveElement,
@@ -56,13 +38,12 @@ import {
 } from './lib/a11y.ts';
 import { triggerWorkbenchQuickSearch } from './lib/sidebar-bridge.ts';
 
-export type PrimaryTab = 'canvas' | 'session' | 'ledger' | 'aux';
+export type PrimaryTab = 'canvas' | 'session' | 'aux';
 
 export function primaryOfRoute(route: WorkbenchRoute | string): PrimaryTab {
-  if (route === 'canvas') return 'canvas';
   if (route === 'session' || route === 'sessions') return 'session';
   if (route === 'aux') return 'aux';
-  return 'ledger';
+  return 'canvas';
 }
 
 export function handleWorkbenchGlobalShortcut(
@@ -100,160 +81,11 @@ export function handleWorkbenchGlobalShortcut(
   return true;
 }
 
-function IsolatedLedgerPanelView({
-  ledgerRoute,
-  panelId,
-  title,
-  url,
-  workspaceId,
-  presentationMode,
-  presentationNotice,
-  locale,
-  missingDatasetSlots = [],
-  onOpenSettings,
-}: {
-  ledgerRoute: string;
-  panelId: string;
-  title: string;
-  url: string;
-  workspaceId: string | null;
-  presentationMode: boolean;
-  presentationNotice: string | null;
-  locale: 'zh' | 'en';
-  missingDatasetSlots?: readonly string[];
-  onOpenSettings: () => void;
-}) {
-  const wsKey = stageWorkspaceKey(workspaceId);
-  const stageSlice = useSessionStageStore(
-    (state) => state.byWorkspace[wsKey] ?? EMPTY_WORKSPACE_STAGE_SLICE,
-  );
-  const payload = useMemo(
-    () => buildIsolatedPanelInitPayload({
-      reportId: panelId,
-      sharedFilters: stageSlice.sharedFilters,
-      focusedEntity: stageSlice.focusedEntity,
-      workspaceId,
-      isolatedPanelUrl: url,
-      compact: false,
-      presentationMode,
-    }),
-    [panelId, stageSlice.sharedFilters, stageSlice.focusedEntity, workspaceId, url, presentationMode],
-  );
-  const handleStageReturn = useCallback<IsolatedPanelStageReturnHandler>(
-    (rawMessage, transportRejection) => workbenchPanelCoordinator.handlePanelReturn(
-      {
-        kind: 'ledger',
-        route: ledgerRoute,
-        panelId,
-        title,
-        workspaceId,
-        locale,
-      },
-      rawMessage,
-      transportRejection,
-    ),
-    [ledgerRoute, panelId, title, workspaceId, locale],
-  );
-  if (missingDatasetSlots.length > 0) {
-    const isEn = locale === 'en';
-    const slotList = missingDatasetSlots.join(isEn ? ', ' : '、');
-    return (
-      <section
-        className="wb-ledger-dataset-gate"
-        aria-label={title}
-        data-ledger-dataset-gate={panelId}
-        data-ledger-missing-datasets={missingDatasetSlots.join(',')}
-      >
-        <div className="wb-report-degraded-well wb-ledger-dataset-gate-card" role="status">
-          <div className="wb-report-degraded-title">
-            <Icon name="alert" size={14} />
-            <span>{isEn ? 'Dataset binding required' : '需先绑定领域数据集'}</span>
-          </div>
-          <p className="wb-report-degraded-reason">
-            {isEn
-              ? `Bind the required domain dataset slot(s) in Settings before opening "${title}" (missing: ${slotList}).`
-              : `打开「${title}」前需先在设置页完成领域数据集绑定（缺失槽位：${slotList}）。`}
-          </p>
-          <button
-            type="button"
-            className="wb-toolbar-btn"
-            data-ledger-bind-dataset={panelId}
-            onClick={onOpenSettings}
-          >
-            {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
-          </button>
-        </div>
-      </section>
-    );
-  }
-  return (
-    <div
-      className={`wb-ledger-panel-shell${presentationMode ? ' is-stage-presenting' : ''}`}
-      data-ledger-panel-shell={panelId}
-    >
-      {presentationMode ? (
-        <StagePresentationBar
-          variant="ledger"
-          title={title}
-          notice={presentationNotice}
-          locale={locale}
-          onExit={() => workbenchPanelCoordinator.exitPresentation()}
-        />
-      ) : null}
-      <div className="wb-ledger-panel-body">
-        <IsolatedDomainPanel
-          key={panelId}
-          panelId={panelId}
-          title={title}
-          url={url}
-          payload={payload}
-          presentationMode={presentationMode}
-          onStageReturn={handleStageReturn}
-        />
-      </div>
-    </div>
-  );
-}
-
-function renderLedgerDescriptor(
-  descriptor: DomainLedgerRouteDescriptor,
-  locale: 'zh' | 'en',
-  workspaceId: string | null,
-  presentationMode: boolean,
-  presentationNotice: string | null,
-  missingDatasetSlots: readonly string[],
-  onOpenSettings: () => void,
-) {
-  if (descriptor.isolatedPanelUrl) {
-    const id = String(descriptor.id);
-    return (
-      <IsolatedLedgerPanelView
-        ledgerRoute={id}
-        panelId={id}
-        title={locale === 'zh' ? descriptor.labelZh : descriptor.labelEn}
-        url={descriptor.isolatedPanelUrl}
-        workspaceId={workspaceId}
-        presentationMode={presentationMode}
-        presentationNotice={presentationNotice}
-        locale={locale}
-        missingDatasetSlots={missingDatasetSlots}
-        onOpenSettings={onOpenSettings}
-      />
-    );
-  }
-  if (descriptor.component) {
-    const CustomComponent = descriptor.component;
-    return <CustomComponent />;
-  }
-  return null;
-}
-
 const LABELS = {
   zh: {
     viewLabel: '工作台主视图',
-    ledgerLabel: '领域扩展面板',
     skipNavigation: '跳至当前视图',
-    primary: { canvas: '画布', session: '会话', ledger: '扩展面板', aux: '设置' } as Record<PrimaryTab, string>,
+    primary: { canvas: '画布', session: '会话', aux: '设置' } as Record<PrimaryTab, string>,
     routes: { canvas: '画布', session: '会话', aux: '设置' } as Record<WorkbenchRoute, string>,
     project: '画布',
     untitled: '未命名画布',
@@ -263,9 +95,8 @@ const LABELS = {
   },
   en: {
     viewLabel: 'Workbench views',
-    ledgerLabel: 'Domain extension panels',
     skipNavigation: 'Skip to current view',
-    primary: { canvas: 'Canvas', session: 'Session', ledger: 'Extensions', aux: 'Settings' } as Record<PrimaryTab, string>,
+    primary: { canvas: 'Canvas', session: 'Session', aux: 'Settings' } as Record<PrimaryTab, string>,
     routes: { canvas: 'Canvas', session: 'Session', aux: 'Settings' } as Record<WorkbenchRoute, string>,
     project: 'Canvas',
     untitled: 'Untitled canvas',
@@ -274,38 +105,6 @@ const LABELS = {
     loading: 'Loading',
   },
 } as const;
-
-export function DesktopStatusBanner({
-  locale: localeProp,
-  degradedPacksOverride,
-}: {
-  locale?: WorkbenchLocale;
-  degradedPacksOverride?: readonly DegradedDesktopPack[];
-} = {}) {
-  const storeLocale = useWorkbench((state) => state.locale);
-  const locale = localeProp ?? storeLocale;
-  const onStatusChanged = useCallback(() => {
-    void hydrateDomainExtensionsFromHost();
-  }, []);
-  const { snapshot } = useDesktopPacksController(undefined, {
-    loadRelease: false,
-    onStatusChanged,
-  });
-
-  const degradedPacks = degradedPacksOverride ?? (snapshot.hasBridge ? snapshot.degradedPacks : []);
-  if (degradedPacks.length === 0) return null;
-  const isEn = locale === 'en';
-  const packSummary = degradedPacks
-    .map((p) => `${p.packId} (${p.label})`)
-    .join(isEn ? ', ' : '、');
-  return (
-    <div className="wb-index-warning" role="status" data-desktop-pack-degraded="">
-      {isEn
-        ? `Some domain packs are running in degraded mode (general canvas unaffected): ${packSummary}`
-        : `部分领域包已降级运行（通用画布不受影响）：${packSummary}`}
-    </div>
-  );
-}
 
 export function WorkbenchApp() {
   const ready = useWorkbench((state) => state.ready);
@@ -337,29 +136,17 @@ export function WorkbenchApp() {
   const locale = useWorkbench((state) => state.locale);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setRoute = useWorkbench((state) => state.setRoute);
-  const openSettingsSection = useWorkbench((state) => state.openSettingsSection);
   const enterCanvasMode = useWorkbench((state) => state.enterCanvasMode);
   const enterSessionMode = useWorkbench((state) => state.enterSessionMode);
   const labels = LABELS[locale];
   const mainRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
-  const domainExtensions = useDomainExtensions();
   const sessionModeWorkspaceId = useWorkbench((state) => state.sessionModeWorkspaceId);
-  const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const sessionStageSlice = useSessionStageStore(
-    (state) => state.byWorkspace[stageWorkspaceKey(sessionModeWorkspaceId)] ?? EMPTY_WORKSPACE_STAGE_SLICE,
-  );
   const presentationState = usePresentationMode();
-  const isLedgerRoute = isLedgerWorkbenchRoute(route);
   const isStagePresenting = isPresentationActiveForContext(presentationState, {
     route,
     workspaceId: sessionModeWorkspaceId,
   });
-  const ledgerPresentationMode = presentationState.active
-    && presentationState.kind === 'ledger'
-    && isLedgerRoute
-    && presentationState.route === route;
-  const ledgerPresentationNotice = ledgerPresentationMode ? presentationState.notice : null;
 
   useEffect(() => {
     workbenchPanelCoordinator.reconcilePresentationContext({
@@ -368,7 +155,7 @@ export function WorkbenchApp() {
     });
   }, [route, sessionModeWorkspaceId]);
 
-  // Single modal-aware Escape listener for Presentation Mode across both Session Mode and Extension Panels.
+  // Single modal-aware Escape listener for Presentation Mode in Session Mode.
   useEffect(() => {
     if (!isStagePresenting) return undefined;
     return workbenchPanelCoordinator.attachPresentationEscapeListener({
@@ -379,34 +166,12 @@ export function WorkbenchApp() {
       ),
     });
   }, [isStagePresenting]);
-  const domainLedgerRoutes = useMemo(() => getDomainLedgerRoutes(domainExtensions), [domainExtensions]);
-  const visibleLedgerRoutes = useMemo(
-    () => (tutorialActive ? [] : domainLedgerRoutes.filter((item) => !readOnly || item.readOnlyAllowed === true)),
-    [domainLedgerRoutes, readOnly, tutorialActive],
-  );
   const activePrimary = primaryOfRoute(route);
-  const [lastLedgerRoute, setLastLedgerRoute] = useState<string>('');
-  const targetLedgerRoute = resolveLedgerTabRoute(route, visibleLedgerRoutes, lastLedgerRoute);
-  useEffect(() => {
-    if (visibleLedgerRoutes.some((item) => item.id === route)) {
-      setLastLedgerRoute(route);
-    }
-  }, [route, visibleLedgerRoutes]);
   const modeTabs: PrimaryTab[] = useMemo(() => (readOnly ? ['canvas'] : ['canvas', 'session']), [readOnly]);
-  const secondaryTabs: PrimaryTab[] = useMemo(() => {
-    const tabs: PrimaryTab[] = [];
-    if (visibleLedgerRoutes.length > 0) tabs.push('ledger');
-    if (!readOnly) tabs.push('aux');
-    return tabs;
-  }, [visibleLedgerRoutes.length, readOnly]);
+  const secondaryTabs: PrimaryTab[] = useMemo(() => (readOnly ? [] : ['aux']), [readOnly]);
   const visiblePrimaryTabs: PrimaryTab[] = useMemo(
     () => [...modeTabs, ...secondaryTabs],
     [modeTabs, secondaryTabs],
-  );
-  const activeLedgerDescriptor = visibleLedgerRoutes.find((item) => item.id === route) ?? null;
-  const activeLedgerMissingDatasetSlots = useMemo(
-    () => resolveLedgerRouteMissingDatasetSlots(activeLedgerDescriptor, domainExtensions, sessionStageSlice.cards),
-    [activeLedgerDescriptor, domainExtensions, sessionStageSlice.cards],
   );
 
   const agentActivity = useUnifiedAgentActivity(locale);
@@ -434,28 +199,11 @@ export function WorkbenchApp() {
     });
   };
 
-  const navigateLedgerSubnavTabs = (event: KeyboardEvent<HTMLElement>) => {
-    const currentId = (event.target as HTMLElement).dataset.workbenchRouteTab;
-    const keys = visibleLedgerRoutes.map((item) => item.id);
-    const index = keys.findIndex((id) => id === currentId);
-    handleManualTablistKeyDown(event, {
-      currentIndex: index,
-      keys,
-      selectorForKey: (routeId) => {
-        const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-          ? CSS.escape(routeId)
-          : routeId.replace(/["\\]/g, '\\$&');
-        return `[data-workbench-route-tab="${escaped}"]`;
-      },
-    });
-  };
-
   useEffect(() => {
     startWorkbenchPersistence();
     startCanvasTitleOrchestrator();
     startCardInteractiveViewOrchestrator();
     void hydrateWorkbench();
-    void hydrateDomainExtensionsFromHost();
   }, []);
 
   useEffect(() => {
@@ -526,25 +274,15 @@ export function WorkbenchApp() {
             : `${labels.corpus} · ${locale === 'zh' ? corpusLabel ?? labels.untitled : corpusId ?? labels.untitled}`)
           : labels.loading;
 
-  const activeLedgerIdx = activePrimary === 'ledger'
-    ? visibleLedgerRoutes.findIndex((item) => item.id === route)
-    : -1;
   const showPrimaryTabs = visiblePrimaryTabs.length > 1;
-  const showLedgerRouteIdentity = activePrimary === 'ledger' && visibleLedgerRoutes.length > 1;
-  const mainAriaLabelledBy = activePrimary === 'ledger'
-    ? (activeLedgerIdx >= 0
-      ? `wb-route-ledger-tab-${activeLedgerIdx}`
-      : (showLedgerRouteIdentity
-        ? 'wb-route-identity-ledger'
-        : (showPrimaryTabs && visiblePrimaryTabs.includes('ledger') ? 'wb-route-ledger' : undefined)))
-    : (showPrimaryTabs && visiblePrimaryTabs.includes(activePrimary) ? `wb-route-${activePrimary}` : undefined);
+  const mainAriaLabelledBy = showPrimaryTabs && visiblePrimaryTabs.includes(activePrimary)
+    ? `wb-route-${activePrimary}`
+    : undefined;
   const mainAriaLabel = mainAriaLabelledBy
     ? undefined
     : (tutorialActive
       ? (locale === 'zh' ? '教程导览' : 'Guided Tutorial')
-      : activeLedgerDescriptor
-        ? (locale === 'zh' ? activeLedgerDescriptor.labelZh : activeLedgerDescriptor.labelEn)
-        : labels.primary[activePrimary]);
+      : labels.primary[activePrimary]);
 
   return (
     <div
@@ -580,18 +318,7 @@ export function WorkbenchApp() {
             {readOnly ? <span className="wb-badge">{locale === 'zh' ? '只读' : 'Read-only'}</span> : null}
             {route === 'session' ? (
               <SessionHeaderIdentity />
-            ) : route === 'aux' ? null : activePrimary === 'ledger' ? (
-              showLedgerRouteIdentity ? (
-                <div id="wb-route-identity-ledger" className="wb-route-identity" data-workbench-route-identity="ledger">
-                  <Icon name="layers" size={14} />
-                  <span>
-                    {activeLedgerDescriptor
-                      ? (locale === 'zh' ? activeLedgerDescriptor.labelZh : activeLedgerDescriptor.labelEn)
-                      : labels.primary.ledger}
-                  </span>
-                </div>
-              ) : null
-            ) : (
+            ) : route === 'aux' ? null : (
               <>
                 <CanvasTitlePill currentTitle={currentTitle} />
                 {source === 'project' && !readOnly && !tutorialActive ? <WorkspaceBindingChip /> : null}
@@ -628,9 +355,7 @@ export function WorkbenchApp() {
               {secondaryTabs.length > 0 ? <span className="wb-tabs-divider" aria-hidden="true" /> : null}
               {secondaryTabs.map((item) => {
                 const active = activePrimary === item;
-                const targetRoute: WorkbenchRoute = item === 'aux'
-                  ? 'aux'
-                  : (targetLedgerRoute as WorkbenchRoute);
+                const targetRoute: WorkbenchRoute = 'aux';
                 return (
                   <button
                     key={item}
@@ -804,36 +529,6 @@ export function WorkbenchApp() {
           </div>
         </div>
       </header>
-      {activePrimary === 'ledger' && visibleLedgerRoutes.length > 0 ? (
-        <nav
-          className="wb-subnav"
-          role="tablist"
-          aria-label={labels.ledgerLabel}
-          data-workbench-ledger-subnav=""
-          onKeyDown={navigateLedgerSubnavTabs}
-        >
-          {visibleLedgerRoutes.map((item, idx) => {
-            const itemRoute = item.id as WorkbenchRoute;
-            const itemLabel = locale === 'zh' ? item.labelZh : item.labelEn;
-            const active = route === itemRoute;
-            return (
-              <button
-                key={itemRoute}
-                id={`wb-route-ledger-tab-${idx}`}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                tabIndex={active || (activeLedgerIdx < 0 && idx === 0) ? 0 : -1}
-                className={`wb-subnav-tab${active ? ' is-active' : ''}`}
-                data-workbench-route-tab={itemRoute}
-                onClick={() => setRoute(itemRoute)}
-              >
-                {itemLabel}
-              </button>
-            );
-          })}
-        </nav>
-      ) : null}
       {error && projectRecovery === null ? (
         <div className="wb-error" role="alert" data-workbench-error="">
           {locale === 'en'
@@ -856,12 +551,6 @@ export function WorkbenchApp() {
         <div className="wb-warning" role="status" data-shared-canvas-error="">
           {formatSharedCanvasError(syncError, locale, 'sync')}
         </div>
-      ) : null}
-      <DesktopStatusBanner locale={locale} />
-      {activeLedgerDescriptor && (activeLedgerDescriptor.navigationScopeZh || activeLedgerDescriptor.navigationScopeEn) ? (
-        <p className="wb-navigation-scope" data-navigation-scope="">
-          {locale === 'zh' ? activeLedgerDescriptor.navigationScopeZh : activeLedgerDescriptor.navigationScopeEn}
-        </p>
       ) : null}
       <main
         ref={mainRef}
@@ -905,16 +594,6 @@ export function WorkbenchApp() {
           <SessionModeRoute />
         ) : route === 'aux' ? (
           <SettingsRoute />
-        ) : activeLedgerDescriptor ? (
-          renderLedgerDescriptor(
-            activeLedgerDescriptor,
-            locale,
-            sessionModeWorkspaceId ?? phytoryWorkspaceId,
-            ledgerPresentationMode,
-            ledgerPresentationNotice,
-            activeLedgerMissingDatasetSlots,
-            () => openSettingsSection('desktop-domain-packs'),
-          ) ?? <CanvasRoute />
         ) : (
           <CanvasRoute />
         )}

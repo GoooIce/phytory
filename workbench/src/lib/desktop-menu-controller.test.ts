@@ -127,13 +127,6 @@ test('computeDesktopMenuState derives all 9 fields including canWriteGraph, hasA
   assert.equal(stageSnap.route, 'session');
   assert.equal(stageSnap.stagePresentation, true);
   assert.equal(stageSnap.recordPresentation, false);
-
-  // Domain ledger extension route normalizes to 'ledger'
-  resetWorkbenchForMenuTest({ route: 'domain:custom-ledger' as unknown as 'canvas' });
-  presentationStore.enterLedger('domain:custom-ledger');
-  const ledgerSnap = computeDesktopMenuState(useWorkbench.getState(), presentationStore.getSnapshot());
-  assert.equal(ledgerSnap.route, 'ledger');
-  assert.equal(ledgerSnap.stagePresentation, true);
 });
 
 test('controller publishes deduplicated menuState and recovers unmounted workbench panel via openWorkbench()', async () => {
@@ -223,7 +216,6 @@ test('controller silently suppresses navigation and creation commands when a blo
     'new-canvas',
     'new-session',
     'import-reference-sources',
-    'import-domain-pack',
     'export-canvas-json',
     'export-canvas-html',
     'switch-canvas-mode',
@@ -509,9 +501,9 @@ test('undo/redo mutates canvas graph history only on active writable Canvas Mode
     assert.deepEqual(fakeMenu.fallbackActions, ['undo', 'redo']);
     shadowDialogOpen = false;
 
-    // 5. Non-canvas routes (session / aux / extension ledger) -> native fallback, canvas untouched
+    // 5. Non-canvas routes (session / aux) -> native fallback, canvas untouched
     activeEl = canvasCardDiv;
-    for (const route of ['session', 'aux', 'domain:custom-ledger'] as const) {
+    for (const route of ['session', 'aux'] as const) {
       seedUndoableCanvas({ route });
       fakeMenu.fallbackActions.length = 0;
       assert.equal(await controller.handleCommand('undo'), true, `expected undo fallback on route ${route}`);
@@ -670,14 +662,9 @@ test('toggle-sidebar calls hostAdapter.toggleSidebar and blocks during stagePres
   assert.equal(await controller.handleCommand('toggle-sidebar'), false);
   assert.equal(toggleCalls, 3);
 
-  // 3. Guarded during ADR-0022 stagePresentation (Session Mode & Extension Panel)
+  // 3. Guarded during ADR-0022 stagePresentation (Session Mode)
   resetWorkbenchForMenuTest({ route: 'session', sessionModeWorkspaceId: 'ws-1', recordPresentation: false });
   presentationStore.enterStage('ws-1', 'report-1');
-  assert.equal(await controller.handleCommand('toggle-sidebar'), false);
-  assert.equal(toggleCalls, 3);
-
-  resetWorkbenchForMenuTest({ route: 'domain:custom-ledger' as unknown as 'canvas', recordPresentation: false });
-  presentationStore.enterLedger('domain:custom-ledger');
   assert.equal(await controller.handleCommand('toggle-sidebar'), false);
   assert.equal(toggleCalls, 3);
   presentationStore.reset();
@@ -714,7 +701,7 @@ test('fit-canvas-view fits viewport only on Canvas Mode and respects blocking mo
   assert.equal(openWorkbenchCalls, 1);
 
   // Non-canvas routes -> disabled no-op
-  for (const route of ['session', 'aux', 'domain:custom-ledger'] as const) {
+  for (const route of ['session', 'aux'] as const) {
     resetWorkbenchForMenuTest({ route, fitRequest: 6 });
     assert.equal(await controller.handleCommand('fit-canvas-view'), false, `expected fit-canvas-view disabled on ${route}`);
     assert.equal(useWorkbench.getState().fitRequest, 6);
@@ -809,21 +796,7 @@ test('toggle-presentation independently toggles Canvas recordPresentation (with 
     assert.equal(presentationStore.getSnapshot().active, false);
     assert.equal(fakeMenu.syncedStates.at(-1)?.stagePresentation, false);
 
-    // 3. Domain Pack Extension Panel route: toggles ledger presentation independently
-    resetWorkbenchForMenuTest({ route: 'domain:custom-ledger' as unknown as 'canvas', recordPresentation: false });
-    assert.equal(await controller.handleCommand('toggle-presentation'), true);
-    assert.equal(presentationStore.getSnapshot().active, true);
-    assert.equal(presentationStore.getSnapshot().kind, 'ledger');
-    assert.equal(presentationStore.getSnapshot().route, 'domain:custom-ledger');
-    assert.equal(useWorkbench.getState().recordPresentation, false);
-    assert.equal(fakeMenu.syncedStates.at(-1)?.route, 'ledger');
-    assert.equal(fakeMenu.syncedStates.at(-1)?.stagePresentation, true);
-
-    assert.equal(await controller.handleCommand('toggle-presentation'), true);
-    assert.equal(presentationStore.getSnapshot().active, false);
-    assert.equal(fakeMenu.syncedStates.at(-1)?.stagePresentation, false);
-
-    // 4. Settings (aux) route -> disabled
+    // 3. Settings (aux) route -> disabled
     resetWorkbenchForMenuTest({ route: 'aux', recordPresentation: false });
     assert.equal(await controller.handleCommand('toggle-presentation'), false);
     assert.equal(useWorkbench.getState().recordPresentation, false);
@@ -879,8 +852,8 @@ test('controller gates import-reference-sources strictly to writable active Canv
     assert.equal(openWorkbenchCalls, 0);
 
     // Non-canvas routes must NEVER trigger import or yank user back to Canvas
-    for (const route of ['session', 'aux', 'domain:custom-ledger'] as const) {
-      resetWorkbenchForMenuTest({ route: route as unknown as 'canvas', readOnly: false });
+    for (const route of ['session', 'aux'] as const) {
+      resetWorkbenchForMenuTest({ route, readOnly: false });
       assert.equal(await controller.handleCommand('import-reference-sources'), false);
       assert.equal(useWorkbench.getState().route, route);
     }
@@ -912,57 +885,6 @@ test('controller gates import-reference-sources strictly to writable active Canv
   } finally {
     offImport();
   }
-});
-
-test('controller handles import-domain-pack by mounting workbench, auto-exiting guided tutorial, and navigating to Settings desktop-domain-packs', async () => {
-  const presentationStore = createPresentationModeStore();
-  const fakeMenu = makeFakeDesktopMenuBridge();
-  const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
-  let workbenchActive = false;
-  let openWorkbenchCalls = 0;
-
-  const controller = createDesktopMenuController({
-    env,
-    store: useWorkbench,
-    presentationStore,
-    hostAdapter: {
-      isWorkbenchPanelActive: () => workbenchActive,
-      openWorkbench: () => {
-        openWorkbenchCalls += 1;
-        workbenchActive = true;
-      },
-    },
-    hasOpenModal: () => false,
-  });
-
-  // 1. Unmounted workbench -> opens workbench and navigates to Settings -> desktop-domain-packs
-  resetWorkbenchForMenuTest({ route: 'session', readOnly: false });
-  assert.equal(await controller.handleCommand('import-domain-pack'), true);
-  assert.equal(openWorkbenchCalls, 1);
-  assert.equal(workbenchActive, true);
-  assert.equal(useWorkbench.getState().route, 'aux');
-  assert.equal(useWorkbench.getState().settingsCategory, 'packs');
-  assert.equal(useWorkbench.getState().settingsActiveSection, 'desktop-domain-packs');
-  assert.equal(useWorkbench.getState().settingsFocusSection, 'desktop-domain-packs');
-
-  // 2. Guided tutorial active -> auto-exits tutorial cleanly and navigates to desktop-domain-packs
-  resetWorkbenchForMenuTest({ projectId: null, route: 'canvas', readOnly: false });
-  useWorkbench.getState().openGuidedTutorial();
-  assert.equal(useWorkbench.getState().tutorialActive, true);
-  assert.equal(useWorkbench.getState().readOnly, true);
-  assert.equal(await controller.handleCommand('import-domain-pack'), true);
-  assert.equal(useWorkbench.getState().tutorialActive, false);
-  assert.equal(useWorkbench.getState().route, 'aux');
-  assert.equal(useWorkbench.getState().settingsCategory, 'packs');
-  assert.equal(useWorkbench.getState().settingsActiveSection, 'desktop-domain-packs');
-  assert.equal(useWorkbench.getState().settingsFocusSection, 'desktop-domain-packs');
-
-  // 3. Genuine readOnly snapshot -> blocked cleanly without navigating
-  resetWorkbenchForMenuTest({ route: 'canvas', readOnly: true, tutorialActive: false, source: 'share' });
-  const callsBeforeReadOnly = openWorkbenchCalls;
-  assert.equal(await controller.handleCommand('import-domain-pack'), false);
-  assert.equal(openWorkbenchCalls, callsBeforeReadOnly);
-  assert.equal(useWorkbench.getState().route, 'canvas');
 });
 
 test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks tutorial/recovery, and gates sensitive paths behind workbench requestConfirm', async () => {

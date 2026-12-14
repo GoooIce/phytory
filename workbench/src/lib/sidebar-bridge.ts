@@ -27,13 +27,7 @@ import { readSessionAssociationViews, referenceCanvasSession,
 import { subscribeCanvasExecutionReceipts } from './canvas-turn/index.ts';
 import { repairCanvasSessionAssociation } from './canvas-turn/index.ts';
 import { rememberCanvasWorkspace, resolveCanvasWorkspaceBinding } from './canvas-workspace-selection.ts';
-import { getDomainExtensions, subscribeDomainExtensions } from './domain-extensions.ts';
 import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
-import {
-  deriveDegradedDesktopPacks,
-  readSharedDesktopPacksState,
-  subscribeSharedDesktopPacksHealth,
-} from './settings-slices/desktop-packs-slice.ts';
 import { loadSettings, normalizeWorkbenchTheme, type WorkbenchTheme } from './settings.ts';
 import type { SettingsCategory, WorkbenchRoute } from './ui-slice.ts';
 
@@ -62,12 +56,6 @@ export interface SidebarProjectsSnapshot {
   projects: SidebarProject[];
 }
 
-export interface DomainPackHealthSummary {
-  hasDegradedOrMissingDatasets: boolean;
-  degradedCount: number;
-  missingDatasetCount: number;
-}
-
 export interface OpenWorkspaceInitDialogOptions {
   mode?: 'onboarding' | 'bind';
   reason?: string;
@@ -82,7 +70,6 @@ export interface WorkbenchModeSnapshot {
   stagePresentation: boolean;
   settingsCategory: SettingsCategory | null;
   settingsSection: string | null;
-  domainPackHealth: DomainPackHealthSummary;
 }
 
 function projectRow(
@@ -202,110 +189,6 @@ function readStagePresentationActive(state: ReturnType<typeof useWorkbench.getSt
   });
 }
 
-function normalizeSlotNames(raw: readonly string[] | undefined): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
-  for (const item of raw) {
-    if (typeof item === 'string' && item.trim() !== '') {
-      out.push(item.trim());
-    }
-  }
-  return out;
-}
-
-function sameDomainPackHealth(a: DomainPackHealthSummary, b: DomainPackHealthSummary): boolean {
-  return (
-    a.hasDegradedOrMissingDatasets === b.hasDegradedOrMissingDatasets
-    && a.degradedCount === b.degradedCount
-    && a.missingDatasetCount === b.missingDatasetCount
-  );
-}
-
-/** Read current Domain Pack degraded/missing-dataset health across desktop bridge and host extensions. */
-export function readDomainPackHealth(): DomainPackHealthSummary {
-  const degradedPackIds = new Set<string>();
-  const missingSlots = new Set<string>();
-
-  const desktop = readSharedDesktopPacksState();
-  const desktopPacksById = new Map(
-    desktop.packs
-      .filter((pack) => typeof pack.packId === 'string' && pack.packId.trim() !== '')
-      .map((pack) => [pack.packId.trim(), pack] as const),
-  );
-  for (const item of deriveDegradedDesktopPacks(desktop.packs, desktop.banners)) {
-    const packId = typeof item.packId === 'string' ? item.packId.trim() : '';
-    if (!packId) continue;
-    // Pure `data_missing` is counted under missingDatasetCount unless sidecar is also degraded.
-    if (item.label === 'data_missing' && desktopPacksById.get(packId)?.sidecarStatus !== 'degraded') {
-      continue;
-    }
-    degradedPackIds.add(packId);
-  }
-  for (const pack of desktop.packs) {
-    const packId = typeof pack.packId === 'string' ? pack.packId.trim() : '';
-    if (!packId) continue;
-    if (pack.status === 'data_missing' || pack.enabled !== false) {
-      let addedPackSlot = false;
-      for (const req of pack.dataRequirements ?? []) {
-        if (!req || req.required === false || typeof req.id !== 'string' || req.id.trim() === '') continue;
-        const slotId = req.id.trim();
-        const dirPath = pack.bindings?.[slotId]?.directoryPath;
-        if (typeof dirPath !== 'string' || dirPath.trim() === '') {
-          missingSlots.add(`${packId}:${slotId}`);
-          addedPackSlot = true;
-        }
-      }
-      if (pack.status === 'data_missing' && !addedPackSlot) {
-        missingSlots.add(`${packId}:__missing__`);
-      }
-    }
-  }
-
-  for (const ext of getDomainExtensions()) {
-    const packId = typeof ext.id === 'string' ? ext.id.trim() : '';
-    if (!packId) continue;
-    const boundSet = new Set(normalizeSlotNames(ext.boundDatasetSlots));
-    for (const slot of normalizeSlotNames(ext.missingDatasetSlots)) {
-      if (!boundSet.has(slot)) missingSlots.add(`${packId}:${slot}`);
-    }
-    if (Array.isArray(ext.boundDatasetSlots)) {
-      for (const slot of normalizeSlotNames(ext.requiredDatasetSlots)) {
-        if (!boundSet.has(slot)) missingSlots.add(`${packId}:${slot}`);
-      }
-    }
-    for (const ledgerRoute of ext.ledgerRoutes ?? []) {
-      for (const slot of normalizeSlotNames(ledgerRoute.missingDatasetSlots)) {
-        if (!boundSet.has(slot)) missingSlots.add(`${packId}:${slot}`);
-      }
-    }
-  }
-
-  const degradedCount = degradedPackIds.size;
-  const missingDatasetCount = missingSlots.size;
-  return {
-    hasDegradedOrMissingDatasets: degradedCount > 0 || missingDatasetCount > 0,
-    degradedCount,
-    missingDatasetCount,
-  };
-}
-
-export function subscribeDomainPackHealth(listener: () => void): () => void {
-  let last = readDomainPackHealth();
-  const check = () => {
-    const next = readDomainPackHealth();
-    if (!sameDomainPackHealth(last, next)) {
-      last = next;
-      listener();
-    }
-  };
-  const offExt = subscribeDomainExtensions(check);
-  const offDesktop = subscribeSharedDesktopPacksHealth(check);
-  return () => {
-    offExt();
-    offDesktop();
-  };
-}
-
 /** Open the dual-platform WorkspaceInitDialog from the sidebar switcher without touching the current route. */
 export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions): boolean {
   const state = useWorkbench.getState();
@@ -325,7 +208,7 @@ export function openWorkspaceInitDialog(options?: OpenWorkspaceInitDialogOptions
   return useWorkbench.getState().workspaceInitPrompt !== null;
 }
 
-/** Navigate inside native-workbench to a specific Settings section (e.g. `'desktop-domain-packs'`). */
+/** Navigate inside native-workbench to a specific Settings section (e.g. `'models'`). */
 export function openSettingsSection(section: string, category?: SettingsCategory): boolean {
   const state = useWorkbench.getState();
   if (state.readOnly) return false;
@@ -363,7 +246,6 @@ export function readWorkbenchMode(): WorkbenchModeSnapshot {
     stagePresentation: readStagePresentationActive(state),
     settingsCategory: onSettings ? state.settingsCategory : null,
     settingsSection: onSettings ? (state.settingsActiveSection ?? state.settingsFocusSection ?? null) : null,
-    domainPackHealth: readDomainPackHealth(),
   };
 }
 
@@ -397,11 +279,9 @@ export function subscribeWorkbenchMode(listener: () => void): () => void {
       listener();
     }
   });
-  const offHealth = subscribeDomainPackHealth(listener);
   return () => {
     offWorkbench();
     offPresentation();
-    offHealth();
   };
 }
 
@@ -659,8 +539,6 @@ export const sidebarBridge = {
   setWorkspaceFilter: setSidebarWorkspaceFilter,
   openWorkspaceInitDialog,
   openSettingsSection,
-  readDomainPackHealth,
-  subscribeDomainPackHealth,
   focusSidebarSearch,
   subscribeSidebarSearchFocus,
   readWorkbenchMode,

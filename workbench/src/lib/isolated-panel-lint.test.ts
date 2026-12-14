@@ -49,7 +49,7 @@ test('workbench ESLint rejects unmemoized inline payload expressions on <Isolate
 declare function IsolatedDomainPanel(props: { panelId: string; title: string; url: string; payload?: unknown }): React.ReactElement;
 declare function buildPayload(): Record<string, unknown>;
 export function BadCall() {
-  return <IsolatedDomainPanel panelId="p" title="t" url="/domain-packs/p/index.html" payload={buildPayload()} />;
+  return <IsolatedDomainPanel panelId="p" title="t" url="/workspace-assets/ws-1/panel.html" payload={buildPayload()} />;
 }
 `,
   );
@@ -63,7 +63,7 @@ export function BadCall() {
     `import React from 'react';
 declare function IsolatedDomainPanel(props: { panelId: string; title: string; url: string; payload?: unknown }): React.ReactElement;
 export function BadObject() {
-  return <IsolatedDomainPanel panelId="p" title="t" url="/domain-packs/p/index.html" payload={{ workspaceId: 'ws-1' }} />;
+  return <IsolatedDomainPanel panelId="p" title="t" url="/workspace-assets/ws-1/panel.html" payload={{ workspaceId: 'ws-1' }} />;
 }
 `,
   );
@@ -78,7 +78,7 @@ export function BadObject() {
 declare function IsolatedDomainPanel(props: { panelId: string; title: string; url: string; payload?: unknown }): React.ReactElement;
 export function GoodMemo() {
   const payload = useMemo(() => ({ workspaceId: 'ws-1' }), []);
-  return <IsolatedDomainPanel panelId="p" title="t" url="/domain-packs/p/index.html" payload={payload} />;
+  return <IsolatedDomainPanel panelId="p" title="t" url="/workspace-assets/ws-1/panel.html" payload={payload} />;
 }
 `,
   );

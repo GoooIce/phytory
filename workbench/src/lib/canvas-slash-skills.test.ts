@@ -11,8 +11,6 @@ import {
 } from './canvas-slash-skills.ts';
 import {
   clearDomainExtensions,
-  getDomainModeForPreset,
-  getDomainQuickTasksForPreset,
   registerDomainExtension,
 } from './domain-extensions.ts';
 import { parseSessionJsonl } from './session-turns.ts';
@@ -119,98 +117,48 @@ test('shouldSubmitExactSlashOnEnter requires exact match and never aliases /ask-
   );
 });
 
-test('groupAndFilterSlashSkills preserves dual-tier dataset gating flags and isolates domainMode skills by active preset', () => {
+test('groupAndFilterSlashSkills preserves disabled flag and preset scoping for registered research-action skills', () => {
   clearDomainExtensions();
   registerDomainExtension({
-    id: 'smoke-fixture-pack',
-    name: 'Smoke Fixture Pack',
-    domainMode: {
-      presetId: 'smoke-neutral',
-      name: '中性冒烟模式',
-      description: '中性领域模式',
-      basePreset: 'standard',
-      skillMounting: 'dynamic',
-    },
-    capabilities: {
-      subdomainCount: 2,
-      dynamicSkillCount: 2,
-      totalSkillCount: 2,
-      quickTaskCount: 1,
-      readOnlyToolCount: 0,
-      subdomains: [],
-    },
-    quickTasks: [
-      {
-        id: 'smoke-qt',
-        group: 'diagnostics',
-        groupLabel: '诊断核查',
-        title: '基线核查',
-        displayPrompt: '执行基线核查',
-        inputMode: 'topic',
-        entrySkill: 'smoke-check',
-      },
-    ],
+    id: 'workspace-ext',
+    name: 'Workspace Extension',
     slashSkills: [
       {
         name: 'smoke-check',
         role: 'research-action',
         invocationPolicy: 'composable',
         description: '基线核查',
-        domainPackId: 'smoke-fixture-pack',
-        presetId: 'smoke-neutral',
       },
       {
-        name: 'smoke-kb-audit',
+        name: 'cordis-only-audit',
         role: 'research-action',
         invocationPolicy: 'composable',
-        description: '核查知识目录',
-        domainPackId: 'smoke-fixture-pack',
-        presetId: 'smoke-neutral',
-        requiredDatasetSlots: ['smoke-knowledge'],
+        description: '仅创造模式可见',
+        presetId: 'cordis',
       },
     ],
   });
 
   try {
-    // Builtin preset 'standard' receives ZERO domain-mode skills and ZERO quickTasks
-    assert.equal(getDomainModeForPreset('standard'), null);
-    assert.deepEqual(getDomainQuickTasksForPreset('standard'), []);
     const stdGrouped = groupAndFilterSlashSkills([], '', {
       workspaceSignals: ['git'],
       includeCatalogDefaults: true,
       agentPreset: 'standard',
     });
-    assert.equal(stdGrouped.researchActionGroup.items.some((s) => s.name === 'smoke-check'), false);
+    assert.equal(stdGrouped.researchActionGroup.items.some((s) => s.name === 'smoke-check'), true);
+    assert.equal(stdGrouped.researchActionGroup.items.some((s) => s.name === 'cordis-only-audit'), false);
 
-    // Active domain preset 'smoke-neutral' exposes quickTasks & preserves dual-tier unready metadata
-    assert.equal(getDomainModeForPreset('smoke-neutral')?.presetId, 'smoke-neutral');
-    assert.equal(getDomainQuickTasksForPreset('smoke-neutral').length, 1);
-    const dmGrouped = groupAndFilterSlashSkills(
+    const cordisGrouped = groupAndFilterSlashSkills(
       [
         {
-          name: 'smoke-check',
-          description: '基线核查',
-          source: 'domain-pack:smoke-fixture-pack',
+          name: 'cordis-only-audit',
+          description: '仅创造模式可见',
+          source: 'project-dsh',
           modelInvocable: false,
           role: 'research-action',
           invocationPolicy: 'composable',
-          domainPackId: 'smoke-fixture-pack',
-          presetId: 'smoke-neutral',
-          datasetReady: true,
-        },
-        {
-          name: 'smoke-kb-audit',
-          description: '核查知识目录',
-          source: 'domain-pack:smoke-fixture-pack',
-          modelInvocable: false,
-          role: 'research-action',
-          invocationPolicy: 'composable',
-          domainPackId: 'smoke-fixture-pack',
-          presetId: 'smoke-neutral',
-          requiredDatasetSlots: ['smoke-knowledge'],
-          datasetReady: false,
+          presetId: 'cordis',
           disabled: true,
-          missingDatasetSlots: ['smoke-knowledge'],
           guidanceRoute: 'settings',
         },
       ],
@@ -218,14 +166,12 @@ test('groupAndFilterSlashSkills preserves dual-tier dataset gating flags and iso
       {
         workspaceSignals: ['git'],
         includeCatalogDefaults: true,
-        agentPreset: 'smoke-neutral',
+        agentPreset: 'cordis',
       },
     );
-    const audit = dmGrouped.researchActionGroup.items.find((s) => s.name === 'smoke-kb-audit');
+    const audit = cordisGrouped.researchActionGroup.items.find((s) => s.name === 'cordis-only-audit');
     assert.ok(audit);
-    assert.equal(audit.datasetReady, false);
     assert.equal(audit.disabled, true);
-    assert.deepEqual(audit.missingDatasetSlots, ['smoke-knowledge']);
     assert.equal(audit.guidanceRoute, 'settings');
   } finally {
     clearDomainExtensions();
@@ -235,12 +181,12 @@ test('groupAndFilterSlashSkills preserves dual-tier dataset gating flags and iso
 test('parseSessionJsonl tracks agentPreset from session header and agent-preset/selected events for post-first-turn lock', () => {
   const jsonl = [
     JSON.stringify({ type: 'session', id: 'sess-1', cwd: '/ws', agentPreset: 'standard' }),
-    JSON.stringify({ type: 'agent-preset/selected', seq: 1, data: { agentPreset: 'smoke-neutral' } }),
+    JSON.stringify({ type: 'agent-preset/selected', seq: 1, data: { agentPreset: 'ptc' } }),
     JSON.stringify({ type: 'turn/start', seq: 2, data: { turn: 1 } }),
     JSON.stringify({ type: 'user/message', seq: 3, data: { id: 'u1', content: [{ type: 'text', text: 'hello' }] } }),
   ].join('\n');
 
   const parsed = parseSessionJsonl(jsonl);
-  assert.equal(parsed.agentPreset, 'smoke-neutral');
+  assert.equal(parsed.agentPreset, 'ptc');
   assert.equal(parsed.turns.length, 1);
 });

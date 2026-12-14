@@ -82,7 +82,6 @@ export type {
   ComposerPrefillDraft,
   ExtractedSessionStageEvent,
   IsolatedPanelInitPayload,
-  PackStageActionEnvelope,
   ParsedStageContextHeader,
   ParsedUserPromptParts,
   SelectedVariableRef,
@@ -115,7 +114,6 @@ export {
   resolveActiveStageView,
   resolveEffectiveSharedFilterDefs,
   resolveVisibleStageCards,
-  synthesizeCardFromDomainPreset,
 } from './session-stage/stage-filtering.ts';
 
 export {
@@ -790,7 +788,7 @@ export function createSessionStageStore(
         if (stageViewId === null) {
           return { ...prev, activeStageViewId: null, focusedReportId: null, agentUpdatedStageView: byAgent };
         }
-        if ((BASE_STAGE_VIEWS as readonly string[]).includes(stageViewId) || stageViewId.startsWith('pack:')) {
+        if ((BASE_STAGE_VIEWS as readonly string[]).includes(stageViewId)) {
           return {
             ...prev,
             category: stageViewId as StageCategory,
@@ -1472,7 +1470,6 @@ export function createSessionStageStore(
       });
       for (const evt of events) {
         get().applyStageAction(workspaceId, evt.rawAction, {
-          registeredPackActions: options.registeredPackActions,
           sessionId: evt.sessionId ?? undefined,
           turnIndex: evt.turnIndex,
           seq: evt.seq,

@@ -5,7 +5,6 @@ import {
   DYNAMIC_SKILL_DRIVERS,
   DYNAMIC_SKILL_MAX_MOUNTED,
   DYNAMIC_SKILL_MOUNT_PHASES,
-  DYNAMIC_SKILL_QUICK_TASK_TIMEOUT_MS,
   DYNAMIC_SKILL_ROUTE_KINDS,
   DYNAMIC_SKILL_STAGE1_BATCH_SIZE,
   DYNAMIC_SKILL_STAGE1_TIMEOUT_MS,
@@ -13,9 +12,6 @@ import {
   DYNAMIC_SKILL_STAGE2_TIMEOUT_MS,
   DYNAMIC_SKILL_TOTAL_TIMEOUT_MS,
   aggregateStage1Candidates,
-  buildQuickTaskDecisionsRequest,
-  buildQuickTaskLlmPrompt,
-  buildQuickTaskSystemOneRequest,
   buildStage1DecisionsRequest,
   buildStage1LlmPrompt,
   buildStage1SystemOneRequest,
@@ -26,21 +22,18 @@ import {
   formatStage1SkillLine,
   isBuiltinGeneralPreset,
   isGreetingOrUltraShortAck,
-  parseQuickTaskConditionalResponse,
-  parseQuickTaskLlmResponse,
   parseStage1DecisionResponse,
   parseStage1LlmResponse,
   parseStage2DecisionResponse,
   parseStage2LlmResponse,
   partitionSkillCatalogIntoBatches,
   renderDynamicSkillContent,
-  renderQuickTaskGuidance,
   sanitizeDynamicSkillAuditEntry,
 } from '../src/dynamic-skill-mounting-contract.mjs';
 
-test('contract constants match ADR-0018/0019 budgets and #165 UI state enums', () => {
+test('contract constants match generalized dynamic skill mounting budgets and UI state enums', () => {
   assert.deepEqual(DYNAMIC_SKILL_MOUNT_PHASES, ['idle', 'deciding', 'mounted', 'none', 'skipped', 'fail_open']);
-  assert.deepEqual(DYNAMIC_SKILL_ROUTE_KINDS, ['none', 'explicit_slash', 'local_skip', 'quick_task_narrow', 'two_stage']);
+  assert.deepEqual(DYNAMIC_SKILL_ROUTE_KINDS, ['none', 'explicit_slash', 'local_skip', 'two_stage']);
   assert.deepEqual(DYNAMIC_SKILL_DRIVERS, ['local', 'decisions', 'systemone', 'llm', 'fallback']);
   assert.deepEqual(DYNAMIC_SKILL_BUILTIN_PRESETS, ['standard', 'ptc', 'minimal', 'cordis']);
   assert.equal(DYNAMIC_SKILL_MAX_MOUNTED, 3);
@@ -49,15 +42,13 @@ test('contract constants match ADR-0018/0019 budgets and #165 UI state enums', (
   assert.equal(DYNAMIC_SKILL_STAGE1_TIMEOUT_MS, 2500);
   assert.equal(DYNAMIC_SKILL_STAGE2_TIMEOUT_MS, 2000);
   assert.equal(DYNAMIC_SKILL_TOTAL_TIMEOUT_MS, 4500);
-  assert.equal(DYNAMIC_SKILL_QUICK_TASK_TIMEOUT_MS, 2500);
 });
 
-test('isBuiltinGeneralPreset identifies all four builtin modes and excludes custom domain presets', () => {
+test('isBuiltinGeneralPreset identifies all four builtin modes cleanly', () => {
   for (const preset of ['standard', 'ptc', 'minimal', 'cordis', ' STANDARD ', '', null, undefined]) {
     assert.equal(isBuiltinGeneralPreset(preset), true, `expected builtin for ${String(preset)}`);
   }
-  assert.equal(isBuiltinGeneralPreset('neutral-mode'), false);
-  assert.equal(isBuiltinGeneralPreset('smoke-neutral'), false);
+  assert.equal(isBuiltinGeneralPreset('custom-mode'), false);
 });
 
 test('extractExplicitSlashSkillNames parses whitespace-bounded kebab-case slash commands without false positives on paths', () => {
@@ -258,84 +249,26 @@ test('Stage-2 builders and parsers send full description, enforce 0..3 cap, dist
   assert.deepEqual(llmRes.value.skills, ['skill-1', 'skill-2', 'skill-3']);
 });
 
-test('Quick-task conditional builders and parsers enforce trigger predicates and maxAdditional cap', () => {
-  const conditionalSkills = [
-    { skill: 'cond-a', when: 'When checking data provenance', groupLabel: 'Diagnostics', description: 'Check provenance' },
-    { skill: 'cond-b', when: 'When generating charts', groupLabel: 'Viz', description: 'Plot charts' },
-    { skill: 'cond-c', when: 'When checking versions', groupLabel: 'Audit', description: 'Check versions' },
-  ];
-
-  const decReq = buildQuickTaskDecisionsRequest({
-    model: 'router-fast',
-    prompt: 'check provenance and plot charts and check versions',
-    quickTask: { id: 'qt-1', title: 'Audit', entrySkill: 'entry-1' },
-    conditionalSkills,
-  });
-  assert.ok(decReq.input.includes('When checking data provenance'));
-  assert.equal(decReq.questions.length, 3);
-
-  const s1Req = buildQuickTaskSystemOneRequest({
-    model: 'clef-flash',
-    prompt: 'check provenance',
-    quickTask: { id: 'qt-1', title: 'Audit', entrySkill: 'entry-1' },
-    conditionalSkills,
-  });
-  assert.ok(Object.hasOwn(s1Req.questions, 'mount_cond-a'));
-
-  const llmReq = buildQuickTaskLlmPrompt({
-    prompt: 'check provenance',
-    quickTask: { id: 'qt-1', title: 'Audit', entrySkill: 'entry-1' },
-    conditionalSkills,
-  });
-  assert.ok(llmReq.userPrompt.includes('When generating charts'));
-
-  const parsed = parseQuickTaskConditionalResponse({
-    answers: {
-      'mount_cond-a': { probability: 0.91 },
-      'mount_cond-b': { probability: 0.78 },
-      'mount_cond-c': { probability: 0.85 },
-    },
-  }, conditionalSkills, 2);
-  assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.value.skills, ['cond-a', 'cond-c']);
-
-  const parsedLlm = parseQuickTaskLlmResponse({
-    skills: ['cond-b', 'ghost-skill', 'cond-a', 'cond-c'],
-  }, conditionalSkills, 2);
-  assert.equal(parsedLlm.ok, true);
-  assert.deepEqual(parsedLlm.value.skills, ['cond-b', 'cond-a']);
-});
-
-test('renderDynamicSkillContent and renderQuickTaskGuidance format canonical tags with escaping', () => {
+test('renderDynamicSkillContent formats canonical tags with escaping', () => {
   const rendered = renderDynamicSkillContent({
     name: 'neutral-check',
-    provider: 'domain-packs',
-    resourceBase: { kind: 'directory', path: '/pack/skills/neutral-check' },
+    provider: 'filesystem',
+    resourceBase: { kind: 'directory', path: '/workspace/.dsh/skills/neutral-check' },
     content: '# Neutral Check\n\nFollow steps.',
   });
   assert.ok(rendered.includes('<skill_content name="neutral-check">'));
-  assert.ok(rendered.includes('Base directory for this skill: /pack/skills/neutral-check'));
+  assert.ok(rendered.includes('Base directory for this skill: /workspace/.dsh/skills/neutral-check'));
   assert.ok(rendered.includes('<skill_instructions>\n# Neutral Check\n\nFollow steps.\n</skill_instructions>'));
-
-  const guidance = renderQuickTaskGuidance({
-    quickTaskId: 'smoke-baseline-check',
-    title: 'Baseline Check',
-    deliverables: ['Checklist', 'Risk summary'],
-    stopConditions: ['All checks resolved'],
-  });
-  assert.ok(guidance.includes('<quick_task_guidance id="smoke-baseline-check">'));
-  assert.ok(guidance.includes('- Checklist'));
-  assert.ok(guidance.includes('- All checks resolved'));
 });
 
 test('sanitizeDynamicSkillAuditEntry strips all unknown fields and bounds every value strictly', () => {
   const entry = sanitizeDynamicSkillAuditEntry({
     timestamp: '2026-12-05T10:00:00.000Z',
-    agentPreset: 'neutral-mode',
+    agentPreset: 'standard',
     routeKind: 'two_stage',
     driver: 'decisions',
     durationMs: 312.7,
-    mountedSkillIds: ['neutral-check', 'INVALID SKILL SECRET', 'smoke-summary-brief'],
+    mountedSkillIds: ['neutral-check', 'INVALID SKILL SECRET', 'summary-brief'],
     phase: 'mounted',
     reasonCode: 'OK! secret=sk-1234567890',
     prompt: 'CANARY_PROMPT_MUST_NEVER_BE_LOGGED',
@@ -352,7 +285,7 @@ test('sanitizeDynamicSkillAuditEntry strips all unknown fields and bounds every 
     'routeKind',
     'timestamp',
   ]);
-  assert.deepEqual(entry.mountedSkillIds, ['neutral-check', 'smoke-summary-brief']);
+  assert.deepEqual(entry.mountedSkillIds, ['neutral-check', 'summary-brief']);
   assert.equal(entry.durationMs, 312);
   assert.equal(entry.reasonCode, 'unknown');
   const serialized = JSON.stringify(entry);

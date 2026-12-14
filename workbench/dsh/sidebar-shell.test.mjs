@@ -1229,7 +1229,7 @@ test('persisted section collapse, 6-canvas fold, 40-session incremental paginati
   assert.equal(findOne(corrupt.tree(), n => n.props?.['data-td-section-toggle'] === 'sessions').props['aria-expanded'], 'true')
 })
 
-test('bottom Tools & Management Domain Packs entry, reactive health dot, and mutually exclusive active highlight (T4 F9)', async t => {
+test('bottom Tools & Management native host panel entries and mutually exclusive active highlight (T4 F9 / ADR-0034)', async t => {
   const now = Date.now()
   const s = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
@@ -1245,7 +1245,6 @@ test('bottom Tools & Management Domain Packs entry, reactive health dot, and mut
       ids: ['sess-1'],
       byId: { 'sess-1': { id: 'sess-1', title: '指标回归会话', updatedAt: now - 1000 } },
     },
-    domainPackHealth: { hasDegradedOrMissingDatasets: false, degradedCount: 0, missingDatasetCount: 0 },
   })
 
   const assertExclusiveCurrent = (predicate, label) => {
@@ -1257,46 +1256,25 @@ test('bottom Tools & Management Domain Packs entry, reactive health dot, and mut
     assert.equal(activeRows.length, expectsRow ? 1 : 0, `expected ${expectsRow ? 1 : 0} active list rows for ${label}`)
   }
 
-  // 1. Domain Packs button sits inside <details data-td-tools> alongside host panels, with localized copy
+  // 1. Domain Packs button is retired; <details data-td-tools> renders native host panels cleanly
   const tools = findOne(s.tree(), n => 'data-td-tools' in n.props)
-  const domainPacksBtn = findOne(tools, n => 'data-td-tools-domain-packs' in n.props)
-  assert.ok(domainPacksBtn, '工具与管理 must include Domain Packs entry')
-  assert.match(textOf(domainPacksBtn), /领域包/)
-  assert.equal(findOne(domainPacksBtn, n => 'data-td-domain-packs-alert' in n.props), null, 'healthy packs must not show alert dot')
-
-  s.setLocale('en')
-  assert.match(textOf(findOne(s.tree(), n => 'data-td-tools-domain-packs' in n.props)), /Domain Packs/)
-  s.setLocale('zh')
+  assert.equal(findOne(tools, n => 'data-td-tools-domain-packs' in n.props), null, 'retired Domain Packs entry must be absent')
+  assert.ok(findOne(tools, n => n.props?.['data-td-host-panel'] === 'host-plugins'))
 
   // 2. Canvas mode: ONLY cv-1 is active; brand button never gets aria-current
   assertExclusiveCurrent(n => n.props?.['data-td-project'] === 'cv-1', 'canvas mode')
   assert.equal(findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props).props['aria-current'], undefined)
 
-  // 3. Reactive Domain Pack health indicator appears when degraded or missing datasets
-  s.setDomainPackHealth({ hasDegradedOrMissingDatasets: true, degradedCount: 1, missingDatasetCount: 2 })
-  await s.flush()
-  const alertDot = findOne(s.tree(), n => 'data-td-domain-packs-alert' in n.props)
-  assert.ok(alertDot, 'degraded/missing Domain Pack health must render status alert dot')
-  assert.match(alertDot.props['aria-label'] ?? '', /异常|降级|数据集/)
-  assert.ok(alertDot.props.title, 'status dot should include descriptive tooltip')
-
-  // 4. Switching to host 插件 clears canvas/session active highlights and shows single return bar without duplicate brand button
+  // 3. Switching to host 插件 clears canvas/session active highlights and shows single return bar without duplicate brand button
   findOne(s.tree(), n => n.props?.['data-td-host-panel'] === 'host-plugins').props.onClick()
   await s.flush()
   assertExclusiveCurrent(n => n.props?.['data-td-host-panel'] === 'host-plugins', 'host plugins panel')
   assert.ok(findOne(s.tree(), n => 'data-td-sidebar-return' in n.props), 'single return bar must appear in host panel')
   assert.equal(findOne(s.tree(), n => 'data-td-sidebar-brand-home' in n.props), null, 'expanded host panel must not duplicate brand return button')
 
-  // 5. Clicking 领域包 returns to native-workbench and opens desktop-domain-packs with exclusive active highlight
-  s.calls.length = 0
-  findOne(s.tree(), n => 'data-td-tools-domain-packs' in n.props).props.onClick()
+  // 4. Returning to native-workbench Session mode highlights ONLY active session; switching to host 自动化任务 immediately clears session active state
+  findOne(s.tree(), n => 'data-td-sidebar-return' in n.props).props.onClick()
   await s.flush()
-  assert.ok(s.calls.some(c => c.kind === 'selectPanel' && c.panelId === WORKBENCH_PANEL_ID))
-  assert.ok(s.calls.some(c => c.kind === 'openSettingsSection' && c.section === 'desktop-domain-packs'))
-  assertExclusiveCurrent(n => 'data-td-tools-domain-packs' in n.props, 'domain packs settings section')
-  assert.equal(findOne(s.tree(), n => 'data-td-sidebar-return' in n.props), null)
-
-  // 6. Session mode highlights ONLY active session; switching to host 自动化任务 immediately clears session active state
   s.setWorkbenchMode({ route: 'session', sessionId: 'sess-1', settingsCategory: null, settingsSection: null })
   await s.flush()
   assertExclusiveCurrent(n => n.props?.['data-td-session'] === 'sess-1', 'session mode')

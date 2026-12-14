@@ -36,7 +36,6 @@ import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
-  type PackStageActionEnvelope,
   type SelectedVariableRef,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
@@ -79,7 +78,6 @@ interface StageSurfaceContextValue {
   canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   selectedRows: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
-  packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   onFocusEntity?: (entity: FocusedEntityRef) => void;
   selectedVariable?: SelectedVariableRef | null;
@@ -524,16 +522,10 @@ function StageExtensionBlockRenderer({ block }: { block: ReportStageBlock }) {
 
   if (descriptor) {
     const Renderer = descriptor.component;
-    const basePayload = block.payload;
-    const enrichedPayload = ctx.packAction && basePayload && typeof basePayload === 'object' && !Array.isArray(basePayload)
-      ? { ...(basePayload as Record<string, unknown>), stageAction: ctx.packAction }
-      : (basePayload ?? (ctx.packAction ? { stageAction: ctx.packAction } : undefined));
-
     return (
       <div
         className="wb-report-extension-block"
         data-report-extension-type={extType}
-        data-report-extension-stage-action={ctx.packAction?.action ?? ''}
       >
         <Renderer
           id={block.id}
@@ -541,7 +533,7 @@ function StageExtensionBlockRenderer({ block }: { block: ReportStageBlock }) {
           title={block.title}
           markdown={block.markdown}
           source={block.source}
-          payload={enrichedPayload}
+          payload={block.payload}
           readOnly
         />
       </div>
@@ -748,7 +740,6 @@ export function ReportStageBlocksSurface({
   workspaceId = null,
   selectedRows = [],
   onToggleRow,
-  packAction = null,
   focusedEntity = null,
   onFocusEntity,
   selectedVariable = null,
@@ -769,7 +760,6 @@ export function ReportStageBlocksSurface({
   workspaceId?: string | null;
   selectedRows?: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
-  packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   onFocusEntity?: (entity: FocusedEntityRef) => void;
   selectedVariable?: SelectedVariableRef | null;
@@ -839,7 +829,6 @@ export function ReportStageBlocksSurface({
       canDispatchIntent: canDispatchStageIntent,
       selectedRows,
       onToggleRow,
-      packAction,
       focusedEntity,
       onFocusEntity,
       selectedVariable,
@@ -860,7 +849,6 @@ export function ReportStageBlocksSurface({
       canDispatchStageIntent,
       selectedRows,
       onToggleRow,
-      packAction,
       focusedEntity,
       onFocusEntity,
       selectedVariable,
@@ -935,7 +923,6 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
   if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';
   if (card.kind === 'db_probe') return isEn ? 'Read-only Schema' : '库表只读概览';
   if (card.source === 'workspace_local') return isEn ? 'Local Preset · Read-only' : '本地预设 · 只读';
-  if (card.packId) return isEn ? `Preset · ${card.packId}` : `预设报表 · ${card.packId}`;
   return isEn ? 'Preset Report' : '预设报表';
 }
 
@@ -949,7 +936,6 @@ export interface ReportStageCardProps {
   error?: string | null;
   activeFilters?: Record<string, unknown>;
   sharedFilters?: Record<string, ReportFilterValue>;
-  packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   selectedVariable?: SelectedVariableRef | null;
   excludeSemanticMissing?: boolean;
@@ -996,7 +982,6 @@ export function ReportStageCard({
   error = null,
   activeFilters,
   sharedFilters,
-  packAction = null,
   focusedEntity = null,
   selectedVariable = null,
   excludeSemanticMissing,
@@ -1026,11 +1011,6 @@ export function ReportStageCard({
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const resolvedSpan = resolveCardSpan(card);
   const isCompactSpan = resolvedSpan === 'compact';
-  const missingDatasetSlots = Array.isArray(card.provenance?.missingDatasetRequirements)
-    ? (card.provenance.missingDatasetRequirements as unknown[]).filter(
-        (slot): slot is string => typeof slot === 'string' && slot.trim().length > 0,
-      )
-    : [];
   const blocks = useMemo(() => resolveCardBlocks(card), [card]);
   const hasContent = blocks.length > 0 || isolated;
   const resolvedCardEntityKey = card.subscribesTo?.focusEntityKey ?? entityKeyHint ?? null;
@@ -1053,12 +1033,10 @@ export function ReportStageCard({
       compact: true,
       presentationMode,
       workspaceId,
-      packId: card.packId,
       isolatedPanelUrl: card.isolatedPanelUrl,
     }),
     [
       card.id,
-      card.packId,
       card.isolatedPanelUrl,
       resolvedCardActiveFilters,
       resolvedCardSharedFilters,
@@ -1136,26 +1114,15 @@ export function ReportStageCard({
             <div className="wb-report-degraded-title">
               <Icon name="alert" size={13} />
               <span>
-                {missingDatasetSlots.length > 0
-                  ? (isEn ? 'Dataset binding required' : '需先绑定领域数据集')
-                  : card.status === 'error'
-                    ? (isEn ? 'Report validation failed' : '报表校验或查询异常')
-                    : (isEn ? 'Report temporarily degraded' : '当前报表已降级（不影响会话继续）')}
+                {card.status === 'error'
+                  ? (isEn ? 'Report validation failed' : '报表校验或查询异常')
+                  : (isEn ? 'Report temporarily degraded' : '当前报表已降级（不影响会话继续）')}
               </span>
             </div>
             <p className="wb-report-degraded-reason">
-              {card.statusReason || error || (isEn ? 'Read-only data source unavailable.' : '只读数据源或扩展服务暂不可用。')}
+              {card.statusReason || error || (isEn ? 'Read-only data source unavailable.' : '只读数据源暂不可用。')}
             </p>
-            {missingDatasetSlots.length > 0 ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                data-report-card-bind-dataset={card.id}
-                onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
-              >
-                {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
-              </button>
-            ) : queryable ? (
+            {queryable ? (
               <button
                 type="button"
                 className="wb-toolbar-btn"
@@ -1172,7 +1139,6 @@ export function ReportStageCard({
             title={card.title}
             url={card.isolatedPanelUrl}
             payload={isolatedPanelPayload}
-            stageAction={packAction}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact
             presentationMode={presentationMode}
@@ -1185,7 +1151,6 @@ export function ReportStageCard({
             locale={locale}
             readOnly={presentationMode}
             workspaceId={workspaceId}
-            packAction={packAction}
             focusedEntity={focusedEntity}
             onFocusEntity={onFocusEntity}
             selectedVariable={selectedVariable}

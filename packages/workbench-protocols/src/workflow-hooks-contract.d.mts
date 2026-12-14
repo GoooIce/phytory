@@ -3,36 +3,34 @@ import type { DiagnosticReproKind } from './phytory-diagnostics-contract.mjs'
 import type { Brake1CheckStatus } from './phytory-execution-contract.mjs'
 
 export const WORKFLOW_HOOK_SLOTS: readonly ['triageMatchers', 'brake1Validators', 'diagnosticProbes']
-export const BRAKE1_VALIDATOR_MODES: readonly ['declarative-check', 'command', 'sidecar']
+export const BRAKE1_VALIDATOR_MODES: readonly ['declarative-check', 'command']
 
-export interface DomainTriageMatcherHook {
+export interface WorkflowTriageMatcherHook {
   id: string
-  packId: string
+  sourceId: string
   category: TriageCategory
   keywords: string[]
   hint?: string
   label?: string
 }
 
-export interface DomainBrake1ValidatorHook {
+export interface WorkflowBrake1ValidatorHook {
   id: string
-  packId: string
+  sourceId: string
   name: string
-  mode: 'declarative-check' | 'command' | 'sidecar'
+  mode: 'declarative-check' | 'command'
   kind?: 'file-no-pattern' | 'file-non-empty'
   targets?: string[]
   pattern?: string
   command?: string
   args?: string[]
-  endpoint?: string
-  method?: 'GET' | 'POST'
   timeoutMs?: number
   readOnly: true
 }
 
-export interface DomainDiagnosticProbeHook {
+export interface WorkflowDiagnosticProbeHook {
   id: string
-  packId: string
+  sourceId: string
   title: string
   phase: 1 | 4
   kind?: DiagnosticReproKind
@@ -43,9 +41,9 @@ export interface DomainDiagnosticProbeHook {
 }
 
 export interface ValidatedWorkflowHooks {
-  triageMatchers: DomainTriageMatcherHook[]
-  brake1Validators: DomainBrake1ValidatorHook[]
-  diagnosticProbes: DomainDiagnosticProbeHook[]
+  triageMatchers: WorkflowTriageMatcherHook[]
+  brake1Validators: WorkflowBrake1ValidatorHook[]
+  diagnosticProbes: WorkflowDiagnosticProbeHook[]
 }
 
 export interface NormalizedBrake1ValidatorOutput {
@@ -61,7 +59,7 @@ export interface NormalizedBrake1ValidatorOutput {
 
 export function validateWorkflowHooks(
   rawHooks: unknown,
-  options?: { packId?: string; hasSidecar?: boolean; requireDeclaredSidecar?: boolean },
+  options?: { sourceId?: string },
 ): { ok: true; hooks: ValidatedWorkflowHooks } | { ok: false; error: string }
 
 export function detectForbiddenLedgerOrTruthWriteAttempt(input?: {

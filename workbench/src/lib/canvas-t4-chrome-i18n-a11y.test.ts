@@ -978,7 +978,6 @@ test('F10 EN regression: slash skills, mention autocomplete, TurnProvenancePanel
     onSelectSkill: () => {},
     onToggleGlobal: () => {},
     onRetryLoad: () => {},
-    onOpenDatasetSettings: () => {},
   }));
   assert.match(enSlashHtml, /Methodology skills \(1\)/);
   assert.match(enSlashHtml, /Research skills \(2\)/);

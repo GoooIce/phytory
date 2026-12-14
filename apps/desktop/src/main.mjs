@@ -2,7 +2,7 @@
  * First-party Phytory Electron 44 desktop shell (ADR 0039 / ADR 0040).
  * Thin GUI & security boundary adapter: single-instance lock, BrowserWindow/Tray/Menu/dialogs,
  * IPC sender origin checks, and loopback WebSocket cookie injection — delegating headless
- * engine lifecycle, vault, recovery, protocol proxy, and domain packs to DesktopEngineSession.
+ * engine lifecycle, vault, recovery, and protocol proxy to DesktopEngineSession.
  */
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
@@ -81,7 +81,6 @@ export function isAllowedAppOriginSender(event, mainWindow) {
 }
 
 export function startDesktopApp({
-  domainPackController = null,
   electron = require('electron'),
   argv = process.argv,
   env = process.env,
@@ -132,15 +131,6 @@ export function startDesktopApp({
   let quitting = false;
   let skipQuitConfirmation = false;
 
-  function pushDomainPacksStatusChanged(payload = {}) {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    try {
-      mainWindow.webContents.send(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED, payload);
-    } catch {
-      /* ignore destroyed webContents */
-    }
-  }
-
   const engine = createDesktopEngineSession({
     argv,
     env,
@@ -154,12 +144,10 @@ export function startDesktopApp({
     desktopSrcDir: __dirname,
     shellDir: join(APP_ROOT, 'shell'),
     cryptoAdapter: safeStorage,
-    domainPackController,
     ...(hostSupervisorFactory ? { hostSupervisorFactory } : {}),
     ...(createHostSupervisor ? { createHostSupervisor } : {}),
     ...(createCredentialVault ? { createCredentialVault } : {}),
     fetchFn,
-    onDomainPacksStatusChanged: pushDomainPacksStatusChanged,
   });
 
   const { dirs } = engine;
@@ -303,59 +291,6 @@ export function startDesktopApp({
       isAllowedSender: (event) => isAllowedOriginSender(event, mainWindow),
       getCredentialVault: engine.getCredentialVault,
       openExternalUrl: (url) => shell.openExternal(url),
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE, async (event) => {
-      assertTrustedSender(event);
-      return menuShell.restartBackendEngine();
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST, async (event, arg) => {
-      assertTrustedSender(event);
-      return engine.listDomainPacks(arg);
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_ENABLED, async (event, arg) => {
-      assertTrustedSender(event);
-      return engine.setDomainPackEnabled(arg);
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, async (event, arg) => {
-      assertTrustedSender(event);
-      return engine.setDomainPackMcpServerState(arg);
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_IMPORT, async (event, arg) => {
-      assertTrustedSender(event);
-      let archivePath = arg?.archivePath;
-      if (!archivePath) {
-        const picked = await dialog.showOpenDialog(mainWindow ?? undefined, {
-          title: '选择领域包归档 (.phytorypack)',
-          properties: ['openFile'],
-          filters: [{ name: 'Phytory Domain Pack', extensions: ['phytorypack', 'zip'] }],
-        });
-        if (picked.canceled || !picked.filePaths[0]) return { ok: false, canceled: true };
-        archivePath = picked.filePaths[0];
-      }
-      return engine.importDomainPack({ ...arg, archivePath });
-    });
-
-    ipcMain.handle(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, async (event, arg) => {
-      assertTrustedSender(event);
-      let directoryPath = arg?.directoryPath;
-      // Explicit `null` unbinds without opening a directory picker (ADR-0017)
-      if (directoryPath === null) {
-        return engine.bindDomainPackDataset({ ...arg, directoryPath: null });
-      }
-      if (directoryPath === undefined || directoryPath === '') {
-        const picked = await dialog.showOpenDialog(mainWindow ?? undefined, {
-          title: '选择只读科研数据集目录',
-          properties: ['openDirectory'],
-        });
-        if (picked.canceled || !picked.filePaths[0]) return { ok: false, canceled: true };
-        directoryPath = picked.filePaths[0];
-      }
-      return engine.bindDomainPackDataset({ ...arg, directoryPath });
     });
   }
 

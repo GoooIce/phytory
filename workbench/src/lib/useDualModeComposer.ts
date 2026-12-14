@@ -14,7 +14,6 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import type {
   CanvasMentionCandidate,
   MentionAutocompleteOption,
@@ -31,7 +30,6 @@ import {
   type ComposerLookupAdapter,
 } from './composer-interaction-engine.ts';
 import type { WorkbenchLocale } from './settings.ts';
-import type { DomainModeSummary } from './domain-extensions.ts';
 import type { DshSkillOption, WorkspaceTreeEntry } from './host-bridge.ts';
 
 export interface UseDualModeComposerOptions {
@@ -43,12 +41,9 @@ export interface UseDualModeComposerOptions {
   workspaceId?: string | null;
   sessionId?: string | null;
   activePreset: string;
-  domainModes: readonly DomainModeSummary[];
   domainExtensionsVersion?: unknown;
   getExtraMentionItems?: (query: string) => readonly CanvasMentionCandidate[];
   buildWorkspaceMentions?: (entries: readonly WorkspaceTreeEntry[]) => WorkspaceMentionCandidate[];
-  controlledPendingQuickTaskId?: string | null;
-  onPendingQuickTaskIdChange?: (nextId: string | null) => void;
   onSelectMentionOption?: (option: MentionAutocompleteOption) => void;
   focusPreventScroll?: boolean;
   includeCatalogDefaults?: boolean;
@@ -87,17 +82,12 @@ export interface DualModeComposerHandle {
   toggleGlobalSkills(): void;
   retryLoadSkills(): void;
   insertTriggerChar(char: '/' | '@'): void;
-  pickQuickTask(task: DomainQuickTaskDef): void;
-  setPendingQuickTaskId(nextId: string | null): void;
   resolveWorkspaceCwd(workspaceIdOverride?: string | null): string | null;
   validateSlashInvocation(draftTextOverride?: string): string | null;
-  resolveQuickTaskForSubmit(draftTextOverride?: string): string | null;
   recoverAfterError(input: {
     currentDraft: string;
     restoreDraftOnError: string;
-    submittedQuickTaskId: string | null;
-    currentPendingQuickTaskId?: string | null;
-  }): { readonly draft: string; readonly pendingQuickTaskId: string | null };
+  }): { readonly draft: string };
   resetTransientAfterSubmit(): void;
 }
 
@@ -113,12 +103,9 @@ export function useDualModeComposer(
     workspaceId,
     sessionId,
     activePreset,
-    domainModes,
     domainExtensionsVersion,
     getExtraMentionItems,
     buildWorkspaceMentions,
-    controlledPendingQuickTaskId,
-    onPendingQuickTaskIdChange,
     onSelectMentionOption,
     focusPreventScroll = true,
     includeCatalogDefaults = true,
@@ -139,12 +126,9 @@ export function useDualModeComposer(
       workspaceId,
       sessionId,
       activePreset,
-      domainModes,
       domainExtensionsVersion,
       getExtraMentionItems,
       buildWorkspaceMentions,
-      controlledPendingQuickTaskId,
-      onPendingQuickTaskIdChange,
       includeCatalogDefaults,
       locale,
     }),
@@ -155,12 +139,9 @@ export function useDualModeComposer(
       workspaceId,
       sessionId,
       activePreset,
-      domainModes,
       domainExtensionsVersion,
       getExtraMentionItems,
       buildWorkspaceMentions,
-      controlledPendingQuickTaskId,
-      onPendingQuickTaskIdChange,
       includeCatalogDefaults,
       locale,
     ],
@@ -276,19 +257,6 @@ export function useDualModeComposer(
     restoreFocusAndCaret(applied.nextCursor);
   }, [engine, currentContext.locked, syncEngineInputs, textareaRef, onDraftTextChange, restoreFocusAndCaret]);
 
-  const pickQuickTask = useCallback((task: DomainQuickTaskDef) => {
-    if (currentContext.locked) return;
-    syncEngineInputs();
-    const applied = engine.selectQuickTask(task);
-    onDraftTextChange(applied.nextText);
-    restoreFocusAndCaret(applied.nextCursor);
-  }, [engine, currentContext.locked, syncEngineInputs, onDraftTextChange, restoreFocusAndCaret]);
-
-  const setPendingQuickTaskId = useCallback((nextId: string | null) => {
-    syncEngineInputs();
-    engine.setPendingQuickTaskId(nextId);
-  }, [engine, syncEngineInputs]);
-
   const resolveWorkspaceCwd = useCallback((workspaceIdOverride?: string | null) => {
     syncEngineInputs();
     return engine.resolveWorkspaceCwd(workspaceIdOverride);
@@ -299,16 +267,9 @@ export function useDualModeComposer(
     return engine.validateSlashInvocation(draftTextOverride);
   }, [engine, syncEngineInputs]);
 
-  const resolveQuickTaskForSubmit = useCallback((draftTextOverride?: string) => {
-    syncEngineInputs();
-    return engine.resolveQuickTaskForSubmit(draftTextOverride);
-  }, [engine, syncEngineInputs]);
-
   const recoverAfterError = useCallback((input: {
     currentDraft: string;
     restoreDraftOnError: string;
-    submittedQuickTaskId: string | null;
-    currentPendingQuickTaskId?: string | null;
   }) => {
     // Do NOT call syncEngineInputs() here: post-await error recovery runs from a send-time closure,
     // while `engine` already holds the latest committed context synced by useEffect.
@@ -391,11 +352,8 @@ export function useDualModeComposer(
     toggleGlobalSkills,
     retryLoadSkills,
     insertTriggerChar,
-    pickQuickTask,
-    setPendingQuickTaskId,
     resolveWorkspaceCwd,
     validateSlashInvocation,
-    resolveQuickTaskForSubmit,
     recoverAfterError,
     resetTransientAfterSubmit,
   };

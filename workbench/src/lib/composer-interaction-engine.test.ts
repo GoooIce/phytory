@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { dirname } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import {
   COMPOSER_MENTION_DEBOUNCE_MS,
   computeComposerAriaProps,
@@ -14,7 +13,6 @@ import {
   type ComposerLookupAdapter,
   type ComposerTimerScheduler,
 } from './composer-interaction-engine.ts';
-import type { DomainModeSummary } from './domain-extensions.ts';
 import type { DshSkillOption, WorkspaceSearchResult, WorkspaceTreeEntry } from './host-bridge.ts';
 import {
   createInMemoryHostEnvironmentPort,
@@ -113,71 +111,6 @@ function makeKeyEvent(
   return evt;
 }
 
-const SAMPLE_QUICK_TASKS: DomainQuickTaskDef[] = [
-  {
-    id: 'qt-qc-baseline',
-    group: 'qc',
-    groupLabel: '质量核查',
-    title: '实验批次基线质控',
-    displayPrompt: '请核查批次基线异常样本',
-    inputMode: 'data',
-  },
-  {
-    id: 'qt-summary-brief',
-    group: 'summary',
-    groupLabel: '汇总核查',
-    title: '实验记录摘要',
-    displayPrompt: '请整理实验记录摘要',
-    inputMode: 'data',
-  },
-];
-
-const SAMPLE_DOMAIN_MODES: DomainModeSummary[] = [
-  {
-    packId: 'neutral-lab-pack',
-    presetId: 'neutral-lab-mode',
-    name: '中性实验模式',
-    description: '领域模式测试',
-    basePreset: 'standard',
-    skillMounting: 'dynamic',
-    quickTasks: SAMPLE_QUICK_TASKS,
-    capabilities: {
-      subdomainCount: 2,
-      dynamicSkillCount: 4,
-      totalSkillCount: 4,
-      quickTaskCount: 2,
-      readOnlyToolCount: 1,
-      subdomains: [],
-    },
-  },
-  {
-    packId: 'other-pack',
-    presetId: 'other-domain-mode',
-    name: '其他领域模式',
-    description: '第二领域模式',
-    basePreset: 'standard',
-    skillMounting: 'dynamic',
-    quickTasks: [
-      {
-        id: 'qt-other-only',
-        group: 'other',
-        groupLabel: '其他',
-        title: '其他任务',
-        displayPrompt: '请执行其他领域任务',
-        inputMode: 'data',
-      },
-    ],
-    capabilities: {
-      subdomainCount: 1,
-      dynamicSkillCount: 1,
-      totalSkillCount: 1,
-      quickTaskCount: 1,
-      readOnlyToolCount: 0,
-      subdomains: [],
-    },
-  },
-];
-
 async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
@@ -198,13 +131,11 @@ test('slash skills: 3-group layout, collapsible global, no 12-item truncation, u
   manySkills.push(
     {
       name: 'dataset-bound-audit',
-      description: 'Needs dataset binding',
+      description: 'Disabled audit skill',
       role: 'research-action',
       invocationPolicy: 'user-only',
-      source: 'domain-pack:neutral-lab-pack',
-      datasetReady: false,
+      source: 'project-dsh',
       disabled: true,
-      missingDatasetSlots: ['ref-index'],
     },
     {
       name: 'global-formatter',
@@ -234,8 +165,7 @@ test('slash skills: 3-group layout, collapsible global, no 12-item truncation, u
     draftText: '',
     locked: false,
     workspaceId: 'ws-1',
-    activePreset: 'neutral-lab-mode',
-    domainModes: SAMPLE_DOMAIN_MODES,
+    activePreset: 'standard',
     domainExtensionsVersion: 1,
     includeCatalogDefaults: false,
   };
@@ -383,7 +313,6 @@ test('@ workspace files: 90ms debounce (0ms empty), monotonic request sequence d
     locked: false,
     workspaceId: 'ws-files',
     activePreset: 'standard',
-    domainModes: [],
     getExtraMentionItems: (q) => (
       !q || 'protocol.pdf'.includes(q)
         ? [{
@@ -531,7 +460,6 @@ test('IME composition guard, Escape stopPropagation, Tab guard, synchronous clam
     locked: false,
     workspaceId: null,
     activePreset: 'standard',
-    domainModes: [],
     includeCatalogDefaults: false,
   };
   const engine = createComposerInteractionEngine({ initialContext: ctx, lookup });
@@ -611,101 +539,38 @@ test('IME composition guard, Escape stopPropagation, Tab guard, synchronous clam
   engine.dispose();
 });
 
-test('Domain Quick Task lifecycle (internal + controlled): selection, submit resolution, slash clear, error recovery, and preset switch clear', () => {
+test('recoverAfterError restores submitted draft when currentDraft is empty and preserves user typing when non-empty', () => {
   const lookup: ComposerLookupAdapter = {
-    resolveWorkspaceCwd: () => '/tmp/ws-qt',
-    peekSkills: () => ({
-      skills: [{ name: 'lit-review', description: 'Lit review', role: 'methodology', source: 'project-dsh' }],
-      workspaceSignals: [],
-      status: 'ok',
-    }),
+    resolveWorkspaceCwd: () => '/tmp/ws-err',
     loadSkills: async () => ({ skills: [], workspaceSignals: [], status: 'ok' }),
     searchWorkspaceFiles: async () => ({ ok: true, workspaceId: 'ws', query: '', items: [], truncated: false }),
   };
 
-  // 1. Uncontrolled mode (Session): quick task selection, submit resolution, slash pick clear, error recovery, preset switch clear
-  let sessionCtx: ComposerContextInput = {
-    draftText: '',
-    locked: false,
-    workspaceId: 'ws-qt',
-    activePreset: 'neutral-lab-mode',
-    domainModes: SAMPLE_DOMAIN_MODES,
-  };
-  const sessionEngine = createComposerInteractionEngine({ initialContext: sessionCtx, lookup });
-  assert.equal(sessionEngine.getSnapshot().activeDomainMode?.presetId, 'neutral-lab-mode');
-  assert.equal(sessionEngine.getSnapshot().activeQuickTasks.length, 2);
+  const engine = createComposerInteractionEngine({
+    initialContext: {
+      draftText: '',
+      locked: false,
+      workspaceId: 'ws-err',
+      activePreset: 'standard',
+    },
+    lookup,
+  });
+  assert.equal('manualRedactionGate' in engine.getSnapshot(), false);
+  assert.equal('effectiveRedactionGate' in engine.getSnapshot(), false);
 
-  // Pick quick task -> inserts displayPrompt and tracks pendingQuickTaskId without any redaction gate state
-  const picked = sessionEngine.selectQuickTask(SAMPLE_QUICK_TASKS[1]!);
-  assert.equal(picked.nextText, '请整理实验记录摘要');
-  assert.equal(picked.nextCursor, '请整理实验记录摘要'.length);
-  sessionCtx = { ...sessionCtx, draftText: picked.nextText };
-  sessionEngine.setContextInputs(sessionCtx);
-  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, 'qt-summary-brief');
-  assert.equal(sessionEngine.resolveQuickTaskForSubmit(), 'qt-summary-brief');
-  assert.equal('manualRedactionGate' in sessionEngine.getSnapshot(), false);
-  assert.equal('effectiveRedactionGate' in sessionEngine.getSnapshot(), false);
-
-  // Typing `/` clears pendingQuickTaskId
-  sessionCtx = { ...sessionCtx, draftText: '/lit' };
-  sessionEngine.handleInputChange('/lit', 4);
-  sessionEngine.setContextInputs(sessionCtx);
-  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, null);
-
-  // Error recovery restores draft and pendingQuickTaskId when user has not typed a new draft
-  const recovered = sessionEngine.recoverAfterError({
+  const recoveredEmpty = engine.recoverAfterError({
     currentDraft: '',
     restoreDraftOnError: '请整理实验记录摘要：姓名：张明',
-    currentPendingQuickTaskId: null,
-    submittedQuickTaskId: 'qt-summary-brief',
   });
-  assert.equal(recovered.draft, '请整理实验记录摘要：姓名：张明');
-  assert.equal(recovered.pendingQuickTaskId, 'qt-summary-brief');
-  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, 'qt-summary-brief');
+  assert.equal(recoveredEmpty.draft, '请整理实验记录摘要：姓名：张明');
 
-  // Switching to another domain pack or builtin auto-clears pendingQuickTaskId
-  sessionCtx = { ...sessionCtx, activePreset: 'other-domain-mode' };
-  sessionEngine.syncContext(sessionCtx);
-  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, null);
+  const preservedTyped = engine.recoverAfterError({
+    currentDraft: '用户已继续输入新草稿',
+    restoreDraftOnError: '旧提交文本',
+  });
+  assert.equal(preservedTyped.draft, '用户已继续输入新草稿');
 
-  sessionEngine.selectQuickTask(SAMPLE_DOMAIN_MODES[1]!.quickTasks[0]!);
-  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, 'qt-other-only');
-  sessionCtx = { ...sessionCtx, activePreset: 'standard' };
-  sessionEngine.syncContext(sessionCtx);
-  assert.equal(sessionEngine.getSnapshot().pendingQuickTaskId, null);
-  sessionEngine.dispose();
-
-  // 2. Controlled mode (Canvas external store adapter)
-  let externalQuickTaskId: string | null = null;
-  const externalChanges: Array<string | null> = [];
-  let canvasCtx: ComposerContextInput = {
-    draftText: '',
-    locked: false,
-    workspaceId: 'ws-qt',
-    activePreset: 'neutral-lab-mode',
-    domainModes: SAMPLE_DOMAIN_MODES,
-    controlledPendingQuickTaskId: externalQuickTaskId,
-    onPendingQuickTaskIdChange: (nextId) => {
-      externalQuickTaskId = nextId;
-      externalChanges.push(nextId);
-    },
-  };
-  const canvasEngine = createComposerInteractionEngine({ initialContext: canvasCtx, lookup });
-  canvasEngine.selectQuickTask(SAMPLE_QUICK_TASKS[0]!);
-  assert.equal(externalQuickTaskId, 'qt-qc-baseline');
-  canvasCtx = {
-    ...canvasCtx,
-    draftText: SAMPLE_QUICK_TASKS[0]!.displayPrompt,
-    controlledPendingQuickTaskId: externalQuickTaskId,
-  };
-  canvasEngine.syncContext(canvasCtx);
-  assert.equal(canvasEngine.getSnapshot().pendingQuickTaskId, 'qt-qc-baseline');
-
-  // Clearing text reconciles controlled pendingQuickTaskId -> null
-  canvasEngine.handleInputChange('', 0);
-  assert.equal(externalQuickTaskId, null);
-  assert.deepEqual(externalChanges, ['qt-qc-baseline', null]);
-  canvasEngine.dispose();
+  engine.dispose();
 });
 
 test('session-draft-store scopes drafts per (workspaceId, sessionId) and resets cleanly', () => {
@@ -964,7 +829,6 @@ test('global skill group collapses cleanly on non-empty query and resets overrid
     locked: false,
     workspaceId: 'ws-1',
     activePreset: 'standard',
-    domainModes: SAMPLE_DOMAIN_MODES,
     includeCatalogDefaults: false,
   };
   const engine = createComposerInteractionEngine({
@@ -1009,7 +873,6 @@ test('workspace switch A->B clears stale mention entries and knownWorkspacePaths
     locked: false,
     workspaceId: 'ws-a',
     activePreset: 'standard',
-    domainModes: SAMPLE_DOMAIN_MODES,
   };
   const engine = createComposerInteractionEngine({
     initialContext: ctx,
@@ -1067,7 +930,6 @@ test('pauseEffects preserves subscribers and allows React 19 StrictMode remount 
     locked: false,
     workspaceId: 'ws-1',
     activePreset: 'standard',
-    domainModes: SAMPLE_DOMAIN_MODES,
   };
   const engine = createComposerInteractionEngine({
     initialContext: ctx,

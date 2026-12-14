@@ -44,14 +44,13 @@ const PANEL_CARD: ReportStageCard = {
   id: 'mini-topology',
   kind: 'preset',
   title: '关联拓扑微面板',
-  badge: 'metrics-pack',
-  source: 'domain_pack',
-  packId: 'metrics-pack',
+  badge: '隔离微面板',
+  source: 'workspace_local',
   stageViewId: 'linked-view',
   status: 'ready',
   pinned: false,
   stale: false,
-  isolatedPanelUrl: '/domain-packs/metrics-pack/topology.html',
+  isolatedPanelUrl: '/workspace-assets/ws-panel/panels/topology.html',
   provenance: { mode: 'isolated-panel' },
 };
 

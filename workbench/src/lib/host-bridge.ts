@@ -13,7 +13,6 @@ import {
   DYNAMIC_SKILL_AUDIT_PATH,
   DYNAMIC_SKILL_MOUNT_PATH,
   DYNAMIC_SKILL_TOTAL_TIMEOUT_MS,
-  isBuiltinGeneralPreset,
   isValidDynamicSkillDriver,
   isValidDynamicSkillMountPhase,
   isValidDynamicSkillRouteKind,
@@ -83,9 +82,6 @@ export interface DshPresetOption {
   name: string;
   description?: string;
   isDefault?: boolean;
-  basePreset?: 'standard' | 'ptc';
-  skillMounting?: 'dynamic' | 'static';
-  packId?: string;
 }
 export interface DshSkillOption {
   name: string;
@@ -99,12 +95,8 @@ export interface DshSkillOption {
   titleZh?: string;
   workItemTargetKind?: string | null;
   requiresWorkspaceSignals?: readonly string[];
-  requiredDatasetSlots?: readonly string[];
-  datasetReady?: boolean;
   disabled?: boolean;
-  missingDatasetSlots?: readonly string[];
   guidanceRoute?: string;
-  domainPackId?: string;
   presetId?: string;
   skillMounting?: 'dynamic' | 'static' | string;
   group?: string;
@@ -1848,7 +1840,6 @@ export interface DynamicSkillMountRequest {
   prompt: string;
   sessionId?: string;
   turnKey?: string;
-  quickTaskId?: string | null;
   workspaceId?: string;
   workspaceSignals?: readonly string[];
   signal?: AbortSignal;
@@ -1863,33 +1854,24 @@ export interface DynamicSkillMountClientDeps {
 function normalizeMountedSkillSummary(raw: unknown): MountedSkillSummary | null {
   const rec = asRecord(raw);
   const id = asText(rec?.id)?.trim();
-  const packId = asText(rec?.packId)?.trim();
-  if (!id || !packId) return null;
+  if (!id) return null;
   const subdomain = typeof rec?.subdomain === 'string' ? rec.subdomain.trim() : '';
+  const source = asText(rec?.source)?.trim() || undefined;
   const summary = typeof rec?.summary === 'string' ? rec.summary.trim() : '';
   const group = asText(rec?.group)?.trim() || undefined;
   const titleZh = asText(rec?.titleZh)?.trim() || undefined;
   return {
     id,
     subdomain,
-    packId,
+    ...(source ? { source } : {}),
     summary,
     ...(group ? { group } : {}),
     ...(titleZh ? { titleZh } : {}),
   };
 }
 
-function normalizeStringList(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const list = raw
-    .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-    .map((item) => item.trim());
-  return list.length > 0 ? list : undefined;
-}
-
 /**
- * Request per-turn Domain Mode dynamic skill mounting from the host (`POST /thoughtdag/api/domain-skills/mount`).
- * Builtin general presets return immediately in 0ms with zero network requests.
+ * Request per-turn host Dual-Driver Dynamic Skill Mounting (`POST /thoughtdag/api/domain-skills/mount`).
  * Strictly fail-open on any network, timeout, HTTP, or payload error so message submission is never blocked.
  */
 export async function mountDynamicDomainSkills(
@@ -1900,23 +1882,7 @@ export async function mountDynamicDomainSkills(
   const agentPreset = typeof request.agentPreset === 'string' && request.agentPreset.trim()
     ? request.agentPreset.trim()
     : 'standard';
-  const quickTaskId = typeof request.quickTaskId === 'string' && request.quickTaskId.trim()
-    ? request.quickTaskId.trim()
-    : undefined;
-  const fallbackRouteKind: DynamicSkillRouteKind = quickTaskId ? 'quick_task_narrow' : 'two_stage';
-
-  if (isBuiltinGeneralPreset(agentPreset)) {
-    return {
-      ok: true,
-      phase: 'idle',
-      routeKind: 'none',
-      agentPreset,
-      mountedSkills: [],
-      decisionDurationMs: 0,
-      reasonCode: 'builtin_preset',
-      driver: 'local',
-    };
-  }
+  const fallbackRouteKind: DynamicSkillRouteKind = 'two_stage';
 
   const fetchFn = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
   if (typeof fetchFn !== 'function') {
@@ -1929,7 +1895,6 @@ export async function mountDynamicDomainSkills(
       decisionDurationMs: 0,
       reasonCode: 'host_unavailable',
       driver: 'fallback',
-      ...(quickTaskId ? { quickTaskId } : {}),
     };
   }
 
@@ -1950,7 +1915,6 @@ export async function mountDynamicDomainSkills(
         prompt: typeof request.prompt === 'string' ? request.prompt : '',
         ...(request.sessionId ? { sessionId: request.sessionId } : {}),
         ...(request.turnKey ? { turnKey: request.turnKey } : {}),
-        ...(quickTaskId ? { quickTaskId } : {}),
         ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}),
         ...(Array.isArray(request.workspaceSignals) ? { workspaceSignals: [...request.workspaceSignals] } : {}),
       }),
@@ -1969,7 +1933,6 @@ export async function mountDynamicDomainSkills(
         decisionDurationMs: Math.max(0, Date.now() - startedAt),
         reasonCode: response.ok ? 'invalid_payload' : `host_http_${response.status}`,
         driver: 'fallback',
-        ...(quickTaskId ? { quickTaskId } : {}),
       };
     }
 
@@ -1981,12 +1944,9 @@ export async function mountDynamicDomainSkills(
         .map(normalizeMountedSkillSummary)
         .filter((item): item is MountedSkillSummary => item !== null)
       : [];
-    const deliverables = normalizeStringList(rec.deliverables);
-    const stopConditions = normalizeStringList(rec.stopConditions);
     const decisionDurationMs = asNumber(rec.decisionDurationMs) ?? Math.max(0, Date.now() - startedAt);
     const reasonCode = asText(rec.reasonCode)?.trim() || 'unknown';
     const injectionToken = asText(rec.injectionToken)?.trim() || undefined;
-    const resolvedQuickTaskId = asText(rec.quickTaskId)?.trim() || quickTaskId;
 
     return {
       ok: true,
@@ -1994,13 +1954,10 @@ export async function mountDynamicDomainSkills(
       routeKind,
       agentPreset: asText(rec.agentPreset)?.trim() || agentPreset,
       mountedSkills,
-      ...(deliverables ? { deliverables } : {}),
-      ...(stopConditions ? { stopConditions } : {}),
       decisionDurationMs: Math.max(0, Math.floor(decisionDurationMs)),
       reasonCode,
       driver,
       ...(injectionToken ? { injectionToken } : {}),
-      ...(resolvedQuickTaskId ? { quickTaskId: resolvedQuickTaskId } : {}),
     };
   } catch (error) {
     const isAbort = error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
@@ -2013,7 +1970,6 @@ export async function mountDynamicDomainSkills(
       decisionDurationMs: Math.max(0, Date.now() - startedAt),
       reasonCode: isAbort ? 'timeout' : 'host_unreachable',
       driver: 'fallback',
-      ...(quickTaskId ? { quickTaskId } : {}),
     };
   }
 }

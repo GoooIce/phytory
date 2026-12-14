@@ -6,7 +6,6 @@ import {
   buildRetroApplyPayload,
   computeRetroSelectionSummary,
   detectDirectRetroCommand,
-  fetchDiagnosticProbesApi,
   runPhytoryRetroApi,
   upsertRetroCanvasNode,
 } from './phytory-retro-client.ts';
@@ -105,8 +104,7 @@ test('upsertRetroCanvasNode projects a non-blocking Retro Proposal card onto can
   assert.deepEqual(updated[0].data.retroProposal?.report.appliedIds, ['p-crit']);
 });
 
-test('retro client preserves HostApiError status/code/details and routes diagnostic probes through shared transport', async () => {
-  let failProbes = false;
+test('retro client preserves HostApiError status/code/details through shared transport', async () => {
   const transport = createMemoryHostJsonTransport({
     'POST /thoughtdag/api/phytory-retro/run': {
       status: 409,
@@ -119,24 +117,6 @@ test('retro client preserves HostApiError status/code/details and routes diagnos
     'POST /thoughtdag/api/phytory-retro/2026-11-30-sprint/apply': {
       status: 500,
       rawText: 'internal error',
-    },
-    'GET /thoughtdag/api/phytory/diagnostics/probes': () => {
-      if (failProbes) {
-        return { status: 404, body: { error: 'no probes', code: 'PROBES_NOT_FOUND' } };
-      }
-      return {
-        body: {
-          probes: [
-            {
-              id: 'probe-1',
-              phase: 1,
-              title: '环境探针',
-              command: 'node -v',
-              packName: 'demo-pack',
-            },
-          ],
-        },
-      };
     },
   });
 
@@ -160,14 +140,4 @@ test('retro client preserves HostApiError status/code/details and routes diagnos
       return true;
     },
   );
-
-  const probes = await fetchDiagnosticProbesApi(1, { transport });
-  assert.equal(probes.length, 1);
-  assert.equal(probes[0].id, 'probe-1');
-  assert.equal(transport.requests[2].url, '/thoughtdag/api/phytory/diagnostics/probes?phase=1');
-
-  // Non-2xx probes response gracefully falls back to []
-  failProbes = true;
-  const emptyProbes = await fetchDiagnosticProbesApi(4, { transport });
-  assert.deepEqual(emptyProbes, []);
 });

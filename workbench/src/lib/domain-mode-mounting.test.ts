@@ -3,92 +3,17 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test, { after, afterEach, beforeEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type {
-  DomainModeStaticCapabilities,
-  DomainQuickTaskDef,
-} from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
-import {
-  clearDomainExtensions,
-  getDomainApiBase,
-  getDomainModes,
-  getDomainPresets,
-  hydrateDomainExtensionsFromHost,
-  registerDomainExtension,
-} from './domain-extensions.ts';
+import { clearDomainExtensions } from './domain-extensions.ts';
 import {
   BUILTIN_GENERAL_PRESET_IDS,
   classifyLocalPreMount,
-  clearPendingQuickTaskForDraft,
-  filterAndGroupQuickTasks,
-  formatDomainModeCapabilityBadges,
-  getPendingQuickTaskForDraft,
+  ensureBlankSessionTargetPreset,
   isBuiltinPresetId,
   partitionExecutionModePresets,
-  reconcilePendingQuickTask,
   sanitizeDynamicSkillMountRecord,
-  setPendingQuickTaskForDraft,
-  type DomainModeSummary,
 } from './domain-mode-mounting.ts';
 import { createProductionHostTurnPort } from './host-turn-runtime.ts';
-
-const NEUTRAL_CAPS: DomainModeStaticCapabilities = {
-  subdomainCount: 3,
-  dynamicSkillCount: 18,
-  totalSkillCount: 18,
-  quickTaskCount: 4,
-  readOnlyToolCount: 7,
-  subdomains: [
-    { group: 'qc', groupLabel: '质量核查', skillCount: 6 },
-    { group: 'stats', groupLabel: '统计建模', skillCount: 7 },
-    { group: 'viz', groupLabel: '图表规范', skillCount: 5 },
-  ],
-};
-
-const NEUTRAL_QUICK_TASKS: readonly DomainQuickTaskDef[] = [
-  {
-    id: 'qt-qc-baseline',
-    group: 'qc',
-    groupLabel: '质量核查',
-    title: '实验批次基线质控',
-    displayPrompt: '请对当前工作区数据执行批次基线质量核查并汇总异常样本。',
-    inputMode: 'data',
-    description: '核查缺失值、重复记录与离群指标',
-    entrySkill: 'batch-qc-audit',
-    conditionalSkills: [{ skill: 'outlier-diagnostics', when: '存在离群样本或方差异常' }],
-    deliverables: ['质量核查摘要表'],
-    stopConditions: ['核查完成即停止'],
-  },
-  {
-    id: 'qt-stats-diff',
-    group: 'stats',
-    groupLabel: '统计建模',
-    title: '组间差异检验规划',
-    displayPrompt: '请根据当前实验设计规划合适的组间差异检验方案。',
-    inputMode: 'topic',
-    entrySkill: 'group-comparison-plan',
-  },
-  {
-    id: 'qt-qc-schema',
-    group: 'qc',
-    groupLabel: '质量核查',
-    title: '表结构一致性校验',
-    displayPrompt: '请校验多个数据表的列名与单位是否一致。',
-    inputMode: 'data',
-    entrySkill: 'schema-consistency-check',
-  },
-];
-
-const NEUTRAL_DOMAIN_MODE: DomainModeSummary = {
-  packId: 'neutral-lab-pack',
-  presetId: 'neutral-lab-mode',
-  name: '中性实验分析模式',
-  description: '用于验证领域模式按轮动态挂载与静态工具计数的领域中立模式。',
-  basePreset: 'standard',
-  skillMounting: 'dynamic',
-  capabilities: NEUTRAL_CAPS,
-  quickTasks: NEUTRAL_QUICK_TASKS,
-};
 
 const originalFetch = globalThis.fetch;
 
@@ -101,102 +26,64 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-test('partitionExecutionModePresets groups 4 builtin modes separately from installed domain pack modes with dynamic static capability counts', () => {
+test('partitionExecutionModePresets exposes the 4 clean built-in presets (standard, ptc, minimal, cordis) with zero custom domain presets', () => {
   assert.deepEqual(BUILTIN_GENERAL_PRESET_IDS, ['standard', 'ptc', 'minimal', 'cordis']);
   assert.equal(isBuiltinPresetId('standard'), true);
   assert.equal(isBuiltinPresetId('ptc'), true);
   assert.equal(isBuiltinPresetId('minimal'), true);
   assert.equal(isBuiltinPresetId('cordis'), true);
-  assert.equal(isBuiltinPresetId('neutral-lab-mode'), false);
+  assert.equal(isBuiltinPresetId('retired-domain-mode'), false);
 
   const grouped = partitionExecutionModePresets(
-    [{ id: 'standard', name: '标准模式' }],
-    [NEUTRAL_DOMAIN_MODE],
+    [
+      { id: 'standard', name: '标准模式' },
+      { id: 'retired-domain-mode', name: '退役领域模式' },
+    ],
     'zh',
   );
   assert.deepEqual(grouped.builtinOptions.map((item) => item.id), ['standard', 'ptc', 'minimal', 'cordis']);
-  assert.equal(grouped.domainOptions.length, 1);
-  assert.equal(grouped.domainOptions[0]?.presetId, 'neutral-lab-mode');
-  assert.equal(grouped.domainOptions[0]?.capabilities.subdomainCount, 3);
-  assert.equal(grouped.domainOptions[0]?.capabilities.dynamicSkillCount, 18);
-  assert.equal(grouped.domainOptions[0]?.capabilities.quickTaskCount, 4);
-  assert.equal(grouped.domainOptions[0]?.capabilities.readOnlyToolCount, 7);
-
-  const badges = formatDomainModeCapabilityBadges(NEUTRAL_CAPS, 'zh');
-  assert.equal(badges.inlineSummary, '3 子域 · 18 动态技能 · 4 快捷任务 · 7 只读工具');
-  assert.deepEqual(badges.pills, ['3 子域', '18 动态技能', '4 快捷任务', '7 只读工具']);
-
-  // Dynamic counts strictly reflect updated static declaredTools without any hardcoded value
-  const badgesUpdated = formatDomainModeCapabilityBadges(
-    { ...NEUTRAL_CAPS, subdomainCount: 1, dynamicSkillCount: 2, quickTaskCount: 1, readOnlyToolCount: 11 },
-    'zh',
-  );
-  assert.equal(badgesUpdated.inlineSummary, '1 子域 · 2 动态技能 · 1 快捷任务 · 11 只读工具');
+  assert.equal('domainOptions' in grouped, false);
 });
 
-test('pending quick-task draft registry tracks and clears per-draft quickTaskId cleanly', () => {
-  setPendingQuickTaskForDraft('draft-1', 'qt-qc-baseline');
-  assert.equal(getPendingQuickTaskForDraft('draft-1'), 'qt-qc-baseline');
-  clearPendingQuickTaskForDraft('draft-1');
-  assert.equal(getPendingQuickTaskForDraft('draft-1'), null);
-});
+test('classifyLocalPreMount enforces generalized ADR-0018/0019/0034 routing precedence under built-in presets', () => {
+  // 1. Explicit research-action / workspace / plugin `/skill` -> 0ms direct mounted
+  for (const preset of BUILTIN_GENERAL_PRESET_IDS) {
+    const explicit = classifyLocalPreMount({
+      agentPreset: preset,
+      prompt: '/batch-qc-audit 请核查这组样本',
+      knownSkills: [
+        {
+          name: 'batch-qc-audit',
+          description: '批次质量核查规范',
+          groupLabel: '质量核查',
+          source: 'project-dsh',
+        },
+      ],
+    });
+    assert.equal(explicit.immediate, true);
+    assert.equal(explicit.turn.phase, 'mounted');
+    assert.equal(explicit.turn.routeKind, 'explicit_slash');
+    assert.equal(explicit.turn.decisionDurationMs, 0);
+    assert.equal(explicit.turn.mountedSkills.length, 1);
+    assert.equal(explicit.turn.mountedSkills[0]?.id, 'batch-qc-audit');
+    assert.equal(explicit.turn.mountedSkills[0]?.subdomain, '质量核查');
+  }
 
-test('filterAndGroupQuickTasks groups by subdomain and filters by keyword', () => {
-  const allGroups = filterAndGroupQuickTasks(NEUTRAL_QUICK_TASKS, '');
-  assert.equal(allGroups.length, 2);
-  assert.equal(allGroups[0]?.group, 'qc');
-  assert.equal(allGroups[0]?.items.length, 2);
-  assert.equal(allGroups[1]?.group, 'stats');
-  assert.equal(allGroups[1]?.items.length, 1);
-
-  const filtered = filterAndGroupQuickTasks(NEUTRAL_QUICK_TASKS, '一致性');
-  assert.equal(filtered.length, 1);
-  assert.equal(filtered[0]?.items.length, 1);
-  assert.equal(filtered[0]?.items[0]?.id, 'qt-qc-schema');
-
-  assert.equal(reconcilePendingQuickTask('qt-qc-baseline', '继续检查异常样本', 'neutral-lab-mode', NEUTRAL_QUICK_TASKS), 'qt-qc-baseline');
-  assert.equal(reconcilePendingQuickTask('qt-qc-baseline', '', 'neutral-lab-mode', NEUTRAL_QUICK_TASKS), null);
-  assert.equal(reconcilePendingQuickTask('qt-qc-baseline', '/lit-review', 'neutral-lab-mode', NEUTRAL_QUICK_TASKS), null);
-  assert.equal(reconcilePendingQuickTask('qt-qc-baseline', '继续检查异常样本', 'standard', NEUTRAL_QUICK_TASKS), null);
-});
-
-test('classifyLocalPreMount enforces exact ADR-0018/0019 routing precedence', () => {
-  // 1. Explicit /<kebab-name> -> 0ms direct mounted (no shimmer, overrides quick task)
-  const explicit = classifyLocalPreMount({
-    agentPreset: 'neutral-lab-mode',
-    prompt: '/batch-qc-audit 请核查这组样本',
-    quickTaskId: 'qt-qc-baseline',
-    knownSkills: [
-      {
-        name: 'batch-qc-audit',
-        description: '批次质量核查规范',
-        groupLabel: '质量核查',
-        domainPackId: 'neutral-lab-pack',
-      },
-    ],
-  });
-  assert.equal(explicit.immediate, true);
-  assert.equal(explicit.turn.phase, 'mounted');
-  assert.equal(explicit.turn.routeKind, 'explicit_slash');
-  assert.equal(explicit.turn.decisionDurationMs, 0);
-  assert.equal(explicit.turn.mountedSkills.length, 1);
-  assert.equal(explicit.turn.mountedSkills[0]?.id, 'batch-qc-audit');
-  assert.equal(explicit.turn.mountedSkills[0]?.subdomain, '质量核查');
-
-  // 2. Builtin general preset -> 0ms idle (zero mounting bar)
-  const builtin = classifyLocalPreMount({
+  // 2. Explicit methodology workflow `/triage` -> 0ms passthrough (`skipped`, `explicit_slash_passthrough`)
+  const methodology = classifyLocalPreMount({
     agentPreset: 'standard',
-    prompt: '请帮我分析这组方差检验结果',
-    quickTaskId: 'qt-qc-baseline',
+    prompt: '/triage 梳理待办问题',
+    knownSkills: [{ name: 'triage', description: 'Triage', role: 'methodology' }],
   });
-  assert.equal(builtin.immediate, true);
-  assert.equal(builtin.turn.phase, 'idle');
-  assert.equal(builtin.turn.routeKind, 'none');
-  assert.equal(builtin.turn.decisionDurationMs, 0);
+  assert.equal(methodology.immediate, true);
+  assert.equal(methodology.turn.phase, 'skipped');
+  assert.equal(methodology.turn.routeKind, 'explicit_slash');
+  assert.equal(methodology.turn.reasonCode, 'explicit_slash_passthrough');
+  assert.equal(methodology.turn.decisionDurationMs, 0);
 
-  // 3. Greeting / short ack in domain mode -> 0ms skipped (no bar flash)
+  // 3. Greeting / short ack -> 0ms skipped (no bar flash)
   const greeting = classifyLocalPreMount({
-    agentPreset: 'neutral-lab-mode',
+    agentPreset: 'standard',
     prompt: '好的，谢谢！',
   });
   assert.equal(greeting.immediate, true);
@@ -204,68 +91,16 @@ test('classifyLocalPreMount enforces exact ADR-0018/0019 routing precedence', ()
   assert.equal(greeting.turn.routeKind, 'local_skip');
   assert.equal(greeting.turn.decisionDurationMs, 0);
 
-  // 4. Quick task prompt -> async deciding with quick_task_narrow
-  const quickTask = classifyLocalPreMount({
-    agentPreset: 'neutral-lab-mode',
-    prompt: '请对当前工作区数据执行批次基线质量核查并汇总异常样本。',
-    quickTaskId: 'qt-qc-baseline',
-  });
-  assert.equal(quickTask.immediate, false);
-  assert.equal(quickTask.turn.phase, 'deciding');
-  assert.equal(quickTask.turn.routeKind, 'quick_task_narrow');
-  assert.equal(quickTask.turn.quickTaskId, 'qt-qc-baseline');
-
-  // 5. Free-form domain prompt -> async deciding with two_stage
-  const freeForm = classifyLocalPreMount({
-    agentPreset: 'neutral-lab-mode',
-    prompt: '比较两组实验在不同温度下的方差齐性与中位数差异',
-  });
-  assert.equal(freeForm.immediate, false);
-  assert.equal(freeForm.turn.phase, 'deciding');
-  assert.equal(freeForm.turn.routeKind, 'two_stage');
-});
-
-test('hydrateDomainExtensionsFromHost populates static capabilities and quickTasks from canonical GET /thoughtdag/api/workbench/extensions without clobbering existing fields', async () => {
-  const seenUrls: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    seenUrls.push(String(input));
-    return Response.json({
-      extensions: [
-        {
-          id: 'neutral-lab-pack',
-          name: '中性实验分析包',
-          domainMode: {
-            presetId: NEUTRAL_DOMAIN_MODE.presetId,
-            name: NEUTRAL_DOMAIN_MODE.name,
-            description: NEUTRAL_DOMAIN_MODE.description,
-            basePreset: NEUTRAL_DOMAIN_MODE.basePreset,
-            skillMounting: NEUTRAL_DOMAIN_MODE.skillMounting,
-          },
-          capabilities: NEUTRAL_CAPS,
-          quickTasks: NEUTRAL_QUICK_TASKS,
-        },
-      ],
-      domainModes: [NEUTRAL_DOMAIN_MODE],
-      quickTasksByPreset: {
-        'neutral-lab-mode': NEUTRAL_QUICK_TASKS,
-      },
+  // 4. Free-form substantive prompt under built-in preset -> async deciding with two_stage
+  for (const preset of BUILTIN_GENERAL_PRESET_IDS) {
+    const freeForm = classifyLocalPreMount({
+      agentPreset: preset,
+      prompt: '比较两组实验在不同温度下的方差齐性与中位数差异',
     });
-  }) as typeof fetch;
-
-  // Hydrate into domain-extensions registry without clobbering existing fields
-  registerDomainExtension({
-    id: 'neutral-lab-pack',
-    name: '中性实验分析包',
-    apiBase: '/neutral-lab/api',
-  });
-  const hydrated = await hydrateDomainExtensionsFromHost();
-  assert.deepEqual(seenUrls, ['/thoughtdag/api/workbench/extensions']);
-  assert.equal(hydrated.length, 1);
-  assert.equal(getDomainApiBase(), '/neutral-lab/api');
-  assert.equal(getDomainModes().length, 1);
-  assert.equal(getDomainModes()[0]?.capabilities.readOnlyToolCount, 7);
-  assert.equal(getDomainModes()[0]?.quickTasks.length, 3);
-  assert.equal(getDomainPresets().some((p) => p.id === 'neutral-lab-mode'), true);
+    assert.equal(freeForm.immediate, false);
+    assert.equal(freeForm.turn.phase, 'deciding');
+    assert.equal(freeForm.turn.routeKind, 'two_stage');
+  }
 });
 
 test('sanitizeDynamicSkillMountRecord enforces 3-skill cap and strips invalid payloads', () => {
@@ -275,10 +110,10 @@ test('sanitizeDynamicSkillMountRecord enforces 3-skill cap and strips invalid pa
     decisionDurationMs: 145,
     reasonCode: 'ok',
     mountedSkills: [
-      { id: 's1', subdomain: '子域 A', packId: 'pack-1', summary: '说明 1' },
-      { id: 's2', subdomain: '子域 B', packId: 'pack-1', summary: '说明 2' },
-      { id: 's3', subdomain: '子域 C', packId: 'pack-1', summary: '说明 3' },
-      { id: 's4-overflow', subdomain: '子域 D', packId: 'pack-1', summary: '超出上限应裁掉' },
+      { id: 's1', subdomain: '子域 A', source: 'workspace', summary: '说明 1' },
+      { id: 's2', subdomain: '子域 B', source: 'workspace', summary: '说明 2' },
+      { id: 's3', subdomain: '子域 C', source: 'cordis-plugin', summary: '说明 3' },
+      { id: 's4-overflow', subdomain: '子域 D', source: 'workspace', summary: '超出上限应裁掉' },
     ],
   });
   assert.ok(sanitized);
@@ -295,8 +130,6 @@ interface DomainModeUiHarness {
     draftOverridePopoverHtml: string;
     sessionBlankHtml: string;
     sessionLockedHtml: string;
-    quickTasksOpenHtml: string;
-    quickTasksBuiltinHtml: string;
     stripIdleHtml: string;
     stripSkippedHtml: string;
     stripDecidingHtml: string;
@@ -324,12 +157,11 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import { renderToStaticMarkup } from 'react-dom/server';
     import { ReactFlowProvider } from '@xyflow/react';
     import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
-    import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
     import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
     import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
     import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { SessionChatPane } from '../session/SessionChatPane.tsx';
-    import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
+    import { clearDomainExtensions } from './domain-extensions.ts';
     import { getFallbackDshPresets } from './canvas-turn/index.ts';
     import {
       createTestHostTurnPort,
@@ -345,96 +177,36 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import { useSessionStageStore } from './session-stage-store.ts';
     import { sessionTurnRegistry } from './session-turn-registry.ts';
 
-    const SAMPLE_CAPS = {
-      subdomainCount: 3,
-      dynamicSkillCount: 18,
-      totalSkillCount: 18,
-      quickTaskCount: 3,
-      readOnlyToolCount: 7,
-      subdomains: [
-        { group: 'qc', groupLabel: '质量核查', skillCount: 6 },
-        { group: 'stats', groupLabel: '统计建模', skillCount: 7 },
-        { group: 'viz', groupLabel: '图表规范', skillCount: 5 },
-      ],
-    };
-
-    const SAMPLE_QUICK_TASKS = [
-      {
-        id: 'qt-qc-baseline',
-        group: 'qc',
-        groupLabel: '质量核查',
-        title: '实验批次基线质控',
-        displayPrompt: '请对当前工作区数据执行批次基线质量核查并汇总异常样本。',
-        inputMode: 'data',
-        entrySkill: 'batch-qc-audit',
-      },
-      {
-        id: 'qt-stats-diff',
-        group: 'stats',
-        groupLabel: '统计建模',
-        title: '组间差异检验规划',
-        displayPrompt: '请根据当前实验设计规划合适的组间差异检验方案。',
-        inputMode: 'topic',
-        entrySkill: 'group-comparison-plan',
-      },
-      {
-        id: 'qt-qc-schema',
-        group: 'qc',
-        groupLabel: '质量核查',
-        title: '表结构一致性校验',
-        displayPrompt: '请校验多个数据表的列名与单位是否一致。',
-        inputMode: 'data',
-        entrySkill: 'schema-consistency-check',
-      },
-    ];
-
-    const SAMPLE_DOMAIN_MODE = {
-      packId: 'neutral-lab-pack',
-      presetId: 'neutral-lab-mode',
-      name: '中性实验分析模式',
-      description: '用于验证领域模式按轮动态挂载与静态只读工具计数。',
-      basePreset: 'standard',
-      skillMounting: 'dynamic',
-      capabilities: SAMPLE_CAPS,
-      quickTasks: SAMPLE_QUICK_TASKS,
-    };
-
     const LONG_MOUNTED_SKILLS = [
       {
         id: 'ultra-long-statistical-normalization-pipeline-audit-v2',
         subdomain: '统计建模',
-        packId: 'neutral-lab-pack',
+        source: 'workspace',
         summary: '用于高维实验矩阵的标准化与方差齐性核验。',
       },
       {
         id: 'multi-batch-variance-decomposition-diagnostics-protocol',
         subdomain: '质量核查',
-        packId: 'neutral-lab-pack',
+        source: 'workspace',
         summary: '多批次实验漂移与离群样本诊断规范。',
       },
       {
         id: 'high-dimensional-outlier-reconciliation-workflow-guide',
         subdomain: '图表规范',
-        packId: 'neutral-lab-pack',
+        source: 'cordis-plugin',
         summary: '异常样本复核与可复现图表输出说明。',
       },
     ];
 
     const UNREADY_SKILLS = [
       {
-        name: 'dataset-bound-audit',
-        description: '依赖外部基准索引的实验核查技能',
-        source: 'domain-pack',
+        name: 'disabled-audit-skill',
+        description: '当前不可用的实验核查技能',
+        source: 'project-dsh',
         group: 'qc',
         groupLabel: '质量核查',
-        domainPackId: 'neutral-lab-pack',
-        domainPackName: '中性实验分析包',
-        presetId: 'neutral-lab-mode',
         skillMounting: 'dynamic',
-        datasetReady: false,
         disabled: true,
-        missingDatasetSlots: ['ref-index'],
-        requiredDatasetSlots: ['ref-index'],
       },
     ];
 
@@ -470,7 +242,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         switchingProject: false,
         locale: 'zh',
         projectId: 'proj-domain-ui',
-        projectName: '领域模式测试',
+        projectName: '动态技能挂载测试',
         agentPreset: 'standard',
         agentModel: 'harness/agent',
         agentReasoningEffort: '',
@@ -498,22 +270,14 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         clearDomainExtensions();
         resetSessionComposerDrafts();
         useSessionStageStore.getState().reset();
-        registerDomainExtension({
-          id: 'neutral-lab-pack',
-          name: '中性实验分析包',
-          domainMode: SAMPLE_DOMAIN_MODE,
-          capabilities: SAMPLE_CAPS,
-          quickTasks: SAMPLE_QUICK_TASKS,
-        });
 
         const presets = getFallbackDshPresets('zh');
 
         const toolbarPopoverHtml = renderToStaticMarkup(
           React.createElement(DomainModePresetSelector, {
             scope: 'toolbar',
-            value: 'neutral-lab-mode',
+            value: 'standard',
             presets,
-            domainModes: [SAMPLE_DOMAIN_MODE],
             locale: 'zh',
             defaultOpen: true,
             onSelect: () => {},
@@ -523,10 +287,9 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         const draftOverridePopoverHtml = renderToStaticMarkup(
           React.createElement(DomainModePresetSelector, {
             scope: 'draft',
-            value: 'neutral-lab-mode',
+            value: 'ptc',
             defaultPreset: 'standard',
             presets,
-            domainModes: [SAMPLE_DOMAIN_MODE],
             locale: 'zh',
             compact: true,
             defaultOpen: true,
@@ -537,9 +300,8 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         const sessionBlankHtml = renderToStaticMarkup(
           React.createElement(DomainModePresetSelector, {
             scope: 'session',
-            value: 'neutral-lab-mode',
+            value: 'standard',
             presets,
-            domainModes: [SAMPLE_DOMAIN_MODE],
             locale: 'zh',
             locked: false,
             onSelect: () => {},
@@ -549,9 +311,8 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
         const sessionLockedHtml = renderToStaticMarkup(
           React.createElement(DomainModePresetSelector, {
             scope: 'session',
-            value: 'neutral-lab-mode',
+            value: 'ptc',
             presets,
-            domainModes: [SAMPLE_DOMAIN_MODE],
             locale: 'zh',
             locked: true,
             onSelect: () => {},
@@ -559,33 +320,9 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
           }),
         );
 
-        const quickTasksOpenHtml = renderToStaticMarkup(
-          React.createElement(DomainQuickTasksPopover, {
-            scope: 'toolbar',
-            modeName: SAMPLE_DOMAIN_MODE.name,
-            capabilities: SAMPLE_CAPS,
-            quickTasks: SAMPLE_QUICK_TASKS,
-            locale: 'zh',
-            defaultOpen: true,
-            onSelectQuickTask: () => {},
-          }),
-        );
-
-        const quickTasksBuiltinHtml = renderToStaticMarkup(
-          React.createElement(DomainQuickTasksPopover, {
-            scope: 'toolbar',
-            modeName: '标准模式',
-            capabilities: null,
-            quickTasks: [],
-            locale: 'zh',
-            defaultOpen: true,
-            onSelectQuickTask: () => {},
-          }),
-        );
-
         const stripIdleHtml = renderToStaticMarkup(
           React.createElement(DynamicSkillMountStrip, {
-            state: { phase: 'idle', routeKind: 'none', mountedSkills: [], decisionDurationMs: 0, reasonCode: 'builtin_preset' },
+            state: { phase: 'idle', routeKind: 'none', mountedSkills: [], decisionDurationMs: 0, reasonCode: 'idle' },
             surface: 'canvas',
             locale: 'zh',
           }),
@@ -601,7 +338,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
 
         const stripDecidingHtml = renderToStaticMarkup(
           React.createElement(DynamicSkillMountStrip, {
-            state: { phase: 'deciding', routeKind: 'quick_task_narrow', mountedSkills: [], decisionDurationMs: null, reasonCode: null },
+            state: { phase: 'deciding', routeKind: 'two_stage', mountedSkills: [], decisionDurationMs: null, reasonCode: null },
             surface: 'canvas',
             locale: 'zh',
           }),
@@ -615,8 +352,6 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
               mountedSkills: LONG_MOUNTED_SKILLS,
               decisionDurationMs: 148,
               reasonCode: 'matched',
-              deliverables: ['质量核查摘要表'],
-              stopConditions: ['核查完成即停止'],
             },
             surface: 'canvas',
             locale: 'zh',
@@ -678,7 +413,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
           evidenceSummary: '',
           createdAt: '2026-01-01T00:00:00Z',
           modifiedAt: '2026-01-01T00:00:00Z',
-          dshPreset: 'neutral-lab-mode',
+          dshPreset: 'standard',
           dynamicSkillMount: {
             phase: 'mounted',
             routeKind: 'two_stage',
@@ -724,7 +459,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
 
         const draftNodeData = {
           kind: 'thought',
-          question: '/dataset',
+          question: '/disabled',
           response: '',
           summary: '',
           topic: '',
@@ -746,7 +481,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
           evidenceSummary: '',
           createdAt: '2026-01-01T00:00:00Z',
           modifiedAt: '2026-01-01T00:00:00Z',
-          dshPreset: 'neutral-lab-mode',
+          dshPreset: 'standard',
           questionDraft: {
             version: 1,
             requestId: 'draft-unready',
@@ -754,8 +489,8 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
             intent: 'root',
             sourceNodeIds: [],
             sourceSnapshots: [],
-            question: '/dataset',
-            branchDraftText: '/dataset',
+            question: '/disabled',
+            branchDraftText: '/disabled',
             composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: null },
             createdAt: '2026-01-01T00:00:00Z',
             updatedAt: '2026-01-01T00:00:00Z',
@@ -771,9 +506,9 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
             }),
           }),
           async () => {
-            await loadHostSkillsCatalog({ agentPreset: 'neutral-lab-mode' });
-            await loadHostSkillsCatalog({ workspaceId: 'ws-neutral', agentPreset: 'neutral-lab-mode' });
-            setSessionComposerDraft('ws-neutral', null, '/dataset');
+            await loadHostSkillsCatalog({ agentPreset: 'standard' });
+            await loadHostSkillsCatalog({ workspaceId: 'ws-neutral', agentPreset: 'standard' });
+            setSessionComposerDraft('ws-neutral', null, '/disabled');
             try {
               const canvasHtml = withWorkbenchPatch({
                 agentPreset: 'standard',
@@ -796,7 +531,7 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
                 },
               });
               const sessionHtml = withWorkbenchPatch({
-                agentPreset: 'neutral-lab-mode',
+                agentPreset: 'standard',
               }, () => renderToStaticMarkup(
                 React.createElement(SessionChatPane, {
                   workspaceId: 'ws-neutral',
@@ -825,8 +560,6 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
           draftOverridePopoverHtml,
           sessionBlankHtml,
           sessionLockedHtml,
-          quickTasksOpenHtml,
-          quickTasksBuiltinHtml,
           stripIdleHtml,
           stripSkippedHtml,
           stripDecidingHtml,
@@ -846,25 +579,19 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
   return loaded.exports;
 });
 
-test('Variant A UI SSR verifies grouped mode selector, quick-task popover, three-state 408px skill strip, slash unready state, collapsed MCP receipt, reduced-motion CSS, and zero brand leaks', async () => {
+test('UI SSR verifies clean 4-preset selector, three-state 408px skill strip, slash disabled state, collapsed MCP receipt, reduced-motion CSS, and zero brand leaks', async () => {
   const harness = await uiHarnessPromise;
   const htmls = await harness.renderUiScenarios();
 
-  // 1. Variant A grouped mode popover: Builtin (4 modes) + <hr> + Installed Domain Pack Mode with dynamic capabilities
+  // 1. Clean built-in 4-preset popover with zero custom Domain Pack Mode group
   assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-group="builtin"/);
-  assert.match(htmls.toolbarPopoverHtml, /内置通用模式/);
+  assert.match(htmls.toolbarPopoverHtml, /内置执行模式/);
   assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="standard"/);
   assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="ptc"/);
   assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="minimal"/);
   assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="cordis"/);
-  assert.match(htmls.toolbarPopoverHtml, /<hr class="wb-dm-sep"\/>/);
-  assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-group="domain"/);
-  assert.match(htmls.toolbarPopoverHtml, /已安装领域包模式/);
-  assert.match(htmls.toolbarPopoverHtml, /data-domain-mode-option="neutral-lab-mode"/);
-  assert.match(htmls.toolbarPopoverHtml, /3 子域/);
-  assert.match(htmls.toolbarPopoverHtml, /18 动态技能/);
-  assert.match(htmls.toolbarPopoverHtml, /3 快捷任务/);
-  assert.match(htmls.toolbarPopoverHtml, /7 只读工具/);
+  assert.doesNotMatch(htmls.toolbarPopoverHtml, /data-domain-mode-group="domain"/);
+  assert.doesNotMatch(htmls.toolbarPopoverHtml, /已安装领域包模式/);
 
   // 2. Canvas per-card draft override vs Session blank/locked states
   assert.match(htmls.draftOverridePopoverHtml, /data-draft-preset-override-tag=""/);
@@ -879,15 +606,7 @@ test('Variant A UI SSR verifies grouped mode selector, quick-task popover, three
   assert.match(htmls.sessionLockedHtml, /data-session-new-to-switch-mode=""/);
   assert.match(htmls.sessionLockedHtml, /新建会话切换模式/);
 
-  // 3. On-demand 快捷任务 N popover (prompt-only fill, hidden on builtin mode)
-  assert.match(htmls.quickTasksOpenHtml, /data-quick-tasks-trigger="toolbar"/);
-  assert.match(htmls.quickTasksOpenHtml, /data-quick-tasks-count="3"/);
-  assert.match(htmls.quickTasksOpenHtml, /data-quick-tasks-group="qc"/);
-  assert.match(htmls.quickTasksOpenHtml, /data-quick-tasks-group="stats"/);
-  assert.match(htmls.quickTasksOpenHtml, /点击仅填入模板文本，发送前不预显主技能标签/);
-  assert.equal(htmls.quickTasksBuiltinHtml, '');
-
-  // 4. Three-state lab-restraint DynamicSkillMountStrip (idle, skipped, deciding, mounted 3×40+ char pills, explicit slash, collapsed none/fail_open)
+  // 3. Three-state lab-restraint DynamicSkillMountStrip (idle, skipped, deciding, mounted 3×40+ char pills, explicit slash, collapsed none/fail_open)
   assert.equal(htmls.stripIdleHtml, '');
   assert.equal(htmls.stripSkippedHtml, '');
 
@@ -920,7 +639,7 @@ test('Variant A UI SSR verifies grouped mode selector, quick-task popover, three
   assert.match(htmls.stripFailOpenCollapsedHtml, /data-skill-mount-strip="fail_open"/);
   assert.match(htmls.stripFailOpenCollapsedHtml, /\bhidden=""/);
 
-  // 5. ThoughtNodeCard 408px layout + intact prose/citation + collapsed MCP external/not_evidence receipt
+  // 4. ThoughtNodeCard 408px layout + intact prose/citation + collapsed MCP external/not_evidence receipt
   assert.match(htmls.thoughtCardHtml, /data-skill-mount-strip="mounted"/);
   assert.match(htmls.thoughtCardHtml, /核心结论正文完整保留/);
   assert.match(htmls.thoughtCardHtml, /<details class="wb-card-receipt-strip nodrag nopan" data-thought-card-receipt="thought-408">/);
@@ -929,26 +648,25 @@ test('Variant A UI SSR verifies grouped mode selector, quick-task popover, three
   assert.match(htmls.thoughtCardHtml, /external \/ not_evidence/);
   assert.match(htmls.thoughtCardHtml, /mcp__neutral_public__record_lookup/);
 
-  // 6. Both Canvas Draft Card and Session `/` slash menus render unready dataset skill + Settings bind button
+  // 5. Both Canvas Draft Card and Session `/` slash menus render disabled skill state with zero Quick Tasks trigger
   for (const [label, slashHtml] of [
     ['canvas', htmls.canvasDraftUnreadySlashHtml],
     ['session', htmls.sessionUnreadySlashHtml],
   ] as const) {
-    assert.match(slashHtml, /data-skill-unready="true"/, `${label} slash menu must mark unready dataset skill`);
-    assert.match(slashHtml, /ref-index/, `${label} slash menu must display missing dataset slot`);
-    assert.match(slashHtml, /data-slash-open-settings="dataset-bound-audit"/, `${label} slash menu must provide Settings bind trigger`);
-    assert.match(slashHtml, /数据集绑定/, `${label} slash menu must label Settings bind trigger`);
-    assert.match(slashHtml, /data-quick-tasks-trigger=/, `${label} domain mode composer must render quick tasks trigger`);
+    assert.match(slashHtml, /data-skill-unready="true"/, `${label} slash menu must mark disabled skill`);
+    assert.match(slashHtml, /当前不可用的实验核查技能/, `${label} slash menu must display disabled skill description`);
+    assert.match(slashHtml, /不可用/, `${label} slash menu must display unavailable policy badge`);
+    assert.doesNotMatch(slashHtml, /data-quick-tasks-trigger=/, `${label} composer must not render retired quick tasks trigger`);
   }
   assert.match(htmls.sessionUnreadySlashHtml, /data-skill-mount-strip="deciding"/);
 
-  // 7. Strict zero underlying framework / external private brand-word leakage across all rendered HTML
+  // 6. Strict zero underlying framework / external private brand-word leakage across all rendered HTML
   const FORBIDDEN_UI_BRAND_RE = /\b(?:Clef|Jev|CopilotKit|A2UI|Codar|LangChain)\b/i;
   for (const [key, html] of Object.entries(htmls)) {
     assert.doesNotMatch(html, FORBIDDEN_UI_BRAND_RE, `Rendered HTML "${key}" leaked forbidden brand keyword`);
   }
 
-  // 8. Lab-restraint motion timing, stagger, collapse, and prefers-reduced-motion CSS contracts
+  // 7. Lab-restraint motion timing, stagger, collapse, and prefers-reduced-motion CSS contracts
   const css = readFileSync(resolve(RESOLVE_DIR, '../styles/workbench.css'), 'utf8');
   assert.match(css, /wb-skill-capsule-in 160ms cubic-bezier\(0\.2, 0, 0, 1\)/);
   assert.match(css, /calc\(var\(--capsule-idx, 0\) \* 35ms\)/);
@@ -981,42 +699,26 @@ test('Slice 3 regression: production host streamTurnFallback forwards agentPrese
     sessionId: null,
     cwd: '/repo',
     model: 'harness/agent',
-    agentPreset: 'neutral-lab-mode',
+    agentPreset: 'ptc',
     reasoningEffort: 'high',
   });
   assert.equal(result.sessionId, 'sess-stream-1');
   assert.equal(result.text, 'ok');
   assert.ok(capturedBody);
-  assert.equal((capturedBody as Record<string, unknown>).agentPreset, 'neutral-lab-mode');
+  assert.equal((capturedBody as Record<string, unknown>).agentPreset, 'ptc');
   assert.equal((capturedBody as Record<string, unknown>).reasoningEffort, 'high');
-  assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.agentPreset, 'neutral-lab-mode');
+  assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.agentPreset, 'ptc');
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.reasoningEffort, 'high');
 });
 
 test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session preset cleanly before submit and guards locked sessions', async () => {
-  const mod = await import('./domain-mode-mounting.ts') as Record<string, unknown>;
-  assert.equal(typeof mod.ensureBlankSessionTargetPreset, 'function', 'ensureBlankSessionTargetPreset must be exported');
-  const ensureBlankSessionTargetPreset = mod.ensureBlankSessionTargetPreset as (args: {
-    sessionId: string | null;
-    turnsCount: number;
-    recordedAgentPreset?: string | null;
-    targetAgentPreset: string;
-    workspaceId?: string | null;
-    cwd?: string | null;
-    hostExec: {
-      create(opts?: { agentPreset?: string; workspaceId?: string; cwd?: string }): Promise<string>;
-      selectPreset?(sessionId: string, agentPreset: string): Promise<{ ok: boolean; preset?: string; error?: string }>;
-    };
-    onSelectSession: (sid: string) => void;
-  }) => Promise<string>;
-
   // 1) Existing blank session switched to a different preset uses selectPreset in-place
   const calls1: string[] = [];
   const sid1 = await ensureBlankSessionTargetPreset({
     sessionId: 'sess-blank-1',
     turnsCount: 0,
     recordedAgentPreset: 'standard',
-    targetAgentPreset: 'neutral-lab-mode',
+    targetAgentPreset: 'ptc',
     workspaceId: 'ws-1',
     cwd: '/repo',
     hostExec: {
@@ -1026,7 +728,7 @@ test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session 
     onSelectSession: (sid) => { calls1.push(`onSelect:${sid}`); },
   });
   assert.equal(sid1, 'sess-blank-1');
-  assert.deepEqual(calls1, ['select:sess-blank-1:neutral-lab-mode']);
+  assert.deepEqual(calls1, ['select:sess-blank-1:ptc']);
 
   // 2) Existing blank session falls back to recreating a clean session if selectPreset fails
   const calls2: string[] = [];
@@ -1034,7 +736,7 @@ test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session 
     sessionId: 'sess-blank-2',
     turnsCount: 0,
     recordedAgentPreset: 'standard',
-    targetAgentPreset: 'neutral-lab-mode',
+    targetAgentPreset: 'ptc',
     workspaceId: 'ws-1',
     cwd: '/repo',
     hostExec: {
@@ -1044,7 +746,7 @@ test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session 
     onSelectSession: (sid) => { calls2.push(`onSelect:${sid}`); },
   });
   assert.equal(sid2, 'sess-fresh-2');
-  assert.deepEqual(calls2, ['select:fail', 'create:neutral-lab-mode', 'onSelect:sess-fresh-2']);
+  assert.deepEqual(calls2, ['select:fail', 'create:ptc', 'onSelect:sess-fresh-2']);
 
   // 3) Locked session (turnsCount > 0) NEVER calls selectPreset or create
   const calls3: string[] = [];
@@ -1052,7 +754,7 @@ test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session 
     sessionId: 'sess-locked-3',
     turnsCount: 2,
     recordedAgentPreset: 'standard',
-    targetAgentPreset: 'neutral-lab-mode',
+    targetAgentPreset: 'ptc',
     workspaceId: 'ws-1',
     cwd: '/repo',
     hostExec: {
@@ -1063,21 +765,6 @@ test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session 
   });
   assert.equal(sid3, 'sess-locked-3');
   assert.deepEqual(calls3, []);
-});
-
-test('Slice 7 regression: builtin presets always return idle/none even on /cmd prompts, and explicit /cmd reconciles skipped/none host results', () => {
-  for (const builtinPreset of BUILTIN_GENERAL_PRESET_IDS) {
-    const res = classifyLocalPreMount({
-      agentPreset: builtinPreset,
-      prompt: '/batch-qc-audit check sample',
-      quickTaskId: 'qt-qc-baseline',
-      knownSkills: [{ name: 'batch-qc-audit', description: 'QC' }],
-    });
-    assert.equal(res.immediate, true, `${builtinPreset} must be immediate`);
-    assert.equal(res.turn.phase, 'idle', `${builtinPreset} with /cmd must stay phase=idle`);
-    assert.equal(res.turn.routeKind, 'none', `${builtinPreset} with /cmd must stay routeKind=none`);
-    assert.deepEqual(res.turn.mountedSkills, [], `${builtinPreset} with /cmd must mount zero domain capsules`);
-  }
 });
 
 test('Slice 8 regression: .wb-dm-popover explicitly resets gap-0 so it does not inherit .wb-portal-popover gap-2.5', () => {

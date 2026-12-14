@@ -110,10 +110,8 @@ export interface SendSessionTurnInput {
   model: string;
   reasoningEffort?: string | null;
   cwd?: string | null;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
   knownSkills?: readonly DshSkillOption[];
-  activePackId?: string | null;
   restoreDraftOnError?: string;
   pollDelayMs?: (elapsedMs: number) => number;
   onSelectSession?: (sessionId: string) => void;
@@ -793,10 +791,8 @@ export function createSessionTurnRegistry(
           reasoningEffort: input.reasoningEffort,
           workspaceId: originWorkspaceId,
           cwd: input.cwd,
-          quickTaskId: input.quickTaskId,
           workspaceSignals: input.workspaceSignals,
           knownSkills: input.knownSkills,
-          activePackId: input.activePackId,
           initialEvents,
           initialSeq,
           pollDelayMs: input.pollDelayMs,

@@ -49,17 +49,9 @@ import {
 } from '../lib/materials/workspace-reference.ts';
 import { inheritedCanvasWorkspace } from '../lib/canvas-workspace-selection.ts';
 import { ResearchCanvasSourceReturns } from './ResearchCanvasSourceReturns.tsx';
-import { useDomainExtensions, useDomainModes } from '../lib/domain-extensions.ts';
+import { useDomainExtensions } from '../lib/domain-extensions.ts';
 import { useHostPresets } from '../lib/host-environment-port.ts';
-import {
-  clearPendingQuickTaskForDraft,
-  getPendingQuickTaskForDraft,
-  isBuiltinPresetId,
-  setPendingQuickTaskForDraft,
-  subscribePendingQuickTaskForDraft,
-} from '../lib/domain-mode-mounting.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
-import { DomainQuickTasksPopover } from '../components/DomainQuickTasksPopover.tsx';
 import { computeSmartZoneStatus, formatTokenCountCompact } from '../lib/smart-zone.ts';
 import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import {
@@ -121,13 +113,7 @@ export function ResearchCanvasDraftInput({
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale).draft;
   const domainExtensions = useDomainExtensions();
-  const domainModes = useDomainModes();
   const presets = useHostPresets(locale);
-  const pendingQuickTaskId = useSyncExternalStore(
-    subscribePendingQuickTaskForDraft,
-    () => getPendingQuickTaskForDraft(nodeId),
-    () => getPendingQuickTaskForDraft(nodeId),
-  );
   const selected = useWorkbench(state => state.selectedId === nodeId);
   const focusNonce = useWorkbench(state => state.focusRequest?.id === nodeId ? state.focusRequest.nonce : 0);
   const storeReadOnly = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
@@ -214,10 +200,6 @@ export function ResearchCanvasDraftInput({
     action(() => editResearchCanvasDraft(nodeId, nextVal));
   }, [action, nodeId]);
 
-  const handlePendingQuickTaskChange = useCallback((nextId: string | null) => {
-    setPendingQuickTaskForDraft(nodeId, nextId);
-  }, [nodeId]);
-
   const getCanvasExtraMentions = useCallback(
     (query: string) => collectCanvasMentionItems(nodes, query, { excludeNodeId: nodeId, limit: 12, locale }),
     [nodes, nodeId, locale],
@@ -243,20 +225,15 @@ export function ResearchCanvasDraftInput({
     workspaceId: skillWorkspaceId,
     sessionId: parentSessionId,
     activePreset,
-    domainModes,
     domainExtensionsVersion: domainExtensions,
     getExtraMentionItems: getCanvasExtraMentions,
     buildWorkspaceMentions: buildCanvasWorkspaceMentions,
-    controlledPendingQuickTaskId: pendingQuickTaskId,
-    onPendingQuickTaskIdChange: handlePendingQuickTaskChange,
     onSelectMentionOption: handleSelectCanvasMention,
     focusPreventScroll: true,
     locale,
   });
 
   const { syncCursor: syncComposerCursor } = composer;
-  const activeDomainMode = composer.view.activeDomainMode;
-  const activeQuickTasks = composer.view.activeQuickTasks;
   const autocompleteOpen = composer.view.slashMenuOpen || composer.view.mentionMenuOpen;
 
   useIsomorphicLayoutEffect(() => {
@@ -482,11 +459,9 @@ export function ResearchCanvasDraftInput({
   const dispatchDraftSubmit = async ({
     submitText,
     forceOutputCitation,
-    effectiveQuickTaskId,
   }: {
     submitText: string;
     forceOutputCitation: boolean;
-    effectiveQuickTaskId: string | null;
   }) => {
     if (flight.current) return;
     flight.current = true;
@@ -498,7 +473,6 @@ export function ResearchCanvasDraftInput({
         text: submitText,
         preset: activePreset,
         model: activeModel,
-        quickTaskId: effectiveQuickTaskId,
         workspaceSignals: [...composer.view.workspaceSignals],
         effectiveWorkspaceId: skillWorkspaceId || useWorkbench.getState().phytoryWorkspaceId || undefined,
         referenceGate,
@@ -515,7 +489,6 @@ export function ResearchCanvasDraftInput({
       if (result.status === 'dispatched' && result.submitResult?.status === 'version-error') {
         setLiveVersionError(result.submitResult.error);
       } else if (result.status === 'dispatched') {
-        clearPendingQuickTaskForDraft(nodeId);
         composer.resetTransientAfterSubmit();
         setLiveVersionError(null);
       }
@@ -528,8 +501,6 @@ export function ResearchCanvasDraftInput({
       composer.recoverAfterError({
         currentDraft: readLiveDraftText(),
         restoreDraftOnError: text,
-        currentPendingQuickTaskId: getPendingQuickTaskForDraft(nodeId),
-        submittedQuickTaskId: effectiveQuickTaskId,
       });
     } finally {
       flight.current = false;
@@ -544,12 +515,10 @@ export function ResearchCanvasDraftInput({
       setError(invocationError);
       return;
     }
-    const effectiveQuickTaskId = composer.resolveQuickTaskForSubmit(text);
 
     await dispatchDraftSubmit({
       submitText: text,
       forceOutputCitation,
-      effectiveQuickTaskId,
     });
   };
 
@@ -573,9 +542,6 @@ export function ResearchCanvasDraftInput({
     if (wireLocked) return;
     const nextOverride = nextPresetId === agentPreset ? undefined : nextPresetId;
     useWorkbench.getState().updateNodeData(nodeId, { dshPreset: nextOverride }, false);
-    if (isBuiltinPresetId(nextPresetId)) {
-      clearPendingQuickTaskForDraft(nodeId);
-    }
   };
 
   const handlePinWorkspacePath = async (target: { path: string; kind: 'file' | 'directory'; size?: number; name?: string }) => {
@@ -730,7 +696,6 @@ export function ResearchCanvasDraftInput({
               onSelectSkill={composer.selectSlashSkill}
               onToggleGlobal={composer.toggleGlobalSkills}
               onRetryLoad={composer.retryLoadSkills}
-              onOpenDatasetSettings={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
             />
           </div>
         ) : null}
@@ -1063,26 +1028,12 @@ export function ResearchCanvasDraftInput({
           value={activePreset}
           defaultPreset={agentPreset}
           presets={presets}
-          domainModes={domainModes}
           locale={locale}
           disabled={wireLocked}
           compact
           openUp
           onSelect={handleSelectDraftPreset}
         />
-        {activeDomainMode && activeQuickTasks.length > 0 ? (
-          <DomainQuickTasksPopover
-            scope="draft"
-            modeName={activeDomainMode.name}
-            capabilities={activeDomainMode.capabilities}
-            quickTasks={activeQuickTasks}
-            locale={locale}
-            disabled={locked}
-            compact
-            openUp
-            onSelectQuickTask={composer.pickQuickTask}
-          />
-        ) : null}
         {canToggleContextPassMode ? (
           <div
             className="wb-context-pass-toggle"

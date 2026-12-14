@@ -2,10 +2,7 @@ import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { buildIntegrityManifest } from '../src/domain-packs/manifest-validator.mjs';
-import { createZipArchive } from '../src/domain-packs/zip-archive.mjs';
 
 const PRELOAD_PATH = new URL('../src/preload.cjs', import.meta.url);
 
@@ -35,60 +32,6 @@ export function makeAesCryptoAdapter({
       decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
     },
-  };
-}
-
-/**
- * Build verified domain-pack entry list (`manifest.json`, optional stubs, `extraFiles`,
- * and computed `integrity.sha256`).
- */
-export function buildDomainPackEntries(
-  manifestObj,
-  {
-    extraFiles = {},
-    includeDefaultPlugin = true,
-    includeDefaultPanel = false,
-  } = {},
-) {
-  const rawFiles = {
-    'manifest.json': Buffer.from(`${JSON.stringify(manifestObj, null, 2)}\n`, 'utf8'),
-  };
-  if (includeDefaultPlugin) {
-    rawFiles['dsh/plugin.mjs'] = Buffer.from(
-      `export const name = ${JSON.stringify(manifestObj.packId || 'demo')};\nexport function apply() {}\n`,
-      'utf8',
-    );
-  }
-  if (includeDefaultPanel) {
-    rawFiles['panel/index.html'] = Buffer.from(
-      `<!doctype html><html><body><h1>${manifestObj.packId}@${manifestObj.version}</h1></body></html>`,
-      'utf8',
-    );
-  }
-  for (const [path, content] of Object.entries(extraFiles)) {
-    rawFiles[path] = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
-  }
-  const fileEntries = Object.entries(rawFiles).map(([path, content]) => ({ path, content }));
-  const integrity = buildIntegrityManifest(fileEntries);
-  return [
-    ...fileEntries,
-    { path: 'integrity.sha256', content: Buffer.from(integrity, 'utf8') },
-  ];
-}
-
-/**
- * Build a verified `.phytorypack` ZIP Buffer with `integrity.sha256`.
- */
-export function buildDomainPackArchive(manifestObj, options = {}) {
-  return createZipArchive(buildDomainPackEntries(manifestObj, options));
-}
-
-export function makeTestPackDirs(root) {
-  return {
-    packagesDir: join(root, 'packages'),
-    cacheDir: join(root, 'cache'),
-    dataDir: join(root, 'data'),
-    logsDir: join(root, 'logs'),
   };
 }
 

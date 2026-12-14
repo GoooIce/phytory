@@ -185,7 +185,7 @@ export function IsolatedDomainPanel({
     return (
       <section className="wb-isolated-domain-panel" data-isolated-domain-panel={panelId} aria-label={title}>
         <div className="wb-index-warning" role="alert" data-isolated-panel-invalid-url={panelId}>
-          {isEn ? 'Invalid or cross-origin domain extension panel URL' : '无效或非同源的领域扩展面板地址'}
+          {isEn ? 'Invalid or cross-origin isolated panel URL' : '无效或非同源的隔离面板地址'}
         </div>
       </section>
     );
@@ -235,7 +235,7 @@ export function IsolatedDomainPanel({
             <span className="wb-isolated-panel-loading-bar-fill" />
           </div>
           <span className="wb-isolated-panel-loading-label">
-            {isEn ? 'Loading domain panel…' : '正在加载领域面板…'}
+            {isEn ? 'Loading isolated panel…' : '正在加载隔离面板…'}
           </span>
         </div>
       ) : null}
@@ -250,18 +250,18 @@ export function IsolatedDomainPanel({
             <div className="wb-report-degraded-title">
               <span>
                 {loadFailed === 'timeout'
-                  ? (isEn ? 'Domain panel timed out' : '领域面板加载超时')
-                  : (isEn ? 'Domain panel failed to load' : '领域面板加载失败')}
+                  ? (isEn ? 'Isolated panel timed out' : '隔离面板加载超时')
+                  : (isEn ? 'Isolated panel failed to load' : '隔离面板加载失败')}
               </span>
             </div>
             <p className="wb-report-degraded-reason">
               {loadFailed === 'timeout'
                 ? (isEn
                   ? 'The isolated panel did not finish initializing within the time limit. Other workspace views remain unaffected.'
-                  : '隔离领域面板未在限定时间内完成初始化响应（画布与会话视图不受影响）。')
+                  : '隔离面板未在限定时间内完成初始化响应（画布与会话视图不受影响）。')
                 : (isEn
-                  ? 'The isolated panel failed to load. Verify that the domain pack assets are available and try reloading.'
-                  : '隔离领域面板未能成功加载，请确认领域包资源可用后尝试重新加载。')}
+                  ? 'The isolated panel failed to load. Verify that the workspace artifact assets are available and try reloading.'
+                  : '隔离面板未能成功加载，请确认工作区产物资源可用后尝试重新加载。')}
             </p>
             <button
               type="button"

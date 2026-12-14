@@ -34,14 +34,10 @@ const REPORTS_API_BASE = '/thoughtdag/api/workbench/reports';
 export const DEFAULT_REPORTS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export interface WorkspaceReportsPresetCounts {
-  domainPackCount: number;
   workspaceLocalCount: number;
 }
 
-export type HydratedStageViewDef = StageViewDef & {
-  packId?: string;
-  packName?: string;
-};
+export type HydratedStageViewDef = StageViewDef;
 
 export interface AnalysisIndexSourceCheck {
   path: string;
@@ -204,15 +200,10 @@ function normalizeStageViewsList(raw: unknown): HydratedStageViewDef[] {
   for (const item of raw) {
     const rec = asRecord(item);
     if (!rec) continue;
-    const { packId, packName, ...rest } = rec;
-    const checked = validateStageViewDef(rest);
+    const checked = validateStageViewDef(rec);
     if (!checked.ok || seen.has(checked.stageView.id)) continue;
     seen.add(checked.stageView.id);
-    out.push({
-      ...checked.stageView,
-      ...(typeof packId === 'string' && packId.trim() ? { packId: packId.trim() } : {}),
-      ...(typeof packName === 'string' && packName.trim() ? { packName: packName.trim() } : {}),
-    });
+    out.push(checked.stageView);
   }
   return out;
 }
@@ -319,7 +310,7 @@ export function createEmptyWorkspaceReportsListResult(
     workspaceId: normalizedWsId,
     workspaceBound: normalizedWsId !== null,
     cards: [],
-    presets: { domainPackCount: 0, workspaceLocalCount: 0 },
+    presets: { workspaceLocalCount: 0 },
     stageViews: [],
     defaultStageViewId: null,
     sharedFilters: [],
@@ -414,7 +405,6 @@ export function createHttpWorkspaceReportsTransport(
 
       const rawPresets = asRecord(payload.presets);
       const presets: WorkspaceReportsPresetCounts = {
-        domainPackCount: typeof rawPresets?.domainPackCount === 'number' ? rawPresets.domainPackCount : 0,
         workspaceLocalCount: typeof rawPresets?.workspaceLocalCount === 'number' ? rawPresets.workspaceLocalCount : 0,
       };
       const workspaceBound = typeof payload.workspaceBound === 'boolean'

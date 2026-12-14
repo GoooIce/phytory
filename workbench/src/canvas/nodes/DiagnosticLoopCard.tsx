@@ -20,9 +20,7 @@ import {
   sanitizeDiagnosticDisplayText,
   type DiagnosticActionInput,
 } from '../../lib/phytory-diagnostics-client.ts';
-import { fetchDiagnosticProbesApi } from '../../lib/phytory-retro-client.ts';
 import { spawnPrefilledWorkItemThoughtDraft } from '../../lib/phytory-draft-spawn.ts';
-import type { DomainDiagnosticProbeHook } from '../../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import {
   getDiagnosticLoopCopy,
   localizeDiagnosticCleanupLabel,
@@ -78,18 +76,6 @@ export function DiagnosticLoopCard({
 
   const [busy, setBusy] = useState(false);
   const [gateNotice, setGateNotice] = useState<string | null>(null);
-  const [domainProbes, setDomainProbes] = useState<Array<DomainDiagnosticProbeHook & { packName?: string }>>([]);
-
-  useEffect(() => {
-    let active = true;
-    void fetchDiagnosticProbesApi().then((list) => {
-      if (active) setDomainProbes(list);
-    });
-    return () => { active = false; };
-  }, []);
-
-  const phase1Probes = useMemo(() => domainProbes.filter((p) => p.phase === 1), [domainProbes]);
-  const phase4Probes = useMemo(() => domainProbes.filter((p) => p.phase === 4), [domainProbes]);
 
   // Phase 1 inputs
   const [reproKind, setReproKind] = useState<DiagnosticReproKind>('unit-test');
@@ -424,28 +410,6 @@ export function DiagnosticLoopCard({
             </ul>
           ) : null}
 
-          {!readOnly && phase1Probes.length > 0 ? (
-            <div className="wb-diag-domain-probes" data-diag-domain-probes="1">
-              <div className="wb-diag-domain-probes-title">{copy.p1DomainProbesTitle}</div>
-              {phase1Probes.map((probe) => (
-                <div key={`${probe.packId}:${probe.id}`} className="wb-diag-domain-probe-row" data-diag-domain-probe-id={probe.id}>
-                  <span>{probe.title} ({probe.packName || probe.packId})</span>
-                  <button
-                    type="button"
-                    className="wb-work-mini-btn"
-                    data-diag-apply-probe={probe.id}
-                    onClick={() => {
-                      if (probe.kind) setReproKind(probe.kind);
-                      setReproCommand(probe.commandTemplate);
-                    }}
-                  >
-                    {copy.applyTemplateBtn}
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
           {!readOnly ? (
             <div className="wb-diag-form">
               <div className="wb-diag-form-row">
@@ -738,28 +702,6 @@ export function DiagnosticLoopCard({
           ) : (
             <p className="wb-diag-empty">{copy.p4EmptyBefore}[DEBUG-&lt;tag&gt;]{copy.p4EmptyAfter}</p>
           )}
-
-          {!readOnly && phase4Probes.length > 0 ? (
-            <div className="wb-diag-domain-probes" data-diag-domain-probes="4">
-              <div className="wb-diag-domain-probes-title">{copy.p4DomainProbesTitle}</div>
-              {phase4Probes.map((probe) => (
-                <div key={`${probe.packId}:${probe.id}`} className="wb-diag-domain-probe-row" data-diag-domain-probe-id={probe.id}>
-                  <span><code>{probe.probeTag}</code> · {probe.title}</span>
-                  <button
-                    type="button"
-                    className="wb-work-mini-btn"
-                    data-diag-apply-probe={probe.id}
-                    onClick={() => {
-                      if (probe.probeTag) setProbeTag(probe.probeTag);
-                      setProbeVariable(probe.commandTemplate);
-                    }}
-                  >
-                    {copy.applyProbeBtn}
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
 
           {!readOnly ? (
             <div className="wb-diag-form">

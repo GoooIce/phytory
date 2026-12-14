@@ -16,11 +16,9 @@
  */
 
 import type { DynamicSkillRouteKind } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
-import { getDomainPresets, isScientificPreset } from './domain-extensions.ts';
 import {
   classifyLocalPreMount,
   ensureBlankSessionTargetPreset,
-  isBuiltinPresetId,
   toDynamicSkillMountRecord,
   turnMountStateFromResult,
   type DomainModeTurnMountState,
@@ -1144,7 +1142,7 @@ export const FALLBACK_DSH_PRESETS: ReadonlyArray<DshPresetOption> = [
 export function getFallbackDshPresets(locale: WorkbenchLocale = 'zh'): DshPresetOption[] {
   const seen = new Set<string>();
   const merged: DshPresetOption[] = [];
-  for (const preset of [...FALLBACK_DSH_PRESETS, ...getDomainPresets()]) {
+  for (const preset of FALLBACK_DSH_PRESETS) {
     if (seen.has(preset.id)) continue;
     seen.add(preset.id);
     merged.push(localizePresetOption(preset, locale));
@@ -1171,20 +1169,23 @@ export async function listAvailableHostPresets(
     try {
       const list = await host.listPresets();
       if (Array.isArray(list) && list.length > 0) {
+        const builtinOrder = ['standard', 'ptc', 'minimal', 'cordis'];
+        const builtinSet = new Set<string>(builtinOrder);
         const seen = new Set<string>();
         const merged: DshPresetOption[] = [];
-        for (const preset of [...list, ...getDomainPresets()]) {
-          if (!preset || typeof preset.id !== 'string' || !preset.id.trim() || seen.has(preset.id)) continue;
-          seen.add(preset.id);
-          merged.push(localizePresetOption(preset, locale));
+        for (const preset of list) {
+          if (!preset || typeof preset.id !== 'string') continue;
+          const cleanId = preset.id.trim();
+          if (!cleanId || !builtinSet.has(cleanId) || seen.has(cleanId)) continue;
+          seen.add(cleanId);
+          merged.push(localizePresetOption({ ...preset, id: cleanId }, locale));
         }
-        const builtinOrder = ['standard', 'ptc', 'minimal', 'cordis'];
-        const rank = (id: string) => {
-          const idx = builtinOrder.indexOf(id);
-          if (idx >= 0) return idx;
-          return isScientificPreset(id) ? 10 : 20;
-        };
-        return merged.sort((a, b) => rank(a.id) - rank(b.id));
+        for (const fallback of FALLBACK_DSH_PRESETS) {
+          if (seen.has(fallback.id)) continue;
+          seen.add(fallback.id);
+          merged.push(localizePresetOption(fallback, locale));
+        }
+        return merged.sort((a, b) => builtinOrder.indexOf(a.id) - builtinOrder.indexOf(b.id));
       }
     } catch { /* fallback below */ }
   }
@@ -1362,11 +1363,9 @@ export interface RunDynamicSkillMountOptions {
   /** Full prompt text sent to host dynamic skill mounting (defaults to `displayPrompt`). */
   mountPrompt?: string;
   sessionId?: string | null;
-  quickTaskId?: string | null;
   workspaceId?: string | null;
   workspaceSignals?: readonly string[];
   knownSkills?: readonly DshSkillOption[];
-  activePackId?: string | null;
   /** Prior mount state/record preserved if host mounting fails open (e.g. Canvas `resumeSessionId`). */
   preserveOnFailOpen?: DomainModeTurnMountState | DynamicSkillMountRecord | null;
   signal?: AbortSignal;
@@ -1396,16 +1395,12 @@ function toTurnMountStateFromRecord(
     expandedSkillId: 'expandedSkillId' in value ? value.expandedSkillId : null,
     decisionDurationMs: value.decisionDurationMs,
     reasonCode: value.reasonCode,
-    ...(value.deliverables?.length ? { deliverables: value.deliverables } : {}),
-    ...(value.stopConditions?.length ? { stopConditions: value.stopConditions } : {}),
-    ...(value.quickTaskId ? { quickTaskId: value.quickTaskId } : {}),
   };
 }
 
 function makeFailOpenResult(input: {
   agentPreset: string;
   routeKind: DynamicSkillRouteKind;
-  quickTaskId?: string | null;
   durationMs: number;
   reasonCode: string;
 }): DynamicSkillMountResult {
@@ -1418,7 +1413,6 @@ function makeFailOpenResult(input: {
     decisionDurationMs: Math.max(0, Math.floor(input.durationMs)),
     reasonCode: input.reasonCode,
     driver: 'fallback',
-    ...(input.quickTaskId ? { quickTaskId: input.quickTaskId } : {}),
   };
 }
 
@@ -1432,7 +1426,6 @@ async function callHostMountFailOpen(
     return makeFailOpenResult({
       agentPreset: request.agentPreset,
       routeKind: fallbackRouteKind,
-      quickTaskId: request.quickTaskId,
       durationMs: 0,
       reasonCode: 'host_unavailable',
     });
@@ -1445,7 +1438,6 @@ async function callHostMountFailOpen(
     return makeFailOpenResult({
       agentPreset: request.agentPreset,
       routeKind: fallbackRouteKind,
-      quickTaskId: request.quickTaskId,
       durationMs: Date.now() - startedAt,
       reasonCode: isTimeout ? 'timeout' : 'host_error',
     });
@@ -1468,16 +1460,14 @@ export async function runDynamicSkillMountForTurn(
   const preMount = classifyLocalPreMount({
     agentPreset: preset,
     prompt: options.displayPrompt,
-    quickTaskId: options.quickTaskId,
     knownSkills: options.knownSkills,
-    activePackId: options.activePackId,
   });
 
   if (preMount.immediate) {
     if (preMount.turn.phase !== 'idle') {
       await options.onStateChange?.(preMount.turn, { stage: 'immediate', preMount });
     }
-    if (preMount.turn.routeKind === 'explicit_slash' && !isBuiltinPresetId(preset)) {
+    if (preMount.turn.routeKind === 'explicit_slash' && preMount.turn.phase === 'mounted') {
       const explicitRes = await callHostMountFailOpen(
         host,
         {
@@ -1515,7 +1505,6 @@ export async function runDynamicSkillMountForTurn(
       agentPreset: preset,
       prompt: mountPrompt,
       ...(sessionId ? { sessionId } : {}),
-      ...(preMount.turn.quickTaskId ? { quickTaskId: preMount.turn.quickTaskId } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
@@ -1909,10 +1898,8 @@ export interface RunSessionModeTurnInput {
   reasoningEffort?: string | null;
   workspaceId?: string | null;
   cwd?: string | null;
-  quickTaskId?: string | null;
   workspaceSignals?: readonly string[];
   knownSkills?: readonly DshSkillOption[];
-  activePackId?: string | null;
   initialEvents?: ReadonlyArray<Record<string, unknown>>;
   initialSeq?: number;
   pollDelayMs?: (elapsedMs: number) => number;
@@ -2036,11 +2023,9 @@ export async function runSessionModeTurn(
       displayPrompt: effectiveDisplayPrompt,
       mountPrompt: effectiveOutgoingPrompt,
       sessionId: targetSid,
-      quickTaskId: input.quickTaskId,
       workspaceId: input.workspaceId,
       workspaceSignals: input.workspaceSignals,
       knownSkills: input.knownSkills,
-      activePackId: input.activePackId,
       signal: abortController.signal,
       host,
       onStateChange: (state) => {

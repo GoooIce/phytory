@@ -335,13 +335,6 @@ export class DesktopHostSupervisor extends EventEmitter {
     return this.#sendRequest({ type: 'quit-inspection' }, timeoutMs);
   }
 
-  async updateSidecarEndpoint({ packId, baseUrl, status = 'ready' }, timeoutMs = DEFAULT_CONTROL_TIMEOUT_MS) {
-    return this.#sendRequest(
-      { type: 'sidecar-endpoint-update', packId, baseUrl, status },
-      timeoutMs,
-    );
-  }
-
   async stop({ timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS, killGraceMs = 1500 } = {}) {
     if (this.#stopping) return this.#stopping;
     const child = this.#child;

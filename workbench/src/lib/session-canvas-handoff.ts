@@ -18,7 +18,6 @@ import {
   type CanvasViewDeclaration,
 } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
 import {
-  PACK_ID_RE,
   REPORT_ID_RE,
   canonicalizeReportFilters,
   validateCanvasReplayContext,
@@ -283,7 +282,6 @@ function buildCanvasReplayContext(params: {
   card?: ReportStageCard;
   stageViewId?: string | null;
   reportId?: string | null;
-  packId?: string | null;
   analysisIndexFingerprint?: string | null;
   excludeSemanticMissing?: boolean;
   sharedFilters?: Record<string, unknown>;
@@ -310,9 +308,6 @@ function buildCanvasReplayContext(params: {
     ?? normalizeNonEmpty(card?.id)
     ?? normalizeNonEmpty(slice?.focusedReportId);
   const reportId = rawReportId && REPORT_ID_RE.test(rawReportId) ? rawReportId : undefined;
-
-  const rawPackId = normalizeNonEmpty(params.packId) ?? normalizeNonEmpty(card?.packId);
-  const packId = rawPackId && PACK_ID_RE.test(rawPackId) ? rawPackId : undefined;
 
   const analysisIndexFingerprint = normalizeNonEmpty(params.analysisIndexFingerprint)
     ?? normalizeNonEmpty(card?.analysisIndexFingerprint)
@@ -357,7 +352,6 @@ function buildCanvasReplayContext(params: {
     capturedAt: params.capturedAt,
     ...(stageViewId ? { stageViewId } : {}),
     ...(reportId ? { reportId } : {}),
-    ...(packId ? { packId } : {}),
     ...(analysisIndexFingerprint ? { analysisIndexFingerprint } : {}),
     ...(excludeSemanticMissing !== undefined ? { excludeSemanticMissing } : {}),
     ...(sharedFilters ? { sharedFilters } : {}),
@@ -403,7 +397,6 @@ export function resolveNodeReplayContext(
       workspaceId: ws,
       stageViewId: prov.stageViewId,
       reportId: prov.reportId,
-      packId: prov.packId,
       analysisIndexFingerprint: prov.analysisIndexFingerprint,
       excludeSemanticMissing: prov.excludeSemanticMissing,
       sharedFilters: prov.sharedFilters,
@@ -769,7 +762,6 @@ export function buildComposedViewFromReportCard(
     card,
     stageViewId: options.stageViewId,
     reportId,
-    packId: card.packId,
     analysisIndexFingerprint: options.analysisIndexFingerprint,
     excludeSemanticMissing: options.excludeSemanticMissing,
     sharedFilters: options.sharedFilters,
@@ -795,7 +787,6 @@ export function buildComposedViewFromReportCard(
     reportKind: card.kind,
     reportSource: card.source,
     ...(workspaceId ? { workspaceId } : {}),
-    ...(normalizeNonEmpty(card.packId) ? { packId: normalizeNonEmpty(card.packId) } : {}),
     ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
     ...(fingerprint ? { fingerprint } : {}),
     dedupeKey,

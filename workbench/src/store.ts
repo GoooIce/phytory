@@ -140,7 +140,6 @@ import {
 } from './lib/canvas-delete-protection.ts';
 import { listCanvasExecutions, stopCanvasTurnForDeletion } from './lib/canvas-turn/index.ts';
 import { sharedCanvasActive, sharedCanvasEnabled, refreshSharedCanvases, subscribeSharedCanvases } from './lib/shared-canvas-client.ts';
-import { hydrateDomainExtensionsFromHost } from './lib/domain-extensions.ts';
 import { hydrateSessionAssociationsFromHost, readSessionAssociationViews } from './lib/session-associations.ts';
 import { defaultMaterialsHost, hasMaterialsHostBridge } from './lib/host-bridge.ts';
 import {
@@ -4322,8 +4321,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
         zoomTier: computeNextZoomTier(parsed.slice.zoomTier, parsed.slice.viewport.zoom),
         restoredViewport: parsed.restoredViewport,
       });
-      const [, , , onboardingResult] = await Promise.allSettled([
-        hydrateDomainExtensionsFromHost(),
+      const [, , onboardingResult] = await Promise.allSettled([
         hydrateSessionAssociationsFromHost(),
         hydrateCanvasWorkspaceBindingsFromHost(),
         hydrateWorkspaceOnboardingFromHost(),

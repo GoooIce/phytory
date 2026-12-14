@@ -1,7 +1,6 @@
 import { useWorkbench } from '../../store.ts';
 import { openComparativeReplayDraft } from '../canvas-draft-store.ts';
 import type { ResearchQuestionAnswer, ResearchQuestionReply } from '../canvas-execution-state.ts';
-import { isScientificPreset } from '../domain-extensions.ts';
 import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
@@ -55,7 +54,7 @@ import {
   type TurnLifecyclePorts,
 } from './types.ts';
 
-export { FALLBACK_DSH_PRESETS, getFallbackDshPresets, isScientificPreset };
+export { FALLBACK_DSH_PRESETS, getFallbackDshPresets };
 
 const inFlightTurns = new Set<string>();
 const activeTurnControls = new Map<string, { cancel: () => Promise<{ ok: boolean; error?: string }>; stopPolling: () => void }>();
@@ -555,8 +554,7 @@ export async function executeDshTurnInternal(
       }
       updateLiveQaForNode(nodeId, { projectId, sessionId, observer });
 
-      // ADR-0018/0019: Per-turn Domain Mode dynamic skill mounting (strictly fail-open;
-      // builtin presets skip with 0ms and zero network calls).
+      // ADR-0018/0019/0034: Per-turn Dual-Driver dynamic skill mounting (strictly fail-open).
       const abortOnUnwritableMountPatch = async () => {
         if (createdFreshSession) {
           try { await ports.host.cancelSession?.(sessionId); } catch { /* best-effort */ }
@@ -568,7 +566,6 @@ export async function executeDshTurnInternal(
         displayPrompt: displayQuestion,
         mountPrompt: promptText,
         sessionId,
-        quickTaskId: options?.quickTaskId,
         workspaceId,
         workspaceSignals: options?.workspaceSignals,
         preserveOnFailOpen: isResumingSession ? node.data.dynamicSkillMount : undefined,

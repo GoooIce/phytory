@@ -34,11 +34,9 @@ const SCRIPT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export const BASE_TARGET_PATHS = Object.freeze({
   protocolsDir: 'packages/workbench-protocols/src',
-  domainPackSdkDir: 'packages/domain-pack-sdk/src',
   workbenchSrcDir: 'workbench/src',
   workbenchDshDir: 'workbench/dsh',
   desktopSrcDir: 'apps/desktop/src',
-  smokePackDir: 'fixtures/smoke-fixture-pack',
   packagingRuntimeDir: 'packaging/python-runtime',
   packagingFormaRuntimeDir: 'packaging/forma-runtime',
   formaStandaloneManifest: 'packaging/forma-runtime/forma-standalone.json',
@@ -1021,7 +1019,6 @@ function scanSourceFile(root, absFile, violations) {
   const domainNeutralBase = relFile.startsWith(`${BASE_TARGET_PATHS.workbenchSrcDir}/`)
     || relFile.startsWith(`${BASE_TARGET_PATHS.desktopSrcDir}/`)
     || relFile.startsWith(`${BASE_TARGET_PATHS.protocolsDir}/`)
-    || relFile.startsWith(`${BASE_TARGET_PATHS.domainPackSdkDir}/`)
     || relFile.startsWith(`${BASE_TARGET_PATHS.workbenchDshDir}/`);
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -1255,11 +1252,9 @@ export function scanBaseCompliance({ root = SCRIPT_REPO_ROOT, scope } = {}) {
     ? scope
     : [
         BASE_TARGET_PATHS.protocolsDir,
-        BASE_TARGET_PATHS.domainPackSdkDir,
         BASE_TARGET_PATHS.workbenchSrcDir,
         BASE_TARGET_PATHS.workbenchDshDir,
         BASE_TARGET_PATHS.desktopSrcDir,
-        BASE_TARGET_PATHS.smokePackDir,
         BASE_TARGET_PATHS.packagingRuntimeDir,
         BASE_TARGET_PATHS.pipelineDir,
         ...BASE_TARGET_PATHS.pythonModules,

@@ -5,7 +5,6 @@
 import type { ConfinedAssetBases } from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import type {
   CanvasReplayContext,
-  DomainStageActionDef,
   FocusedEntityRef,
   ReportFilterDef,
   ReportFilterValue,
@@ -20,7 +19,7 @@ import type {
   WorkspaceReportsListResult,
 } from '../workspace-reports-client.ts';
 
-export type StageCategory = 'overview' | 'presets' | 'artifacts' | `pack:${string}`;
+export type StageCategory = 'overview' | 'presets' | 'artifacts';
 
 export interface SelectedVariableRef {
   name: string;
@@ -55,7 +54,6 @@ export interface StageActionLogEntry {
   id: string;
   action: string;
   reportId?: string;
-  packId?: string;
   applied: boolean;
   summary: string;
   fallbackNotice?: string;
@@ -63,16 +61,6 @@ export interface StageActionLogEntry {
   seq?: number;
   at: number;
   params?: Record<string, unknown>;
-}
-
-export interface PackStageActionEnvelope {
-  id: string;
-  packId: string;
-  action: string;
-  actionName: string;
-  reportId?: string;
-  params: Record<string, unknown>;
-  receivedAt: number;
 }
 
 export interface StageFallbackNotice {
@@ -123,7 +111,6 @@ export interface ApplyCanvasViewReplayResult {
 }
 
 export interface ApplyStageActionOptions {
-  registeredPackActions?: readonly DomainStageActionDef[];
   sessionId?: string | null;
   turnIndex?: number;
   seq?: number;
@@ -140,7 +127,6 @@ export interface ApplyStageActionResult {
   duplicate?: boolean;
   action?: string;
   reportId?: string;
-  packId?: string;
   needsQueryRefresh?: boolean;
   filters?: Record<string, ReportFilterValue>;
   fallbackNotice?: string;
@@ -258,8 +244,6 @@ export interface WorkspaceStageSlice {
   selectedRowsByReportId: Record<string, number[]>;
   queryLoadingByReportId: Record<string, boolean>;
   queryErrorByReportId: Record<string, string | null>;
-  packActionByReportId: Record<string, PackStageActionEnvelope>;
-  packActionByPackId: Record<string, PackStageActionEnvelope>;
   citedReports: CitedReportChip[];
   actionLog: StageActionLogEntry[];
   fallbackNotices: StageFallbackNotice[];
@@ -423,7 +407,6 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
     options?: {
-      registeredPackActions?: readonly DomainStageActionDef[];
       autoRefresh?: boolean;
       deferQueries?: boolean;
       sessionId?: string | null;
@@ -523,8 +506,6 @@ export function createEmptyWorkspaceStageSlice(): WorkspaceStageSlice {
     selectedRowsByReportId: {},
     queryLoadingByReportId: {},
     queryErrorByReportId: {},
-    packActionByReportId: {},
-    packActionByPackId: {},
     citedReports: [],
     actionLog: [],
     fallbackNotices: [],

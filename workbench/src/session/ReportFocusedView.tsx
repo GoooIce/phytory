@@ -17,13 +17,11 @@ import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
-  type PackStageActionEnvelope,
   type SelectedVariableRef,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
-import { useWorkbench } from '../store.ts';
 import type { StageEntityCitePayload } from './stage-blocks.tsx';
 import {
   ReportStageBlocksSurface,
@@ -44,7 +42,6 @@ export interface ReportFocusedViewProps {
   sharedFilters?: Record<string, ReportFilterValue>;
   updatedByAgent: boolean;
   selectedRows: readonly number[];
-  packAction?: PackStageActionEnvelope | null;
   focusedEntity?: FocusedEntityRef | null;
   selectedVariable?: SelectedVariableRef | null;
   excludeSemanticMissing?: boolean;
@@ -110,7 +107,7 @@ function formatProvenanceText(card: ReportStageCard, locale: WorkbenchLocale): s
   if (typeof prov.engine === 'string') parts.push(prov.engine.toUpperCase());
   if (typeof prov.sessionId === 'string') parts.push(`${isEn ? 'session' : '会话'} ${prov.sessionId}`);
   if (parts.length === 0) {
-    parts.push(card.packId ? `${card.packId} (${card.source})` : card.source);
+    parts.push(card.source);
   }
   return parts.join(' · ');
 }
@@ -129,7 +126,6 @@ export function ReportFocusedView({
   sharedFilters,
   updatedByAgent,
   selectedRows,
-  packAction = null,
   focusedEntity = null,
   selectedVariable = null,
   excludeSemanticMissing,
@@ -187,12 +183,10 @@ export function ReportFocusedView({
       compact: false,
       presentationMode,
       workspaceId,
-      packId: card.packId,
       isolatedPanelUrl: card.isolatedPanelUrl,
     }),
     [
       card.id,
-      card.packId,
       card.isolatedPanelUrl,
       activeFilters,
       resolvedSharedFilters,
@@ -561,24 +555,13 @@ export function ReportFocusedView({
             <div className="wb-report-degraded-title">
               <Icon name="alert" size={14} />
               <span>
-                {Array.isArray(card.provenance?.missingDatasetRequirements) && card.provenance.missingDatasetRequirements.length > 0
-                  ? (isEn ? 'Dataset binding required' : '需先绑定领域数据集')
-                  : (isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）')}
+                {isEn ? 'Read-only report unavailable' : '只读报表当前不可用（已隔离降级）'}
               </span>
             </div>
             <p className="wb-report-degraded-reason">
-              {card.statusReason || error || (isEn ? 'Sidecar or local data source unavailable.' : '数据文件或扩展服务暂不可用。')}
+              {card.statusReason || error || (isEn ? 'Local data source unavailable.' : '本地数据文件暂不可用。')}
             </p>
-            {Array.isArray(card.provenance?.missingDatasetRequirements) && card.provenance.missingDatasetRequirements.length > 0 ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                data-report-focused-bind-dataset={card.id}
-                onClick={() => useWorkbench.getState().openSettingsSection('desktop-domain-packs')}
-              >
-                {isEn ? 'Open Settings to bind dataset' : '前往设置绑定数据集'}
-              </button>
-            ) : queryable ? (
+            {queryable ? (
               <button type="button" className="wb-toolbar-btn" onClick={onRefresh}>
                 {isEn ? 'Retry query' : '重试只读查询'}
               </button>
@@ -590,7 +573,6 @@ export function ReportFocusedView({
             title={card.title}
             url={card.isolatedPanelUrl}
             payload={isolatedPanelPayload}
-            stageAction={packAction}
             onStageReturn={onIsolatedPanelReturn ? handlePanelReturn : undefined}
             compact={false}
             presentationMode={presentationMode}
@@ -607,7 +589,6 @@ export function ReportFocusedView({
                 workspaceId={workspaceId}
                 selectedRows={selectedRows}
                 onToggleRow={onToggleRow}
-                packAction={packAction}
                 focusedEntity={focusedEntity}
                 onFocusEntity={onFocusEntity}
                 selectedVariable={selectedVariable}

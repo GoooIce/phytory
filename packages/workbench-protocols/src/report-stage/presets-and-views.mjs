@@ -1,6 +1,6 @@
 /**
  * Report preset slugs, stage views, workspace stage orchestration config,
- * domain pack report presets, and workspace-local SQL report preset validators.
+ * and workspace-local SQL report preset validators.
  */
 import {
   BLOCK_ID_RE,
@@ -11,7 +11,6 @@ import {
   FORBIDDEN_DYNAMIC_KEYS,
   MAX_REPORT_QUERY_ROWS,
   MAX_STAGE_VIEWS,
-  PACK_ID_RE,
   REPORT_ID_RE,
   REPORT_SLUG_RE,
   VARIABLE_NAME_RE,
@@ -20,7 +19,6 @@ import {
   containsUnsafeHtmlOrScript,
   hasUnsafeTree,
   isPlainObject,
-  validateSafeRelativeUrl,
   validateWorkspaceRelativeReportPath,
 } from './constants.mjs';
 import {
@@ -30,31 +28,6 @@ import {
   validateVariableDictionary,
 } from './filters-and-dictionary.mjs';
 import { validateReadOnlyReportSql } from './sql.mjs';
-
-const DOMAIN_PRESET_ALLOWED_KEYS = new Set([
-  'id',
-  'packId',
-  'title',
-  'description',
-  'badge',
-  'category',
-  'span',
-  'stageViewId',
-  'subscribesTo',
-  'mode',
-  'endpoint',
-  'method',
-  'timeoutMs',
-  'isolatedPanelUrl',
-  'panelId',
-  'workspaceSignals',
-  'datasetRequirements',
-  'requiredDatasets',
-  'filters',
-  'readOnly',
-  'writesTruth',
-  'writesLedger',
-]);
 
 const LOCAL_PRESET_ALLOWED_KEYS = new Set([
   'schemaVersion',
@@ -496,232 +469,6 @@ export function validateWorkspaceStageConfig(raw) {
       stageViews,
       ...(analysisIndexes.length > 0 ? { analysisIndexes } : {}),
       ...(variableDictionaries.length > 0 ? { variableDictionaries } : {}),
-      readOnly: true,
-    },
-  };
-}
-
-/**
- * Validate a domain pack `workbenchExtensions.reportPresets[]` item.
- */
-export function validateDomainReportPreset(preset, {
-  packId = '',
-  hasSidecar = true,
-  requireDeclaredSidecar = false,
-} = {}) {
-  if (!isPlainObject(preset)) {
-    return { ok: false, error: 'Domain report preset must be a JSON object' };
-  }
-  if (hasUnsafeTree(preset, { forbidDynamicKeys: true })) {
-    return { ok: false, error: 'Domain report preset contains forbidden or unsafe keys' };
-  }
-  for (const key of Object.keys(preset)) {
-    if (!DOMAIN_PRESET_ALLOWED_KEYS.has(key)) {
-      return { ok: false, error: `Domain report preset contains unsupported field "${key}"` };
-    }
-  }
-  if (preset.readOnly === false || preset.writesTruth === true || preset.writesLedger === true) {
-    return { ok: false, error: 'Domain report presets must be strictly read-only (readOnly: true)' };
-  }
-
-  const normalizedPackId = typeof packId === 'string' && packId.trim()
-    ? packId.trim()
-    : (typeof preset.packId === 'string' && preset.packId.trim() ? preset.packId.trim() : '');
-  if (normalizedPackId && !PACK_ID_RE.test(normalizedPackId)) {
-    return { ok: false, error: `Invalid packId "${normalizedPackId}"` };
-  }
-  if (
-    typeof packId === 'string' && packId.trim()
-    && typeof preset.packId === 'string' && preset.packId.trim()
-    && packId.trim() !== preset.packId.trim()
-  ) {
-    return { ok: false, error: `Preset packId "${preset.packId}" does not match "${packId}"` };
-  }
-
-  const id = typeof preset.id === 'string' ? preset.id.trim() : '';
-  if (!id || !REPORT_ID_RE.test(id)) {
-    return { ok: false, error: `Invalid domain report preset id "${String(preset.id)}"` };
-  }
-  const title = cleanShortString(preset.title, 160);
-  if (!title) {
-    return { ok: false, error: `Domain report preset "${id}" requires a safe non-empty title` };
-  }
-
-  let description;
-  if (preset.description !== undefined) {
-    description = cleanShortString(preset.description, 500, { allowMultiline: true });
-    if (!description) {
-      return { ok: false, error: `Domain report preset "${id}" has an invalid description` };
-    }
-  }
-  let badge;
-  if (preset.badge !== undefined) {
-    badge = cleanShortString(preset.badge, 64);
-    if (!badge) return { ok: false, error: `Domain report preset "${id}" has an invalid badge` };
-  }
-  let category;
-  if (preset.category !== undefined) {
-    category = cleanShortString(preset.category, 64);
-    if (!category) return { ok: false, error: `Domain report preset "${id}" has an invalid category` };
-  }
-  let span;
-  if (preset.span !== undefined) {
-    const cleanSpan = typeof preset.span === 'string' ? preset.span.trim() : '';
-    if (!CARD_SPAN_SET.has(cleanSpan)) {
-      return { ok: false, error: `Domain report preset "${id}" has unsupported span "${String(preset.span)}"` };
-    }
-    span = cleanSpan;
-  }
-  let stageViewId;
-  if (preset.stageViewId !== undefined) {
-    const cleanView = typeof preset.stageViewId === 'string' ? preset.stageViewId.trim() : '';
-    if (!cleanView || !REPORT_ID_RE.test(cleanView)) {
-      return { ok: false, error: `Domain report preset "${id}" has invalid stageViewId` };
-    }
-    stageViewId = cleanView;
-  }
-  const subCheck = validateReportSubscribesTo(preset.subscribesTo);
-  if (!subCheck.ok) {
-    return { ok: false, error: `Domain report preset "${id}": ${subCheck.error}` };
-  }
-
-  let workspaceSignals;
-  if (preset.workspaceSignals !== undefined) {
-    if (!Array.isArray(preset.workspaceSignals) || preset.workspaceSignals.length > 32) {
-      return { ok: false, error: `Domain report preset "${id}".workspaceSignals must be an array (<= 32)` };
-    }
-    workspaceSignals = [];
-    for (const sig of preset.workspaceSignals) {
-      const clean = cleanShortString(sig, 128);
-      if (!clean) return { ok: false, error: `Domain report preset "${id}" has invalid workspaceSignal` };
-      workspaceSignals.push(clean);
-    }
-  }
-
-  const rawDatasetReqs = preset.datasetRequirements ?? preset.requiredDatasets;
-  let datasetRequirements;
-  if (rawDatasetReqs !== undefined) {
-    if (!Array.isArray(rawDatasetReqs) || rawDatasetReqs.length > 16) {
-      return { ok: false, error: `Domain report preset "${id}".datasetRequirements must be an array (<= 16)` };
-    }
-    datasetRequirements = [];
-    for (const reqId of rawDatasetReqs) {
-      const clean = cleanShortString(reqId, 128);
-      if (!clean) return { ok: false, error: `Domain report preset "${id}" has invalid dataset requirement id` };
-      datasetRequirements.push(clean);
-    }
-  }
-
-  const filtersCheck = validateReportFilterDefs(preset.filters);
-  if (!filtersCheck.ok) {
-    return { ok: false, error: `Domain report preset "${id}": ${filtersCheck.error}` };
-  }
-
-  const inferredMode = typeof preset.mode === 'string' && preset.mode.trim()
-    ? preset.mode.trim()
-    : (preset.isolatedPanelUrl || preset.panelId ? 'isolated-panel' : 'sidecar');
-
-  if (inferredMode !== 'sidecar' && inferredMode !== 'isolated-panel') {
-    return { ok: false, error: `Domain report preset "${id}" has unsupported mode "${inferredMode}"` };
-  }
-
-  if (inferredMode === 'sidecar') {
-    const endpoint = validateSafeRelativeUrl(preset.endpoint);
-    if (!endpoint) {
-      return {
-        ok: false,
-        error: `Domain report preset "${id}" sidecar endpoint must be a safe relative path starting with /`,
-      };
-    }
-    if (requireDeclaredSidecar && !hasSidecar) {
-      return {
-        ok: false,
-        error: `Domain report preset "${id}" uses sidecar mode, but manifest declares no sidecar`,
-      };
-    }
-    const method = preset.method === undefined ? 'POST' : String(preset.method).toUpperCase();
-    if (method !== 'GET' && method !== 'POST') {
-      return { ok: false, error: `Domain report preset "${id}" sidecar method must be GET or POST` };
-    }
-    const timeoutMs = preset.timeoutMs === undefined
-      ? 10_000
-      : (Number.isInteger(preset.timeoutMs) && preset.timeoutMs >= 500 && preset.timeoutMs <= 30_000
-        ? preset.timeoutMs
-        : null);
-    if (timeoutMs === null) {
-      return { ok: false, error: `Domain report preset "${id}".timeoutMs must be an integer between 500 and 30000` };
-    }
-    return {
-      ok: true,
-      preset: {
-        id,
-        ...(normalizedPackId ? { packId: normalizedPackId } : {}),
-        title,
-        ...(description ? { description } : {}),
-        ...(badge ? { badge } : {}),
-        ...(category ? { category } : {}),
-        ...(span ? { span } : {}),
-        ...(stageViewId ? { stageViewId } : {}),
-        ...(subCheck.subscribesTo ? { subscribesTo: subCheck.subscribesTo } : {}),
-        mode: 'sidecar',
-        endpoint,
-        method,
-        timeoutMs,
-        ...(workspaceSignals ? { workspaceSignals } : {}),
-        ...(datasetRequirements ? { datasetRequirements } : {}),
-        filters: filtersCheck.filters,
-        readOnly: true,
-      },
-    };
-  }
-
-  // isolated-panel mode
-  const panelPrefix = normalizedPackId ? `/domain-packs/${normalizedPackId}/` : '/';
-  let isolatedPanelUrl = null;
-  if (preset.isolatedPanelUrl !== undefined) {
-    isolatedPanelUrl = validateSafeRelativeUrl(preset.isolatedPanelUrl, { requiredPrefix: panelPrefix });
-    if (!isolatedPanelUrl) {
-      return {
-        ok: false,
-        error: `Domain report preset "${id}".isolatedPanelUrl must be a safe path under ${panelPrefix}`,
-      };
-    }
-  }
-  let panelId = null;
-  if (preset.panelId !== undefined) {
-    panelId = cleanShortString(preset.panelId, 64);
-    if (!panelId || !REPORT_ID_RE.test(panelId)) {
-      return { ok: false, error: `Domain report preset "${id}".panelId is invalid` };
-    }
-  }
-  if (!isolatedPanelUrl && !panelId) {
-    return {
-      ok: false,
-      error: `Domain report preset "${id}" in isolated-panel mode requires isolatedPanelUrl or panelId`,
-    };
-  }
-  if (!isolatedPanelUrl && normalizedPackId && panelId) {
-    isolatedPanelUrl = `/domain-packs/${normalizedPackId}/index.html`;
-  }
-
-  return {
-    ok: true,
-    preset: {
-      id,
-      ...(normalizedPackId ? { packId: normalizedPackId } : {}),
-      title,
-      ...(description ? { description } : {}),
-      ...(badge ? { badge } : {}),
-      ...(category ? { category } : {}),
-      ...(span ? { span } : {}),
-      ...(stageViewId ? { stageViewId } : {}),
-      ...(subCheck.subscribesTo ? { subscribesTo: subCheck.subscribesTo } : {}),
-      mode: 'isolated-panel',
-      ...(isolatedPanelUrl ? { isolatedPanelUrl } : {}),
-      ...(panelId ? { panelId } : {}),
-      ...(workspaceSignals ? { workspaceSignals } : {}),
-      ...(datasetRequirements ? { datasetRequirements } : {}),
-      filters: filtersCheck.filters,
       readOnly: true,
     },
   };

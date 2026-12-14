@@ -12,7 +12,6 @@ import {
   createInMemoryHostEnvironmentPort,
   withHostEnvironmentPort,
   withHostEnvironmentPortAsync,
-  type DesktopPackSummary,
 } from '../host-environment-port.ts';
 import { renderTsxToStaticMarkup } from '../test-tsx-ssr.ts';
 import { createInMemoryMaterialsHost } from '../materials/host.ts';
@@ -28,9 +27,8 @@ import {
   exportCanvasWithSensitivePathGuard,
 } from './canvas-backup-slice.ts';
 import {
-  createDesktopPacksController,
-  deriveDegradedDesktopPacks,
-} from './desktop-packs-slice.ts';
+  createDesktopReleaseController,
+} from './desktop-release-slice.ts';
 import {
   createAutoTitlingDiagnosticsController,
   createCardViewDiagnosticsController,
@@ -46,182 +44,51 @@ import {
 import { createRoleLibraryController } from './role-library-slice.ts';
 import { createWorkspaceConventionsController } from './workspace-conventions-slice.ts';
 
-// ── 1. Desktop Packs, Release & Write-Only Credential Slice ──────────────────
+// ── 1. Desktop Release Metadata Slice ────────────────────────────────────────
 
-test('DesktopPacksController manages pack list, import compatibility gate, dataset bind/unbind, MCP/remote auth, write-only credentials, release page, and degraded derivation', async () => {
-  const statusListeners = new Set<() => void>();
-  const savedCredentials = new Map<string, string>();
-  let packEnabled = true;
-  let boundPath: string | undefined;
-  let mcpEnabled = false;
-  let remoteAuthorized = false;
-  let importPreviewResult: Record<string, unknown> = {
-    ok: true,
-    archivePath: '/tmp/neutral.phytorypack',
-    packId: 'neutral-pack',
-    compatibility: { compatible: true },
-  };
-  let restartCalls = 0;
-
-  const buildPack = (): DesktopPackSummary => ({
-    packId: 'neutral-pack',
-    name: 'Neutral Pack',
-    activeVersion: '1.2.0',
-    enabled: packEnabled,
-    status: boundPath ? 'ready' : 'data_missing',
-    sidecarStatus: 'ready',
-    bindings: boundPath ? { core_slot: { directoryPath: boundPath } } : {},
-    dataRequirements: [{ id: 'core_slot', required: true }],
-    mcpServers: [{
-      serverName: 'remote_srv',
-      transport: 'streamable-http',
-      endpointScope: 'remote_https',
-      url: 'https://mcp.example.org',
-      enabled: mcpEnabled,
-      remoteAuthorized,
-      requiresRemoteAuthorization: true,
-    }],
-    optionalCredentials: [{
-      envVar: 'OPT_API_KEY',
-      label: 'Optional Key',
-      credentialRef: 'DOMAIN_PACK_NEUTRAL__OPT_API_KEY',
-    }],
-  });
-
+test('DesktopReleaseController loads current release info, maintains referential snapshot stability, and surfaces localized openReleasesPage errors', async () => {
+  let allowOpen = false;
   const env = createInMemoryHostEnvironmentPort({
     desktop: {
-      domainPacks: {
-        list: async () => ({
-          ok: true,
-          packs: [buildPack()],
-          banners: [{ packId: 'neutral-pack', code: 'optional_data_mismatch', message: 'optional mismatch' }],
-        }),
-        importArchive: async (_archivePath, confirmed) => {
-          if (!confirmed) return importPreviewResult;
-          return { ok: true, packId: 'neutral-pack' };
-        },
-        setEnabled: async (_packId, enabled) => {
-          packEnabled = enabled;
-          return { ok: true };
-        },
-        bindDataset: async (_packId, _reqId, dirPath) => {
-          boundPath = dirPath === null ? undefined : '/datasets/core';
-          return { ok: true };
-        },
-        setMcpServerState: async (_packId, _srv, patch) => {
-          if (typeof patch.remoteAuthorized === 'boolean') remoteAuthorized = patch.remoteAuthorized;
-          if (typeof patch.enabled === 'boolean') mcpEnabled = patch.enabled;
-          return { ok: true };
-        },
-        restartEngine: async () => {
-          restartCalls += 1;
-          return { ok: true };
-        },
-        onStatusChanged: (cb) => {
-          statusListeners.add(cb);
-          return () => { statusListeners.delete(cb); };
-        },
-      },
-      credentials: {
-        describe: async (ref) => ({
-          configured: savedCredentials.has(ref),
-          source: savedCredentials.has(ref) ? 'vault' : undefined,
-          writable: true,
-        }),
-        set: async (ref, value) => {
-          savedCredentials.set(ref, value);
-          return { configured: true, source: 'vault', writable: true };
-        },
-        unset: async (ref) => {
-          savedCredentials.delete(ref);
-          return { configured: false, writable: true };
-        },
-      },
       releaseInfo: {
         get: async () => ({ currentVersion: '0.5.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
-        openReleasesPage: async () => false,
+        openReleasesPage: async () => allowOpen,
       },
     },
   });
 
-  const controller = createDesktopPacksController(env);
+  const controller = createDesktopReleaseController(env);
   const snap0a = controller.getSnapshot();
   const snap0b = controller.getSnapshot();
   assert.equal(Object.is(snap0a, snap0b), true, 'snapshot must be referentially stable');
+  assert.equal(snap0a.hasBridge, true);
+  assert.equal(snap0a.hasReleaseInfoBridge, true);
 
   const stop = controller.start();
   await new Promise((resolve) => setTimeout(resolve, 10));
 
-  let snap = controller.getSnapshot();
-  assert.equal(snap.hasDomainPacksBridge, true);
-  assert.equal(snap.releaseInfo?.currentVersion, '0.5.0');
-  assert.equal(snap.packs.length, 1);
-  assert.deepEqual(snap.degradedPacks, [
-    { packId: 'neutral-pack', label: 'data_missing' },
-    { packId: 'neutral-pack', label: 'optional_data_mismatch' },
-  ]);
-  assert.equal(snap.credentialStatuses['DOMAIN_PACK_NEUTRAL__OPT_API_KEY']?.configured, false);
+  assert.equal(controller.getSnapshot().releaseInfo?.currentVersion, '0.5.0');
+  assert.equal(controller.getSnapshot().releaseInfo?.releasesUrl, 'https://github.com/GoooIce/phytory/releases');
 
-  // Write-only credential save clears draft immediately and never exposes plaintext
-  controller.setCredentialDraft('DOMAIN_PACK_NEUTRAL__OPT_API_KEY', '  super-secret-token  ');
-  await controller.savePackCredential('neutral-pack', snap.packs[0].optionalCredentials![0]);
-  snap = controller.getSnapshot();
-  assert.equal(savedCredentials.get('DOMAIN_PACK_NEUTRAL__OPT_API_KEY'), 'super-secret-token');
-  assert.equal(snap.credentialDrafts['DOMAIN_PACK_NEUTRAL__OPT_API_KEY'], '');
-  assert.equal(snap.credentialStatuses['DOMAIN_PACK_NEUTRAL__OPT_API_KEY']?.configured, true);
-  assert.equal(JSON.stringify(snap).includes('super-secret-token'), false, 'plaintext must never remain in snapshot');
-
-  // Clear credential
-  await controller.clearPackCredential('neutral-pack', snap.packs[0].optionalCredentials![0]);
-  assert.equal(controller.getSnapshot().credentialStatuses['DOMAIN_PACK_NEUTRAL__OPT_API_KEY']?.configured, false);
-
-  // Remote HTTPS authorization enables both remoteAuthorized & enabled
-  await controller.toggleRemoteAuth('neutral-pack', snap.packs[0].mcpServers![0]);
-  assert.equal(remoteAuthorized, true);
-  assert.equal(mcpEnabled, true);
-
-  // Bind & unbind dataset
-  await controller.bindDatasetSlot('neutral-pack', 'core_slot');
-  assert.equal(controller.getSnapshot().packs[0].bindings?.core_slot?.directoryPath, '/datasets/core');
-  await controller.unbindDatasetSlot('neutral-pack', 'core_slot');
-  assert.equal(controller.getSnapshot().packs[0].bindings?.core_slot, undefined);
-
-  // Import compatibility block vs confirmed install
-  importPreviewResult = { ok: true, compatibility: { compatible: false, reasons: ['hostContractVersion mismatch'] } };
-  await controller.importPack();
-  assert.match(controller.getSnapshot().packMessage ?? '', /导入已拦截：hostContractVersion mismatch/);
-
-  importPreviewResult = { ok: true, archivePath: '/tmp/neutral.phytorypack', packId: 'neutral-pack', compatibility: { compatible: true } };
-  await controller.importPack();
-  assert.match(controller.getSnapshot().packMessage ?? '', /已安装 neutral-pack/);
-
-  // Toggle enabled & restart engine
-  await controller.setPackEnabled('neutral-pack', false);
-  assert.equal(packEnabled, false);
-  await controller.restartEngine();
-  assert.equal(restartCalls, 1);
-
-  // Failed openReleasesPage sets releaseError
-  await controller.openReleasesPage();
+  // Failed openReleasesPage sets localized recoverable releaseError
+  await controller.openReleasesPage('zh');
   assert.match(controller.getSnapshot().releaseError ?? '', /无法打开 GitHub Releases/);
 
-  // Status changed callback refreshes packs
-  boundPath = '/datasets/live';
-  for (const listener of statusListeners) listener();
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(controller.getSnapshot().packs[0].status, 'ready');
+  await controller.openReleasesPage('en');
+  assert.match(controller.getSnapshot().releaseError ?? '', /Could not open GitHub Releases/);
+
+  // Successful openReleasesPage clears releaseError
+  allowOpen = true;
+  await controller.openReleasesPage('zh');
+  assert.equal(controller.getSnapshot().releaseError, null);
 
   stop();
-  assert.equal(statusListeners.size, 0, 'stop detaches onStatusChanged listener');
 
-  // Pure degraded derivation check
-  assert.deepEqual(
-    deriveDegradedDesktopPacks(
-      [{ packId: 'p1', status: 'ready', sidecarStatus: 'degraded' }],
-      [],
-    ),
-    [{ packId: 'p1', label: 'degraded' }],
-  );
+  // Web environment without desktop bridge degrades cleanly
+  const webController = createDesktopReleaseController(createInMemoryHostEnvironmentPort());
+  assert.equal(webController.getSnapshot().hasBridge, false);
+  assert.equal(webController.getSnapshot().hasReleaseInfoBridge, false);
+  assert.equal(webController.getSnapshot().releaseInfo, null);
 });
 
 // ── 2. Model Catalog & Execution Channel Slice ───────────────────────────────
@@ -846,9 +713,6 @@ test('Slice 6 guarded export scans serialized JSON/HTML for sensitive local path
 test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zero global window monkey-patching', async () => {
   const env = createInMemoryHostEnvironmentPort({
     desktop: {
-      domainPacks: {
-        list: async () => ({ ok: true, packs: [], banners: [] }),
-      },
       releaseInfo: {
         get: async () => ({ currentVersion: '0.6.0', releasesUrl: 'https://github.com/GoooIce/phytory/releases' }),
         openReleasesPage: async () => true,
@@ -966,7 +830,7 @@ test('SettingsRoute renders all six slices via fake HostEnvironmentPort with zer
     assert.match(html, /统计复核员（自定义）/);
     assert.match(html, /data-auto-title-stat="calls"[^>]*>[\s\S]*9/);
     assert.match(html, /原生决策已激活/);
-    assert.match(html, /data-settings-section="desktop-domain-packs"/);
+    assert.doesNotMatch(html, /data-settings-section="desktop-domain-packs"/);
     assert.match(html, /data-settings-section="desktop-release"/);
   } finally {
     Object.assign(init, prev);

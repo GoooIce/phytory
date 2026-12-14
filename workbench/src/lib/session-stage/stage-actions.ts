@@ -14,7 +14,6 @@ import {
   type ReportFilterValue,
   type ReportStageCard,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import { getDomainStageActions } from '../domain-extensions.ts';
 import {
   MAX_ACTION_LOG,
   MAX_FALLBACK_NOTICES,
@@ -25,7 +24,6 @@ import {
   type ApplyStageActionOptions,
   type ApplyStageActionResult,
   type ExtractedSessionStageEvent,
-  type PackStageActionEnvelope,
   type StageActionLogEntry,
   type WorkspaceStageSlice,
 } from './types.ts';
@@ -82,7 +80,7 @@ export function summarizeStageAction(
     case 'emit_composed_report':
       return `推送会话产物「${details.title || details.reportId || '组合报表'}」`;
     default:
-      return `执行领域舞台动作 ${actionName}`;
+      return `执行舞台动作 ${actionName}`;
   }
 }
 
@@ -204,7 +202,6 @@ export function evaluateStageAction(
     ? normalizeChartToComposedReportAction(rawRec, { sessionId: options.sessionId, seq: options.seq })
     : unwrapStageActionEnvelope(rawAction);
 
-  const registeredPackActions = options.registeredPackActions ?? getDomainStageActions();
   const candRec = asRecord(candidate);
   const targetReportIdForFilter = candRec?.action === 'set_report_filters' && typeof candRec.reportId === 'string'
     ? candRec.reportId.trim()
@@ -217,7 +214,6 @@ export function evaluateStageAction(
     : undefined;
 
   const checked = validateStageAction(candidate, {
-    registeredPackActions,
     ...(filterDefs ? { filterDefs } : {}),
     ...(sharedFilterDefs && sharedFilterDefs.length > 0 ? { sharedFilterDefs } : {}),
   });
@@ -250,55 +246,6 @@ export function evaluateStageAction(
   }
 
   const validated = checked.action;
-
-  // Narrow namespaced domain-pack action (`<packId>:<actionName>`) first so TypeScript
-  // narrows the remaining 4 discriminated base action variants cleanly.
-  if ('packId' in validated) {
-    const actionDef = registeredPackActions.find((def) => def.name === validated.action);
-    const resolvedReportId = validated.reportId ?? actionDef?.targetReportId;
-    const envelopeId = options.eventId ?? nextStageId('stage-pack');
-    const envelope: PackStageActionEnvelope = {
-      id: envelopeId,
-      packId: validated.packId,
-      action: validated.action,
-      actionName: validated.actionName,
-      ...(resolvedReportId ? { reportId: resolvedReportId } : {}),
-      params: validated.params,
-      receivedAt: now,
-    };
-    const logEntry: StageActionLogEntry = {
-      id: envelopeId,
-      action: validated.action,
-      packId: validated.packId,
-      ...(resolvedReportId ? { reportId: resolvedReportId } : {}),
-      applied: true,
-      summary: actionDef?.title
-        ? `${actionDef.title}（${validated.action}）`
-        : summarizeStageAction(validated.action, { reportId: resolvedReportId }),
-      ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
-      ...(options.seq !== undefined ? { seq: options.seq } : {}),
-      at: now,
-      params: validated.params,
-    };
-    return {
-      result: {
-        applied: true,
-        action: validated.action,
-        packId: validated.packId,
-        ...(resolvedReportId ? { reportId: resolvedReportId } : {}),
-        logEntry,
-      },
-      applySlice: (prev) => ({
-        ...prev,
-        packActionByPackId: { ...prev.packActionByPackId, [validated.packId]: envelope },
-        ...(resolvedReportId
-          ? { packActionByReportId: { ...prev.packActionByReportId, [resolvedReportId]: envelope } }
-          : {}),
-        actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
-        ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
-      }),
-    };
-  }
 
   if (validated.action === 'focus_report') {
     const targetCard = slice.cards.find((c) => c.id === validated.reportId);
@@ -498,8 +445,7 @@ export function evaluateStageAction(
   }
 
   if (validated.action === 'switch_stage_view') {
-    const isBaseCategory = (BASE_STAGE_VIEWS as readonly string[]).includes(validated.stageViewId)
-      || validated.stageViewId.startsWith('pack:');
+    const isBaseCategory = (BASE_STAGE_VIEWS as readonly string[]).includes(validated.stageViewId);
     const matchedView = slice.stageViews.find((v) => v.id === validated.stageViewId);
     if (slice.loadedOnce && slice.stageViews.length > 0 && !isBaseCategory && !matchedView) {
       const fallbackNotice = `未找到声明的工作区视角「${validated.stageViewId}」，已忽略视角切换。`;

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
-import { clearDomainExtensions, registerDomainExtension } from './domain-extensions.ts';
 import { getHostDriftState, resetHostDriftForTests } from './dsh-host-drift.ts';
 import type { DynamicSkillMountRecord } from './domain-mode-mounting.ts';
 import {
@@ -35,41 +34,45 @@ afterEach(() => {
   resetHostDriftForTests();
 });
 
-test('runDynamicSkillMountForTurn skips builtin presets and greetings in 0ms with zero host calls', async () => {
+test('runDynamicSkillMountForTurn skips greetings and methodology workflow slash commands in 0ms with zero host calls', async () => {
   const host = createInMemoryTurnExecutionPort({
     onMountDynamicDomainSkills: async () => {
       throw new Error('must not call host mount');
     },
   });
 
-  const builtinStages: string[] = [];
   for (const preset of ['standard', 'ptc', 'minimal', 'cordis']) {
-    const out = await runDynamicSkillMountForTurn({
+    const greetingStages: Array<{ stage: string; phase: string }> = [];
+    const greeting = await runDynamicSkillMountForTurn({
       agentPreset: preset,
-      displayPrompt: '请执行多变量方差分析',
-      quickTaskId: 'qt-ignored',
+      displayPrompt: '谢谢！',
       host,
-      onStateChange: (_state, meta) => { builtinStages.push(meta.stage); },
+      onStateChange: (state, meta) => { greetingStages.push({ stage: meta.stage, phase: state.phase }); },
     });
-    assert.equal(out.didCallHost, false);
-    assert.equal(out.resolved.phase, 'idle');
-    assert.equal(out.resolved.routeKind, 'none');
-    assert.equal(out.resolved.decisionDurationMs, 0);
+    assert.equal(greeting.didCallHost, false);
+    assert.equal(greeting.resolved.phase, 'skipped');
+    assert.equal(greeting.resolved.routeKind, 'local_skip');
+    assert.equal(greeting.resolved.decisionDurationMs, 0);
+    assert.deepEqual(greetingStages, [{ stage: 'immediate', phase: 'skipped' }]);
   }
-  assert.equal(host.mountSkillCalls.length, 0);
-  assert.deepEqual(builtinStages, []);
 
-  const greetingStages: Array<{ stage: string; phase: string }> = [];
-  const greeting = await runDynamicSkillMountForTurn({
-    agentPreset: 'neutral-lab-mode',
-    displayPrompt: '谢谢！',
+  const methodologyStages: Array<{ stage: string; phase: string; reasonCode: string | null }> = [];
+  const methodology = await runDynamicSkillMountForTurn({
+    agentPreset: 'standard',
+    displayPrompt: '/triage 梳理当前问题',
+    knownSkills: [{ name: 'triage', description: 'Issue triage workflow', role: 'methodology' }],
     host,
-    onStateChange: (state, meta) => { greetingStages.push({ stage: meta.stage, phase: state.phase }); },
+    onStateChange: (state, meta) => {
+      methodologyStages.push({ stage: meta.stage, phase: state.phase, reasonCode: state.reasonCode });
+    },
   });
-  assert.equal(greeting.didCallHost, false);
-  assert.equal(greeting.resolved.phase, 'skipped');
-  assert.equal(greeting.resolved.routeKind, 'local_skip');
-  assert.deepEqual(greetingStages, [{ stage: 'immediate', phase: 'skipped' }]);
+  assert.equal(methodology.didCallHost, false);
+  assert.equal(methodology.resolved.phase, 'skipped');
+  assert.equal(methodology.resolved.routeKind, 'explicit_slash');
+  assert.equal(methodology.resolved.reasonCode, 'explicit_slash_passthrough');
+  assert.deepEqual(methodologyStages, [
+    { stage: 'immediate', phase: 'skipped', reasonCode: 'explicit_slash_passthrough' },
+  ]);
   assert.equal(host.mountSkillCalls.length, 0);
 });
 
@@ -82,23 +85,23 @@ test('runDynamicSkillMountForTurn performs explicit-slash optimistic mount then 
         routeKind: 'explicit_slash',
         agentPreset: req.agentPreset,
         mountedSkills: hostPhase === 'mounted'
-          ? [{ id: 'batch-qc-audit', subdomain: '质量核查', packId: 'neutral-pack', summary: '权威描述' }]
+          ? [{ id: 'batch-qc-audit', subdomain: '质量核查', source: 'workspace', summary: '权威描述' }]
           : [],
         decisionDurationMs: 5,
-        reasonCode: hostPhase === 'mounted' ? 'explicit_slash' : 'dataset_not_ready',
+        reasonCode: hostPhase === 'mounted' ? 'explicit_slash' : 'unknown_skill',
         driver: 'local',
       }),
     });
 
     const transitions: Array<{ stage: string; phase: string; skillCount: number }> = [];
     const out = await runDynamicSkillMountForTurn({
-      agentPreset: 'neutral-lab-mode',
+      agentPreset: 'standard',
       displayPrompt: '/batch-qc-audit 检查样本',
       mountPrompt: '[ctx]\n/batch-qc-audit 检查样本',
       sessionId: 'sess-slash-1',
       workspaceId: 'ws-1',
       workspaceSignals: ['python'],
-      knownSkills: [{ name: 'batch-qc-audit', description: '本地缓存描述', groupLabel: '质量核查', domainPackId: 'neutral-pack' }],
+      knownSkills: [{ name: 'batch-qc-audit', description: '本地缓存描述', groupLabel: '质量核查', source: 'workspace' }],
       host,
       onStateChange: (state, meta) => {
         transitions.push({ stage: meta.stage, phase: state.phase, skillCount: state.mountedSkills.length });
@@ -118,41 +121,37 @@ test('runDynamicSkillMountForTurn performs explicit-slash optimistic mount then 
   }
 });
 
-test('runDynamicSkillMountForTurn handles quick-task narrow pool, fail-open offline/timeout, resume preservation, and mid-flight abort guard', async () => {
-  // 1) Quick-task narrow pool
+test('runDynamicSkillMountForTurn handles free-form two-stage mounting under built-in presets, fail-open offline/timeout, resume preservation, and mid-flight abort guard', async () => {
+  // 1) Two-stage dynamic skill mounting under built-in presets
   {
     const host = createInMemoryTurnExecutionPort({
       onMountDynamicDomainSkills: async (req) => ({
         ok: true,
         phase: 'mounted',
-        routeKind: 'quick_task_narrow',
+        routeKind: 'two_stage',
         agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'batch-qc-audit', subdomain: '质量核查', packId: 'neutral-pack', summary: '质控' }],
-        deliverables: ['质量摘要表'],
-        stopConditions: ['核查完成即停'],
+        mountedSkills: [{ id: 'batch-qc-audit', subdomain: '质量核查', source: 'workspace', summary: '质控' }],
         decisionDurationMs: 28,
         reasonCode: 'ok',
         driver: 'decisions',
-        quickTaskId: req.quickTaskId ?? undefined,
       }),
     });
     const stages: string[] = [];
     const out = await runDynamicSkillMountForTurn({
-      agentPreset: 'neutral-lab-mode',
-      displayPrompt: '执行批次基线质控',
-      quickTaskId: 'qt-qc-baseline',
-      sessionId: 'sess-qt-1',
-      workspaceId: 'ws-qt',
+      agentPreset: 'standard',
+      displayPrompt: '执行批次基线质控并汇总离群样本',
+      sessionId: 'sess-ts-1',
+      workspaceId: 'ws-ts',
       workspaceSignals: ['git'],
       host,
       onStateChange: (state, meta) => { stages.push(`${meta.stage}:${state.phase}:${state.routeKind}`); },
     });
     assert.deepEqual(stages, [
-      'deciding:deciding:quick_task_narrow',
-      'resolved:mounted:quick_task_narrow',
+      'deciding:deciding:two_stage',
+      'resolved:mounted:two_stage',
     ]);
-    assert.equal(host.mountSkillCalls[0]?.quickTaskId, 'qt-qc-baseline');
-    assert.deepEqual(out.resolved.deliverables, ['质量摘要表']);
+    assert.equal(host.mountSkillCalls[0]?.agentPreset, 'standard');
+    assert.equal(out.resolved.mountedSkills[0]?.id, 'batch-qc-audit');
   }
 
   // 2) Fail-open on host error / timeout + preserveOnFailOpen for Canvas resumeSessionId
@@ -160,7 +159,7 @@ test('runDynamicSkillMountForTurn handles quick-task narrow pool, fail-open offl
     const priorRecord: DynamicSkillMountRecord = {
       phase: 'mounted',
       routeKind: 'two_stage',
-      mountedSkills: [{ id: 'prior-skill', subdomain: '统计', packId: 'neutral-pack', summary: '既有技能' }],
+      mountedSkills: [{ id: 'prior-skill', subdomain: '统计', source: 'workspace', summary: '既有技能' }],
       decisionDurationMs: 19,
       reasonCode: 'ok',
     };
@@ -171,7 +170,7 @@ test('runDynamicSkillMountForTurn handles quick-task narrow pool, fail-open offl
     });
 
     const plainFailOpen = await runDynamicSkillMountForTurn({
-      agentPreset: 'neutral-lab-mode',
+      agentPreset: 'standard',
       displayPrompt: '分析队列偏移',
       host,
     });
@@ -180,7 +179,7 @@ test('runDynamicSkillMountForTurn handles quick-task narrow pool, fail-open offl
     assert.deepEqual(plainFailOpen.resolved.mountedSkills, []);
 
     const preserved = await runDynamicSkillMountForTurn({
-      agentPreset: 'neutral-lab-mode',
+      agentPreset: 'standard',
       displayPrompt: '继续分析队列偏移',
       preserveOnFailOpen: priorRecord,
       host,
@@ -200,7 +199,7 @@ test('runDynamicSkillMountForTurn handles quick-task narrow pool, fail-open offl
           phase: 'mounted',
           routeKind: 'two_stage',
           agentPreset: req.agentPreset,
-          mountedSkills: [{ id: 'late-skill', subdomain: 'QC', packId: 'neutral-pack', summary: 'late' }],
+          mountedSkills: [{ id: 'late-skill', subdomain: 'QC', source: 'workspace', summary: 'late' }],
           decisionDurationMs: 10,
           reasonCode: 'ok',
           driver: 'decisions',
@@ -210,7 +209,7 @@ test('runDynamicSkillMountForTurn handles quick-task narrow pool, fail-open offl
     const emittedStages: string[] = [];
     await assert.rejects(
       () => runDynamicSkillMountForTurn({
-        agentPreset: 'neutral-lab-mode',
+        agentPreset: 'standard',
         displayPrompt: '检查异常样本',
         host,
         checkAbort: () => {
@@ -234,7 +233,7 @@ test('runSessionModeTurn drives native observer transport with incremental readS
       phase: 'mounted',
       routeKind: 'two_stage',
       agentPreset: req.agentPreset,
-      mountedSkills: [{ id: 'cohort-audit', subdomain: '队列', packId: 'neutral-pack', summary: '队列质控' }],
+      mountedSkills: [{ id: 'cohort-audit', subdomain: '队列', source: 'workspace', summary: '队列质控' }],
       decisionDurationMs: 14,
       reasonCode: 'ok',
       driver: 'decisions',
@@ -246,7 +245,7 @@ test('runSessionModeTurn drives native observer transport with incremental readS
           { type: 'turn/start', seq: 1, data: { turn: 1 } },
           { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: requestId }, content: '检查异常值' } },
         ],
-        { type: 'session', id: sessionId, cwd: '/repo', agentPreset: 'neutral-lab-mode' },
+        { type: 'session', id: sessionId, cwd: '/repo', agentPreset: 'standard' },
       );
 
       setTimeout(() => {
@@ -297,7 +296,7 @@ test('runSessionModeTurn drives native observer transport with incremental readS
     turnsCount: 0,
     displayPrompt: '检查异常值',
     outgoingPrompt: '检查异常值',
-    agentPreset: 'neutral-lab-mode',
+    agentPreset: 'standard',
     model: 'harness/agent/deepseek/deepseek-reasoner',
     reasoningEffort: 'high',
     workspaceId: 'ws-obs',
@@ -325,7 +324,7 @@ test('runSessionModeTurn drives native observer transport with incremental readS
   assert.equal(host.submittedPrompts.length, 1);
   assert.equal(host.submittedPrompts[0]?.options?.model, 'deepseek::deepseek-reasoner');
   assert.equal(host.submittedPrompts[0]?.options?.reasoningEffort, 'high');
-  assert.equal(host.submittedPrompts[0]?.options?.agentPreset, 'neutral-lab-mode');
+  assert.equal(host.submittedPrompts[0]?.options?.agentPreset, 'standard');
   assert.ok(streamChunks.includes('正在检查'));
   assert.ok(host.eventsSinceCalls.length >= 1, 'must poll incrementally via readSessionEventsSince');
   assert.equal(host.logReads.length, 0, 'must NOT fall back to full-JSONL readSessionLog when incremental completes the turn');
@@ -699,8 +698,7 @@ test('runtime helpers coordinate fork fallback, session rename, log-with-meta, a
   assert.deepEqual(host.approvalCalls[0]?.answers, [{ id: 'q1', selected: ['A'] }]);
 
   const presets = await listAvailableHostPresets('zh', host);
-  assert.equal(presets[0]?.id, 'standard');
-  assert.equal(presets[1]?.id, 'neutral-lab-mode');
+  assert.deepEqual(presets.map((p) => p.id), ['standard', 'ptc', 'minimal', 'cordis']);
 
   const catalog = await getAvailableHostModelCatalog(host);
   assert.equal(catalog.models[0]?.id, 'harness/agent');
@@ -709,128 +707,98 @@ test('runtime helpers coordinate fork fallback, session rename, log-with-meta, a
 });
 
 test('ADR-0034 Clause 2 Session Mode: runSessionModeTurn dispatches prompts and @ references directly without pre-send redaction gate interception', async () => {
-  clearDomainExtensions();
-  registerDomainExtension({
-    id: 'neutral-direct-pack',
-    name: '中性直发测试包',
-    domainMode: {
-      presetId: 'neutral-direct-mode',
-      name: '中性直发模式',
-      description: '验证移除本地前置脱敏门禁后直接进入对话回合',
-      basePreset: 'standard',
-      skillMounting: 'dynamic',
+  const rawText = '机构：北辰中心\n姓名：张明，手机号：13812345678，请查看 @scans/raw-01.png 与表格 @data/metrics.csv';
+  const directHost = createInMemoryTurnExecutionPort({
+    available: true,
+    onCreateSession: async () => 'sess-direct-ok',
+    onMountDynamicDomainSkills: async (req) => ({
+      ok: true,
+      phase: 'mounted',
+      routeKind: 'two_stage',
+      agentPreset: req.agentPreset,
+      mountedSkills: [{ id: 'neutral-brief', subdomain: '核查', source: 'workspace', summary: '摘要' }],
+      decisionDurationMs: 4,
+      reasonCode: 'ok',
+      driver: 'local',
+    }),
+    onSubmitPrompt: async ({ sessionId }) => {
+      directHost.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u-dir', content: rawText } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'a-dir', content: [{ type: 'text', text: '已直接收到原始输入。' }] } } },
+          { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/ws', agentPreset: 'standard' },
+      );
+      setTimeout(() => {
+        directHost.emitSnapshot(sessionId, {
+          openState: 'open',
+          running: true,
+          removed: false,
+          error: null,
+          interaction: null,
+        });
+        directHost.emitSnapshot(sessionId, {
+          openState: 'open',
+          running: false,
+          removed: false,
+          error: null,
+          interaction: null,
+        });
+      }, 5);
+      return { accepted: true };
     },
-    quickTasks: [
-      {
-        id: 'qt-direct-brief',
-        group: 'diagnostics',
-        groupLabel: '诊断核查',
-        title: '摘要核查',
-        displayPrompt: '请整理核查摘要',
-        inputMode: 'data',
-      },
-    ],
   });
 
-  try {
-    const rawText = '机构：北辰中心\n姓名：张明，手机号：13812345678，请查看 @scans/raw-01.png 与表格 @data/metrics.csv';
-    const directHost = createInMemoryTurnExecutionPort({
-      available: true,
-      onCreateSession: async () => 'sess-direct-ok',
-      onMountDynamicDomainSkills: async (req) => ({
-        ok: true,
-        phase: 'mounted',
-        routeKind: 'quick_task_narrow',
-        agentPreset: req.agentPreset,
-        mountedSkills: [{ id: 'neutral-brief', subdomain: '核查', packId: 'neutral-direct-pack', summary: '摘要' }],
-        decisionDurationMs: 4,
-        reasonCode: 'ok',
-        driver: 'local',
-        quickTaskId: req.quickTaskId ?? undefined,
-      }),
-      onSubmitPrompt: async ({ sessionId }) => {
-        directHost.setSessionEvents(
-          sessionId,
-          [
-            { type: 'turn/start', seq: 1, data: { turn: 1 } },
-            { type: 'user/message', seq: 2, data: { id: 'u-dir', content: rawText } },
-            { type: 'assistant/message', seq: 3, data: { message: { id: 'a-dir', content: [{ type: 'text', text: '已直接收到原始输入。' }] } } },
-            { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
-          ],
-          { type: 'session', id: sessionId, cwd: '/ws', agentPreset: 'neutral-direct-mode' },
-        );
-        setTimeout(() => {
-          directHost.emitSnapshot(sessionId, {
-            openState: 'open',
-            running: true,
-            removed: false,
-            error: null,
-            interaction: null,
-          });
-          directHost.emitSnapshot(sessionId, {
-            openState: 'open',
-            running: false,
-            removed: false,
-            error: null,
-            interaction: null,
-          });
-        }, 5);
-        return { accepted: true };
-      },
-    });
+  const res = await runSessionModeTurn({
+    sessionId: null,
+    turnsCount: 0,
+    displayPrompt: rawText,
+    outgoingPrompt: rawText,
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 10,
+    host: directHost,
+  });
+  assert.equal(res.cancelled, false);
+  assert.equal(directHost.createCalls.length, 1);
+  assert.equal(directHost.mountSkillCalls.length, 1);
+  assert.equal(directHost.submittedPrompts.length, 1);
+  assert.equal(directHost.mountSkillCalls[0]?.prompt, rawText);
+  assert.equal(directHost.submittedPrompts[0]?.prompt, rawText);
 
-    const res = await runSessionModeTurn({
-      sessionId: null,
-      turnsCount: 0,
-      displayPrompt: rawText,
-      outgoingPrompt: rawText,
-      agentPreset: 'neutral-direct-mode',
-      quickTaskId: 'qt-direct-brief',
-      model: 'harness/agent',
-      pollDelayMs: () => 10,
-      host: directHost,
-    });
-    assert.equal(res.cancelled, false);
-    assert.equal(directHost.createCalls.length, 1);
-    assert.equal(directHost.mountSkillCalls.length, 1);
-    assert.equal(directHost.submittedPrompts.length, 1);
-    assert.equal(directHost.mountSkillCalls[0]?.prompt, rawText);
-    assert.equal(directHost.submittedPrompts[0]?.prompt, rawText);
-
-    // Stream fallback path also forwards the prompt verbatim without pre-send scrubbing
-    const streamHost = createInMemoryTurnExecutionPort({
-      available: false,
-      onMountDynamicDomainSkills: async (req) => ({
-        ok: true,
-        phase: 'mounted',
-        routeKind: 'quick_task_narrow',
-        agentPreset: req.agentPreset,
-        mountedSkills: [],
-        decisionDurationMs: 2,
-        reasonCode: 'ok',
-        driver: 'local',
-      }),
-      onStreamTurnFallback: async () => ({
-        text: 'ok',
-        sessionId: 'sess-stream-direct',
-        turn: null,
-      }),
-    });
-    await runSessionModeTurn({
-      sessionId: null,
-      turnsCount: 0,
-      displayPrompt: rawText,
-      outgoingPrompt: rawText,
-      agentPreset: 'neutral-direct-mode',
-      quickTaskId: 'qt-direct-brief',
-      model: 'harness/agent',
-      host: streamHost,
-    });
-    assert.equal(streamHost.mountSkillCalls.length, 1);
-    assert.equal(streamHost.streamFallbackCalls.length, 1);
-    assert.equal(streamHost.mountSkillCalls[0]?.prompt, rawText);
-    assert.equal(streamHost.streamFallbackCalls[0]?.question, rawText);
-  } finally {
-    clearDomainExtensions();
-  }
+  // Stream fallback path also forwards the prompt verbatim without pre-send scrubbing
+  const streamHost = createInMemoryTurnExecutionPort({
+    available: false,
+    onMountDynamicDomainSkills: async (req) => ({
+      ok: true,
+      phase: 'mounted',
+      routeKind: 'two_stage',
+      agentPreset: req.agentPreset,
+      mountedSkills: [],
+      decisionDurationMs: 2,
+      reasonCode: 'ok',
+      driver: 'local',
+    }),
+    onStreamTurnFallback: async () => ({
+      text: 'ok',
+      sessionId: 'sess-stream-direct',
+      turn: null,
+    }),
+  });
+  await runSessionModeTurn({
+    sessionId: null,
+    turnsCount: 0,
+    displayPrompt: rawText,
+    outgoingPrompt: rawText,
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    host: streamHost,
+  });
+  assert.equal(streamHost.mountSkillCalls.length, 1);
+  assert.equal(streamHost.streamFallbackCalls.length, 1);
+  assert.equal(streamHost.mountSkillCalls[0]?.prompt, rawText);
+  assert.equal(streamHost.streamFallbackCalls[0]?.question, rawText);
 });

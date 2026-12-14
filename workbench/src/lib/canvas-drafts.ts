@@ -189,7 +189,6 @@ export interface BranchSendIntent {
     preset?: string;
     model?: string;
     reasoningEffort?: string;
-    quickTaskId?: string;
     workspaceSignals?: string[];
   };
 }

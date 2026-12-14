@@ -1,7 +1,7 @@
 /**
  * Browser-side HTTP client & pure canvas helpers for `/retro` Fresh read-only retrospectives,
- * severity-sorted checkable diff proposal cards, Brake 1 dry-run verification, and domain-pack
- * diagnostic probes (Spec #33, Ticket #44, ADR-0002 / ADR-0004).
+ * severity-sorted checkable diff proposal cards, and Brake 1 dry-run verification
+ * (Spec #33, Ticket #44, ADR-0002 / ADR-0004).
  */
 import {
   PHYTORY_RETRO_API_BASE,
@@ -10,10 +10,8 @@ import {
   type RetroProposalItem,
   type RetroReport,
 } from '../../../packages/workbench-protocols/src/phytory-retro-contract.mjs';
-import type { DomainDiagnosticProbeHook } from '../../../packages/workbench-protocols/src/workflow-hooks-contract.mjs';
 import type { Brake1CheckResult } from '../../../packages/workbench-protocols/src/phytory-execution-contract.mjs';
 import {
-  HostApiError,
   hostRequestJson,
   type HostTransportOption,
 } from './host-json-transport.ts';
@@ -216,24 +214,6 @@ export async function verifyRetroBrake1Api(
     fallbackErrorPrefix: RETRO_ERROR_PREFIX,
     transport: options?.transport,
   });
-}
-
-export async function fetchDiagnosticProbesApi(
-  phase?: 1 | 4,
-  options?: HostTransportOption,
-): Promise<Array<DomainDiagnosticProbeHook & { packName?: string }>> {
-  const qs = phase ? `?phase=${phase}` : '';
-  try {
-    const data = await hostRequestJson<{
-      probes?: Array<DomainDiagnosticProbeHook & { packName?: string }>;
-    }>(`/thoughtdag/api/phytory/diagnostics/probes${qs}`, {
-      transport: options?.transport,
-    });
-    return Array.isArray(data?.probes) ? data.probes : [];
-  } catch (error) {
-    if (error instanceof HostApiError) return [];
-    throw error;
-  }
 }
 
 /**

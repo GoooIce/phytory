@@ -9,7 +9,6 @@ import {
   extractAnalysisChartCandidates,
 } from '../analysis-chart-contract.mjs';
 import {
-  PACK_STAGE_ACTION_NAME_RE,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
   isPlainObject,
@@ -89,15 +88,6 @@ export function unwrapStageActionEnvelope(raw) {
   }
   const copy = { ...raw };
   delete copy.schema_version;
-
-  // `emit_stage_action` echoes `packId` and `actionName` for validated namespaced pack actions;
-  // strip only if they strictly match the `<packId>:<actionName>` namespace in `copy.action`.
-  const actionStr = typeof copy.action === 'string' ? copy.action.trim() : '';
-  const packMatch = PACK_STAGE_ACTION_NAME_RE.exec(actionStr);
-  if (packMatch) {
-    if (copy.packId === packMatch[1]) delete copy.packId;
-    if (copy.actionName === packMatch[2]) delete copy.actionName;
-  }
   return copy;
 }
 

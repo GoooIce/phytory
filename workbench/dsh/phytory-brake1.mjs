@@ -11,7 +11,7 @@
  *        - Zero `MOCK_PLACEHOLDER` residue scan across text/SVG/CSV/JSON outputs
  *        - Scientific Prediction (`canvas-prediction.v1`) pre-registration verification
  *   3. Pluggable hook point for Ticket #44 (`/retro` `.phytory/checks/`) and Ticket #51
- *      (domain-pack declarative read-only `brake1Validators`).
+ *      (declarative read-only `brake1Validators`).
  *
  * Hard boundaries:
  *   - Runs read-only checks only; never modifies `.git/hooks/`, global config, or frozen `EvidenceRecord`.
@@ -533,7 +533,7 @@ async function runWorkspaceDeclarativeCheck(checkDef, { sliceCwd, workspaceRoot,
 }
 
 /**
- * Execute pluggable read-only validators (registered validators + domain-pack `brake1Validators`).
+ * Execute pluggable read-only validators (registered validators + declarative `brake1Validators`).
  * Fail-closed: exceptions or invalid status payloads become `fail`.
  */
 export async function runPluggableBrake1Validators(context, validators = []) {
@@ -676,7 +676,7 @@ export async function runBrake1Guardrails({
     }
   }
 
-  // 4. Pluggable read-only validators (registered + domain-pack `brake1Validators` #44/#51 seam)
+  // 4. Pluggable read-only validators (registered + declarative `brake1Validators` #44/#51 seam)
   const explicitIds = new Set(
     [
       ...(Array.isArray(domainValidators) ? domainValidators : []),

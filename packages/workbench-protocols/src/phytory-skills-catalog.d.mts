@@ -26,16 +26,11 @@ export interface PhytorySkillMetadata {
   readonly order: number;
   readonly requiresInitializedWorkspace?: boolean;
   readonly requiresWorkspaceSignals?: readonly string[];
-  readonly requiredDatasetSlots?: readonly string[];
-  readonly datasetReady?: boolean;
   readonly disabled?: boolean;
-  readonly missingDatasetSlots?: readonly string[];
-  readonly guidanceRoute?: string;
   readonly workItemTargetKind?: 'triage' | 'effort' | 'decision' | 'spec' | 'slice' | 'diagnostic' | null;
   readonly absorbedInto?: string;
   readonly hiddenFromMenu?: boolean;
-  readonly domainPackId?: string;
-  readonly presetId?: string;
+  readonly source?: string;
   readonly skillMounting?: 'dynamic' | 'static' | string;
   readonly group?: string;
   readonly groupLabel?: string;
@@ -70,6 +65,7 @@ export declare function filterVisibleCatalogSkills<T extends {
 
 export declare function buildEffectiveSkillsCatalog(options?: {
   workspaceSignals?: readonly string[];
+  extensionSkills?: ReadonlyArray<Partial<PhytorySkillMetadata> & { name: string }>;
   domainSkills?: ReadonlyArray<Partial<PhytorySkillMetadata> & { name: string }>;
   includeHidden?: boolean;
 }): PhytorySkillMetadata[];
