@@ -24,6 +24,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  assertNoSymlinkFileTarget,
   atomicWriteFile,
   atomicWriteJsonFile,
 } from './hardened-local-fs.mjs';
@@ -271,12 +272,16 @@ export async function writeDesktopRuntimeConfig({
     mode: 0o600,
     dirMode: 0o700,
   });
-  await atomicWriteFile({
-    filePath: join(profileDir, 'cordis.patch.yml'),
-    content: '[]\n',
-    mode: 0o600,
-    dirMode: 0o700,
-  });
+  const patchFile = join(profileDir, 'cordis.patch.yml');
+  const patchCheck = await assertNoSymlinkFileTarget(patchFile);
+  if (!patchCheck.exists) {
+    await atomicWriteFile({
+      filePath: patchFile,
+      content: '[]\n',
+      mode: 0o600,
+      dirMode: 0o700,
+    });
+  }
 
   const overlay = buildDshRuntimeOverlay({
     mode: DSH_RUNTIME_MODES.DESKTOP,
