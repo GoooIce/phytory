@@ -19,6 +19,10 @@ import { canWriteGraph, useWorkbench } from '../store.ts';
 import { nodeDisplayTitle, stripMarkdown } from '../lib/model.ts';
 import { getCanvasCopy, localizeComposedBlockKind, localizeComposedPresetLabel } from '../lib/canvas-i18n.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
+import { GENERATIVE_ARTIFACT_EXTENSION_TYPE } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
+import { emitOpenCardFullscreen } from '../lib/drawer-shell-sync.ts';
+import { extractGenerativeArtifactRefFromPayload } from '../lib/generative-artifacts-client.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
 import { useIsActiveDrawerNode } from './CanvasSemanticContexts.tsx';
 import { executionLabel } from '../lib/canvas-execution-state.ts';
@@ -54,12 +58,15 @@ const names = { criterion: 'ViewCriterion', quote: 'ViewQuote', reading: 'ViewRe
   delivery_brief: 'ViewDeliveryBrief', kpi_strip: 'ViewKpiStrip', ranked_candidates: 'ViewRankedCandidates',
   variable_dictionary: 'ViewVariableDictionary', generative_layout: 'ViewGenerativeLayout', extension: 'ViewExtension' } as Record<string, string>;
 type Slot = { component: CanvasViewComponent; material: CanvasViewMaterial };
+export type ComposedSurfaceContext = 'canvas-card' | 'drawer' | 'fullscreen';
+
 const Owner = createContext<{
   nodeId: string;
   view: SavedCanvasView;
   receipt: CanvasViewReceipt;
   cardArchived?: boolean;
   canMutate: boolean;
+  surfaceContext: ComposedSurfaceContext;
   onCloseFullscreen?: () => void;
 } | null>(null);
 
@@ -408,7 +415,48 @@ function ExtensionBlock({ component, material }: { component: Extract<CanvasView
   const blocks = useDomainComposedViewBlocks();
   const owner = useContext(Owner);
   const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
+  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const readOnly = storeBlocked || Boolean(owner?.cardArchived);
+  if (component.extension_type === GENERATIVE_ARTIFACT_EXTENSION_TYPE) {
+    const artifactRef = extractGenerativeArtifactRefFromPayload(component.payload ?? material.payload);
+    if (artifactRef) {
+      const ctxMode = owner?.surfaceContext ?? 'canvas-card';
+      return (
+        <div data-composed-structured-block="generative_artifact">
+          <GenerativeArtifactSurface
+            artifactId={artifactRef.artifactId}
+            scopeId={artifactRef.scopeId}
+            workspaceId={phytoryWorkspaceId}
+            viewId={artifactRef.viewId}
+            title={component.title ?? material.title ?? artifactRef.title}
+            subtitle={artifactRef.subtitle}
+            description={artifactRef.description}
+            entry={artifactRef.entry}
+            revision={artifactRef.revision ?? null}
+            readOnly={readOnly}
+            chromeMode={ctxMode === 'canvas-card' ? 'compact-canvas-card' : 'embedded-controls'}
+            compact={ctxMode === 'drawer'}
+            presentationMode={ctxMode === 'fullscreen'}
+            onOpenDetails={
+              owner
+                ? () => {
+                    useWorkbench.getState().select(owner.nodeId);
+                    emitOpenDrawer({ nodeId: owner.nodeId, tab: 'content' });
+                  }
+                : undefined
+            }
+            onOpenFullscreen={
+              owner
+                ? () => {
+                    emitOpenCardFullscreen(owner.nodeId);
+                  }
+                : undefined
+            }
+          />
+        </div>
+      );
+    }
+  }
   const descriptor = blocks.find((entry) => entry.extensionType === component.extension_type);
   if (descriptor) {
     const Renderer = descriptor.component;
@@ -667,6 +715,7 @@ export function ComposedSurface({
   receipt,
   cardArchived,
   canMutate,
+  surfaceContext,
   onCloseFullscreen,
 }: {
   nodeId: string;
@@ -674,8 +723,10 @@ export function ComposedSurface({
   receipt: CanvasViewReceipt;
   cardArchived?: boolean;
   canMutate: boolean;
+  surfaceContext?: ComposedSurfaceContext;
   onCloseFullscreen?: () => void;
 }) {
+  const resolvedSurfaceContext: ComposedSurfaceContext = surfaceContext ?? (onCloseFullscreen ? 'fullscreen' : 'canvas-card');
   const nodes = useWorkbench(state => state.nodes);
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
@@ -706,7 +757,7 @@ export function ComposedSurface({
   }, [components, nodes, receipt, view]);
 
   return <div data-composed-runtime={components.length > 0 ? 'surface' : 'unavailable'}>
-    <Owner.Provider value={{ nodeId, view, receipt, cardArchived: Boolean(cardArchived), canMutate, onCloseFullscreen }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
+    <Owner.Provider value={{ nodeId, view, receipt, cardArchived: Boolean(cardArchived), canMutate, surfaceContext: resolvedSurfaceContext, onCloseFullscreen }}><PairChoice.Provider value={{ selected: selectedPair, choose: choosePair }}>
       {components.length > 0 ? (
         <GenerativeSurface
           source={structuredSource}

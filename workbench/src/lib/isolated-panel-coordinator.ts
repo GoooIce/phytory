@@ -22,6 +22,15 @@ import {
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  WORKBENCH_THEME_TOKEN_MAPS,
+  getWorkbenchThemeTokenMap,
+  isGenerativeArtifactExtraReturnType,
+  validateGenerativeArtifactReturnMessage,
+  type GenerativeArtifactExtraReturnEvent,
+  type GenerativeWorkbenchThemeId,
+  type WorkbenchThemeTokenMap,
+} from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
   hasOpenModalDialog,
   type ModalDialogQueryRoot,
 } from './a11y.ts';
@@ -95,6 +104,7 @@ export interface IsolatedPanelThemeChangedMessage {
   type: 'phytory:theme-changed';
   panelId: string;
   theme: WorkbenchTheme;
+  themeTokens?: WorkbenchThemeTokenMap;
   readOnly: true;
 }
 
@@ -103,6 +113,8 @@ export interface IsolatedPanelInitMessage {
   panelId: string;
   locale: WorkbenchLocale;
   theme: WorkbenchTheme;
+  themeTokens?: WorkbenchThemeTokenMap;
+  allThemeTokens?: Readonly<Record<GenerativeWorkbenchThemeId, WorkbenchThemeTokenMap>>;
   projectId: string | null;
   payload: unknown;
 }
@@ -134,10 +146,14 @@ export interface IsolatedPanelCanvasHandoffResult {
   error?: string;
 }
 
+export type IsolatedPanelReturnEvent =
+  | IsolatedPanelReadOnlyReturnEvent
+  | GenerativeArtifactExtraReturnEvent;
+
 export type IsolatedPanelReturnResult =
   | {
       handled: true;
-      event: IsolatedPanelReadOnlyReturnEvent;
+      event: IsolatedPanelReturnEvent;
       snapshotCard?: ReportStageCard;
       exportResult?: IsolatedPanelImageExportResult;
       handoff?: IsolatedPanelCanvasHandoffResult;
@@ -154,7 +170,7 @@ export type IsolatedPanelStageReturnHandler = (
   rawMessage: unknown,
   transportRejection?: IsolatedPanelReturnRejectedInfo,
 ) => (Pick<IsolatedPanelReturnResult, 'handled'> & {
-  event?: IsolatedPanelReadOnlyReturnEvent;
+  event?: IsolatedPanelReturnEvent;
   exportResult?: IsolatedPanelImageExportResult;
   error?: string;
 }) | void;
@@ -191,7 +207,7 @@ export type IsolatedPanelDispatchResult =
   | {
       handled: true;
       event:
-        | IsolatedPanelReadOnlyReturnEvent
+        | IsolatedPanelReturnEvent
         | { type: 'phytory:panel-ready' | 'phytory:navigate-route' | 'phytory:focus-node' };
     }
   | { handled: false; ignored: true; rejected?: false; reason: string }
@@ -644,12 +660,20 @@ export function buildIsolatedPanelInitMessage(params: {
   theme: WorkbenchTheme;
   projectId: string | null;
   payload?: unknown;
+  includeThemeTokens?: boolean;
 }): IsolatedPanelInitMessage {
+  const normalizedTheme = normalizeWorkbenchTheme(params.theme);
   return {
     type: 'phytory:panel-init',
     panelId: params.panelId,
     locale: params.locale,
-    theme: normalizeWorkbenchTheme(params.theme),
+    theme: normalizedTheme,
+    ...(params.includeThemeTokens
+      ? {
+          themeTokens: getWorkbenchThemeTokenMap(normalizedTheme),
+          allThemeTokens: WORKBENCH_THEME_TOKEN_MAPS,
+        }
+      : {}),
     projectId: params.projectId,
     payload: params.payload ?? null,
   };
@@ -658,11 +682,16 @@ export function buildIsolatedPanelInitMessage(params: {
 export function buildIsolatedPanelThemeMessage(
   panelId: string,
   theme: WorkbenchTheme,
+  options?: { includeThemeTokens?: boolean },
 ): IsolatedPanelThemeChangedMessage {
+  const normalizedTheme = normalizeWorkbenchTheme(theme);
   return {
     type: 'phytory:theme-changed',
     panelId,
-    theme: normalizeWorkbenchTheme(theme),
+    theme: normalizedTheme,
+    ...(options?.includeThemeTokens
+      ? { themeTokens: getWorkbenchThemeTokenMap(normalizedTheme) }
+      : {}),
     readOnly: true,
   };
 }
@@ -995,6 +1024,10 @@ export interface IsolatedPanelHostAdapter {
     deduplicated?: boolean;
   }) => void;
   readonly focusStageReport: (workspaceId: string | null, reportId: string | null) => void;
+  readonly applyStageAction?: (
+    workspaceId: string | null,
+    action: unknown,
+  ) => { applied: boolean; fallbackNotice?: string };
 }
 
 export interface IsolatedPanelReturnTarget {
@@ -1288,6 +1321,50 @@ export function createIsolatedPanelCoordinator(
 
     const slice = adapter.getStageSlice(target.workspaceId);
     const effectiveSharedFilterDefs = target.sharedFilterDefs ?? resolveEffectiveSharedFilterDefs(slice);
+
+    const rawRec = asRecord(rawMessage);
+    if (rawRec && isGenerativeArtifactExtraReturnType(typeof rawRec.type === 'string' ? rawRec.type.trim() : '')) {
+      const artifactChecked = validateGenerativeArtifactReturnMessage(rawMessage, {
+        expectedPanelId,
+        sharedFilterDefs: effectiveSharedFilterDefs,
+      });
+      if (!artifactChecked.ok) {
+        const rawType = typeof rawRec.type === 'string' && rawRec.type.trim() ? rawRec.type.trim() : 'unknown';
+        return rejectWithNotice(rawType, artifactChecked.error, { notifyToast: false });
+      }
+      const artifactEvent = artifactChecked.event;
+      if (artifactEvent.type === 'phytory:stage-prefill') {
+        adapter.setComposerPrefillDraft(target.workspaceId, {
+          text: artifactEvent.draftPrompt,
+          panelId: artifactEvent.panelId,
+        });
+        return { handled: true, event: artifactEvent };
+      }
+      // phytory:stage-action-request
+      if (adapter.applyStageAction) {
+        const appliedRes = adapter.applyStageAction(target.workspaceId, artifactEvent.stageAction);
+        if (!appliedRes.applied) {
+          return rejectWithNotice(
+            artifactEvent.type,
+            appliedRes.fallbackNotice ?? 'Read-only Stage Action rejected',
+            { notifyToast: false },
+          );
+        }
+      } else if (artifactEvent.stageAction.action === 'focus_report') {
+        adapter.focusStageReport(target.workspaceId, artifactEvent.stageAction.reportId);
+      } else if (artifactEvent.stageAction.action === 'focus_entity') {
+        void adapter.setFocusedEntity(target.workspaceId, artifactEvent.stageAction.entity, {
+          debounceMs: 0,
+          refresh: target.refresh !== false,
+        });
+      } else if (artifactEvent.stageAction.action === 'set_shared_filters') {
+        void adapter.setSharedFilters(target.workspaceId, artifactEvent.stageAction.filters, {
+          debounceMs: 0,
+          refresh: target.refresh !== false,
+        });
+      }
+      return { handled: true, event: artifactEvent };
+    }
 
     // Always pass explicit `sharedFilterDefs` (including `[]`) so undeclared keys fail closed.
     const checked = validateIsolatedPanelReturnMessage(rawMessage, {

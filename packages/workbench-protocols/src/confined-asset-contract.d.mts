@@ -3,6 +3,9 @@ export const CONFINED_ARTIFACT_ID_RE: RegExp;
 
 export const CONFINED_ASSET_ALLOWED_METHODS: readonly ['GET', 'HEAD'];
 export const CONFINED_ASSET_SANDBOX_CSP: "default-src 'none'; sandbox";
+export const CONFINED_ARTIFACT_OFFLINE_CSP: string;
+export const CONFINED_RUNTIME_WORKSPACE_ID: '__runtime__';
+export const CONFINED_RUNTIME_ASSETS: Readonly<Record<string, string>>;
 
 export const CONFINED_MEDIA_MAX_BYTES: number;
 export const CONFINED_SCENE_JSON_MAX_BYTES: number;
@@ -10,7 +13,24 @@ export const CONFINED_SCENE_JSON_MAX_BYTES: number;
 export const PANEL_MIME_TYPES: Readonly<Record<string, string>>;
 export const WORKSPACE_MEDIA_MIME_TYPES: Readonly<Record<string, string>>;
 
-export type ConfinedAssetRouteKind = 'workspace-artifact' | 'workspace-media' | 'workspace-scene';
+export type ConfinedAssetRouteKind =
+  | 'workspace-artifact'
+  | 'workspace-media'
+  | 'workspace-scene'
+  | 'runtime-asset';
+
+export interface ParsedConfinedRuntimeAssetRoute {
+  ok: true;
+  kind: 'runtime-asset';
+  workspaceId: '__runtime__';
+  assetName: string;
+  relPath: string;
+  segments: string[];
+  extension: string;
+  mimeType: string;
+  maxBytes: number;
+  sandboxCsp: true;
+}
 
 export interface ParsedConfinedWorkspaceArtifactRoute {
   ok: true;
@@ -46,6 +66,7 @@ export interface ParsedConfinedAssetError {
 export type ParsedConfinedAssetRoute =
   | ParsedConfinedWorkspaceArtifactRoute
   | ParsedConfinedWorkspaceRoute
+  | ParsedConfinedRuntimeAssetRoute
   | ParsedConfinedAssetError;
 
 export interface ConfinedAssetSizeCheckResult {

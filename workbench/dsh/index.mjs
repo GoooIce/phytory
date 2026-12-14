@@ -4,6 +4,10 @@ import { apply as applyHost, inject as hostInject } from '../../vendor/thoughtda
 import { safeService } from './host-utils.mjs';
 import { registerBrandAssets } from './brand-assets.mjs';
 import { registerConfinedAssetsRoutes } from './confined-assets.mjs';
+import {
+  createGenerativeArtifactsService,
+  registerGenerativeArtifacts,
+} from './generative-artifacts.mjs';
 import { registerMcpPreExecuteGuard } from './mcp-pre-execute-guard.mjs';
 import { registerDynamicSkillMounting } from './dynamic-skill-mounting.mjs';
 import { registerResearchTasks } from './research-tasks.mjs';
@@ -67,13 +71,20 @@ function registerChartTools(ctx, config = {}) {
 
 export async function apply(ctx, config) {
   const phytoryHub = createPhytoryWorkspaceHub(ctx, config);
+  const generativeArtifactsService = createGenerativeArtifactsService(ctx, config);
   if (typeof ctx?.effect === 'function') {
     ctx.effect(() => () => {
       void phytoryHub.dispose();
+      void generativeArtifactsService.dispose();
     }, 'workbench phytory workspace truth hub');
   }
 
-  const runtimeConfig = { ...config, phytoryHub };
+  const runtimeConfig = {
+    ...config,
+    phytoryHub,
+    generativeArtifactsService,
+    resolveArtifactScopeRoot: (scopeId) => generativeArtifactsService.resolveScopeRoot(scopeId),
+  };
 
   registerMcpPreExecuteGuard(ctx, {
     servers: config?.mcpServers,
@@ -81,6 +92,7 @@ export async function apply(ctx, config) {
     stateDir: config?.stateDir,
   });
   registerConfinedAssetsRoutes(ctx, runtimeConfig);
+  registerGenerativeArtifacts(ctx, runtimeConfig, generativeArtifactsService);
   registerDynamicSkillMounting(ctx, runtimeConfig);
   registerSharedCanvases(ctx, config);
   registerBrandAssets(ctx, config);

@@ -51,6 +51,7 @@ import {
   syncDshTurnFromSession,
 } from '../../lib/canvas-turn/index.ts';
 import {
+  hasPhytoryArtifactFence,
   hasPhytoryUiFence,
   SafeMarkdownView,
   type MarkdownCitationContext,
@@ -1085,7 +1086,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   </div>
                 );
               })() : null}
-              {data.dshTurnState !== 'running' && data.response && hasPhytoryUiFence(data.response) ? (
+              {data.dshTurnState !== 'running' && data.response && (hasPhytoryUiFence(data.response) || hasPhytoryArtifactFence(data.response)) ? (
                 <button
                   type="button"
                   className="wb-gen-thought-chip nodrag nopan"
@@ -1099,9 +1100,13 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   }}
                 >
                   <span>
-                    {locale === 'en'
-                      ? 'Generative Exploration Block · Open details to interact'
-                      : '生成式探索块 · 在详情中交互查看'}
+                    {hasPhytoryArtifactFence(data.response)
+                      ? (locale === 'en'
+                          ? 'Generative Micro-App · Open details to interact'
+                          : '生成式微应用 · 在详情中交互查看')
+                      : (locale === 'en'
+                          ? 'Generative Exploration Block · Open details to interact'
+                          : '生成式探索块 · 在详情中交互查看')}
                   </span>
                 </button>
               ) : null}
