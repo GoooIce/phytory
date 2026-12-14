@@ -17,7 +17,6 @@ import {
   DESKTOP_PRELOAD_CHANNELS,
   DESKTOP_PYTHON_MINOR,
   DESKTOP_SHELL_ORIGIN,
-  DESKTOP_SIDECAR_STATUSES,
   DESKTOP_TASK_KINDS,
   areDesktopMenuStatesEqual,
   isValidActiveTaskSummary,
@@ -37,7 +36,6 @@ import {
 test('locks desktop identity and manual release IPC contract constants', () => {
   assert.equal(DESKTOP_HOST_CONTRACT_VERSION, '2.0.0');
   assert.deepEqual(DESKTOP_TASK_KINDS, ['research_turn', 'queued_draft', 'python_tool', 'forma_tool']);
-  assert.deepEqual(DESKTOP_SIDECAR_STATUSES, ['starting', 'ready', 'restarting', 'degraded', 'stopped']);
   assert.equal(DESKTOP_PYTHON_MINOR, '3.13');
   assert.equal(DESKTOP_APP_NAME, 'Phytory');
   assert.equal(DESKTOP_BUNDLE_ID, 'org.phytory.desktop');
@@ -49,32 +47,32 @@ test('locks desktop identity and manual release IPC contract constants', () => {
   assert.equal(DESKTOP_PRELOAD_CHANNELS.RELEASE_OPEN_PAGE, 'phytory:release:open-page');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_OPEN_PATH, 'phytory:workspace:open-path');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.WORKSPACE_RESOLVE_DROPPED_PATH, 'phytory:workspace:resolve-dropped-path');
-  assert.ok(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_IMPORT);
+  assert.deepEqual(
+    Object.keys(DESKTOP_PRELOAD_CHANNELS).filter((key) => key.startsWith('DOMAIN_PACKS_')),
+    [],
+  );
 });
 
-test('validates shared Main <-> Host IPC messages cleanly', () => {
+test('validates shared Main <-> Host IPC messages cleanly and rejects retired sidecar IPC messages', () => {
   assert.equal(isValidMainToHostMessage({ type: 'quit-inspection', requestId: 1 }), true);
   assert.equal(isValidMainToHostMessage({ type: 'quit-inspection', requestId: 'bad' }), false);
-  for (const status of ['starting', 'ready', 'restarting', 'degraded', 'stopped']) {
-    assert.equal(
-      isValidMainToHostMessage({
-        type: 'sidecar-endpoint-update',
-        requestId: 2,
-        packId: 'smoke-fixture-pack',
-        baseUrl: status === 'ready' ? 'http://127.0.0.1:41234' : null,
-        status,
-      }),
-      true,
-      `expected 5-state sidecar status "${status}" to validate`,
-    );
-  }
   assert.equal(
     isValidMainToHostMessage({
       type: 'sidecar-endpoint-update',
       requestId: 2,
-      packId: 'smoke-fixture-pack',
+      packId: 'retired-pack',
+      baseUrl: 'http://127.0.0.1:41234',
+      status: 'ready',
+    }),
+    false,
+  );
+  assert.equal(
+    isValidHostToMainMessage({
+      type: 'sidecar-endpoint-ack',
+      requestId: 2,
+      packId: 'retired-pack',
       baseUrl: null,
-      status: 'circuit_open',
+      ok: true,
     }),
     false,
   );
@@ -118,21 +116,6 @@ test('validates shared Main <-> Host IPC messages cleanly', () => {
   );
 });
 
-test('domain pack IPC exposes only the local kernel operations and status events', () => {
-  assert.deepEqual(
-    Object.fromEntries(Object.entries(DESKTOP_PRELOAD_CHANNELS).filter(([key]) => key.startsWith('DOMAIN_PACKS_'))),
-    {
-      DOMAIN_PACKS_LIST: 'phytory:domain-packs:list',
-      DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import',
-      DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled',
-      DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset',
-      DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state',
-      DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine',
-      DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed',
-    },
-  );
-});
-
 test('toSafeCredentialInfo strips plaintext values and returns minimal metadata', () => {
   assert.deepEqual(
     toSafeCredentialInfo({ configured: true, source: 'vault', writable: true, value: 'sk-secret' }),
@@ -144,7 +127,7 @@ test('toSafeCredentialInfo strips plaintext values and returns minimal metadata'
   });
 });
 
-test('locks ADR-0031 desktop menu channels, 16 allowlisted commands, and strict 9-field menuState validation', () => {
+test('locks ADR-0031 desktop menu channels, 15 allowlisted commands, and strict 9-field menuState validation', () => {
   assert.equal(DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, 'phytory:menu:command');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, 'phytory:menu:sync-state');
   assert.equal(DESKTOP_PRELOAD_CHANNELS.MENU_FALLBACK_EDIT_ACTION, 'phytory:menu:fallback-edit-action');
@@ -153,7 +136,6 @@ test('locks ADR-0031 desktop menu channels, 16 allowlisted commands, and strict 
     'new-canvas',
     'new-session',
     'import-reference-sources',
-    'import-domain-pack',
     'export-canvas-json',
     'export-canvas-html',
     'open-settings',
@@ -169,7 +151,7 @@ test('locks ADR-0031 desktop menu channels, 16 allowlisted commands, and strict 
   ]);
   assert.equal(Object.isFrozen(DESKTOP_MENU_COMMAND_IDS), true);
   assert.deepEqual(DESKTOP_MENU_LOCALES, ['zh', 'en']);
-  assert.deepEqual(DESKTOP_MENU_ROUTES, ['canvas', 'session', 'aux', 'ledger']);
+  assert.deepEqual(DESKTOP_MENU_ROUTES, ['canvas', 'session', 'aux']);
   assert.deepEqual(DESKTOP_MENU_SURFACES, ['app', 'shell']);
   assert.deepEqual(DESKTOP_MENU_FALLBACK_EDIT_ACTIONS, ['undo', 'redo']);
   assert.deepEqual(DESKTOP_MENU_STATE_KEYS, [
@@ -187,6 +169,7 @@ test('locks ADR-0031 desktop menu channels, 16 allowlisted commands, and strict 
   for (const id of DESKTOP_MENU_COMMAND_IDS) {
     assert.equal(isValidDesktopMenuCommandId(id), true);
   }
+  assert.equal(isValidDesktopMenuCommandId('import-domain-pack'), false);
   assert.equal(isValidDesktopMenuCommandId('eval-arbitrary'), false);
   assert.equal(isValidDesktopMenuCommandId(''), false);
   assert.equal(isValidDesktopMenuCommandId(null), false);
@@ -198,7 +181,7 @@ test('locks ADR-0031 desktop menu channels, 16 allowlisted commands, and strict 
   assert.equal(isValidDesktopMenuRoute('canvas'), true);
   assert.equal(isValidDesktopMenuRoute('session'), true);
   assert.equal(isValidDesktopMenuRoute('aux'), true);
-  assert.equal(isValidDesktopMenuRoute('ledger'), true);
+  assert.equal(isValidDesktopMenuRoute('ledger'), false);
   assert.equal(isValidDesktopMenuRoute('sessions'), false);
 
   assert.equal(isValidDesktopMenuSurface('app'), true);
@@ -267,7 +250,6 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(canvasWritable.commands['new-canvas'], true);
   assert.equal(canvasWritable.commands['new-session'], true);
   assert.equal(canvasWritable.commands['import-reference-sources'], true);
-  assert.equal(canvasWritable.commands['import-domain-pack'], true);
   assert.equal(canvasWritable.commands['export-canvas-json'], true);
   assert.equal(canvasWritable.commands['export-canvas-html'], true);
   assert.equal(canvasWritable.commands['toggle-sidebar'], true);
@@ -312,7 +294,6 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(genuineReadOnly.effectiveReadOnly, true);
   assert.equal(genuineReadOnly.commands['new-canvas'], false);
   assert.equal(genuineReadOnly.commands['new-session'], false);
-  assert.equal(genuineReadOnly.commands['import-domain-pack'], false);
   assert.equal(genuineReadOnly.commands['open-settings'], false);
   assert.equal(genuineReadOnly.commands['switch-session-mode'], false);
   assert.equal(genuineReadOnly.commands['export-canvas-json'], true);
@@ -333,7 +314,6 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(guidedTutorial.effectiveReadOnly, false);
   assert.equal(guidedTutorial.commands['new-canvas'], true);
   assert.equal(guidedTutorial.commands['new-session'], true);
-  assert.equal(guidedTutorial.commands['import-domain-pack'], true);
   assert.equal(guidedTutorial.commands['open-settings'], true);
   assert.equal(guidedTutorial.commands['switch-session-mode'], true);
   assert.equal(guidedTutorial.commands['import-reference-sources'], false);
@@ -342,7 +322,7 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(guidedTutorial.commands['toggle-presentation'], false);
   assert.equal(guidedTutorial.checked.presentation, false);
 
-  // 4. Session, ledger, and aux routes
+  // 4. Session and aux routes
   const sessionStage = resolveDesktopMenuEnablement({
     surface: 'app',
     menuState: {
@@ -375,7 +355,7 @@ test('resolveDesktopMenuEnablement derives frozen command and check states acros
   assert.equal(auxState.commands['toggle-presentation'], false);
   assert.equal(auxState.checked.presentation, false);
 
-  // 5. Shell surface and unknown/invalid surfaces fail closed on all 16 commands
+  // 5. Shell surface and unknown/invalid surfaces fail closed on all 15 commands
   for (const nonAppSurface of ['shell', 'evil', '', null]) {
     const shellResult = resolveDesktopMenuEnablement({
       surface: nonAppSurface,

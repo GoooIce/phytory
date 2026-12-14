@@ -281,17 +281,12 @@ export function normalizeHostSkill(skill) {
     ...(typeof skill.category === 'string' ? { category: skill.category } : {}),
     ...(typeof skill.titleZh === 'string' ? { titleZh: skill.titleZh } : {}),
     ...(typeof skill.workItemTargetKind === 'string' ? { workItemTargetKind: skill.workItemTargetKind } : {}),
-    ...(typeof skill.domainPackId === 'string' ? { domainPackId: skill.domainPackId } : {}),
     ...(typeof skill.presetId === 'string' ? { presetId: skill.presetId } : {}),
     ...(typeof skill.skillMounting === 'string' ? { skillMounting: skill.skillMounting } : {}),
     ...(typeof skill.group === 'string' ? { group: skill.group } : {}),
     ...(typeof skill.groupLabel === 'string' ? { groupLabel: skill.groupLabel } : {}),
     ...(typeof skill.routeSummary === 'string' ? { routeSummary: skill.routeSummary } : {}),
-    ...(Array.isArray(skill.requiredDatasetSlots) ? { requiredDatasetSlots: skill.requiredDatasetSlots } : {}),
-    ...(typeof skill.datasetReady === 'boolean' ? { datasetReady: skill.datasetReady } : {}),
     ...(typeof skill.disabled === 'boolean' ? { disabled: skill.disabled } : {}),
-    ...(Array.isArray(skill.missingDatasetSlots) ? { missingDatasetSlots: skill.missingDatasetSlots } : {}),
-    ...(typeof skill.guidanceRoute === 'string' ? { guidanceRoute: skill.guidanceRoute } : {}),
   }
 }
 
@@ -358,8 +353,6 @@ export function createHostBridge(adapter = {}) {
     return formatWorkbenchText(() => template, key, params)
   }
 
-  let cachedDomainExtensions = null
-  let pendingDomainExtensions = null
   const selectedPresetBySession = new Map()
   let openModelConnectionImpl = () => false
   let readModelConnectionSummaryImpl = () => ({
@@ -401,52 +394,12 @@ export function createHostBridge(adapter = {}) {
     return opened
   }
 
-  const loadDomainExtensions = async () => {
-    if (cachedDomainExtensions) return cachedDomainExtensions
-    if (pendingDomainExtensions) return pendingDomainExtensions
-    if (typeof fetchImpl !== 'function') {
-      cachedDomainExtensions = { extensions: [], domainModes: [], quickTasksByPreset: {}, protocolPresets: {} }
-      return cachedDomainExtensions
-    }
-    pendingDomainExtensions = (async () => {
-      try {
-        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(4000)
-          : undefined
-        const res = await fetchImpl('/thoughtdag/api/workbench/extensions', {
-          method: 'GET',
-          credentials: 'same-origin',
-          ...(signal ? { signal } : {}),
-        })
-        if (res?.ok) {
-          const payload = await res.json().catch(() => null)
-          const extensions = Array.isArray(payload?.extensions) ? payload.extensions : []
-          const domainModes = Array.isArray(payload?.domainModes) ? payload.domainModes : []
-          const quickTasksByPreset = payload?.quickTasksByPreset && typeof payload.quickTasksByPreset === 'object'
-            ? payload.quickTasksByPreset
-            : {}
-          cachedDomainExtensions = {
-            extensions,
-            domainModes,
-            quickTasksByPreset,
-            protocolPresets: collectProtocolPresets(extensions),
-          }
-          return cachedDomainExtensions
-        }
-      } catch { /* best-effort fallback */ }
-      cachedDomainExtensions = { extensions: [], domainModes: [], quickTasksByPreset: {}, protocolPresets: {} }
-      return cachedDomainExtensions
-    })().finally(() => { pendingDomainExtensions = null })
-    return pendingDomainExtensions
-  }
-
   const canvasExecution = {
     getRegisteredPresets: async () => {
-      const extState = await loadDomainExtensions()
       const presets = await canvasExecution.listPresets()
       return {
-        extensions: extState.extensions,
-        protocolPresets: extState.protocolPresets,
+        extensions: [],
+        protocolPresets: {},
         presets,
       }
     },
@@ -566,8 +519,7 @@ export function createHostBridge(adapter = {}) {
       return createdId ?? (typeof result === 'string' ? result : result?.sessionId ?? result?.id)
     },
     create: async (options) => {
-      const extState = await loadDomainExtensions()
-      const preset = resolvePresetForCreate(options, extState.protocolPresets)
+      const preset = resolvePresetForCreate(options)
       const cwd = typeof options?.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : undefined
       return sessions.create({
         ...(options?.workspaceId ? { workspaceId: options.workspaceId } : {}),
@@ -760,13 +712,12 @@ export function createHostBridge(adapter = {}) {
           submit: async (text, beforePrompt, task, materials = [], options = {}) => {
             if (released) throw new Error(translate('hbErrObserverReleased'))
             if (!options?.skipPresetCheck) {
-              const extState = cachedDomainExtensions ?? (task?.protocol ? await loadDomainExtensions() : null)
               const expectedPreset = options?.agentPreset
                 ?? resolvePresetForCreate({
                   protocol: task?.protocol,
                   compareExplanations: task?.compareExplanations,
                   researchTask: Boolean(task),
-                }, extState?.protocolPresets)
+                })
               const projectedPreset = session.projections.faceOf('agentPreset').getSnapshot()
               const confirmedPreset = selectedPresetBySession.get(sessionId)
               if (expectedPreset && projectedPreset !== expectedPreset && confirmedPreset !== expectedPreset) {
@@ -1096,7 +1047,6 @@ export function createHostBridge(adapter = {}) {
     renameSession,
     isWorkbenchPanelActive,
     openWorkspacePreservingPanel,
-    loadDomainExtensions,
     resolveWorkspaceSessionId,
     canvasExecution,
     researchMaterials,

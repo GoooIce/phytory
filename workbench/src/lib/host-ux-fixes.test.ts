@@ -41,14 +41,11 @@ interface HostUxHarness {
       iframeAck: unknown;
     };
   };
-  runIsolatedPanelLoadingAndDatasetGateScenario: () => {
+  runIsolatedPanelLoadingAndInvalidUrlScenario: () => {
     loadingZhHtml: string;
     loadingEnHtml: string;
     invalidUrlZhHtml: string;
     invalidUrlEnHtml: string;
-    gatedLedgerHtml: string;
-    boundLedgerHtml: string;
-    optionalOnlyLedgerHtml: string;
   };
 }
 
@@ -121,16 +118,16 @@ const harnessPromise = (async () => {
         const canvasDialogMatches = (canvasHtml.match(/data-workspace-init-dialog=""/g) ?? []).length;
         const sessionDialogMatches = (sessionHtml.match(/data-workspace-init-dialog=""/g) ?? []).length;
 
-        // Extension Panel phytory:stage-send-canvas & phytory:stage-export-image
+        // Isolated Panel phytory:stage-send-canvas & phytory:stage-export-image
         resetWorkbenchStore({
           ready: true,
           source: 'project',
           projectId: 'proj-ext-panel',
-          projectName: '扩展面板测试画布',
+          projectName: '隔离面板测试画布',
           readOnly: false,
           recordPresentation: false,
           switchingProject: false,
-          route: 'ext-viewer',
+          route: 'session',
           locale: 'zh',
           nodes: [],
           edges: [],
@@ -144,8 +141,8 @@ const harnessPromise = (async () => {
           panelId: 'ext-viewer',
           report: {
             id: 'ext-snap-1',
-            title: '扩展面板快照视图',
-            subtitle: '来自隔离扩展面板',
+            title: '隔离面板快照视图',
+            subtitle: '来自隔离微面板',
             blocks: [
               { id: 'b1', kind: 'summary', title: '摘要', markdown: '共 12 个显著位点。' },
             ],
@@ -154,27 +151,35 @@ const harnessPromise = (async () => {
           readOnly: true,
         };
 
-        const ledgerTarget = {
-          kind: 'ledger',
-          route: 'ext-viewer',
-          panelId: 'ext-viewer',
-          title: '扩展面板',
-          workspaceId: 'ws-ext-1',
-          locale: 'zh',
+        const stageCard = {
+          id: 'ext-viewer',
+          kind: 'preset',
+          title: '隔离微面板',
+          badge: 'WORKSPACE',
+          source: 'workspace_local',
+          status: 'ready',
+          pinned: false,
+          stale: false,
+          isolatedPanelUrl: '/workspace-assets/ws-ext-1/panels/index.html',
         };
-        const r1 = workbenchPanelCoordinator.handlePanelReturn(ledgerTarget, sendCanvasPayload);
+        const stageTarget = {
+          kind: 'stage',
+          workspaceId: 'ws-ext-1',
+          card: stageCard,
+        };
+        const r1 = workbenchPanelCoordinator.handlePanelReturn(stageTarget, sendCanvasPayload);
         const after1 = useWorkbench.getState();
         const latestToast1 = after1.toasts[after1.toasts.length - 1] ?? null;
         const handoff1 = useSessionStageStore.getState().lastCanvasHandoff;
 
         // Repeat send deduplicates cleanly and jumps to Canvas focusing the existing node
-        const r2 = workbenchPanelCoordinator.handlePanelReturn(ledgerTarget, sendCanvasPayload);
+        const r2 = workbenchPanelCoordinator.handlePanelReturn(stageTarget, sendCanvasPayload);
         const after2 = useWorkbench.getState();
 
         // Failure case in read-only mode emits error toast
         useWorkbench.setState({ readOnly: true, toasts: [] });
         const rReadOnly = workbenchPanelCoordinator.handlePanelReturn(
-          ledgerTarget,
+          stageTarget,
           {
             ...sendCanvasPayload,
             report: { ...sendCanvasPayload.report, id: 'ext-snap-readonly' },
@@ -215,7 +220,7 @@ const harnessPromise = (async () => {
             onStageReturn: (raw, rejection) =>
               workbenchPanelCoordinator.handlePanelReturn(
                 {
-                  ...ledgerTarget,
+                  ...stageTarget,
                   onExportImage: (evt) => {
                     exportedFilenames.push(evt.filename);
                     return { ok: true, filename: evt.filename };
@@ -264,7 +269,7 @@ const harnessPromise = (async () => {
         };
       }
 
-      export function runIsolatedPanelLoadingAndDatasetGateScenario() {
+      export function runIsolatedPanelLoadingAndInvalidUrlScenario() {
         const baseState = {
           ready: true,
           error: null,
@@ -287,7 +292,7 @@ const harnessPromise = (async () => {
             React.createElement(IsolatedDomainPanel, {
               panelId: 'demo-panel',
               title: '示例面板',
-              url: '/domain-packs/demo-pack/index.html',
+              url: '/workspace-assets/ws-demo/panels/index.html',
             }),
           ),
         );
@@ -296,7 +301,7 @@ const harnessPromise = (async () => {
             React.createElement(IsolatedDomainPanel, {
               panelId: 'demo-panel',
               title: 'Demo Panel',
-              url: '/domain-packs/demo-pack/index.html',
+              url: '/workspace-assets/ws-demo/panels/index.html',
             }),
           ),
         );
@@ -320,98 +325,13 @@ const harnessPromise = (async () => {
         );
 
         clearDomainExtensions();
-        useSessionStageStore.getState().reset();
-        let gatedLedgerHtml = '';
-        let boundLedgerHtml = '';
-        let optionalOnlyLedgerHtml = '';
-        try {
-          registerDomainExtension({
-            id: 'required-atlas-pack',
-            name: 'Required Atlas Pack',
-            ledgerRoutes: [
-              {
-                id: 'atlas-stage-panel',
-                labelZh: '图谱演示台',
-                labelEn: 'Atlas Stage',
-                isolatedPanelUrl: '/domain-packs/required-atlas-pack/index.html',
-              },
-            ],
-            reportPresets: [
-              {
-                id: 'atlas-report',
-                title: '图谱演示台',
-                mode: 'isolated-panel',
-                panelId: 'atlas-stage-panel',
-                isolatedPanelUrl: '/domain-packs/required-atlas-pack/index.html',
-                datasetRequirements: ['core-atlas'],
-                readOnly: true,
-              },
-            ],
-            requiredDatasetSlots: ['core-atlas'],
-            missingDatasetSlots: ['core-atlas'],
-          });
-          registerDomainExtension({
-            id: 'optional-only-pack',
-            name: 'Optional Only Pack',
-            ledgerRoutes: [
-              {
-                id: 'optional-stage-panel',
-                labelZh: '离线演示台',
-                labelEn: 'Offline Stage',
-                isolatedPanelUrl: '/domain-packs/optional-only-pack/index.html',
-              },
-            ],
-          });
-
-          gatedLedgerHtml = withSsrPatch({ ...baseState, locale: 'zh', route: 'atlas-stage-panel' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-          optionalOnlyLedgerHtml = withSsrPatch({ ...baseState, locale: 'zh', route: 'optional-stage-panel' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-
-          // Now bind the required dataset slot -> gate clears and IsolatedDomainPanel mounts normally
-          registerDomainExtension({
-            id: 'required-atlas-pack',
-            name: 'Required Atlas Pack',
-            ledgerRoutes: [
-              {
-                id: 'atlas-stage-panel',
-                labelZh: '图谱演示台',
-                labelEn: 'Atlas Stage',
-                isolatedPanelUrl: '/domain-packs/required-atlas-pack/index.html',
-              },
-            ],
-            reportPresets: [
-              {
-                id: 'atlas-report',
-                title: '图谱演示台',
-                mode: 'isolated-panel',
-                panelId: 'atlas-stage-panel',
-                isolatedPanelUrl: '/domain-packs/required-atlas-pack/index.html',
-                datasetRequirements: ['core-atlas'],
-                readOnly: true,
-              },
-            ],
-            requiredDatasetSlots: ['core-atlas'],
-            boundDatasetSlots: ['core-atlas'],
-          });
-          boundLedgerHtml = withSsrPatch({ ...baseState, locale: 'zh', route: 'atlas-stage-panel' }, () =>
-            renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-        } finally {
-          clearDomainExtensions();
-          resetWorkbenchStore();
-        }
+        resetWorkbenchStore();
 
         return {
           loadingZhHtml,
           loadingEnHtml,
           invalidUrlZhHtml,
           invalidUrlEnHtml,
-          gatedLedgerHtml,
-          boundLedgerHtml,
-          optionalOnlyLedgerHtml,
         };
       }
     `,
@@ -511,39 +431,20 @@ test('Model Connection Modal CSS defines dark-theme tokens AFTER base rules with
   assert.match(commandRule, /color-scheme:\s*dark/);
 });
 
-test('IsolatedDomainPanel renders loading overlay and localized invalid-URL alert, and Extension Panel gates missing required datasets (#F4/#F5)', async () => {
+test('IsolatedDomainPanel renders loading overlay and localized invalid-URL alert (#F4/#F5)', async () => {
   const harness = await harnessPromise;
-  const out = harness.runIsolatedPanelLoadingAndDatasetGateScenario();
+  const out = harness.runIsolatedPanelLoadingAndInvalidUrlScenario();
 
   // Loading overlay stays visible before phytory:panel-ready without unmounting iframe
   assert.match(out.loadingZhHtml, /data-isolated-panel-loading="demo-panel"/);
   assert.match(out.loadingZhHtml, /role="status"/);
-  assert.match(out.loadingZhHtml, /正在加载领域面板…/);
-  assert.match(out.loadingZhHtml, /<iframe\b[^>]*src="\/domain-packs\/demo-pack\/index\.html"/);
+  assert.match(out.loadingZhHtml, /正在加载隔离面板…/);
+  assert.match(out.loadingZhHtml, /<iframe\b[^>]*src="\/workspace-assets\/ws-demo\/panels\/index\.html"/);
 
   assert.match(out.loadingEnHtml, /data-isolated-panel-loading="demo-panel"/);
-  assert.match(out.loadingEnHtml, /Loading domain panel…/);
+  assert.match(out.loadingEnHtml, /Loading isolated panel…/);
 
   // Localized invalid / cross-origin panel URL error
-  assert.match(out.invalidUrlZhHtml, /无效或非同源的领域扩展面板地址/);
-  assert.match(out.invalidUrlEnHtml, /Invalid or cross-origin domain extension panel URL/);
-
-  // Extension Panel missing required dataset slot renders degraded well + Settings CTA instead of iframe
-  assert.match(out.gatedLedgerHtml, /data-ledger-dataset-gate="atlas-stage-panel"/);
-  assert.match(out.gatedLedgerHtml, /data-ledger-missing-datasets="core-atlas"/);
-  assert.match(out.gatedLedgerHtml, /class="wb-report-degraded-well\b/);
-  assert.match(out.gatedLedgerHtml, /需先绑定领域数据集/);
-  assert.match(out.gatedLedgerHtml, /core-atlas/);
-  assert.match(out.gatedLedgerHtml, /data-ledger-bind-dataset="atlas-stage-panel"/);
-  assert.match(out.gatedLedgerHtml, /前往设置绑定数据集/);
-  assert.doesNotMatch(out.gatedLedgerHtml, /<iframe\b/);
-
-  // Bound required dataset slot unblocks and mounts IsolatedDomainPanel normally
-  assert.doesNotMatch(out.boundLedgerHtml, /data-ledger-dataset-gate=/);
-  assert.match(out.boundLedgerHtml, /data-isolated-domain-panel="atlas-stage-panel"/);
-  assert.match(out.boundLedgerHtml, /<iframe\b/);
-
-  // Pack with zero required dataset slots (or optional-only slots) mounts normally without gate
-  assert.doesNotMatch(out.optionalOnlyLedgerHtml, /data-ledger-dataset-gate=/);
-  assert.match(out.optionalOnlyLedgerHtml, /data-isolated-domain-panel="optional-stage-panel"/);
+  assert.match(out.invalidUrlZhHtml, /无效或非同源的隔离面板地址/);
+  assert.match(out.invalidUrlEnHtml, /Invalid or cross-origin isolated panel URL/);
 });

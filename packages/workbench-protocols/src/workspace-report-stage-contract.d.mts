@@ -88,11 +88,9 @@ export declare const CHART_TOOL_NAMES: readonly [
   'flint_render_chart',
 ];
 
-export declare const PACK_ID_RE: RegExp;
 export declare const REPORT_ID_RE: RegExp;
 export declare const REPORT_SLUG_RE: RegExp;
 export declare const FILTER_KEY_RE: RegExp;
-export declare const PACK_STAGE_ACTION_NAME_RE: RegExp;
 export declare const FORBIDDEN_SQL_KEYWORDS: readonly string[];
 
 export type WorkspaceReportStageSchemaVersion = (typeof WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS)[number];
@@ -384,28 +382,6 @@ export interface WorkspaceStageConfigDef {
   readOnly: true;
 }
 
-export interface DomainReportPresetDef {
-  id: string;
-  packId?: string;
-  title: string;
-  description?: string;
-  badge?: string;
-  category?: string;
-  span?: ReportCardSpan;
-  stageViewId?: string;
-  subscribesTo?: ReportSubscribesTo;
-  mode: 'sidecar' | 'isolated-panel';
-  endpoint?: string;
-  method?: 'GET' | 'POST';
-  timeoutMs?: number;
-  isolatedPanelUrl?: string;
-  panelId?: string;
-  workspaceSignals?: string[];
-  datasetRequirements?: string[];
-  filters: ReportFilterDef[];
-  readOnly: true;
-}
-
 export interface LocalReportChartMapping {
   chartType: string;
   encodings: Record<string, string | { field: string; type?: string; title?: string }>;
@@ -438,41 +414,6 @@ export interface WorkspaceLocalReportPresetDef {
   readOnly: true;
 }
 
-export interface FlatStageActionParamProperty {
-  type: 'string' | 'number' | 'integer' | 'boolean' | 'array';
-  description?: string;
-  enum?: Array<string | number | boolean>;
-  minLength?: number;
-  maxLength?: number;
-  minimum?: number;
-  maximum?: number;
-  maxItems?: number;
-  items?: {
-    type: 'string' | 'number' | 'integer' | 'boolean';
-    enum?: Array<string | number | boolean>;
-    maxLength?: number;
-  };
-}
-
-export interface FlatStageActionParametersSchema {
-  type: 'object';
-  properties: Record<string, FlatStageActionParamProperty>;
-  required?: string[];
-  additionalProperties: false;
-}
-
-export interface DomainStageActionDef {
-  name: string;
-  packId: string;
-  actionName: string;
-  title?: string;
-  description: string;
-  targetReportId?: string;
-  targetPanelId?: string;
-  parameters: FlatStageActionParametersSchema;
-  readOnly: true;
-}
-
 export interface ReportStageBlock {
   id: string;
   kind: ReportStageBlockKind;
@@ -496,7 +437,6 @@ export interface ReportStageCard {
   title: string;
   badge: string;
   source: string;
-  packId?: string;
   subtitle?: string;
   description?: string;
   span?: ReportCardSpan;
@@ -563,15 +503,6 @@ export type ValidatedStageAction =
         table?: ReportStageTable;
         provenance?: Record<string, unknown>;
       };
-      reason?: string;
-      readOnly: true;
-    }
-  | {
-      action: string;
-      packId: string;
-      actionName: string;
-      reportId?: string;
-      params: Record<string, unknown>;
       reason?: string;
       readOnly: true;
     };
@@ -648,7 +579,6 @@ export interface CanvasReplayContext {
   workspaceId: string;
   stageViewId?: string;
   reportId?: string;
-  packId?: string;
   analysisIndexFingerprint?: string;
   excludeSemanticMissing?: boolean;
   sharedFilters?: Record<string, ReportFilterValue | null>;
@@ -936,30 +866,16 @@ export declare function extractSessionArtifactCards(
   options?: { sessionId?: string | null; updatedAt?: string | number },
 ): ReportStageCard[];
 
-export declare function validateDomainReportPreset(
-  preset: unknown,
-  options?: { packId?: string; hasSidecar?: boolean; requireDeclaredSidecar?: boolean },
-): { ok: true; preset: DomainReportPresetDef } | { ok: false; error: string };
-
 export declare function validateWorkspaceLocalReportPreset(
   preset: unknown,
 ): { ok: true; preset: WorkspaceLocalReportPresetDef } | { ok: false; error: string };
 
-export declare function validateDomainStageActionDef(
-  def: unknown,
-  options?: { packId?: string },
-): { ok: true; actionDef: DomainStageActionDef } | { ok: false; error: string };
-
 export declare function validateStageAction(
   rawAction: unknown,
-  options?:
-    | {
-        registeredPackActions?: readonly unknown[] | Map<string, unknown>;
-        filterDefs?: readonly ReportFilterDef[];
-        sharedFilterDefs?: readonly ReportFilterDef[];
-      }
-    | readonly unknown[]
-    | Map<string, unknown>,
+  options?: {
+    filterDefs?: readonly ReportFilterDef[];
+    sharedFilterDefs?: readonly ReportFilterDef[];
+  },
 ): { ok: true; action: ValidatedStageAction } | { ok: false; error: string };
 
 export declare function normalizeReportStageCard(raw: unknown): ReportStageCard | null;

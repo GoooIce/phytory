@@ -38,12 +38,6 @@ import {
   type CardViewFetchResult,
   type CardViewModelsSnapshot,
 } from './card-interactive-view-client.ts';
-import {
-  getDomainExtensions,
-  getDomainPresets,
-  isScientificPreset,
-  subscribeDomainExtensions,
-} from './domain-extensions.ts';
 import { toCanvasModelId } from './dsh-model-id.ts';
 import {
   localizePresetOption,
@@ -87,70 +81,10 @@ export type {
 
 // ── Typed Desktop Preload Bridge Contracts ───────────────────────────────────
 
-export interface DesktopPackDataRequirement {
-  id: string;
-  required?: boolean;
-  description?: string;
-  versionFile?: string;
-  expectedSchemaVersion?: string;
-}
-
-export interface DesktopPackOptionalMismatch {
-  requirementId: string;
-  status: string;
-  reason: string;
-}
-
-export interface DesktopPackBanner {
-  packId: string;
-  level?: string;
-  code: string;
-  requirementId?: string;
-  message: string;
-}
-
-export interface DesktopPackMcpServerSummary {
-  serverName: string;
-  transport: 'stdio' | 'streamable-http';
-  endpointScope: 'local_stdio' | 'loopback_http' | 'remote_https';
-  runtime?: 'node' | 'python';
-  url?: string;
-  description?: string;
-  readOnly?: boolean;
-  declaredToolCount?: number;
-  readOnlyToolCount?: number;
-  enabled?: boolean;
-  remoteAuthorized?: boolean;
-  requiresRemoteAuthorization?: boolean;
-}
-
-export interface DesktopPackOptionalCredentialSummary {
-  envVar: string;
-  label: string;
-  description?: string;
-  credentialRef: string;
-}
-
 export interface DesktopCredentialStatusInfo {
   configured?: boolean;
   source?: string;
   writable?: boolean;
-}
-
-export interface DesktopPackSummary {
-  packId: string;
-  name?: string;
-  activeVersion?: string | null;
-  enabled?: boolean;
-  status?: string;
-  statusReason?: string | null;
-  sidecarStatus?: string | null;
-  pendingRestart?: boolean;
-  bindings?: Record<string, { directoryPath?: string; boundAt?: string }>;
-  dataRequirements?: DesktopPackDataRequirement[];
-  mcpServers?: DesktopPackMcpServerSummary[];
-  optionalCredentials?: DesktopPackOptionalCredentialSummary[];
-  optionalDataMismatches?: DesktopPackOptionalMismatch[];
 }
 
 export interface DesktopDroppedPathResult {
@@ -160,24 +94,6 @@ export interface DesktopDroppedPathResult {
   kind?: 'file' | 'directory';
   size?: number;
   mtimeMs?: number;
-}
-
-export interface DesktopDomainPacksBridge {
-  list?: () => Promise<{ ok?: boolean; packs?: DesktopPackSummary[]; banners?: DesktopPackBanner[] }>;
-  importArchive?: (archivePath?: string, confirmed?: boolean) => Promise<Record<string, unknown>>;
-  setEnabled?: (packId: string, enabled: boolean) => Promise<Record<string, unknown>>;
-  bindDataset?: (
-    packId: string,
-    requirementId: string,
-    directoryPath?: string | null,
-  ) => Promise<Record<string, unknown>>;
-  setMcpServerState?: (
-    packId: string,
-    serverName: string,
-    patch: { enabled?: boolean; remoteAuthorized?: boolean },
-  ) => Promise<Record<string, unknown>>;
-  restartEngine?: () => Promise<{ ok?: boolean }>;
-  onStatusChanged?: (cb: () => void) => () => void;
 }
 
 export interface DesktopCredentialsBridge {
@@ -209,7 +125,6 @@ export interface DesktopWizardBridge {
 }
 
 export interface DesktopBridge {
-  domainPacks?: DesktopDomainPacksBridge;
   credentials?: DesktopCredentialsBridge;
   releaseInfo?: DesktopReleaseInfoBridge;
   workspace?: DesktopWorkspaceBridge;
@@ -430,17 +345,19 @@ function buildLocalizedPresetList(
 ): readonly DshPresetOption[] {
   const seen = new Set<string>();
   const merged: DshPresetOption[] = [];
-  for (const preset of [...basePresets, ...getDomainPresets()]) {
-    if (!preset || typeof preset.id !== 'string' || !preset.id.trim() || seen.has(preset.id)) continue;
-    seen.add(preset.id);
-    merged.push(localizePresetOption(preset, locale));
+  for (const preset of basePresets) {
+    if (!preset || typeof preset.id !== 'string' || !preset.id.trim()) continue;
+    const id = preset.id.trim();
+    if (!BUILTIN_PRESET_ORDER.includes(id) || seen.has(id)) continue;
+    seen.add(id);
+    merged.push(localizePresetOption({ ...preset, id }, locale));
   }
-  const rank = (id: string) => {
-    const idx = BUILTIN_PRESET_ORDER.indexOf(id);
-    if (idx >= 0) return idx;
-    return isScientificPreset(id) ? 10 : 20;
-  };
-  merged.sort((a, b) => rank(a.id) - rank(b.id));
+  for (const id of BUILTIN_PRESET_ORDER) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    merged.push(localizePresetOption({ id, name: id, isDefault: id === 'standard' }, locale));
+  }
+  merged.sort((a, b) => BUILTIN_PRESET_ORDER.indexOf(a.id) - BUILTIN_PRESET_ORDER.indexOf(b.id));
   return Object.freeze(merged);
 }
 
@@ -604,21 +521,18 @@ function createHostEnvironmentPortCore(deps: PortCoreDeps): HostEnvironmentPort 
     };
   };
 
-  // Cached preset snapshots (stable per locale, reactive to domainExtensions)
+  // Cached built-in preset snapshots (stable per locale)
   let rawHostPresets: readonly DshPresetOption[] | null = deps.initialPresets ? [...deps.initialPresets] : null;
   let presetsLoaded = deps.initialPresets !== undefined && deps.initialPresets !== null;
   let inFlightPresets: Promise<void> | null = null;
-  let lastDomainExtensionsRef = getDomainExtensions();
   let presetSnapshots: Record<WorkbenchLocale, readonly DshPresetOption[]> = {
     zh: buildLocalizedPresetList(rawHostPresets ?? FALLBACK_DSH_PRESETS, 'zh'),
     en: buildLocalizedPresetList(rawHostPresets ?? FALLBACK_DSH_PRESETS, 'en'),
   };
 
   const presetListeners = new Set<() => void>();
-  let offDomainExtBridge: (() => void) | null = null;
 
   const rebuildPresetSnapshots = () => {
-    lastDomainExtensionsRef = getDomainExtensions();
     const base = rawHostPresets && rawHostPresets.length > 0 ? rawHostPresets : FALLBACK_DSH_PRESETS;
     presetSnapshots = {
       zh: buildLocalizedPresetList(base, 'zh'),
@@ -636,12 +550,7 @@ function createHostEnvironmentPortCore(deps: PortCoreDeps): HostEnvironmentPort 
     }
   };
 
-  const getPresetsSnapshot = (locale: WorkbenchLocale): readonly DshPresetOption[] => {
-    if (lastDomainExtensionsRef !== getDomainExtensions()) {
-      rebuildPresetSnapshots();
-    }
-    return presetSnapshots[locale];
-  };
+  const getPresetsSnapshot = (locale: WorkbenchLocale): readonly DshPresetOption[] => presetSnapshots[locale];
 
   const refreshPresets = (locale: WorkbenchLocale = 'zh'): Promise<readonly DshPresetOption[]> => {
     const task = deps.fetchHostPresets(locale)
@@ -679,18 +588,8 @@ function createHostEnvironmentPortCore(deps: PortCoreDeps): HostEnvironmentPort 
 
   const subscribePresets = (listener: () => void): () => void => {
     presetListeners.add(listener);
-    if (presetListeners.size === 1 && !offDomainExtBridge) {
-      offDomainExtBridge = subscribeDomainExtensions(() => {
-        rebuildPresetSnapshots();
-        notifyPresetListeners();
-      });
-    }
     return () => {
       presetListeners.delete(listener);
-      if (presetListeners.size === 0 && offDomainExtBridge) {
-        offDomainExtBridge();
-        offDomainExtBridge = null;
-      }
     };
   };
 

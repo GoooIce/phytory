@@ -1,7 +1,7 @@
 /**
  * Privileged protocol handler (`phytory-app://app/` and `phytory-app://shell/`)
- * with main-process-exclusive host authentication cookie and D6 isolated
- * domain panel static asset routing (`phytory-app://app/domain-packs/<packId>/*`).
+ * with main-process-exclusive host authentication cookie and workspace-confined
+ * static asset routing (`phytory-app://app/workspace-assets/<workspaceId>/*`).
  */
 import { extname } from 'node:path';
 import {
@@ -209,14 +209,14 @@ export function createDesktopProtocolHandler({
   shellDir,
   webRootDir = null,
   getHostSession, // () => { baseUrl, cookie } | null
-  confinedAssetLookup = null, // { isSafeMode?: () => boolean, lookupPack: (packId) => ConfinedAssetPackRecord | null }
+  isSafeMode = null, // () => boolean
   resolveWorkspaceRootById = null, // async (workspaceId) => string | null
   workbenchDevOrigin = null,
   fetchFn = globalThis.fetch,
 }) {
   const validatedDevOrigin = normalizeLoopbackDevOrigin(workbenchDevOrigin);
   const confinedAssetResolver = createConfinedAssetResolver({
-    ...(confinedAssetLookup && typeof confinedAssetLookup === 'object' ? confinedAssetLookup : {}),
+    isSafeMode,
     lookupWorkspaceRoot: resolveWorkspaceRootById,
   });
   return async function handleProtocolRequest(request) {
@@ -229,7 +229,7 @@ export function createDesktopProtocolHandler({
       return new Response('Forbidden origin', { status: 403 });
     }
 
-    // ADR-0022 Confined Asset Route (`phytory-app://app/domain-packs/<packId>/*`)
+    // Confined Workspace Asset Route (`phytory-app://app/workspace-assets/<workspaceId>/*`)
     // Always fail closed here — never fall through to `forwardToLoopbackHost`.
     const rawPathname = extractRawUrlPathname(request.url) ?? parsed.pathname;
     if (isConfinedAssetRoutePathname(rawPathname) || isConfinedAssetRoutePathname(parsed.pathname)) {

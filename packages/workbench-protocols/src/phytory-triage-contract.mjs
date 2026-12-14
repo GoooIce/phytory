@@ -95,7 +95,7 @@ export function hasStructuredTriageBrief(item) {
 
 /**
  * Dual-domain 3-category classifier and 5-state recommendation engine.
- * Combines text signals, optional domain-pack `extraMatchers`, and 4-source dedup hits.
+ * Combines text signals, optional declarative `extraMatchers`, and 4-source dedup hits.
  */
 export function classifyTriageLead({
   title = '',

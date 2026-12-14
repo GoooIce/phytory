@@ -3,7 +3,6 @@ import {
   inspectCanvasDraft,
 } from '../canvas-drafts.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
-import { getDomainPresets, isScientificPreset } from '../domain-extensions.ts';
 import { toCanvasModelId } from '../dsh-model-id.ts';
 import { localizePresetLabel } from '../execution-channel.ts';
 import { compileExecutionContext } from '../execution-context.ts';
@@ -136,11 +135,7 @@ export function resolveTurnSessionStrategy(input: {
     };
   }
 
-  const defaultScientificPreset = getDomainPresets().find(entry => entry.scientific)?.id ?? DEFAULT_DSH_PRESET;
-  const parentPreset = parent.data.dshPreset
-    ?? (parent.data.questionDraft?.researchGoal
-      ? defaultScientificPreset
-      : DEFAULT_DSH_PRESET);
+  const parentPreset = parent.data.dshPreset ?? DEFAULT_DSH_PRESET;
   if (parentPreset !== preset) {
     return {
       kind: 'blocked',
@@ -576,16 +571,10 @@ export async function prepareThoughtTurnInternal(
     consumedSourceIds = [...new Set([...effectiveSourceNodeIds, ...structuredCompiledIds])];
   } else if (!isResumingSession && strategy) {
     if (strategy.kind === 'create' && strategy.compileContext && effectiveSourceNodeIds.length > 0) {
-      let datasetVersion: string | undefined;
-      if (isScientificPreset(preset) && ports.host.fetchDatasetVersion) {
-        datasetVersion = (await ports.host.fetchDatasetVersion()) ?? undefined;
-        assertPostAwaitTargetWritable(ports, input, effectiveNodes);
-      }
       const compiled = compileExecutionContext({
         projectId: input.projectId,
         requestId: input.nodeId,
         question: trimmedQuestion,
-        datasetVersion,
         intent: effectiveSourceNodeIds.length > 1 ? 'fan-in' : 'branch',
         sourceNodeIds: effectiveSourceNodeIds,
         nodes: effectiveNodes,

@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -11,12 +10,10 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { validateManifestObject } from '../../apps/desktop/src/domain-packs/manifest-validator.mjs'
 import {
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   validateStageAction,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
-import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import { buildStageActionTool } from './stage-action-tool.mjs'
 import { createWorkspaceReportsHandler } from './workspace-reports.mjs'
 
@@ -602,7 +599,6 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
   const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws-cohort'))
   assert.equal(listRes.status, 200)
   assert.equal(listRes.json.schemaVersion, WORKSPACE_REPORT_STAGE_SCHEMA_VERSION)
-  assert.equal(listRes.json.presets.domainPackCount, 0)
   assert.equal(listRes.json.presets.workspaceLocalCount, hasDuckDb ? 4 : 3)
   assert.equal(listRes.json.stageViews.length, 1)
   assert.equal(listRes.json.defaultStageViewId, 'cohort-overview')
@@ -755,13 +751,12 @@ test('Archetype A E2E (zero domain pack): coded longitudinal Analysis Index (SQL
   assert.equal(kpiAfterRebuild.json.table.rows[0].mean_index, 25)
 })
 
-test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifest validation, loopback read-only sidecar, isolated panel, selective degradation, and pack Stage Action', async (t) => {
-  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-archetype-b-ws-'))
+test('Multi-table Analysis Index E2E: binned_scatter workspace preset, stageView sharedFilters, and base emit_stage_action validation', async (t) => {
+  const wsDir = await mkdtemp(join(tmpdir(), 'phytory-multi-table-ws-'))
   t.after(() => rm(wsDir, { recursive: true, force: true }))
   await mkdir(join(wsDir, '.phytory', 'analysis-index'), { recursive: true })
   await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true })
 
-  // 1. Multi-table SQLite Analysis Index for base presets (ranked candidates + binned scatter)
   const dbPath = join(wsDir, '.phytory', 'analysis-index', 'feature_matrix.sqlite')
   const db = new DatabaseSync(dbPath)
   db.exec(`
@@ -791,14 +786,49 @@ test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifes
   db.close()
 
   await writeFile(
+    join(wsDir, '.phytory', 'reports', 'stage.json'),
+    JSON.stringify({
+      schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+      defaultViewId: 'linked-matrix-view',
+      focusEntityKey: 'feature_id',
+      stageViews: [
+        {
+          id: 'linked-matrix-view',
+          title: '多表联动探索视角',
+          order: 1,
+          focusEntityKey: 'feature_id',
+          sharedFilters: [
+            {
+              key: 'tier',
+              label: '特征分层',
+              type: 'select',
+              required: false,
+              options: [
+                { value: 'T1', label: '第一层 T1' },
+                { value: 'T2', label: '第二层 T2' },
+              ],
+            },
+          ],
+          cards: [
+            { reportId: 'feature-binned-scatter', span: 'half', order: 1 },
+          ],
+          readOnly: true,
+        },
+      ],
+      readOnly: true,
+    }, null, 2),
+    'utf8',
+  )
+
+  await writeFile(
     join(wsDir, '.phytory', 'reports', 'feature-binned-scatter.json'),
     JSON.stringify({
       schemaVersion: WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
       id: 'feature-binned-scatter',
       title: '分桶散点密度分布',
-      badge: '底座预设',
+      badge: '工作区预设',
       span: 'half',
-      stageViewId: 'hybrid-linked-view',
+      stageViewId: 'linked-matrix-view',
       sourcePath: '.phytory/analysis-index/feature_matrix.sqlite',
       subscribesTo: { sharedFilters: ['tier'] },
       sql: `
@@ -819,286 +849,33 @@ test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifes
     'utf8',
   )
 
-  // 2. Neutral local domain pack manifest validated through apps/desktop manifest-validator
-  const neutralPackManifest = {
-    packId: 'neutral-hybrid-pack',
-    name: 'Neutral Hybrid Smoke Pack',
-    version: '1.0.0',
-    description: 'Strictly domain-neutral hybrid smoke pack validating sidecar presets, isolated micro-panel, and pack Stage Actions.',
-    compatibleHostContract: '^2.0.0',
-    pythonMinor: '3.13',
-    sidecar: {
-      entry: 'sidecar/app.py',
-      healthPath: '/health',
-      startupTimeoutMs: 10000,
-    },
-    dataRequirements: [
-      {
-        id: 'reference-matrix',
-        required: true,
-        description: 'Neutral multi-table reference matrix binding',
-        versionFile: 'matrix/version.json',
-        expectedSchemaVersion: '1.0',
-      },
-    ],
-    isolatedPanels: [
-      {
-        id: 'hybrid-topology',
-        entry: 'panel/index.html',
-        routeId: 'hybrid-topology',
-        labelZh: '拓扑关联微面板',
-        labelEn: 'Topology Micro-Panel',
-      },
-    ],
-    workbenchExtensions: {
-      stageViews: [
-        {
-          id: 'hybrid-linked-view',
-          title: '混合联动探索视角',
-          order: 1,
-          focusEntityKey: 'feature_id',
-          sharedFilters: [
-            {
-              key: 'tier',
-              label: '特征分层',
-              type: 'select',
-              required: false,
-              options: [
-                { value: 'T1', label: '第一层 T1' },
-                { value: 'T2', label: '第二层 T2' },
-              ],
-            },
-          ],
-          cards: [
-            { reportId: 'hybrid-ranked-candidates', span: 'wide', order: 1 },
-            { reportId: 'hybrid-topology-panel', span: 'compact', order: 2 },
-            { reportId: 'feature-binned-scatter', span: 'half', order: 3 },
-          ],
-          readOnly: true,
-        },
-      ],
-      reportPresets: [
-        {
-          id: 'hybrid-ranked-candidates',
-          title: '跨表关联候选排序',
-          badge: '只读 Sidecar',
-          span: 'wide',
-          stageViewId: 'hybrid-linked-view',
-          mode: 'sidecar',
-          endpoint: '/api/reports/ranked',
-          method: 'POST',
-          datasetRequirements: ['reference-matrix'],
-          subscribesTo: {
-            sharedFilters: ['tier'],
-            focusEntity: true,
-            focusEntityKey: 'feature_id',
-          },
-          filters: [],
-          readOnly: true,
-        },
-        {
-          id: 'hybrid-topology-panel',
-          title: '关联拓扑微面板',
-          badge: '隔离微面板',
-          span: 'compact',
-          stageViewId: 'hybrid-linked-view',
-          mode: 'isolated-panel',
-          panelId: 'hybrid-topology',
-          isolatedPanelUrl: '/domain-packs/neutral-hybrid-pack/panel/index.html',
-          subscribesTo: {
-            sharedFilters: ['tier'],
-            focusEntity: true,
-            focusEntityKey: 'feature_id',
-          },
-          filters: [],
-          readOnly: true,
-        },
-      ],
-      stageActions: [
-        {
-          name: 'neutral-hybrid-pack:highlight_node',
-          title: '高亮关联节点',
-          description: 'Read-only highlight in the isolated topology micro-panel',
-          targetReportId: 'hybrid-topology-panel',
-          targetPanelId: 'hybrid-topology',
-          parameters: {
-            type: 'object',
-            properties: {
-              featureId: { type: 'string', maxLength: 64 },
-              hopDepth: { type: 'integer', minimum: 1, maximum: 3 },
-            },
-            required: ['featureId'],
-            additionalProperties: false,
-          },
-          readOnly: true,
-        },
-      ],
-    },
-  }
+  const ctx = makeCtx({ workspaces: { 'ws-matrix': { id: 'ws-matrix', path: wsDir } } })
+  const handler = createWorkspaceReportsHandler(ctx)
 
-  const validatedManifest = validateManifestObject(neutralPackManifest)
-  assert.equal(validatedManifest.packId, 'neutral-hybrid-pack')
+  const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws-matrix'))
+  assert.equal(listRes.status, 200)
+  assert.equal(listRes.json.cards.find((c) => c.id === 'feature-binned-scatter')?.status, 'ready')
 
-  const domainRuntime = createDomainPackHostRuntime({
-    domainExtensions: [
-      {
-        id: neutralPackManifest.packId,
-        name: neutralPackManifest.name,
-        reportPresets: neutralPackManifest.workbenchExtensions.reportPresets,
-        stageActions: neutralPackManifest.workbenchExtensions.stageActions,
-        stageViews: neutralPackManifest.workbenchExtensions.stageViews,
-      },
-    ],
-  })
-  t.after(() => domainRuntime.dispose())
-  domainRuntime.loadCatalogSync()
-
-  // 3. Spin up a real loopback HTTP read-only sidecar server
-  let sidecarMode = 'ok'
-  const receivedSidecarCalls = []
-  const sidecarServer = createServer(async (req, res) => {
-    const chunks = []
-    for await (const ch of req) chunks.push(ch)
-    const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
-    receivedSidecarCalls.push({
-      url: req.url,
-      readOnlyHeader: req.headers['x-phytory-report-readonly'],
-      body,
-    })
-    if (sidecarMode === 'http500') {
-      res.writeHead(500, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: 'simulated sidecar outage' }))
-      return
-    }
-    if (sidecarMode === 'unsafe_html') {
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({
-        title: 'Unsafe payload',
-        blocks: [{ id: 'x', kind: 'summary', markdown: '<script>alert(1)</script>' }],
-      }))
-      return
-    }
-    const tierFilter = body.sharedFilters?.tier ?? null
-    const allItems = [
-      { id: 'FEAT-101', label: '特征 FEAT-101', subtitle: '层 T1 · 强关联', badge: 'T1', scores: { effect: 0.91, confidence: 0.95 } },
-      { id: 'FEAT-102', label: '特征 FEAT-102', subtitle: '层 T1 · 次级关联', badge: 'T1', scores: { effect: 0.78, confidence: 0.84 } },
-      { id: 'FEAT-201', label: '特征 FEAT-201', subtitle: '层 T2 · 跨表关联', badge: 'T2', scores: { effect: 0.85, confidence: 0.89 } },
-    ]
-    const items = tierFilter ? allItems.filter((it) => it.badge === tierFilter) : allItems
-    res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({
-      title: '跨表关联候选排序',
-      subtitle: body.focusedEntity ? `聚焦：${body.focusedEntity.value}` : '全量预计算候选',
-      fingerprint: `sidecar-fp-${tierFilter || 'all'}`,
-      blocks: [
-        {
-          id: 'ranked-sidecar',
-          kind: 'ranked_candidates',
-          title: '多指标确定性候选排序',
-          payload: {
-            entityKey: 'feature_id',
-            minThreshold: 0.5,
-            maxThreshold: 1.0,
-            metrics: [
-              { key: 'effect', label: '效应量', weight: 60, direction: 'desc', min: 0, max: 1 },
-              { key: 'confidence', label: '置信度', weight: 40, direction: 'desc', min: 0, max: 1 },
-            ],
-            items,
-          },
-        },
-      ],
-      provenance: { engine: 'neutral-sidecar', readOnly: true },
-    }))
-  })
-
-  await new Promise((resolveListen) => sidecarServer.listen(0, '127.0.0.1', resolveListen))
-  t.after(() => new Promise((resolveClose) => sidecarServer.close(() => resolveClose())))
-  const sidecarAddr = sidecarServer.address()
-  const sidecarUrl = `http://127.0.0.1:${sidecarAddr.port}`
-
-  const ctx = makeCtx({ workspaces: { 'ws-hybrid': { id: 'ws-hybrid', path: wsDir } } })
-
-  // Step B1: Unbound dataset requirement degrades ONLY the sidecar card; base preset & micro-panel stay ready
-  const unboundHandler = createWorkspaceReportsHandler(ctx, {
-    domainRuntime,
-    sidecarEndpoints: new Map([['neutral-hybrid-pack', { baseUrl: sidecarUrl, status: 'ready' }]]),
-    domainPackBindings: { 'neutral-hybrid-pack': {} },
-  })
-  const unboundList = await callHandler(unboundHandler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=ws-hybrid'))
-  assert.equal(unboundList.status, 200)
-  const unboundSidecarCard = unboundList.json.cards.find((c) => c.id === 'hybrid-ranked-candidates')
-  const unboundPanelCard = unboundList.json.cards.find((c) => c.id === 'hybrid-topology-panel')
-  const unboundBaseCard = unboundList.json.cards.find((c) => c.id === 'feature-binned-scatter')
-  assert.equal(unboundSidecarCard.status, 'unavailable')
-  assert.equal(unboundSidecarCard.provenance.guidanceRoute, 'settings')
-  assert.equal(unboundPanelCard.status, 'ready')
-  assert.equal(unboundBaseCard.status, 'ready')
-
-  const baseWhileUnbound = await callHandler(unboundHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    workspaceId: 'ws-hybrid',
+  const t1Res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'ws-matrix',
     reportId: 'feature-binned-scatter',
     sharedFilters: { tier: 'T1' },
   }))
-  assert.equal(baseWhileUnbound.status, 200)
-  assert.equal(baseWhileUnbound.json.ok, true)
-  assert.equal(baseWhileUnbound.json.table.rows.length, 2)
+  assert.equal(t1Res.status, 200)
+  assert.equal(t1Res.json.ok, true)
+  assert.equal(t1Res.json.table.rows.length, 2)
+  assert.equal(t1Res.json.chart.flint_spec.chart_spec.chartType, 'binned_scatter')
 
-  // Step B2: Bound dataset + ready sidecar -> full query with readonly header + sharedFilters + focusedEntity
-  const readyHandler = createWorkspaceReportsHandler(ctx, {
-    domainRuntime,
-    sidecarEndpoints: new Map([['neutral-hybrid-pack', { baseUrl: sidecarUrl, status: 'ready' }]]),
-    domainPackBindings: { 'neutral-hybrid-pack': { 'reference-matrix': '/tmp/mock-matrix' } },
-  })
-  const sidecarRes = await callHandler(readyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    workspaceId: 'ws-hybrid',
-    reportId: 'hybrid-ranked-candidates',
-    sharedFilters: { tier: 'T1' },
-    focusedEntity: { key: 'feature_id', value: 'FEAT-101' },
-    excludeSemanticMissing: true,
-  }))
-  assert.equal(sidecarRes.status, 200)
-  assert.equal(sidecarRes.json.ok, true)
-  assert.equal(sidecarRes.json.card.blocks[0].kind, 'ranked_candidates')
-  assert.equal(sidecarRes.json.card.blocks[0].payload.items.length, 2)
-  assert.equal(receivedSidecarCalls[0].readOnlyHeader, '1')
-  assert.equal(receivedSidecarCalls[0].body.readOnly, true)
-  assert.equal(receivedSidecarCalls[0].body.focusedEntity.value, 'FEAT-101')
-
-  // Step B3: Sidecar outage (HTTP 500) & unsafe HTML response both fail-closed / degrade ONLY the sidecar card
-  sidecarMode = 'http500'
-  const degradedRes = await callHandler(readyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    workspaceId: 'ws-hybrid',
-    reportId: 'hybrid-ranked-candidates',
-    forceRefresh: true,
-  }))
-  assert.equal(degradedRes.status, 200)
-  assert.equal(degradedRes.json.ok, false)
-  assert.equal(degradedRes.json.degraded, true)
-  assert.equal(degradedRes.json.status, 'degraded')
-
-  sidecarMode = 'unsafe_html'
-  const unsafeRes = await callHandler(readyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    workspaceId: 'ws-hybrid',
-    reportId: 'hybrid-ranked-candidates',
-    forceRefresh: true,
-  }))
-  assert.equal(unsafeRes.status, 200)
-  assert.equal(unsafeRes.json.ok, false)
-  assert.equal(unsafeRes.json.status, 'error')
-
-  // Base local preset still works cleanly while sidecar is degraded
-  const baseWhileDegraded = await callHandler(readyHandler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
-    workspaceId: 'ws-hybrid',
+  const t2Res = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'ws-matrix',
     reportId: 'feature-binned-scatter',
     sharedFilters: { tier: 'T2' },
   }))
-  assert.equal(baseWhileDegraded.status, 200)
-  assert.equal(baseWhileDegraded.json.ok, true)
-  assert.equal(baseWhileDegraded.json.table.rows.length, 1)
+  assert.equal(t2Res.status, 200)
+  assert.equal(t2Res.json.ok, true)
+  assert.equal(t2Res.json.table.rows.length, 1)
 
-  // Step B4: emit_stage_action tool accepts ADR-0020 base actions & registered pack action, rejects invalid actions
-  const registeredActions = domainRuntime.getStageActions()
-  const tool = buildStageActionTool({ getRegisteredPackActions: () => registeredActions })
+  const tool = buildStageActionTool()
   const sharedAct = await tool.execute({
     action: 'set_shared_filters',
     filters: { tier: 'T1' },
@@ -1107,13 +884,6 @@ test('Archetype B E2E (hybrid base presets + neutral smoke domain pack): manifes
   assert.equal(sharedAct.read_only, true)
   assert.equal(sharedAct.action, 'set_shared_filters')
 
-  const packAct = await tool.execute({
-    action: 'neutral-hybrid-pack:highlight_node',
-    params: { featureId: 'FEAT-101', hopDepth: 2 },
-  })
-  assert.equal(packAct.read_only, true)
-  assert.equal(packAct.packId, 'neutral-hybrid-pack')
-
-  const badAct = validateStageAction({ action: 'phytory:send-prompt', prompt: 'inject' }, { registeredPackActions: registeredActions })
+  const badAct = validateStageAction({ action: 'phytory:send-prompt', prompt: 'inject' })
   assert.equal(badAct.ok, false)
 })

@@ -9,8 +9,7 @@
  *
  * Guarantees:
  *   - Strictly read-only execution (`PRAGMA query_only = ON` + `immutable=1`/WAL snapshot for SQLite;
- *     sanitized Python helper with `read_only=True` & `enable_external_access = false` for DuckDB/Parquet/CSV;
- *     loopback read-only forwarding with fail-closed normalization for domain pack sidecars).
+ *     sanitized Python helper with `read_only=True` & `enable_external_access = false` for DuckDB/Parquet/CSV).
  *   - Hard row cap `<= 500`, timeout cap `<= 10s`, zero shell execution (`shell: false`).
  *   - Non-blocking staleness detection via data file fingerprint (`mtimeMs:size`) without auto-rerunning queries.
  *   - Isolated from append-only ledgers (ADR-0002) and strictly domain-neutral (ADR-0008).
@@ -44,14 +43,8 @@ import {
   validateWorkspaceStageConfig,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
-  collectInlineDomainReportPresets,
-  collectInlineDomainStageViews,
-  detectGitWorkspaceSignals,
-  resolveDomainPackHostRuntime,
-  resolvePackBindingsGetter,
-} from './domain-pack-runtime.mjs'
-import {
   HostRouteError,
+  detectGitWorkspaceSignals,
   failHostRoute as fail,
   fence,
   normalizeMountPrefix,
@@ -114,7 +107,6 @@ const DISCOVERY_SKIP_DIRS = new Set([
 ])
 
 const PROBE_EXTENSIONS = new Set(DB_PROBE_EXTENSIONS)
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
 const SESSION_LOG_RE = /^session(?:\.v(\d+))?\.jsonl(?:\.zstd?)?$/
 const ZSTD_MAGIC = 4247762216 // 0xFD2FB528 LE
 
@@ -495,18 +487,6 @@ function collectMissingCodesByColumn(dictionaries, preset) {
     }
   }
   return out
-}
-
-function mergeStageViewsWithDomainViews(workspaceStageViews, domainStageViews, workspaceSignals) {
-  const merged = [...(workspaceStageViews ?? [])]
-  const seenIds = new Set(merged.map((v) => v.id))
-  for (const packView of domainStageViews ?? []) {
-    if (!matchesPresetWorkspaceSignals(packView, workspaceSignals)) continue
-    if (seenIds.has(packView.id)) continue
-    seenIds.add(packView.id)
-    merged.push(packView)
-  }
-  return merged
 }
 
 function collectAllSharedFilterDefs(stageConfig, stageViews) {
@@ -996,262 +976,12 @@ function buildFlintChartFromQueryResult(preset, queryResult) {
   }
 }
 
-function isLoopbackBaseUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false
-  try {
-    const parsed = new URL(rawUrl)
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
-      && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
-  } catch {
-    return false
-  }
-}
-
-function buildDegradedDomainCard(preset, status, statusReason, extraProvenance = null) {
-  return normalizeReportStageCard({
-    id: preset.id,
-    kind: 'preset',
-    title: preset.title,
-    ...(preset.description ? { description: preset.description } : {}),
-    badge: preset.badge || preset.packId || '领域包报表',
-    source: 'domain_pack',
-    ...(preset.packId ? { packId: preset.packId } : {}),
-    ...(preset.span ? { span: preset.span } : {}),
-    ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-    ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-    status,
-    statusReason,
-    stale: false,
-    filters: preset.filters,
-    ...(preset.isolatedPanelUrl ? { isolatedPanelUrl: preset.isolatedPanelUrl } : {}),
-    ...(extraProvenance
-      ? {
-          provenance: {
-            mode: preset.mode,
-            ...(preset.endpoint ? { endpoint: preset.endpoint } : {}),
-            ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
-            ...(preset.datasetRequirements ? { datasetRequirements: preset.datasetRequirements } : {}),
-            ...extraProvenance,
-          },
-        }
-      : {}),
-  })
-}
-
-function describeNonReadySidecar(packId, epStatus) {
-  if (epStatus === 'degraded' || epStatus === 'circuit_open') {
-    return {
-      status: 'degraded',
-      reason: `领域包 sidecar（${packId}）已降级/熔断，当前报表暂不可用`,
-    }
-  }
-  if (epStatus === 'restarting') {
-    return {
-      status: 'degraded',
-      reason: `领域包 sidecar（${packId}）正在退避重启，请稍候重试`,
-    }
-  }
-  if (epStatus === 'starting') {
-    return {
-      status: 'unavailable',
-      reason: `领域包 sidecar（${packId}）正在启动中，请稍候`,
-    }
-  }
-  return {
-    status: 'unavailable',
-    reason: `领域包 sidecar（${packId}）未启动或已停止`,
-  }
-}
-
-function matchesPresetWorkspaceSignals(preset, workspaceSignals) {
-  if (!Array.isArray(preset.workspaceSignals) || preset.workspaceSignals.length === 0) {
-    return true
-  }
-  const available = new Set(
-    (Array.isArray(workspaceSignals) ? workspaceSignals : [])
-      .map((s) => String(s).trim().toLowerCase())
-      .filter(Boolean),
-  )
-  return preset.workspaceSignals.every((req) => available.has(String(req).trim().toLowerCase()))
-}
-
-function findMissingPresetDatasetRequirements(preset, packBindings) {
-  if (!Array.isArray(preset.datasetRequirements) || preset.datasetRequirements.length === 0) {
-    return []
-  }
-  const bindingsObj = isPlainObject(packBindings) ? packBindings : {}
-  return preset.datasetRequirements.filter((slotId) => !bindingsObj[slotId])
-}
-
-async function queryDomainSidecarPreset(preset, {
-  workspaceId,
-  workspacePath,
-  filters,
-  sharedFilters = {},
-  focusedEntity = null,
-  excludeSemanticMissing = true,
-  sidecarEndpoints,
-  fetchFn,
-}) {
-  const ep = sidecarEndpoints?.get?.(preset.packId)
-  const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
-  const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
-
-  if (!baseUrl || epStatus !== 'ready' || !isLoopbackBaseUrl(baseUrl)) {
-    const { status, reason } = describeNonReadySidecar(preset.packId, epStatus)
-    return {
-      ok: false,
-      degraded: true,
-      status,
-      error: reason,
-      card: buildDegradedDomainCard(preset, status, reason),
-    }
-  }
-
-  const cleanBase = baseUrl.replace(/\/+$/, '')
-  const method = preset.method === 'GET' ? 'GET' : 'POST'
-  let targetUrl = `${cleanBase}${preset.endpoint}`
-  if (method === 'GET') {
-    const u = new URL(targetUrl)
-    u.searchParams.set('readOnly', '1')
-    u.searchParams.set('reportId', preset.id)
-    u.searchParams.set('excludeSemanticMissing', excludeSemanticMissing ? '1' : '0')
-    if (workspaceId) u.searchParams.set('workspaceId', workspaceId)
-    if (focusedEntity) {
-      u.searchParams.set('focusedEntityKey', focusedEntity.key)
-      u.searchParams.set('focusedEntityValue', focusedEntity.value)
-    }
-    for (const [k, v] of Object.entries(filters)) {
-      u.searchParams.set(`filter_${k}`, typeof v === 'object' ? JSON.stringify(v) : String(v))
-    }
-    for (const [k, v] of Object.entries(sharedFilters)) {
-      u.searchParams.set(`shared_${k}`, typeof v === 'object' ? JSON.stringify(v) : String(v))
-    }
-    targetUrl = u.toString()
-  }
-
-  const timeoutMs = Math.min(30_000, Number.isFinite(preset.timeoutMs) ? preset.timeoutMs : 10_000)
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-
-  try {
-    const res = await fetchFn(targetUrl, {
-      method,
-      signal: controller.signal,
-      headers: {
-        'x-phytory-report-readonly': '1',
-        ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
-      },
-      ...(method === 'POST'
-        ? {
-            body: JSON.stringify({
-              readOnly: true,
-              reportId: preset.id,
-              workspaceId: workspaceId ?? null,
-              workspacePath: workspacePath ?? null,
-              filters,
-              sharedFilters,
-              focusedEntity,
-              excludeSemanticMissing,
-            }),
-          }
-        : {}),
-    })
-
-    const rawBody = await res.json().catch(() => null)
-    if (!res.ok) {
-      const reason = `sidecar 返回 HTTP ${res.status}`
-      return {
-        ok: false,
-        degraded: true,
-        status: 'degraded',
-        error: reason,
-        card: buildDegradedDomainCard(preset, 'degraded', reason),
-      }
-    }
-
-    if (!isPlainObject(rawBody)) {
-      const reason = 'sidecar 返回的报表载荷格式非法'
-      return {
-        ok: false,
-        degraded: true,
-        status: 'error',
-        error: reason,
-        card: buildDegradedDomainCard(preset, 'error', reason),
-      }
-    }
-
-    const candidateCard = normalizeReportStageCard({
-      id: preset.id,
-      kind: 'preset',
-      title: typeof rawBody.title === 'string' && rawBody.title.trim() ? rawBody.title : preset.title,
-      ...(typeof rawBody.subtitle === 'string' ? { subtitle: rawBody.subtitle } : {}),
-      ...(preset.description ? { description: preset.description } : {}),
-      badge: typeof rawBody.badge === 'string' ? rawBody.badge : (preset.badge || preset.packId || '领域包报表'),
-      source: 'domain_pack',
-      ...(preset.packId ? { packId: preset.packId } : {}),
-      ...(preset.span ? { span: preset.span } : {}),
-      ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-      ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-      excludeSemanticMissing,
-      ...(focusedEntity !== undefined ? { focusedEntity } : {}),
-      status: 'ready',
-      stale: false,
-      ...(rawBody.fingerprint !== undefined ? { fingerprint: rawBody.fingerprint } : {}),
-      filters: preset.filters,
-      activeFilters: filters,
-      ...(Array.isArray(rawBody.blocks) ? { blocks: rawBody.blocks } : {}),
-      ...(isPlainObject(rawBody.chart) ? { chart: rawBody.chart } : {}),
-      ...(isPlainObject(rawBody.table) ? { table: rawBody.table } : {}),
-      ...(isPlainObject(rawBody.provenance) ? { provenance: rawBody.provenance } : {}),
-    })
-
-    if (!candidateCard) {
-      const reason = 'sidecar 返回的报表内容未通过安全校验（已按 fail-closed 拦截）'
-      return {
-        ok: false,
-        degraded: true,
-        status: 'error',
-        error: reason,
-        card: buildDegradedDomainCard(preset, 'error', reason),
-      }
-    }
-
-    return {
-      ok: true,
-      degraded: false,
-      status: 'ready',
-      cached: false,
-      stale: false,
-      fingerprint: candidateCard.fingerprint ?? null,
-      card: candidateCard,
-      ...(candidateCard.table ? { table: candidateCard.table } : {}),
-      ...(candidateCard.chart ? { chart: candidateCard.chart } : {}),
-      warnings: [],
-    }
-  } catch (error) {
-    const msg = error?.name === 'AbortError'
-      ? `sidecar 报表查询超时（>${timeoutMs}ms）`
-      : `sidecar 不可达：${error instanceof Error ? error.message : String(error)}`
-    return {
-      ok: false,
-      degraded: true,
-      status: 'degraded',
-      error: msg,
-      card: buildDegradedDomainCard(preset, 'degraded', msg),
-    }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 /**
  * Create the host HTTP handler for `/thoughtdag/api/workbench/reports/*`.
  */
 export function createWorkspaceReportsHandler(ctx, config = {}) {
   const prefix = `${normalizeMountPrefix(config.mountPrefix)}/api/workbench/reports`
   const trusted = trustedHostSet(config.trustedHosts)
-  const fetchFn = typeof config.fetchFn === 'function' ? config.fetchFn : globalThis.fetch
   const cacheTtlMs = Number.isFinite(config.cacheTtlMs) && config.cacheTtlMs >= 0
     ? config.cacheTtlMs
     : DEFAULT_CACHE_TTL_MS
@@ -1262,54 +992,13 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
   // Latest queried fingerprint per `(workspaceId, reportId)` for non-blocking `stale: true` detection on `/list`
   const lastQueriedByReport = new Map()
 
-  const domainRuntime = resolveDomainPackHostRuntime({
-    domainRuntime: config.domainRuntime,
-    ctx,
-  })
   const phytoryHub = getOrCreatePhytoryWorkspaceHub(ctx, config)
-  const packBindingsGetter = resolvePackBindingsGetter({
-    domainRuntime,
-    ctx,
-    domainPackBindings: config.domainPackBindings,
-    getBindingsForPack: config.getBindingsForPack,
-  })
-
-  function getSidecarEndpoints() {
-    if (config.sidecarEndpoints) return config.sidecarEndpoints
-    if (domainRuntime) return domainRuntime.getSidecarEndpointsView()
-    const sidecarsSvc = safeService(ctx, 'phytorySidecars')
-    if (sidecarsSvc && typeof sidecarsSvc.getEndpoint === 'function') {
-      return { get: (packId) => sidecarsSvc.getEndpoint(packId) }
-    }
-    return null
-  }
-
-  function getPackBindings(packId) {
-    if (!packId) return {}
-    return packBindingsGetter(packId)
-  }
 
   function detectSignalsForWorkspace(workspacePath) {
     if (typeof config.detectWorkspaceSignals === 'function') {
       return config.detectWorkspaceSignals(workspacePath) ?? []
     }
     return detectGitWorkspaceSignals(workspacePath)
-  }
-
-  function getDomainPresets() {
-    if (typeof config.getDomainReportPresets === 'function') {
-      return config.getDomainReportPresets() ?? []
-    }
-    if (domainRuntime) return domainRuntime.getReportPresets(config.domainExtensions)
-    return collectInlineDomainReportPresets(config.domainExtensions)
-  }
-
-  function getDomainStageViews() {
-    if (typeof config.getDomainStageViews === 'function') {
-      return config.getDomainStageViews() ?? []
-    }
-    if (domainRuntime) return domainRuntime.getStageViews(config.domainExtensions)
-    return collectInlineDomainStageViews(config.domainExtensions)
   }
 
   function cacheKey(workspaceId, reportId, canonicalScope) {
@@ -1355,63 +1044,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
 
     const warnings = []
     const cards = []
-    const sidecarEndpoints = getSidecarEndpoints()
     const workspaceSignals = detectSignalsForWorkspace(workspace?.path ?? null)
 
-    // 1. Installed domain-pack reportPresets
-    const domainPresets = getDomainPresets()
-    let visibleDomainPackCount = 0
-    for (const preset of domainPresets) {
-      if (!matchesPresetWorkspaceSignals(preset, workspaceSignals)) {
-        continue
-      }
-      visibleDomainPackCount += 1
-      let status = 'ready'
-      let statusReason
-      const missingSlots = findMissingPresetDatasetRequirements(preset, getPackBindings(preset.packId))
-      if (missingSlots.length > 0) {
-        status = 'unavailable'
-        statusReason = `需先在设置页完成数据集绑定（缺失槽位：${missingSlots.join('、')}）`
-      } else if (preset.mode === 'sidecar') {
-        const ep = sidecarEndpoints?.get?.(preset.packId)
-        const baseUrl = typeof ep === 'string' ? ep : ep?.baseUrl
-        const epStatus = typeof ep === 'object' && ep ? ep.status : (baseUrl ? 'ready' : 'stopped')
-        if (!baseUrl || epStatus !== 'ready') {
-          const desc = describeNonReadySidecar(preset.packId, epStatus)
-          status = desc.status
-          statusReason = desc.reason
-        }
-      }
-      const card = normalizeReportStageCard({
-        id: preset.id,
-        kind: 'preset',
-        title: preset.title,
-        ...(preset.description ? { description: preset.description } : {}),
-        badge: preset.badge || preset.packName || preset.packId || '领域包报表',
-        source: 'domain_pack',
-        ...(preset.packId ? { packId: preset.packId } : {}),
-        ...(preset.span ? { span: preset.span } : {}),
-        ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-        ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-        status,
-        ...(statusReason ? { statusReason } : {}),
-        stale: false,
-        filters: preset.filters,
-        ...(preset.isolatedPanelUrl ? { isolatedPanelUrl: preset.isolatedPanelUrl } : {}),
-        provenance: {
-          mode: preset.mode,
-          ...(preset.endpoint ? { endpoint: preset.endpoint } : {}),
-          ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
-          ...(preset.datasetRequirements ? { datasetRequirements: preset.datasetRequirements } : {}),
-          ...(missingSlots.length > 0
-            ? { missingDatasetRequirements: missingSlots, guidanceRoute: 'settings' }
-            : {}),
-        },
-      })
-      if (card) cards.push(card)
-    }
-
-    // 2. Workspace stage orchestration, Analysis Index, Variable Dictionary, and local presets
+    // 1. Workspace stage orchestration, Analysis Index, Variable Dictionary, and local presets
     let localPresetCount = 0
     let stageConfig = null
     let workspaceStageViews = []
@@ -1523,15 +1158,9 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       if (progressCard) cards.push(progressCard)
     }
 
-    // Merge workspace stageViews + signal-matched domain-pack stageViews
-    const mergedStageViews = mergeStageViewsWithDomainViews(
-      workspaceStageViews,
-      getDomainStageViews(),
-      workspaceSignals,
-    )
-    const sharedFilters = collectAllSharedFilterDefs(stageConfig, mergedStageViews)
+    const sharedFilters = collectAllSharedFilterDefs(stageConfig, workspaceStageViews)
 
-    // 5. Historical session artifacts (workspace-scoped when bound, or recent sessions when unbound)
+    // 4. Historical session artifacts (workspace-scoped when bound, or recent sessions when unbound)
     const artifactCards = await extractHistoricalSessionArtifacts(ctx, workspace?.path ?? null, config)
     cards.push(...artifactCards)
 
@@ -1541,12 +1170,11 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       workspaceBound: Boolean(workspace),
       cards,
       presets: {
-        domainPackCount: visibleDomainPackCount,
         workspaceLocalCount: localPresetCount,
       },
       workspaceSignals,
-      stageViews: mergedStageViews,
-      defaultStageViewId: stageConfig?.defaultViewId ?? mergedStageViews[0]?.id ?? null,
+      stageViews: workspaceStageViews,
+      defaultStageViewId: stageConfig?.defaultViewId ?? workspaceStageViews[0]?.id ?? null,
       sharedFilters,
       focusEntityKey: stageConfig?.focusEntityKey ?? null,
       excludeSemanticMissingDefault: stageConfig?.excludeSemanticMissingDefault ?? true,
@@ -1603,16 +1231,10 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       })
     }
 
-    const workspaceSignals = workspace ? await detectSignalsForWorkspace(workspace.path) : []
     const stageAssets = workspace
       ? await loadWorkspaceStageAssets(workspace.path)
       : { stageConfig: null, stageViews: [], analysisIndexes: [], variableDictionaries: [], warnings: [] }
-    const mergedStageViews = mergeStageViewsWithDomainViews(
-      stageAssets.stageViews,
-      getDomainStageViews(),
-      workspaceSignals,
-    )
-    const allSharedFilterDefs = collectAllSharedFilterDefs(stageAssets.stageConfig, mergedStageViews)
+    const allSharedFilterDefs = collectAllSharedFilterDefs(stageAssets.stageConfig, stageAssets.stageViews)
     const sharedFilterCheck = validateQuerySharedFilters(body.sharedFilters, allSharedFilterDefs)
     if (!sharedFilterCheck.ok) {
       fail(400, sharedFilterCheck.error)
@@ -1767,92 +1389,7 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       return send(res, 200, response)
     }
 
-    // Domain-pack preset lookup
-    const domainPreset = getDomainPresets().find((p) => p.id === reportId)
-    if (!domainPreset) {
-      fail(404, `report preset not found: ${reportId}`)
-    }
-
-    const filterCheck = validateReportFilterValues(domainPreset.filters, body.filters)
-    if (!filterCheck.ok) {
-      fail(400, filterCheck.error)
-    }
-
-    const queryWorkspaceSignals = detectSignalsForWorkspace(workspace?.path ?? null)
-    if (!matchesPresetWorkspaceSignals(domainPreset, queryWorkspaceSignals)) {
-      const reason = `当前工作区未满足该预设报表所需信号（${domainPreset.workspaceSignals.join('、')}）`
-      return send(res, 200, {
-        ok: false,
-        degraded: true,
-        status: 'unavailable',
-        error: reason,
-        card: buildDegradedDomainCard(domainPreset, 'unavailable', reason),
-      })
-    }
-
-    const missingSlots = findMissingPresetDatasetRequirements(domainPreset, getPackBindings(domainPreset.packId))
-    if (missingSlots.length > 0) {
-      const reason = `需先在设置页完成数据集绑定（缺失槽位：${missingSlots.join('、')}）`
-      return send(res, 200, {
-        ok: false,
-        degraded: true,
-        status: 'unavailable',
-        error: reason,
-        card: buildDegradedDomainCard(domainPreset, 'unavailable', reason, {
-          missingDatasetRequirements: missingSlots,
-          guidanceRoute: 'settings',
-        }),
-      })
-    }
-
-    const domainExcludeMissing = domainPreset.subscribesTo?.respectsSemanticMissing === false
-      ? false
-      : requestedExcludeMissing
-    const {
-      subscribedSharedFilters: domainSharedFilters,
-      effectiveFocusedEntity: domainFocusedEntity,
-    } = buildEffectiveQueryParams(
-      domainPreset,
-      filterCheck.values,
-      sharedFilterCheck.values,
-      focusedEntityCheck.entity,
-      domainExcludeMissing,
-    )
-
-    if (domainPreset.mode === 'isolated-panel') {
-      const card = normalizeReportStageCard({
-        id: domainPreset.id,
-        kind: 'preset',
-        title: domainPreset.title,
-        ...(domainPreset.description ? { description: domainPreset.description } : {}),
-        badge: domainPreset.badge || domainPreset.packId || '领域包微面板',
-        source: 'domain_pack',
-        ...(domainPreset.packId ? { packId: domainPreset.packId } : {}),
-        ...(domainPreset.span ? { span: domainPreset.span } : {}),
-        ...(domainPreset.stageViewId ? { stageViewId: domainPreset.stageViewId } : {}),
-        ...(domainPreset.subscribesTo ? { subscribesTo: domainPreset.subscribesTo } : {}),
-        excludeSemanticMissing: domainExcludeMissing,
-        ...(domainFocusedEntity !== null ? { focusedEntity: domainFocusedEntity } : {}),
-        status: 'ready',
-        stale: false,
-        filters: domainPreset.filters,
-        activeFilters: { ...domainSharedFilters, ...filterCheck.values },
-        isolatedPanelUrl: domainPreset.isolatedPanelUrl,
-      })
-      return send(res, 200, { ok: true, cached: false, stale: false, card, warnings: [] })
-    }
-
-    const sidecarResult = await queryDomainSidecarPreset(domainPreset, {
-      workspaceId,
-      workspacePath: workspace?.path ?? null,
-      filters: filterCheck.values,
-      sharedFilters: domainSharedFilters,
-      focusedEntity: domainFocusedEntity,
-      excludeSemanticMissing: domainExcludeMissing,
-      sidecarEndpoints: getSidecarEndpoints(),
-      fetchFn,
-    })
-    return send(res, 200, sidecarResult)
+    fail(404, `report preset not found: ${reportId}`)
   }
 
   async function handleSavePreset(req, res) {

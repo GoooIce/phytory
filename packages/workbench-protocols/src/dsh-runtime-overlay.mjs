@@ -1,21 +1,18 @@
 /**
  * Canonical Node-only ESM `dsh` Runtime Overlay Builder & Hardened File Writer
- * (ADR 0040 / ADR-0014 / ADR-0022 / ADR-0024).
+ * (ADR 0040 / ADR-0014 / ADR-0024 / ADR-0034).
  *
- * Single source of truth shared by:
- *   - Desktop runtime (`apps/desktop/src/runtime-overlay.mjs`)
- *   - Isolated Domain-Pack Preview Web (`scripts/preview_domain_pack.mjs`)
+ * Single source of truth for Desktop runtime (`apps/desktop/src/runtime-overlay.mjs`).
  *
- * Enforces cross-mode security and telemetry parity:
+ * Enforces runtime security and telemetry invariants:
  *   - Always disables `ui-sidebar`, `desktop-product-telemetry`, and `product-analytics`
  *     (plus `hmr` / `client-hmr` unless `devHmr` is explicitly enabled).
  *   - Always preserves ADR-0014 DeepSeek OAuth account plugins (`deepseek-account`,
  *     `llm-deepseek-account`, `account-controller`).
- *   - Always propagates `pythonArgs` (defaulting to `['-s', '-B', '-E']`), `safeMode`
- *     gating (`domainExtensions: []`, `domainPackBindings: {}`, omitting `extraPatches`),
- *     and `disabledDomainPackIds`.
- *   - Persists overlay and profile files atomically with `0o600` file / `0o700` dir
- *     permissions via `hardened-local-fs.mjs`.
+ *   - Always propagates `pythonArgs` (defaulting to `['-s', '-B', '-E']`) and `safeMode`
+ *     gating (omitting `extraPatches` when `safeMode` is active).
+ *   - Persists overlay and `desktop-profile/` (`package.json`, `cordis.patch.yml`)
+ *     atomically with `0o600` file / `0o700` dir permissions via `hardened-local-fs.mjs`.
  *
  * IMPORTANT: Node-only module (`node:fs`, `node:path`, `node:url`, `hardened-local-fs.mjs`).
  * Do NOT import from browser-bundled `workbench/src/` UI code.
@@ -31,7 +28,6 @@ import {
 
 export const DSH_RUNTIME_MODES = Object.freeze({
   DESKTOP: 'desktop',
-  PREVIEW_WEB: 'preview-web',
 });
 
 export const DEFAULT_MOUNT_PREFIX = '/thoughtdag';
@@ -100,11 +96,11 @@ export function parseDefaultModelSpec(spec, reasoningEffort = null) {
 }
 
 function normalizeMode(mode) {
-  if (mode === DSH_RUNTIME_MODES.DESKTOP || mode === DSH_RUNTIME_MODES.PREVIEW_WEB) {
+  if (mode === DSH_RUNTIME_MODES.DESKTOP) {
     return mode;
   }
   throw new TypeError(
-    `Invalid dsh runtime overlay mode "${String(mode)}"; expected "${DSH_RUNTIME_MODES.DESKTOP}" or "${DSH_RUNTIME_MODES.PREVIEW_WEB}"`,
+    `Invalid dsh runtime overlay mode "${String(mode)}"; expected "${DSH_RUNTIME_MODES.DESKTOP}"`,
   );
 }
 
@@ -113,22 +109,22 @@ function resolveNonEmptyString(value) {
 }
 
 /**
- * Pure builder for Phytory `dsh` runtime overlays (Desktop and Preview Web modes).
+ * Pure builder for Phytory Desktop `dsh` runtime overlays.
  */
 export function buildDshRuntimeOverlay({
   mode = DSH_RUNTIME_MODES.DESKTOP,
   repoRoot,
   dshPluginPath,
   credentialsPluginPath,
-  requireHostEntry,
+  requireHostEntry = false,
   dshNodeModulesDir = '',
   dataDir,
   stateDir,
   mountPrefix = DEFAULT_MOUNT_PREFIX,
   trustedHosts = DEFAULT_TRUSTED_HOSTS,
   taskControl = true,
-  sharedCanvases,
-  desktopPersistence,
+  sharedCanvases = true,
+  desktopPersistence = true,
   pythonRuntime,
   python,
   pythonBin,
@@ -137,16 +133,9 @@ export function buildDshRuntimeOverlay({
   formaBin,
   safeMode = false,
   devHmr = false,
-  domainExtensions = [],
-  domainPackBindings = {},
-  disabledDomainPackIds = [],
   extraPatches = [],
-  defaultPreset,
-  defaultModel,
-  defaultReasoningEffort,
 } = {}) {
-  const normalizedMode = normalizeMode(mode);
-  const isDesktop = normalizedMode === DSH_RUNTIME_MODES.DESKTOP;
+  normalizeMode(mode);
 
   const resolvedPlugin = dshPluginPath
     ? resolve(dshPluginPath)
@@ -157,20 +146,16 @@ export function buildDshRuntimeOverlay({
     throw new Error('Either dshPluginPath or repoRoot must be provided to buildDshRuntimeOverlay');
   }
 
-  const mustVerifyHostEntry =
-    typeof requireHostEntry === 'boolean' ? requireHostEntry : !isDesktop;
-  if (mustVerifyHostEntry && !existsSync(resolvedPlugin)) {
+  if (Boolean(requireHostEntry) && !existsSync(resolvedPlugin)) {
     throw new Error(`Phytory workbench host entry not found: ${resolvedPlugin}`);
   }
 
-  const resolvedCredPlugin = isDesktop
-    ? credentialsPluginPath
-      ? resolve(credentialsPluginPath)
-      : repoRoot
-        ? join(resolve(repoRoot), 'apps', 'desktop', 'src', 'dsh-credentials-plugin.mjs')
-        : null
-    : null;
-  if (isDesktop && !resolvedCredPlugin) {
+  const resolvedCredPlugin = credentialsPluginPath
+    ? resolve(credentialsPluginPath)
+    : repoRoot
+      ? join(resolve(repoRoot), 'apps', 'desktop', 'src', 'dsh-credentials-plugin.mjs')
+      : null;
+  if (!resolvedCredPlugin) {
     throw new Error(
       'Either credentialsPluginPath or repoRoot must be provided in desktop overlay mode',
     );
@@ -195,92 +180,50 @@ export function buildDshRuntimeOverlay({
   const normalizedTrustedHosts = Array.isArray(trustedHosts)
     ? trustedHosts.map((host) => String(host))
     : [...DEFAULT_TRUSTED_HOSTS];
-  const normalizedDisabledPackIds = Array.isArray(disabledDomainPackIds)
-    ? [...disabledDomainPackIds]
-    : [];
-  const normalizedExtensions = normalizedSafeMode
-    ? []
-    : (Array.isArray(domainExtensions) ? domainExtensions : []);
-  const normalizedBindings = normalizedSafeMode
-    ? {}
-    : (domainPackBindings && typeof domainPackBindings === 'object' && !Array.isArray(domainPackBindings)
-      ? domainPackBindings
-      : {});
 
   const hostConfig = {
     mountPrefix: resolveNonEmptyString(mountPrefix) ?? DEFAULT_MOUNT_PREFIX,
     trustedHosts: normalizedTrustedHosts,
     taskControl: Boolean(taskControl),
-    sharedCanvases: sharedCanvases !== undefined ? Boolean(sharedCanvases) : isDesktop,
-    desktopPersistence: desktopPersistence !== undefined ? Boolean(desktopPersistence) : isDesktop,
+    sharedCanvases: Boolean(sharedCanvases),
+    desktopPersistence: Boolean(desktopPersistence),
     ...(resolvedStateDir !== undefined && resolvedStateDir !== null && resolvedStateDir !== ''
       ? { stateDir: resolvedStateDir }
       : {}),
-    ...(isDesktop
-      ? { dshNodeModulesDir: resolvedDshNodeModulesDir || '' }
-      : (resolvedDshNodeModulesDir ? { dshNodeModulesDir: resolvedDshNodeModulesDir } : {})),
+    dshNodeModulesDir: resolvedDshNodeModulesDir || '',
     ...(resolvedPythonBin ? { python: resolvedPythonBin, pythonBin: resolvedPythonBin } : {}),
     pythonArgs: resolvedPythonArgs,
     ...(resolvedFormaBin ? { formaBin: resolvedFormaBin } : {}),
     safeMode: normalizedSafeMode,
-    domainExtensions: normalizedExtensions,
-    domainPackBindings: normalizedBindings,
-    disabledDomainPackIds: normalizedDisabledPackIds,
   };
 
   const overlay = ALWAYS_DISABLED_PLUGIN_IDS.map((id) => ({ id, disabled: true }));
-  if (isDesktop) {
-    overlay.push({ id: 'credentials', disabled: true });
-  }
+  overlay.push({ id: 'credentials', disabled: true });
   if (!normalizedDevHmr) {
     for (const id of HMR_PLUGIN_IDS) {
       overlay.push({ id, disabled: true });
     }
   }
 
-  const insertedPlugins = [];
-  if (isDesktop) {
-    insertedPlugins.push({
-      id: 'phytory-credentials',
-      name: pathToFileURL(resolvedCredPlugin).href,
-      config: {
-        dshNodeModulesDir: resolvedDshNodeModulesDir || '',
+  overlay.push({
+    insert: [
+      {
+        id: 'phytory-credentials',
+        name: pathToFileURL(resolvedCredPlugin).href,
+        config: {
+          dshNodeModulesDir: resolvedDshNodeModulesDir || '',
+        },
       },
-    });
-  }
-  insertedPlugins.push({
-    id: 'thoughtdag',
-    name: pathToFileURL(resolvedPlugin).href,
-    config: hostConfig,
+      {
+        id: 'thoughtdag',
+        name: pathToFileURL(resolvedPlugin).href,
+        config: hostConfig,
+      },
+    ],
   });
-  overlay.push({ insert: insertedPlugins });
 
   if (!normalizedSafeMode && Array.isArray(extraPatches) && extraPatches.length > 0) {
     overlay.push(...extraPatches);
-  }
-
-  const resolvedDefaultPreset = resolveNonEmptyString(defaultPreset);
-  if (!isDesktop && resolvedDefaultPreset) {
-    overlay.push({
-      insert: [
-        {
-          id: 'agent-preset-registry',
-          name: '@deepseek-ai/dsh-agent-preset-registry',
-          config: { default: resolvedDefaultPreset },
-        },
-      ],
-    });
-  }
-
-  const resolvedDefaultModel = !isDesktop
-    ? parseDefaultModelSpec(defaultModel, defaultReasoningEffort)
-    : null;
-  if (resolvedDefaultModel) {
-    overlay.push({
-      id: AGENT_DEFAULT_MODEL_PLUGIN_ID,
-      name: AGENT_DEFAULT_MODEL_PLUGIN_NAME,
-      config: resolvedDefaultModel,
-    });
   }
 
   return overlay;
@@ -305,9 +248,6 @@ export async function writeDesktopRuntimeConfig({
   formaBin,
   safeMode = false,
   devHmr = false,
-  domainExtensions = [],
-  domainPackBindings = {},
-  disabledDomainPackIds = [],
   extraPatches = [],
 } = {}) {
   if (typeof dshHomeDir !== 'string' || !dshHomeDir.trim()) {
@@ -357,9 +297,6 @@ export async function writeDesktopRuntimeConfig({
     formaBin,
     safeMode,
     devHmr,
-    domainExtensions,
-    domainPackBindings,
-    disabledDomainPackIds,
     extraPatches,
   });
 
@@ -373,47 +310,6 @@ export async function writeDesktopRuntimeConfig({
   return {
     profileDir,
     overlayFile,
-    overlay,
-  };
-}
-
-/**
- * Write the isolated Preview Web runtime overlay JSON atomically with hardened
- * `0o600` / `0o700` permissions.
- */
-export async function writePreviewRuntimeOverlay({
-  overlayFile,
-  dshHomeDir,
-  overlay: prebuiltOverlay,
-  defaultPreset = 'standard',
-  ...overlayOptions
-} = {}) {
-  const targetOverlayFile = overlayFile
-    ? resolve(overlayFile)
-    : dshHomeDir
-      ? join(resolve(dshHomeDir), 'patches', 'domain-pack-preview.overlay.json')
-      : null;
-  if (!targetOverlayFile) {
-    throw new TypeError('Either overlayFile or dshHomeDir must be provided to writePreviewRuntimeOverlay');
-  }
-
-  const overlay = Array.isArray(prebuiltOverlay)
-    ? prebuiltOverlay
-    : buildDshRuntimeOverlay({
-        mode: DSH_RUNTIME_MODES.PREVIEW_WEB,
-        defaultPreset,
-        ...overlayOptions,
-      });
-
-  await atomicWriteJsonFile({
-    filePath: targetOverlayFile,
-    value: overlay,
-    mode: 0o600,
-    dirMode: 0o700,
-  });
-
-  return {
-    overlayFile: targetOverlayFile,
     overlay,
   };
 }

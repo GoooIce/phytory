@@ -14,7 +14,6 @@ import {
   FILTER_KEY_RE,
   MAX_REPORT_QUERY_ROWS,
   MAX_STAGE_BLOCKS,
-  PACK_ID_RE,
   REPORT_CARD_KINDS,
   REPORT_CARD_STATUSES,
   REPORT_ID_RE,
@@ -809,13 +808,6 @@ export function normalizeReportStageCard(raw) {
   const source = cleanShortString(raw.source, 128);
   if (!source) return null;
 
-  let packId;
-  if (raw.packId !== undefined && raw.packId !== null) {
-    const cleanPack = typeof raw.packId === 'string' ? raw.packId.trim() : '';
-    if (!PACK_ID_RE.test(cleanPack)) return null;
-    packId = cleanPack;
-  }
-
   let subtitle;
   if (raw.subtitle !== undefined && raw.subtitle !== null) {
     subtitle = cleanShortString(raw.subtitle, 240);
@@ -960,7 +952,6 @@ export function normalizeReportStageCard(raw) {
     title,
     badge,
     source,
-    ...(packId ? { packId } : {}),
     ...(subtitle ? { subtitle } : {}),
     ...(description ? { description } : {}),
     ...(span ? { span } : {}),

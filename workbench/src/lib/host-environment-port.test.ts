@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  clearDomainExtensions,
-  registerDomainExtension,
-} from './domain-extensions.ts';
-import {
   createBrowserHostEnvironmentPort,
   createInMemoryHostEnvironmentPort,
   getDefaultHostEnvironmentPort,
@@ -24,13 +20,6 @@ test('in-memory HostEnvironmentPort exposes typed desktop bridge and records ext
 
   const env = createInMemoryHostEnvironmentPort({
     desktop: {
-      domainPacks: {
-        list: async () => ({
-          ok: true,
-          packs: [{ packId: 'smoke-pack', name: 'Smoke Pack', activeVersion: '1.0.0', enabled: true, status: 'ready' }],
-          banners: [],
-        }),
-      },
       credentials: {
         describe: async (ref) => ({ configured: ref === 'KNOWN_REF', source: 'vault', writable: true }),
       },
@@ -69,8 +58,6 @@ test('in-memory HostEnvironmentPort exposes typed desktop bridge and records ext
 
   const desktop = env.getDesktopBridge();
   assert.ok(desktop);
-  const packList = await desktop.domainPacks?.list?.();
-  assert.equal(packList?.packs?.[0]?.packId, 'smoke-pack');
   const credInfo = await desktop.credentials?.describe?.('KNOWN_REF');
   assert.equal(credInfo?.configured, true);
   const rel = await desktop.releaseInfo?.get();
@@ -178,7 +165,7 @@ test('in-memory HostEnvironmentPort caches model catalog & presets, deduplicates
   ]);
   assert.equal(presetCalls, 1);
   assert.equal(Object.is(p1, p2), true);
-  assert.deepEqual(p1.map((p) => p.id), ['standard', 'minimal']);
+  assert.deepEqual(p1.map((p) => p.id), ['standard', 'ptc', 'minimal', 'cordis']);
 
   // Model connection change automatically invalidates & refreshes catalog + connection summary
   let notifications = 0;
@@ -202,36 +189,12 @@ test('in-memory HostEnvironmentPort caches model catalog & presets, deduplicates
   assert.deepEqual(refreshed.catalog.models.map((m) => m.id), ['harness/agent', 'magpie::gpt-5']);
 });
 
-test('cached preset snapshot reflects domain extension registration dynamically with stable references', () => {
-  clearDomainExtensions();
+test('cached preset snapshot keeps stable references across reads for built-in presets', () => {
   const env = createInMemoryHostEnvironmentPort();
-  try {
-    const before1 = env.catalog.getPresetsSnapshot('zh');
-    const before2 = env.catalog.getPresetsSnapshot('zh');
-    assert.equal(Object.is(before1, before2), true);
-    assert.equal(before1.some((p) => p.id === 'domain-lab'), false);
-
-    let presetEvents = 0;
-    const off = env.catalog.subscribePresets(() => {
-      presetEvents += 1;
-    });
-
-    registerDomainExtension({
-      id: 'neutral-pack',
-      name: 'Neutral Pack',
-      presets: [{ id: 'domain-lab', name: '领域模式' }],
-    });
-
-    const after1 = env.catalog.getPresetsSnapshot('zh');
-    const after2 = env.catalog.getPresetsSnapshot('zh');
-    assert.equal(Object.is(after1, after2), true);
-    assert.equal(Object.is(before1, after1), false);
-    assert.equal(after1.some((p) => p.id === 'domain-lab'), true);
-    assert.ok(presetEvents >= 1);
-    off();
-  } finally {
-    clearDomainExtensions();
-  }
+  const snap1 = env.catalog.getPresetsSnapshot('zh');
+  const snap2 = env.catalog.getPresetsSnapshot('zh');
+  assert.equal(Object.is(snap1, snap2), true);
+  assert.deepEqual(snap1.map((p) => p.id), ['standard', 'ptc', 'minimal', 'cordis']);
 });
 
 test('in-memory HostEnvironmentPort routes typed workbench events cleanly without global window', () => {

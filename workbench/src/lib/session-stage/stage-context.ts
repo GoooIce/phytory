@@ -3,9 +3,7 @@
  * and isolated-panel return payload helpers for Session Mode.
  */
 import {
-  CONFINED_PACK_ID_RE,
   buildConfinedAssetBases,
-  extractPackIdFromIsolatedPanelUrl,
   normalizeConfinedWorkspaceId,
 } from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import {
@@ -177,9 +175,6 @@ function stageCategoryDisplayTitle(category: StageCategory, locale: 'zh' | 'en' 
   if (category === 'overview') return locale === 'en' ? 'Overview' : '总览';
   if (category === 'presets') return locale === 'en' ? 'Preset Reports' : '预设报表';
   if (category === 'artifacts') return locale === 'en' ? 'Session Artifacts' : '会话产物';
-  if (category.startsWith('pack:')) {
-    return locale === 'en' ? `Pack · ${category.slice(5)}` : `领域包 · ${category.slice(5)}`;
-  }
   return category;
 }
 
@@ -534,15 +529,15 @@ export function buildIsolatedPanelInitPayload(params: {
   compact?: boolean;
   presentationMode?: boolean;
   workspaceId?: string | null;
-  packId?: string | null;
+  artifactId?: string | null;
   isolatedPanelUrl?: string | null;
 }): IsolatedPanelInitPayload {
   const normalizedWorkspaceId = normalizeConfinedWorkspaceId(params.workspaceId);
-  const resolvedPackId =
-    (typeof params.packId === 'string' && CONFINED_PACK_ID_RE.test(params.packId.trim()) ? params.packId.trim() : null)
-    ?? extractPackIdFromIsolatedPanelUrl(params.isolatedPanelUrl);
-  const assetBases = resolvedPackId
-    ? buildConfinedAssetBases({ packId: resolvedPackId, workspaceId: normalizedWorkspaceId })
+  const assetBases = normalizedWorkspaceId
+    ? buildConfinedAssetBases({
+        workspaceId: normalizedWorkspaceId,
+        artifactId: params.artifactId ?? null,
+      })
     : null;
   return {
     reportId: params.reportId,
@@ -593,7 +588,7 @@ export function buildIsolatedPanelCitationChip(
  * `phytory:stage-send-canvas` isolated panel return event for handoff via `onSendReportToCanvas`.
  */
 export function buildCardFromIsolatedPanelSendCanvas(
-  sourceCard: Pick<ReportStageCard, 'id' | 'badge' | 'source' | 'packId' | 'fingerprint' | 'activeFilters'>,
+  sourceCard: Pick<ReportStageCard, 'id' | 'badge' | 'source' | 'fingerprint' | 'activeFilters'>,
   event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-send-canvas' }>,
   slice: WorkspaceStageSlice,
 ): ReportStageCard | null {
@@ -612,9 +607,8 @@ export function buildCardFromIsolatedPanelSendCanvas(
     kind: 'preset',
     title: rep.title,
     ...(rep.subtitle ? { subtitle: rep.subtitle } : {}),
-    badge: rep.badge || sourceCard.badge || '领域微面板快照',
-    source: sourceCard.source || 'domain_pack',
-    ...(sourceCard.packId ? { packId: sourceCard.packId } : {}),
+    badge: rep.badge || sourceCard.badge || '隔离微面板快照',
+    source: sourceCard.source || 'session_artifact',
     status: 'ready',
     pinned: false,
     stale: false,

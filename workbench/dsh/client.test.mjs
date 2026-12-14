@@ -197,59 +197,38 @@ test('native observer exposes only real text deltas from its session and stops a
   assert.equal(snapshots.length, count)
 })
 
-test('native session creation defaults to standard without domain extensions and resolves extension protocolPresets', async () => {
-  const f = makeBridgeFixture()
+test('native session creation defaults to standard and getRegisteredPresets returns clean built-in roster without /api/workbench/extensions requests', async () => {
+  let fetchedExtensions = false
+  const f = makeBridgeFixture('standard', {
+    fetchImpl: async (url) => {
+      if (url === '/thoughtdag/api/workbench/extensions') {
+        fetchedExtensions = true
+      }
+      return { ok: false, status: 404, async json() { return {} } }
+    },
+  })
   for (const [options, expected] of [
     [{ protocol: 'research-consultation.v1', researchTask: true }, 'standard'],
     [{ protocol: 'research-opportunity.v1' }, 'standard'],
     [{ protocol: 'investigation.v1' }, 'standard'],
     [{ protocol: 'investigation.v1', compareExplanations: true }, 'standard'],
     [{ researchTask: true }, 'standard'],
+    [{ agentPreset: 'ptc' }, 'ptc'],
     [undefined, 'standard'],
   ]) {
     await f.api.create(options)
     assert.equal(f.calls.at(-1).value.agentPreset, expected)
   }
 
-  const extFixture = makeBridgeFixture('standard', {
-    fetchImpl: async (url) => {
-      if (url === '/thoughtdag/api/workbench/extensions') {
-        return {
-          ok: true,
-          status: 200,
-          async json() {
-            return {
-              extensions: [{
-                id: 'example-domain',
-                name: 'Example Domain',
-                protocolPresets: {
-                  'investigation.v1': 'domain-investigation',
-                  'investigation.v1:compare': 'domain-comparison',
-                  researchTask: 'domain-research',
-                  default: 'domain-default',
-                },
-              }],
-            }
-          },
-        }
-      }
-      return { ok: false, status: 404, async json() { return {} } }
-    },
-  })
-  const fallback = await extFixture.api.listPresets()
+  const fallback = await f.api.listPresets()
   assert.deepEqual(fallback.map(p => p.id), ['standard'])
   assert.equal(fallback[0].name, '标准模式')
 
-  const registered = await extFixture.api.getRegisteredPresets()
-  assert.equal(registered.protocolPresets['investigation.v1'], 'domain-investigation')
-  await extFixture.api.create({ protocol: 'investigation.v1' })
-  assert.equal(extFixture.calls.at(-1).value.agentPreset, 'domain-investigation')
-  await extFixture.api.create({ protocol: 'investigation.v1', compareExplanations: true })
-  assert.equal(extFixture.calls.at(-1).value.agentPreset, 'domain-comparison')
-  await extFixture.api.create({ researchTask: true })
-  assert.equal(extFixture.calls.at(-1).value.agentPreset, 'domain-research')
-  await extFixture.api.create(undefined)
-  assert.equal(extFixture.calls.at(-1).value.agentPreset, 'domain-default')
+  const registered = await f.api.getRegisteredPresets()
+  assert.deepEqual(registered.extensions, [])
+  assert.deepEqual(registered.protocolPresets, {})
+  assert.deepEqual(registered.presets.map(p => p.id), ['standard'])
+  assert.equal(fetchedExtensions, false)
 })
 
 test('preset guard, failed admission abandon, and investigation protocol field preservation', async () => {

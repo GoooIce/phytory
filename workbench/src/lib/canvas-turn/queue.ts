@@ -173,9 +173,6 @@ export async function requestBranchSend(
   }
   await ports.graph.persistActiveCanvas();
   const id = crypto.randomUUID();
-  const normalizedQuickTaskId = typeof options.quickTaskId === 'string' && options.quickTaskId.trim()
-    ? options.quickTaskId.trim()
-    : undefined;
   const normalizedWorkspaceSignals = Array.isArray(options.workspaceSignals)
     ? options.workspaceSignals.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
     : [];
@@ -188,13 +185,11 @@ export async function requestBranchSend(
         : node?.data.dshReasoningEffort
           ? { reasoningEffort: node.data.dshReasoningEffort }
           : {}),
-      ...(normalizedQuickTaskId ? { quickTaskId: normalizedQuickTaskId } : {}),
       ...(normalizedWorkspaceSignals.length > 0 ? { workspaceSignals: normalizedWorkspaceSignals } : {}),
     }
-    : (normalizedQuickTaskId || normalizedWorkspaceSignals.length > 0)
+    : normalizedWorkspaceSignals.length > 0
       ? {
-        ...(normalizedQuickTaskId ? { quickTaskId: normalizedQuickTaskId } : {}),
-        ...(normalizedWorkspaceSignals.length > 0 ? { workspaceSignals: normalizedWorkspaceSignals } : {}),
+        workspaceSignals: normalizedWorkspaceSignals,
       }
       : undefined;
   let stored = false;
@@ -549,7 +544,6 @@ async function executeWaiting(
             ...(claimed.preset ? { preset: claimed.preset } : {}),
             ...(claimed.model ? { model: claimed.model } : {}),
             ...(claimed.reasoningEffort ? { reasoningEffort: claimed.reasoningEffort } : {}),
-            ...(intent.dshOptions?.quickTaskId ? { quickTaskId: intent.dshOptions.quickTaskId } : {}),
             ...(intent.dshOptions?.workspaceSignals?.length ? { workspaceSignals: intent.dshOptions.workspaceSignals } : {}),
             ports,
           },
@@ -663,7 +657,6 @@ async function executeWaiting(
         projectId,
         {
           ports,
-          ...(intent.dshOptions?.quickTaskId ? { quickTaskId: intent.dshOptions.quickTaskId } : {}),
         },
         claimedDraft.contextText === candidateDraft.contextText
           ? { prepared }

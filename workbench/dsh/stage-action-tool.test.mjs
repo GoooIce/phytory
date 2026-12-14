@@ -2,23 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildStageActionTool, registerStageActionTool } from './stage-action-tool.mjs'
 
-const PACK_ACTION_DEF = {
-  name: 'metrics-pack:highlight_cohort',
-  description: '高亮对比队列',
-  readOnly: true,
-  parameters: {
-    type: 'object',
-    properties: {
-      cohort: { type: 'string', enum: ['ctrl', 'treated'] },
-      topK: { type: 'integer', minimum: 1, maximum: 50 },
-    },
-    required: ['cohort'],
-    additionalProperties: false,
-  },
-}
-
-test('emit_stage_action validates and emits all 4 base read-only actions', async () => {
-  const tool = buildStageActionTool({ getRegisteredPackActions: () => [PACK_ACTION_DEF] })
+test('emit_stage_action validates and emits all 4 initial base read-only actions', async () => {
+  const tool = buildStageActionTool()
   assert.equal(tool.name, 'emit_stage_action')
 
   const focused = await tool.execute({
@@ -73,43 +58,18 @@ test('emit_stage_action validates and emits all 4 base read-only actions', async
   assert.equal(composed.report.blocks.length, 2)
 })
 
-test('emit_stage_action validates registered namespaced pack actions and rejects unknown/malformed/unsafe payloads', async () => {
-  const tool = buildStageActionTool({ getRegisteredPackActions: () => [PACK_ACTION_DEF] })
+test('emit_stage_action rejects unknown, namespaced, mutating, and unsafe HTML payloads', async () => {
+  const tool = buildStageActionTool()
 
-  const packOut = await tool.execute({
-    action: 'metrics-pack:highlight_cohort',
-    reportId: 'cohort-overview',
-    params: { cohort: 'treated', topK: 10 },
-  })
-  assert.equal(packOut.schema_version, 'stage-action/1')
-  assert.equal(packOut.action, 'metrics-pack:highlight_cohort')
-  assert.equal(packOut.packId, 'metrics-pack')
-  assert.equal(packOut.actionName, 'highlight_cohort')
-  assert.equal(packOut.read_only, true)
-  assert.deepEqual(packOut.params, { cohort: 'treated', topK: 10 })
-
-  // Unregistered action
-  await assert.rejects(() => tool.execute({ action: 'metrics-pack:unregistered', params: {} }))
+  await assert.rejects(() => tool.execute({ action: 'legacy-pack:highlight_cohort', reportId: 'x' }))
   await assert.rejects(() => tool.execute({ action: 'write_file', reportId: 'x' }))
 
-  // Invalid params against pack schema
-  await assert.rejects(() => tool.execute({
-    action: 'metrics-pack:highlight_cohort',
-    params: { cohort: 'invalid_group' },
-  }))
-  await assert.rejects(() => tool.execute({
-    action: 'metrics-pack:highlight_cohort',
-    params: { cohort: 'ctrl', extra: true },
-  }))
-
-  // readOnly: false rejected
   await assert.rejects(() => tool.execute({
     action: 'focus_report',
     reportId: 'cohort-overview',
     readOnly: false,
   }))
 
-  // Raw HTML/script rejected
   await assert.rejects(() => tool.execute({
     action: 'emit_composed_report',
     report: {
@@ -130,13 +90,13 @@ test('registerStageActionTool mounts emit_stage_action onto ctx.tools', () => {
     },
     effect: (fn) => fn(),
   }
-  registerStageActionTool(ctx, { getRegisteredPackActions: () => [PACK_ACTION_DEF] })
+  registerStageActionTool(ctx)
   assert.equal(registered.length, 1)
   assert.equal(registered[0].name, 'emit_stage_action')
 })
 
-test('emit_stage_action exposes schema and validates 3 new ADR-0020 base read-only actions (set_shared_filters, switch_stage_view, focus_entity)', async () => {
-  const tool = buildStageActionTool({ getRegisteredPackActions: () => [PACK_ACTION_DEF] })
+test('emit_stage_action exposes schema and validates 3 ADR-0020 base read-only actions (set_shared_filters, switch_stage_view, focus_entity)', async () => {
+  const tool = buildStageActionTool()
   assert.equal(tool.parameters.additionalProperties, false)
   for (const prop of ['sharedFilters', 'excludeSemanticMissing', 'replace', 'stageViewId', 'entity', 'clear']) {
     assert.ok(Object.hasOwn(tool.parameters.properties, prop), `expected parameter property "${prop}"`)
@@ -176,7 +136,6 @@ test('emit_stage_action exposes schema and validates 3 new ADR-0020 base read-on
   assert.equal(clearedEntity.entity, null)
   assert.equal(clearedEntity.read_only, true)
 
-  // Fail-closed rejections: write/ledger flags, HTML/script, unknown actions
   await assert.rejects(() => tool.execute({
     action: 'set_shared_filters',
     filters: { cohort: 'ctrl' },

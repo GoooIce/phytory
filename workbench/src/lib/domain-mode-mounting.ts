@@ -1,12 +1,6 @@
-// Pure, zero-DOM Domain Mode & Dynamic Skill Mounting state machine and helpers
-// aligned to ADR-0018, ADR-0019, and the settled Variant A prototype (#165).
+// Pure, zero-DOM Host Dual-Driver Dynamic Skill Mounting & Built-in Execution Preset
+// state machine and helpers aligned to ADR-0018, ADR-0019, and ADR-0034 Clause 5.
 
-import type {
-  DomainModeBasePreset,
-  DomainModeSkillMounting,
-  DomainModeStaticCapabilities,
-  DomainQuickTaskDef,
-} from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import {
   DYNAMIC_SKILL_BUILTIN_PRESETS,
   DYNAMIC_SKILL_MAX_MOUNTED,
@@ -20,6 +14,7 @@ import {
   type DynamicSkillRouteKind,
   type MountedSkillSummary,
 } from '../../../packages/workbench-protocols/src/dynamic-skill-mounting-contract.mjs';
+import { getPhytorySkillMetadata } from '../../../packages/workbench-protocols/src/phytory-skills-catalog.mjs';
 import { localizePresetOption } from './execution-channel.ts';
 import type { DshPresetOption, DshSkillOption } from './host-bridge.ts';
 import type { WorkbenchLocale } from './settings.ts';
@@ -29,18 +24,6 @@ export type RouteKind = DynamicSkillRouteKind;
 
 export const BUILTIN_GENERAL_PRESET_IDS: readonly string[] = DYNAMIC_SKILL_BUILTIN_PRESETS;
 
-export interface DomainModeSummary {
-  packId: string;
-  presetId: string;
-  name: string;
-  description: string;
-  order?: number;
-  basePreset: DomainModeBasePreset;
-  skillMounting: DomainModeSkillMounting;
-  capabilities: DomainModeStaticCapabilities;
-  quickTasks: readonly DomainQuickTaskDef[];
-}
-
 export interface DomainModeTurnMountState {
   phase: MountPhase;
   routeKind: RouteKind;
@@ -48,9 +31,6 @@ export interface DomainModeTurnMountState {
   expandedSkillId: string | null;
   decisionDurationMs: number | null;
   reasonCode: string | null;
-  deliverables?: readonly string[];
-  stopConditions?: readonly string[];
-  quickTaskId?: string | null;
 }
 
 /** Persisted / node-local record stored on a Canvas Thought Node (never includes user prompt). */
@@ -60,45 +40,16 @@ export interface DynamicSkillMountRecord {
   mountedSkills: readonly MountedSkillSummary[];
   decisionDurationMs: number | null;
   reasonCode: string | null;
-  deliverables?: readonly string[];
-  stopConditions?: readonly string[];
-  quickTaskId?: string;
 }
 
 export interface GroupedPresetCatalog {
   builtinOptions: readonly DshPresetOption[];
-  domainOptions: readonly DomainModeSummary[];
-}
-
-export interface QuickTaskGroup {
-  group: string;
-  groupLabel: string;
-  items: readonly DomainQuickTaskDef[];
-}
-
-export interface CapabilityBadgeSummary {
-  pills: readonly string[];
-  inlineSummary: string;
-  subdomainLabel: string;
-  dynamicSkillLabel: string;
-  quickTaskLabel: string;
-  readOnlyToolLabel: string;
 }
 
 export interface LocalPreMountDecision {
   immediate: boolean;
-  clearPendingQuickTask: boolean;
   turn: DomainModeTurnMountState;
 }
-
-const EMPTY_CAPABILITIES: DomainModeStaticCapabilities = Object.freeze({
-  subdomainCount: 0,
-  dynamicSkillCount: 0,
-  totalSkillCount: 0,
-  quickTaskCount: 0,
-  readOnlyToolCount: 0,
-  subdomains: Object.freeze([]),
-});
 
 export function isBuiltinPresetId(presetId: string | undefined | null): boolean {
   return isBuiltinGeneralPreset(presetId ?? '');
@@ -106,7 +57,6 @@ export function isBuiltinPresetId(presetId: string | undefined | null): boolean 
 
 export function partitionExecutionModePresets(
   presets: readonly DshPresetOption[],
-  domainModes: readonly DomainModeSummary[],
   locale: WorkbenchLocale = 'zh',
 ): GroupedPresetCatalog {
   const hostById = new Map<string, DshPresetOption>();
@@ -125,229 +75,79 @@ export function partitionExecutionModePresets(
     );
   });
 
-  const seenDomainIds = new Set<string>();
-  const domainOptions: DomainModeSummary[] = [];
-
-  for (const mode of domainModes) {
-    if (!mode || typeof mode.presetId !== 'string' || !mode.presetId.trim()) continue;
-    const presetId = mode.presetId.trim();
-    if (isBuiltinPresetId(presetId) || seenDomainIds.has(presetId)) continue;
-    seenDomainIds.add(presetId);
-    domainOptions.push({
-      ...mode,
-      presetId,
-      capabilities: normalizeStaticCapabilities(mode.capabilities, mode.quickTasks),
-      quickTasks: Array.isArray(mode.quickTasks) ? mode.quickTasks : [],
-    });
-  }
-
-  // Include any legacy non-builtin custom presets from host/extensions without fabricating counts.
-  for (const [id, preset] of hostById.entries()) {
-    if (isBuiltinPresetId(id) || seenDomainIds.has(id)) continue;
-    seenDomainIds.add(id);
-    const localized = localizePresetOption(preset, locale);
-    domainOptions.push({
-      packId: preset.packId ?? id,
-      presetId: id,
-      name: localized.name,
-      description: localized.description ?? '',
-      basePreset: preset.basePreset === 'ptc' ? 'ptc' : 'standard',
-      skillMounting: preset.skillMounting === 'static' ? 'static' : 'dynamic',
-      capabilities: EMPTY_CAPABILITIES,
-      quickTasks: [],
-    });
-  }
-
-  domainOptions.sort((a, b) => {
-    const orderA = typeof a.order === 'number' ? a.order : 100;
-    const orderB = typeof b.order === 'number' ? b.order : 100;
-    if (orderA !== orderB) return orderA - orderB;
-    return a.name.localeCompare(b.name);
-  });
-
-  return { builtinOptions, domainOptions };
-}
-
-function toSafeCount(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? Math.floor(value)
-    : 0;
-}
-
-export function normalizeStaticCapabilities(
-  raw: Partial<DomainModeStaticCapabilities> | null | undefined,
-  quickTasks?: readonly DomainQuickTaskDef[] | null,
-): DomainModeStaticCapabilities {
-  const fallbackQtCount = Array.isArray(quickTasks) ? quickTasks.length : 0;
-  if (!raw || typeof raw !== 'object') {
-    return {
-      ...EMPTY_CAPABILITIES,
-      quickTaskCount: fallbackQtCount,
-    };
-  }
-  const subdomains = Array.isArray(raw.subdomains)
-    ? raw.subdomains
-      .filter((s) => s && typeof s.group === 'string' && s.group.trim())
-      .map((s) => ({
-        group: s.group.trim(),
-        groupLabel: typeof s.groupLabel === 'string' && s.groupLabel.trim() ? s.groupLabel.trim() : s.group.trim(),
-        skillCount: toSafeCount(s.skillCount),
-      }))
-    : [];
-  const totalSkillCount = toSafeCount(raw.totalSkillCount);
-  const dynamicSkillCount = raw.dynamicSkillCount !== undefined
-    ? toSafeCount(raw.dynamicSkillCount)
-    : totalSkillCount;
-  return {
-    subdomainCount: raw.subdomainCount !== undefined ? toSafeCount(raw.subdomainCount) : subdomains.length,
-    dynamicSkillCount,
-    totalSkillCount: totalSkillCount || dynamicSkillCount,
-    quickTaskCount: raw.quickTaskCount !== undefined ? toSafeCount(raw.quickTaskCount) : fallbackQtCount,
-    readOnlyToolCount: toSafeCount(raw.readOnlyToolCount),
-    subdomains,
-  };
-}
-
-export function formatDomainModeCapabilityBadges(
-  capabilities: DomainModeStaticCapabilities | null | undefined,
-  locale: WorkbenchLocale = 'zh',
-): CapabilityBadgeSummary {
-  const caps = normalizeStaticCapabilities(capabilities);
-  const isEn = locale === 'en';
-  const subdomainLabel = isEn ? `${caps.subdomainCount} subdomains` : `${caps.subdomainCount} 子域`;
-  const dynamicSkillLabel = isEn ? `${caps.dynamicSkillCount} dynamic skills` : `${caps.dynamicSkillCount} 动态技能`;
-  const quickTaskLabel = isEn ? `${caps.quickTaskCount} quick tasks` : `${caps.quickTaskCount} 快捷任务`;
-  const readOnlyToolLabel = isEn ? `${caps.readOnlyToolCount} read-only tools` : `${caps.readOnlyToolCount} 只读工具`;
-  const pills = [subdomainLabel, dynamicSkillLabel, quickTaskLabel, readOnlyToolLabel];
-  return {
-    pills,
-    inlineSummary: pills.join(' · '),
-    subdomainLabel,
-    dynamicSkillLabel,
-    quickTaskLabel,
-    readOnlyToolLabel,
-  };
-}
-
-export function filterAndGroupQuickTasks(
-  quickTasks: readonly DomainQuickTaskDef[],
-  query: string,
-): QuickTaskGroup[] {
-  const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
-  const groups = new Map<string, { group: string; groupLabel: string; items: DomainQuickTaskDef[] }>();
-
-  for (const task of quickTasks) {
-    if (!task) continue;
-    if (needle) {
-      const haystack = [
-        task.title,
-        task.groupLabel,
-        task.group,
-        task.description ?? '',
-        task.displayPrompt,
-      ].join(' ').toLowerCase();
-      if (!haystack.includes(needle)) continue;
-    }
-    const existing = groups.get(task.group);
-    if (existing) {
-      existing.items.push(task);
-    } else {
-      groups.set(task.group, {
-        group: task.group,
-        groupLabel: task.groupLabel || task.group,
-        items: [task],
-      });
-    }
-  }
-
-  return [...groups.values()];
-}
-
-export function reconcilePendingQuickTask(
-  pendingQuickTaskId: string | null | undefined,
-  nextText: string,
-  activePreset: string | null | undefined,
-  quickTasks: readonly DomainQuickTaskDef[],
-): string | null {
-  if (!pendingQuickTaskId) return null;
-  if (isBuiltinPresetId(activePreset)) return null;
-  const trimmed = typeof nextText === 'string' ? nextText.trim() : '';
-  if (!trimmed) return null;
-  if (extractExplicitSlashSkillNames(trimmed).length > 0 || /^\/[a-z0-9-]+(?:\s|$)/i.test(trimmed)) {
-    return null;
-  }
-  if (!quickTasks.some((task) => task.id === pendingQuickTaskId)) {
-    return null;
-  }
-  return pendingQuickTaskId;
+  return { builtinOptions };
 }
 
 export function restoreSessionDraftOnError(input: {
   currentDraft: string;
-  currentPendingQuickTaskId: string | null;
   submittedText: string;
-  submittedQuickTaskId: string | null;
-}): { draft: string; pendingQuickTaskId: string | null } {
+}): { draft: string } {
   const draft = input.currentDraft || input.submittedText;
-  const pendingQuickTaskId = input.currentDraft
-    ? input.currentPendingQuickTaskId
-    : (input.currentPendingQuickTaskId ?? input.submittedQuickTaskId);
-  return { draft, pendingQuickTaskId };
+  return { draft };
 }
 
 export function classifyLocalPreMount(input: {
-  agentPreset: string;
+  agentPreset?: string;
   prompt: string;
-  quickTaskId?: string | null;
   knownSkills?: readonly DshSkillOption[];
-  activePackId?: string | null;
 }): LocalPreMountDecision {
-  const preset = typeof input.agentPreset === 'string' && input.agentPreset.trim()
-    ? input.agentPreset.trim()
-    : 'standard';
   const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-  const isBuiltin = isBuiltinPresetId(preset);
-
-  // 1. Builtin general preset -> ALWAYS 0ms idle (zero domain mounting capsules, zero network)
-  if (isBuiltin) {
-    return {
-      immediate: true,
-      clearPendingQuickTask: true,
-      turn: {
-        phase: 'idle',
-        routeKind: 'none',
-        mountedSkills: [],
-        expandedSkillId: null,
-        decisionDurationMs: 0,
-        reasonCode: 'builtin_preset',
-      },
-    };
-  }
-
   const explicitNames = extractExplicitSlashSkillNames(prompt);
 
-  // 2. Explicit /<kebab-name> in Domain Mode -> 0ms optimistic mounted (no shimmer, clears pendingQuickTaskId)
+  // 1. Explicit `/<kebab-name>`:
+  //    - Methodology workflow commands (`/triage`, `/wayfinder`, `/grill-me`, `/to-spec`, etc.)
+  //      pass through directly to `dsh-tool-skill` in 0ms without dynamic-skill capsule flash.
+  //    - Explicit research-action / workspace / plugin `/skill` commands mount immediately in 0ms.
   if (explicitNames.length > 0) {
     const skillByName = new Map<string, DshSkillOption>();
     for (const sk of input.knownSkills ?? []) {
       if (sk?.name) skillByName.set(sk.name, sk);
     }
-    const mountedSkills: MountedSkillSummary[] = explicitNames
+
+    const eligibleExplicitNames = explicitNames.filter((name) => {
+      const known = skillByName.get(name);
+      const baseMeta = getPhytorySkillMetadata(name);
+      const role = known?.role ?? baseMeta?.role;
+      if (role === 'methodology' && known?.skillMounting !== 'dynamic') {
+        return false;
+      }
+      return true;
+    });
+
+    if (eligibleExplicitNames.length === 0) {
+      return {
+        immediate: true,
+        turn: {
+          phase: 'skipped',
+          routeKind: 'explicit_slash',
+          mountedSkills: [],
+          expandedSkillId: null,
+          decisionDurationMs: 0,
+          reasonCode: 'explicit_slash_passthrough',
+        },
+      };
+    }
+
+    const mountedSkills: MountedSkillSummary[] = eligibleExplicitNames
       .slice(0, DYNAMIC_SKILL_MAX_MOUNTED)
       .map((name) => {
         const known = skillByName.get(name);
+        const baseMeta = getPhytorySkillMetadata(name);
         return {
           id: name,
-          subdomain: known?.groupLabel || known?.group || '显式指令',
-          packId: known?.domainPackId || input.activePackId || preset,
-          summary: known?.routeSummary || known?.description || '按显式 / 指令直接挂载，跳过自动技能匹配。',
+          subdomain: known?.groupLabel || known?.group || known?.category || baseMeta?.category || '显式指令',
+          ...(known?.source ? { source: known.source } : {}),
+          summary: known?.routeSummary
+            || known?.description
+            || baseMeta?.description
+            || '按显式 / 指令直接挂载，跳过自动技能匹配。',
           ...(known?.group ? { group: known.group } : {}),
-          ...(known?.titleZh ? { titleZh: known.titleZh } : {}),
+          ...((known?.titleZh ?? baseMeta?.titleZh) ? { titleZh: known?.titleZh ?? baseMeta?.titleZh } : {}),
         };
       });
+
     return {
       immediate: true,
-      clearPendingQuickTask: true,
       turn: {
         phase: 'mounted',
         routeKind: 'explicit_slash',
@@ -359,11 +159,10 @@ export function classifyLocalPreMount(input: {
     };
   }
 
-  // 3. Local greeting or ultra-short acknowledgment -> 0ms skipped (no bar flash)
+  // 2. Local greeting or ultra-short acknowledgment -> 0ms skipped (no bar flash)
   if (isGreetingOrUltraShortAck(prompt)) {
     return {
       immediate: true,
-      clearPendingQuickTask: false,
       turn: {
         phase: 'skipped',
         routeKind: 'local_skip',
@@ -375,22 +174,16 @@ export function classifyLocalPreMount(input: {
     };
   }
 
-  // 4. Quick task narrow pool vs 5. Free-form two-stage -> async deciding
-  const quickTaskId = typeof input.quickTaskId === 'string' && input.quickTaskId.trim()
-    ? input.quickTaskId.trim()
-    : null;
-  const routeKind: RouteKind = quickTaskId ? 'quick_task_narrow' : 'two_stage';
+  // 3. Free-form substantive prompt under any built-in execution preset -> async host two-stage deciding
   return {
     immediate: false,
-    clearPendingQuickTask: false,
     turn: {
       phase: 'deciding',
-      routeKind,
+      routeKind: 'two_stage',
       mountedSkills: [],
       expandedSkillId: null,
       decisionDurationMs: null,
       reasonCode: null,
-      ...(quickTaskId ? { quickTaskId } : {}),
     },
   };
 }
@@ -403,9 +196,6 @@ export function turnMountStateFromResult(result: DynamicSkillMountResult): Domai
     expandedSkillId: null,
     decisionDurationMs: result.decisionDurationMs,
     reasonCode: result.reasonCode,
-    ...(result.deliverables?.length ? { deliverables: result.deliverables } : {}),
-    ...(result.stopConditions?.length ? { stopConditions: result.stopConditions } : {}),
-    ...(result.quickTaskId ? { quickTaskId: result.quickTaskId } : {}),
   };
 }
 
@@ -418,9 +208,6 @@ export function toDynamicSkillMountRecord(
     mountedSkills: turn.mountedSkills.slice(0, DYNAMIC_SKILL_MAX_MOUNTED),
     decisionDurationMs: turn.decisionDurationMs,
     reasonCode: turn.reasonCode,
-    ...(turn.deliverables?.length ? { deliverables: [...turn.deliverables] } : {}),
-    ...(turn.stopConditions?.length ? { stopConditions: [...turn.stopConditions] } : {}),
-    ...(turn.quickTaskId ? { quickTaskId: turn.quickTaskId } : {}),
   };
 }
 
@@ -439,12 +226,11 @@ export function sanitizeDynamicSkillMountRecord(raw: unknown): DynamicSkillMount
   for (const item of rawSkills) {
     const sk = asPlainRecord(item);
     const id = typeof sk?.id === 'string' ? sk.id.trim() : '';
-    const packId = typeof sk?.packId === 'string' ? sk.packId.trim() : '';
-    if (!id || !packId) continue;
+    if (!id) continue;
     mountedSkills.push({
       id: id.slice(0, 128),
       subdomain: typeof sk?.subdomain === 'string' ? sk.subdomain.trim().slice(0, 80) : '',
-      packId: packId.slice(0, 80),
+      ...(typeof sk?.source === 'string' && sk.source.trim() ? { source: sk.source.trim().slice(0, 64) } : {}),
       summary: typeof sk?.summary === 'string' ? sk.summary.trim().slice(0, 400) : '',
       ...(typeof sk?.group === 'string' && sk.group.trim() ? { group: sk.group.trim().slice(0, 64) } : {}),
       ...(typeof sk?.titleZh === 'string' && sk.titleZh.trim() ? { titleZh: sk.titleZh.trim().slice(0, 120) } : {}),
@@ -457,21 +243,6 @@ export function sanitizeDynamicSkillMountRecord(raw: unknown): DynamicSkillMount
   const reasonCode = typeof rec.reasonCode === 'string' && rec.reasonCode.trim()
     ? rec.reasonCode.trim().slice(0, 64)
     : null;
-  const deliverables = Array.isArray(rec.deliverables)
-    ? rec.deliverables
-      .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-      .map((item) => item.trim().slice(0, 240))
-      .slice(0, 8)
-    : undefined;
-  const stopConditions = Array.isArray(rec.stopConditions)
-    ? rec.stopConditions
-      .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-      .map((item) => item.trim().slice(0, 240))
-      .slice(0, 8)
-    : undefined;
-  const quickTaskId = typeof rec.quickTaskId === 'string' && rec.quickTaskId.trim()
-    ? rec.quickTaskId.trim().slice(0, 64)
-    : undefined;
 
   return {
     phase: rec.phase,
@@ -479,44 +250,7 @@ export function sanitizeDynamicSkillMountRecord(raw: unknown): DynamicSkillMount
     mountedSkills,
     decisionDurationMs,
     reasonCode,
-    ...(deliverables && deliverables.length > 0 ? { deliverables } : {}),
-    ...(stopConditions && stopConditions.length > 0 ? { stopConditions } : {}),
-    ...(quickTaskId ? { quickTaskId } : {}),
   };
-}
-
-// Lightweight per-draft pending quick-task store (in-memory only; never serialized into graph).
-const pendingQuickTaskByDraft = new Map<string, string>();
-const pendingQuickTaskListeners = new Set<() => void>();
-
-function emitPendingQuickTaskChange(): void {
-  for (const listener of pendingQuickTaskListeners) {
-    try { listener(); } catch { /* ignore */ }
-  }
-}
-
-export function setPendingQuickTaskForDraft(draftNodeId: string, quickTaskId: string | null): void {
-  const cleanId = draftNodeId.trim();
-  if (!cleanId) return;
-  const nextVal = typeof quickTaskId === 'string' && quickTaskId.trim() ? quickTaskId.trim() : null;
-  const prevVal = pendingQuickTaskByDraft.get(cleanId) ?? null;
-  if (prevVal === nextVal) return;
-  if (nextVal) pendingQuickTaskByDraft.set(cleanId, nextVal);
-  else pendingQuickTaskByDraft.delete(cleanId);
-  emitPendingQuickTaskChange();
-}
-
-export function clearPendingQuickTaskForDraft(draftNodeId: string): void {
-  setPendingQuickTaskForDraft(draftNodeId, null);
-}
-
-export function getPendingQuickTaskForDraft(draftNodeId: string): string | null {
-  return pendingQuickTaskByDraft.get(draftNodeId) ?? null;
-}
-
-export function subscribePendingQuickTaskForDraft(listener: () => void): () => void {
-  pendingQuickTaskListeners.add(listener);
-  return () => { pendingQuickTaskListeners.delete(listener); };
 }
 
 /**

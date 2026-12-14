@@ -391,7 +391,7 @@ export async function verifyWorkspaceBrake1Guardrails(workspaceRoot, { workflowH
 function buildPhytoryRetroTransportOptions(ctx, config = {}) {
   const prefix = phytoryRetroBasePath(config.mountPrefix)
   const hub = getOrCreatePhytoryWorkspaceHub(ctx, config)
-  const workflowHooks = config.workflowHooks ?? config.domainRuntime?.workflowHooks ?? null
+  const workflowHooks = config.workflowHooks ?? null
 
   const listHandler = async ({ searchParams }) => {
     const { workspaceId, workspacePath } = hub.resolveHttpWorkspace(searchParams.get('workspaceId'))

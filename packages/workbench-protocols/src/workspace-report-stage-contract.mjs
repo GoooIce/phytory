@@ -4,7 +4,7 @@
  *
  * Guarantees:
  * - Pure zero-dependency ESM module shared across browser workbench, host `workbench/dsh/`,
- *   desktop `apps/desktop/src/domain-packs/`, and Node protocol tests.
+ *   and Node protocol tests.
  * - Strictly domain-neutral MIT base (ADR-0008); zero third-party UI framework brand strings.
  * - Strictly read-only & fail-closed on mutating SQL, multi-statement injection, comments hiding
  *   writes, undeclared filters, unregistered stage actions, or raw HTML/script payloads.
@@ -29,8 +29,6 @@ export {
   MAX_STAGE_CONTEXT_CHIP_BYTES,
   MAX_STAGE_VIEWS,
   MAX_VARIABLE_DICTIONARY_ENTRIES,
-  PACK_ID_RE,
-  PACK_STAGE_ACTION_NAME_RE,
   REPORT_CARD_KINDS,
   REPORT_CARD_SPANS,
   REPORT_CARD_SPAN_COLS,
@@ -78,7 +76,6 @@ export {
 } from './report-stage/filters-and-dictionary.mjs';
 
 export {
-  validateDomainReportPreset,
   validateReportSlug,
   validateStageViewDef,
   validateWorkspaceLocalReportPreset,
@@ -96,7 +93,6 @@ export { validateGenerativeLayoutPayload } from './phytory-ui-contract.mjs';
 
 export {
   validateCanvasReplayContext,
-  validateDomainStageActionDef,
   validateIsolatedPanelReturnMessage,
   validateStageAction,
   validateStageContextChipPayload,

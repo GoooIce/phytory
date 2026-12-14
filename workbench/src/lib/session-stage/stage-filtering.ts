@@ -4,13 +4,10 @@
  */
 import {
   canonicalizeReportFilters,
-  normalizeReportStageCard,
-  type DomainReportPresetDef,
   type ReportFilterDef,
   type ReportFilterValue,
   type ReportStageCard,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
-import { getDomainReportPresets } from '../domain-extensions.ts';
 import type { HydratedStageViewDef } from '../workspace-reports-client.ts';
 import {
   asRecord,
@@ -18,33 +15,6 @@ import {
   type StageRefreshChange,
   type WorkspaceStageSlice,
 } from './types.ts';
-
-/** Convert a registered `DomainReportPresetDef` into a normalized placeholder card for instant/SSR rendering. */
-export function synthesizeCardFromDomainPreset(
-  preset: DomainReportPresetDef & { packId?: string },
-): ReportStageCard | null {
-  return normalizeReportStageCard({
-    id: preset.id,
-    kind: 'preset',
-    title: preset.title,
-    ...(preset.description ? { description: preset.description } : {}),
-    badge: preset.badge || (preset.packId ? `预设报表 · ${preset.packId}` : '预设报表'),
-    source: 'domain_pack',
-    ...(preset.packId ? { packId: preset.packId } : {}),
-    ...(preset.span ? { span: preset.span } : {}),
-    ...(preset.stageViewId ? { stageViewId: preset.stageViewId } : {}),
-    ...(preset.subscribesTo ? { subscribesTo: preset.subscribesTo } : {}),
-    status: 'ready',
-    stale: false,
-    filters: preset.filters,
-    ...(preset.isolatedPanelUrl ? { isolatedPanelUrl: preset.isolatedPanelUrl } : {}),
-    provenance: {
-      mode: preset.mode,
-      ...(preset.endpoint ? { endpoint: preset.endpoint } : {}),
-      ...(preset.workspaceSignals ? { workspaceSignals: preset.workspaceSignals } : {}),
-    },
-  });
-}
 
 export function isIsolatedPanelCard(card: ReportStageCard): boolean {
   if (typeof card.isolatedPanelUrl === 'string' && card.isolatedPanelUrl.trim() !== '') {
@@ -74,10 +44,6 @@ export function cardMatchesStageCategory(card: ReportStageCard, category: StageC
   }
   if (category === 'artifacts') {
     return card.kind === 'artifact';
-  }
-  if (category.startsWith('pack:')) {
-    const packId = category.slice(5);
-    return card.packId === packId;
   }
   return true;
 }
@@ -286,8 +252,6 @@ export function resolveFilterDefsForReport(
 ): ReportFilterDef[] | undefined {
   const fromCard = slice.cards.find((c) => c.id === reportId)?.filters;
   if (Array.isArray(fromCard)) return fromCard;
-  const fromDomainPreset = getDomainReportPresets().find((p) => p.id === reportId)?.filters;
-  if (Array.isArray(fromDomainPreset)) return fromDomainPreset;
   return undefined;
 }
 

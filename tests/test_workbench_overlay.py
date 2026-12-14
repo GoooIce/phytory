@@ -43,7 +43,7 @@ def test_base_overlay_mounts_workbench_without_domain_coupling(tmp_path):
     assert not FORBIDDEN_BASE_TERMS.search(raw_text)
 
 
-def test_base_overlay_supports_desktop_persistence_extensions_and_extra_patches(tmp_path):
+def test_base_overlay_supports_desktop_persistence_and_extra_patches(tmp_path):
     from pipeline import workbench_overlay
 
     state_dir = tmp_path / "phytory-data"
@@ -52,7 +52,6 @@ def test_base_overlay_supports_desktop_persistence_extensions_and_extra_patches(
         shared_canvases=True,
         desktop_persistence=True,
         state_dir=state_dir,
-        domain_extensions=[{"id": "example-pack", "name": "Example Pack"}],
         extra_hmr_roots=["extra/src"],
         extra_patches=[{"insert": [{"id": "custom-patch", "name": "example"}]}],
         default_preset="custom-default",
@@ -63,7 +62,6 @@ def test_base_overlay_supports_desktop_persistence_extensions_and_extra_patches(
     assert host["config"]["sharedCanvases"] is True
     assert host["config"]["desktopPersistence"] is True
     assert host["config"]["stateDir"] == str(state_dir)
-    assert host["config"]["domainExtensions"] == [{"id": "example-pack", "name": "Example Pack"}]
 
     hmr = next(entry for entry in document if entry.get("id") == "hmr")
     assert hmr["config"]["root"] == ["workbench/dsh", "packages/workbench-protocols/src", "extra/src"]

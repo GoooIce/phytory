@@ -185,23 +185,23 @@ test('user-only guard blocks silent invocation by another skill or subagent whil
   );
 });
 
-test('buildEffectiveSkillsCatalog merges domain pack extensions with explicit role and invocationPolicy', () => {
+test('buildEffectiveSkillsCatalog merges workspace and plugin skill extensions with explicit role and invocationPolicy', () => {
   const merged = buildEffectiveSkillsCatalog({
     workspaceSignals: ['typescript'],
-    domainSkills: [
+    extensionSkills: [
       {
         name: 'custom-assay',
-        description: '领域包专项分析技能 (Custom assay analysis)',
+        description: '工作区专项分析技能 (Custom assay analysis)',
         role: 'research-action',
         invocationPolicy: 'user-only',
-        domainPackId: 'bio-pack',
+        source: 'filesystem',
       },
       {
         name: 'ask-phytory',
         description: 'Attempted override of base skill',
         role: 'methodology',
         invocationPolicy: 'composable',
-        domainPackId: 'bio-pack',
+        source: 'filesystem',
       },
     ],
   });
@@ -210,21 +210,21 @@ test('buildEffectiveSkillsCatalog merges domain pack extensions with explicit ro
   assert.ok(custom);
   assert.equal(custom.role, 'research-action');
   assert.equal(custom.invocationPolicy, 'user-only');
-  assert.equal(custom.domainPackId, 'bio-pack');
+  assert.equal(custom.source, 'filesystem');
 
-  // Base skill must never be downgraded by domain pack collision
+  // Base skill must never be downgraded by extension collision
   const askPhytory = merged.find((s) => s.name === 'ask-phytory');
   assert.equal(askPhytory?.invocationPolicy, 'user-only');
-  assert.equal(askPhytory?.domainPackId, undefined);
+  assert.equal(askPhytory?.source, undefined);
 
-  // Domain user-only skill is also enforced by guard
-  const blockedDomain = assertSkillInvocationAllowed({
+  // Extension user-only skill is also enforced by guard
+  const blockedExtension = assertSkillInvocationAllowed({
     targetSkill: 'custom-assay',
     callerSkill: 'implement-spec',
     invokedBy: 'subagent',
     catalog: merged,
   });
-  assert.equal(blockedDomain.allowed, false);
+  assert.equal(blockedExtension.allowed, false);
 });
 
 test('every non-absorbed base catalog skill has a compliant .dsh/skills/<id>/SKILL.md matching invocationPolicy, bilingual metadata, pointers, isolation, and < 5120B', () => {

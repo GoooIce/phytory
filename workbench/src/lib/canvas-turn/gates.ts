@@ -14,7 +14,6 @@ import {
 } from '../canvas-drafts.ts';
 import { slashSkillInvocationError } from '../canvas-slash-skills.ts';
 import { inheritedCanvasWorkspace } from '../canvas-workspace-selection.ts';
-import { getDomainPresets } from '../domain-extensions.ts';
 import { inspectorSelection } from '../evidence/inspector.ts';
 import { datasetVersion } from '../host-bridge.ts';
 import {
@@ -104,7 +103,6 @@ export async function executeDraftSubmitWithGates(
     preset,
     model,
     reasoningEffort,
-    quickTaskId,
     workspaceSignals,
     forceOutputCitation,
     fetchVersion,
@@ -239,7 +237,6 @@ export async function executeDraftSubmitWithGates(
     preset,
     model,
     ...(reasoningEffort ? { reasoningEffort } : {}),
-    ...(quickTaskId ? { quickTaskId } : {}),
     ...(workspaceSignals?.length ? { workspaceSignals } : {}),
     ...(fetchVersion ? { fetchVersion } : {}),
     ...(host ? { host } : {}),
@@ -394,7 +391,6 @@ export async function submitInlineCanvasDraft(
     if (canQueueOrBranch) {
       const branchStatus = await requestBranchSend(nodeId, {
         dispatchMode: 'branch',
-        ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
         ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
         ports,
       });
@@ -405,7 +401,6 @@ export async function submitInlineCanvasDraft(
     const freshDraft = ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.questionDraft ?? latestDraft;
     await dispatchCanvasRequest(nodeId, freshDraft.contextText, freshDraft, undefined, {
       ports,
-      ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
     });
     return { status: 'sent' };
   }
@@ -416,7 +411,6 @@ export async function submitInlineCanvasDraft(
       preset: options.preset,
       model: options.model,
       reasoningEffort: options.reasoningEffort,
-      ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
       ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
       ports,
     });
@@ -427,7 +421,6 @@ export async function submitInlineCanvasDraft(
     preset: options.preset,
     model: options.model,
     reasoningEffort: options.reasoningEffort,
-    ...(options.quickTaskId ? { quickTaskId: options.quickTaskId } : {}),
     ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
     ports,
   });
@@ -512,10 +505,6 @@ export function resolveNodeOriginalSessionId(node: WorkbenchNode | undefined): s
 export function resolveInlinePresetForNode(node: WorkbenchNode | undefined): string {
   const explicit = nonEmpty(node?.data.dshPreset);
   if (explicit) return explicit;
-  if (node?.data.record || node?.data.questionDraft?.researchGoal) {
-    const scientific = getDomainPresets().find(entry => entry.scientific)?.id;
-    if (scientific) return scientific;
-  }
   return DEFAULT_DSH_PRESET;
 }
 

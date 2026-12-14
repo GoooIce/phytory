@@ -1,6 +1,5 @@
-export const CONFINED_ASSET_ROUTE_PREFIX: '/domain-packs/';
-export const CONFINED_PACK_ID_RE: RegExp;
-export const CONFINED_SLOT_ID_RE: RegExp;
+export const CONFINED_ASSET_ROUTE_PREFIX: '/workspace-assets/';
+export const CONFINED_ARTIFACT_ID_RE: RegExp;
 
 export const CONFINED_ASSET_ALLOWED_METHODS: readonly ['GET', 'HEAD'];
 export const CONFINED_ASSET_SANDBOX_CSP: "default-src 'none'; sandbox";
@@ -9,15 +8,15 @@ export const CONFINED_MEDIA_MAX_BYTES: number;
 export const CONFINED_SCENE_JSON_MAX_BYTES: number;
 
 export const PANEL_MIME_TYPES: Readonly<Record<string, string>>;
-export const DATASET_ASSET_MIME_TYPES: Readonly<Record<string, string>>;
 export const WORKSPACE_MEDIA_MIME_TYPES: Readonly<Record<string, string>>;
 
-export type ConfinedAssetRouteKind = 'panel' | 'dataset' | 'workspace-media' | 'workspace-scene';
+export type ConfinedAssetRouteKind = 'workspace-artifact' | 'workspace-media' | 'workspace-scene';
 
-export interface ParsedConfinedPanelRoute {
+export interface ParsedConfinedWorkspaceArtifactRoute {
   ok: true;
-  kind: 'panel';
-  packId: string;
+  kind: 'workspace-artifact';
+  workspaceId: string;
+  artifactId: string;
   relPath: string;
   segments: string[];
   extension: string;
@@ -26,23 +25,9 @@ export interface ParsedConfinedPanelRoute {
   sandboxCsp: false;
 }
 
-export interface ParsedConfinedDatasetRoute {
-  ok: true;
-  kind: 'dataset';
-  packId: string;
-  slotId: string;
-  relPath: string;
-  segments: string[];
-  extension: string;
-  mimeType: string;
-  maxBytes: number;
-  sandboxCsp: true;
-}
-
 export interface ParsedConfinedWorkspaceRoute {
   ok: true;
   kind: 'workspace-media' | 'workspace-scene';
-  packId: string;
   workspaceId: string;
   relPath: string;
   segments: string[];
@@ -59,8 +44,7 @@ export interface ParsedConfinedAssetError {
 }
 
 export type ParsedConfinedAssetRoute =
-  | ParsedConfinedPanelRoute
-  | ParsedConfinedDatasetRoute
+  | ParsedConfinedWorkspaceArtifactRoute
   | ParsedConfinedWorkspaceRoute
   | ParsedConfinedAssetError;
 
@@ -72,12 +56,12 @@ export interface ConfinedAssetSizeCheckResult {
 }
 
 export interface ConfinedAssetBases {
-  panel: string;
-  datasets: string;
-  workspace: string | null;
+  workspace: string;
+  artifact: string | null;
 }
 
 export function normalizeConfinedWorkspaceId(raw: unknown): string | null;
+export function normalizeConfinedArtifactId(raw: unknown): string | null;
 export function isConfinedAssetRoutePathname(rawPathname: unknown): boolean;
 export function extractRawUrlPathname(rawUrl: unknown): string | null;
 export function parseConfinedAssetPathname(rawPathname: string): ParsedConfinedAssetRoute;
@@ -89,8 +73,7 @@ export function buildConfinedAssetResponseHeaders(params: {
   kind: ConfinedAssetRouteKind;
   byteLength?: number;
 }): Record<string, string>;
-export function extractPackIdFromIsolatedPanelUrl(rawUrl: unknown): string | null;
-export function buildConfinedAssetBases(params: {
-  packId: string | null | undefined;
+export function buildConfinedAssetBases(params?: {
   workspaceId?: string | null;
+  artifactId?: string | null;
 }): ConfinedAssetBases | null;

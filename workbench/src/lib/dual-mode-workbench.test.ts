@@ -44,11 +44,6 @@ interface DualModeHarness {
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
       };
       modeAfterFilterInSession: {
         route: string;
@@ -58,11 +53,6 @@ interface DualModeHarness {
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
       };
       modeAfterFilterInCanvas: {
         route: string;
@@ -72,11 +62,6 @@ interface DualModeHarness {
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
       };
       modeAfterCreateNew: {
         route: string;
@@ -86,11 +71,6 @@ interface DualModeHarness {
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
       };
       modeDuringEmptyStageAttempt: {
         route: string;
@@ -100,11 +80,6 @@ interface DualModeHarness {
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
       };
       modeDuringPresentation: {
         route: string;
@@ -114,11 +89,6 @@ interface DualModeHarness {
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
       };
       modeAfterLeaveSession: {
         route: string;
@@ -128,42 +98,8 @@ interface DualModeHarness {
         stagePresentation: boolean;
         settingsCategory: string | null;
         settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
-      };
-      modeDuringLedgerPresentation: {
-        route: string;
-        sessionId: string | null;
-        workspaceId: string | null;
-        workspaceFilter: string;
-        stagePresentation: boolean;
-        settingsCategory: string | null;
-        settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
-      };
-      modeAfterExitLedgerPresentation: {
-        route: string;
-        sessionId: string | null;
-        workspaceId: string | null;
-        workspaceFilter: string;
-        stagePresentation: boolean;
-        settingsCategory: string | null;
-        settingsSection: string | null;
-        domainPackHealth: {
-          hasDegradedOrMissingDatasets: boolean;
-          degradedCount: number;
-          missingDatasetCount: number;
-        };
       };
       presentNotificationsDelta: number;
-      ledgerPresentNotificationsDelta: number;
     };
     shortcutChecks: {
       cmd2Route: string;
@@ -179,13 +115,12 @@ interface DualModeHarness {
   renderHeaderAndSessionViews: () => {
     canvasHtml: string;
     sessionBoundBaseHtml: string;
-    sessionBoundWithPackHtml: string;
+    sessionBoundWithPresetsHtml: string;
     sessionUnboundHtml: string;
     sessionCollapsedBoundHtml: string;
     sessionCollapsedAllHtml: string;
     sessionCollapsedAllEnHtml: string;
-    withLedgerExtensionHtml: string;
-    ledgerPresentationHtml: string;
+    stagePresentationHtml: string;
   };
 }
 
@@ -377,15 +312,6 @@ const harnessPromise = (async () => {
           sidebarBridge.openCanvas();
           const modeAfterLeaveSession = sidebarBridge.readWorkbenchMode();
           workbenchPanelCoordinator.exitPresentation();
-
-          // Extension Panel Presentation Mode (#F7) propagates through sidebarBridge so outer dsh sidebar collapses
-          useWorkbench.getState().setRoute('panel-ledger' as any);
-          const notificationsBeforeLedgerPresent = modeNotifications;
-          workbenchPanelCoordinator.enterLedgerPresentation('panel-ledger');
-          const modeDuringLedgerPresentation = sidebarBridge.readWorkbenchMode();
-          const notificationsAfterLedgerPresent = modeNotifications;
-          useWorkbench.getState().enterCanvasMode();
-          const modeAfterExitLedgerPresentation = sidebarBridge.readWorkbenchMode();
           offMode();
 
           // 6. Global keyboard shortcuts Cmd/Ctrl+1 & Cmd/Ctrl+2
@@ -422,7 +348,7 @@ const harnessPromise = (async () => {
             session: primaryOfRoute('session'),
             sessions: primaryOfRoute('sessions'),
             aux: primaryOfRoute('aux'),
-            customPack: primaryOfRoute('custom-ledger'),
+            fallbackUnknown: primaryOfRoute('retired-ledger-route'),
           };
 
           resetWorkbenchStore();
@@ -442,10 +368,7 @@ const harnessPromise = (async () => {
               modeDuringEmptyStageAttempt,
               modeDuringPresentation,
               modeAfterLeaveSession,
-              modeDuringLedgerPresentation,
-              modeAfterExitLedgerPresentation,
               presentNotificationsDelta: notificationsAfterEnterPresent - notificationsBeforePresent,
-              ledgerPresentNotificationsDelta: notificationsAfterLedgerPresent - notificationsBeforeLedgerPresent,
             },
             shortcutChecks: {
               cmd2Route,
@@ -467,6 +390,7 @@ const harnessPromise = (async () => {
         ];
         return withBrowserMock(workspaces, () => {
           clearDomainExtensions();
+          useSessionStageStore.getState().reset();
           rememberCanvasWorkspace('proj-1', 'ws-perf');
 
           const baseState = {
@@ -485,49 +409,57 @@ const harnessPromise = (async () => {
             history: emptyHistory(),
           };
 
-          // 1. Canvas mode (no domain packs)
+          // 1. Canvas mode
           const canvasHtml = withWorkbenchSsrState(
             { ...baseState, route: 'canvas', phytoryWorkspaceId: 'ws-perf' },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
-          // 2. Session mode bound workspace, no domain packs (MIT 通用底座)
+          // 2. Session mode bound workspace, empty report stage
           const sessionBoundBaseHtml = withWorkbenchSsrState(
             { ...baseState, route: 'session', sessionModeWorkspaceId: 'ws-perf', sessionModeSessionId: 'sess-1' },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
-          // 3. Session mode bound workspace + domain pack with reportPresets
-          registerDomainExtension({
-            id: 'metrics-pack',
-            name: '指标分析扩展包',
-            reportPresets: [
-              {
-                id: 'throughput-trend',
-                title: '批次吞吐与失败率趋势',
-                mode: 'sidecar',
-                endpoint: '/api/reports/throughput',
-                description: '展示近 7 日批次吞吐与 P99 延迟趋势',
-                filters: [],
-                readOnly: true,
-              },
-              {
-                id: 'tail-latency',
-                title: '长尾延迟分布',
-                mode: 'sidecar',
-                endpoint: '/api/reports/latency',
-                filters: [],
-                readOnly: true,
-              },
-            ],
-          });
-          const sessionBoundWithPackHtml = withWorkbenchSsrState(
+          // 3. Session mode bound workspace + workspace-local preset reports
+          const presetCards = [
+            {
+              id: 'throughput-trend',
+              kind: 'preset',
+              title: '批次吞吐与失败率趋势',
+              description: '展示近 7 日批次吞吐与 P99 延迟趋势',
+              badge: 'WORKSPACE',
+              source: 'workspace_local',
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              blocks: [{ id: 'b1', kind: 'summary', title: '吞吐摘要', markdown: '正常' }],
+            },
+            {
+              id: 'tail-latency',
+              kind: 'preset',
+              title: '长尾延迟分布',
+              badge: 'WORKSPACE',
+              source: 'workspace_local',
+              status: 'ready',
+              pinned: false,
+              stale: false,
+              blocks: [{ id: 'b2', kind: 'summary', title: '延迟摘要', markdown: 'P99 稳定' }],
+            },
+          ];
+          useSessionStageStore.getState().seedStageState('ws-perf', { loadedOnce: true });
+          useSessionStageStore.getState().seedCards('ws-perf', presetCards as any);
+          const syncStageInitial = () => {
+            const stInit = useSessionStageStore.getInitialState();
+            stInit.byWorkspace = useSessionStageStore.getState().byWorkspace;
+          };
+          syncStageInitial();
+          const sessionBoundWithPresetsHtml = withWorkbenchSsrState(
             { ...baseState, route: 'session', sessionModeWorkspaceId: 'ws-perf', sessionModeSessionId: 'sess-1' },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
           // 4. Session mode All workspaces scope (expanded sidebar)
-          clearDomainExtensions();
           const sessionUnboundHtml = withWorkbenchSsrState(
             { ...baseState, route: 'session', sidebarCollapsed: false, sessionModeWorkspaceId: null, sessionModeSessionId: null },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
@@ -543,45 +475,39 @@ const harnessPromise = (async () => {
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
           const sessionCollapsedAllEnHtml = withWorkbenchSsrState(
-            { ...baseState, locale: 'en', route: 'session', sidebarCollapsed: true, sessionModeWorkspaceId: null, sessionModeSessionId: null },
+            { ...baseState, locale: 'en', route: 'session', sidebarCollapsed: true, sessionModeSessionId: null, sessionModeWorkspaceId: null },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
 
-          // 5. With domain ledger extension (shows 扩展面板)
-          registerDomainExtension({
-            id: 'panel-pack',
-            name: '隔离面板包',
-            ledgerRoutes: [
-              { id: 'panel-ledger', labelZh: '隔离视图', labelEn: 'Isolated View', isolatedPanelUrl: '/panel/index.html' },
-            ],
+          // 5. Stage Presentation Mode renders non-overlapping presentation bar
+          workbenchPanelCoordinator.enterStagePresentation('ws-perf', {
+            reportId: 'throughput-trend',
+            notice: '演示态 · 仅用于结构展示',
           });
-          const withLedgerExtensionHtml = withWorkbenchSsrState(
-            { ...baseState, route: 'session', sessionModeWorkspaceId: 'ws-perf', sessionModeSessionId: 'sess-1' },
-            () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
-          );
-          workbenchPanelCoordinator.enterLedgerPresentation('panel-ledger');
-          const ledgerPresentationHtml = withWorkbenchSsrState(
+          syncStageInitial();
+          const stagePresentationHtml = withWorkbenchSsrState(
             {
               ...baseState,
-              route: 'panel-ledger',
+              route: 'session',
               sessionModeWorkspaceId: 'ws-perf',
               sessionModeSessionId: 'sess-1',
             },
             () => renderToStaticMarkup(React.createElement(WorkbenchApp)),
           );
           workbenchPanelCoordinator.exitPresentation();
+          useSessionStageStore.getState().reset();
+          syncStageInitial();
 
           clearDomainExtensions();
           return {
             canvasHtml,
             sessionBoundBaseHtml,
-            sessionBoundWithPackHtml,
+            sessionBoundWithPresetsHtml,
             sessionUnboundHtml,
             sessionCollapsedBoundHtml,
             sessionCollapsedAllHtml,
             sessionCollapsedAllEnHtml,
-            withLedgerExtensionHtml,
-            ledgerPresentationHtml,
+            stagePresentationHtml,
           };
         });
       }
@@ -626,11 +552,6 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     { id: 'proj-bound', workspaceId: 'ws-perf' },
     { id: 'proj-unbound', workspaceId: null },
   ]);
-  const healthyPacks = {
-    hasDegradedOrMissingDatasets: false,
-    degradedCount: 0,
-    missingDatasetCount: 0,
-  };
   assert.ok(result.bridgeChecks.modeNotifications >= 4);
   assert.deepEqual(result.bridgeChecks.modeAfterOpenSession, {
     route: 'session',
@@ -640,7 +561,6 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     stagePresentation: false,
     settingsCategory: null,
     settingsSection: null,
-    domainPackHealth: healthyPacks,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterFilterInSession, {
     route: 'session',
@@ -650,7 +570,6 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     stagePresentation: false,
     settingsCategory: null,
     settingsSection: null,
-    domainPackHealth: healthyPacks,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterFilterInCanvas, {
     route: 'canvas',
@@ -660,7 +579,6 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     stagePresentation: false,
     settingsCategory: null,
     settingsSection: null,
-    domainPackHealth: healthyPacks,
   });
   assert.deepEqual(result.bridgeChecks.modeAfterCreateNew, {
     route: 'session',
@@ -670,7 +588,6 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     stagePresentation: false,
     settingsCategory: null,
     settingsSection: null,
-    domainPackHealth: healthyPacks,
   });
   assert.equal(result.bridgeChecks.modeDuringEmptyStageAttempt.stagePresentation, false);
   assert.equal(result.bridgeChecks.presentNotificationsDelta, 1);
@@ -682,15 +599,9 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     stagePresentation: true,
     settingsCategory: null,
     settingsSection: null,
-    domainPackHealth: healthyPacks,
   });
   assert.equal(result.bridgeChecks.modeAfterLeaveSession.route, 'canvas');
   assert.equal(result.bridgeChecks.modeAfterLeaveSession.stagePresentation, false);
-  assert.equal(result.bridgeChecks.ledgerPresentNotificationsDelta, 1);
-  assert.equal(result.bridgeChecks.modeDuringLedgerPresentation.route, 'panel-ledger');
-  assert.equal(result.bridgeChecks.modeDuringLedgerPresentation.stagePresentation, true);
-  assert.equal(result.bridgeChecks.modeAfterExitLedgerPresentation.route, 'canvas');
-  assert.equal(result.bridgeChecks.modeAfterExitLedgerPresentation.stagePresentation, false);
 
   assert.equal(result.shortcutChecks.cmd2Route, 'session');
   assert.equal(result.shortcutChecks.cmd2Prevented, true);
@@ -705,40 +616,39 @@ test('dual-mode store actions, cross-mode context sync, sidebarBridge, and Cmd/C
     session: 'session',
     sessions: 'session',
     aux: 'aux',
-    customPack: 'ledger',
+    fallbackUnknown: 'canvas',
   });
 });
 
-test('WorkbenchApp top header segmented switcher, Session Mode identity strip, and zero CopilotKit leakage', async () => {
+test('WorkbenchApp top header segmented switcher, Session Mode identity strip, workspace preset reports, and zero CopilotKit leakage', async () => {
   const harness = await harnessPromise;
   const {
     canvasHtml,
     sessionBoundBaseHtml,
-    sessionBoundWithPackHtml,
+    sessionBoundWithPresetsHtml,
     sessionUnboundHtml,
     sessionCollapsedBoundHtml,
     sessionCollapsedAllHtml,
     sessionCollapsedAllEnHtml,
-    withLedgerExtensionHtml,
-    ledgerPresentationHtml,
+    stagePresentationHtml,
   } = harness.renderHeaderAndSessionViews();
 
   const headerOf = (html: string) => html.match(/<header class="wb-header">([\s\S]*?)<\/header>/)?.[1] ?? '';
 
-  // 1. Canvas mode header: segmented 画布 ⌘1 | 会话 ⌘2, conditional 扩展面板 absent, 设置 present, no user avatar
+  // 1. Canvas mode header: segmented 画布 ⌘1 | 会话 ⌘2, retired 扩展面板 absent, 设置 present, no user avatar
   const canvasHeader = headerOf(canvasHtml);
   assert.match(canvasHeader, /data-workbench-mode-switch=""/);
   assert.match(canvasHeader, /data-workbench-primary-tab="canvas"[^>]*data-workbench-route-tab="canvas"[^>]*><span>画布<\/span><kbd[^>]*>⌘1<\/kbd>/);
   assert.match(canvasHeader, /data-workbench-primary-tab="session"[^>]*data-workbench-route-tab="session"[^>]*><span>会话<\/span><kbd[^>]*>⌘2<\/kbd>/);
   assert.match(canvasHeader, /data-workbench-primary-tab="aux"/);
-  assert.doesNotMatch(canvasHeader, /data-workbench-primary-tab="ledger"/, '扩展面板 must stay hidden when no domain ledger routes exist');
+  assert.doesNotMatch(canvasHeader, /data-workbench-primary-tab="ledger"/);
   assert.match(canvasHeader, /data-header-workspace-chip=""/);
   assert.doesNotMatch(canvasHeader, /avatar|person/i, 'header must not render a far-right user avatar placeholder');
 
-  // 2. Session mode header (sidebar expanded, 0 domain packs): zero duplicate workspace chip, zero static 通用工作台 placeholder, zero duplicate index pill
+  // 2. Session mode header (sidebar expanded): zero duplicate workspace chip, zero static 通用工作台 placeholder, zero duplicate index pill
   const sessionBaseHeader = headerOf(sessionBoundBaseHtml);
   assert.doesNotMatch(sessionBaseHeader, /data-session-header-workspace-chip=""/, 'expanded sidebar owns Workspace Scope; header must not duplicate workspace chip');
-  assert.doesNotMatch(sessionBaseHeader, /data-session-header-pack-pill=""/, '0 domain packs must not render static 通用工作台 placeholder pill');
+  assert.doesNotMatch(sessionBaseHeader, /data-session-header-pack-pill=""/);
   assert.doesNotMatch(sessionBaseHeader, /通用工作台|General Workbench/, 'must not render static General Workbench placeholder in header');
   assert.doesNotMatch(sessionBaseHeader, /data-session-header-index-pill=""/, 'Analysis Index pill belongs solely to WorkspaceReportStage');
   assert.doesNotMatch(sessionBaseHeader, /data-header-workspace-chip=""/, 'Canvas WorkspaceBindingChip must swap out in Session Mode');
@@ -747,17 +657,17 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
   assert.match(sessionBoundBaseHtml, /data-session-chat-pane=""/);
   assert.match(sessionBoundBaseHtml, /data-session-chat-active-id="sess-1"/);
 
-  // 3. Session mode header + stage with domain pack reportPresets (#F6 + ADR-0029 deduplicated chrome)
-  const sessionPackHeader = headerOf(sessionBoundWithPackHtml);
-  assert.doesNotMatch(sessionPackHeader, /data-session-header-workspace-chip=""/, 'expanded sidebar must suppress header workspace chip even with active domain pack');
-  assert.match(sessionPackHeader, /data-session-header-pack-pill=""[^>]*>指标分析扩展包<\/span>/);
-  assert.doesNotMatch(sessionPackHeader, /预设报表|preset reports/i, 'header must not repeat preset report counts');
-  assert.doesNotMatch(sessionPackHeader, /wb-status--on-session/, 'duplicate wb-status--on-session block must be removed');
-  assert.doesNotMatch(sessionBoundWithPackHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from report stage');
-  assert.equal((sessionBoundWithPackHtml.match(/data-report-stage-preset-count="2"/g) ?? []).length, 1, 'exactly one authoritative preset count badge');
-  assert.match(sessionBoundWithPackHtml, /data-report-preset-card="throughput-trend"/);
-  assert.match(sessionBoundWithPackHtml, /批次吞吐与失败率趋势/);
-  assert.match(sessionBoundWithPackHtml, /data-report-preset-card="tail-latency"/);
+  // 3. Session mode header + stage with workspace-local preset reports
+  const sessionPresetsHeader = headerOf(sessionBoundWithPresetsHtml);
+  assert.doesNotMatch(sessionPresetsHeader, /data-session-header-workspace-chip=""/);
+  assert.doesNotMatch(sessionPresetsHeader, /data-session-header-pack-pill=""/);
+  assert.doesNotMatch(sessionPresetsHeader, /预设报表|preset reports/i, 'header must not repeat preset report counts');
+  assert.doesNotMatch(sessionPresetsHeader, /wb-status--on-session/, 'duplicate wb-status--on-session block must be removed');
+  assert.doesNotMatch(sessionBoundWithPresetsHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from report stage');
+  assert.equal((sessionBoundWithPresetsHtml.match(/data-report-stage-preset-count="2"/g) ?? []).length, 1, 'exactly one authoritative preset count badge');
+  assert.match(sessionBoundWithPresetsHtml, /data-report-preset-card="throughput-trend"/);
+  assert.match(sessionBoundWithPresetsHtml, /批次吞吐与失败率趋势/);
+  assert.match(sessionBoundWithPresetsHtml, /data-report-preset-card="tail-latency"/);
 
   // 4. Session mode All workspaces scope: expanded sidebar has no header workspace chip; collapsed sidebar surfaces 全部工作区 / All workspaces chip
   const sessionUnboundHeader = headerOf(sessionUnboundHtml);
@@ -788,28 +698,23 @@ test('WorkbenchApp top header segmented switcher, Session Mode identity strip, a
   assert.match(sessionCollapsedAllEnHtml, /Viewing all workspaces/);
   assert.doesNotMatch(sessionCollapsedAllEnHtml, /No workspace bound for Session Mode/);
 
-  // 5. Conditional 扩展面板 appears only when domain pack registers ledgerRoutes
-  const ledgerHeader = headerOf(withLedgerExtensionHtml);
-  assert.match(ledgerHeader, /data-workbench-primary-tab="ledger"[^>]*>扩展面板<\/button>/);
-
-  // 5b. Extension Panel Presentation Mode renders non-overlapping top strip (#F7)
-  assert.match(ledgerPresentationHtml, /class="wb-shell is-stage-presenting"/);
-  assert.match(ledgerPresentationHtml, /data-ledger-presentation-bar=""/);
-  assert.match(ledgerPresentationHtml, /演示态 · 仅用于结构展示/);
-  assert.match(ledgerPresentationHtml, /data-ledger-presentation-exit=""[^>]*>退出全幅演示 \(Esc\)</);
-  assert.doesNotMatch(ledgerPresentationHtml, /class="wb-presentation-exit"/, 'floating overlay exit button must be replaced by non-overlapping top bar');
+  // 5. Stage Presentation Mode renders non-overlapping top strip
+  assert.match(stagePresentationHtml, /class="wb-shell is-stage-presenting"/);
+  assert.match(stagePresentationHtml, /data-stage-presentation="on"/);
+  assert.match(stagePresentationHtml, /data-stage-presentation-bar=""/);
+  assert.match(stagePresentationHtml, /演示态 · 仅用于结构展示/);
+  assert.match(stagePresentationHtml, /data-stage-presentation-exit=""/);
 
   // 6. Strict zero CopilotKit / A2UI brand leakage across all rendered views
   for (const html of [
     canvasHtml,
     sessionBoundBaseHtml,
-    sessionBoundWithPackHtml,
+    sessionBoundWithPresetsHtml,
     sessionUnboundHtml,
     sessionCollapsedBoundHtml,
     sessionCollapsedAllHtml,
     sessionCollapsedAllEnHtml,
-    withLedgerExtensionHtml,
-    ledgerPresentationHtml,
+    stagePresentationHtml,
   ]) {
     assert.doesNotMatch(html, /CopilotKit|A2UI|OpenUI/i, 'rendered workbench UI must never expose CopilotKit, A2UI, or OpenUI brand strings');
   }

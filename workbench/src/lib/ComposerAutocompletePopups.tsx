@@ -36,7 +36,6 @@ export interface ComposerSlashSkillPopupProps {
   onSelectSkill: (skill: DshSkillOption) => void;
   onToggleGlobal: () => void;
   onRetryLoad: () => void;
-  onOpenDatasetSettings: () => void;
 }
 
 const EN_SLASH_GROUP_LABELS: Record<SlashSkillGroup['id'], string> = {
@@ -71,7 +70,6 @@ export function ComposerSlashSkillPopup({
   onSelectSkill,
   onToggleGlobal,
   onRetryLoad,
-  onOpenDatasetSettings,
 }: ComposerSlashSkillPopupProps) {
   const isEn = locale === 'en';
   const isSession = scope === 'session';
@@ -146,7 +144,6 @@ export function ComposerSlashSkillPopup({
           {groupedSkills.researchActionGroup.items.map((skill, rIdx) => {
             const optionIndex = methodologyCount + rIdx;
             const unready = isSlashSkillUnready(skill);
-            const missingSlots = skill.missingDatasetSlots?.join(isEn ? ', ' : '、') ?? '';
             if (unready) {
               return (
                 <div
@@ -167,30 +164,16 @@ export function ComposerSlashSkillPopup({
                     data-session-slash-option={isSession ? skill.name : undefined}
                     data-slash-role="research-action"
                     data-slash-policy={skill.invocationPolicy ?? 'user-only'}
-                    data-slash-dataset-ready="false"
                     data-skill-unready="true"
-                    title={isEn
-                      ? `Bind dataset in Settings first (missing: ${missingSlots || 'unbound'})`
-                      : `需先在设置页完成数据集绑定（缺失槽位：${missingSlots || '未绑定'}）`}
+                    title={skill.description}
                   >
                     <code>/{skill.name}</code>
                     <span title={skill.description}>
-                      {isEn
-                        ? `Dataset required · bind in Settings${missingSlots ? ` (${missingSlots})` : ''}`
-                        : `未就绪 · 请前往设置页绑定数据集${missingSlots ? `（${missingSlots}）` : ''}`}
+                      {skill.description || (isEn ? 'Unavailable skill' : '当前不可用')}
                     </span>
                     <small className="wb-skill-policy-tag is-unready">
-                      {isEn ? 'Bind dataset' : '需绑定数据'}
+                      {isEn ? 'Unavailable' : '不可用'}
                     </small>
-                  </button>
-                  <button
-                    type="button"
-                    className="wb-slash-bind-btn"
-                    data-slash-open-settings={skill.name}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={onOpenDatasetSettings}
-                  >
-                    {isEn ? 'Bind dataset' : '数据集绑定'}
                   </button>
                 </div>
               );
@@ -207,7 +190,6 @@ export function ComposerSlashSkillPopup({
                 data-session-slash-option={isSession ? skill.name : undefined}
                 data-slash-role="research-action"
                 data-slash-policy={skill.invocationPolicy ?? 'user-only'}
-                data-slash-dataset-ready="true"
                 title={skill.description}
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => onHoverIndex(optionIndex)}

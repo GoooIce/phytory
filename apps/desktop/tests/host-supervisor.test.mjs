@@ -187,10 +187,12 @@ test('DesktopHostSupervisor rejects missing binary, HostFatalError, early exit, 
   assert.deepEqual(hangChild.signals, ['SIGKILL']);
 });
 
-test('DesktopHostSupervisor handles correlated RPC (quitInspection with active tasks, updateSidecarEndpoint, out-of-order, timeouts, fatal crash)', async () => {
+test('DesktopHostSupervisor handles correlated RPC (quitInspection with active tasks, timeouts, and fatal crash)', async () => {
+  let hangNextInspection = false;
   const child = createFakeChildProcess({
     onSend(msg, c) {
       if (msg.type === 'quit-inspection') {
+        if (hangNextInspection) return;
         setTimeout(() => {
           c.emitMessage({
             type: 'quit-inspection',
@@ -201,18 +203,7 @@ test('DesktopHostSupervisor handles correlated RPC (quitInspection with active t
               { id: 'agent-1', kind: 'research_turn', label: 'Literature run', status: 'running' },
             ],
           });
-        }, 15);
-      } else if (msg.type === 'sidecar-endpoint-update') {
-        if (msg.packId === 'hang-pack') return; // intentionally never reply
-        queueMicrotask(() => {
-          c.emitMessage({
-            type: 'sidecar-endpoint-ack',
-            requestId: msg.requestId,
-            packId: msg.packId,
-            baseUrl: msg.baseUrl,
-            ok: true,
-          });
-        });
+        }, 10);
       }
     },
   });
@@ -225,22 +216,20 @@ test('DesktopHostSupervisor handles correlated RPC (quitInspection with active t
   }));
   await supervisor.start();
 
-  // Out-of-order correlation: quitInspection replies after 15ms, sidecar ack replies on microtask
-  const [quitRes, sidecarAck] = await Promise.all([
+  const [quitRes, quitRes2] = await Promise.all([
     supervisor.quitInspection(200),
-    supervisor.updateSidecarEndpoint({ packId: 'smoke-pack', baseUrl: 'http://127.0.0.1:50001', status: 'ready' }, 200),
+    supervisor.quitInspection(200),
   ]);
   assert.equal(quitRes.activeTasks, true);
   assert.equal(quitRes.tasks.length, 1);
   assert.equal(quitRes.tasks[0].id, 'agent-1');
-  assert.equal(sidecarAck.ok, true);
-  assert.equal(sidecarAck.packId, 'smoke-pack');
-  assert.equal(sidecarAck.baseUrl, 'http://127.0.0.1:50001');
+  assert.equal(quitRes2.activeTasks, true);
 
   // RPC timeout cleans up pending request
+  hangNextInspection = true;
   await assert.rejects(
-    () => supervisor.updateSidecarEndpoint({ packId: 'hang-pack', baseUrl: null, status: 'stopped' }, 25),
-    /Host IPC timeout for sidecar-endpoint-update/,
+    () => supervisor.quitInspection(25),
+    /Host IPC timeout for quit-inspection/,
   );
 
   // Post-ready fatal & shutdown-complete events
@@ -260,7 +249,7 @@ test('DesktopHostSupervisor handles correlated RPC (quitInspection with active t
   assert.equal(fatalEvents[0].diagnostic, 'diag-1');
 
   // Unexpected child exit rejects in-flight RPC and emits fatal + exit
-  const pendingRpc = supervisor.updateSidecarEndpoint({ packId: 'hang-pack', baseUrl: null, status: 'stopped' }, 500);
+  const pendingRpc = supervisor.quitInspection(500);
   child.emitExit(137, 'SIGKILL');
   await assert.rejects(() => pendingRpc, /exited \(code=137, signal=SIGKILL\)/);
   assert.equal(fatalEvents.length, 2);

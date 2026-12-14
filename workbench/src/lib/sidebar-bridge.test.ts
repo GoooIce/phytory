@@ -80,7 +80,7 @@ interface SidebarScopeHarness {
     allScopeCanvasId: string | null;
     allScopeCanvasBinding: string | undefined;
   }>;
-  runBridgeExtensionsAndHealthScenario: () => Promise<{
+  runBridgeExtensionsAndSettingsScenario: () => Promise<{
     openedInCanvas: boolean;
     promptInCanvas: { mode?: string; command: string; reason: string; preserveActiveCanvasBinding?: boolean } | null;
     openedInSession: boolean;
@@ -107,33 +107,7 @@ interface SidebarScopeHarness {
       settingsCategory: string | null;
       settingsSection: string | null;
     };
-    initialHealth: {
-      hasDegradedOrMissingDatasets: boolean;
-      degradedCount: number;
-      missingDatasetCount: number;
-    };
-    healthAfterMissingExtensionSlots: {
-      hasDegradedOrMissingDatasets: boolean;
-      degradedCount: number;
-      missingDatasetCount: number;
-    };
-    healthAfterDesktopDegraded: {
-      hasDegradedOrMissingDatasets: boolean;
-      degradedCount: number;
-      missingDatasetCount: number;
-    };
-    healthAfterOptionalBanner: {
-      hasDegradedOrMissingDatasets: boolean;
-      degradedCount: number;
-      missingDatasetCount: number;
-    };
-    healthAfterRecovery: {
-      hasDegradedOrMissingDatasets: boolean;
-      degradedCount: number;
-      missingDatasetCount: number;
-    };
-    healthNotifications: number;
-    modeNotificationsDeltaForHealth: number;
+    domainPackHealthRetired: boolean;
   }>;
   runSidebarWorkspaceInitPreserveBindingScenario: () => Promise<{
     promptPreserveFlag: boolean | undefined;
@@ -507,23 +481,8 @@ const harnessPromise = (async () => {
         }
       }
 
-      export async function runBridgeExtensionsAndHealthScenario() {
+      export async function runBridgeExtensionsAndSettingsScenario() {
         const mock = setupBrowserMock([]);
-        const statusListeners = new Set();
-        let desktopPacksPayload = {
-          ok: true,
-          packs: [],
-          banners: [],
-        };
-        window.phytoryDesktop = {
-          domainPacks: {
-            list: async () => desktopPacksPayload,
-            onStatusChanged: (fn) => {
-              statusListeners.add(fn);
-              return () => statusListeners.delete(fn);
-            },
-          },
-        };
         try {
           clearDomainExtensions();
           resetWorkbenchStore({
@@ -573,9 +532,9 @@ const harnessPromise = (async () => {
           const openedInReadOnly = sidebarBridge.openWorkspaceInitDialog();
           useWorkbench.setState({ readOnly: false });
 
-          // 2. openSettingsSection('desktop-domain-packs') sets aux/packs/desktop-domain-packs
+          // 2. openSettingsSection('desktop-release') sets aux/advanced/desktop-release
           //    and preserves active section after SettingsRoute consumes one-shot settingsFocusSection
-          const openSettingsResult = sidebarBridge.openSettingsSection('desktop-domain-packs');
+          const openSettingsResult = sidebarBridge.openSettingsSection('desktop-release');
           const m1 = sidebarBridge.readWorkbenchMode();
           const modeRightAfterOpenSettings = {
             route: m1.route,
@@ -607,90 +566,10 @@ const harnessPromise = (async () => {
             settingsSection: m4.settingsSection,
           };
 
-          // 3. Domain Pack health summary reacts to missing extension dataset slots & desktop degraded packs
-          let healthNotifications = 0;
-          let modeNotifications = 0;
-          const offHealth = sidebarBridge.subscribeDomainPackHealth(() => { healthNotifications += 1; });
-          const offMode = sidebarBridge.subscribeWorkbenchMode(() => { modeNotifications += 1; });
-          await new Promise((r) => setTimeout(r, 10));
+          const domainPackHealthRetired = !('domainPackHealth' in m4)
+            && !('readDomainPackHealth' in sidebarBridge)
+            && !('subscribeDomainPackHealth' in sidebarBridge);
 
-          const initialHealth = { ...sidebarBridge.readDomainPackHealth() };
-          const modeNotifsBeforeHealth = modeNotifications;
-
-          registerDomainExtension({
-            id: 'demo-pack',
-            name: '示例领域包',
-            requiredDatasetSlots: ['ref-atlas', 'cohort-index'],
-            boundDatasetSlots: ['ref-atlas'],
-            missingDatasetSlots: ['cohort-index'],
-          });
-          const healthAfterMissingExtensionSlots = { ...sidebarBridge.readWorkbenchMode().domainPackHealth };
-
-          desktopPacksPayload = {
-            ok: true,
-            packs: [
-              {
-                packId: 'demo-pack',
-                enabled: true,
-                status: 'data_missing',
-                dataRequirements: [{ id: 'cohort-index', required: true }],
-                bindings: {},
-              },
-              {
-                packId: 'sim-pack',
-                enabled: true,
-                status: 'circuit_open',
-                sidecarStatus: 'degraded',
-              },
-            ],
-            banners: [],
-          };
-          for (const fn of statusListeners) fn();
-          await new Promise((r) => setTimeout(r, 10));
-          const healthAfterDesktopDegraded = { ...sidebarBridge.readDomainPackHealth() };
-
-          desktopPacksPayload = {
-            ok: true,
-            packs: [
-              {
-                packId: 'demo-pack',
-                enabled: true,
-                status: 'data_missing',
-                sidecarStatus: 'degraded',
-                dataRequirements: [{ id: 'cohort-index', required: true }],
-                bindings: {},
-              },
-            ],
-            banners: [
-              { packId: 'opt-pack', code: 'optional_data_mismatch', message: 'mismatch' },
-            ],
-          };
-          for (const fn of statusListeners) fn();
-          await new Promise((r) => setTimeout(r, 10));
-          const healthAfterOptionalBanner = { ...sidebarBridge.readDomainPackHealth() };
-
-          // Recover everything
-          clearDomainExtensions();
-          desktopPacksPayload = {
-            ok: true,
-            packs: [
-              {
-                packId: 'demo-pack',
-                enabled: true,
-                status: 'ready',
-                dataRequirements: [{ id: 'cohort-index', required: true }],
-                bindings: { 'cohort-index': { directoryPath: '/data/cohort' } },
-              },
-            ],
-            banners: [],
-          };
-          for (const fn of statusListeners) fn();
-          await new Promise((r) => setTimeout(r, 10));
-          const healthAfterRecovery = { ...sidebarBridge.readWorkbenchMode().domainPackHealth };
-          const modeNotificationsDeltaForHealth = modeNotifications - modeNotifsBeforeHealth;
-
-          offHealth();
-          offMode();
           clearDomainExtensions();
           resetWorkbenchStore();
 
@@ -705,13 +584,7 @@ const harnessPromise = (async () => {
             modeAfterClearFocusSection,
             modeAfterCategoryChange,
             modeAfterLeaveSettings,
-            initialHealth,
-            healthAfterMissingExtensionSlots,
-            healthAfterDesktopDegraded,
-            healthAfterOptionalBanner,
-            healthAfterRecovery,
-            healthNotifications,
-            modeNotificationsDeltaForHealth,
+            domainPackHealthRetired,
           };
         } finally {
           clearDomainExtensions();
@@ -995,9 +868,9 @@ test('creating a canvas via sidebarBridge under a concrete Workspace Scope inher
   assert.equal(res.allScopeCanvasBinding, undefined);
 });
 
-test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active settings section, and reactive Domain Pack health summary', async () => {
+test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active settings section, and retires Domain Pack health summary', async () => {
   const harness = await harnessPromise;
-  const res = await harness.runBridgeExtensionsAndHealthScenario();
+  const res = await harness.runBridgeExtensionsAndSettingsScenario();
 
   assert.equal(res.openedInCanvas, true);
   assert.equal(res.promptInCanvas?.mode, 'onboarding');
@@ -1010,13 +883,13 @@ test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active
   assert.equal(res.openSettingsResult, true);
   assert.deepEqual(res.modeRightAfterOpenSettings, {
     route: 'aux',
-    settingsCategory: 'packs',
-    settingsSection: 'desktop-domain-packs',
+    settingsCategory: 'advanced',
+    settingsSection: 'desktop-release',
   });
   assert.deepEqual(res.modeAfterClearFocusSection, {
     route: 'aux',
-    settingsCategory: 'packs',
-    settingsSection: 'desktop-domain-packs',
+    settingsCategory: 'advanced',
+    settingsSection: 'desktop-release',
   });
   assert.deepEqual(res.modeAfterCategoryChange, {
     route: 'aux',
@@ -1028,34 +901,7 @@ test('sidebarBridge exposes openWorkspaceInitDialog, openSettingsSection, active
     settingsCategory: null,
     settingsSection: null,
   });
-
-  assert.deepEqual(res.initialHealth, {
-    hasDegradedOrMissingDatasets: false,
-    degradedCount: 0,
-    missingDatasetCount: 0,
-  });
-  assert.deepEqual(res.healthAfterMissingExtensionSlots, {
-    hasDegradedOrMissingDatasets: true,
-    degradedCount: 0,
-    missingDatasetCount: 1,
-  });
-  assert.deepEqual(res.healthAfterDesktopDegraded, {
-    hasDegradedOrMissingDatasets: true,
-    degradedCount: 1,
-    missingDatasetCount: 1,
-  });
-  assert.deepEqual(res.healthAfterOptionalBanner, {
-    hasDegradedOrMissingDatasets: true,
-    degradedCount: 2,
-    missingDatasetCount: 1,
-  });
-  assert.deepEqual(res.healthAfterRecovery, {
-    hasDegradedOrMissingDatasets: false,
-    degradedCount: 0,
-    missingDatasetCount: 0,
-  });
-  assert.ok(res.healthNotifications >= 3);
-  assert.ok(res.modeNotificationsDeltaForHealth >= 3);
+  assert.equal(res.domainPackHealthRetired, true);
 });
 
 test('sidebar WorkspaceInitDialog preserves existing open canvas binding and does not auto-create a canvas (ADR-0025 §1-§2)', async () => {

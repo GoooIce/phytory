@@ -132,7 +132,6 @@ test('Edit menu provides custom undo/redo + quick-search, keeps native clipboard
   for (const menuState of [
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', readOnly: true, hasActiveCanvas: false, canWriteCanvas: false },
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'session', stagePresentation: true },
-    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'ledger', stagePresentation: false },
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'aux' },
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', readOnly: true, tutorialActive: true },
   ]) {
@@ -235,8 +234,8 @@ test('View menu wires Toggle Left Sidebar (Cmd/Ctrl+B), Fit View (no bare F), an
     assert.equal(canvasPresItem.enabled, true);
     assert.equal(canvasPresItem.checked, true);
 
-    // 2. Session & Ledger routes: Fit View disabled; single slot shows Enter/Exit Presentation Mode linked to stagePresentation
-    for (const route of ['session', 'ledger']) {
+    // 2. Session route: Fit View disabled; single slot shows Enter/Exit Presentation Mode linked to stagePresentation
+    for (const route of ['session']) {
       const stageOff = buildDesktopMenuTemplate({
         platform: 'darwin',
         locale,
@@ -351,7 +350,6 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
     'new-canvas',
     'new-session',
     'import-reference-sources',
-    'import-domain-pack',
     'export-canvas',
     'export-canvas-json',
     'export-canvas-html',
@@ -409,7 +407,6 @@ test('distinguishes genuine readOnly snapshots from guided tutorialActive across
   assert.equal(roEnablement.commands['switch-session-mode'], false);
   assert.equal(roEnablement.commands['open-settings'], false);
   assert.equal(roEnablement.commands['import-reference-sources'], false);
-  assert.equal(roEnablement.commands['import-domain-pack'], false);
   assert.equal(roEnablement.commands['switch-canvas-mode'], true);
   assert.equal(roEnablement.commands['open-guided-tutorial'], true);
   assert.equal(roEnablement.commands['export-canvas-json'], true);
@@ -419,7 +416,6 @@ test('distinguishes genuine readOnly snapshots from guided tutorialActive across
   assert.equal(findItemById(roTemplate, 'new-canvas').enabled, false);
   assert.equal(findItemById(roTemplate, 'new-session').enabled, false);
   assert.equal(findItemById(roTemplate, 'import-reference-sources').enabled, false);
-  assert.equal(findItemById(roTemplate, 'import-domain-pack').enabled, false);
   assert.equal(findItemById(roTemplate, 'export-canvas').enabled, true);
   assert.equal(findItemById(roTemplate, 'export-canvas-json').enabled, true);
   assert.equal(findItemById(roTemplate, 'export-canvas-html').enabled, true);
@@ -442,7 +438,6 @@ test('distinguishes genuine readOnly snapshots from guided tutorialActive across
   assert.equal(tutEnablement.commands['new-session'], true);
   assert.equal(tutEnablement.commands['switch-session-mode'], true);
   assert.equal(tutEnablement.commands['open-settings'], true);
-  assert.equal(tutEnablement.commands['import-domain-pack'], true);
   assert.equal(tutEnablement.commands['import-reference-sources'], false);
   assert.equal(tutEnablement.commands['export-canvas-json'], false);
   assert.equal(tutEnablement.commands['export-canvas-html'], false);
@@ -452,7 +447,6 @@ test('distinguishes genuine readOnly snapshots from guided tutorialActive across
   assert.equal(findItemById(tutTemplate, 'new-canvas').enabled, true);
   assert.equal(findItemById(tutTemplate, 'new-session').enabled, true);
   assert.equal(findItemById(tutTemplate, 'import-reference-sources').enabled, false);
-  assert.equal(findItemById(tutTemplate, 'import-domain-pack').enabled, true);
   assert.equal(findItemById(tutTemplate, 'export-canvas').enabled, false);
   assert.equal(findItemById(tutTemplate, 'export-canvas-json').enabled, false);
   assert.equal(findItemById(tutTemplate, 'export-canvas-html').enabled, false);
@@ -493,7 +487,6 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     'new-canvas',
     'new-session',
     'import-reference-sources',
-    'import-domain-pack',
     'export-canvas-json',
     'export-canvas-html',
     'open-settings',
@@ -526,7 +519,6 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     ['command', 'new-canvas'],
     ['command', 'new-session'],
     ['command', 'import-reference-sources'],
-    ['command', 'import-domain-pack'],
     ['command', 'export-canvas-json'],
     ['command', 'export-canvas-html'],
     ['command', 'open-settings'],
@@ -555,7 +547,7 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
   assert.equal(getDesktopMenuCopy('zh').fileMenu, '文件');
 });
 
-test('File menu wires import-reference-sources (Cmd/Ctrl+I), import-domain-pack, and export-canvas submenu across platforms, locales, and route/capability gates (T3)', () => {
+test('File menu wires import-reference-sources (Cmd/Ctrl+I) and export-canvas submenu across platforms, locales, and route/capability gates', () => {
   for (const platform of ['darwin', 'win32', 'linux']) {
     for (const locale of ['zh', 'en']) {
       const writableCanvas = buildDesktopMenuTemplate({
@@ -576,19 +568,14 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I), import-domain-pack,
       assert.deepEqual(
         topIds,
         platform === 'darwin'
-          ? ['new-canvas', 'new-session', 'import-reference-sources', 'import-domain-pack', 'export-canvas', 'close-window']
-          : ['new-canvas', 'new-session', 'import-reference-sources', 'import-domain-pack', 'export-canvas', 'open-settings', 'close-window', 'quit'],
+          ? ['new-canvas', 'new-session', 'import-reference-sources', 'export-canvas', 'close-window']
+          : ['new-canvas', 'new-session', 'import-reference-sources', 'export-canvas', 'open-settings', 'close-window', 'quit'],
       );
 
       const importRef = findItemById(writableCanvas, 'import-reference-sources');
       assert.equal(importRef.label, locale === 'zh' ? '导入引用资料…' : 'Import Reference Sources…');
       assert.equal(importRef.accelerator, 'CommandOrControl+I');
       assert.equal(importRef.enabled, true);
-
-      const importPack = findItemById(writableCanvas, 'import-domain-pack');
-      assert.equal(importPack.label, locale === 'zh' ? '导入领域包 (.phytorypack)…' : 'Import Domain Pack (.phytorypack)…');
-      assert.equal(importPack.accelerator, undefined);
-      assert.equal(importPack.enabled, true);
 
       const exportSub = findItemById(writableCanvas, 'export-canvas');
       assert.equal(exportSub.label, locale === 'zh' ? '导出画布' : 'Export Canvas');
@@ -611,8 +598,8 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I), import-domain-pack,
     }
   }
 
-  // Non-canvas routes with active canvas: import-reference-sources disabled, import-domain-pack & export enabled
-  for (const route of ['session', 'aux', 'ledger']) {
+  // Non-canvas routes with active canvas: import-reference-sources disabled, export enabled
+  for (const route of ['session', 'aux']) {
     const template = buildDesktopMenuTemplate({
       platform: 'darwin',
       locale: 'zh',
@@ -625,7 +612,6 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I), import-domain-pack,
       },
     });
     assert.equal(findItemById(template, 'import-reference-sources').enabled, false, `expected import-reference-sources disabled on ${route}`);
-    assert.equal(findItemById(template, 'import-domain-pack').enabled, true, `expected import-domain-pack enabled on ${route}`);
     assert.equal(findItemById(template, 'export-canvas').enabled, true, `expected export-canvas enabled on ${route}`);
     assert.equal(findItemById(template, 'export-canvas-json').enabled, true, `expected export-canvas-json enabled on ${route}`);
     assert.equal(findItemById(template, 'export-canvas-html').enabled, true, `expected export-canvas-html enabled on ${route}`);
@@ -680,7 +666,6 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I), import-domain-pack,
     },
   });
   assert.equal(findItemById(noCanvasTemplate, 'import-reference-sources').enabled, false);
-  assert.equal(findItemById(noCanvasTemplate, 'import-domain-pack').enabled, true);
   assert.equal(findItemById(noCanvasTemplate, 'export-canvas').enabled, false);
   assert.equal(findItemById(noCanvasTemplate, 'export-canvas-json').enabled, false);
   assert.equal(findItemById(noCanvasTemplate, 'export-canvas-html').enabled, false);

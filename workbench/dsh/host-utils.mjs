@@ -3,7 +3,8 @@
  * for `workbench/dsh/` route and tool modules.
  */
 import { spawn } from 'node:child_process'
-import { extname } from 'node:path'
+import { existsSync } from 'node:fs'
+import { extname, join } from 'node:path'
 import {
   DEFAULT_SYMLINK_POLICY,
   resolveConfinedPath,
@@ -920,6 +921,68 @@ export function inferSkillSource(skillPath) {
   if (normalized.includes('/.dsh/skills/')) return 'project-dsh'
   if (normalized.includes('/.agents/skills/')) return 'project-agents'
   return 'unknown'
+}
+
+/**
+ * Detect workspace signals (currently Git presence) for a given working directory.
+ */
+export function detectGitWorkspaceSignals(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return []
+  const signals = []
+  try {
+    if (existsSync(join(cwd, '.git'))) {
+      signals.push('git')
+    }
+  } catch { /* non-existent or unreadable cwd */ }
+  return signals
+}
+
+/**
+ * Resolve effective workspace CWD from `sessionId` -> `workspaceId` -> `workingDirectory` -> `defaultCwd`.
+ */
+export function resolveWorkspaceCwd(
+  ctx,
+  { sessionId = null, workspaceId = null, defaultCwd = null, fallbackToProcessCwd = false } = {},
+) {
+  if (sessionId) {
+    const sessions = safeService(ctx, 'sessions')
+    if (sessions) {
+      const live = typeof sessions.get === 'function'
+        ? sessions.get(sessionId)
+        : (typeof sessions.sessionOf === 'function' ? sessions.sessionOf(sessionId) : undefined)
+      const candidate = live?.cwd ?? live?.workingDirectory ?? live?.meta?.cwd
+      if (typeof candidate === 'string' && candidate.trim()) {
+        return candidate.trim()
+      }
+      if (typeof sessions.list === 'function') {
+        const listed = sessions.list()
+        if (Array.isArray(listed)) {
+          const match = listed.find((item) => item && item.id === sessionId)
+          const listCwd = match?.cwd ?? match?.workingDirectory ?? match?.meta?.cwd
+          if (typeof listCwd === 'string' && listCwd.trim()) {
+            return listCwd.trim()
+          }
+        }
+      }
+    }
+  }
+  if (workspaceId) {
+    const registry = safeService(ctx, 'workspaceRegistry')
+    if (registry && typeof registry.get === 'function') {
+      const workspace = registry.get(workspaceId)
+      if (typeof workspace?.path === 'string' && workspace.path.trim()) {
+        return workspace.path.trim()
+      }
+    }
+  }
+  const workingDir = safeService(ctx, 'workingDirectory')
+  if (typeof workingDir?.defaultDirectory === 'string' && workingDir.defaultDirectory.trim()) {
+    return workingDir.defaultDirectory.trim()
+  }
+  if (typeof defaultCwd === 'string' && defaultCwd.trim()) {
+    return defaultCwd.trim()
+  }
+  return fallbackToProcessCwd ? process.cwd() : null
 }
 
 export function normalizeMountPrefix(mountPrefix) {

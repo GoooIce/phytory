@@ -13,7 +13,6 @@
 import { useSyncExternalStore } from 'react';
 import {
   BASE_STAGE_ACTIONS,
-  PACK_STAGE_ACTION_NAME_RE,
   containsUnsafeHtmlOrScript,
   validateIsolatedPanelReturnMessage,
   type FocusedEntityRef,
@@ -32,7 +31,6 @@ import {
   type WorkbenchTheme,
 } from './settings.ts';
 import {
-  isLedgerWorkbenchRoute,
   isWorkbenchRoute,
   type WorkbenchRoute,
 } from './ui-slice.ts';
@@ -238,7 +236,7 @@ export interface StagePresentationKeyOptions {
 
 // ── Presentation Mode State Machine ──────────────────────────────────────────
 
-export type PresentationContextKind = 'stage' | 'ledger';
+export type PresentationContextKind = 'stage';
 
 export interface PresentationModeState {
   readonly active: boolean;
@@ -291,9 +289,6 @@ export function isPresentationActiveForContext(
       && state.workspaceKey === stageWorkspaceKey(context.workspaceId ?? null)
     );
   }
-  if (state.kind === 'ledger') {
-    return isLedgerWorkbenchRoute(context.route) && state.route === context.route;
-  }
   return false;
 }
 
@@ -305,10 +300,6 @@ export interface PresentationModeStore {
     workspaceId: string | null,
     reportId: string,
     options?: { notice?: string | null },
-  ) => boolean;
-  enterLedger: (
-    route: string,
-    options?: { panelId?: string | null; notice?: string | null },
   ) => boolean;
   exit: () => boolean;
   reconcileContext: (context: { route: string; workspaceId?: string | null }) => boolean;
@@ -367,27 +358,6 @@ export function createPresentationModeStore(): PresentationModeStore {
         workspaceKey: wsKey,
         route: 'session',
         reportId: cleanReportId,
-        notice: nextNotice,
-      });
-      return true;
-    },
-    enterLedger: (route, options) => {
-      const cleanRoute = typeof route === 'string' ? route.trim() : '';
-      if (!isLedgerWorkbenchRoute(cleanRoute)) return false;
-      const cleanPanelId = typeof options?.panelId === 'string' && options.panelId.trim()
-        ? options.panelId.trim()
-        : cleanRoute;
-      const hasNoticeOption = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'notice'));
-      const sameScope = snapshot.active && snapshot.kind === 'ledger' && snapshot.route === cleanRoute;
-      const nextNotice = hasNoticeOption
-        ? sanitizePresentationNotice(options?.notice)
-        : (sameScope ? snapshot.notice : null);
-      commit({
-        active: true,
-        kind: 'ledger',
-        workspaceKey: null,
-        route: cleanRoute,
-        reportId: cleanPanelId,
         notice: nextNotice,
       });
       return true;
@@ -659,7 +629,7 @@ export function isValidReadOnlyStageAction(
   if (!candidate || typeof candidate !== 'object') return false;
   const action = typeof candidate.action === 'string' ? candidate.action.trim() : '';
   if (!action) return false;
-  if (!ALLOWED_BASE_STAGE_ACTION_SET.has(action) && !PACK_STAGE_ACTION_NAME_RE.test(action)) {
+  if (!ALLOWED_BASE_STAGE_ACTION_SET.has(action)) {
     return false;
   }
   const params = candidate.params ?? {};
@@ -1027,34 +997,19 @@ export interface IsolatedPanelHostAdapter {
   readonly focusStageReport: (workspaceId: string | null, reportId: string | null) => void;
 }
 
-export type IsolatedPanelReturnTarget =
-  | {
-      readonly kind: 'stage';
-      readonly workspaceId: string | null;
-      readonly card: ReportStageCard;
-      readonly panelId?: string;
-      readonly locale?: WorkbenchLocale;
-      readonly sharedFilterDefs?: readonly ReportFilterDef[];
-      readonly refresh?: boolean;
-      readonly onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
-      readonly onExportImage?: (
-        event: IsolatedPanelStageExportImageEvent,
-      ) => IsolatedPanelImageExportResult;
-    }
-  | {
-      readonly kind: 'ledger';
-      readonly route: string;
-      readonly panelId: string;
-      readonly title: string;
-      readonly workspaceId: string | null;
-      readonly locale?: WorkbenchLocale;
-      readonly sharedFilterDefs?: readonly ReportFilterDef[];
-      readonly refresh?: boolean;
-      readonly onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
-      readonly onExportImage?: (
-        event: IsolatedPanelStageExportImageEvent,
-      ) => IsolatedPanelImageExportResult;
-    };
+export interface IsolatedPanelReturnTarget {
+  readonly kind: 'stage';
+  readonly workspaceId: string | null;
+  readonly card: ReportStageCard;
+  readonly panelId?: string;
+  readonly locale?: WorkbenchLocale;
+  readonly sharedFilterDefs?: readonly ReportFilterDef[];
+  readonly refresh?: boolean;
+  readonly onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
+  readonly onExportImage?: (
+    event: IsolatedPanelStageExportImageEvent,
+  ) => IsolatedPanelImageExportResult;
+}
 
 export interface IsolatedPanelCoordinator {
   readonly presentationStore: PresentationModeStore;
@@ -1066,10 +1021,6 @@ export interface IsolatedPanelCoordinator {
   enterStagePresentation: (
     workspaceId: string | null,
     options?: { reportId?: string | null; notice?: string | null },
-  ) => boolean;
-  enterLedgerPresentation: (
-    route: string,
-    options?: { panelId?: string | null; notice?: string | null },
   ) => boolean;
   exitPresentation: () => boolean;
   toggleStagePresentation: (
@@ -1227,11 +1178,6 @@ export function createIsolatedPanelCoordinator(
     });
   };
 
-  const enterLedgerPresentation: IsolatedPanelCoordinator['enterLedgerPresentation'] = (
-    route,
-    options,
-  ) => presentationStore.enterLedger(route, options);
-
   const exitPresentation: IsolatedPanelCoordinator['exitPresentation'] = () => presentationStore.exit();
 
   const toggleStagePresentation: IsolatedPanelCoordinator['toggleStagePresentation'] = (
@@ -1303,9 +1249,7 @@ export function createIsolatedPanelCoordinator(
   ) => {
     const locale = resolveLocale(target.locale);
     const isEn = locale === 'en';
-    const expectedPanelId = target.kind === 'stage'
-      ? (target.panelId?.trim() || target.card.id)
-      : target.panelId.trim();
+    const expectedPanelId = target.panelId?.trim() || target.card.id;
     const noticePanelId = transportRejection?.panelId?.trim() || expectedPanelId;
 
     const rejectWithNotice = (
@@ -1338,14 +1282,14 @@ export function createIsolatedPanelCoordinator(
 
     if (transportRejection) {
       return rejectWithNotice(transportRejection.type, transportRejection.error, {
-        notifyToast: target.kind === 'ledger',
+        notifyToast: false,
       });
     }
 
     const slice = adapter.getStageSlice(target.workspaceId);
     const effectiveSharedFilterDefs = target.sharedFilterDefs ?? resolveEffectiveSharedFilterDefs(slice);
 
-    // Always pass explicit `sharedFilterDefs` (including `[]`) so undeclared keys fail closed across BOTH modes.
+    // Always pass explicit `sharedFilterDefs` (including `[]`) so undeclared keys fail closed.
     const checked = validateIsolatedPanelReturnMessage(rawMessage, {
       expectedPanelId,
       sharedFilterDefs: effectiveSharedFilterDefs,
@@ -1355,7 +1299,7 @@ export function createIsolatedPanelCoordinator(
       const rec = asRecord(rawMessage);
       const rawType = typeof rec?.type === 'string' && rec.type.trim() ? rec.type.trim() : 'unknown';
       return rejectWithNotice(rawType, checked.error, {
-        notifyToast: target.kind === 'ledger',
+        notifyToast: false,
       });
     }
 
@@ -1380,9 +1324,7 @@ export function createIsolatedPanelCoordinator(
         });
       }
 
-      const shouldRefresh = target.kind === 'stage'
-        ? target.refresh !== false
-        : target.refresh === true;
+      const shouldRefresh = target.refresh !== false;
 
       if (shouldRefresh) {
         const afterSlice = adapter.getStageSlice(target.workspaceId);
@@ -1429,18 +1371,12 @@ export function createIsolatedPanelCoordinator(
 
     // 2. phytory:stage-cite — attaches citation chip + draft-only prefill (NEVER auto-submits)
     if (verified.type === 'phytory:stage-cite') {
-      const sourceMeta = target.kind === 'stage'
-        ? target.card
-        : { id: target.panelId, title: target.title, badge: isEn ? 'Extension Panel' : '扩展面板' };
-      adapter.citeReport(target.workspaceId, buildIsolatedPanelCitationChip(sourceMeta, verified));
+      adapter.citeReport(target.workspaceId, buildIsolatedPanelCitationChip(target.card, verified));
       if (verified.draftPrompt) {
         adapter.setComposerPrefillDraft(target.workspaceId, {
           text: verified.draftPrompt,
           panelId: verified.panelId,
         });
-      }
-      if (target.kind === 'ledger') {
-        adapter.enterSessionMode();
       }
       return { handled: true, event: verified };
     }
@@ -1448,17 +1384,10 @@ export function createIsolatedPanelCoordinator(
     // 3. phytory:stage-presentation — unified single Presentation Mode state machine
     if (verified.type === 'phytory:stage-presentation') {
       if (verified.active) {
-        if (target.kind === 'stage') {
-          enterStagePresentation(target.workspaceId, {
-            reportId: target.card.id,
-            notice: verified.notice ?? null,
-          });
-        } else {
-          enterLedgerPresentation(target.route, {
-            panelId: target.panelId,
-            notice: verified.notice ?? null,
-          });
-        }
+        enterStagePresentation(target.workspaceId, {
+          reportId: target.card.id,
+          notice: verified.notice ?? null,
+        });
       } else {
         exitPresentation();
       }
@@ -1477,15 +1406,8 @@ export function createIsolatedPanelCoordinator(
     }
 
     // 5. phytory:stage-send-canvas — protocol-normalized snapshot card + unified canvas handoff
-    const sourceCardMeta = target.kind === 'stage'
-      ? target.card
-      : {
-          id: target.panelId,
-          badge: isEn ? 'Extension Panel' : '扩展面板',
-          source: 'domain_pack' as const,
-        };
     const snapshotCard = buildCardFromIsolatedPanelSendCanvas(
-      sourceCardMeta,
+      target.card,
       verified,
       adapter.getStageSlice(target.workspaceId),
     );
@@ -1495,7 +1417,7 @@ export function createIsolatedPanelCoordinator(
         : `隔离微面板「${verified.panelId}」提交的画布快照未通过只读契约校验，已拦截。`;
       return rejectWithNotice(verified.type, 'Canvas snapshot failed read-only normalization', {
         customMessage: msg,
-        notifyToast: target.kind === 'ledger',
+        notifyToast: false,
       });
     }
 
@@ -1552,7 +1474,6 @@ export function createIsolatedPanelCoordinator(
       });
     },
     enterStagePresentation,
-    enterLedgerPresentation,
     exitPresentation,
     toggleStagePresentation,
     reconcilePresentationContext,

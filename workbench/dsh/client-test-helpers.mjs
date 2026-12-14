@@ -302,13 +302,6 @@ export async function mountSidebarDirect(t, options = {}) {
   const sessionAssociationsList = options.associations ?? []
   const pinnedSessionIds = [...(options.pinnedSessionIds ?? [])]
   const archivedSessionIds = [...(options.archivedSessionIds ?? [])]
-  const domainPackHealth = {
-    hasDegradedOrMissingDatasets: Boolean(options.domainPackHealth?.hasDegradedOrMissingDatasets),
-    degradedCount: options.domainPackHealth?.degradedCount ?? 0,
-    missingDatasetCount: options.domainPackHealth?.missingDatasetCount ?? 0,
-  }
-  const healthListeners = new Set()
-  const notifyHealth = () => { for (const fn of healthListeners) fn() }
   const workbenchMode = {
     route: options.initialMode?.route ?? 'canvas',
     sessionId: options.initialMode?.sessionId ?? null,
@@ -317,7 +310,6 @@ export async function mountSidebarDirect(t, options = {}) {
     stagePresentation: options.initialMode?.stagePresentation ?? false,
     settingsCategory: options.initialMode?.settingsCategory ?? null,
     settingsSection: options.initialMode?.settingsSection ?? null,
-    domainPackHealth,
   }
   const modeListeners = new Set()
   const sidebarCollapsedListeners = new Set()
@@ -388,10 +380,8 @@ export async function mountSidebarDirect(t, options = {}) {
       if (workbenchMode.route === 'session') workbenchMode.workspaceId = normalized || null
       notifyMode()
     },
-    readWorkbenchMode() { return { ...workbenchMode, domainPackHealth: { ...domainPackHealth } } },
+    readWorkbenchMode() { return { ...workbenchMode } },
     subscribeWorkbenchMode(fn) { modeListeners.add(fn); return () => modeListeners.delete(fn) },
-    readDomainPackHealth() { return { ...domainPackHealth } },
-    subscribeDomainPackHealth(fn) { healthListeners.add(fn); return () => healthListeners.delete(fn) },
     readSidebarCollapsed() { return sidebarCollapsedState },
     setSidebarCollapsed(next) {
       const normalized = Boolean(next)
@@ -411,7 +401,7 @@ export async function mountSidebarDirect(t, options = {}) {
       if (options.openSettingsSectionResult === false) return false
       workbenchMode.route = 'aux'
       workbenchMode.settingsSection = section
-      workbenchMode.settingsCategory = category ?? (section === 'desktop-domain-packs' ? 'packs' : 'general')
+      workbenchMode.settingsCategory = category ?? 'general'
       notifyMode()
       return true
     },
@@ -802,16 +792,7 @@ export async function mountSidebarDirect(t, options = {}) {
     setLocale(next) { currentLocale = next; for (const fn of localeListeners) fn(); return mounted.rerender() },
     setWorkspaces(next) { workspaceItems = next; return mounted.rerender() },
     setWorkbenchMode(patch) {
-      if (patch && typeof patch === 'object' && patch.domainPackHealth) {
-        Object.assign(domainPackHealth, patch.domainPackHealth)
-      }
       Object.assign(workbenchMode, patch)
-      notifyMode()
-      return mounted.rerender()
-    },
-    setDomainPackHealth(patch) {
-      Object.assign(domainPackHealth, patch)
-      notifyHealth()
       notifyMode()
       return mounted.rerender()
     },

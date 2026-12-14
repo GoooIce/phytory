@@ -42,11 +42,6 @@ test(
     });
 
     try {
-      // Mount the real verified smoke-fixture-pack archive through DomainPackController
-      const smokePackPath = join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack.phytorypack');
-      const installed = await engine.importDomainPack({ archivePath: smokePackPath, confirmed: true });
-      assert.equal(installed.ok, true, `Failed to import smoke-fixture-pack: ${installed.error}`);
-
       const ready = await engine.boot();
       const supervisor = engine.getHostSupervisor();
       assert.ok(ready.baseUrl.startsWith('http://127.0.0.1:'));
@@ -63,88 +58,24 @@ test(
       const skillsRes = await engine.fetchHost('/thoughtdag/api/skills');
       assert.equal(skillsRes.status, 200);
       const stdSkillsPayload = await skillsRes.json();
-      assert.equal(
-        stdSkillsPayload.skills.some((s) => s.domainPackId === 'smoke-fixture-pack'),
-        false,
-        'standard preset must have zero domain-mode skill residue',
-      );
-
-      // Verify Domain Mode agentPreset registered cleanly with zero-copy skills & dual-tier dataset gating
-      const dmSkillsRes = await engine.fetchHost('/thoughtdag/api/skills?agentPreset=smoke-neutral');
-      assert.equal(dmSkillsRes.status, 200);
-      const dmSkillsPayload = await dmSkillsRes.json();
-      const dmByName = new Map(dmSkillsPayload.skills.map((s) => [s.name, s]));
-      assert.equal(dmByName.get('smoke-check')?.source, 'domain-pack:smoke-fixture-pack');
-      assert.ok(dmByName.get('smoke-check')?.path?.includes('smoke-fixture-pack'));
-      assert.equal(dmByName.get('smoke-check')?.datasetReady, true);
-      assert.equal(dmByName.get('smoke-check')?.modelInvocable, false);
-      assert.equal(dmByName.get('smoke-summary-brief')?.datasetReady, true);
-      assert.equal(dmByName.get('smoke-release-gate')?.invocationPolicy, 'user-only');
-      assert.equal(dmByName.get('smoke-knowledge-audit')?.datasetReady, false);
-      assert.equal(dmByName.get('smoke-knowledge-audit')?.disabled, true);
-      assert.deepEqual(dmByName.get('smoke-knowledge-audit')?.missingDatasetSlots, ['smoke-knowledge']);
-      assert.equal(dmByName.get('smoke-knowledge-audit')?.guidanceRoute, 'settings');
-
-      // Verify user-only invocation guard on domain pack skill
-      const checkGateRes = await engine.fetchHost('/thoughtdag/api/skills/check-invocation', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ targetSkill: 'smoke-release-gate', callerSkill: 'smoke-check', invokedBy: 'skill' }),
-      });
-      assert.equal(checkGateRes.status, 403);
-      const checkGatePayload = await checkGateRes.json();
-      assert.equal(checkGatePayload.code, 'USER_ONLY_SKILL_FORBIDDEN');
-
-      // Verify zero-process static domain capabilities & quick-tasks via canonical /api/workbench/extensions endpoint
-      const domExtRes = await engine.fetchHost('/thoughtdag/api/workbench/extensions');
-      assert.equal(domExtRes.status, 200);
-      const domExtPayload = await domExtRes.json();
-      assert.equal(domExtPayload.extensions.length, 1);
-      assert.equal(domExtPayload.domainModes.length, 1);
-      assert.equal(domExtPayload.domainModes[0].presetId, 'smoke-neutral');
-      assert.equal(domExtPayload.domainModes[0].subdomainCount, 2);
-      assert.equal(domExtPayload.domainModes[0].dynamicSkillCount, 4);
-      assert.equal(domExtPayload.domainModes[0].quickTaskCount, 3);
-      assert.equal(domExtPayload.domainModes[0].readOnlyToolCount, 1);
-
-      const stdDomExtRes = await engine.fetchHost('/thoughtdag/api/workbench/extensions?presetId=standard');
-      assert.equal(stdDomExtRes.status, 200);
-      const stdDomExtPayload = await stdDomExtRes.json();
-      assert.equal(stdDomExtPayload.isDomainMode, false);
-      assert.deepEqual(stdDomExtPayload.quickTasks, []);
+      assert.ok(Array.isArray(stdSkillsPayload.catalog));
+      assert.ok(stdSkillsPayload.catalog.some((s) => s.name === 'forma'));
 
       const canvasesRes = await engine.fetchHost('/api/workbench/canvases');
       assert.equal(canvasesRes.status, 200);
       const wbRes = await engine.fetchHost('/thoughtdag/workbench.mjs');
       assert.equal(wbRes.status, 200);
 
-      // Verify Confined Asset Route serves the installed pack's isolated panel
+      // Verify Confined Workspace Asset Route fails closed on unknown workspace without loopback fallthrough
       const handleProtocol = engine.createProtocolHandler();
-      const panelRes = await handleProtocol(
-        new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html'),
+      const missingAssetRes = await handleProtocol(
+        new Request('phytory-app://app/workspace-assets/missing-ws/media/probe.png'),
       );
-      assert.equal(panelRes.status, 200);
-      await panelRes.body?.cancel?.().catch(() => {});
+      assert.equal(missingAssetRes.status, 404);
+      await missingAssetRes.body?.cancel?.().catch(() => {});
 
-      // Verify frozen control IPC round-trips across all 5 sidecar states
       const quitRes = await engine.inspectActiveTasks();
       assert.equal(quitRes.activeTasks, false);
-      await engine.domainPackController.stopAllSidecars();
-      for (const [status, baseUrl] of [
-        ['starting', null],
-        ['ready', 'http://127.0.0.1:49999'],
-        ['restarting', null],
-        ['degraded', null],
-        ['stopped', null],
-      ]) {
-        const sidecarAck = await supervisor.updateSidecarEndpoint({
-          packId: 'smoke-fixture-pack',
-          baseUrl,
-          status,
-        });
-        assert.equal(sidecarAck.ok, true);
-        assert.equal(sidecarAck.baseUrl, baseUrl);
-      }
 
       await engine.stop();
       assert.equal(engine.getHostSupervisor(), null);

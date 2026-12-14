@@ -1,10 +1,10 @@
 /**
- * Controlled host `dsh` tool `emit_stage_action` (ADR-0016).
+ * Controlled host `dsh` tool `emit_stage_action` (ADR-0016 / ADR-0020 / ADR-0034).
  *
  * Allows the Session Mode assistant to emit strictly read-only, validated
  * Workspace Report Stage actions (`focus_report`, `set_report_filters`,
- * `emit_composed_report`, `pin_report`, or registered `<packId>:<actionName>`
- * domain-pack actions). Never mutates files, databases, work items, or ledgers.
+ * `emit_composed_report`, `pin_report`, `set_shared_filters`, `switch_stage_view`,
+ * `focus_entity`). Never mutates files, databases, work items, or ledgers.
  */
 import {
   BASE_STAGE_ACTIONS,
@@ -12,29 +12,14 @@ import {
   STAGE_ACTION_TOOL_NAME,
   validateStageAction,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
-import {
-  collectInlineDomainStageActions,
-  resolveDomainPackHostRuntime,
-} from './domain-pack-runtime.mjs'
 import { safeService } from './host-utils.mjs'
 
-export function buildStageActionTool({ getRegisteredPackActions } = {}) {
-  const resolveRegisteredPackActions = () => {
-    if (typeof getRegisteredPackActions === 'function') {
-      return getRegisteredPackActions() ?? []
-    }
-    if (Array.isArray(getRegisteredPackActions) || getRegisteredPackActions instanceof Map) {
-      return getRegisteredPackActions
-    }
-    return []
-  }
-
+export function buildStageActionTool() {
   return {
     name: STAGE_ACTION_TOOL_NAME,
     description: [
       'Emit a strictly read-only declarative Workspace Report Stage action (`stage-action/1`)',
-      `for Session Mode. Supports base actions (${BASE_STAGE_ACTIONS.join(', ')}) and`,
-      'registered namespaced `<packId>:<actionName>` domain-pack actions.',
+      `for Session Mode. Supports base actions (${BASE_STAGE_ACTIONS.join(', ')}).`,
       'Only updates read-only stage view state or refreshes read-only reports;',
       'never writes files, databases, work items, or ledgers, and never emits raw HTML/JS.',
     ].join(' '),
@@ -43,11 +28,11 @@ export function buildStageActionTool({ getRegisteredPackActions } = {}) {
       properties: {
         action: {
           type: 'string',
-          description: `Stage action name: one of ${BASE_STAGE_ACTIONS.join(', ')}, or a registered <packId>:<actionName>.`,
+          description: `Stage action name: one of ${BASE_STAGE_ACTIONS.join(', ')}.`,
         },
         reportId: {
           type: 'string',
-          description: 'Target report card ID (for focus_report, set_report_filters, pin_report, or pack actions).',
+          description: 'Target report card ID (for focus_report, set_report_filters, or pin_report).',
         },
         filters: {
           type: 'object',
@@ -129,11 +114,6 @@ export function buildStageActionTool({ getRegisteredPackActions } = {}) {
           description: 'Optional provenance metadata.',
           additionalProperties: true,
         },
-        params: {
-          type: 'object',
-          description: 'Flat typed parameter object for a registered <packId>:<actionName> action.',
-          additionalProperties: true,
-        },
         reason: {
           type: 'string',
           description: 'Optional short explanation of why this read-only stage action was emitted.',
@@ -151,8 +131,7 @@ export function buildStageActionTool({ getRegisteredPackActions } = {}) {
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args) {
-      const registeredPackActions = resolveRegisteredPackActions()
-      const check = validateStageAction(args, { registeredPackActions })
+      const check = validateStageAction(args)
       if (!check.ok) {
         throw new Error(`Invalid stage action: ${check.error}`)
       }
@@ -167,21 +146,12 @@ export function buildStageActionTool({ getRegisteredPackActions } = {}) {
   }
 }
 
-export function registerStageActionTool(ctx, config = {}) {
+export function registerStageActionTool(ctx) {
   const tools = safeService(ctx, 'tools')
   if (!tools || typeof tools.register !== 'function') {
     return () => {}
   }
-  const domainRuntime = resolveDomainPackHostRuntime({
-    domainRuntime: config.domainRuntime,
-    ctx,
-  })
-  const getRegisteredPackActions = typeof config.getRegisteredPackActions === 'function'
-    ? config.getRegisteredPackActions
-    : () => (domainRuntime
-      ? domainRuntime.getStageActions(config.domainExtensions)
-      : collectInlineDomainStageActions(config.domainExtensions))
-  const def = buildStageActionTool({ getRegisteredPackActions })
+  const def = buildStageActionTool()
   const mount = () => {
     const dispose = tools.register(def)
     return () => {

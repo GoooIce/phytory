@@ -30,7 +30,7 @@ export function ModelsSettingsSection({
       data-settings-focused={focused ? 'true' : undefined}
     >
       <h2>模型与推理强度</h2>
-      {snapshot.error ? <div className="wb-index-warning" data-model-error="">{snapshot.error}</div> : null}
+      {snapshot.error ? <div className="wb-index-warning" role="status" data-model-error="">{snapshot.error}</div> : null}
       <label className="wb-settings-field">
         <span>原生对话模型</span>
         <select

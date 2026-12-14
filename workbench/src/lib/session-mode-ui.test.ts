@@ -191,10 +191,10 @@ const harnessPromise = (async () => {
           clearDomainExtensions();
           useSessionStageStore.getState().reset();
 
-          // Scenario 1: Bound workspace WITH domain pack (sidecar preset, isolated-panel preset, extension block, stale pill, pinned card)
+          // Scenario 1: Bound workspace with preset reports, isolated-panel card, extension block, degraded card, stale pill, and pinned card
           registerDomainExtension({
-            id: 'metrics-pack',
-            name: '指标扩展包',
+            id: 'metrics-ext',
+            name: '指标视图扩展',
             composedViewBlocks: [
               {
                 extensionType: 'metrics-pack:kpi-strip',
@@ -208,56 +208,6 @@ const harnessPromise = (async () => {
                 ),
               },
             ],
-            reportPresets: [
-              {
-                id: 'throughput-trend',
-                title: '批次吞吐与失败率趋势',
-                mode: 'sidecar',
-                endpoint: '/api/reports/throughput',
-                description: '展示近 7 日吞吐与失败率',
-                filters: [
-                  {
-                    key: 'window',
-                    label: '时间窗口',
-                    type: 'select',
-                    required: false,
-                    defaultValue: '7d',
-                    options: [
-                      { value: '7d', label: '近 7 天' },
-                      { value: '30d', label: '近 30 天' },
-                    ],
-                  },
-                  { key: 'only_errors', label: '仅看异常', type: 'boolean', required: false, defaultValue: false },
-                  { key: 'min_qps', label: '最小吞吐', type: 'number', required: false, min: 0, max: 10000 },
-                  { key: 'tag', label: '批次标签', type: 'text', required: false, placeholder: '输入标签' },
-                ],
-                readOnly: true,
-              },
-              {
-                id: 'mini-panel-view',
-                title: '拓扑微面板',
-                mode: 'isolated-panel',
-                isolatedPanelUrl: '/domain-packs/metrics-pack/mini.html',
-                filters: [],
-                readOnly: true,
-              },
-            ],
-            stageActions: [
-              {
-                name: 'metrics-pack:highlight_window',
-                packId: 'metrics-pack',
-                actionName: 'highlight_window',
-                description: '高亮异常窗口',
-                targetReportId: 'throughput-trend',
-                parameters: {
-                  type: 'object',
-                  properties: { windowId: { type: 'string' } },
-                  required: ['windowId'],
-                  additionalProperties: false,
-                },
-                readOnly: true,
-              },
-            ],
           });
 
           useSessionStageStore.getState().seedCards('ws-pack', [
@@ -265,9 +215,8 @@ const harnessPromise = (async () => {
               id: 'throughput-trend',
               kind: 'preset',
               title: '批次吞吐与失败率趋势',
-              badge: '预设报表 · metrics-pack',
-              source: 'domain_pack',
-              packId: 'metrics-pack',
+              badge: '预设报表 · WORKSPACE',
+              source: 'workspace_local',
               status: 'ready',
               pinned: true,
               stale: true,
@@ -307,31 +256,23 @@ const harnessPromise = (async () => {
               id: 'degraded-pack-card',
               kind: 'preset',
               title: '实时延迟探针',
-              badge: 'metrics-pack',
-              source: 'domain_pack',
-              packId: 'metrics-pack',
+              badge: 'WORKSPACE',
+              source: 'workspace_local',
               status: 'degraded',
-              statusReason: '领域包 sidecar 已熔断，已降级',
+              statusReason: '数据源暂时不可用，已降级',
               pinned: false,
               stale: false,
             },
             {
-              id: 'dataset-missing-pack-card',
+              id: 'mini-panel-view',
               kind: 'preset',
-              title: '需绑定数据集的预设报表',
-              badge: 'metrics-pack',
-              source: 'domain_pack',
-              packId: 'metrics-pack',
-              status: 'unavailable',
-              statusReason: '需先在设置页完成数据集绑定（缺失槽位：core-kb）',
-              provenance: {
-                mode: 'sidecar',
-                datasetRequirements: ['core-kb'],
-                missingDatasetRequirements: ['core-kb'],
-                guidanceRoute: 'settings',
-              },
+              title: '拓扑微面板',
+              badge: 'WORKSPACE',
+              source: 'workspace_local',
+              status: 'ready',
               pinned: false,
               stale: false,
+              isolatedPanelUrl: '/workspace-assets/ws-pack/panels/mini.html',
             },
           ]);
           useSessionStageStore.getState().applyStageAction('ws-pack', {
@@ -1344,10 +1285,8 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(boundWithPackGridHtml, /data-custom-ext-kpi="true"/);
   assert.match(boundWithPackGridHtml, /metrics-pack:highlight_window/);
   assert.match(boundWithPackGridHtml, /data-report-card-degraded="degraded-pack-card"/);
-  assert.match(boundWithPackGridHtml, /data-report-card-bind-dataset="dataset-missing-pack-card"/);
-  assert.match(boundWithPackGridHtml, /前往设置绑定数据集/);
+  assert.doesNotMatch(boundWithPackGridHtml, /data-report-card-bind-dataset=|data-report-stage-tab="pack:/);
   assert.match(boundWithPackGridHtml, /data-isolated-domain-panel="mini-panel-view"/);
-  assert.match(boundWithPackGridHtml, /data-report-stage-tab="pack:metrics-pack"/);
   // Footer action buttons on cards (never jammed into Band 1)
   assert.match(boundWithPackGridHtml, /data-report-card-focus="throughput-trend"/);
   assert.match(boundWithPackGridHtml, /data-report-card-cite="throughput-trend"/);
@@ -1419,7 +1358,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(chatWithReceiptsAndApprovalHtml, /python3 analyze\.py --readonly/);
 
   // 6. IsolatedDomainPanel rejects cross-origin URLs
-  assert.match(isolatedPanelUnsafeUrlHtml, /无效或非同源的领域扩展面板地址/);
+  assert.match(isolatedPanelUnsafeUrlHtml, /无效或非同源的隔离面板地址/);
 
   // 7. Zero-domain-pack 12-col linked stage, Stage View Switcher, Analysis Index, Shared Filter Bar, KPI band, controlled blocks, extended Flint charts, and compact card overflow
   assert.doesNotMatch(linkedNeutral12ColHtml, /data-session-header-index-pill=""/, 'duplicate header index pill must be removed; stage owns authoritative badge');

@@ -12,10 +12,8 @@
  *   extra mention candidates (used by Canvas for existing canvas nodes)
  * - Unified IME composition guard (`isImeComposing`), Escape `stopPropagation()`, `Tab` guard,
  *   synchronous active-index clamping, and combobox ARIA attribute derivation
- * - Domain Mode (`activeDomainMode` / `activeQuickTasks`), `pendingQuickTaskId` lifecycle,
- *   and draft/quick-task error recovery
+ * - Draft error recovery
  */
-import type { DomainQuickTaskDef } from '../../../packages/workbench-protocols/src/domain-mode-contract.mjs';
 import { isImeComposing, type ImeKeyEventLike } from './a11y.ts';
 import {
   applyMentionSelection,
@@ -36,10 +34,7 @@ import {
   type SlashQueryMatch,
 } from './canvas-slash-skills.ts';
 import type { WorkbenchLocale } from './settings.ts';
-import type { DomainModeSummary } from './domain-extensions.ts';
 import {
-  isBuiltinPresetId,
-  reconcilePendingQuickTask,
   restoreSessionDraftOnError,
 } from './domain-mode-mounting.ts';
 import type {
@@ -163,17 +158,12 @@ export interface ComposerContextInput {
   workspaceId?: string | null;
   sessionId?: string | null;
   activePreset: string;
-  domainModes: readonly DomainModeSummary[];
   /** Changing value/reference (e.g. `useDomainExtensions()`) triggers reactive skills refresh. */
   domainExtensionsVersion?: unknown;
   /** Optional extra mention candidates (e.g. Canvas existing nodes) prepended before workspace files. */
   getExtraMentionItems?: (query: string) => readonly CanvasMentionCandidate[];
   /** Optional mapper for workspace entries (e.g. Canvas flags already-mounted file cards). */
   buildWorkspaceMentions?: (entries: readonly WorkspaceTreeEntry[]) => WorkspaceMentionCandidate[];
-  /** Optional controlled pending quick-task ID (used by Canvas external store). */
-  controlledPendingQuickTaskId?: string | null;
-  /** Optional callback when pending quick-task ID changes (required when controlled). */
-  onPendingQuickTaskIdChange?: (nextId: string | null) => void;
   /** Include base metadata catalog defaults in slash skill grouping (defaults to `true`). */
   includeCatalogDefaults?: boolean;
   /** UI locale for slash skill group labels (`zh` default, `en` English). */
@@ -193,14 +183,10 @@ export interface ComposerEngineState {
   readonly workspaceMentionEntries: readonly WorkspaceTreeEntry[];
   readonly workspaceMentionLoading: boolean;
   readonly knownWorkspacePaths: ReadonlySet<string>;
-  readonly internalPendingQuickTaskId: string | null;
 }
 
 export interface ComposerDerivedView {
   readonly cursorPos: number;
-  readonly activeDomainMode: DomainModeSummary | null;
-  readonly activeQuickTasks: readonly DomainQuickTaskDef[];
-  readonly pendingQuickTaskId: string | null;
   readonly skills: readonly DshSkillOption[];
   readonly workspaceSignals: readonly string[];
   readonly skillsStatus: HostSkillsFetchStatus;
@@ -264,13 +250,7 @@ export interface ComposerTextEditResult {
   readonly nextCursor: number;
 }
 
-export interface ComposerInputChangeResult extends ComposerTextEditResult {
-  readonly nextPendingQuickTaskId: string | null;
-}
-
-export interface ComposerQuickTaskSelectResult extends ComposerTextEditResult {
-  readonly quickTaskId: string;
-}
+export type ComposerInputChangeResult = ComposerTextEditResult;
 
 export interface ComposerEngineOptions {
   initialContext: ComposerContextInput;
@@ -305,16 +285,11 @@ export interface ComposerInteractionEngine {
   selectMentionOption(option: MentionAutocompleteOption): ComposerTextEditResult | null;
   insertTriggerChar(char: '/' | '@', selectionStart?: number): ComposerTextEditResult;
   handleKeyDown(event: ComposerKeyDownEventLike): ComposerKeyDownOutcome;
-  setPendingQuickTaskId(nextId: string | null): void;
-  selectQuickTask(task: DomainQuickTaskDef): ComposerQuickTaskSelectResult;
   validateSlashInvocation(draftTextOverride?: string): string | null;
-  resolveQuickTaskForSubmit(draftTextOverride?: string): string | null;
   recoverAfterError(input: {
     currentDraft: string;
     restoreDraftOnError: string;
-    submittedQuickTaskId: string | null;
-    currentPendingQuickTaskId?: string | null;
-  }): { readonly draft: string; readonly pendingQuickTaskId: string | null };
+  }): { readonly draft: string };
   resetTransientAfterSubmit(): void;
   /**
    * Cancel pending timers and invalidate in-flight async requests without
@@ -326,7 +301,7 @@ export interface ComposerInteractionEngine {
 }
 
 export function isSlashSkillUnready(skill: DshSkillOption | null | undefined): boolean {
-  return Boolean(skill && (skill.datasetReady === false || skill.disabled === true));
+  return Boolean(skill && skill.disabled === true);
 }
 
 function clampCursor(cursorPos: number, textLength: number): number {
@@ -358,17 +333,6 @@ export function deriveComposerView(
   const enabled = context.enabled !== false;
   const workspaceId = normalizeOptionalId(context.workspaceId);
   const cursorPos = clampCursor(state.cursorPos, context.draftText.length);
-
-  const activeDomainMode = context.domainModes.find((mode) => mode.presetId === context.activePreset) ?? null;
-  const activeQuickTasks = activeDomainMode?.quickTasks ?? [];
-  const rawPendingQuickTaskId = context.controlledPendingQuickTaskId !== undefined
-    ? context.controlledPendingQuickTaskId
-    : state.internalPendingQuickTaskId;
-  const pendingQuickTaskId = rawPendingQuickTaskId
-    && !isBuiltinPresetId(context.activePreset)
-    && activeQuickTasks.some((task) => task.id === rawPendingQuickTaskId)
-    ? rawPendingQuickTaskId
-    : null;
 
   const slashMatch = !context.locked && enabled
     ? detectSlashQuery(context.draftText, cursorPos)
@@ -417,9 +381,6 @@ export function deriveComposerView(
 
   return {
     cursorPos,
-    activeDomainMode,
-    activeQuickTasks,
-    pendingQuickTaskId,
     skills: state.skills,
     workspaceSignals: state.workspaceSignals,
     skillsStatus: state.skillsStatus,
@@ -504,7 +465,6 @@ export function createComposerInteractionEngine(
     workspaceMentionEntries: [],
     workspaceMentionLoading: false,
     knownWorkspacePaths: new Set<string>(),
-    internalPendingQuickTaskId: null,
   };
 
   const listeners = new Set<() => void>();
@@ -557,20 +517,6 @@ export function createComposerInteractionEngine(
     const view = deriveComposerView(context, state);
     cachedDerived = { context, state, view };
     return view;
-  }
-
-  function updatePendingQuickTaskId(nextId: string | null): void {
-    const cleanNext = typeof nextId === 'string' && nextId.trim() ? nextId.trim() : null;
-    if (context.controlledPendingQuickTaskId !== undefined) {
-      if (context.controlledPendingQuickTaskId !== cleanNext) {
-        context.onPendingQuickTaskIdChange?.(cleanNext);
-      }
-      return;
-    }
-    if (state.internalPendingQuickTaskId !== cleanNext) {
-      patchState({ internalPendingQuickTaskId: cleanNext });
-      context.onPendingQuickTaskIdChange?.(cleanNext);
-    }
   }
 
   function mergeKnownWorkspacePaths(paths: readonly string[]): void {
@@ -637,18 +583,6 @@ export function createComposerInteractionEngine(
         patchState({ skillsStatus: fallback.status });
       }
       return fallback;
-    }
-  }
-
-  function reconcilePendingQuickTaskOnContext(): void {
-    const rawPending = context.controlledPendingQuickTaskId !== undefined
-      ? context.controlledPendingQuickTaskId
-      : state.internalPendingQuickTaskId;
-    if (!rawPending) return;
-    const activeDomainMode = context.domainModes.find((mode) => mode.presetId === context.activePreset) ?? null;
-    const activeQuickTasks = activeDomainMode?.quickTasks ?? [];
-    if (isBuiltinPresetId(context.activePreset) || !activeQuickTasks.some((item) => item.id === rawPending)) {
-      updatePendingQuickTaskId(null);
     }
   }
 
@@ -770,7 +704,6 @@ export function createComposerInteractionEngine(
 
     const skillName = typeof skillOrName === 'string' ? skillOrName : skillOrName.name;
     const { nextText, nextCursor } = applySlashSkillSelection(context.draftText, view.slashMatch, skillName);
-    updatePendingQuickTaskId(null);
     patchState({
       cursorPos: nextCursor,
       activeSkillIndex: 0,
@@ -833,7 +766,6 @@ export function createComposerInteractionEngine(
           knownWorkspacePaths: new Set<string>(),
         });
       }
-      reconcilePendingQuickTaskOnContext();
       const view = currentView();
       reconcileSkillsEffect(view);
       reconcileMentionSearchEffect(view);
@@ -869,18 +801,6 @@ export function createComposerInteractionEngine(
     handleInputChange(nextText, nextCursor) {
       const clamped = clampCursor(nextCursor, nextText.length);
       const view = currentView();
-      const currentPending = context.controlledPendingQuickTaskId !== undefined
-        ? context.controlledPendingQuickTaskId
-        : state.internalPendingQuickTaskId;
-      const nextPending = reconcilePendingQuickTask(
-        currentPending,
-        nextText,
-        context.activePreset,
-        view.activeQuickTasks,
-      );
-      if (nextPending !== currentPending) {
-        updatePendingQuickTaskId(nextPending);
-      }
       const enabled = context.enabled !== false;
       const nextSlashMatch = !context.locked && enabled
         ? detectSlashQuery(nextText, clamped)
@@ -918,7 +838,6 @@ export function createComposerInteractionEngine(
       return {
         nextText,
         nextCursor: clamped,
-        nextPendingQuickTaskId: nextPending,
       };
     },
 
@@ -1108,56 +1027,15 @@ export function createComposerInteractionEngine(
       return { action: 'none' };
     },
 
-    setPendingQuickTaskId(nextId) {
-      updatePendingQuickTaskId(nextId);
-    },
-
-    selectQuickTask(task) {
-      updatePendingQuickTaskId(task.id);
-      const nextCursor = task.displayPrompt.length;
-      patchState({
-        cursorPos: nextCursor,
-        dismissedSlashStart: null,
-        dismissedMentionStart: null,
-        activeSkillIndex: 0,
-        activeMentionIndex: 0,
-      });
-      return {
-        nextText: task.displayPrompt,
-        nextCursor,
-        quickTaskId: task.id,
-      };
-    },
-
     validateSlashInvocation(draftTextOverride) {
       return slashSkillInvocationError(draftTextOverride ?? context.draftText);
     },
 
-    resolveQuickTaskForSubmit(draftTextOverride) {
-      const view = currentView();
-      return reconcilePendingQuickTask(
-        view.pendingQuickTaskId,
-        (draftTextOverride ?? context.draftText).trim(),
-        context.activePreset,
-        view.activeQuickTasks,
-      );
-    },
-
     recoverAfterError(input) {
-      const view = currentView();
-      const currentPending = input.currentPendingQuickTaskId !== undefined
-        ? input.currentPendingQuickTaskId
-        : view.pendingQuickTaskId;
-      const recovered = restoreSessionDraftOnError({
+      return restoreSessionDraftOnError({
         currentDraft: input.currentDraft,
-        currentPendingQuickTaskId: currentPending,
         submittedText: input.restoreDraftOnError,
-        submittedQuickTaskId: input.submittedQuickTaskId,
       });
-      if (recovered.pendingQuickTaskId && recovered.pendingQuickTaskId !== view.pendingQuickTaskId) {
-        updatePendingQuickTaskId(recovered.pendingQuickTaskId);
-      }
-      return recovered;
     },
 
     resetTransientAfterSubmit() {

@@ -17,19 +17,15 @@ import {
 } from '../../packages/workbench-protocols/src/phytory-skills-catalog.mjs'
 import {
   HostRouteError,
+  detectGitWorkspaceSignals,
   failHostRoute as fail,
   fence,
   inferSkillSource,
   readJsonBody as readHostJsonBody,
+  resolveWorkspaceCwd,
   safeService,
   sendJson as send,
 } from './host-utils.mjs'
-import {
-  detectGitWorkspaceSignals,
-  resolveDomainPackHostRuntime,
-  resolvePackBindingsGetter,
-  resolveWorkspaceCwd,
-} from './domain-pack-runtime.mjs'
 
 export { detectGitWorkspaceSignals as detectWorkspaceSignals }
 
@@ -122,10 +118,10 @@ const readJsonBody = req => readHostJsonBody(req, {
   },
 })
 
-export function checkSkillInvocationPolicy({ targetSkill, callerSkill = null, invokedBy = 'user', domainSkills = [] }) {
+export function checkSkillInvocationPolicy({ targetSkill, callerSkill = null, invokedBy = 'user', extensionSkills = [], domainSkills = [] }) {
   const catalog = buildEffectiveSkillsCatalog({
     workspaceSignals: ['typescript', 'git'],
-    domainSkills,
+    extensionSkills: extensionSkills.length > 0 ? extensionSkills : domainSkills,
     includeHidden: true,
   })
   return assertSkillInvocationAllowed({
@@ -146,58 +142,22 @@ export function createSkillsHandler(ctx, config = {}) {
   const signalDetector = typeof config.detectWorkspaceSignals === 'function'
     ? config.detectWorkspaceSignals
     : detectGitWorkspaceSignals
-  const domainRuntime = resolveDomainPackHostRuntime({
-    domainRuntime: config.domainRuntime,
-    ctx,
-  })
-  const getBindingsForPack = resolvePackBindingsGetter({
-    domainRuntime,
-    ctx,
-    domainPackBindings: config.domainPackBindings,
-    getBindingsForPack: config.getBindingsForPack,
-  })
 
-  const getCustomDomainSkills = typeof config.getDomainSkills === 'function'
-    ? config.getDomainSkills
-    : () => (Array.isArray(config.domainSkills) ? config.domainSkills : [])
+  const getExtensionSkills = typeof config.getExtensionSkills === 'function'
+    ? config.getExtensionSkills
+    : typeof config.getDomainSkills === 'function'
+      ? config.getDomainSkills
+      : () => (Array.isArray(config.extensionSkills)
+          ? config.extensionSkills
+          : (Array.isArray(config.domainSkills) ? config.domainSkills : []))
 
-  const getCheckInvocationDomainSkills = () => {
+  const collectExtensionSkills = () => {
     const seen = new Set()
     const out = []
-    const runtimeAll = domainRuntime ? domainRuntime.getAllRegisteredDomainSkills() : []
-    for (const item of [...getCustomDomainSkills(), ...runtimeAll]) {
+    for (const item of getExtensionSkills() ?? []) {
       if (!item || typeof item.name !== 'string' || seen.has(item.name)) continue
       seen.add(item.name)
       out.push(item)
-    }
-    return out
-  }
-
-  const getScopedDomainSkills = ({ workspaceSignals, effectivePreset }) => {
-    const seen = new Set()
-    const out = []
-    const runtimePresetSkills = domainRuntime
-      ? domainRuntime.getDomainSkillIndexForPreset(effectivePreset, {
-          workspaceSignals,
-          getBindingsForPack,
-          includeUnreadyDatasets: true,
-        })
-      : []
-    const runtimeGlobalSkills = domainRuntime
-      ? domainRuntime.getGlobalNonDomainModeSkills({
-          workspaceSignals,
-          getBindingsForPack,
-          includeUnreadyDatasets: true,
-        })
-      : []
-    for (const raw of [...getCustomDomainSkills(), ...runtimeGlobalSkills, ...runtimePresetSkills]) {
-      if (!raw || typeof raw.name !== 'string' || seen.has(raw.name)) continue
-      seen.add(raw.name)
-      out.push({
-        ...raw,
-        domainPackId: raw.domainPackId ?? raw.packId,
-        disabled: raw.datasetReady === false ? true : raw.disabled,
-      })
     }
     return out
   }
@@ -218,7 +178,7 @@ export function createSkillsHandler(ctx, config = {}) {
           targetSkill: body.targetSkill,
           callerSkill: body.callerSkill ?? null,
           invokedBy: body.invokedBy ?? 'skill',
-          domainSkills: getCheckInvocationDomainSkills(),
+          extensionSkills: collectExtensionSkills(),
         })
         return send(res, result.allowed ? 200 : 403, result)
       }
@@ -247,10 +207,11 @@ export function createSkillsHandler(ctx, config = {}) {
         fallbackToProcessCwd: true,
       })
       const workspaceSignals = signalDetector(cwd)
-      const effectivePreset = resolveEffectivePreset(ctx, { sessionId, agentPreset })
-      const domainSkills = getScopedDomainSkills({ workspaceSignals, effectivePreset })
-      const domainSkillByName = new Map(domainSkills.map(item => [item.name, item]))
-      const catalog = buildEffectiveSkillsCatalog({ workspaceSignals, domainSkills })
+      const _effectivePreset = resolveEffectivePreset(ctx, { sessionId, agentPreset })
+      void _effectivePreset
+      const extensionSkills = collectExtensionSkills()
+      const extensionSkillByName = new Map(extensionSkills.map(item => [item.name, item]))
+      const catalog = buildEffectiveSkillsCatalog({ workspaceSignals, extensionSkills })
       const catalogByName = new Map(catalog.map(item => [item.name, item]))
 
       const entries = await listSkillsForContext(ctx, config, { cwd, sessionId, agentPreset })
@@ -262,7 +223,7 @@ export function createSkillsHandler(ctx, config = {}) {
         const name = skill.name.trim()
         const baseMeta = getPhytorySkillMetadata(name)
         const visibleMeta = catalogByName.get(name)
-        const domainMeta = domainSkillByName.get(name)
+        const extMeta = extensionSkillByName.get(name)
         // If this skill is in the Phytory metadata catalog with unmet workspace signals or hiddenFromMenu, omit it
         if (baseMeta && !visibleMeta) continue
 
@@ -274,18 +235,16 @@ export function createSkillsHandler(ctx, config = {}) {
         const source = typeof skill.source === 'string' && skill.source
           ? skill.source
           : inferSkillSource(path)
-        const isDynamicDomainSkill = domainMeta?.skillMounting === 'dynamic'
+        const isDynamicSkill = extMeta?.skillMounting === 'dynamic' || skill.skillMounting === 'dynamic'
         const modelInvocable = baseMeta
           ? visibleMeta.invocationPolicy === 'composable'
-          : isDynamicDomainSkill
+          : isDynamicSkill
             ? false
-            : domainMeta?.datasetReady === false
-              ? false
-              : typeof skill.invocation?.modelInvocable === 'boolean'
-                ? skill.invocation.modelInvocable
-                : typeof skill.modelInvocable === 'boolean'
-                  ? skill.modelInvocable
-                  : (visibleMeta ? visibleMeta.invocationPolicy === 'composable' : true)
+            : typeof skill.invocation?.modelInvocable === 'boolean'
+              ? skill.invocation.modelInvocable
+              : typeof skill.modelInvocable === 'boolean'
+                ? skill.modelInvocable
+                : (visibleMeta ? visibleMeta.invocationPolicy === 'composable' : true)
         const invocationPolicy = visibleMeta?.invocationPolicy
           ?? (modelInvocable ? 'composable' : 'user-only')
 
@@ -304,55 +263,14 @@ export function createSkillsHandler(ctx, config = {}) {
             category: visibleMeta.category,
             titleZh: visibleMeta.titleZh,
             ...(visibleMeta.workItemTargetKind ? { workItemTargetKind: visibleMeta.workItemTargetKind } : {}),
-            ...(visibleMeta.domainPackId ? { domainPackId: visibleMeta.domainPackId } : {}),
             ...(visibleMeta.presetId ? { presetId: visibleMeta.presetId } : {}),
             ...(visibleMeta.skillMounting ? { skillMounting: visibleMeta.skillMounting } : {}),
             ...(visibleMeta.group ? { group: visibleMeta.group } : {}),
             ...(visibleMeta.groupLabel ? { groupLabel: visibleMeta.groupLabel } : {}),
             ...(visibleMeta.routeSummary ? { routeSummary: visibleMeta.routeSummary } : {}),
-            ...(Array.isArray(visibleMeta.requiredDatasetSlots) && visibleMeta.requiredDatasetSlots.length > 0
-              ? { requiredDatasetSlots: [...visibleMeta.requiredDatasetSlots] }
-              : {}),
-            ...(typeof visibleMeta.datasetReady === 'boolean' ? { datasetReady: visibleMeta.datasetReady } : {}),
-            ...(visibleMeta.datasetReady === false ? { disabled: true } : {}),
-            ...(Array.isArray(visibleMeta.missingDatasetSlots) && visibleMeta.missingDatasetSlots.length > 0
-              ? { missingDatasetSlots: [...visibleMeta.missingDatasetSlots] }
-              : {}),
-            ...(visibleMeta.guidanceRoute ? { guidanceRoute: visibleMeta.guidanceRoute } : {}),
           } : {
             invocationPolicy,
           }),
-        })
-      }
-
-      // Dual-tier user-side visibility: dataset-unready domain skills are hidden on the
-      // model/SkillProvider side, yet remain visible (disabled with settings guidance) in `/`.
-      for (const domainSkill of domainSkills) {
-        if (seenDiscoveredNames.has(domainSkill.name)) continue
-        if (domainSkill.datasetReady !== false) continue
-        const visibleMeta = catalogByName.get(domainSkill.name)
-        if (!visibleMeta) continue
-        seenDiscoveredNames.add(domainSkill.name)
-        discovered.push({
-          name: domainSkill.name,
-          description: visibleMeta.description,
-          source: `domain-pack:${visibleMeta.domainPackId || domainSkill.packId || 'unknown'}`,
-          modelInvocable: false,
-          role: visibleMeta.role,
-          invocationPolicy: visibleMeta.invocationPolicy,
-          category: visibleMeta.category,
-          titleZh: visibleMeta.titleZh,
-          ...(visibleMeta.domainPackId ? { domainPackId: visibleMeta.domainPackId } : {}),
-          ...(visibleMeta.presetId ? { presetId: visibleMeta.presetId } : {}),
-          ...(visibleMeta.skillMounting ? { skillMounting: visibleMeta.skillMounting } : {}),
-          ...(visibleMeta.group ? { group: visibleMeta.group } : {}),
-          ...(visibleMeta.groupLabel ? { groupLabel: visibleMeta.groupLabel } : {}),
-          ...(visibleMeta.routeSummary ? { routeSummary: visibleMeta.routeSummary } : {}),
-          requiredDatasetSlots: [...(visibleMeta.requiredDatasetSlots ?? [])],
-          datasetReady: false,
-          disabled: true,
-          missingDatasetSlots: [...(visibleMeta.missingDatasetSlots ?? [])],
-          guidanceRoute: visibleMeta.guidanceRoute ?? 'settings',
         })
       }
 

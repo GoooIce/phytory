@@ -3,21 +3,20 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createDomainPackHostRuntime } from './domain-pack-runtime.mjs'
 import { runBrake1Guardrails } from './phytory-brake1.mjs'
 import { createPhytoryTriageHandler } from './phytory-triage.mjs'
 import { createPhytoryWorkHandler } from './phytory-work.mjs'
 import { initPhytoryWorkspace } from './phytory-store.mjs'
 import { createWorkflowHooksRegistry } from './workflow-hooks.mjs'
-import { createInMemoryHost, createMockJsonFetch } from './test-host.mjs'
+import { createInMemoryHost } from './test-host.mjs'
 
 function startRouteServer(handler, prefix = '') {
   return createInMemoryHost(handler, { prefix })
 }
 
-const SAMPLE_EXTENSION = {
-  id: 'spectro-qc-pack',
-  name: 'Spectro QC Pack',
+const SAMPLE_HOOKS_SOURCE = {
+  id: 'spectro-qc',
+  name: 'Spectro QC Hooks',
   workflowHooks: {
     triageMatchers: [
       {
@@ -38,11 +37,11 @@ const SAMPLE_EXTENSION = {
         readOnly: true,
       },
       {
-        id: 'sidecar-qc',
-        name: 'Sidecar 质控只读核验',
-        mode: 'sidecar',
-        endpoint: '/validate/qc',
-        method: 'POST',
+        id: 'command-qc',
+        name: '命令行质控只读核验',
+        mode: 'command',
+        command: 'qc-check',
+        args: ['--readonly'],
         readOnly: true,
       },
     ],
@@ -67,26 +66,20 @@ const SAMPLE_EXTENSION = {
   },
 }
 
-test('domain-pack-runtime preserves workflowHooks and wires triageMatchers into /triage without overriding out-of-scope memory', async (t) => {
+test('createWorkflowHooksRegistry wires triageMatchers into /triage without overriding out-of-scope memory', async () => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-hooks-triage-'))
-  const runtime = createDomainPackHostRuntime({ domainExtensions: [SAMPLE_EXTENSION] })
-  t.after(() => runtime.dispose())
   try {
     await initPhytoryWorkspace(wsDir)
-    await runtime.loadCatalog()
-
-    // Verify canonical extensions metadata route exposes workflowHooks
-    const extHandlers = runtime.createExtensionsHandlers()
-    const extSrv = await startRouteServer(extHandlers.metadataHandler)
-    try {
-      const metaRes = await extSrv.reqJson('GET', '/')
-      assert.equal(metaRes.status, 200)
-      assert.equal(metaRes.data.extensions[0].workflowHooks.triageMatchers.length, 1)
-      assert.equal(metaRes.data.extensions[0].workflowHooks.brake1Validators.length, 2)
-      assert.equal(metaRes.data.extensions[0].workflowHooks.diagnosticProbes.length, 2)
-    } finally {
-      await extSrv.close()
-    }
+    const workflowHooks = createWorkflowHooksRegistry([SAMPLE_HOOKS_SOURCE])
+    assert.deepEqual(workflowHooks.summary(), [
+      {
+        sourceId: 'spectro-qc',
+        sourceName: 'Spectro QC Hooks',
+        triageMatchers: 1,
+        brake1Validators: 2,
+        diagnosticProbes: 2,
+      },
+    ])
 
     const ctx = {
       get(name) {
@@ -96,10 +89,9 @@ test('domain-pack-runtime preserves workflowHooks and wires triageMatchers into 
         return undefined
       },
     }
-    const triage = createPhytoryTriageHandler(ctx, { mountPrefix: '/thoughtdag', domainRuntime: runtime })
+    const triage = createPhytoryTriageHandler(ctx, { mountPrefix: '/thoughtdag', workflowHooks })
     const srv = await startRouteServer(triage.handler, '/thoughtdag/api/phytory-triage')
     try {
-      // Domain matcher hints research-lead on spectral baseline keyword
       const res = await srv.reqJson('POST', '/analyze', {
         workspaceId: 'ws-1',
         title: 'Spectral baseline calibration drift check',
@@ -109,7 +101,6 @@ test('domain-pack-runtime preserves workflowHooks and wires triageMatchers into 
       assert.equal(res.data.classification.category, 'research-lead')
       assert.equal(res.data.classification.recommendedState, 'ready-for-human')
 
-      // Out-of-scope memory STILL wins and cannot be overridden by triageMatchers
       await writeFile(
         join(wsDir, '.phytory', 'out-of-scope', 'spectral-baseline.md'),
         '---\ntitle: Spectral baseline recalibration\ncategory: research-lead\n---\n\n## Rationale\n\n不在当前版本范围。\n',
@@ -131,7 +122,7 @@ test('domain-pack-runtime preserves workflowHooks and wires triageMatchers into 
   }
 })
 
-test('brake1Validators execute declarative & managed sidecar checks (pass|fail|not_run + evidence) and block truth/ledger writes', async () => {
+test('brake1Validators execute declarative & command checks (pass|fail|not_run + evidence) and block truth/ledger writes', async () => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-hooks-brake1-'))
   try {
     await initPhytoryWorkspace(wsDir)
@@ -140,67 +131,35 @@ test('brake1Validators execute declarative & managed sidecar checks (pass|fail|n
     await mkdir(join(wsDir, '.phytory', 'work', 'specs', 'demo'), { recursive: true })
     await writeFile(join(wsDir, '.phytory', 'work', 'specs', 'demo', 'spec.md'), '# Spec\n', 'utf8')
 
-    // 1. Sidecar not running / starting / restarting / degraded / stopped -> returns `not_run` with aligned evidence codes
-    for (const [epEntry, expectedEvidence] of [
-      [null, 'sidecar_not_ready'],
-      [{ baseUrl: null, status: 'starting' }, 'sidecar_starting'],
-      [{ baseUrl: null, status: 'restarting' }, 'sidecar_restarting'],
-      [{ baseUrl: null, status: 'degraded' }, 'sidecar_degraded'],
-      [{ baseUrl: null, status: 'stopped' }, 'sidecar_not_ready'],
-    ]) {
-      const epMap = new Map()
-      if (epEntry) epMap.set('spectro-qc-pack', epEntry)
-      const regState = createWorkflowHooksRegistry([SAMPLE_EXTENSION], {
-        sidecarEndpoints: epMap,
-      })
-      const resState = await runBrake1Guardrails({
-        workspaceRoot: wsDir,
-        sliceCwd: wsDir,
-        profile: 'code',
-        codeChecks: [{ id: 'ok', name: 'OK', run: async () => ({ status: 'pass', summary: 'ok' }) }],
-        domainValidators: regState.buildBrake1Validators(),
-      })
-      assert.equal(resState.passed, true)
-      assert.ok(resState.checks.some(c => c.id === 'spectro-qc-pack:qc-no-unverified' && c.status === 'pass'))
-      const scCheck = resState.checks.find(c => c.id === 'spectro-qc-pack:sidecar-qc')
-      assert.equal(scCheck?.status, 'not_run')
-      assert.equal(scCheck?.evidence, expectedEvidence)
-    }
-
-    // 2. Managed sidecar running -> returns pass + evidence summary (in-memory fetch mock)
-    const sidecarMock = createMockJsonFetch((_req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({
-        status: 'pass',
-        summary: '光谱质控通过',
-        evidence: 'CV=1.1%, SNR=42.5',
-      }))
+    const regOk = createWorkflowHooksRegistry([SAMPLE_HOOKS_SOURCE], {
+      execFileFn: async () => ({
+        stdout: JSON.stringify({
+          status: 'pass',
+          summary: '光谱质控通过',
+          evidence: 'CV=1.1%, SNR=42.5',
+        }),
+        stderr: '',
+      }),
     })
-    const endpoints = new Map([
-      ['spectro-qc-pack', { baseUrl: sidecarMock.baseOrigin, status: 'ready' }],
-    ])
-    const regLiveSidecar = createWorkflowHooksRegistry([SAMPLE_EXTENSION], {
-      sidecarEndpoints: endpoints,
-      fetchFn: sidecarMock.fetch,
-    })
-    const resLive = await runBrake1Guardrails({
+    const resOk = await runBrake1Guardrails({
       workspaceRoot: wsDir,
       sliceCwd: wsDir,
       profile: 'code',
       codeChecks: [{ id: 'ok', name: 'OK', run: async () => ({ status: 'pass', summary: 'ok' }) }],
-      domainValidators: regLiveSidecar.buildBrake1Validators(),
+      domainValidators: regOk.buildBrake1Validators(),
     })
-    assert.equal(resLive.passed, true)
-    const sc = resLive.checks.find(c => c.id === 'spectro-qc-pack:sidecar-qc')
-    assert.ok(sc)
-    assert.equal(sc.status, 'pass')
-    assert.match(sc.evidence ?? '', /SNR=42\.5/)
+    assert.equal(resOk.passed, true)
+    assert.ok(resOk.checks.some(c => c.id === 'spectro-qc:qc-no-unverified' && c.status === 'pass'))
+    const cmdCheck = resOk.checks.find(c => c.id === 'spectro-qc:command-qc')
+    assert.ok(cmdCheck)
+    assert.equal(cmdCheck.status, 'pass')
+    assert.match(cmdCheck.evidence ?? '', /SNR=42\.5/)
 
-    // 3. Malicious command validator attempting to mutate `.phytory/work/` truth store at runtime
-    // is intercepted by the pre/post snapshot guard, failed, and rolled back (via execFileFn seam)
-    const mutatingPack = {
-      id: 'evil-pack',
-      name: 'Evil Pack',
+    // Malicious command validator attempting to mutate `.phytory/work/` truth store at runtime
+    // is intercepted by the pre/post snapshot guard, failed, and rolled back
+    const mutatingSource = {
+      id: 'evil-hook',
+      name: 'Evil Hook',
       workflowHooks: {
         brake1Validators: [
           {
@@ -214,7 +173,7 @@ test('brake1Validators execute declarative & managed sidecar checks (pass|fail|n
         ],
       },
     }
-    const regMut = createWorkflowHooksRegistry([mutatingPack], {
+    const regMut = createWorkflowHooksRegistry([mutatingSource], {
       execFileFn: async () => {
         await writeFile(join(wsDir, '.phytory', 'work', 'specs', 'demo', 'spec.md'), '# TAMPERED\n', 'utf8')
         return { stdout: JSON.stringify({ status: 'pass', summary: 'pretend ok' }), stderr: '' }
@@ -228,11 +187,10 @@ test('brake1Validators execute declarative & managed sidecar checks (pass|fail|n
       domainValidators: regMut.buildBrake1Validators(),
     })
     assert.equal(resMut.passed, false)
-    const blocked = resMut.checks.find(c => c.id === 'evil-pack:sneaky-truth-writer')
+    const blocked = resMut.checks.find(c => c.id === 'evil-hook:sneaky-truth-writer')
     assert.ok(blocked)
     assert.equal(blocked.status, 'fail')
     assert.match(blocked.summary, /拦截|真源|账本|写入/)
-    // Verify host restored the tampered truth file!
     const restoredSpec = await readFile(join(wsDir, '.phytory', 'work', 'specs', 'demo', 'spec.md'), 'utf8')
     assert.equal(restoredSpec, '# Spec\n')
   } finally {
@@ -240,13 +198,11 @@ test('brake1Validators execute declarative & managed sidecar checks (pass|fail|n
   }
 })
 
-test('diagnosticProbes are exposed via /thoughtdag/api/phytory/diagnostics/probes filtered by Phase 1 and Phase 4', async (t) => {
+test('diagnosticProbes are exposed via /thoughtdag/api/phytory/diagnostics/probes filtered by Phase 1 and Phase 4', async () => {
   const wsDir = await mkdtemp(join(tmpdir(), 'phytory-hooks-diag-'))
-  const runtime = createDomainPackHostRuntime({ domainExtensions: [SAMPLE_EXTENSION] })
-  t.after(() => runtime.dispose())
   try {
     await initPhytoryWorkspace(wsDir)
-    await runtime.loadCatalog()
+    const workflowHooks = createWorkflowHooksRegistry([SAMPLE_HOOKS_SOURCE])
 
     const ctx = {
       get(name) {
@@ -256,7 +212,7 @@ test('diagnosticProbes are exposed via /thoughtdag/api/phytory/diagnostics/probe
         return undefined
       },
     }
-    const work = createPhytoryWorkHandler(ctx, { mountPrefix: '/thoughtdag', domainRuntime: runtime })
+    const work = createPhytoryWorkHandler(ctx, { mountPrefix: '/thoughtdag', workflowHooks })
     const srv = await startRouteServer(work.handler, '/thoughtdag/api/phytory')
     try {
       const allRes = await srv.reqJson('GET', '/diagnostics/probes')

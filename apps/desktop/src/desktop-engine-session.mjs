@@ -5,19 +5,18 @@
  *   1. Isolated ADR-0039 directory preparation
  *   2. Forward-only schemaVersion downgrade guard (`inspectDataCompatibility`)
  *   3. Pre-migration atomic snapshot (`maybeCreatePreMigrationSnapshot`)
- *   4. Domain pack boot prechecks & overlay contribution (`prepareForBoot`, honoring safeMode)
- *   5. Fail-closed OS CredentialVault initialization
- *   6. Managed Python runtime resolution
- *   7. `@deepseek-ai/dsh` runtime discovery
- *   8. Dynamic desktop runtime overlay configuration
- *   9. Host supervisor startup, loopback session authentication, and non-blocking sidecar launch
+ *   4. Fail-closed OS CredentialVault initialization
+ *   5. Managed Python & Forma CLI runtime resolution
+ *   6. `@deepseek-ai/dsh` runtime discovery
+ *   7. Dynamic desktop runtime overlay configuration
+ *   8. Host supervisor startup and loopback session authentication
  *
- * Also manages reverse teardown (`stopAllSidecars` -> `hostSupervisor.stop`), engine restart,
+ * Also manages clean teardown (`hostSupervisor.stop`), engine restart,
  * secret-redacted recovery context capture, active-task inspection, dynamic workspace root lookup,
  * and `createDesktopProtocolHandler` wiring.
  */
 import { existsSync } from 'node:fs';
-import { lstat, mkdir } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +29,6 @@ import {
   toSafeCredentialInfo,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { CredentialVault, CredentialVaultUnavailableError } from './credential-vault.mjs';
-import { createDomainPackController } from './domain-packs/controller.mjs';
 import { resolveManagedFormaRuntime } from './forma-runtime.mjs';
 import { DesktopHostSupervisor, locateDshNodeModules } from './host-supervisor.mjs';
 import { resolveDesktopPaths } from './paths.mjs';
@@ -173,7 +171,6 @@ export function createDesktopEngineSession({
 
   cryptoAdapter = null,
   envFallback = null,
-  domainPackController: providedDomainPackController = null,
   hostSupervisorFactory = null,
   createHostSupervisor = null,
   createCredentialVault = (opts) => new CredentialVault(opts),
@@ -187,7 +184,6 @@ export function createDesktopEngineSession({
   quarantineAndRestoreFn = quarantineAndRestore,
   fetchFn = globalThis.fetch,
 
-  onDomainPacksStatusChanged = null,
   onStateChanged = null,
 } = {}) {
   const packaged = Boolean(isPackaged);
@@ -231,21 +227,10 @@ export function createDesktopEngineSession({
 
   const makeHostSupervisor =
     hostSupervisorFactory ?? createHostSupervisor ?? ((opts) => new DesktopHostSupervisor(opts));
-  const domainPackController = providedDomainPackController ?? createDomainPackController({ dirs });
 
   const stateListeners = new Set();
   if (typeof onStateChanged === 'function') {
     stateListeners.add(onStateChanged);
-  }
-
-  const domainPackUnsubscribers = [];
-  if (typeof onDomainPacksStatusChanged === 'function' && typeof domainPackController?.onStatusChanged === 'function') {
-    const unsub = domainPackController.onStatusChanged((payload) => {
-      onDomainPacksStatusChanged(payload);
-    });
-    if (typeof unsub === 'function') {
-      domainPackUnsubscribers.push(unsub);
-    }
   }
 
   let state = DESKTOP_ENGINE_STATES.IDLE;
@@ -258,7 +243,6 @@ export function createDesktopEngineSession({
   let recoveryContext = null;
   const resolvedVerifyFormaChecksums =
     typeof verifyFormaChecksums === 'boolean' ? verifyFormaChecksums : packaged;
-  let lastSidecarStartResult = null;
   let activeStopPromise = null;
 
   function setState(nextState, extra = {}) {
@@ -282,21 +266,16 @@ export function createDesktopEngineSession({
 
   async function teardownRunningProcesses() {
     hostSession = null;
-    try {
-      await domainPackController?.stopAllSidecars?.();
-    } finally {
-      if (hostSupervisor) {
-        const supervisor = hostSupervisor;
-        hostSupervisor = null;
-        await supervisor.stop?.();
-      }
+    if (hostSupervisor) {
+      const supervisor = hostSupervisor;
+      hostSupervisor = null;
+      await supervisor.stop?.();
     }
   }
 
   async function runBootPipeline({ safeMode = currentSafeMode } = {}) {
     currentSafeMode = Boolean(safeMode);
     recoveryContext = null;
-    lastSidecarStartResult = null;
     let currentStep = 'dirs';
     let startedSupervisor = null;
 
@@ -318,15 +297,7 @@ export function createDesktopEngineSession({
       currentStep = 'snapshot';
       await maybeCreatePreMigrationSnapshotFn({ dirs, appVersion });
 
-      // 4. Domain pack boot prechecks & overlay contribution (honoring safeMode)
-      currentStep = 'domain-packs-prepare';
-      await domainPackController?.prepareForBoot?.({
-        dirs,
-        appVersion,
-        safeMode: currentSafeMode,
-      });
-
-      // 5. OS-backed CredentialVault initialization (fail-closed)
+      // 4. OS-backed CredentialVault initialization (fail-closed)
       currentStep = 'credential-vault';
       credentialVault = null;
       const nextVault = createCredentialVault({
@@ -337,7 +308,7 @@ export function createDesktopEngineSession({
       await nextVault.initialize();
       credentialVault = nextVault;
 
-      // 6. Managed Python & Forma CLI runtime resolution
+      // 5. Managed Python & Forma CLI runtime resolution
       currentStep = 'python-runtime';
       pythonRuntime = resolvePythonRuntimeFn({
         runtimeDir: dirs.runtimeDir,
@@ -356,7 +327,7 @@ export function createDesktopEngineSession({
         env,
       });
 
-      // 7. @deepseek-ai/dsh runtime discovery
+      // 6. @deepseek-ai/dsh runtime discovery
       currentStep = 'dsh-runtime';
       const dshNodeModulesDir = explicitDshNodeModulesDir || locateDshNodeModulesFn({
         resourcesPath: packaged ? resourcesPath : undefined,
@@ -368,14 +339,8 @@ export function createDesktopEngineSession({
         throw new Error('Could not locate bundled or cached @deepseek-ai/dsh runtime');
       }
 
-      // 8. Dynamic runtime overlay configuration
+      // 7. Dynamic runtime overlay configuration
       currentStep = 'runtime-overlay';
-      const packContribution = domainPackController?.getOverlayContribution?.() ?? {
-        domainExtensions: [],
-        extraPatches: [],
-        domainPackBindings: {},
-        disabledDomainPackIds: [],
-      };
       const stagedPluginPath = join(effectiveRepoRootBase, 'workbench', 'dsh', 'index.mjs');
       const useRepoRoot = !packaged || existsSync(stagedPluginPath);
       const effectiveOverlayRepoRoot = useRepoRoot ? effectiveRepoRootBase : resourcesPath;
@@ -396,13 +361,9 @@ export function createDesktopEngineSession({
         formaRuntime,
         safeMode: currentSafeMode,
         devHmr: resolvedDevHmr,
-        domainExtensions: packContribution.domainExtensions,
-        domainPackBindings: packContribution.domainPackBindings ?? {},
-        disabledDomainPackIds: packContribution.disabledDomainPackIds ?? [],
-        extraPatches: packContribution.extraPatches,
       });
 
-      // 9. Host supervisor startup + loopback session authentication + non-blocking sidecar launch
+      // 8. Host supervisor startup + loopback session authentication
       currentStep = 'host-start';
       const supervisor = makeHostSupervisor({
         electronBin,
@@ -426,19 +387,11 @@ export function createDesktopEngineSession({
       const cookie = await authenticateHostSessionFn(ready.url, { fetchFn });
       hostSession = { baseUrl: ready.baseUrl, cookie };
 
-      // Start enabled domain pack Python sidecars non-blockingly (failures circuit-break without blocking canvas)
-      currentStep = 'domain-packs-sidecars';
-      lastSidecarStartResult = (await domainPackController?.startSidecars?.({
-        pythonRuntime,
-        hostSupervisor,
-      })) ?? null;
-
       setState(DESKTOP_ENGINE_STATES.READY, { ready });
       return ready;
     } catch (error) {
       hostSession = null;
       if (startedSupervisor) {
-        await domainPackController?.stopAllSidecars?.().catch(() => {});
         await startedSupervisor.stop?.().catch(() => {});
         if (hostSupervisor === startedSupervisor) {
           hostSupervisor = null;
@@ -542,7 +495,7 @@ export function createDesktopEngineSession({
       shellDir: overrideShellDir,
       webRootDir,
       getHostSession: () => hostSession,
-      confinedAssetLookup: domainPackController?.confinedAssetLookup ?? null,
+      isSafeMode: () => currentSafeMode,
       resolveWorkspaceRootById,
       workbenchDevOrigin,
       fetchFn: overrideFetchFn,
@@ -583,28 +536,6 @@ export function createDesktopEngineSession({
       await stop();
     }
     return quarantineAndRestoreFn({ dirs, snapshotId });
-  }
-
-  async function callDomainPackMethod(method, arg) {
-    if (!domainPackController || typeof domainPackController[method] !== 'function') {
-      return { ok: false, error: 'Domain pack controller not attached' };
-    }
-    return domainPackController[method](arg);
-  }
-
-  async function importDomainPack(arg = {}) {
-    if (!domainPackController || typeof domainPackController.importArchive !== 'function') {
-      return { ok: false, error: 'Domain pack controller not attached' };
-    }
-    const archivePath = arg?.archivePath;
-    if (typeof archivePath !== 'string' || !archivePath.trim()) {
-      return { ok: false, code: 'ERR_ARCHIVE_PATH_INVALID', error: 'archivePath is required' };
-    }
-    const st = await lstat(archivePath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return { ok: false, error: 'Archive path must be a regular non-symlink file' };
-    }
-    return domainPackController.importArchive({ ...arg, archivePath });
   }
 
   function getAppInfo() {
@@ -654,33 +585,12 @@ export function createDesktopEngineSession({
     };
   }
 
-  function addDomainPacksStatusListener(listener) {
-    if (typeof listener !== 'function' || typeof domainPackController?.onStatusChanged !== 'function') {
-      return () => {};
-    }
-    const unsub = domainPackController.onStatusChanged(listener);
-    if (typeof unsub === 'function') {
-      domainPackUnsubscribers.push(unsub);
-      return unsub;
-    }
-    return () => {};
-  }
-
   function disposeListeners() {
     stateListeners.clear();
-    while (domainPackUnsubscribers.length > 0) {
-      const unsub = domainPackUnsubscribers.pop();
-      try {
-        unsub();
-      } catch {
-        /* ignore */
-      }
-    }
   }
 
   return {
     dirs,
-    domainPackController,
     get safeMode() {
       return currentSafeMode;
     },
@@ -700,7 +610,6 @@ export function createDesktopEngineSession({
     getFormaRuntimeInfo,
     getAppInfo,
     getRecoveryStatus: () => recoveryContext ?? DEFAULT_RECOVERY_STATUS,
-    getLastSidecarStartResult: () => lastSidecarStartResult,
     boot,
     restart,
     stop,
@@ -713,13 +622,7 @@ export function createDesktopEngineSession({
     unsetCredential,
     ensureBackupsDir,
     quarantineAndRestore: runQuarantineAndRestore,
-    listDomainPacks: (arg) => callDomainPackMethod('list', arg),
-    setDomainPackEnabled: (arg) => callDomainPackMethod('setEnabled', arg),
-    setDomainPackMcpServerState: (arg) => callDomainPackMethod('setMcpServerState', arg),
-    importDomainPack,
-    bindDomainPackDataset: (arg) => callDomainPackMethod('bindDataset', arg),
     onStateChanged: addStateListener,
-    onDomainPacksStatusChanged: addDomainPacksStatusListener,
     disposeListeners,
   };
 }

@@ -340,7 +340,6 @@ export function createSidebarShellComponents({
       workspaceFilter: '',
       settingsCategory: null,
       settingsSection: null,
-      domainPackHealth: { hasDegradedOrMissingDatasets: false, degradedCount: 0, missingDatasetCount: 0 },
     })
 
     const readPanels = () => ctx.slots.entriesOfSlot('sidebar.panellist')
@@ -436,20 +435,12 @@ export function createSidebarShellComponents({
     React.useEffect(() => {
       let alive = true
       let offMode = () => {}
-      let offHealth = () => {}
-      const normalizePackHealth = (raw) => ({
-        hasDegradedOrMissingDatasets: Boolean(raw?.hasDegradedOrMissingDatasets),
-        degradedCount: typeof raw?.degradedCount === 'number' && Number.isFinite(raw.degradedCount) ? raw.degradedCount : 0,
-        missingDatasetCount: typeof raw?.missingDatasetCount === 'number' && Number.isFinite(raw.missingDatasetCount) ? raw.missingDatasetCount : 0,
-      })
       bridgeReady.then((bridge) => {
         if (!alive || !bridge) return
         const syncStagePresentation = () => {
           if (!alive) return
           try {
             const mode = typeof bridge.readWorkbenchMode === 'function' ? bridge.readWorkbenchMode() : null
-            const liveHealth = mode?.domainPackHealth
-              ?? (typeof bridge.readDomainPackHealth === 'function' ? bridge.readDomainPackHealth() : null)
             if (mode && typeof mode === 'object') {
               setRailMode({
                 route: typeof mode.route === 'string' && mode.route ? mode.route : 'canvas',
@@ -457,13 +448,7 @@ export function createSidebarShellComponents({
                 workspaceFilter: typeof mode.workspaceFilter === 'string' ? mode.workspaceFilter : '',
                 settingsCategory: typeof mode.settingsCategory === 'string' ? mode.settingsCategory : null,
                 settingsSection: typeof mode.settingsSection === 'string' ? mode.settingsSection : null,
-                domainPackHealth: normalizePackHealth(liveHealth),
               })
-            } else if (liveHealth && typeof liveHealth === 'object') {
-              setRailMode((prev) => ({
-                ...prev,
-                domainPackHealth: normalizePackHealth(liveHealth),
-              }))
             }
             const nextPresenting = shouldAutoCollapseForPresentation(mode)
             const transition = computePresentationCollapseTransition({
@@ -486,14 +471,10 @@ export function createSidebarShellComponents({
         if (typeof bridge.subscribeWorkbenchMode === 'function') {
           offMode = bridge.subscribeWorkbenchMode(syncStagePresentation) || (() => {})
         }
-        if (typeof bridge.subscribeDomainPackHealth === 'function') {
-          offHealth = bridge.subscribeDomainPackHealth(syncStagePresentation) || (() => {})
-        }
       }).catch(() => {})
       return () => {
         alive = false
         offMode()
-        offHealth()
       }
     }, [])
 
@@ -552,40 +533,8 @@ export function createSidebarShellComponents({
       setHomeError(null)
       selectWorkbenchPanel()
     }
-    const openDomainPacks = () => {
-      setHomeError(null)
-      selectWorkbenchPanel()
-      void bridgeReady.then((bridge) => {
-        if (typeof bridge?.openSettingsSection !== 'function') {
-          throw new Error('Workbench settings bridge unavailable')
-        }
-        const opened = bridge.openSettingsSection('desktop-domain-packs')
-        if (opened === false) {
-          setHomeError(tWorkbench('domainPacksReadOnly'))
-        }
-      }).catch((error) => {
-        setHomeError(describeError(error))
-      })
-    }
     const isWorkbenchActive = activePanel === workbenchPanelId
     const showReturnBar = !isWorkbenchActive && !collapsed
-    const isDomainPacksActive = isWorkbenchActive
-      && railMode.route === 'aux'
-      && (railMode.settingsSection === 'desktop-domain-packs' || railMode.settingsCategory === 'packs')
-    const packHealth = railMode.domainPackHealth ?? { hasDegradedOrMissingDatasets: false, degradedCount: 0, missingDatasetCount: 0 }
-    const hasDomainPackAlert = Boolean(packHealth.hasDegradedOrMissingDatasets)
-    const domainPackAlertLabel = !hasDomainPackAlert
-      ? ''
-      : (packHealth.degradedCount > 0 && packHealth.missingDatasetCount > 0
-        ? formatText('domainPacksAlertBoth', {
-          degraded: packHealth.degradedCount,
-          missing: packHealth.missingDatasetCount,
-        })
-        : packHealth.degradedCount > 0
-          ? formatText('domainPacksAlertDegraded', { degraded: packHealth.degradedCount })
-          : packHealth.missingDatasetCount > 0
-            ? formatText('domainPacksAlertMissing', { missing: packHealth.missingDatasetCount })
-            : tWorkbench('domainPacksAlertGeneric'))
     const quickNewMode = railMode.route === 'session' ? 'session' : 'canvas'
     const quickNewLabel = tWorkbench(quickNewMode === 'session' ? 'newSession' : 'newCanvas')
     const handleRailQuickNew = async () => {
@@ -768,28 +717,6 @@ export function createSidebarShellComponents({
             h(SidebarIcon, { name: 'tools', size: 16 }),
             tWorkbench('tools'),
             h('span', { className: 'dsh-td-chevron' }, h(SidebarIcon, { name: 'chevron', size: 14 })),
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-td-sidebar-panel',
-              'aria-label': tWorkbench('domainPacks'),
-              'data-td-tools-domain-packs': '',
-              'aria-current': isDomainPacksActive ? 'page' : undefined,
-              onClick: openDomainPacks,
-            },
-            h(SidebarIcon, { name: 'packs', size: 16 }),
-            h('span', { className: 'dsh-td-sidebar-panel-label' }, tWorkbench('domainPacks')),
-            hasDomainPackAlert
-              ? h('span', {
-                className: 'dsh-td-domain-packs-dot',
-                'data-td-domain-packs-alert': '',
-                role: 'img',
-                title: domainPackAlertLabel,
-                'aria-label': domainPackAlertLabel,
-              })
-              : null,
           ),
           panels.map((panel) => h(
             'button',

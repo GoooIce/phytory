@@ -91,7 +91,6 @@ export {
   FALLBACK_DSH_PRESETS,
   getFallbackDshPresets,
   getNodeChannelOverride,
-  isScientificPreset,
   reopenFailedDshDraft,
   resumeFailedDshTurn,
   sendDshTurn,

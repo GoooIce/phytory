@@ -5,8 +5,6 @@
  *      + HTTP 200 checks on workbench bundle, skills catalog (including `/forma`), and canvases API.
  *   2. Packaged read-only CPython 3.13 & Forma CLI runtime smoke (stat_charts + DuckDB db-probe +
  *      0 .pyc writes; Forma eval `.glb`/`.png` magic validation + 0 runtime writes + packaged `run_forma`).
- *   3. Domain pack smoke through real engine restart (fixtures/smoke-fixture-pack.phytorypack:
- *      import -> restart with real hostSupervisor -> live FastAPI /health 200 -> isolated panel -> disable/stop).
  *   Signed builds also require macOS codesign / spctl / stapler or Windows Authenticode verification.
  */
 import { execFileSync } from 'node:child_process';
@@ -155,7 +153,6 @@ export async function runPackagedAppSmoke({
   });
 
   const tempDataDir = await mkdtemp(join(tmpdir(), 'phytory-packaged-smoke-'));
-  const sidecarUpdates = [];
   const engine = createDesktopEngineSession({
     env: { ...process.env, PHYTORY_DATA_DIR: tempDataDir },
     resourcesPath: layout.resourcesPath,
@@ -173,11 +170,6 @@ export async function runPackagedAppSmoke({
       isEncryptionAvailable: () => true,
       encryptString: (plaintext) => Buffer.from(String(plaintext), 'utf8'),
       decryptString: (buf) => Buffer.from(buf).toString('utf8'),
-    },
-    onDomainPacksStatusChanged: (ev) => {
-      if (ev?.source === 'sidecar') {
-        sidecarUpdates.push(ev);
-      }
     },
   });
 
@@ -210,42 +202,15 @@ export async function runPackagedAppSmoke({
       tempDir: tempDataDir,
     });
 
-    // Gate 3: Mount neutral smoke-fixture-pack.phytorypack via real engine restart + live hostSupervisor
-    const smokePackPath = join(REPO_ROOT, 'fixtures', 'smoke-fixture-pack.phytorypack');
-    const imp = await engine.importDomainPack({ archivePath: smokePackPath, confirmed: true });
-    if (!imp.ok) throw new Error(`Smoke pack import failed: ${imp.error}`);
-
-    sidecarUpdates.length = 0;
-    await engine.restart();
-
-    const started = engine.getLastSidecarStartResult();
-    if (!started?.started?.includes('smoke-fixture-pack')) {
-      throw new Error(`Smoke sidecar failed to start: ${JSON.stringify(started)}`);
-    }
-    const readyEp = sidecarUpdates.find((u) => u.packId === 'smoke-fixture-pack' && u.status === 'ready');
-    if (!readyEp?.baseUrl) {
-      throw new Error(`Smoke sidecar ready endpoint missing: ${JSON.stringify(sidecarUpdates)}`);
-    }
-    const healthRes = await fetch(`${readyEp.baseUrl}/health`);
-    if (healthRes.status !== 200) {
-      throw new Error(`Smoke sidecar /health returned HTTP ${healthRes.status}`);
-    }
-    await healthRes.body?.cancel?.().catch(() => {});
-
-    // Verify isolated domain panel route via Confined Asset Route protocol handler
+    // Gate 3: Verify Confined Workspace Asset Route fails closed without loopback fallthrough
     const handleProtocol = engine.createProtocolHandler();
-    const panelRes = await handleProtocol(
-      new Request('phytory-app://app/domain-packs/smoke-fixture-pack/index.html'),
+    const missingAssetRes = await handleProtocol(
+      new Request('phytory-app://app/workspace-assets/missing-ws/media/probe.png'),
     );
-    if (panelRes.status !== 200) {
-      throw new Error(`Smoke isolated panel returned HTTP ${panelRes.status}`);
+    if (missingAssetRes.status !== 404) {
+      throw new Error(`Expected 404 for unknown workspace confined asset route, got HTTP ${missingAssetRes.status}`);
     }
-    await panelRes.body?.cancel?.().catch(() => {});
-
-    const disabled = await engine.setDomainPackEnabled({ packId: 'smoke-fixture-pack', enabled: false });
-    if (!disabled.ok) {
-      throw new Error(`Smoke pack disable failed: ${disabled.error}`);
-    }
+    await missingAssetRes.body?.cancel?.().catch(() => {});
 
     return {
       ok: true,

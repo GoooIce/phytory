@@ -15,15 +15,13 @@ import {
   DESKTOP_SHELL_ORIGIN,
 } from '../../../packages/workbench-protocols/src/desktop-ipc-contract.mjs';
 import { FORMA_DISTRIBUTION_BOUNDARY } from '../src/forma-runtime.mjs';
-import { createDomainPackController } from '../src/domain-packs/controller.mjs';
-import { createSidecarSupervisor } from '../src/domain-packs/sidecar-supervisor.mjs';
 import {
   resolveDesktopBootstrapOptions,
   resolveDesktopIconPath,
   startDesktopApp,
 } from '../src/main.mjs';
 import { resolveDesktopPaths } from '../src/paths.mjs';
-import { buildDomainPackArchive, makeAesCryptoAdapter } from './test-helpers.mjs';
+import { makeAesCryptoAdapter } from './test-helpers.mjs';
 
 /**
  * Lightweight Electron shell fixture testing the thin GUI, IPC sender-check,
@@ -36,9 +34,8 @@ async function electronShellFixture(
     singleInstanceLock = true,
     safeMode = false,
     safeModeArg = false,
-    withDomainPack = false,
     activeTasks = false,
-    closeJob = async () => {},
+    onSupervisorStop = async () => {},
     extraEnv = {},
     dialogResponse = 1,
     isPackaged = false,
@@ -72,28 +69,6 @@ async function electronShellFixture(
     resourcesPath: isPackaged ? resourcesPath : undefined,
     appPath: root,
   });
-  const domainPackController = createDomainPackController({
-    dirs,
-    sidecarSupervisor: createSidecarSupervisor({ jobObject: { close: closeJob } }),
-  });
-
-  if (withDomainPack) {
-    const archivePath = join(root, 'lifecycle.phytorypack');
-    await writeFile(
-      archivePath,
-      buildDomainPackArchive({
-        packId: 'lifecycle-pack',
-        name: 'Lifecycle fixture',
-        version: '1.0.0',
-        compatibleHostContract: '^2.0.0',
-        dshPlugin: { entry: 'dsh/plugin.mjs', tools: ['lifecycle_tool'] },
-        workbenchExtensions: { slashSkills: [{ name: 'lifecycle-skill' }] },
-        dataRequirements: [{ id: 'demo-slot', required: false }],
-      }),
-    );
-    const installed = await domainPackController.importArchive({ archivePath, confirmed: true });
-    assert.equal(installed.ok, true);
-  }
 
   const handlers = new Map();
   const externalUrls = [];
@@ -259,6 +234,7 @@ async function electronShellFixture(
       },
       async stop() {
         stopCalls += 1;
+        await onSupervisorStop();
         this.isRunning = false;
       },
     };
@@ -276,7 +252,6 @@ async function electronShellFixture(
   return {
     root,
     dirs,
-    domainPackController,
     externalUrls,
     openedPaths,
     dockIcons,
@@ -298,7 +273,6 @@ async function electronShellFixture(
     async start() {
       engine = startDesktopApp({
         electron,
-        domainPackController,
         argv,
         env,
         isPackaged,
@@ -378,12 +352,12 @@ test('desktop shell wires icon, loads phytory-app://app/, enforces WS cookie ori
 
   let dialogReply = 0; // first cancel quit, then confirm quit
   const cleanup = Promise.withResolvers();
-  let sidecarClosed = false;
+  let hostStopping = false;
 
   const fixture = await electronShellFixture(t, {
     activeTasks: true,
     dialogResponse: () => dialogReply,
-    closeJob: async () => { sidecarClosed = true; await cleanup.promise; },
+    onSupervisorStop: async () => { hostStopping = true; await cleanup.promise; },
   });
 
   await fixture.start();
@@ -423,14 +397,14 @@ test('desktop shell wires icon, loads phytory-app://app/, enforces WS cookie ori
   assert.equal(fixture.dialogCalls.length, 1);
   assert.equal(fixture.quitCount, 0);
   assert.equal(fixture.stopCalls, 0);
-  assert.equal(sidecarClosed, false);
+  assert.equal(hostStopping, false);
 
-  // Confirm quit -> awaits sidecar cleanup and host stop before app.quit()
+  // Confirm quit -> awaits host stop before app.quit()
   dialogReply = 1;
   const quitting = fixture.quit();
   try {
     await setImmediate();
-    assert.equal(sidecarClosed, true, 'sidecar cleanup must run during before-quit');
+    assert.equal(hostStopping, true, 'host supervisor stop must run during before-quit');
     assert.equal(fixture.quitCount, 0, 'app.quit() must wait for engine.stop()');
   } finally {
     cleanup.resolve();
@@ -482,9 +456,6 @@ test('desktop release IPC enforces exact URL allowlist and untrusted sender chec
     DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_SET,
     DESKTOP_PRELOAD_CHANNELS.CREDENTIALS_UNSET,
     DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS,
-    DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_LIST,
-    DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE,
-    DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE,
   ]) {
     await assert.rejects(
       fixture.invokeUntrusted(guardedChannel, {}),
@@ -499,7 +470,7 @@ test('desktop release IPC enforces exact URL allowlist and untrusted sender chec
 });
 
 test('desktop shell navigates to recovery.html on schema downgrade and serves RECOVERY_STATUS IPC', async (t) => {
-  const fixture = await electronShellFixture(t, { withDomainPack: true });
+  const fixture = await electronShellFixture(t);
   await mkdir(fixture.dirs.dataDir, { recursive: true });
   await writeFile(join(fixture.dirs.dataDir, 'future-schema.json'), JSON.stringify({
     schemaVersion: DESKTOP_DATA_SCHEMA_VERSION + 1,
@@ -510,96 +481,6 @@ test('desktop shell navigates to recovery.html on schema downgrade and serves RE
   const recovery = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_STATUS);
   assert.equal(recovery.title, '检测到更高版本的数据结构');
   assert.equal(recovery.inRecovery, true);
-});
-
-test('DOMAIN_PACKS_RESTART_ENGINE shows loading.html while draining and reloads phytory-app://app/ when ready', async (t) => {
-  const cleanup = Promise.withResolvers();
-  let closing = false;
-  const fixture = await electronShellFixture(t, {
-    closeJob: async () => { closing = true; await cleanup.promise; },
-  });
-  await fixture.start();
-  assert.equal(fixture.url, 'phytory-app://app/');
-
-  const restarting = fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE);
-  try {
-    await setImmediate();
-    assert.equal(closing, true);
-    assert.equal(fixture.url, 'phytory-app://shell/loading.html');
-  } finally {
-    cleanup.resolve();
-    const res = await restarting;
-    assert.deepEqual(res, { ok: true });
-  }
-  assert.equal(fixture.url, 'phytory-app://app/');
-  assert.equal(fixture.stopCalls, 1);
-  assert.equal(fixture.quitCount, 0);
-});
-
-test('desktop main pushes DOMAIN_PACKS_STATUS_CHANGED and distinguishes null unbind vs native directory picker', async (t) => {
-  const fixture = await electronShellFixture(t, { withDomainPack: true });
-  await fixture.start();
-  fixture.sentEvents.length = 0;
-
-  // Bind dataset with explicit directory (no OS picker)
-  const dsDir = join(fixture.root, 'slot-data');
-  await mkdir(dsDir, { recursive: true });
-  const bound = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, {
-    packId: 'lifecycle-pack',
-    requirementId: 'demo-slot',
-    directoryPath: dsDir,
-  });
-  assert.equal(bound.ok, true);
-  assert.equal(fixture.openDialogCalls.length, 0);
-  assert.ok(
-    fixture.sentEvents.some((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED),
-    'expected DOMAIN_PACKS_STATUS_CHANGED after bindDataset',
-  );
-
-  // Explicit unbind (directoryPath: null) must NOT open directory picker
-  fixture.sentEvents.length = 0;
-  const unbound = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, {
-    packId: 'lifecycle-pack',
-    requirementId: 'demo-slot',
-    directoryPath: null,
-  });
-  assert.equal(unbound.ok, true);
-  assert.equal(unbound.unbound, true);
-  assert.equal(fixture.openDialogCalls.length, 0);
-  assert.ok(
-    fixture.sentEvents.some((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED),
-    'expected DOMAIN_PACKS_STATUS_CHANGED after unbind',
-  );
-
-  // undefined directoryPath opens the native OS directory picker
-  const picked = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_BIND_DATASET, {
-    packId: 'lifecycle-pack',
-    requirementId: 'demo-slot',
-    directoryPath: undefined,
-  });
-  assert.equal(picked.canceled, true);
-  assert.equal(fixture.openDialogCalls.length, 1);
-
-  // setEnabled pushes DOMAIN_PACKS_STATUS_CHANGED
-  fixture.sentEvents.length = 0;
-  const toggled = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_ENABLED, {
-    packId: 'lifecycle-pack',
-    enabled: false,
-  });
-  assert.equal(toggled.ok, true);
-  assert.ok(
-    fixture.sentEvents.some((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_STATUS_CHANGED),
-    'expected DOMAIN_PACKS_STATUS_CHANGED after setEnabled',
-  );
-
-  // DOMAIN_PACKS_SET_MCP_SERVER_STATE delegates cleanly
-  const mcpStateRes = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_SET_MCP_SERVER_STATE, {
-    packId: 'lifecycle-pack',
-    serverName: 'missing',
-    enabled: false,
-  });
-  assert.equal(mcpStateRes.ok, false);
-  assert.equal(mcpStateRes.code, 'ERR_MCP_SERVER_UNDECLARED');
 });
 
 async function seedPackagedResources(resourcesDir, { tamperForma = false, omitForma = false } = {}) {
@@ -859,13 +740,11 @@ test('desktop main menu lifecycle: cold-start OS/persisted locale, atomic persis
   // 6. Clicking app menu dispatches command ID; Troubleshooting + Releases + Close Window work cleanly
   fixture.sentEvents.length = 0;
   findMenuItemById(fixture.latestMenu, 'new-canvas').click();
-  findMenuItemById(fixture.latestMenu, 'import-domain-pack').click();
   findMenuItemById(fixture.latestMenu, 'export-canvas-json').click();
   findMenuItemById(fixture.latestMenu, 'export-canvas-html').click();
   findMenuItemById(fixture.latestMenu, 'open-settings').click();
   assert.deepEqual(fixture.sentEvents, [
     { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'new-canvas' },
-    { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'import-domain-pack' },
     { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'export-canvas-json' },
     { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'export-canvas-html' },
     { channel: DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND, payload: 'open-settings' },
@@ -924,7 +803,6 @@ test('desktop main fails closed on recovery and loading shell pages, blocking wo
   const recoveryMenu = fixture.latestMenu;
   assert.equal(findMenuItemById(recoveryMenu, 'new-canvas').enabled, false);
   assert.equal(findMenuItemById(recoveryMenu, 'import-reference-sources').enabled, false);
-  assert.equal(findMenuItemById(recoveryMenu, 'import-domain-pack').enabled, false);
   assert.equal(findMenuItemById(recoveryMenu, 'export-canvas').enabled, false);
   assert.equal(findMenuItemById(recoveryMenu, 'export-canvas-json').enabled, false);
   assert.equal(findMenuItemById(recoveryMenu, 'export-canvas-html').enabled, false);
@@ -937,7 +815,6 @@ test('desktop main fails closed on recovery and loading shell pages, blocking wo
   fixture.sentEvents.length = 0;
   findMenuItemById(recoveryMenu, 'new-canvas').click();
   findMenuItemById(recoveryMenu, 'import-reference-sources').click();
-  findMenuItemById(recoveryMenu, 'import-domain-pack').click();
   findMenuItemById(recoveryMenu, 'export-canvas-json').click();
   findMenuItemById(recoveryMenu, 'export-canvas-html').click();
   findMenuItemById(recoveryMenu, 'open-guided-tutorial').click();
@@ -1029,7 +906,7 @@ async function flushMicrotasks() {
   }
 }
 
-test('unified restart backend engine gate checks active tasks across Troubleshooting menu, Windows tray, and IPC', async (t) => {
+test('unified restart backend engine gate checks active tasks across Troubleshooting menu and Windows tray', async (t) => {
   let hasActiveTasks = true;
   let dialogReply = 0;
   const fixture = await electronShellFixture(t, {
@@ -1041,31 +918,31 @@ test('unified restart backend engine gate checks active tasks across Troubleshoo
   await fixture.start();
   assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
 
-  // 1. IPC DOMAIN_PACKS_RESTART_ENGINE with active tasks -> cancel aborts cleanly
-  const canceledRes = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE);
-  assert.deepEqual(canceledRes, { ok: false, canceled: true });
-  assert.equal(fixture.dialogCalls.length, 1);
+  // 1. Troubleshooting menu restart-engine with active tasks -> cancel aborts cleanly
+  findMenuItemById(fixture.latestMenu, 'restart-engine').click();
+  await waitFor(() => fixture.dialogCalls.length === 1);
+  await flushMicrotasks();
   assert.equal(fixture.dialogCalls[0].type, 'warning');
   assert.match(fixture.dialogCalls[0].message, /重启后台引擎/);
   assert.equal(fixture.stopCalls, 0);
   assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
 
-  // 2. Troubleshooting menu restart-engine with active tasks -> cancel aborts cleanly
-  findMenuItemById(fixture.latestMenu, 'restart-engine').click();
+  // 2. Windows tray restart-engine with active tasks -> cancel aborts cleanly
+  findMenuItemById(fixture.latestTrayMenu, 'restart-engine').click();
   await waitFor(() => fixture.dialogCalls.length === 2);
   await flushMicrotasks();
   assert.equal(fixture.stopCalls, 0);
   assert.equal(fixture.url, `${DESKTOP_APP_ORIGIN}/`);
 
-  // 3. Switch to English and confirm via IPC -> transitions loading.html -> engine.restart() -> phytory-app://app/
+  // 3. Switch to English and confirm via Troubleshooting menu -> transitions loading.html -> engine.restart() -> phytory-app://app/
   await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.MENU_SYNC_STATE, {
     ...DEFAULT_DESKTOP_MENU_STATE,
     locale: 'en',
   });
   dialogReply = 1;
   fixture.navigationHistory.length = 0;
-  const confirmedRes = await fixture.invoke(DESKTOP_PRELOAD_CHANNELS.DOMAIN_PACKS_RESTART_ENGINE);
-  assert.deepEqual(confirmedRes, { ok: true });
+  findMenuItemById(fixture.latestMenu, 'restart-engine').click();
+  await waitFor(() => fixture.stopCalls === 1 && fixture.url === `${DESKTOP_APP_ORIGIN}/`);
   assert.equal(fixture.dialogCalls.length, 3);
   assert.match(fixture.dialogCalls[2].message, /Restart the backend engine/i);
   assert.deepEqual(fixture.navigationHistory, [
@@ -1105,13 +982,13 @@ test('unified Safe Mode restart gate always prompts on app surface (with active-
     /Unauthorized IPC sender/,
   );
 
-  // Menu trigger while idle -> prompts Domain Pack suspension notice without active-task warning; cancel aborts
+  // Menu trigger while idle -> prompts extension suspension notice without active-task warning; cancel aborts
   findMenuItemById(appFixture.latestMenu, 'restart-safe-mode').click();
   await waitFor(() => appFixture.dialogCalls.length === 1);
   await flushMicrotasks();
   assert.equal(appFixture.dialogCalls.length, 1);
   assert.equal(appFixture.dialogCalls[0].type, 'warning');
-  assert.match(appFixture.dialogCalls[0].detail, /领域包/);
+  assert.match(appFixture.dialogCalls[0].detail, /自定义扩展与补丁/);
   assert.doesNotMatch(appFixture.dialogCalls[0].detail, /中断/);
   assert.equal(appFixture.relaunchCalls.length, 0);
   assert.equal(appFixture.quitCount, 0);
@@ -1126,7 +1003,7 @@ test('unified Safe Mode restart gate always prompts on app surface (with active-
   const canceledSafe = await appFixture.invoke(DESKTOP_PRELOAD_CHANNELS.RECOVERY_RESTART_SAFE_MODE);
   assert.equal(canceledSafe, false);
   assert.equal(appFixture.dialogCalls.length, 2);
-  assert.match(appFixture.dialogCalls[1].detail, /Domain Packs/i);
+  assert.match(appFixture.dialogCalls[1].detail, /custom extensions and patches/i);
   assert.match(appFixture.dialogCalls[1].detail, /still running|interrupted/i);
   assert.equal(appFixture.relaunchCalls.length, 0);
   assert.equal(appFixture.quitCount, 0);

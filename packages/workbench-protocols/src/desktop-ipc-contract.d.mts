@@ -9,7 +9,6 @@ export declare const DESKTOP_SHELL_ORIGIN: 'phytory-app://shell';
 export declare const DESKTOP_DATA_SCHEMA_VERSION: 1;
 
 export type DesktopTaskKind = 'research_turn' | 'queued_draft' | 'python_tool' | 'forma_tool';
-export type DesktopSidecarStatus = 'starting' | 'ready' | 'restarting' | 'degraded' | 'stopped';
 export type DesktopCredentialRpcOp =
   | 'resolve'
   | 'describe'
@@ -48,7 +47,6 @@ export type DesktopMenuCommandId =
   | 'new-canvas'
   | 'new-session'
   | 'import-reference-sources'
-  | 'import-domain-pack'
   | 'export-canvas-json'
   | 'export-canvas-html'
   | 'open-settings'
@@ -63,7 +61,7 @@ export type DesktopMenuCommandId =
   | 'open-guided-tutorial';
 
 export type DesktopMenuLocale = 'zh' | 'en';
-export type DesktopMenuRoute = 'canvas' | 'session' | 'aux' | 'ledger';
+export type DesktopMenuRoute = 'canvas' | 'session' | 'aux';
 export type DesktopMenuSurface = 'app' | 'shell';
 export type DesktopMenuFallbackEditAction = 'undo' | 'redo';
 export type DesktopMenuPresentationKind = 'canvas-record' | 'stage' | 'none';
@@ -108,7 +106,6 @@ export interface DesktopMenuBridge {
 }
 
 export declare const DESKTOP_TASK_KINDS: readonly DesktopTaskKind[];
-export declare const DESKTOP_SIDECAR_STATUSES: readonly DesktopSidecarStatus[];
 export declare const DESKTOP_CREDENTIAL_RPC_OPS: readonly DesktopCredentialRpcOp[];
 
 export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
@@ -123,13 +120,6 @@ export declare const DESKTOP_PRELOAD_CHANNELS: Readonly<{
   RECOVERY_QUARANTINE_AND_RESTORE: 'phytory:recovery:quarantine-and-restore';
   RECOVERY_OPEN_BACKUP_DIR: 'phytory:recovery:open-backup-dir';
   RECOVERY_RESTART_SAFE_MODE: 'phytory:recovery:restart-safe-mode';
-  DOMAIN_PACKS_LIST: 'phytory:domain-packs:list';
-  DOMAIN_PACKS_IMPORT: 'phytory:domain-packs:import';
-  DOMAIN_PACKS_SET_ENABLED: 'phytory:domain-packs:set-enabled';
-  DOMAIN_PACKS_BIND_DATASET: 'phytory:domain-packs:bind-dataset';
-  DOMAIN_PACKS_SET_MCP_SERVER_STATE: 'phytory:domain-packs:set-mcp-server-state';
-  DOMAIN_PACKS_RESTART_ENGINE: 'phytory:domain-packs:restart-engine';
-  DOMAIN_PACKS_STATUS_CHANGED: 'phytory:domain-packs:status-changed';
   WORKSPACE_OPEN_PATH: 'phytory:workspace:open-path';
   WORKSPACE_RESOLVE_DROPPED_PATH: 'phytory:workspace:resolve-dropped-path';
   WIZARD_WRITE_SECRET: 'phytory:wizard:write-secret';

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   extractSessionArtifactCards,
-  type DomainStageActionDef,
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
@@ -33,9 +32,8 @@ const PRESET_CARD: ReportStageCard = {
   id: 'throughput-trend',
   kind: 'preset',
   title: '批次吞吐与失败率趋势',
-  badge: '预设报表 · metrics-pack',
-  source: 'domain_pack',
-  packId: 'metrics-pack',
+  badge: '预设报表 · WORKSPACE',
+  source: 'workspace_local',
   status: 'ready',
   pinned: false,
   stale: false,
@@ -69,25 +67,6 @@ const PRESET_CARD: ReportStageCard = {
     totalRows: 3,
     truncated: false,
   },
-};
-
-const PACK_ACTION_DEF: DomainStageActionDef = {
-  name: 'metrics-pack:highlight_window',
-  packId: 'metrics-pack',
-  actionName: 'highlight_window',
-  title: '高亮异常时间窗口',
-  description: '在指标扩展卡片或只读微面板中高亮指定时间窗',
-  targetReportId: 'throughput-trend',
-  parameters: {
-    type: 'object',
-    properties: {
-      windowId: { type: 'string', minLength: 1, maxLength: 64 },
-      severity: { type: 'string', enum: ['warn', 'critical'] },
-    },
-    required: ['windowId'],
-    additionalProperties: false,
-  },
-  readOnly: true,
 };
 
 test('applyStageAction handles all 4 base actions cleanly and triggers single-card refresh on set_report_filters', async () => {
@@ -181,39 +160,15 @@ test('applyStageAction handles all 4 base actions cleanly and triggers single-ca
   assert.deepEqual(store.getState().getWorkspaceSlice(wsId).pinnedReportIds, []);
 });
 
-test('applyStageAction dispatches registered namespaced pack action and rejects unknown/unsafe payloads fail-closed', () => {
+test('applyStageAction rejects retired namespaced pack actions, unknown actions, mutating flags, XSS, and out-of-schema payloads fail-closed', () => {
   useSessionStageStore.getState().reset();
   const wsId = 'ws-pack';
   useSessionStageStore.getState().seedCards(wsId, [PRESET_CARD]);
 
-  // Valid registered `<packId>:<actionName>` via emit_stage_action envelope
-  const okPack = useSessionStageStore.getState().applyStageAction(
-    wsId,
-    {
-      schema_version: 'stage-action/1',
-      action: 'metrics-pack:highlight_window',
-      packId: 'metrics-pack',
-      actionName: 'highlight_window',
-      read_only: true,
-      params: { windowId: 'win-2026-w48', severity: 'critical' },
-    },
-    { registeredPackActions: [PACK_ACTION_DEF] },
-  );
-  assert.equal(okPack.applied, true);
-  assert.equal(okPack.packId, 'metrics-pack');
-  assert.equal(okPack.reportId, 'throughput-trend');
-  const slice = useSessionStageStore.getState().getWorkspaceSlice(wsId);
-  assert.equal(slice.packActionByReportId['throughput-trend']?.action, 'metrics-pack:highlight_window');
-  assert.deepEqual(slice.packActionByPackId['metrics-pack']?.params, {
-    windowId: 'win-2026-w48',
-    severity: 'critical',
-  });
-
-  // Unregistered pack action -> fail-closed
+  // Retired namespaced `<packId>:<actionName>` -> fail-closed
   const unregistered = useSessionStageStore.getState().applyStageAction(
     wsId,
     { action: 'metrics-pack:delete_rows', params: { all: true } },
-    { registeredPackActions: [PACK_ACTION_DEF] },
   );
   assert.equal(unregistered.applied, false);
   assert.ok(unregistered.fallbackNotice);
@@ -931,13 +886,12 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
     id: 'mini-panel-1',
     kind: 'preset',
     title: '网络微面板',
-    badge: 'metrics-pack',
-    source: 'domain_pack',
-    packId: 'metrics-pack',
+    badge: 'WORKSPACE',
+    source: 'workspace_local',
     status: 'ready',
     pinned: false,
     stale: false,
-    isolatedPanelUrl: '/domain-packs/metrics-pack/net.html',
+    isolatedPanelUrl: '/workspace-assets/ws-panel-helpers/panels/net.html',
   };
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore: store,
@@ -1009,7 +963,7 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
     focused: true,
     compact: false,
     workspaceId: 'ws-case-01',
-    packId: 'metrics-pack',
+    artifactId: 'art-net-01',
   });
   assert.equal(initPayload.readOnly, true);
   assert.equal(initPayload.focused, true);
@@ -1017,33 +971,31 @@ test('composerPrefillDraft, handleIsolatedPanelReturn, and buildIsolatedPanelIni
   assert.equal(initPayload.reportId, 'mini-panel-1');
   assert.equal(initPayload.workspaceId, 'ws-case-01');
   assert.deepEqual(initPayload.assetBases, {
-    panel: '/domain-packs/metrics-pack/',
-    datasets: '/domain-packs/metrics-pack/datasets/',
-    workspace: '/domain-packs/metrics-pack/workspace/ws-case-01/',
+    workspace: '/workspace-assets/ws-case-01/',
+    artifact: '/workspace-assets/ws-case-01/.phytory/artifacts/art-net-01/',
   });
 
   const compactPayload = buildIsolatedPanelInitPayload({
     reportId: 'mini-panel-inline',
     compact: true,
     workspaceId: 'ws-case-01',
-    packId: 'metrics-pack',
   });
   assert.equal(compactPayload.compact, true);
   assert.equal(compactPayload.readOnly, true);
+  assert.deepEqual(compactPayload.assetBases, {
+    workspace: '/workspace-assets/ws-case-01/',
+    artifact: null,
+  });
 
-  // Derive packId from isolatedPanelUrl when packId omitted, and never leak host absolute paths
+  // Never leak host absolute paths when workspaceId is unsafe
   const derivedPayload = buildIsolatedPanelInitPayload({
     reportId: 'mini-panel-2',
-    isolatedPanelUrl: '/domain-packs/viewer-pack/index.html',
+    isolatedPanelUrl: '/workspace-assets/ws-safe/panels/index.html',
     workspaceId: '/srv/host/secret-path',
   });
   assert.equal(derivedPayload.workspaceId, undefined);
   assert.equal('compact' in derivedPayload, false);
-  assert.deepEqual(derivedPayload.assetBases, {
-    panel: '/domain-packs/viewer-pack/',
-    datasets: '/domain-packs/viewer-pack/datasets/',
-    workspace: null,
-  });
+  assert.equal(derivedPayload.assetBases, undefined);
 
   // Empty stage guard (#F7): enterStagePresentation on an empty workspace without an explicit card refuses to enter
   const emptyWs = 'ws-empty-present-guard';

@@ -24,9 +24,6 @@ function triggerSourceLabel(routeKind: RouteKind, locale: WorkbenchLocale): stri
   if (routeKind === 'explicit_slash') {
     return isEn ? 'Explicit / command' : '显式 / 指令直达';
   }
-  if (routeKind === 'quick_task_narrow') {
-    return isEn ? 'Auto-matched domain skill' : '按需自动匹配对应专业技能';
-  }
   return isEn ? 'Per-turn auto match' : '本轮自动匹配';
 }
 
@@ -37,7 +34,7 @@ function prefersReducedMotion(): boolean {
 
 /**
  * Lab-restraint three-state dynamic skill mounting strip shared by Canvas 408px
- * Thought Nodes and Session assistant replies (ADR-0018 / ADR-0019, Ticket #165).
+ * Thought Nodes and Session assistant replies (ADR-0018 / ADR-0019 / ADR-0034).
  *
  * - `idle` / `skipped`: 0ms silent no-op (renders null).
  * - `deciding`: compact non-blocking shimmer bar (static under reduced motion).
@@ -157,9 +154,7 @@ export function DynamicSkillMountStrip({
   }
 
   if (phase === 'deciding') {
-    const routeHint = state.routeKind === 'quick_task_narrow'
-      ? (isEn ? 'Auto-matching domain skills' : '按需自动匹配对应专业技能')
-      : (isEn ? 'Per-turn match' : '按轮匹配');
+    const routeHint = isEn ? 'Per-turn match' : '按轮匹配';
     return (
       <div
         className="wb-skill-strip-shell nodrag nopan"
@@ -194,13 +189,6 @@ export function DynamicSkillMountStrip({
     ? (skills.find((item) => item.id === expandedSkillId) ?? null)
     : null;
 
-  const deliverablesText = Array.isArray(state.deliverables) && state.deliverables.length > 0
-    ? state.deliverables.join('、')
-    : null;
-  const stopConditionsText = Array.isArray(state.stopConditions) && state.stopConditions.length > 0
-    ? state.stopConditions.join('、')
-    : null;
-
   return (
     <div
       className="wb-skill-strip-shell nodrag nopan"
@@ -226,7 +214,7 @@ export function DynamicSkillMountStrip({
           <div className="wb-skill-capsules flex flex-wrap items-center gap-1.5 min-w-0 w-full">
             {skills.map((skill, idx) => {
               const isExpanded = expandedSkillId === skill.id;
-              const domainTag = skill.subdomain || skill.packId;
+              const domainTag = skill.subdomain || skill.source || '';
               return (
                 <button
                   key={skill.id}
@@ -269,11 +257,15 @@ export function DynamicSkillMountStrip({
                 </button>
               </div>
               <div className="wb-skill-detail-meta">
-                <span>{isEn ? `Subdomain: ${activeSkill.subdomain || 'General'}` : `子域：${activeSkill.subdomain || '通用'}`}</span>
+                <span>{isEn ? `Category: ${activeSkill.subdomain || 'General'}` : `分类：${activeSkill.subdomain || '通用'}`}</span>
+                {activeSkill.source ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{isEn ? `Source: ${activeSkill.source}` : `来源域：${activeSkill.source}`}</span>
+                  </>
+                ) : null}
                 <span aria-hidden="true">·</span>
-                <span>{isEn ? `Pack: ${activeSkill.packId}` : `领域包：${activeSkill.packId}`}</span>
-                <span aria-hidden="true">·</span>
-                <span>{isEn ? `Trigger: ${triggerLabel}` : `来源：${triggerLabel}`}</span>
+                <span>{isEn ? `Trigger: ${triggerLabel}` : `匹配：${triggerLabel}`}</span>
                 {durationLabel ? (
                   <>
                     <span aria-hidden="true">·</span>
@@ -283,13 +275,6 @@ export function DynamicSkillMountStrip({
               </div>
               {activeSkill.summary ? (
                 <div className="wb-skill-detail-summary">{activeSkill.summary}</div>
-              ) : null}
-              {deliverablesText || stopConditionsText ? (
-                <div className="wb-skill-detail-guidance">
-                  {deliverablesText ? `${isEn ? 'Deliverables' : '预期交付'}：${deliverablesText}` : ''}
-                  {deliverablesText && stopConditionsText ? '｜' : ''}
-                  {stopConditionsText ? `${isEn ? 'Stop conditions' : '止损条件'}：${stopConditionsText}` : ''}
-                </div>
               ) : null}
               <div className="wb-skill-detail-guard">
                 {isEn

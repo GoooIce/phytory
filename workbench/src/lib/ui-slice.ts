@@ -13,7 +13,6 @@ export type WorkbenchRoute = (typeof ROUTES)[number];
 export const SETTINGS_CATEGORIES = [
   'all',
   'models-workspace',
-  'packs',
   'appearance',
   'advanced',
 ] as const;
@@ -26,8 +25,6 @@ export const SETTINGS_SECTION_CATEGORY: Readonly<Record<string, Exclude<Settings
   roles: 'models-workspace',
   'execution-budget': 'models-workspace',
   'auto-titling': 'models-workspace',
-  'desktop-domain-packs': 'packs',
-  'desktop-release': 'packs',
   appearance: 'appearance',
   notifications: 'appearance',
   tutorial: 'appearance',
@@ -35,6 +32,7 @@ export const SETTINGS_SECTION_CATEGORY: Readonly<Record<string, Exclude<Settings
   brand: 'appearance',
   'card-interactive-view': 'advanced',
   diagnostics: 'advanced',
+  'desktop-release': 'advanced',
 });
 
 export function isSettingsCategory(value: unknown): value is SettingsCategory {
@@ -101,18 +99,6 @@ export function isWorkbenchRoute(value: unknown): value is WorkbenchRoute {
 export function normalizeWorkbenchRoute(value: unknown): WorkbenchRoute | null {
   if (value === 'sessions') return 'session';
   return isWorkbenchRoute(value) ? value : null;
-}
-
-/** True when `route` targets a dynamically registered domain extension panel (ledger route). */
-export function isLedgerWorkbenchRoute(route: unknown): boolean {
-  return (
-    typeof route === 'string'
-    && route.trim() !== ''
-    && route !== 'canvas'
-    && route !== 'session'
-    && route !== 'sessions'
-    && route !== 'aux'
-  );
 }
 
 function finiteNumber(value: unknown): number | null {

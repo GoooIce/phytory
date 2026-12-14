@@ -623,7 +623,6 @@ test('CanvasToolbar collapses view helpers into More menu at narrow widths and e
   assert.equal(helperDecisions.wide1024, false);
   assert.equal(helperDecisions.narrow712, true, '768px viewport with 56px sidebar (~712px) must collapse view helpers');
   assert.equal(helperDecisions.narrow624, true, '680px viewport with 56px sidebar (~624px) must collapse view helpers');
-  assert.equal(helperDecisions.withQuickTasks840, true, 'extra Quick Tasks trigger widens threshold cleanly');
   assert.equal(helperDecisions.withHostDrift840, true, 'host drift notice widens threshold cleanly');
 
   // Wide unbound toolbar renders view helpers inline and hides More trigger when no workspace tools/hidden items exist
