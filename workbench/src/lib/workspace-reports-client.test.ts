@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSessionStageStore } from './session-stage-store.ts';
-import { createHttpWorkspaceReportsTransport } from './workspace-reports-client.ts';
+import {
+  createHttpWorkspaceReportsTransport,
+  createMemoryWorkspaceReportsTransport,
+} from './workspace-reports-client.ts';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -507,4 +510,41 @@ test('createHttpWorkspaceReportsTransport fetchDataSlice and saveView normalize 
   assert.equal(savedView.ok, true);
   assert.equal(savedView.relativePath, '.phytory/views/cohort-overview.json');
   assert.equal(seenCalls.length, 3);
+
+  // Memory transport saveView enforces validateWorkspaceSavedView for HTTP parity
+  let customSaveCalls = 0;
+  const memTransport = createMemoryWorkspaceReportsTransport({
+    saveView: (req) => {
+      customSaveCalls += 1;
+      return {
+        ok: true,
+        status: 201,
+        viewId: req.viewId,
+        relativePath: `.phytory/views/${req.viewId}.json`,
+      };
+    },
+  });
+  const memBad = await memTransport.saveView!({
+    workspaceId: 'ws-1',
+    viewId: 'cohort-overview',
+    view: { title: 'Missing Content', unknownField: true },
+    confirmed: true,
+  });
+  assert.equal(memBad.ok, false);
+  assert.equal(memBad.status, 400);
+  assert.equal(customSaveCalls, 0);
+
+  const memRouteAOk = await memTransport.saveView!({
+    workspaceId: 'ws-1',
+    viewId: 'cohort-overview',
+    view: {
+      schema_version: 'phytory-workspace-view/1',
+      title: 'Cohort Overview',
+      blocks: [{ id: 's1', kind: 'summary', markdown: 'ok' }],
+      updatedAt: '2026-12-14T22:00:00.000Z',
+    },
+    confirmed: true,
+  });
+  assert.equal(memRouteAOk.ok, true);
+  assert.equal(customSaveCalls, 1);
 });

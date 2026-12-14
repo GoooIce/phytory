@@ -10,12 +10,21 @@ import { extractDomainReceiptsFromLog, mergeDomainReceipts } from '../domain-mod
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { extractAnalysisChartsFromTurn } from '../figures/analysis-chart.ts';
 import { detectChartExtractionIntent, projectAnswerChartsToGraph } from '../figures/chart-node-projection.ts';
-import type { CanvasHostLiveAnswer } from '../host-bridge.ts';
+import {
+  extractArtifactTouchPathsFromSessionEvents,
+  syncTurnArtifactTouchesToStage,
+} from '../generative-artifacts-client.ts';
+import type { ActiveStageViewInput, CanvasHostLiveAnswer } from '../host-bridge.ts';
 import { placeNewNodes } from '../layout.ts';
 import { resolveArtifactWorkspaceId } from '../materials/mount-workspace-artifact.ts';
 import { decodeGraph, type WorkbenchEdge, type WorkbenchGraph, type WorkbenchNode } from '../model.ts';
 import { extractSessionQaRounds } from '../session-qa-rounds.ts';
-import { evidenceForTurn, identityForTurn } from '../session-turns.ts';
+import {
+  extractGenerativeViewsFromMarkdown,
+  summarizeActiveStageViewsForRouting,
+  useSessionStageStore,
+} from '../session-stage-store.ts';
+import { evidenceForTurn, identityForTurn, type SessionTurn } from '../session-turns.ts';
 import { estimateSessionTokensFromLog } from '../smart-zone.ts';
 import { extractToolReadReceiptFromLog } from '../tool-read-receipt.ts';
 import {
@@ -26,6 +35,85 @@ import {
 } from './types.ts';
 
 type PlaceAnswer = (nodes: WorkbenchNode[], edges: WorkbenchEdge[], ids: string[]) => WorkbenchNode[];
+
+export function collectCanvasStageRoutingSummary(params: {
+  nodes: readonly WorkbenchNode[];
+  candidateNodeIds: readonly string[];
+  workspaceId?: string | null;
+}) {
+  const canvasUpstreamViews: ActiveStageViewInput[] = [];
+  for (const srcId of params.candidateNodeIds) {
+    const srcNode = params.nodes.find((item) => item.id === srcId);
+    if (!srcNode || srcNode.data.archived) continue;
+    if (typeof srcNode.data.response === 'string' && srcNode.data.response.includes('```')) {
+      const fromMd = extractGenerativeViewsFromMarkdown(srcNode.data.response);
+      for (const entry of fromMd) {
+        canvasUpstreamViews.push({
+          ...entry,
+          ...(canvasUpstreamViews.length === 0 ? { focused: true } : {}),
+        });
+      }
+    }
+  }
+  return summarizeActiveStageViewsForRouting(
+    params.workspaceId
+      ? useSessionStageStore.getState().getWorkspaceSlice(params.workspaceId)
+      : null,
+    canvasUpstreamViews,
+  );
+}
+
+function syncCompletedTurnArtifactTouches(params: {
+  turn?: SessionTurn | null;
+  toolReadReceipt?: { entries?: ReadonlyArray<{ path?: string }> } | null;
+  logText?: string | null;
+  workspaceId: string | null;
+  sessionId?: string | null;
+}): string[] {
+  const rawCandidates: unknown[] = [];
+  if (params.turn?.tools) {
+    for (const tool of params.turn.tools) {
+      if (tool.resultIsError || tool.denied) continue;
+      rawCandidates.push({
+        call: tool.call,
+        ...(tool.detail ? { path: tool.detail } : {}),
+      });
+    }
+  }
+  if (params.toolReadReceipt?.entries) {
+    for (const entry of params.toolReadReceipt.entries) {
+      if (typeof entry.path === 'string' && entry.path.includes('.phytory/artifacts/')) {
+        rawCandidates.push(entry.path);
+      }
+    }
+  }
+  if (
+    rawCandidates.length === 0
+    && typeof params.logText === 'string'
+    && params.logText.includes('.phytory/artifacts/')
+  ) {
+    const startSeq = params.turn?.startSeq ?? 0;
+    const endSeq = params.turn?.endSeq ?? Number.POSITIVE_INFINITY;
+    for (const line of params.logText.split(/\r?\n/)) {
+      if (!line.includes('.phytory/artifacts/')) continue;
+      try {
+        const evt = JSON.parse(line) as { seq?: unknown };
+        if (typeof evt.seq === 'number' && (evt.seq < startSeq || evt.seq > endSeq)) continue;
+        rawCandidates.push(evt);
+      } catch {
+        /* ignore malformed line */
+      }
+    }
+  }
+  const paths = extractArtifactTouchPathsFromSessionEvents(rawCandidates);
+  if (paths.length === 0) return [];
+  return syncTurnArtifactTouchesToStage({
+    workspaceId: params.workspaceId,
+    sessionId: params.sessionId ?? null,
+    paths,
+    stageStore: useSessionStageStore,
+  });
+}
 
 /**
  * Project one exactly attributed host turn, retaining the draft as its anchor
@@ -333,7 +421,7 @@ export async function finalizeDshTurnCompletion(
     phaseBoundaryDismissed: false,
   };
 
-  return ports.graph.updateProjectGraph(projectId, graph => {
+  const committed = await ports.graph.updateProjectGraph(projectId, graph => {
     const target = graph.nodes.find(item => item.id === nodeId);
     if (!target || target.data.archived) return null;
     const now = new Date().toISOString();
@@ -360,6 +448,23 @@ export async function finalizeDshTurnCompletion(
     }
     return nextGraph;
   });
+
+  if (committed) {
+    const resolvedArtifactWsId =
+      workspaceId
+      ?? activeCtx.phytoryWorkspaceId
+      ?? resolveArtifactWorkspaceId(projectId, nodeId, contextNodes)
+      ?? null;
+    syncCompletedTurnArtifactTouches({
+      turn,
+      toolReadReceipt,
+      logText: effectiveLogText,
+      workspaceId: resolvedArtifactWsId,
+      sessionId,
+    });
+  }
+
+  return committed;
 }
 
 export async function finalizeStructuredTurnCompletion(
@@ -385,11 +490,17 @@ export async function finalizeStructuredTurnCompletion(
     })
     : undefined;
 
+  let structuredAnchorWorkspaceId: string | null = null;
   const committed = await ports.graph.updateProjectGraph(execution.projectId, graph => {
     const anchorBefore = graph.nodes.find(
       item => item.id === execution.nodeId && item.data.canvasExecution?.attemptId === execution.attemptId,
     );
     if (!anchorBefore || anchorBefore.data.archived) return null;
+    structuredAnchorWorkspaceId =
+      anchorBefore.data.questionDraft?.workspaceId
+      ?? ports.graph.getActiveContext().phytoryWorkspaceId
+      ?? resolveArtifactWorkspaceId(execution.projectId, execution.nodeId, graph.nodes)
+      ?? null;
 
     let next = execution.task?.protocol === 'investigation.v1' && investigation
       ? attachInvestigationArtifacts(graph, execution, investigation)
@@ -429,14 +540,16 @@ export async function finalizeStructuredTurnCompletion(
           );
           if (isProjectedAnswer) {
             const needProv = Boolean(requestAnchor.data.turnProvenance && !item.data.turnProvenance);
+            const needMount = Boolean(requestAnchor.data.dynamicSkillMount && !item.data.dynamicSkillMount);
             const sameReceipt = matchesCompletedReceipt(item.data.toolReadReceipt);
-            if (!needProv && sameReceipt) return item;
+            if (!needProv && !needMount && sameReceipt) return item;
             receiptChanged = true;
             return {
               ...item,
               data: {
                 ...item.data,
                 ...(needProv ? { turnProvenance: requestAnchor.data.turnProvenance } : {}),
+                ...(needMount ? { dynamicSkillMount: requestAnchor.data.dynamicSkillMount } : {}),
                 toolReadReceipt: completedReceipt,
               },
             };
@@ -454,6 +567,21 @@ export async function finalizeStructuredTurnCompletion(
     }
     return projected === graph ? null : projected;
   });
+
+  if (
+    committed
+    && !completionHandled
+    && !projectionConflict
+    && (observed.status === 'completed' || observed.status === 'ended')
+  ) {
+    syncCompletedTurnArtifactTouches({
+      turn,
+      toolReadReceipt: completedReceipt,
+      logText: log,
+      workspaceId: structuredAnchorWorkspaceId,
+      sessionId: execution.sessionId ?? null,
+    });
+  }
 
   return { committed, projectionConflict, notice };
 }

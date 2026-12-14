@@ -8,8 +8,10 @@ export const SESSION_SANDBOX_WORKSPACE_PREFIX: '__session__:';
 export const GENERATIVE_ARTIFACT_RUNTIME_WORKSPACE_ID: '__runtime__';
 export const GENERATIVE_ARTIFACT_BRIDGE_FILENAME: 'phytory-artifact-bridge.js';
 export const GENERATIVE_ARTIFACT_BASE_CSS_FILENAME: 'phytory-artifact-base.css';
+export const GENERATIVE_ARTIFACT_OFFLINE_VIZ_FILENAME: 'phytory-offline-viz.js';
 export const GENERATIVE_ARTIFACT_BRIDGE_ROUTE: '/workspace-assets/__runtime__/phytory-artifact-bridge.js';
 export const GENERATIVE_ARTIFACT_BASE_CSS_ROUTE: '/workspace-assets/__runtime__/phytory-artifact-base.css';
+export const GENERATIVE_ARTIFACT_OFFLINE_VIZ_ROUTE: '/workspace-assets/__runtime__/phytory-offline-viz.js';
 
 export const GENERATIVE_ARTIFACT_REVISIONS_DIRNAME: '.revisions';
 export const GENERATIVE_ARTIFACT_VIEWS_DIRNAME: 'views';
@@ -49,6 +51,8 @@ export interface GenerativeArtifactMetadata {
 export interface ArtifactPathTouch {
   artifactId: string;
   files: string[];
+  scopeId?: string;
+  sessionId?: string;
 }
 
 export interface ArtifactHygieneWarning {
@@ -123,6 +127,25 @@ export function validateGenerativeArtifactReturnMessage(
   },
 ): { ok: true; event: GenerativeArtifactExtraReturnEvent } | { ok: false; error: string };
 
+export const GENERATIVE_ARTIFACT_READ_ASSET_TYPE: 'phytory:stage-read-asset';
+export const GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE: 'phytory:stage-read-asset-result';
+export const MAX_BRIDGE_READ_ASSET_BYTES: number;
+
+export interface GenerativeArtifactReadAssetRequest {
+  type: 'phytory:stage-read-asset';
+  panelId: string;
+  requestId: string;
+  relPath: string;
+  scope: 'workspace' | 'artifact';
+  readOnly: true;
+}
+
+export function validateGenerativeArtifactReadAssetRequest(
+  rawMessage: unknown,
+  options?: { expectedPanelId?: string | null },
+): { ok: true; request: GenerativeArtifactReadAssetRequest } | { ok: false; error: string };
+
 export function buildPhytoryArtifactBaseCss(): string;
 export function buildPhytoryArtifactBridgeScript(): string;
+export function buildPhytoryOfflineVizScript(): string;
 export function getConfinedRuntimeAssetSource(assetName: unknown): string | null;

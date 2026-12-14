@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
-import { CONFINED_ARTIFACT_OFFLINE_CSP } from '../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import {
+  CONFINED_ARTIFACT_OFFLINE_CSP,
+  buildConfinedArtifactOfflineCsp,
+} from '../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import { createDesktopProtocolHandler } from '../../apps/desktop/src/protocol-proxy.mjs';
 import { createConfinedAssetsHandler } from './confined-assets.mjs';
 import {
-  GENERATIVE_ARTIFACTS_AUTHOR_PATH,
   GENERATIVE_ARTIFACTS_INSPECT_PATH,
   GENERATIVE_ARTIFACTS_LIST_PATH,
   GENERATIVE_ARTIFACTS_ROLLBACK_PATH,
@@ -17,6 +19,7 @@ import {
   createGenerativeArtifactsHandler,
   createGenerativeArtifactsService,
 } from './generative-artifacts.mjs';
+import { extractArtifactTouchesFromPaths } from '../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 
 function mockNodeReq(method, url, body = null, headers = {}) {
   const chunks = body === null ? [] : [Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8')];
@@ -173,7 +176,15 @@ test('generative-artifacts service tracks native disk file edits as revisions, b
     }),
   );
   assert.equal(activeHtmlRes.status, 200);
-  assert.equal(activeHtmlRes.headers['content-security-policy'], CONFINED_ARTIFACT_OFFLINE_CSP);
+  assert.equal(
+    activeHtmlRes.headers['content-security-policy'],
+    buildConfinedArtifactOfflineCsp('http://127.0.0.1:3080'),
+  );
+  assert.notEqual(
+    activeHtmlRes.headers['content-security-policy'],
+    CONFINED_ARTIFACT_OFFLINE_CSP,
+    'dsh HTTP response CSP must include exact http://127.0.0.1:3080/workspace-assets/ prefix alongside desktop prefix',
+  );
   assert.equal(activeHtmlRes.text, v1Html);
 
   const csvRes = await desktopHandler(
@@ -243,30 +254,60 @@ test('unbound session temporary sandbox (__session__:<sessionId>) authors, previ
     resolveWorkspaceRootById: (id) => service.resolveScopeRoot(id),
   });
 
-  // 1. Author an artifact in an unbound session via POST /api/workbench/generative-artifacts/author
-  const authorRes = await fetchHandler(
-    new Request(`http://127.0.0.1:3080${GENERATIVE_ARTIFACTS_AUTHOR_PATH}`, {
+  // 0. Unused /api/workbench/generative-artifacts/author route is removed (returns 404)
+  const removedAuthorRes = await fetchHandler(
+    new Request('http://127.0.0.1:3080/api/workbench/generative-artifacts/author', {
       method: 'POST',
       headers: {
         host: '127.0.0.1:3080',
+        origin: 'http://127.0.0.1:3080',
         'content-type': 'application/json',
       },
-      body: JSON.stringify({
-        sessionId: 'sess-unbound-42',
-        artifactId: 'pendulum-lab',
-        metadata: {
-          title: '双摆混沌轨迹仿真',
-          description: '未绑定工作区会话的临时沙箱微应用。',
-        },
-        files: {
-          'index.html': '<!doctype html><html><head><script defer src="./sim.js"></script></head><body><canvas id="c"></canvas></body></html>',
-          'sim.js': 'const G = 9.81;\n',
-        },
-      }),
+      body: JSON.stringify({ sessionId: 'sess-unbound-42', artifactId: 'pendulum-lab', files: { 'index.html': '<h1>x</h1>' } }),
     }),
   );
-  assert.equal(authorRes.status, 200);
-  const authored = await authorRes.json();
+  assert.equal(removedAuthorRes.status, 404);
+
+  // 1. Ensure unbound session sandbox directory and author files directly on disk (just like native write/edit tools)
+  const ensured = await service.ensureSessionSandboxRoot('sess-unbound-42');
+  assert.equal(ensured.scopeId, '__session__:sess-unbound-42');
+  assert.ok(ensured.sandboxRoot.includes('generative-session-sandboxes'));
+
+  const artifactDir = join(ensured.sandboxRoot, '.phytory', 'artifacts', 'pendulum-lab');
+  await mkdir(artifactDir, { recursive: true });
+  await writeFile(
+    join(artifactDir, 'artifact.json'),
+    JSON.stringify({
+      artifactId: 'pendulum-lab',
+      title: '双摆混沌轨迹仿真',
+      description: '未绑定工作区会话的临时沙箱微应用。',
+    }, null, 2),
+    'utf8',
+  );
+  await writeFile(
+    join(artifactDir, 'index.html'),
+    '<!doctype html><html><head><script defer src="./sim.js"></script></head><body><canvas id="c"></canvas></body></html>',
+    'utf8',
+  );
+  const simPath = join(artifactDir, 'sim.js');
+  await writeFile(simPath, 'const G = 9.81;\n', 'utf8');
+
+  // extractArtifactTouchesFromPaths maps session-sandbox disk paths cleanly to __session__:sess-unbound-42
+  const touches = extractArtifactTouchesFromPaths([simPath]);
+  assert.deepEqual(touches, [
+    {
+      artifactId: 'pendulum-lab',
+      files: ['sim.js'],
+      scopeId: '__session__:sess-unbound-42',
+      sessionId: 'sess-unbound-42',
+    },
+  ]);
+
+  const initialInspect = await fetchHandler(
+    new Request(`http://127.0.0.1:3080${GENERATIVE_ARTIFACTS_INSPECT_PATH}?sessionId=sess-unbound-42&artifactId=pendulum-lab`),
+  );
+  assert.equal(initialInspect.status, 200);
+  const authored = await initialInspect.json();
   assert.equal(authored.ok, true);
   assert.equal(authored.scopeId, '__session__:sess-unbound-42');
   assert.equal(authored.isSessionSandbox, true);
@@ -285,19 +326,8 @@ test('unbound session temporary sandbox (__session__:<sessionId>) authors, previ
   assert.equal(assetRes.status, 200);
   assert.equal(assetRes.text, 'const G = 9.81;\n');
 
-  // 3. Author an incremental update to sim.js -> revision 2
-  const editRes = await callNodeHandler(
-    nodeHandler,
-    mockNodeReq('POST', `/thoughtdag${GENERATIVE_ARTIFACTS_AUTHOR_PATH}`, {
-      sessionId: 'sess-unbound-42',
-      artifactId: 'pendulum-lab',
-      files: {
-        'sim.js': 'const G = 1.62; // lunar gravity\n',
-      },
-    }),
-  );
-  assert.equal(editRes.status, 200);
-  assert.equal(editRes.json().artifact.revision, 2);
+  // 3. Apply native disk edit to sim.js -> inspect records revision 2
+  await writeFile(simPath, 'const G = 1.62; // lunar gravity\n', 'utf8');
 
   // 4. List & Inspect over GET routes
   const listRes = await callNodeHandler(

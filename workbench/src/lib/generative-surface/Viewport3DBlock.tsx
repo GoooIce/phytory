@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { z } from 'zod';
+import { parseConfinedAssetPathname } from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import { containsUnsafeHtmlOrScript } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   MODEL3D_MAX_TRIANGLES,
@@ -62,32 +63,25 @@ export function validateConfinedWorkspaceMediaPath(
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
     return { ok: false, error: 'External URL schemes are forbidden in offline workspace media blocks' };
   }
-  const segments = trimmed.split('/');
-  for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..') {
-      return { ok: false, error: 'Path traversal segments ("." or "..") are forbidden' };
-    }
-  }
-  if (segments[0] === '.git') {
-    return { ok: false, error: 'Reading .git metadata is forbidden' };
-  }
-  if (segments[0] === '.phytory' && /^human[-_]/i.test(segments[1] ?? '')) {
-    return { ok: false, error: 'Reading protected .phytory/human-* ledgers is forbidden' };
-  }
-  const last = segments[segments.length - 1] ?? '';
-  const dotIndex = last.lastIndexOf('.');
-  const ext = dotIndex >= 0 ? last.slice(dotIndex).toLowerCase() : '';
-  if (!ext || !allowedExtensions.includes(ext)) {
+  const parsed = parseConfinedAssetPathname(`/workspace-assets/__media_probe__/${trimmed}`);
+  if (!parsed.ok || (parsed.kind !== 'workspace-media' && parsed.kind !== 'workspace-artifact')) {
+    const reason = !parsed.ok ? parsed.reason : 'unsupported_route_kind';
     return {
       ok: false,
-      error: `Unsupported asset extension "${ext || '(none)'}"; allowed: ${allowedExtensions.join(', ')}`,
+      error: `Confined workspace asset path rejected (${reason})`,
+    };
+  }
+  if (!allowedExtensions.includes(parsed.extension)) {
+    return {
+      ok: false,
+      error: `Unsupported asset extension "${parsed.extension || '(none)'}"; allowed: ${allowedExtensions.join(', ')}`,
     };
   }
   return {
     ok: true,
-    normalizedPath: segments.join('/'),
-    segments,
-    extension: ext,
+    normalizedPath: parsed.relPath,
+    segments: [...parsed.segments],
+    extension: parsed.extension,
   };
 }
 

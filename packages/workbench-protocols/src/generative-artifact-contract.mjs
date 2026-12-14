@@ -31,8 +31,10 @@ export const SESSION_SANDBOX_WORKSPACE_PREFIX = '__session__:';
 export const GENERATIVE_ARTIFACT_RUNTIME_WORKSPACE_ID = '__runtime__';
 export const GENERATIVE_ARTIFACT_BRIDGE_FILENAME = 'phytory-artifact-bridge.js';
 export const GENERATIVE_ARTIFACT_BASE_CSS_FILENAME = 'phytory-artifact-base.css';
+export const GENERATIVE_ARTIFACT_OFFLINE_VIZ_FILENAME = 'phytory-offline-viz.js';
 export const GENERATIVE_ARTIFACT_BRIDGE_ROUTE = `${CONFINED_ASSET_ROUTE_PREFIX}${GENERATIVE_ARTIFACT_RUNTIME_WORKSPACE_ID}/${GENERATIVE_ARTIFACT_BRIDGE_FILENAME}`;
 export const GENERATIVE_ARTIFACT_BASE_CSS_ROUTE = `${CONFINED_ASSET_ROUTE_PREFIX}${GENERATIVE_ARTIFACT_RUNTIME_WORKSPACE_ID}/${GENERATIVE_ARTIFACT_BASE_CSS_FILENAME}`;
+export const GENERATIVE_ARTIFACT_OFFLINE_VIZ_ROUTE = `${CONFINED_ASSET_ROUTE_PREFIX}${GENERATIVE_ARTIFACT_RUNTIME_WORKSPACE_ID}/${GENERATIVE_ARTIFACT_OFFLINE_VIZ_FILENAME}`;
 
 export const GENERATIVE_ARTIFACT_REVISIONS_DIRNAME = '.revisions';
 export const GENERATIVE_ARTIFACT_VIEWS_DIRNAME = 'views';
@@ -431,7 +433,7 @@ export function parsePhytoryArtifactDescriptor(rawText) {
  */
 export function extractArtifactTouchesFromPaths(rawPaths) {
   if (!Array.isArray(rawPaths)) return [];
-  const filesByArtifact = new Map();
+  const entriesByKey = new Map();
 
   for (const rawPath of rawPaths) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
@@ -440,6 +442,21 @@ export function extractArtifactTouchesFromPaths(rawPaths) {
     const idx = posix.lastIndexOf(marker);
     if (idx < 0) continue;
     if (idx > 0 && posix[idx - 1] !== '/') continue;
+
+    let scopeId = null;
+    let sessionId = null;
+    if (idx > 1) {
+      const prefix = posix.slice(0, idx - 1);
+      const sandboxMatch = /(?:^|\/)generative-session-sandboxes\/([^/]+)$/.exec(prefix);
+      if (sandboxMatch) {
+        const candidateScope = `${SESSION_SANDBOX_WORKSPACE_PREFIX}${sandboxMatch[1]}`;
+        const parsedSession = parseSessionArtifactScopeId(candidateScope);
+        if (parsedSession) {
+          scopeId = candidateScope;
+          sessionId = parsedSession.sessionId;
+        }
+      }
+    }
 
     const rest = posix.slice(idx + marker.length);
     const segments = rest.split('/').filter(Boolean);
@@ -454,23 +471,30 @@ export function extractArtifactTouchesFromPaths(rawPaths) {
     }
 
     const relFile = fileSegments.join('/');
-    let set = filesByArtifact.get(artifactId);
-    if (!set) {
-      set = new Set();
-      filesByArtifact.set(artifactId, set);
+    const key = `${scopeId ?? ''}::${artifactId}`;
+    let entry = entriesByKey.get(key);
+    if (!entry) {
+      entry = {
+        artifactId,
+        scopeId,
+        sessionId,
+        files: new Set(),
+      };
+      entriesByKey.set(key, entry);
     }
-    set.add(relFile);
+    entry.files.add(relFile);
   }
 
-  return [...filesByArtifact.entries()].map(([artifactId, fileSet]) => ({
-    artifactId,
-    files: [...fileSet],
+  return [...entriesByKey.values()].map((entry) => ({
+    artifactId: entry.artifactId,
+    files: [...entry.files],
+    ...(entry.scopeId ? { scopeId: entry.scopeId, sessionId: entry.sessionId } : {}),
   }));
 }
 
 // ── Outer Host-Chrome & Offline Hygiene Inspector ────────────────────────────
 
-const EXTERNAL_ASSET_TAG_RE = /<(?:script|link|img|iframe|audio|video|source)\b[^>]*\b(?:src|href)\s*=\s*["']?(https?:\/\/(?!127\.0\.0\.1(?::|\/|$)|localhost(?::|\/|$))[^"'\s>]+|wss?:\/\/[^"'\s>]+)/gi;
+const EXTERNAL_ASSET_TAG_RE = /<(?:script|link|img|iframe|audio|video|source)\b[^>]*\b(?:src|href)\s*=\s*["']?(https?:\/\/(?!127\.0\.0\.1(?::|\/|$)|localhost(?::|\/|$)|\[::1\](?::|\/|$))[^"'\s>]+|wss?:\/\/[^"'\s>]+)/gi;
 
 const DUPLICATE_HOST_ACTION_RE = /<(?:button|a)\b[^>]*>[\s\S]{0,120}?(?:固定到报表台|发送到(?:当前)?画布|保存(?:为|至)(?:工作区)?(?:预设|视图)|版本回退|回退版本|查看源码|Pin\s+to\s+Stage|Send\s+to\s+Canvas|Save\s+to\s+(?:Workspace\s+)?Views?|View\s+Source|Revision\s+Rollback)[\s\S]{0,120}?<\/(?:button|a)>/i;
 
@@ -625,6 +649,93 @@ export function validateGenerativeArtifactReturnMessage(rawMessage, options = {}
   };
 }
 
+export const GENERATIVE_ARTIFACT_READ_ASSET_TYPE = 'phytory:stage-read-asset';
+export const GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE = 'phytory:stage-read-asset-result';
+export const MAX_BRIDGE_READ_ASSET_BYTES = 16 * 1024 * 1024;
+const ASSET_READ_REQ_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+
+/**
+ * Fail-closed validator for `phytory:stage-read-asset` read-only workspace asset requests
+ * mediated over `postMessage` when micro-app artifacts execute under `connect-src 'none'`.
+ */
+export function validateGenerativeArtifactReadAssetRequest(rawMessage, options = {}) {
+  if (!isPlainObject(rawMessage)) {
+    return { ok: false, error: 'Asset read request must be a plain object' };
+  }
+  if (hasUnsafeTree(rawMessage, { maxDepth: 6, maxNodes: 200, forbidDynamicKeys: true })) {
+    return { ok: false, error: 'Asset read request contains forbidden keys or unsafe structure' };
+  }
+  if (
+    rawMessage.readOnly === false
+    || rawMessage.read_only === false
+    || rawMessage.writesTruth === true
+    || rawMessage.writesLedger === true
+    || rawMessage.mutatesWorkspace === true
+    || rawMessage.autoSend === true
+  ) {
+    return { ok: false, error: 'Asset read requests are strictly read-only' };
+  }
+  for (const key of Object.keys(rawMessage)) {
+    if (!['type', 'panelId', 'requestId', 'relPath', 'scope', 'readOnly'].includes(key)) {
+      return { ok: false, error: `phytory:stage-read-asset contains unsupported field "${key}"` };
+    }
+  }
+  if (rawMessage.type !== GENERATIVE_ARTIFACT_READ_ASSET_TYPE) {
+    return { ok: false, error: `Unsupported asset read type "${String(rawMessage.type)}"` };
+  }
+  const panelId = typeof rawMessage.panelId === 'string' ? rawMessage.panelId.trim() : '';
+  if (!panelId || panelId.length > 128 || !REPORT_ID_RE.test(panelId)) {
+    return { ok: false, error: 'phytory:stage-read-asset requires a valid panelId' };
+  }
+  if (
+    typeof options?.expectedPanelId === 'string'
+    && options.expectedPanelId.trim()
+    && panelId !== options.expectedPanelId.trim()
+  ) {
+    return {
+      ok: false,
+      error: `phytory:stage-read-asset panelId "${panelId}" does not match expected "${options.expectedPanelId.trim()}"`,
+    };
+  }
+  const requestId = typeof rawMessage.requestId === 'string' ? rawMessage.requestId.trim() : '';
+  if (!requestId || !ASSET_READ_REQ_ID_RE.test(requestId)) {
+    return { ok: false, error: 'phytory:stage-read-asset requires a valid requestId' };
+  }
+  const scope = rawMessage.scope === 'artifact'
+    ? 'artifact'
+    : (rawMessage.scope === undefined || rawMessage.scope === 'workspace' ? 'workspace' : null);
+  if (!scope) {
+    return { ok: false, error: 'phytory:stage-read-asset scope must be "workspace" or "artifact"' };
+  }
+  if (typeof rawMessage.relPath !== 'string') {
+    return { ok: false, error: 'phytory:stage-read-asset requires a string relPath' };
+  }
+  const trimmedRel = rawMessage.relPath.trim().replace(/^\.\//, '');
+  if (
+    !trimmedRel
+    || trimmedRel.length > 512
+    || trimmedRel.startsWith('/')
+    || trimmedRel.includes('\\')
+    || trimmedRel.includes('?')
+    || trimmedRel.includes('#')
+    || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedRel)
+  ) {
+    return { ok: false, error: 'phytory:stage-read-asset relPath must be a confined relative path' };
+  }
+
+  return {
+    ok: true,
+    request: {
+      type: GENERATIVE_ARTIFACT_READ_ASSET_TYPE,
+      panelId,
+      requestId,
+      relPath: trimmedRel,
+      scope,
+      readOnly: true,
+    },
+  };
+}
+
 // ── Built-in Offline Classic Runtime Assets (`phytory-artifact-bridge.js` & `.css`) ──
 
 export function buildPhytoryArtifactBaseCss() {
@@ -686,6 +797,26 @@ export function buildPhytoryArtifactBridgeScript() {
   var themeListeners = [];
   var stageActionListeners = [];
   var exportListeners = [];
+  var pendingAssetReads = Object.create(null);
+  var assetReadCounter = 0;
+
+  function decodeBase64Bytes(b64) {
+    if (typeof b64 !== 'string' || !b64) return new Uint8Array(0);
+    try {
+      if (typeof global.atob === 'function') {
+        var bin = global.atob(b64);
+        var arr = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+        return arr;
+      }
+      if (typeof Buffer === 'function') {
+        return new Uint8Array(Buffer.from(b64, 'base64'));
+      }
+    } catch (_err) {
+      /* ignore malformed base64 */
+    }
+    return new Uint8Array(0);
+  }
 
   function resolveThemeEntry(themeId, incomingTokens) {
     if (incomingTokens && typeof incomingTokens === 'object' && incomingTokens.variables && typeof incomingTokens.variables === 'object') {
@@ -848,6 +979,43 @@ export function buildPhytoryArtifactBridgeScript() {
           exportListeners[n](exportDetail);
         }
         emitCustom('phytory:export-image-result', exportDetail);
+        return;
+      }
+
+      if (msg.type === 'phytory:stage-read-asset-result') {
+        var rid = typeof msg.requestId === 'string' ? msg.requestId : '';
+        var pending = rid && Object.prototype.hasOwnProperty.call(pendingAssetReads, rid)
+          ? pendingAssetReads[rid]
+          : null;
+        if (!pending) return;
+        delete pendingAssetReads[rid];
+        if (pending.timer) {
+          var clearFn = global.clearTimeout || (typeof clearTimeout === 'function' ? clearTimeout : null);
+          if (clearFn) clearFn(pending.timer);
+        }
+        if (msg.ok) {
+          var b64 = typeof msg.base64 === 'string' ? msg.base64 : '';
+          var bytes = b64
+            ? decodeBase64Bytes(b64)
+            : (typeof msg.text === 'string' && typeof TextEncoder === 'function'
+                ? new TextEncoder().encode(msg.text)
+                : new Uint8Array(0));
+          pending.resolve(Object.freeze({
+            ok: true,
+            status: typeof msg.status === 'number' ? msg.status : 200,
+            mimeType: typeof msg.mimeType === 'string' ? msg.mimeType : 'application/octet-stream',
+            text: typeof msg.text === 'string' ? msg.text : undefined,
+            base64: b64 || undefined,
+            bytes: bytes
+          }));
+        } else {
+          pending.resolve(Object.freeze({
+            ok: false,
+            status: typeof msg.status === 'number' ? msg.status : 403,
+            mimeType: '',
+            error: typeof msg.error === 'string' ? msg.error : 'asset_read_failed'
+          }));
+        }
       }
     });
   }
@@ -873,6 +1041,63 @@ export function buildPhytoryArtifactBridgeScript() {
     },
     resolveArtifactAsset: function resolveArtifactAsset(relPath) {
       return joinConfinedBase(state.assetBases.artifact, relPath);
+    },
+    readWorkspaceAsset: function readWorkspaceAsset(relPath, options) {
+      return new Promise(function executeReadAsset(resolve) {
+        if (typeof relPath !== 'string' || !relPath.trim()) {
+          resolve(Object.freeze({ ok: false, status: 400, mimeType: '', error: 'invalid_rel_path' }));
+          return;
+        }
+        var cleanRel = relPath.trim().replace(/^\\.\\//, '');
+        var scope = options && options.scope === 'artifact' ? 'artifact' : 'workspace';
+        var timeoutMs = options && typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+          ? Math.min(30000, options.timeoutMs)
+          : 15000;
+
+        function sendNow() {
+          if (!state.panelId) {
+            resolve(Object.freeze({ ok: false, status: 400, mimeType: '', error: 'panel_not_initialized' }));
+            return;
+          }
+          assetReadCounter += 1;
+          var requestId = 'asset-' + String(assetReadCounter);
+          var setTimer = global.setTimeout || (typeof setTimeout === 'function' ? setTimeout : null);
+          var timer = setTimer
+            ? setTimer(function onReadTimeout() {
+                if (Object.prototype.hasOwnProperty.call(pendingAssetReads, requestId)) {
+                  delete pendingAssetReads[requestId];
+                  resolve(Object.freeze({ ok: false, status: 408, mimeType: '', error: 'asset_read_timeout' }));
+                }
+              }, timeoutMs)
+            : null;
+          pendingAssetReads[requestId] = { resolve: resolve, timer: timer };
+          var sent = postToHost({
+            type: 'phytory:stage-read-asset',
+            panelId: state.panelId,
+            requestId: requestId,
+            relPath: cleanRel,
+            scope: scope,
+            readOnly: true
+          });
+          if (!sent) {
+            delete pendingAssetReads[requestId];
+            if (timer) {
+              var clearFn = global.clearTimeout || (typeof clearTimeout === 'function' ? clearTimeout : null);
+              if (clearFn) clearFn(timer);
+            }
+            resolve(Object.freeze({ ok: false, status: 503, mimeType: '', error: 'host_bridge_unavailable' }));
+          }
+        }
+
+        if (state.initialized && state.panelId) {
+          sendNow();
+        } else {
+          var offInit = subscribe(initListeners, function onReadyForRead() {
+            offInit();
+            sendNow();
+          });
+        }
+      });
     },
     onInit: function onInit(fn) {
       var off = subscribe(initListeners, fn);
@@ -984,9 +1209,485 @@ export function buildPhytoryArtifactBridgeScript() {
 `;
 }
 
+/**
+ * Generate the zero-dependency offline visualization helper served at
+ * `/workspace-assets/__runtime__/phytory-offline-viz.js`.
+ *
+ * Provides Missing-is-Not-Zero CSV/TSV/OBJ parsing, `PhytoryArtifactBridge.readWorkspaceAsset`
+ * data loading, 3-theme CSS token palette sync, 2D SVG/Canvas scientific plotting, and
+ * interactive 3D wireframe/point-cloud orbit projection with zero external URLs.
+ */
+export function buildPhytoryOfflineVizScript() {
+  return `'use strict';
+(function initPhytoryOfflineViz(global) {
+  if (!global || global.PhytoryOfflineViz) return;
+
+  function toFiniteNumber(value) {
+    if (value === null || value === undefined || typeof value === 'boolean') return null;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value === 'string') {
+      var trimmed = value.trim();
+      if (!trimmed || /^(?:na|n\\/a|nan|null|none|-|—)$/i.test(trimmed)) return null;
+      var num = Number(trimmed);
+      return Number.isFinite(num) ? num : null;
+    }
+    return null;
+  }
+
+  function coerceDelimitedCell(raw, quoted) {
+    if (typeof raw !== 'string') return null;
+    if (!quoted) {
+      var trimmed = raw.trim();
+      if (!trimmed || /^(?:na|n\\/a|nan|null|none)$/i.test(trimmed)) return null;
+      if (/^(?:true|false)$/i.test(trimmed)) return trimmed.toLowerCase() === 'true';
+      if (/^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/.test(trimmed)) {
+        var num = Number(trimmed);
+        if (Number.isFinite(num)) return num;
+      }
+      return trimmed;
+    }
+    return raw;
+  }
+
+  function parseDelimited(text, options) {
+    var delim = (options && options.delimiter) || ',';
+    if (typeof text !== 'string' || !text.trim()) return { columns: [], rows: [] };
+    var records = [];
+    var curRow = [];
+    var curVal = '';
+    var curQuoted = false;
+    var inQuotes = false;
+    for (var i = 0; i < text.length; i += 1) {
+      var ch = text[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (i + 1 < text.length && text[i + 1] === '"') {
+            curVal += '"';
+            i += 1;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          curVal += ch;
+        }
+        continue;
+      }
+      if (ch === '"' && curVal === '') {
+        inQuotes = true;
+        curQuoted = true;
+        continue;
+      }
+      if (ch === delim) {
+        curRow.push({ raw: curVal, quoted: curQuoted });
+        curVal = '';
+        curQuoted = false;
+        continue;
+      }
+      if (ch === '\\r' || ch === '\\n') {
+        if (ch === '\\r' && i + 1 < text.length && text[i + 1] === '\\n') i += 1;
+        curRow.push({ raw: curVal, quoted: curQuoted });
+        if (curRow.length > 1 || curRow[0].raw !== '' || curRow[0].quoted) {
+          records.push(curRow);
+        }
+        curRow = [];
+        curVal = '';
+        curQuoted = false;
+        continue;
+      }
+      curVal += ch;
+    }
+    if (curVal !== '' || curQuoted || curRow.length > 0) {
+      curRow.push({ raw: curVal, quoted: curQuoted });
+      records.push(curRow);
+    }
+    if (records.length === 0) return { columns: [], rows: [] };
+    var columns = records[0].map(function mapHeader(c, idx) {
+      var name = String(c.raw || '').trim();
+      return name || ('col_' + String(idx + 1));
+    });
+    var rows = [];
+    for (var r = 1; r < records.length; r += 1) {
+      var cells = records[r];
+      var obj = {};
+      for (var cIdx = 0; cIdx < columns.length; cIdx += 1) {
+        var cell = cells[cIdx];
+        obj[columns[cIdx]] = cell ? coerceDelimitedCell(cell.raw, cell.quoted) : null;
+      }
+      rows.push(obj);
+    }
+    return { columns: columns, rows: rows };
+  }
+
+  function parseCsv(text) {
+    return parseDelimited(text, { delimiter: ',' });
+  }
+
+  function parseTsv(text) {
+    return parseDelimited(text, { delimiter: '\\t' });
+  }
+
+  function loadWorkspaceTable(relPath, options) {
+    var bridge = global.PhytoryArtifactBridge;
+    if (!bridge || typeof bridge.readWorkspaceAsset !== 'function') {
+      return Promise.resolve({ ok: false, columns: [], rows: [], error: 'bridge_unavailable' });
+    }
+    return bridge.readWorkspaceAsset(relPath, options).then(function onAsset(res) {
+      if (!res || !res.ok || typeof res.text !== 'string') {
+        return { ok: false, columns: [], rows: [], error: (res && res.error) || 'asset_read_failed' };
+      }
+      var lower = String(relPath || '').toLowerCase();
+      if (lower.endsWith('.json')) {
+        try {
+          var parsed = JSON.parse(res.text);
+          var arr = Array.isArray(parsed)
+            ? parsed
+            : (parsed && typeof parsed === 'object' && Array.isArray(parsed.rows) ? parsed.rows : []);
+          var cols = arr.length > 0 && arr[0] && typeof arr[0] === 'object' ? Object.keys(arr[0]) : [];
+          return { ok: true, columns: cols, rows: arr };
+        } catch (_err) {
+          return { ok: false, columns: [], rows: [], error: 'invalid_json' };
+        }
+      }
+      var table = lower.endsWith('.tsv') ? parseTsv(res.text) : parseCsv(res.text);
+      return { ok: true, columns: table.columns, rows: table.rows };
+    });
+  }
+
+  function parseObjGeometry(text) {
+    var vertices = [];
+    var faces = [];
+    var edgeSet = Object.create(null);
+    var edges = [];
+    function addEdge(a, b) {
+      if (a === b || a < 0 || b < 0) return;
+      var lo = a < b ? a : b;
+      var hi = a < b ? b : a;
+      var key = String(lo) + ':' + String(hi);
+      if (!edgeSet[key]) {
+        edgeSet[key] = true;
+        edges.push([lo, hi]);
+      }
+    }
+    if (typeof text !== 'string') return { vertices: vertices, faces: faces, edges: edges };
+    var lines = text.split(/\\r?\\n/);
+    for (var i = 0; i < lines.length; i += 1) {
+      var line = lines[i].trim();
+      if (!line || line[0] === '#') continue;
+      var parts = line.split(/\\s+/);
+      if (parts[0] === 'v' && parts.length >= 4) {
+        var vx = toFiniteNumber(parts[1]);
+        var vy = toFiniteNumber(parts[2]);
+        var vz = toFiniteNumber(parts[3]);
+        if (vx !== null && vy !== null && vz !== null) vertices.push([vx, vy, vz]);
+      } else if (parts[0] === 'f' && parts.length >= 4) {
+        var face = [];
+        for (var j = 1; j < parts.length; j += 1) {
+          var rawIdx = parseInt(parts[j].split('/')[0], 10);
+          if (Number.isFinite(rawIdx) && rawIdx !== 0) {
+            face.push(rawIdx > 0 ? rawIdx - 1 : vertices.length + rawIdx);
+          }
+        }
+        if (face.length >= 3) {
+          faces.push(face);
+          for (var k = 0; k < face.length; k += 1) {
+            addEdge(face[k], face[(k + 1) % face.length]);
+          }
+        }
+      } else if (parts[0] === 'l' && parts.length >= 3) {
+        for (var m = 1; m < parts.length - 1; m += 1) {
+          var i1 = parseInt(parts[m], 10) - 1;
+          var i2 = parseInt(parts[m + 1], 10) - 1;
+          if (Number.isFinite(i1) && Number.isFinite(i2)) addEdge(i1, i2);
+        }
+      }
+    }
+    return { vertices: vertices, faces: faces, edges: edges };
+  }
+
+  function getPalette() {
+    var bridge = global.PhytoryArtifactBridge;
+    var entry = bridge && typeof bridge.getThemeTokens === 'function' ? bridge.getThemeTokens() : null;
+    var vars = (entry && entry.variables) || {};
+    var surface = vars['--wb-surface'] || '#faf9f6';
+    var card = vars['--wb-card'] || '#ffffff';
+    var ink = vars['--wb-ink'] || '#18181b';
+    var inkMuted = vars['--wb-ink-muted'] || '#52525b';
+    var line = vars['--wb-line'] || '#e4e2da';
+    var lineStrong = vars['--wb-line-strong'] || '#cbc8bc';
+    var accent = vars['--wb-accent'] || '#1f5e4b';
+    var warm = vars['--wb-warm'] || '#9a5b13';
+    var watch = vars['--wb-watch'] || '#a62626';
+    var green = vars['--wb-green'] || accent;
+    return {
+      surface: surface,
+      card: card,
+      ink: ink,
+      inkMuted: inkMuted,
+      line: line,
+      lineStrong: lineStrong,
+      accent: accent,
+      warm: warm,
+      watch: watch,
+      series: [accent, warm, watch, green, inkMuted]
+    };
+  }
+
+  function projectOrbitPoint(point3, camera) {
+    var px = Number(point3[0]) || 0;
+    var py = Number(point3[1]) || 0;
+    var pz = Number(point3[2]) || 0;
+    var cam = camera || {};
+    var yaw = typeof cam.yaw === 'number' ? cam.yaw : 0.65;
+    var pitch = typeof cam.pitch === 'number' ? cam.pitch : 0.42;
+    var distance = typeof cam.distance === 'number' && cam.distance > 0.2 ? cam.distance : 5;
+    var width = typeof cam.width === 'number' && cam.width > 0 ? cam.width : 400;
+    var height = typeof cam.height === 'number' && cam.height > 0 ? cam.height : 280;
+    var fovScale = typeof cam.fovScale === 'number' && cam.fovScale > 0 ? cam.fovScale : Math.min(width, height) * 0.72;
+
+    var cy = Math.cos(yaw);
+    var sy = Math.sin(yaw);
+    var cp = Math.cos(pitch);
+    var sp = Math.sin(pitch);
+
+    var x1 = px * cy - pz * sy;
+    var z1 = px * sy + pz * cy;
+    var y2 = py * cp - z1 * sp;
+    var z2 = py * sp + z1 * cp;
+
+    var denom = Math.max(0.25, distance + z2);
+    var scale = fovScale / denom;
+    return {
+      x: width * 0.5 + x1 * scale,
+      y: height * 0.5 - y2 * scale,
+      z: z2,
+      scale: scale
+    };
+  }
+
+  function renderSvgPlot(container, config) {
+    var doc = global.document || (typeof document !== 'undefined' ? document : null);
+    if (!container || !doc || !config) return function noop() {};
+    var cfg = config;
+    function draw() {
+      var pal = getPalette();
+      var width = cfg.width || 440;
+      var height = cfg.height || 240;
+      var padL = 46;
+      var padR = 18;
+      var padT = 20;
+      var padB = 34;
+      var plotW = width - padL - padR;
+      var plotH = height - padT - padB;
+      var rows = Array.isArray(cfg.data) ? cfg.data : [];
+      var xField = cfg.xField || 'x';
+      var yField = cfg.yField || 'y';
+      var mark = cfg.mark || 'scatter';
+      var pts = [];
+      for (var i = 0; i < rows.length; i += 1) {
+        var xv = toFiniteNumber(rows[i][xField]);
+        var yv = toFiniteNumber(rows[i][yField]);
+        if (xv !== null && yv !== null) pts.push({ x: xv, y: yv });
+      }
+      var ns = 'http:' + '//www.w3.org/2000/svg';
+      container.textContent = '';
+      var svg = doc.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+      svg.style.width = '100%';
+      svg.style.height = 'auto';
+      if (pts.length === 0) {
+        container.appendChild(svg);
+        return;
+      }
+      var minX = pts[0].x;
+      var maxX = pts[0].x;
+      var minY = mark === 'bar' ? Math.min(0, pts[0].y) : pts[0].y;
+      var maxY = pts[0].y;
+      for (var j = 1; j < pts.length; j += 1) {
+        if (pts[j].x < minX) minX = pts[j].x;
+        if (pts[j].x > maxX) maxX = pts[j].x;
+        if (pts[j].y < minY) minY = pts[j].y;
+        if (pts[j].y > maxY) maxY = pts[j].y;
+      }
+      var spanX = (maxX - minX) || 1;
+      var spanY = (maxY - minY) || 1;
+      function toX(v) { return padL + ((v - minX) / spanX) * plotW; }
+      function toY(v) { return padT + plotH - ((v - minY) / spanY) * plotH; }
+
+      var xAxis = doc.createElementNS(ns, 'line');
+      xAxis.setAttribute('x1', String(padL));
+      xAxis.setAttribute('y1', String(padT + plotH));
+      xAxis.setAttribute('x2', String(width - padR));
+      xAxis.setAttribute('y2', String(padT + plotH));
+      xAxis.setAttribute('stroke', pal.lineStrong);
+      svg.appendChild(xAxis);
+
+      if (mark === 'line' && pts.length > 1) {
+        var sorted = pts.slice().sort(function byX(a, b) { return a.x - b.x; });
+        var poly = doc.createElementNS(ns, 'polyline');
+        poly.setAttribute('fill', 'none');
+        poly.setAttribute('stroke', pal.accent);
+        poly.setAttribute('stroke-width', '2');
+        poly.setAttribute('points', sorted.map(function fmt(p) {
+          return toX(p.x).toFixed(1) + ',' + toY(p.y).toFixed(1);
+        }).join(' '));
+        svg.appendChild(poly);
+      }
+      for (var k = 0; k < pts.length; k += 1) {
+        var c = doc.createElementNS(ns, 'circle');
+        c.setAttribute('cx', toX(pts[k].x).toFixed(1));
+        c.setAttribute('cy', toY(pts[k].y).toFixed(1));
+        c.setAttribute('r', '3.5');
+        c.setAttribute('fill', pal.accent);
+        svg.appendChild(c);
+      }
+      container.appendChild(svg);
+    }
+    draw();
+    var bridge = global.PhytoryArtifactBridge;
+    return bridge && typeof bridge.onThemeChange === 'function' ? bridge.onThemeChange(draw) : function noop() {};
+  }
+
+  function renderCanvasField(canvas, config) {
+    if (!canvas || typeof canvas.getContext !== 'function' || !config) return function noop() {};
+    function draw() {
+      var ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      var pal = getPalette();
+      var w = canvas.width || 400;
+      var h = canvas.height || 260;
+      var grid = Array.isArray(config.grid) ? config.grid : [];
+      ctx.fillStyle = pal.surface;
+      ctx.fillRect(0, 0, w, h);
+      var rows = grid.length;
+      var cols = rows > 0 && Array.isArray(grid[0]) ? grid[0].length : 0;
+      if (rows === 0 || cols === 0) return;
+      var minV = Infinity;
+      var maxV = -Infinity;
+      for (var r = 0; r < rows; r += 1) {
+        for (var c = 0; c < cols; c += 1) {
+          var v = toFiniteNumber(grid[r][c]);
+          if (v !== null) {
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+          }
+        }
+      }
+      if (!Number.isFinite(minV) || !Number.isFinite(maxV)) return;
+      var span = (maxV - minV) || 1;
+      var cw = w / cols;
+      var ch = h / rows;
+      for (var r2 = 0; r2 < rows; r2 += 1) {
+        for (var c2 = 0; c2 < cols; c2 += 1) {
+          var val = toFiniteNumber(grid[r2][c2]);
+          if (val === null) continue;
+          var alpha = Math.max(0.08, Math.min(0.95, 0.1 + ((val - minV) / span) * 0.85));
+          ctx.fillStyle = pal.accent;
+          ctx.globalAlpha = alpha;
+          ctx.fillRect(c2 * cw, r2 * ch, Math.ceil(cw), Math.ceil(ch));
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+    draw();
+    var bridge = global.PhytoryArtifactBridge;
+    return bridge && typeof bridge.onThemeChange === 'function' ? bridge.onThemeChange(draw) : function noop() {};
+  }
+
+  function createOrbitViewport(canvas, config) {
+    var state = {
+      geometry: (config && config.geometry) || { vertices: [], edges: [], faces: [] },
+      yaw: (config && typeof config.yaw === 'number') ? config.yaw : 0.65,
+      pitch: (config && typeof config.pitch === 'number') ? config.pitch : 0.42,
+      distance: (config && typeof config.distance === 'number') ? config.distance : 5,
+      dragging: false,
+      lastX: 0,
+      lastY: 0
+    };
+    function render() {
+      if (!canvas || typeof canvas.getContext !== 'function') return;
+      var ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      var pal = getPalette();
+      var w = canvas.width || 400;
+      var h = canvas.height || 280;
+      ctx.clearRect(0, 0, w, h);
+      var verts = state.geometry.vertices || [];
+      var projected = new Array(verts.length);
+      for (var i = 0; i < verts.length; i += 1) {
+        projected[i] = projectOrbitPoint(verts[i], {
+          yaw: state.yaw,
+          pitch: state.pitch,
+          distance: state.distance,
+          width: w,
+          height: h
+        });
+      }
+      var edges = state.geometry.edges || [];
+      ctx.strokeStyle = pal.accent;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (var e = 0; e < edges.length; e += 1) {
+        var p1 = projected[edges[e][0]];
+        var p2 = projected[edges[e][1]];
+        if (p1 && p2) {
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+        }
+      }
+      ctx.stroke();
+      if (edges.length === 0) {
+        ctx.fillStyle = pal.accent;
+        for (var p = 0; p < projected.length; p += 1) {
+          ctx.beginPath();
+          ctx.arc(projected[p].x, projected[p].y, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    var offTheme = (global.PhytoryArtifactBridge && typeof global.PhytoryArtifactBridge.onThemeChange === 'function')
+      ? global.PhytoryArtifactBridge.onThemeChange(render)
+      : function noop() {};
+    render();
+    return Object.freeze({
+      render: render,
+      setGeometry: function setGeometry(nextGeom) {
+        state.geometry = nextGeom || { vertices: [], edges: [], faces: [] };
+        render();
+      },
+      setCamera: function setCamera(patch) {
+        if (patch && typeof patch.yaw === 'number') state.yaw = patch.yaw;
+        if (patch && typeof patch.pitch === 'number') state.pitch = patch.pitch;
+        if (patch && typeof patch.distance === 'number') state.distance = Math.max(0.5, patch.distance);
+        render();
+      },
+      destroy: function destroy() {
+        offTheme();
+      }
+    });
+  }
+
+  global.PhytoryOfflineViz = Object.freeze({
+    version: '1.0.0',
+    toFiniteNumber: toFiniteNumber,
+    parseDelimited: parseDelimited,
+    parseCsv: parseCsv,
+    parseTsv: parseTsv,
+    loadWorkspaceTable: loadWorkspaceTable,
+    parseObjGeometry: parseObjGeometry,
+    getPalette: getPalette,
+    projectOrbitPoint: projectOrbitPoint,
+    renderSvgPlot: renderSvgPlot,
+    renderCanvasField: renderCanvasField,
+    createOrbitViewport: createOrbitViewport
+  });
+})(typeof window !== 'undefined' ? window : globalThis);
+`;
+}
+
 const RUNTIME_ASSET_SOURCES = Object.freeze({
   [GENERATIVE_ARTIFACT_BRIDGE_FILENAME]: buildPhytoryArtifactBridgeScript(),
   [GENERATIVE_ARTIFACT_BASE_CSS_FILENAME]: buildPhytoryArtifactBaseCss(),
+  [GENERATIVE_ARTIFACT_OFFLINE_VIZ_FILENAME]: buildPhytoryOfflineVizScript(),
 });
 
 export function getConfinedRuntimeAssetSource(assetName) {

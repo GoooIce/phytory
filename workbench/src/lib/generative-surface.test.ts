@@ -1644,9 +1644,15 @@ test('Viewport3D, single-active-WebGL budget guard, MediaCompare accessible spli
   // 3. Path traversal, external URLs, and SVG in MediaCompare / Viewport3D fail closed
   for (const badCode of [
     'v = Viewport3D("../secret.glb")\nroot = Stack([v])',
+    'v = Viewport3D("%2e%2e/secret.glb")\nroot = Stack([v])',
+    'v = Viewport3D("models/.hidden/secret.glb")\nroot = Stack([v])',
+    'v = Viewport3D("node_modules/pkg/mesh.glb")\nroot = Stack([v])',
+    'v = Viewport3D(".venv/lib/mesh.glb")\nroot = Stack([v])',
+    'v = Viewport3D(".phytory/work/ticket.glb")\nroot = Stack([v])',
     'v = Viewport3D("https://evil.example/mesh.glb")\nroot = Stack([v])',
     'v = Viewport3D(".phytory/human-notes.glb")\nroot = Stack([v])',
     'm = MediaCompare("figures/ok.png", "../escape.png")\nroot = Stack([m])',
+    'm = MediaCompare("figures/.cache/a.png", "figures/ok.png")\nroot = Stack([m])',
     'm = MediaCompare("figures/xss.svg", "figures/ok.png")\nroot = Stack([m])',
     'm = MediaCompare("https://cdn.example/a.png", "figures/ok.png")\nroot = Stack([m])',
   ]) {
@@ -1880,4 +1886,186 @@ test('Slice 5 (#249): phytory-ui viewId fences, ReportStageCard Undo/Save contro
       edges: prevState.edges,
     });
   }
+});
+
+test('SimpleChart and SpecChart exclude null, undefined, empty-string, and NA cells instead of coercing missing values to 0', () => {
+  // 1. Scatter + OLS regression with missing cells: valid points lie strictly on y = 10x (x in [1..3], y in [10..30])
+  const scatterRows = [
+    { x: 1, y: 10 },
+    { x: 2, y: 20 },
+    { x: 3, y: 30 },
+    { x: 4, y: null },
+    { x: null, y: 40 },
+    { x: 5, y: undefined },
+    { x: '', y: '' },
+    { x: '   ', y: 25 },
+    { x: 'NA', y: 'NA' },
+    { x: false, y: true },
+  ];
+
+  const scatterHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: {
+        kind: 'structured-blocks',
+        rootIds: ['sc'],
+        blocks: [
+          {
+            id: 'sc',
+            blockName: 'SpecChart',
+            props: {
+              title: 'Scatter Missing Check',
+              data: scatterRows,
+              spec: {
+                mark: 'point',
+                regression: 'linear',
+                encoding: {
+                  x: { field: 'x', type: 'quantitative' },
+                  y: { field: 'y', type: 'quantitative' },
+                },
+              },
+            },
+          },
+        ],
+      },
+      locale: 'en',
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  // Exactly 3 valid <circle> marks, R² = 1.000, and min ticks are 1 and 10 (never 0!)
+  assert.equal((scatterHtml.match(/<circle\b/g) ?? []).length, 3);
+  assert.match(scatterHtml, /R² = 1\.000/);
+  assert.doesNotMatch(scatterHtml, />0<\/text>/);
+
+  // 2. Histogram, Boxplot, Heatmap, Categorical Bar (mean/median), Filter, and SimpleChart with all-missing or mixed-missing rows
+  const allMissingRows = [
+    { arm: 'A', val: null, binX: null, row: 'R1' },
+    { arm: 'A', val: undefined, binX: '', row: 'R2' },
+    { arm: 'B', val: '', binX: '   ', row: 'R1' },
+    { arm: 'B', val: 'NA', binX: 'NA', row: 'R2' },
+  ];
+
+  const allMissingHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: {
+        kind: 'structured-blocks',
+        rootIds: ['root'],
+        blocks: [
+          {
+            id: 'root',
+            blockName: 'Stack',
+            props: { children: ['simple', 'hist', 'box', 'heat', 'catFilter'] },
+            children: ['simple', 'hist', 'box', 'heat', 'catFilter'],
+          },
+          {
+            id: 'simple',
+            blockName: 'SimpleChart',
+            props: { chartType: 'bar', data: allMissingRows, xKey: 'arm', yKey: 'val', title: 'Simple Missing' },
+          },
+          {
+            id: 'hist',
+            blockName: 'SpecChart',
+            props: {
+              data: allMissingRows,
+              spec: { mark: 'histogram', encoding: { x: { field: 'binX', type: 'quantitative' } } },
+            },
+          },
+          {
+            id: 'box',
+            blockName: 'SpecChart',
+            props: {
+              data: [
+                ...allMissingRows,
+                { arm: 'A', val: 100 },
+                { arm: 'A', val: 100 },
+              ],
+              spec: {
+                mark: 'boxplot',
+                encoding: { x: { field: 'arm', type: 'nominal' }, y: { field: 'val', type: 'quantitative' } },
+              },
+            },
+          },
+          {
+            id: 'heat',
+            blockName: 'SpecChart',
+            props: {
+              data: allMissingRows,
+              spec: {
+                mark: 'heatmap',
+                encoding: {
+                  x: { field: 'arm', type: 'nominal' },
+                  y: { field: 'row', type: 'nominal' },
+                  color: { field: 'val', type: 'quantitative' },
+                },
+              },
+            },
+          },
+          {
+            id: 'catFilter',
+            blockName: 'SpecChart',
+            props: {
+              data: allMissingRows,
+              spec: {
+                mark: 'bar',
+                transform: [{ filter: { field: 'val', gte: -10 } }],
+                encoding: {
+                  x: { field: 'arm', type: 'nominal' },
+                  y: { field: 'val', type: 'quantitative', aggregate: 'mean' },
+                },
+              },
+            },
+          },
+        ],
+      },
+      locale: 'en',
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  assert.match(allMissingHtml, /No numeric series points to plot\./);
+  assert.match(allMissingHtml, /No numeric values to bin\./);
+  assert.match(allMissingHtml, /No valid matrix values\./);
+  assert.match(allMissingHtml, /No records available to plot\./);
+  // Boxplot only has group A (two 100s, min=max=100, never group B and never whisker down to 0)
+  assert.match(allMissingHtml, />A<\/text>/);
+  assert.doesNotMatch(allMissingHtml, />B<\/text>/);
+
+  // 3. Categorical mean/median bars exclude missing cells (mean of [10, 10, null, '', 'NA'] === 10, equal to control bar [10])
+  const catMeanHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: {
+        kind: 'structured-blocks',
+        rootIds: ['catMean'],
+        blocks: [
+          {
+            id: 'catMean',
+            blockName: 'SpecChart',
+            props: {
+              data: [
+                { arm: 'WithMissing', val: 10 },
+                { arm: 'WithMissing', val: 10 },
+                { arm: 'WithMissing', val: null },
+                { arm: 'WithMissing', val: undefined },
+                { arm: 'WithMissing', val: '' },
+                { arm: 'WithMissing', val: 'NA' },
+                { arm: 'Clean10', val: 10 },
+              ],
+              spec: {
+                mark: 'bar',
+                encoding: {
+                  x: { field: 'arm', type: 'nominal' },
+                  y: { field: 'val', type: 'quantitative', aggregate: 'mean' },
+                },
+              },
+            },
+          },
+        ],
+      },
+      locale: 'en',
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+  const barHeights = [...catMeanHtml.matchAll(/<rect\b[^>]*\bheight="([^"]+)"/g)].map((m) => Number(m[1]));
+  assert.equal(barHeights.length, 2);
+  assert.equal(barHeights[0], barHeights[1]);
 });

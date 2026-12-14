@@ -139,6 +139,63 @@ test('normalizeGenerativeArtifactMetadata and parsePhytoryArtifactDescriptor val
   const rawHtmlFence = parsePhytoryArtifactDescriptor('<!doctype html><html><body><script>alert(1)</script></body></html>');
   assert.equal(rawHtmlFence.ok, false);
   assert.match(rawHtmlFence.error, /\.phytory\/artifacts/);
+
+  // Positive parity tests for optional subtitle, badge, and multiline description across metadata & descriptors
+  const fullMeta = normalizeGenerativeArtifactMetadata({
+    artifactId: 'reaction-diffusion',
+    viewId: 'view-gray-scott',
+    title: 'Gray-Scott 反应扩散斑图模拟器',
+    subtitle: 'F=0.037, k=0.060 参数相空间实时演化',
+    badge: 'PDE 微应用',
+    entry: 'index.html',
+    description: '第一行：支持双参数平面点选。\n第二行：实时同步三套工作台主题变量。',
+  });
+  assert.equal(fullMeta.ok, true);
+  assert.equal(fullMeta.metadata.subtitle, 'F=0.037, k=0.060 参数相空间实时演化');
+  assert.equal(fullMeta.metadata.badge, 'PDE 微应用');
+  assert.match(fullMeta.metadata.description, /第一行.*\n第二行/);
+
+  const kvWithOptionalFields = parsePhytoryArtifactDescriptor(
+    [
+      'artifactId: wave-optics',
+      'title: 双缝衍射强度分布交互台',
+      'subtitle: 波长 400-700nm 连续可调',
+      'badge: 光学仿真',
+      'description: 基于离线 Canvas 绘制菲涅耳与夫琅禾费衍射包络。',
+    ].join('\n'),
+  );
+  assert.equal(kvWithOptionalFields.ok, true);
+  assert.equal(kvWithOptionalFields.descriptor.subtitle, '波长 400-700nm 连续可调');
+  assert.equal(kvWithOptionalFields.descriptor.badge, '光学仿真');
+  assert.equal(kvWithOptionalFields.descriptor.description, '基于离线 Canvas 绘制菲涅耳与夫琅禾费衍射包络。');
+
+  // Malformed-input tests for subtitle (max 240, single-line), badge (max 64), and description (max 600)
+  for (const badSubtitle of ['', '   ', 42, { text: 'x' }, 'bad\u0007sub', '<img src=x onerror=alert(1)>', 's'.repeat(241)]) {
+    const check = normalizeGenerativeArtifactMetadata({
+      artifactId: 'sim-sub',
+      title: 'Valid Title',
+      subtitle: badSubtitle,
+    });
+    assert.equal(check.ok, false, `Expected subtitle rejection for ${JSON.stringify(badSubtitle)}`);
+  }
+
+  for (const badBadge of ['', '   ', false, ['badge'], 'bad\u0000badge', '<svg onload=alert(1)>', 'b'.repeat(65)]) {
+    const check = normalizeGenerativeArtifactMetadata({
+      artifactId: 'sim-badge',
+      title: 'Valid Title',
+      badge: badBadge,
+    });
+    assert.equal(check.ok, false, `Expected badge rejection for ${JSON.stringify(badBadge)}`);
+  }
+
+  for (const badDesc of ['', '   ', 99, null, 'bad\u0000desc', 'javascript:alert(1)', 'd'.repeat(601)]) {
+    const check = normalizeGenerativeArtifactMetadata({
+      artifactId: 'sim-desc',
+      title: 'Valid Title',
+      description: badDesc,
+    });
+    assert.equal(check.ok, false, `Expected description rejection for ${JSON.stringify(badDesc)}`);
+  }
 });
 
 test('extractArtifactTouchesFromPaths detects tool writes/edits under .phytory/artifacts/<id>/ while ignoring hidden .revisions', () => {
@@ -190,7 +247,7 @@ test('inspectArtifactHtmlHygiene flags duplicate outer host chrome actions and e
   assert.ok(codes.includes('duplicate_host_chrome'), `Expected duplicate_host_chrome warning, got ${codes.join(',')}`);
 });
 
-test('3-theme token maps and phytory-artifact-bridge.js synchronize CSS variables in-place and expose read-only bridge methods', () => {
+test('3-theme token maps and phytory-artifact-bridge.js synchronize CSS variables in-place and expose read-only bridge methods', async () => {
   assert.deepEqual([...WORKBENCH_THEME_IDS], ['archival-light', 'precision-dark', 'command-dark']);
   for (const themeId of WORKBENCH_THEME_IDS) {
     const map = getWorkbenchThemeTokenMap(themeId);
@@ -404,4 +461,62 @@ test('3-theme token maps and phytory-artifact-bridge.js synchronize CSS variable
     { expectedPanelId: 'artifact-sim-1' },
   );
   assert.equal(autoSendRejected.ok, false);
+
+  // 5. Bridge readWorkspaceAsset round-trips read-only phytory:stage-read-asset under connect-src 'none'
+  parentInbox.length = 0;
+  const readPromise = mockWin.PhytoryArtifactBridge.readWorkspaceAsset('datasets/flow.csv');
+  assert.equal(parentInbox.length, 1);
+  assert.equal(parentInbox[0].data.type, 'phytory:stage-read-asset');
+  assert.equal(parentInbox[0].data.panelId, 'artifact-sim-1');
+  assert.equal(parentInbox[0].data.relPath, 'datasets/flow.csv');
+  assert.equal(parentInbox[0].data.readOnly, true);
+  const reqId = parentInbox[0].data.requestId;
+  assert.ok(typeof reqId === 'string' && reqId.length > 0);
+
+  const sampleCsv = 'x,y\n1,10\n2,NA\n3,\n';
+  for (const fn of messageListeners) {
+    fn({
+      source: parentWin,
+      origin: 'http://127.0.0.1:3080',
+      data: {
+        type: 'phytory:stage-read-asset-result',
+        panelId: 'artifact-sim-1',
+        requestId: reqId,
+        ok: true,
+        status: 200,
+        mimeType: 'text/csv; charset=utf-8',
+        text: sampleCsv,
+        base64: Buffer.from(sampleCsv, 'utf8').toString('base64'),
+        readOnly: true,
+      },
+    });
+  }
+  const readResult = await readPromise;
+  assert.equal(readResult.ok, true);
+  assert.equal(readResult.mimeType, 'text/csv; charset=utf-8');
+  assert.equal(readResult.text, sampleCsv);
+  assert.ok(readResult.bytes instanceof Uint8Array);
+
+  // 6. Bundled phytory-offline-viz.js provides zero-dependency CSV/TSV (Missing-is-Not-Zero), OBJ, and 3D orbit projection
+  const { getConfinedRuntimeAssetSource } = await import('../src/generative-artifact-contract.mjs');
+  const vizScript = getConfinedRuntimeAssetSource('phytory-offline-viz.js');
+  assert.ok(typeof vizScript === 'string' && vizScript.length > 200);
+  assert.doesNotMatch(vizScript, /https?:\/\/|wss?:\/\//i);
+  const vizRunner = new Function('window', 'document', vizScript);
+  vizRunner(mockWin, mockWin.document);
+  assert.ok(mockWin.PhytoryOfflineViz, 'Expected window.PhytoryOfflineViz');
+
+  const parsedCsv = mockWin.PhytoryOfflineViz.parseCsv('x,y\n1,10\n2,NA\n3,\n');
+  assert.deepEqual(parsedCsv.columns, ['x', 'y']);
+  assert.deepEqual(parsedCsv.rows, [
+    { x: 1, y: 10 },
+    { x: 2, y: null },
+    { x: 3, y: null },
+  ]);
+  const parsedObj = mockWin.PhytoryOfflineViz.parseObjGeometry('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n');
+  assert.equal(parsedObj.vertices.length, 3);
+  assert.equal(parsedObj.faces.length, 1);
+  const proj = mockWin.PhytoryOfflineViz.projectOrbitPoint([1, 2, 3], { yaw: 0.4, pitch: 0.3, distance: 6, width: 320, height: 240 });
+  assert.equal(Number.isFinite(proj.x), true);
+  assert.equal(Number.isFinite(proj.y), true);
 });

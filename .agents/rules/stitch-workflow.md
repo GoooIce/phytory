@@ -4,8 +4,8 @@ All UI work in `phytory` uses **Google Stitch** as the primary upstream design w
 
 ## Scope (Domain-Neutral Base Workbench)
 
-- Base `workbench` primary views (ADR-0016 / ADR-0020): dual-mode top header switch **`画布`** (Canvas Mode — mind-map and agent branching canvas) | **`会话`** (Session Mode — shared outer sidebar, 12-column linked Workspace Report Stage, and right first-class Agent chat) + **`设置`** (Settings — models, role templates, local `.phytorypack` domain packs, backup & diagnostics).
-- Conditional **`扩展面板`** tab: appears dynamically only when an installed `.phytorypack` declares an isolated full-page panel (`isolatedPanelUrl` or custom full-page component); vertical-domain ledgers and human-attestation UI live strictly in local `.phytorypack` extensions.
+- Base `workbench` primary views (ADR-0016 / ADR-0020 / ADR-0034): dual-mode top header switch **`画布`** (Canvas Mode — mind-map and agent branching canvas) | **`会话`** (Session Mode — shared outer sidebar, 12-column linked Workspace Report Stage, and right first-class Agent chat) + **`设置`** (Settings — models, role templates, skills & workspace extensions, backup & diagnostics).
+- Generative interactive surfaces (ADR-0034): declarative **Generative Exploration Blocks** (`phytory-ui` inside chat, Report Stage, and Canvas Composed Views) and file-backed offline sandboxed **Generative Micro-App Artifacts** (`.phytory/artifacts/<artifactId>/` rendered in single-layer host chrome via `<iframe sandbox="allow-scripts">` and saved to `.phytory/views/`).
 - Electron desktop shell 2 pages: `apps/desktop/shell/loading.html`, `apps/desktop/shell/recovery.html`.
 
 ## Source of Truth

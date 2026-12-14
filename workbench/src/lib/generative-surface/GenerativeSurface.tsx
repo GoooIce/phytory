@@ -18,7 +18,7 @@ import {
 import type { WorkbenchLocale } from '../settings.ts';
 import type { WorkspaceDataSliceResult } from '../workspace-reports-client.ts';
 import { GenMediaCompareWidget, mediaComparePropsSchema } from './MediaCompareBlock.tsx';
-import { GenSpecChartWidget, specChartPropsSchema } from './SpecChartBlock.tsx';
+import { GenSpecChartWidget, specChartPropsSchema, toFiniteChartNumber } from './SpecChartBlock.tsx';
 import { GenViewport3DWidget, viewport3dPropsSchema } from './Viewport3DBlock.tsx';
 import {
   applyLocalStateIntent,
@@ -544,8 +544,8 @@ function GenSimpleChartWidget<TContext = unknown>({
   const points = useMemo(() => {
     const out: Array<{ xLabel: string; y: number }> = [];
     for (const row of data.slice(0, 48)) {
-      const yVal = Number(row[yKey]);
-      if (!Number.isFinite(yVal)) continue;
+      const yVal = toFiniteChartNumber(row[yKey]);
+      if (yVal === null) continue;
       out.push({ xLabel: formatScalar(row[xKey]), y: yVal });
     }
     return out;

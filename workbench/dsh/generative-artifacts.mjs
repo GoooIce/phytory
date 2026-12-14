@@ -36,6 +36,8 @@ import {
   GENERATIVE_ARTIFACT_VIEWS_DIRNAME,
   MAX_GENERATIVE_ARTIFACT_REVISIONS,
   buildGenerativeArtifactEntryUrl,
+  buildSessionArtifactScopeId,
+  extractArtifactTouchesFromPaths,
   inspectArtifactHtmlHygiene,
   isSessionArtifactScopeId,
   normalizeArtifactEntryPath,
@@ -44,9 +46,12 @@ import {
   resolveArtifactScopeId,
 } from '../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import {
-  REPORT_ID_RE,
   cleanShortString,
 } from '../../packages/workbench-protocols/src/report-stage/constants.mjs';
+import {
+  validateViewSlug,
+  validateWorkspaceSavedView,
+} from '../../packages/workbench-protocols/src/report-stage/presets-and-views.mjs';
 import {
   createDualTransportHandlers,
   failHostRoute,
@@ -58,37 +63,17 @@ import {
 export const GENERATIVE_ARTIFACTS_BASE_PATH = '/api/workbench/generative-artifacts';
 export const GENERATIVE_ARTIFACTS_LIST_PATH = '/api/workbench/generative-artifacts/list';
 export const GENERATIVE_ARTIFACTS_INSPECT_PATH = '/api/workbench/generative-artifacts/inspect';
-export const GENERATIVE_ARTIFACTS_AUTHOR_PATH = '/api/workbench/generative-artifacts/author';
 export const GENERATIVE_ARTIFACTS_ROLLBACK_PATH = '/api/workbench/generative-artifacts/rollback';
 export const GENERATIVE_ARTIFACTS_SAVE_VIEW_PATH = '/api/workbench/generative-artifacts/save-view';
 export const GENERATIVE_ARTIFACTS_SCOPE_PATH = '/api/workbench/generative-artifacts/scope';
 
 const MAX_ARTIFACT_SOURCE_PREVIEW_BYTES = 256 * 1024;
-const MAX_AUTHOR_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_AUTHOR_FILES_COUNT = 32;
 const FORBIDDEN_ARTIFACT_SUBDIRS = new Set(['node_modules', '.git', '.venv', '__pycache__']);
 const TEXT_SOURCE_EXT_SET = new Set(['.html', '.htm', '.js', '.mjs', '.css', '.json', '.svg', '.csv', '.tsv', '.txt', '.obj', '.pdb']);
 
 function lowercaseExt(filePath) {
   const ext = extname(filePath).toLowerCase();
   return ext;
-}
-
-function sanitizeRelativeArtifactFilePath(rawPath) {
-  if (typeof rawPath !== 'string') return null;
-  const trimmed = rawPath.trim().replace(/^\.\//, '');
-  if (!trimmed || trimmed.length > 256 || trimmed.startsWith('/') || trimmed.includes('\\')) {
-    return null;
-  }
-  const segments = trimmed.split('/');
-  for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.') || FORBIDDEN_ARTIFACT_SUBDIRS.has(seg)) {
-      return null;
-    }
-  }
-  const ext = lowercaseExt(segments[segments.length - 1]);
-  if (!Object.hasOwn(PANEL_MIME_TYPES, ext)) return null;
-  return segments.join('/');
 }
 
 function extractPlainTitleFromHtml(htmlText) {
@@ -560,18 +545,46 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
     };
   }
 
+  async function ensureSessionSandboxRoot(rawSessionId) {
+    const scopeId = buildSessionArtifactScopeId(rawSessionId);
+    const sandboxRoot = await resolveScopeRoot(scopeId, { createIfSession: true });
+    if (sandboxRoot) {
+      await mkdir(join(sandboxRoot, '.phytory', 'artifacts'), { recursive: true });
+    }
+    return {
+      scopeId,
+      sandboxRoot,
+    };
+  }
+
+  function resolveArtifactPathToScope(rawPath) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+    const touches = extractArtifactTouchesFromPaths([rawPath]);
+    if (touches.length === 0) return null;
+    const first = touches[0];
+    return {
+      artifactId: first.artifactId,
+      files: first.files,
+      ...(first.scopeId ? { scopeId: first.scopeId, sessionId: first.sessionId } : {}),
+    };
+  }
+
   async function inspectArtifact({
     workspaceId = null,
     sessionId = null,
     scopeId = null,
     artifactId,
+    filePath = null,
     includeSource = true,
   } = {}) {
+    const inferred = !workspaceId && !sessionId && !scopeId && filePath
+      ? resolveArtifactPathToScope(filePath)
+      : null;
     const resolved = await resolveAuthorizedArtifactDir({
       workspaceId,
-      sessionId,
-      scopeId,
-      artifactId,
+      sessionId: sessionId ?? inferred?.sessionId ?? null,
+      scopeId: scopeId ?? inferred?.scopeId ?? null,
+      artifactId: artifactId ?? inferred?.artifactId,
       createScope: false,
       createArtifactDir: false,
     });
@@ -588,92 +601,6 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
     if (!artifact) {
       failHostRoute(404, `生成式微应用缺少可渲染的 HTML 入口：${resolved.artifactId}`);
     }
-    return {
-      ok: true,
-      scopeId: resolved.scopeId,
-      isSessionSandbox: resolved.isSessionSandbox,
-      artifact,
-    };
-  }
-
-  async function authorArtifact({
-    workspaceId = null,
-    sessionId = null,
-    scopeId = null,
-    artifactId,
-    metadata = undefined,
-    files = undefined,
-  } = {}) {
-    if (!isPlainObject(files) || Object.keys(files).length === 0) {
-      failHostRoute(400, 'files 必须是非空的文件映射对象');
-    }
-    const entries = Object.entries(files);
-    if (entries.length > MAX_AUTHOR_FILES_COUNT) {
-      failHostRoute(400, `单次最多写入 ${MAX_AUTHOR_FILES_COUNT} 个微应用文件`);
-    }
-
-    const validatedWrites = [];
-    for (const [rawRel, content] of entries) {
-      const cleanRel = sanitizeRelativeArtifactFilePath(rawRel);
-      if (!cleanRel) {
-        failHostRoute(400, `不允许的微应用相对文件路径：${String(rawRel).slice(0, 64)}`);
-      }
-      if (typeof content !== 'string') {
-        failHostRoute(400, `微应用文件内容必须是 UTF-8 文本字符串：${cleanRel}`);
-      }
-      const buf = Buffer.from(content, 'utf8');
-      if (buf.byteLength > MAX_AUTHOR_FILE_BYTES) {
-        failHostRoute(413, `微应用文件超过上限（2 MB）：${cleanRel}`);
-      }
-      validatedWrites.push({ relPath: cleanRel, content });
-    }
-
-    const resolved = await resolveAuthorizedArtifactDir({
-      workspaceId,
-      sessionId,
-      scopeId,
-      artifactId,
-      createScope: true,
-      createArtifactDir: true,
-    });
-
-    if (metadata !== undefined) {
-      const existingMetaPath = join(resolved.artifactDir, 'artifact.json');
-      let baseMeta = {};
-      if (existsSync(existingMetaPath)) {
-        try {
-          const parsed = JSON.parse(await readFile(existingMetaPath, 'utf8'));
-          if (isPlainObject(parsed)) baseMeta = parsed;
-        } catch {
-          baseMeta = {};
-        }
-      }
-      const checkedMeta = normalizeGenerativeArtifactMetadata(
-        { ...baseMeta, ...(isPlainObject(metadata) ? metadata : {}), artifactId: resolved.artifactId },
-        resolved.artifactId,
-      );
-      if (!checkedMeta.ok) {
-        failHostRoute(400, checkedMeta.error);
-      }
-      await atomicWriteUtf8(existingMetaPath, JSON.stringify(checkedMeta.metadata, null, 2));
-    }
-
-    for (const item of validatedWrites) {
-      const targetFile = join(resolved.artifactDir, ...item.relPath.split('/'));
-      await atomicWriteUtf8(targetFile, item.content);
-    }
-
-    const artifact = await buildArtifactDescriptorFromDir({
-      scopeId: resolved.scopeId,
-      isSessionSandbox: resolved.isSessionSandbox,
-      artifactId: resolved.artifactId,
-      artifactDir: resolved.artifactDir,
-      includeSource: true,
-    });
-    if (!artifact) {
-      failHostRoute(400, '微应用必须包含 index.html（或 metadata.entry 指定的 .html 入口文件）');
-    }
-
     return {
       ok: true,
       scopeId: resolved.scopeId,
@@ -782,20 +709,18 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
       createArtifactDir: false,
     });
 
-    const candidateViewId = typeof rawViewId === 'string' && rawViewId.trim()
-      ? rawViewId.trim()
-      : inspected.artifact.viewId;
-    if (
-      !candidateViewId
-      || candidateViewId.length > 128
-      || candidateViewId.includes('/')
-      || candidateViewId.includes('\\')
-      || candidateViewId.includes('..')
-      || !REPORT_ID_RE.test(candidateViewId)
-    ) {
-      failHostRoute(400, '无效的预设视图标识 viewId');
+    const fallbackSlug = String(inspected.artifact.viewId || `artifact-${inspected.artifact.artifactId}`)
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    const rawCandidateSlug = rawViewId !== undefined && rawViewId !== null
+      ? (typeof rawViewId === 'string' ? rawViewId.trim() : String(rawViewId))
+      : fallbackSlug;
+    const slugCheck = validateViewSlug(rawCandidateSlug);
+    if (!slugCheck.ok) {
+      failHostRoute(400, `无效的预设视图标识 viewId：${slugCheck.error}`);
     }
-    const safeFileStem = candidateViewId.replace(/:/g, '_');
+    const candidateViewId = slugCheck.slug;
     const viewsDir = join(resolved.scopeRoot, '.phytory', GENERATIVE_ARTIFACT_VIEWS_DIRNAME);
     try {
       const st = await lstat(viewsDir);
@@ -812,12 +737,15 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
       : inspected.artifact.description;
 
     const entryPath = normalizeArtifactEntryPath(inspected.artifact.entry) || 'index.html';
-    const savedPayload = {
+    const rawSavedPayload = {
       schemaVersion: 'generative-artifact-view/1',
       viewId: candidateViewId,
-      kind: 'generative-artifact',
+      id: candidateViewId,
+      kind: 'generative_artifact',
       artifactId: inspected.artifact.artifactId,
       title: cleanTitle,
+      ...(inspected.artifact.subtitle ? { subtitle: inspected.artifact.subtitle } : {}),
+      ...(inspected.artifact.badge ? { badge: inspected.artifact.badge } : {}),
       entry: entryPath,
       artifactPath: `.phytory/artifacts/${inspected.artifact.artifactId}/${entryPath}`,
       savedRevision: inspected.artifact.revision,
@@ -826,9 +754,14 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
       savedAt: new Date().toISOString(),
       readOnly: true,
     };
+    const validatedView = validateWorkspaceSavedView(rawSavedPayload);
+    if (!validatedView.ok) {
+      failHostRoute(400, validatedView.error);
+    }
+    const savedPayload = validatedView.view;
 
-    const relativePath = `.phytory/${GENERATIVE_ARTIFACT_VIEWS_DIRNAME}/${safeFileStem}.json`;
-    await atomicWriteUtf8(join(viewsDir, `${safeFileStem}.json`), JSON.stringify(savedPayload, null, 2));
+    const relativePath = `.phytory/${GENERATIVE_ARTIFACT_VIEWS_DIRNAME}/${candidateViewId}.json`;
+    await atomicWriteUtf8(join(viewsDir, `${candidateViewId}.json`), JSON.stringify(savedPayload, null, 2));
 
     return {
       ok: true,
@@ -874,9 +807,10 @@ export function createGenerativeArtifactsService(ctx, config = {}) {
 
   return Object.freeze({
     resolveScopeRoot,
+    ensureSessionSandboxRoot,
+    resolveArtifactPathToScope,
     listArtifacts,
     inspectArtifact,
-    authorArtifact,
     rollbackArtifact,
     saveArtifactView,
     describeScope,
@@ -913,23 +847,6 @@ function buildGenerativeArtifactsRouteSpecs(service) {
           scopeId: searchParams.get('scopeId'),
           artifactId: searchParams.get('artifactId'),
           includeSource,
-        });
-      },
-    },
-    {
-      path: GENERATIVE_ARTIFACTS_AUTHOR_PATH,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      label: 'generative artifacts: author or incrementally update artifact files',
-      async handle({ readBody }) {
-        const body = await readBody();
-        return service.authorArtifact({
-          workspaceId: body.workspaceId,
-          sessionId: body.sessionId,
-          scopeId: body.scopeId,
-          artifactId: body.artifactId,
-          metadata: body.metadata,
-          files: body.files,
         });
       },
     },

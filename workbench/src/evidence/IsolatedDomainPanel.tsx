@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  extractRawUrlPathname,
+  parseConfinedAssetPathname,
+} from '../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
+import {
   attachIsolatedPanelBridge,
   buildIsolatedPanelInitMessage,
   buildIsolatedPanelStageActionMessage,
@@ -78,6 +82,43 @@ export function IsolatedDomainPanel({
     [url],
   );
 
+  const parsedConfinedUrl = useMemo(() => {
+    const pathname = safePanel.src ? extractRawUrlPathname(safePanel.src) : null;
+    if (!pathname) return null;
+    const parsed = parseConfinedAssetPathname(pathname);
+    return parsed.ok ? parsed : null;
+  }, [safePanel.src]);
+
+  const payloadRec = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  const resolvedAssetScopeId = useMemo(() => {
+    if (parsedConfinedUrl && parsedConfinedUrl.workspaceId !== '__runtime__') {
+      return parsedConfinedUrl.workspaceId;
+    }
+    const rawScope = typeof payloadRec?.scopeId === 'string' && payloadRec.scopeId.trim()
+      ? payloadRec.scopeId.trim()
+      : (typeof payloadRec?.workspaceId === 'string' && payloadRec.workspaceId.trim()
+          ? payloadRec.workspaceId.trim()
+          : null);
+    return rawScope;
+  }, [parsedConfinedUrl, payloadRec]);
+
+  const resolvedArtifactId = useMemo(() => {
+    if (parsedConfinedUrl && parsedConfinedUrl.kind === 'workspace-artifact') {
+      return parsedConfinedUrl.artifactId;
+    }
+    return typeof payloadRec?.artifactId === 'string' && payloadRec.artifactId.trim()
+      ? payloadRec.artifactId.trim()
+      : null;
+  }, [parsedConfinedUrl, payloadRec]);
+
+  const assetScopeIdRef = useRef<string | null>(resolvedAssetScopeId);
+  const artifactIdRef = useRef<string | null>(resolvedArtifactId);
+
+  useEffect(() => {
+    assetScopeIdRef.current = resolvedAssetScopeId;
+    artifactIdRef.current = resolvedArtifactId;
+  }, [resolvedAssetScopeId, resolvedArtifactId]);
+
   const sendInit = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win || !safePanel.origin) return;
@@ -131,6 +172,8 @@ export function IsolatedDomainPanel({
       expectedOrigin: safePanel.origin,
       getIframeWindow: () => iframeRef.current?.contentWindow ?? null,
       panelIdRef,
+      assetScopeIdRef,
+      artifactIdRef,
       pinnedOpaqueOriginRef,
       onReady: () => {
         setReady(true);

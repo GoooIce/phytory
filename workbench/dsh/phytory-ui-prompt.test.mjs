@@ -50,6 +50,8 @@ test('phytory-ui host prompt constants and safe registration lifecycle', () => {
   assert.equal(recorded[0].interpolate, false);
   assert.match(recorded[0].text, /```phytory-ui/);
   assert.match(recorded[0].text, /@PrefillFollowup/);
+  assert.match(recorded[0].text, /PhytoryArtifactBridge\.readWorkspaceAsset/);
+  assert.match(recorded[0].text, /\/workspace-assets\/__runtime__\/phytory-offline-viz\.js/);
   assert.doesNotMatch(recorded[0].text, /CopilotKit|OpenUI|A2UI/i);
 
   directDispose();

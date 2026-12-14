@@ -594,11 +594,22 @@ export function parseTurnUiLlmResponse(parsedObj, activeStageViews = []) {
  * of a user turn. Explicitly preserves primary-model override authority after
  * reading actual workspace files.
  */
-export function renderTurnUiHint(decision, activeViewMeta = null) {
+export function renderTurnUiHint(decision, activeViewMeta = null, options = {}) {
   const normalized = isPlainObject(decision) && isValidTurnUiModality(decision.modality)
     ? decision
     : null;
   if (!normalized) return '';
+
+  const rawSandboxRoot = isPlainObject(options) && typeof options.sessionSandboxRoot === 'string'
+    ? options.sessionSandboxRoot.trim()
+    : '';
+  // eslint-disable-next-line no-control-regex
+  const cleanSandboxRoot = rawSandboxRoot && !/[\u0000-\u001F\u007F]/.test(rawSandboxRoot)
+    ? rawSandboxRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+    : '';
+  const artifactBasePath = cleanSandboxRoot
+    ? `${cleanSandboxRoot}/.phytory/artifacts`
+    : '.phytory/artifacts';
 
   const modality = normalized.modality;
   const placement = isValidTurnUiPlacement(normalized.placement) ? normalized.placement : 'inline';
@@ -629,7 +640,7 @@ export function renderTurnUiHint(decision, activeViewMeta = null) {
       ? ` "${escapeXmlText(activeViewMeta.title.trim())}"`
       : '';
     const artifactPart = artifactId
-      ? ` backed by \`.phytory/artifacts/${escapeXmlText(artifactId)}/\``
+      ? ` backed by \`${escapeXmlText(artifactBasePath)}/${escapeXmlText(artifactId)}/\``
       : '';
     targetLine = `- Suggested target: edit existing stage view \`${escapeXmlText(viewId)}\`${titlePart}${artifactPart} in place (do not spawn a duplicate parallel card).`;
   } else {
@@ -639,9 +650,9 @@ export function renderTurnUiHint(decision, activeViewMeta = null) {
   let executionLine;
   if (modality === 'artifact') {
     if (isEdit && artifactId) {
-      executionLine = `- Execution hint (Route B \`phytory-artifact\`): inspect and apply focused native file \`edit\` diffs (10-20 lines) to existing files under \`.phytory/artifacts/${escapeXmlText(artifactId)}/\` instead of rewriting the whole bundle; keep single-layer host chrome (no duplicate outer action bar inside HTML) and re-emit/keep \`viewId: "${escapeXmlText(viewId)}"\`.`;
+      executionLine = `- Execution hint (Route B \`phytory-artifact\`): inspect and apply focused native file \`edit\` diffs (10-20 lines) to existing files under \`${escapeXmlText(artifactBasePath)}/${escapeXmlText(artifactId)}/\` instead of rewriting the whole bundle; keep single-layer host chrome (no duplicate outer action bar inside HTML) and re-emit/keep \`viewId: "${escapeXmlText(viewId)}"\`.`;
     } else {
-      executionLine = '- Execution hint (Route B `phytory-artifact`): author offline files under `.phytory/artifacts/<artifactId>/` (`index.html` + classic scripts loading `/workspace-assets/__runtime__/phytory-artifact-bridge.js` and `--wb-*` theme CSS variables, zero external CDN, no duplicate outer action bar inside HTML), then emit a ```phytory-artifact JSON descriptor.';
+      executionLine = `- Execution hint (Route B \`phytory-artifact\`): author offline files under \`${escapeXmlText(artifactBasePath)}/<artifactId>/\` (\`index.html\` + classic scripts loading \`/workspace-assets/__runtime__/phytory-artifact-bridge.js\` and \`--wb-*\` theme CSS variables, zero external CDN, no duplicate outer action bar inside HTML), then emit a \`\`\`phytory-artifact JSON descriptor.`;
     }
   } else if (modality === 'phytory_ui') {
     if (isEdit && viewId) {
@@ -655,11 +666,16 @@ export function renderTurnUiHint(decision, activeViewMeta = null) {
     executionLine = '- Execution hint (`prose`): answer directly in concise prose/markdown without wrapping in a visual block unless data inspection shows an interactive view adds clear value.';
   }
 
+  const unboundSandboxNote = cleanSandboxRoot && modality !== 'artifact'
+    ? `- Unbound session artifact sandbox: if overriding/upgrading to a Route B \`phytory-artifact\` in this unbound session, write files strictly under \`${escapeXmlText(artifactBasePath)}/<artifactId>/\`.`
+    : null;
+
   return [
     `<turn_ui_hint ${attrs}>`,
     `- Suggested modality: \`${escapeXmlText(modality)}\` | placement: \`${escapeXmlText(placementNote)}\``,
     targetLine,
     executionLine,
+    ...(unboundSandboxNote ? [unboundSandboxNote] : []),
     '- Advisory & override authority: This pre-turn hint is advisory (computed before reading workspace files). After inspecting actual files, row counts, or dimensions via tools, you may freely override (upgrade or downgrade) the modality, placement, or target to match the real data.',
     '</turn_ui_hint>',
   ].join('\n');

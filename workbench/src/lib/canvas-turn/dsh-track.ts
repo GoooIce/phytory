@@ -7,14 +7,8 @@ import { toCanvasModelId } from '../dsh-model-id.ts';
 import { localizePresetLabel, localizeReasoningEffortLabel, shortModelDisplayName } from '../execution-channel.ts';
 import { observeExecution } from '../structured-research/index.ts';
 import type {
-  ActiveStageViewInput,
   CanvasHostObserver,
 } from '../host-bridge.ts';
-import {
-  extractGenerativeViewsFromMarkdown,
-  summarizeActiveStageViewsForRouting,
-  useSessionStageStore,
-} from '../session-stage-store.ts';
 import {
   createIncrementalSessionPoller,
   FALLBACK_DSH_PRESETS,
@@ -33,7 +27,7 @@ import {
 import type { WorkbenchLocale } from '../settings.ts';
 import { estimateSessionTokensFromLog } from '../smart-zone.ts';
 import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
-import { finalizeDshTurnCompletion } from './finalize.ts';
+import { collectCanvasStageRoutingSummary, finalizeDshTurnCompletion } from './finalize.ts';
 import { answerTurnLiveQuestion, cancelTurnLiveQuestion } from './interactions.ts';
 import {
   applyPreparedMaterialPatches,
@@ -567,28 +561,14 @@ export async function executeDshTurnInternal(
         }
         throw new TurnTargetNotWritableError('当前画布或节点状态已变更，未发送');
       };
-      const canvasUpstreamViews: ActiveStageViewInput[] = [];
-      const candidateViewNodeIds = [
-        ...(isResumingSession ? [nodeId] : []),
-        ...sourceNodeIds,
-      ];
-      for (const srcId of candidateViewNodeIds) {
-        const srcNode = ctx.nodes.find((item) => item.id === srcId);
-        if (!srcNode || srcNode.data.archived) continue;
-        if (typeof srcNode.data.response === 'string' && srcNode.data.response.includes('```')) {
-          const fromMd = extractGenerativeViewsFromMarkdown(srcNode.data.response);
-          for (const entry of fromMd) {
-            canvasUpstreamViews.push({
-              ...entry,
-              ...(canvasUpstreamViews.length === 0 ? { focused: true } : {}),
-            });
-          }
-        }
-      }
-      const canvasStageSummary = summarizeActiveStageViewsForRouting(
-        workspaceId ? useSessionStageStore.getState().getWorkspaceSlice(workspaceId) : null,
-        canvasUpstreamViews,
-      );
+      const canvasStageSummary = collectCanvasStageRoutingSummary({
+        nodes: ctx.nodes,
+        candidateNodeIds: [
+          ...(isResumingSession ? [nodeId] : []),
+          ...sourceNodeIds,
+        ],
+        workspaceId,
+      });
 
       await runDynamicSkillMountForTurn({
         agentPreset: preset,

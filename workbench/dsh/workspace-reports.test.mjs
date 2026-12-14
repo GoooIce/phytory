@@ -1272,16 +1272,18 @@ test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug 
   }))
   assert.equal(badSlug.status, 400)
 
-  // Confirmed save persists .phytory/views/cohort-overview.json
+  // Confirmed save persists .phytory/views/cohort-overview.json (accepting saveStageViewToWorkspace's schema_version + updatedAt)
   const saved = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
     workspaceId: 'wsViews',
     viewId: 'cohort-overview',
     confirmed: true,
     view: {
+      schema_version: 'phytory-workspace-view/1',
       title: '队列总览视图',
       subtitle: '已保存工作区探索视图',
       span: 'wide',
       blocks: [{ id: 'g1', kind: 'generative_layout', title: '探索表', payload: { code: validCode } }],
+      updatedAt: '2026-12-14T22:00:00.000Z',
     },
   }))
   assert.equal(saved.status, 201, JSON.stringify(saved.json))
@@ -1291,14 +1293,56 @@ test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug 
   assert.equal(persistedJson.viewId, 'cohort-overview')
   assert.equal(persistedJson.readOnly, true)
 
-  // GET /list automatically loads .phytory/views/*.json as workspace Preset Reports
+  // Also save a Route B micro-app artifact view into .phytory/views/ via createGenerativeArtifactsService
+  const { createGenerativeArtifactsService } = await import('./generative-artifacts.mjs')
+  const artifactDir = join(wsDir, '.phytory', 'artifacts', 'flow-field')
+  await mkdir(artifactDir, { recursive: true })
+  await writeFile(
+    join(artifactDir, 'index.html'),
+    '<!doctype html><html><head><title>涡量场微应用</title></head><body><canvas id="c"></canvas></body></html>',
+    'utf8',
+  )
+  const artifactService = createGenerativeArtifactsService(
+    makeCtx({ workspaces: { wsViews: { id: 'wsViews', path: wsDir } } }),
+    { stateDir: join(rootDir, 'state') },
+  )
+  t.after(() => artifactService.dispose())
+  const savedRouteB = await artifactService.saveArtifactView({
+    workspaceId: 'wsViews',
+    artifactId: 'flow-field',
+    viewId: 'flow-field-saved',
+    title: '已保存涡量场微应用',
+    description: '三维流场切片交互微应用',
+  })
+  assert.equal(savedRouteB.ok, true)
+  assert.equal(savedRouteB.relativePath, '.phytory/views/flow-field-saved.json')
+
+  // GET /list automatically loads BOTH Route A and Route B .phytory/views/*.json without validation warnings
   const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews'))
   assert.equal(listRes.status, 200)
-  assert.equal(listRes.json.presets.workspaceLocalCount, 1)
+  assert.deepEqual(listRes.json.warnings, [])
+  assert.equal(listRes.json.presets.workspaceLocalCount, 2)
   const loadedCard = listRes.json.cards.find((c) => c.id === 'cohort-overview')
   assert.ok(loadedCard)
   assert.equal(loadedCard.viewId, 'cohort-overview')
   assert.equal(loadedCard.kind, 'preset')
   assert.equal(loadedCard.source, 'workspace_view')
   assert.equal(loadedCard.blocks?.[0]?.kind, 'generative_layout')
+
+  const loadedArtifactCard = listRes.json.cards.find((c) => c.id === 'flow-field-saved')
+  assert.ok(loadedArtifactCard)
+  assert.equal(loadedArtifactCard.viewId, 'flow-field-saved')
+  assert.equal(loadedArtifactCard.kind, 'artifact')
+  assert.equal(loadedArtifactCard.source, 'workspace_view')
+  assert.equal(loadedArtifactCard.status, 'ready')
+  assert.equal(
+    loadedArtifactCard.isolatedPanelUrl,
+    '/workspace-assets/wsViews/.phytory/artifacts/flow-field/index.html?rev=1',
+  )
+  assert.equal(loadedArtifactCard.provenance?.artifactId, 'flow-field')
+  assert.equal(loadedArtifactCard.provenance?.revision, 1)
+  assert.equal(
+    loadedArtifactCard.provenance?.panelUrl,
+    '/workspace-assets/wsViews/.phytory/artifacts/flow-field/index.html?rev=1',
+  )
 })

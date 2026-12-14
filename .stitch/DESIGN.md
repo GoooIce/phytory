@@ -99,7 +99,7 @@ spacing:
 
 ## 1. Visual Theme & Atmosphere
 
-Phytory (禾络) is a local-first desktop scientific research canvas and evidence ledger. It provides a unified three-theme palette across the entire application—outer `dsh` navigation chrome, Shadow DOM workbench (Canvas Mode, Session Mode, Report Stage, Settings, and modals), Electron desktop shell pages, and sandboxed Domain Pack panels (which follow the active global theme by default while permitting temporary local or scene-level overrides):
+Phytory (禾络) is a local-first desktop scientific research canvas and evidence ledger. It provides a unified three-theme palette across the entire application—outer `dsh` navigation chrome, Shadow DOM workbench (Canvas Mode, Session Mode, Report Stage, Generative Exploration Blocks, Settings, and modals), Electron desktop shell pages, and offline sandboxed Generative Micro-App Artifact panels (ADR-0034; which follow the active global theme via `PhytoryArtifactBridge` tokens by default while permitting temporary local or scene-level overrides):
 
 1. **Archival Light (`archival-light`, default)** — Calm archival botanical herbarium on warm archival paper (`#FAF9F6`), crisp white elevated work surfaces (`#FFFFFF`), 1px hairline dividers (`#E4E2DA`), charcoal ink (`#18181B`), and a single muted botanical forest green accent (`#1F5E4B`).
 2. **Precision Dark (`precision-dark`)** — Low-glare matte studio instrument dark theme on slate charcoal (`#0A0F14` canvas / `#101720` elevated surfaces / `#16202C` recessed wells), 1px structural borders (`#233142`), cool alabaster ink (`#EEF4F8`), and calibrated emerald accent (`#22C58B`, high-contrast dark ink `#04150F` on solid buttons).

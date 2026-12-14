@@ -2047,6 +2047,90 @@ test('validateWorkspaceSavedView, normalizeReportStageCard, and validateStageAct
     assert.equal(savedOk.view.readOnly, true);
   }
 
+  // Route A payload shape emitted by saveStageViewToWorkspace (schema_version + updatedAt)
+  const routeASaved = validateWorkspaceSavedView({
+    schema_version: 'phytory-workspace-view/1',
+    viewId: 'cohort-route-a',
+    title: '队列探索视图 Route A',
+    blocks: [{ id: 'gen-1', kind: 'generative_layout', payload: { code: validCode } }],
+    updatedAt: '2026-12-14T22:00:00.000Z',
+  });
+  assert.equal(routeASaved.ok, true, routeASaved.ok ? '' : routeASaved.error);
+  if (routeASaved.ok) {
+    assert.equal(routeASaved.view.schemaVersion, 'phytory-workspace-view/1');
+    assert.equal(routeASaved.view.savedAt, '2026-12-14T22:00:00.000Z');
+    assert.equal(routeASaved.view.updatedAt, '2026-12-14T22:00:00.000Z');
+  }
+  assert.equal(
+    validateWorkspaceSavedView({
+      schemaVersion: 'workspace-report-stage/2',
+      schema_version: 'phytory-workspace-view/1',
+      viewId: 'conflict-schema',
+      title: 'Conflicting Schema',
+      blocks: [{ id: 's1', kind: 'summary', markdown: 'ok' }],
+    }).ok,
+    false,
+  );
+
+  // Route B micro-app artifact saved view (.phytory/views/<viewId>.json)
+  const routeBSaved = validateWorkspaceSavedView({
+    schemaVersion: 'generative-artifact-view/1',
+    viewId: 'flow-field-saved',
+    kind: 'generative-artifact',
+    artifactId: 'flow-field',
+    title: '已保存涡量场微应用',
+    entry: 'index.html',
+    artifactPath: '.phytory/artifacts/flow-field/index.html',
+    savedRevision: 3,
+    savedHash: 'sha256-deadbeef',
+    description: '离线涡量场三维交互探索器',
+    savedAt: '2026-12-14T22:10:00.000Z',
+    readOnly: true,
+  });
+  assert.equal(routeBSaved.ok, true, routeBSaved.ok ? '' : routeBSaved.error);
+  if (routeBSaved.ok) {
+    assert.equal(routeBSaved.view.kind, 'generative_artifact');
+    assert.equal(routeBSaved.view.artifactId, 'flow-field');
+    assert.equal(routeBSaved.view.entry, 'index.html');
+    assert.equal(routeBSaved.view.artifactPath, '.phytory/artifacts/flow-field/index.html');
+    assert.equal(routeBSaved.view.savedRevision, 3);
+    assert.equal(routeBSaved.view.savedHash, 'sha256-deadbeef');
+  }
+  assert.equal(
+    validateWorkspaceSavedView({
+      schemaVersion: 'generative-artifact-view/1',
+      viewId: 'bad-entry',
+      kind: 'generative_artifact',
+      artifactId: 'flow-field',
+      title: 'Bad Entry',
+      entry: '../escape.html',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateWorkspaceSavedView({
+      schemaVersion: 'generative-artifact-view/1',
+      viewId: 'bad-reserved',
+      kind: 'generative_artifact',
+      artifactId: 'deliveries',
+      title: 'Reserved Dir',
+      entry: 'index.html',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateWorkspaceSavedView({
+      schemaVersion: 'generative-artifact-view/1',
+      viewId: 'bad-path-mismatch',
+      kind: 'generative_artifact',
+      artifactId: 'flow-field',
+      title: 'Path Mismatch',
+      entry: 'index.html',
+      artifactPath: '.phytory/artifacts/other/index.html',
+    }).ok,
+    false,
+  );
+
   // Reject unsafe viewIds, mutating flags, empty blocks, or banned Query() inside saved view
   assert.equal(validateWorkspaceSavedView({ viewId: '../escape', title: 'Bad', blocks: [] }).ok, false);
   assert.equal(

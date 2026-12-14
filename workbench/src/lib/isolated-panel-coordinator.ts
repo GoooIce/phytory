@@ -22,14 +22,25 @@ import {
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE,
+  GENERATIVE_ARTIFACT_READ_ASSET_TYPE,
+  MAX_BRIDGE_READ_ASSET_BYTES,
   WORKBENCH_THEME_TOKEN_MAPS,
   getWorkbenchThemeTokenMap,
   isGenerativeArtifactExtraReturnType,
+  validateGenerativeArtifactReadAssetRequest,
   validateGenerativeArtifactReturnMessage,
   type GenerativeArtifactExtraReturnEvent,
   type GenerativeWorkbenchThemeId,
   type WorkbenchThemeTokenMap,
 } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
+  CONFINED_ASSET_ROUTE_PREFIX,
+  CONFINED_RUNTIME_WORKSPACE_ID,
+  normalizeConfinedArtifactId,
+  normalizeConfinedWorkspaceId,
+  parseConfinedAssetPathname,
+} from '../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import {
   hasOpenModalDialog,
   type ModalDialogQueryRoot,
@@ -195,6 +206,9 @@ export interface IsolatedPanelMessageContext {
   panelId: string;
   iframeWindow: Window | null;
   expectedOrigin: string;
+  assetScopeId?: string | null;
+  artifactId?: string | null;
+  fetchAsset?: typeof fetch;
   pinnedOpaqueOriginRef?: { current: RuntimeOrigin | null };
   runtimeOriginCtor?: RuntimeOriginCtor | null;
   onReady: () => void;
@@ -208,7 +222,13 @@ export type IsolatedPanelDispatchResult =
       handled: true;
       event:
         | IsolatedPanelReturnEvent
-        | { type: 'phytory:panel-ready' | 'phytory:navigate-route' | 'phytory:focus-node' };
+        | {
+            type:
+              | 'phytory:panel-ready'
+              | 'phytory:navigate-route'
+              | 'phytory:focus-node'
+              | 'phytory:stage-read-asset';
+          };
     }
   | { handled: false; ignored: true; rejected?: false; reason: string }
   | { handled: false; ignored?: false; rejected: true; error: string };
@@ -222,6 +242,9 @@ export interface IsolatedPanelBridgeOptions {
   expectedOrigin: string;
   getIframeWindow: () => Window | null;
   panelIdRef: { current: string };
+  assetScopeIdRef?: { current: string | null };
+  artifactIdRef?: { current: string | null };
+  fetchAsset?: typeof fetch;
   pinnedOpaqueOriginRef: { current: RuntimeOrigin | null };
   runtimeOriginCtor?: RuntimeOriginCtor | null;
   onReady: () => void;
@@ -829,6 +852,189 @@ function isAllowedSandboxedPanelOrigin(
   }
 }
 
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer === 'function') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return typeof btoa === 'function' ? btoa(binary) : '';
+}
+
+function isTextLikeConfinedMime(mimeType: string): boolean {
+  const lower = mimeType.toLowerCase();
+  return (
+    lower.startsWith('text/')
+    || lower.includes('json')
+    || lower.includes('xml')
+    || lower.startsWith('model/obj')
+    || lower.startsWith('chemical/x-pdb')
+  );
+}
+
+function executeConfinedBridgeAssetRead(
+  rawData: Record<string, unknown>,
+  context: IsolatedPanelMessageContext,
+): IsolatedPanelDispatchResult {
+  const iframeWindow = context.iframeWindow;
+  const replyToChild = (payload: Record<string, unknown>) => {
+    if (iframeWindow && typeof iframeWindow.postMessage === 'function') {
+      iframeWindow.postMessage(
+        {
+          type: GENERATIVE_ARTIFACT_READ_ASSET_RESULT_TYPE,
+          panelId: context.panelId,
+          readOnly: true,
+          ...payload,
+        },
+        '*',
+      );
+    }
+  };
+
+  const rawRequestId = typeof rawData.requestId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(rawData.requestId.trim())
+    ? rawData.requestId.trim()
+    : '';
+  const check = validateGenerativeArtifactReadAssetRequest(rawData, {
+    expectedPanelId: context.panelId,
+  });
+  if (!check.ok) {
+    if (rawRequestId) {
+      replyToChild({
+        requestId: rawRequestId,
+        ok: false,
+        status: 400,
+        error: check.error,
+      });
+    }
+    return { handled: false, rejected: true, error: check.error };
+  }
+
+  const req = check.request;
+  const cleanScopeId = normalizeConfinedWorkspaceId(
+    typeof context.assetScopeId === 'string' ? context.assetScopeId.trim() : '',
+  );
+  if (!cleanScopeId || cleanScopeId === CONFINED_RUNTIME_WORKSPACE_ID) {
+    replyToChild({
+      panelId: req.panelId,
+      requestId: req.requestId,
+      ok: false,
+      status: 403,
+      error: 'workspace_scope_unavailable',
+    });
+    return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+  }
+
+  let candidatePathname: string;
+  if (req.scope === 'artifact') {
+    const cleanArtifactId = normalizeConfinedArtifactId(
+      typeof context.artifactId === 'string' ? context.artifactId.trim() : '',
+    );
+    if (!cleanArtifactId) {
+      replyToChild({
+        panelId: req.panelId,
+        requestId: req.requestId,
+        ok: false,
+        status: 404,
+        error: 'artifact_scope_unavailable',
+      });
+      return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+    }
+    candidatePathname = `${CONFINED_ASSET_ROUTE_PREFIX}${encodeURIComponent(cleanScopeId)}/.phytory/artifacts/${encodeURIComponent(cleanArtifactId)}/${req.relPath}`;
+  } else {
+    candidatePathname = `${CONFINED_ASSET_ROUTE_PREFIX}${encodeURIComponent(cleanScopeId)}/${req.relPath}`;
+  }
+
+  const parsed = parseConfinedAssetPathname(candidatePathname);
+  if (!parsed.ok || parsed.workspaceId !== cleanScopeId) {
+    replyToChild({
+      panelId: req.panelId,
+      requestId: req.requestId,
+      ok: false,
+      status: parsed.ok ? 403 : parsed.status,
+      error: parsed.ok ? 'cross_workspace_forbidden' : parsed.reason,
+    });
+    return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+  }
+
+  const fetchFn = context.fetchAsset
+    ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  if (!fetchFn) {
+    replyToChild({
+      panelId: req.panelId,
+      requestId: req.requestId,
+      ok: false,
+      status: 503,
+      error: 'fetch_unavailable',
+    });
+    return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+  }
+
+  const baseOrigin = context.expectedOrigin && context.expectedOrigin !== 'null'
+    ? context.expectedOrigin.replace(/\/+$/, '')
+    : '';
+  const fetchUrl = baseOrigin ? `${baseOrigin}${candidatePathname}` : candidatePathname;
+  const maxBytes = Math.min(parsed.maxBytes, MAX_BRIDGE_READ_ASSET_BYTES);
+
+  void (async () => {
+    try {
+      const response = await fetchFn(fetchUrl, {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (!response.ok) {
+        replyToChild({
+          panelId: req.panelId,
+          requestId: req.requestId,
+          ok: false,
+          status: response.status,
+          error: `http_${response.status}`,
+        });
+        return;
+      }
+      const ab = await response.arrayBuffer();
+      if (ab.byteLength > maxBytes) {
+        replyToChild({
+          panelId: req.panelId,
+          requestId: req.requestId,
+          ok: false,
+          status: 413,
+          error: 'payload_too_large',
+        });
+        return;
+      }
+      const bytes = new Uint8Array(ab);
+      const mimeType = response.headers.get('content-type') || parsed.mimeType;
+      const base64 = encodeBytesToBase64(bytes);
+      const text = isTextLikeConfinedMime(mimeType)
+        ? new TextDecoder('utf-8').decode(bytes)
+        : undefined;
+      replyToChild({
+        panelId: req.panelId,
+        requestId: req.requestId,
+        ok: true,
+        status: response.status,
+        mimeType,
+        ...(text !== undefined ? { text } : {}),
+        base64,
+      });
+    } catch (err) {
+      replyToChild({
+        panelId: req.panelId,
+        requestId: req.requestId,
+        ok: false,
+        status: 500,
+        error: err instanceof Error && err.message ? err.message.slice(0, 160) : 'asset_fetch_failed',
+      });
+    }
+  })();
+
+  return { handled: true, event: { type: 'phytory:stage-read-asset' } };
+}
+
 /**
  * Fail-closed sandboxed iframe postMessage dispatcher for isolated domain panels (ADR-0016 / ADR-0020 / ADR-0022).
  * Enforces `event.source === iframeWindow` and opaque-or-same-origin pinning, handles host-shell
@@ -885,6 +1091,10 @@ export function dispatchIsolatedPanelMessage(
         return { handled: true, event: { type: 'phytory:focus-node' } };
       }
     }
+
+    if (type === GENERATIVE_ARTIFACT_READ_ASSET_TYPE) {
+      return executeConfinedBridgeAssetRead(msg, context);
+    }
   }
 
   if (!context.onStageReturn) {
@@ -940,6 +1150,9 @@ export function attachIsolatedPanelBridge(
       panelId: options.panelIdRef.current,
       iframeWindow: options.getIframeWindow(),
       expectedOrigin: options.expectedOrigin,
+      assetScopeId: options.assetScopeIdRef?.current ?? null,
+      artifactId: options.artifactIdRef?.current ?? null,
+      fetchAsset: options.fetchAsset,
       pinnedOpaqueOriginRef: options.pinnedOpaqueOriginRef,
       runtimeOriginCtor: options.runtimeOriginCtor,
       onReady: options.onReady,

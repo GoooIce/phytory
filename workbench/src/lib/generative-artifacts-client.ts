@@ -24,7 +24,6 @@ import {
 
 export const GENERATIVE_ARTIFACTS_LIST_PATH = '/api/workbench/generative-artifacts/list';
 export const GENERATIVE_ARTIFACTS_INSPECT_PATH = '/api/workbench/generative-artifacts/inspect';
-export const GENERATIVE_ARTIFACTS_AUTHOR_PATH = '/api/workbench/generative-artifacts/author';
 export const GENERATIVE_ARTIFACTS_ROLLBACK_PATH = '/api/workbench/generative-artifacts/rollback';
 export const GENERATIVE_ARTIFACTS_SAVE_VIEW_PATH = '/api/workbench/generative-artifacts/save-view';
 
@@ -637,18 +636,20 @@ export function syncTurnArtifactTouchesToStage(params: {
     workspaceId: params.workspaceId,
     sessionId: params.sessionId ?? null,
   });
-  const existingCards = params.stageStore.getState().getWorkspaceSlice(params.workspaceId).cards;
-
   const syncedIds: string[] = [];
   for (const touch of touches) {
-    const bumpedRev = notifyGenerativeArtifactRevision(scopeId, touch.artifactId);
+    const effectiveScopeId = touch.scopeId ?? scopeId;
+    const effectiveSessionId = touch.sessionId ?? params.sessionId ?? null;
+    const effectiveWorkspaceId = touch.scopeId ? null : params.workspaceId;
+    const existingCards = params.stageStore.getState().getWorkspaceSlice(effectiveWorkspaceId).cards;
+    const bumpedRev = notifyGenerativeArtifactRevision(effectiveScopeId, touch.artifactId);
     const existingRef = existingCards
       .map((c) => ({ card: c, ref: extractGenerativeArtifactRefFromCard(c) }))
       .find((entry) => entry.ref?.artifactId === touch.artifactId);
 
     emitGenerativeArtifactToStage({
-      workspaceId: params.workspaceId,
-      sessionId: params.sessionId ?? null,
+      workspaceId: effectiveWorkspaceId,
+      sessionId: effectiveSessionId,
       descriptor: {
         artifactId: touch.artifactId,
         viewId: existingRef?.ref?.viewId ?? `artifact-${touch.artifactId}`,

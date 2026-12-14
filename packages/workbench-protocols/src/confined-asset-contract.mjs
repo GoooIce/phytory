@@ -15,26 +15,43 @@ export const CONFINED_ARTIFACT_ID_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 export const CONFINED_ASSET_ALLOWED_METHODS = Object.freeze(['GET', 'HEAD']);
 export const CONFINED_ASSET_SANDBOX_CSP = "default-src 'none'; sandbox";
 
-const OFFLINE_ARTIFACT_HOST_SOURCES = 'http://127.0.0.1:* http://localhost:* phytory-app:';
-export const CONFINED_ARTIFACT_OFFLINE_CSP = [
-  "default-src 'none'",
-  `script-src ${OFFLINE_ARTIFACT_HOST_SOURCES} 'unsafe-inline' 'wasm-unsafe-eval' blob:`,
-  `style-src ${OFFLINE_ARTIFACT_HOST_SOURCES} 'unsafe-inline'`,
-  `img-src ${OFFLINE_ARTIFACT_HOST_SOURCES} data: blob:`,
-  `font-src ${OFFLINE_ARTIFACT_HOST_SOURCES} data:`,
-  `media-src ${OFFLINE_ARTIFACT_HOST_SOURCES} data: blob:`,
-  `connect-src ${OFFLINE_ARTIFACT_HOST_SOURCES} data: blob:`,
-  'worker-src blob:',
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-src 'none'",
-].join('; ');
+const DESKTOP_CONFINED_ASSET_SOURCE = 'phytory-app://app/workspace-assets/';
+
+export function buildConfinedArtifactOfflineCsp(expectedSameOrigin = null) {
+  const normalizedExpected = normalizeOriginString(expectedSameOrigin);
+  const sources = [];
+  if (
+    normalizedExpected
+    && normalizedExpected !== 'null'
+    && normalizedExpected !== 'phytory-app://app'
+  ) {
+    sources.push(`${normalizedExpected}${CONFINED_ASSET_ROUTE_PREFIX}`);
+  }
+  sources.push(DESKTOP_CONFINED_ASSET_SOURCE);
+  const hostAssetSources = sources.join(' ');
+  return [
+    "default-src 'none'",
+    `script-src ${hostAssetSources} 'unsafe-inline' 'wasm-unsafe-eval' blob:`,
+    `style-src ${hostAssetSources} 'unsafe-inline'`,
+    `img-src ${hostAssetSources} data: blob:`,
+    `font-src ${hostAssetSources} data:`,
+    `media-src ${hostAssetSources} data: blob:`,
+    "connect-src 'none'",
+    'worker-src blob:',
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-src 'none'",
+  ].join('; ');
+}
+
+export const CONFINED_ARTIFACT_OFFLINE_CSP = buildConfinedArtifactOfflineCsp();
 
 export const CONFINED_RUNTIME_WORKSPACE_ID = '__runtime__';
 export const CONFINED_RUNTIME_ASSETS = Object.freeze({
   'phytory-artifact-bridge.js': 'text/javascript; charset=utf-8',
   'phytory-artifact-base.css': 'text/css; charset=utf-8',
+  'phytory-offline-viz.js': 'text/javascript; charset=utf-8',
 });
 
 export const CONFINED_MEDIA_MAX_BYTES = 64 * 1024 * 1024;
@@ -406,6 +423,7 @@ export function buildConfinedAssetResponseHeaders({
   mimeType,
   kind,
   byteLength = undefined,
+  expectedSameOrigin = null,
 }) {
   const headers = {
     'content-type': mimeType || 'application/octet-stream',
@@ -418,7 +436,7 @@ export function buildConfinedAssetResponseHeaders({
     headers['content-length'] = String(byteLength);
   }
   if (kind === 'workspace-artifact') {
-    headers['content-security-policy'] = CONFINED_ARTIFACT_OFFLINE_CSP;
+    headers['content-security-policy'] = buildConfinedArtifactOfflineCsp(expectedSameOrigin);
   } else if (kind === 'workspace-media' || kind === 'workspace-scene' || kind === 'runtime-asset') {
     headers['content-security-policy'] = CONFINED_ASSET_SANDBOX_CSP;
   }
