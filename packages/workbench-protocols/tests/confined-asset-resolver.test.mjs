@@ -124,6 +124,30 @@ test('createConfinedAssetResolver serves workspace-artifact, workspace-media, an
   assert.equal(bridgeGet.headers['content-type'], 'text/javascript; charset=utf-8');
   assert.match(bridgeGet.body.toString('utf8'), /PhytoryArtifactBridge/);
 
+  const offlineVizGet = await resolver.resolve({
+    method: 'GET',
+    rawUrl: '/workspace-assets/__runtime__/phytory-offline-viz.js',
+    origin: 'null',
+    expectedSameOrigin: 'http://[::1]:3080',
+  });
+  assert.equal(offlineVizGet.ok, true);
+  assert.equal(offlineVizGet.status, 200);
+  assert.equal(offlineVizGet.kind, 'runtime-asset');
+  assert.match(offlineVizGet.body.toString('utf8'), /PhytoryOfflineViz/);
+
+  const ipv6ArtifactGet = await resolver.resolve({
+    method: 'GET',
+    rawUrl: 'http://[::1]:3080/workspace-assets/ws-case-01/.phytory/artifacts/micro-app-1/index.html',
+    origin: 'null',
+    expectedSameOrigin: 'http://[::1]:3080',
+  });
+  assert.equal(ipv6ArtifactGet.ok, true);
+  assert.match(
+    ipv6ArtifactGet.headers['content-security-policy'],
+    /script-src http:\/\/\[::1\]:3080\/workspace-assets\/ phytory-app:\/\/app\/workspace-assets\//,
+  );
+  assert.match(ipv6ArtifactGet.headers['content-security-policy'], /connect-src 'none'/);
+
   const bridgeHead = await resolver.resolve({
     method: 'HEAD',
     rawUrl: '/workspace-assets/__runtime__/phytory-artifact-bridge.js',

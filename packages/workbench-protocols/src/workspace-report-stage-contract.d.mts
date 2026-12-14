@@ -432,10 +432,25 @@ export interface ReportStageTable {
   truncated: boolean;
 }
 
+export type WorkspaceSavedViewSchemaVersion =
+  | WorkspaceReportStageSchemaVersion
+  | 'phytory-workspace-view/1'
+  | 'generative-artifact-view/1';
+
+export declare const WORKSPACE_SAVED_VIEW_DECLARATIVE_SCHEMA_VERSION = 'phytory-workspace-view/1';
+export declare const WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION = 'generative-artifact-view/1';
+export declare const WORKSPACE_SAVED_VIEW_COMPAT_SCHEMA_VERSIONS: readonly WorkspaceSavedViewSchemaVersion[];
+
 export interface WorkspaceSavedViewDef {
-  schemaVersion: WorkspaceReportStageSchemaVersion;
+  schemaVersion: WorkspaceSavedViewSchemaVersion;
   viewId: string;
   id: string;
+  kind?: 'declarative' | 'generative_artifact';
+  artifactId?: string;
+  entry?: string;
+  artifactPath?: string;
+  savedRevision?: number;
+  savedHash?: string;
   title: string;
   subtitle?: string;
   description?: string;
@@ -448,6 +463,7 @@ export interface WorkspaceSavedViewDef {
   isolatedPanelUrl?: string;
   provenance?: Record<string, unknown>;
   savedAt?: string;
+  updatedAt?: string;
   readOnly: true;
 }
 

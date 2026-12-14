@@ -1014,3 +1014,96 @@ test('isolated-panel-coordinator: 3-theme CSS token injection, phytory:stage-pre
   assert.equal(mutatingAction.handled, false);
   assert.equal(mutatingAction.rejected, true);
 });
+
+test('isolated-panel-coordinator: phytory:stage-read-asset mediates confined workspace reads via parseConfinedAssetPathname and rejects traversal, ledgers, and non-whitelisted files', async () => {
+  const { adapter } = createFakeHost();
+  const coordinator = createIsolatedPanelCoordinator(adapter, createPresentationModeStore());
+  const replies: Array<Record<string, unknown>> = [];
+  const fetchedUrls: string[] = [];
+
+  const fakeWin = {
+    postMessage(msg: Record<string, unknown>) {
+      replies.push(msg);
+    },
+  } as unknown as Window;
+
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    return new Response('t,val\n0,1.25\n1,NA\n', {
+      status: 200,
+      headers: { 'content-type': 'text/csv; charset=utf-8' },
+    });
+  }) as typeof fetch;
+
+  // 1. Valid confined CSV read succeeds and replies to pinned child WindowProxy
+  const okDispatch = coordinator.dispatchPanelMessage(
+    {
+      source: fakeWin,
+      origin: 'null',
+      data: {
+        type: 'phytory:stage-read-asset',
+        panelId: 'artifact-flow',
+        requestId: 'req-1',
+        relPath: 'datasets/flow.csv',
+        readOnly: true,
+      },
+    },
+    {
+      panelId: 'artifact-flow',
+      iframeWindow: fakeWin,
+      expectedOrigin: 'http://127.0.0.1:3080',
+      assetScopeId: 'ws-fluid',
+      artifactId: 'flow',
+      fetchAsset: fakeFetch,
+      onReady: () => {},
+    } as Parameters<typeof coordinator.dispatchPanelMessage>[1],
+  );
+  assert.equal(okDispatch.handled, true);
+  for (let i = 0; i < 10 && replies.length < 1; i += 1) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(fetchedUrls.length, 1);
+  assert.equal(fetchedUrls[0], 'http://127.0.0.1:3080/workspace-assets/ws-fluid/datasets/flow.csv');
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0]?.type, 'phytory:stage-read-asset-result');
+  assert.equal(replies[0]?.ok, true);
+  assert.equal(replies[0]?.requestId, 'req-1');
+  assert.equal(replies[0]?.text, 't,val\n0,1.25\n1,NA\n');
+
+  // 2. Traversal, human ledgers, and non-whitelisted config.json fail closed BEFORE fetch
+  for (const [idx, forbiddenPath] of [
+    '../secret.csv',
+    '.phytory/human-records/rec-1.json',
+    'config.json',
+  ].entries()) {
+    const reqId = `bad-${idx}`;
+    coordinator.dispatchPanelMessage(
+      {
+        source: fakeWin,
+        origin: 'null',
+        data: {
+          type: 'phytory:stage-read-asset',
+          panelId: 'artifact-flow',
+          requestId: reqId,
+          relPath: forbiddenPath,
+          readOnly: true,
+        },
+      },
+      {
+        panelId: 'artifact-flow',
+        iframeWindow: fakeWin,
+        expectedOrigin: 'http://127.0.0.1:3080',
+        assetScopeId: 'ws-fluid',
+        artifactId: 'flow',
+        fetchAsset: fakeFetch,
+        onReady: () => {},
+      } as Parameters<typeof coordinator.dispatchPanelMessage>[1],
+    );
+  }
+  assert.equal(fetchedUrls.length, 1, 'Forbidden paths must be blocked by parseConfinedAssetPathname before fetch');
+  assert.equal(replies.length, 4);
+  assert.equal(replies[1]?.ok, false);
+  assert.equal(replies[2]?.ok, false);
+  assert.equal(replies[3]?.ok, false);
+});

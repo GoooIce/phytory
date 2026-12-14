@@ -174,6 +174,7 @@ export function createConfinedAssetResolver(adapter = {}) {
           mimeType: parsed.mimeType,
           kind: parsed.kind,
           byteLength: bodyBuffer.byteLength,
+          expectedSameOrigin,
         });
         return {
           ok: true,
@@ -233,6 +234,7 @@ export function createConfinedAssetResolver(adapter = {}) {
         mimeType,
         kind: parsed.kind,
         byteLength,
+        expectedSameOrigin,
       });
 
       return {

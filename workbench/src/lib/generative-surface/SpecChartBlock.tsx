@@ -159,6 +159,24 @@ export const specChartPropsSchema = z.object({
 
 export type SpecChartProps = z.infer<typeof specChartPropsSchema>;
 
+export function toFiniteChartNumber(value: unknown): number | null {
+  if (value === null || value === undefined || typeof value === 'boolean') {
+    return null;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || /^(?:na|n\/a|nan|null|none|-|—)$/i.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function formatTick(val: unknown): string {
   if (val === null || val === undefined || val === '') return '—';
   if (typeof val === 'number') {
@@ -220,11 +238,11 @@ function applySafeFilters(
         const val = row[f.field];
         if (f.equal !== undefined && val !== f.equal && String(val ?? '') !== String(f.equal)) return false;
         if (f.oneOf && !f.oneOf.some((cand) => cand === val || String(cand) === String(val ?? ''))) return false;
-        const num = Number(val);
-        if (f.gte !== undefined && (!Number.isFinite(num) || num < f.gte)) return false;
-        if (f.lte !== undefined && (!Number.isFinite(num) || num > f.lte)) return false;
-        if (f.gt !== undefined && (!Number.isFinite(num) || num <= f.gt)) return false;
-        if (f.lt !== undefined && (!Number.isFinite(num) || num >= f.lt)) return false;
+        const num = toFiniteChartNumber(val);
+        if (f.gte !== undefined && (num === null || num < f.gte)) return false;
+        if (f.lte !== undefined && (num === null || num > f.lte)) return false;
+        if (f.gt !== undefined && (num === null || num <= f.gt)) return false;
+        if (f.lt !== undefined && (num === null || num >= f.lt)) return false;
         return true;
       });
     }
@@ -321,8 +339,8 @@ function SpecChartPanelSvg({
     for (const row of rows) {
       const xv = formatTick(row[xField]);
       const yv = formatTick(row[yField]);
-      const cv = Number(row[colorField]);
-      if (!Number.isFinite(cv)) continue;
+      const cv = toFiniteChartNumber(row[colorField]);
+      if (cv === null) continue;
       if (!xCats.includes(xv) && xCats.length < 24) xCats.push(xv);
       if (!yCats.includes(yv) && yCats.length < 24) yCats.push(yv);
       cellMap.set(`${xv}::${yv}`, cv);
@@ -409,7 +427,9 @@ function SpecChartPanelSvg({
 
   // 2. Quantitative Histogram (`mark: "histogram"` or `bar` with `x.bin`)
   if (isHistogram && xField) {
-    const nums = rows.map((r) => Number(r[xField])).filter((v) => Number.isFinite(v));
+    const nums = rows
+      .map((r) => toFiniteChartNumber(r[xField]))
+      .filter((v): v is number => v !== null);
     if (nums.length === 0) {
       return (
         <div className="wb-gen-callout wb-gen-callout--note" data-spec-chart-mark="histogram">
@@ -462,8 +482,8 @@ function SpecChartPanelSvg({
     const groups = new Map<string, number[]>();
     for (const row of rows) {
       const g = xField ? formatTick(row[xField]) : (locale === 'en' ? 'All' : '全组');
-      const v = Number(row[yField]);
-      if (!Number.isFinite(v)) continue;
+      const v = toFiniteChartNumber(row[yField]);
+      if (v === null) continue;
       const list = groups.get(g) ?? [];
       list.push(v);
       groups.set(g, list);
@@ -511,23 +531,24 @@ function SpecChartPanelSvg({
   }
 
   // 4. Scatter (+ optional linear regression) OR Multi-series Line / Area (quantitative X)
-  const xIsQuant = enc.x?.type === 'quantitative' || (isScatter && rows.some((r) => Number.isFinite(Number(r[xField]))));
+  const xIsQuant = enc.x?.type === 'quantitative' || (isScatter && rows.some((r) => toFiniteChartNumber(r[xField]) !== null));
   if ((isScatter || (isLineOrArea && xIsQuant)) && xField && (yField || enc.y?.aggregate === 'count')) {
     const seriesNames: string[] = [];
     const seriesMap = new Map<string, Array<{ x: number; y: number; r: number }>>();
     const allNumericPts: Array<{ x: number; y: number }> = [];
 
     for (const row of rows) {
-      const xv = Number(row[xField]);
-      const yv = enc.y?.aggregate === 'count' ? 1 : Number(row[yField]);
-      if (!Number.isFinite(xv) || !Number.isFinite(yv)) continue;
+      const xv = toFiniteChartNumber(row[xField]);
+      const yv = enc.y?.aggregate === 'count' ? 1 : toFiniteChartNumber(row[yField]);
+      if (xv === null || yv === null) continue;
       const sName = colorField ? formatTick(row[colorField]) : 'default';
       if (!seriesMap.has(sName)) {
         seriesNames.push(sName);
         seriesMap.set(sName, []);
       }
-      const rv = sizeField && Number.isFinite(Number(row[sizeField]))
-        ? Math.max(2.5, Math.min(8, 2.5 + Number(row[sizeField]) * 0.25))
+      const rawSize = sizeField ? toFiniteChartNumber(row[sizeField]) : null;
+      const rv = rawSize !== null
+        ? Math.max(2.5, Math.min(8, 2.5 + rawSize * 0.25))
         : 3.5;
       seriesMap.get(sName)!.push({ x: xv, y: yv, r: rv });
       allNumericPts.push({ x: xv, y: yv });
@@ -652,8 +673,8 @@ function SpecChartPanelSvg({
   for (const row of rows) {
     const cat = xField ? formatTick(row[xField]) : 'all';
     const sName = colorField ? formatTick(row[colorField]) : 'default';
-    const yv = aggOp === 'count' ? 1 : Number(row[yField]);
-    if (aggOp !== 'count' && !Number.isFinite(yv)) continue;
+    const yv = aggOp === 'count' ? 1 : toFiniteChartNumber(row[yField]);
+    if (yv === null) continue;
     if (!categories.includes(cat) && categories.length < 24) categories.push(cat);
     if (!seriesNames.includes(sName) && seriesNames.length < 6) seriesNames.push(sName);
     const key = `${cat}::${sName}`;
@@ -675,7 +696,7 @@ function SpecChartPanelSvg({
     for (const sName of seriesNames) {
       const vals = bucketValues.get(`${cat}::${sName}`);
       if (vals && vals.length > 0) {
-        resolvedPoints.push({ cat, sName, y: aggregateValues(vals, enc.y?.aggregate ?? 'sum') });
+        resolvedPoints.push({ cat, sName, y: aggregateValues(vals, aggOp) });
       }
     }
   }

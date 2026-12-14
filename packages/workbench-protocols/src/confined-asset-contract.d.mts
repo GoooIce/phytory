@@ -89,10 +89,12 @@ export function parseConfinedAssetPathname(rawPathname: string): ParsedConfinedA
 export function checkConfinedAssetSize(byteLength: number, maxBytes?: number): ConfinedAssetSizeCheckResult;
 export function isAllowedConfinedAssetOrigin(originHeader: string | null | undefined, expectedSameOrigin: string): boolean;
 export function isAllowedConfinedAssetReferer(refererHeader: string | null | undefined, expectedSameOrigin: string): boolean;
+export function buildConfinedArtifactOfflineCsp(expectedSameOrigin?: string | null): string;
 export function buildConfinedAssetResponseHeaders(params: {
   mimeType: string;
   kind: ConfinedAssetRouteKind;
   byteLength?: number;
+  expectedSameOrigin?: string | null;
 }): Record<string, string>;
 export function buildConfinedAssetBases(params?: {
   workspaceId?: string | null;

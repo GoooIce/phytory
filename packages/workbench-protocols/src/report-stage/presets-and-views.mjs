@@ -14,9 +14,11 @@ import {
   MAX_STAGE_VIEWS,
   REPORT_ID_RE,
   REPORT_SLUG_RE,
+  SAVED_VIEW_SCHEMA_VERSION_SET,
   VARIABLE_NAME_RE,
   VIEW_SLUG_RE,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+  WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION,
   cleanShortString,
   containsUnsafeHtmlOrScript,
   hasUnsafeTree,
@@ -24,6 +26,11 @@ import {
   validateSafeRelativeUrl,
   validateWorkspaceRelativeReportPath,
 } from './constants.mjs';
+import { normalizeConfinedArtifactId } from '../confined-asset-contract.mjs';
+import {
+  RESERVED_NON_MICROAPP_ARTIFACT_DIRS,
+  normalizeArtifactEntryPath,
+} from '../generative-artifact-contract.mjs';
 import {
   validateSafeChartPayload,
   validateSafeTablePayload,
@@ -738,10 +745,20 @@ export function validateWorkspaceLocalReportPreset(preset) {
   };
 }
 
+const SAVED_VIEW_RESERVED_ARTIFACT_SET = new Set(RESERVED_NON_MICROAPP_ARTIFACT_DIRS);
+const SAVED_HASH_TOKEN_RE = /^[A-Za-z0-9._:-]{4,128}$/;
+
 const SAVED_VIEW_ALLOWED_KEYS = new Set([
   'schemaVersion',
+  'schema_version',
   'viewId',
   'id',
+  'kind',
+  'artifactId',
+  'entry',
+  'artifactPath',
+  'savedRevision',
+  'savedHash',
   'title',
   'subtitle',
   'description',
@@ -752,15 +769,19 @@ const SAVED_VIEW_ALLOWED_KEYS = new Set([
   'chart',
   'table',
   'isolatedPanelUrl',
+  'panelUrl',
   'provenance',
   'savedAt',
+  'updatedAt',
   'readOnly',
   'writesTruth',
   'writesLedger',
 ]);
 
 /**
- * Validate a persisted `.phytory/views/<viewId>.json` generative exploration view preset (ADR-0034).
+ * Validate a persisted `.phytory/views/<viewId>.json` generative exploration view preset (ADR-0034),
+ * serving as the single authoritative contract for both Route A declarative views and Route B
+ * offline micro-app artifact views.
  */
 export function validateWorkspaceSavedView(raw) {
   if (!isPlainObject(raw) || hasUnsafeTree(raw, { forbidDynamicKeys: true })) {
@@ -774,10 +795,23 @@ export function validateWorkspaceSavedView(raw) {
   if (raw.readOnly === false || raw.writesTruth === true || raw.writesLedger === true) {
     return { ok: false, error: 'Workspace saved views must be strictly read-only' };
   }
-  if (raw.schemaVersion !== undefined) {
-    if (typeof raw.schemaVersion !== 'string' || !COMPAT_SCHEMA_VERSION_SET.has(raw.schemaVersion.trim())) {
+
+  let explicitSchemaVersion = null;
+  if (raw.schemaVersion !== undefined && raw.schemaVersion !== null) {
+    if (typeof raw.schemaVersion !== 'string' || !SAVED_VIEW_SCHEMA_VERSION_SET.has(raw.schemaVersion.trim())) {
       return { ok: false, error: `Workspace saved view has unsupported schemaVersion "${String(raw.schemaVersion)}"` };
     }
+    explicitSchemaVersion = raw.schemaVersion.trim();
+  }
+  if (raw.schema_version !== undefined && raw.schema_version !== null) {
+    if (typeof raw.schema_version !== 'string' || !SAVED_VIEW_SCHEMA_VERSION_SET.has(raw.schema_version.trim())) {
+      return { ok: false, error: `Workspace saved view has unsupported schema_version "${String(raw.schema_version)}"` };
+    }
+    const snakeVersion = raw.schema_version.trim();
+    if (explicitSchemaVersion && explicitSchemaVersion !== snakeVersion) {
+      return { ok: false, error: 'Workspace saved view has conflicting schemaVersion and schema_version' };
+    }
+    explicitSchemaVersion = snakeVersion;
   }
 
   const rawViewId = raw.viewId !== undefined ? raw.viewId : raw.id;
@@ -786,6 +820,35 @@ export function validateWorkspaceSavedView(raw) {
     return { ok: false, error: slugCheck.error };
   }
   const viewId = slugCheck.slug;
+
+  let normalizedKind;
+  if (raw.kind !== undefined && raw.kind !== null) {
+    const cleanKind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
+    if (cleanKind === 'generative_artifact' || cleanKind === 'generative-artifact') {
+      normalizedKind = 'generative_artifact';
+    } else if (cleanKind === 'declarative') {
+      normalizedKind = 'declarative';
+    } else {
+      return { ok: false, error: `Workspace saved view "${viewId}" has unsupported kind "${String(raw.kind)}"` };
+    }
+  }
+
+  const isArtifactView = normalizedKind === 'generative_artifact'
+    || (normalizedKind === undefined && (
+      raw.artifactId !== undefined
+      || explicitSchemaVersion === WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION
+    ));
+
+  if (!isArtifactView) {
+    for (const artifactOnlyKey of ['artifactId', 'entry', 'artifactPath', 'savedRevision', 'savedHash']) {
+      if (raw[artifactOnlyKey] !== undefined && raw[artifactOnlyKey] !== null) {
+        return {
+          ok: false,
+          error: `Workspace saved view "${viewId}" includes "${artifactOnlyKey}" without generative_artifact kind`,
+        };
+      }
+    }
+  }
 
   const title = cleanShortString(raw.title, 160);
   if (!title) {
@@ -800,7 +863,7 @@ export function validateWorkspaceSavedView(raw) {
 
   let description;
   if (raw.description !== undefined && raw.description !== null) {
-    description = cleanShortString(raw.description, 500, { allowMultiline: true });
+    description = cleanShortString(raw.description, 600, { allowMultiline: true });
     if (!description) return { ok: false, error: `Workspace saved view "${viewId}" has an invalid description` };
   }
 
@@ -828,6 +891,65 @@ export function validateWorkspaceSavedView(raw) {
     stageViewId = cleanStageView;
   }
 
+  let artifactId;
+  let entry;
+  let artifactPath;
+  let savedRevision;
+  let savedHash;
+  if (isArtifactView) {
+    const cleanArtifactId = normalizeConfinedArtifactId(
+      typeof raw.artifactId === 'string' ? raw.artifactId.trim() : raw.artifactId,
+    );
+    if (!cleanArtifactId || SAVED_VIEW_RESERVED_ARTIFACT_SET.has(cleanArtifactId.toLowerCase())) {
+      return {
+        ok: false,
+        error: `Workspace saved view "${viewId}" requires a valid non-reserved artifactId`,
+      };
+    }
+    artifactId = cleanArtifactId;
+
+    const cleanEntry = normalizeArtifactEntryPath(raw.entry);
+    if (!cleanEntry) {
+      return {
+        ok: false,
+        error: `Workspace saved view "${viewId}" requires a confined relative .html entry`,
+      };
+    }
+    entry = cleanEntry;
+
+    const expectedArtifactPath = `.phytory/artifacts/${artifactId}/${entry}`;
+    if (raw.artifactPath !== undefined && raw.artifactPath !== null) {
+      const cleanPath = typeof raw.artifactPath === 'string' ? raw.artifactPath.trim() : '';
+      if (cleanPath !== expectedArtifactPath) {
+        return {
+          ok: false,
+          error: `Workspace saved view "${viewId}" artifactPath must match "${expectedArtifactPath}"`,
+        };
+      }
+    }
+    artifactPath = expectedArtifactPath;
+
+    if (raw.savedRevision !== undefined && raw.savedRevision !== null) {
+      if (
+        typeof raw.savedRevision !== 'number'
+        || !Number.isInteger(raw.savedRevision)
+        || raw.savedRevision < 1
+        || raw.savedRevision > 1_000_000
+      ) {
+        return { ok: false, error: `Workspace saved view "${viewId}" has invalid savedRevision` };
+      }
+      savedRevision = raw.savedRevision;
+    }
+
+    if (raw.savedHash !== undefined && raw.savedHash !== null) {
+      const cleanHash = cleanShortString(raw.savedHash, 128);
+      if (!cleanHash || !SAVED_HASH_TOKEN_RE.test(cleanHash)) {
+        return { ok: false, error: `Workspace saved view "${viewId}" has invalid savedHash` };
+      }
+      savedHash = cleanHash;
+    }
+  }
+
   const blocks = [];
   if (raw.blocks !== undefined && raw.blocks !== null) {
     if (!Array.isArray(raw.blocks) || raw.blocks.length > MAX_STAGE_BLOCKS) {
@@ -852,14 +974,17 @@ export function validateWorkspaceSavedView(raw) {
   if (!tableCheck.ok) return { ok: false, error: `Workspace saved view "${viewId}": ${tableCheck.error}` };
 
   let isolatedPanelUrl;
-  if (raw.isolatedPanelUrl !== undefined && raw.isolatedPanelUrl !== null) {
-    isolatedPanelUrl = validateSafeRelativeUrl(raw.isolatedPanelUrl);
+  const rawPanelUrl = raw.isolatedPanelUrl !== undefined && raw.isolatedPanelUrl !== null
+    ? raw.isolatedPanelUrl
+    : raw.panelUrl;
+  if (rawPanelUrl !== undefined && rawPanelUrl !== null) {
+    isolatedPanelUrl = validateSafeRelativeUrl(rawPanelUrl);
     if (!isolatedPanelUrl) {
       return { ok: false, error: `Workspace saved view "${viewId}" has invalid isolatedPanelUrl` };
     }
   }
 
-  if (blocks.length === 0 && !chartCheck.chart && !tableCheck.table && !isolatedPanelUrl) {
+  if (!isArtifactView && blocks.length === 0 && !chartCheck.chart && !tableCheck.table && !isolatedPanelUrl) {
     return {
       ok: false,
       error: `Workspace saved view "${viewId}" requires at least one block, chart, table, or isolatedPanelUrl`,
@@ -880,12 +1005,34 @@ export function validateWorkspaceSavedView(raw) {
     if (!savedAt) return { ok: false, error: `Workspace saved view "${viewId}" has invalid savedAt` };
   }
 
+  let updatedAt;
+  if (raw.updatedAt !== undefined && raw.updatedAt !== null) {
+    updatedAt = cleanShortString(String(raw.updatedAt), 64);
+    if (!updatedAt) return { ok: false, error: `Workspace saved view "${viewId}" has invalid updatedAt` };
+  }
+
+  const effectiveSavedAt = savedAt ?? updatedAt;
+  const resolvedSchemaVersion = explicitSchemaVersion
+    ?? (isArtifactView ? WORKSPACE_SAVED_VIEW_ARTIFACT_SCHEMA_VERSION : WORKSPACE_REPORT_STAGE_SCHEMA_VERSION);
+
   return {
     ok: true,
     view: {
-      schemaVersion: raw.schemaVersion ? raw.schemaVersion.trim() : WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+      schemaVersion: resolvedSchemaVersion,
       viewId,
       id: viewId,
+      ...(isArtifactView
+        ? {
+            kind: 'generative_artifact',
+            artifactId,
+            entry,
+            artifactPath,
+            ...(savedRevision !== undefined ? { savedRevision } : {}),
+            ...(savedHash ? { savedHash } : {}),
+          }
+        : normalizedKind
+          ? { kind: normalizedKind }
+          : {}),
       title,
       ...(subtitle ? { subtitle } : {}),
       ...(description ? { description } : {}),
@@ -897,7 +1044,8 @@ export function validateWorkspaceSavedView(raw) {
       ...(tableCheck.table ? { table: tableCheck.table } : {}),
       ...(isolatedPanelUrl ? { isolatedPanelUrl } : {}),
       ...(provenance ? { provenance } : {}),
-      ...(savedAt ? { savedAt } : {}),
+      ...(effectiveSavedAt ? { savedAt: effectiveSavedAt } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
       readOnly: true,
     },
   };

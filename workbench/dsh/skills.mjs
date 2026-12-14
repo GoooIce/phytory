@@ -54,21 +54,6 @@ async function disposeLease(lease) {
   } catch { /* best-effort cleanup */ }
 }
 
-function resolveEffectivePreset(ctx, { sessionId, agentPreset }) {
-  if (agentPreset) return agentPreset
-  const agents = safeService(ctx, 'agents')
-  const presets = safeService(ctx, 'agentPresets')
-  const live = sessionId && typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
-  if (live && typeof presets?.composedPreset === 'function') {
-    const composed = presets.composedPreset(live.ctx ?? live)
-    if (typeof composed === 'string' && composed.trim()) return composed.trim()
-  }
-  if (typeof presets?.defaultId === 'string' && presets.defaultId.trim()) {
-    return presets.defaultId.trim()
-  }
-  return 'standard'
-}
-
 async function listSkillsForContext(ctx, config, { cwd, sessionId, agentPreset }) {
   const agents = safeService(ctx, 'agents')
   const presets = safeService(ctx, 'agentPresets')
@@ -207,8 +192,6 @@ export function createSkillsHandler(ctx, config = {}) {
         fallbackToProcessCwd: true,
       })
       const workspaceSignals = signalDetector(cwd)
-      const _effectivePreset = resolveEffectivePreset(ctx, { sessionId, agentPreset })
-      void _effectivePreset
       const extensionSkills = collectExtensionSkills()
       const extensionSkillByName = new Map(extensionSkills.map(item => [item.name, item]))
       const catalog = buildEffectiveSkillsCatalog({ workspaceSignals, extensionSkills })

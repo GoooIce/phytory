@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
-import { CONFINED_ARTIFACT_OFFLINE_CSP } from '../../packages/workbench-protocols/src/confined-asset-contract.mjs'
+import {
+  CONFINED_ARTIFACT_OFFLINE_CSP,
+  buildConfinedArtifactOfflineCsp,
+} from '../../packages/workbench-protocols/src/confined-asset-contract.mjs'
 import { createDesktopProtocolHandler } from '../../apps/desktop/src/protocol-proxy.mjs'
 import { createConfinedAssetsHandler } from './confined-assets.mjs'
 
@@ -168,7 +171,10 @@ test('ADR-0022 / ADR-0034 Confined Workspace Asset Routes E2E: serves confined w
       assert.equal(res.headers['cross-origin-resource-policy'], 'cross-origin', `${label}: CORP required`)
       assert.equal(res.headers['x-content-type-options'], 'nosniff', `${label}: nosniff required`)
       assert.equal(res.headers['cache-control'], 'no-store', `${label}: no-store required`)
-      assert.equal(res.headers['content-security-policy'], CONFINED_ARTIFACT_OFFLINE_CSP, `${label}: offline artifact CSP required`)
+      const expectedCsp = label === 'desktop'
+        ? CONFINED_ARTIFACT_OFFLINE_CSP
+        : buildConfinedArtifactOfflineCsp('http://127.0.0.1:3080')
+      assert.equal(res.headers['content-security-policy'], expectedCsp, `${label}: offline artifact CSP required`)
     }
   }
   assert.equal(htmlFetch.desktop.body.toString('utf8'), artifactHtml)

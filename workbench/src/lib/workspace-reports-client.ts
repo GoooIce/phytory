@@ -15,6 +15,8 @@ import {
   normalizeVariableDictionarySlice,
   validateReportFilterDefs,
   validateStageViewDef,
+  validateViewSlug,
+  validateWorkspaceSavedView,
   type AnalysisIndexTableDef,
   type FocusedEntityRef,
   type LocalReportEngine,
@@ -1108,17 +1110,6 @@ export function createMemoryWorkspaceReportsTransport(
     },
 
     async saveView(request, saveOptions = {}): Promise<WorkspaceReportSaveViewResult> {
-      if (handlers.saveView) {
-        const partial = await handlers.saveView(request, saveOptions);
-        return {
-          ok: partial.ok ?? true,
-          status: partial.status ?? (partial.ok === false ? 400 : 201),
-          ...(partial.viewId ? { viewId: partial.viewId } : { viewId: request.viewId }),
-          ...(partial.relativePath ? { relativePath: partial.relativePath } : {}),
-          ...(partial.view ? { view: partial.view } : {}),
-          ...(partial.error ? { error: partial.error } : {}),
-        };
-      }
       if (request.confirmed !== true) {
         return {
           ok: false,
@@ -1134,11 +1125,61 @@ export function createMemoryWorkspaceReportsTransport(
           error: '保存工作区视图需要已绑定的本地工作区',
         };
       }
+      const slugCheck = validateViewSlug(request.viewId);
+      if (!slugCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: slugCheck.error,
+        };
+      }
+      const rawView = asRecord(request.view);
+      if (!rawView) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'view must be a JSON object',
+        };
+      }
+      const viewCheck = validateWorkspaceSavedView({
+        ...rawView,
+        viewId: slugCheck.slug,
+        id: slugCheck.slug,
+        savedAt: rawView.savedAt ?? rawView.updatedAt ?? new Date().toISOString(),
+      });
+      if (!viewCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: viewCheck.error,
+        };
+      }
+      if (handlers.saveView) {
+        const partial = await handlers.saveView(
+          {
+            ...request,
+            viewId: slugCheck.slug,
+            view: viewCheck.view as unknown as Record<string, unknown>,
+          },
+          saveOptions,
+        );
+        return {
+          ok: partial.ok ?? true,
+          status: partial.status ?? (partial.ok === false ? 400 : 201),
+          ...(partial.viewId ? { viewId: partial.viewId } : { viewId: slugCheck.slug }),
+          ...(partial.relativePath
+            ? { relativePath: partial.relativePath }
+            : { relativePath: `.phytory/views/${slugCheck.slug}.json` }),
+          ...(partial.view ? { view: partial.view } : { view: viewCheck.view }),
+          ...(partial.error ? { error: partial.error } : {}),
+        };
+      }
       return {
         ok: true,
         status: 201,
-        viewId: request.viewId,
-        relativePath: `.phytory/views/${request.viewId}.json`,
+        viewId: slugCheck.slug,
+        relativePath: `.phytory/views/${slugCheck.slug}.json`,
+        view: viewCheck.view,
       };
     },
   };

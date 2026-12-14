@@ -404,3 +404,60 @@ test('compilePhytoryUiPromptSlice documents dual-track Route B phytory-artifact 
   assert.doesNotMatch(prompt, /\{\{[^}]+\}\}/);
   assert.doesNotMatch(prompt, /CopilotKit|OpenUI|A2UI/i);
 });
+
+test('validateWorkspaceDataBinding enforces recordsKey positive, malformed, and file-vs-analysis_index .d.mts parity (#246 review fix)', () => {
+  // Positive: file source accepts valid recordsKey (both direct validator and phytory-ui program evaluation)
+  const jsonOk = validateWorkspaceDataBinding('datasets/nested-results.json', {
+    recordsKey: 'candidates',
+    limit: 80,
+    offset: 10,
+  });
+  assert.equal(jsonOk.ok, true);
+  assert.deepEqual(jsonOk.binding, {
+    __phytoryWorkspaceData: true,
+    sourceKind: 'file',
+    path: 'datasets/nested-results.json',
+    format: 'json',
+    recordsKey: 'candidates',
+    limit: 80,
+    offset: 10,
+  });
+
+  const prog = parsePhytoryUi(
+    [
+      'rows = WorkspaceData("datasets/nested-results.json", { recordsKey: "items", limit: 25 })',
+      'tbl = DataTable(["id", "score"], rows, "JSON 记录切片")',
+      'root = Stack([tbl])',
+    ].join('\n'),
+    { isStreaming: false },
+  );
+  assert.equal(prog.ok, true, prog.errors.join('; '));
+  const evalProg = evaluatePhytoryUiProgram(prog);
+  assert.equal(evalProg.ok, true);
+  assert.equal(evalProg.evaluatedNodes.get('tbl').props.rows.recordsKey, 'items');
+
+  // Malformed recordsKey inputs on file source must fail closed
+  for (const badRecordsKey of [
+    '',
+    '   ',
+    123,
+    true,
+    { nested: 'x' },
+    ['items'],
+    'bad\u0000key',
+    '<script>alert(1)</script>',
+    'k'.repeat(65),
+  ]) {
+    const res = validateWorkspaceDataBinding('datasets/nested-results.json', {
+      recordsKey: badRecordsKey,
+    });
+    assert.equal(res.ok, false, `Expected recordsKey rejection for ${JSON.stringify(badRecordsKey)}`);
+  }
+
+  // Parity with phytory-ui-contract.d.mts: analysis_index does NOT support recordsKey and must reject it rather than silently dropping
+  const indexWithRecordsKey = validateWorkspaceDataBinding('analysis-index:cohort-main', {
+    table: 'biomarker_summary',
+    recordsKey: 'items',
+  });
+  assert.equal(indexWithRecordsKey.ok, false);
+});

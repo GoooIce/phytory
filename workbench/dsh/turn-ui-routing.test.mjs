@@ -520,3 +520,125 @@ test('Parallel Stage-1 + System One Turn UI Routing shares <= 2500ms budget in 1
   assert.equal(llmUiRes.turnUiHint?.modality, 'artifact')
   assert.equal(llmUiRes.turnUiHint?.placement, 'stage')
 })
+
+test('unbound session (!workspaceId) creates <stateDir>/generative-session-sandboxes/<sessionId>, injects exact sandbox artifact directory in <turn_ui_hint>, and serves authored files end-to-end', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-turn-ui-unbound-'))
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+  const stateDir = join(root, 'state')
+  await mkdir(stateDir, { recursive: true })
+
+  const { createTurnUiRoutingOrchestrator } = await import('./turn-ui-routing.mjs')
+  const { createGenerativeArtifactsService } = await import('./generative-artifacts.mjs')
+  const { createConfinedAssetsHandler } = await import('./confined-assets.mjs')
+  const { extractArtifactTouchesFromPaths } = await import(
+    '../../packages/workbench-protocols/src/generative-artifact-contract.mjs'
+  )
+  assert.equal(typeof createTurnUiRoutingOrchestrator, 'function')
+
+  const mockLlm = createMockLlm(() =>
+    JSON.stringify({
+      modality: 'artifact',
+      placement: 'stage',
+      target: 'new',
+      reasonCode: 'unbound_sim',
+    }),
+  )
+  const ctx = {
+    ...createMockCtx({ llm: mockLlm.llm }),
+    workspaceRegistry: { get: () => undefined },
+  }
+  const artifactsService = createGenerativeArtifactsService(ctx, { stateDir })
+  t.after(() => artifactsService.dispose())
+
+  const service = createDynamicSkillMountingService(ctx, {
+    stateDir,
+    generativeArtifactsService: artifactsService,
+    dynamicSkills: [],
+    auditFile: join(root, 'audit-unbound.jsonl'),
+  })
+
+  const sessionId = 'sess-unbound-99'
+  const mountRes = await service.mountForTurn({
+    sessionId,
+    turnKey: 'rpc-unbound-1',
+    agentPreset: 'standard',
+    prompt: '做一个阻尼弹簧振子相空间实时交互微应用',
+  })
+  assert.equal(mountRes.ok, true)
+  assert.equal(mountRes.turnUiHint?.modality, 'artifact')
+
+  const preStep = service.createPreStepHandler()
+  const userMsg = {
+    id: 'u-unbound-1',
+    role: 'user',
+    source: { kind: 'user', rpcId: 'rpc-unbound-1' },
+    content: [{ type: 'text', text: '做一个阻尼弹簧振子相空间实时交互微应用' }],
+  }
+  const decision = await preStep(
+    {
+      agent: { id: sessionId, session: { id: sessionId } },
+      messages: [userMsg],
+      turn: 1,
+      step: 1,
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: 'enter', messages: [userMsg] }),
+  )
+  const hintMsg = decision.messages.find((m) => m.source?.kind === TURN_UI_HINT_SOURCE_KIND)
+  assert.ok(hintMsg, 'Expected injected <turn_ui_hint> for unbound session')
+  const hintText = hintMsg.content[0].text
+  const expectedSandboxBase = join(stateDir, 'generative-session-sandboxes', sessionId, '.phytory', 'artifacts')
+    .replace(/\\/g, '/')
+  assert.ok(
+    hintText.includes(`${expectedSandboxBase}/<artifactId>/`),
+    `Expected <turn_ui_hint> to include unbound sandbox path "${expectedSandboxBase}/<artifactId>/", got:\n${hintText}`,
+  )
+
+  // Simulate native write tool writing directly to the hinted sandbox path
+  const targetDir = join(stateDir, 'generative-session-sandboxes', sessionId, '.phytory', 'artifacts', 'spring-phase')
+  await mkdir(targetDir, { recursive: true })
+  const indexFile = join(targetDir, 'index.html')
+  await writeFile(indexFile, '<!doctype html><html><body><canvas id="phase"></canvas></body></html>', 'utf8')
+
+  const touches = extractArtifactTouchesFromPaths([indexFile])
+  assert.deepEqual(touches, [
+    {
+      artifactId: 'spring-phase',
+      files: ['index.html'],
+      scopeId: `__session__:${sessionId}`,
+      sessionId,
+    },
+  ])
+
+  const inspected = await artifactsService.inspectArtifact({
+    sessionId,
+    artifactId: 'spring-phase',
+  })
+  assert.equal(inspected.ok, true)
+  assert.equal(inspected.scopeId, `__session__:${sessionId}`)
+  assert.equal(inspected.artifact.revision, 1)
+
+  // Confined asset route serves the authored HTML with 200 (zero 404)
+  const confinedHandler = createConfinedAssetsHandler(ctx, {
+    resolveArtifactScopeRoot: (id) => artifactsService.resolveScopeRoot(id),
+  })
+  const { Readable } = await import('node:stream')
+  const req = Readable.from([])
+  req.method = 'GET'
+  req.url = `/workspace-assets/${encodeURIComponent(`__session__:${sessionId}`)}/.phytory/artifacts/spring-phase/index.html`
+  req.headers = { host: '127.0.0.1:3080', origin: 'null' }
+  let resStatus = 0
+  let resBody = ''
+  await confinedHandler(req, {
+    writeHead(s) {
+      resStatus = s
+    },
+    end(b) {
+      resBody = b ? Buffer.from(b).toString('utf8') : ''
+    },
+  })
+  assert.equal(resStatus, 200)
+  assert.match(resBody, /<canvas id="phase">/)
+})

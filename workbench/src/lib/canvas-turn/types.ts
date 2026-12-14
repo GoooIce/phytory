@@ -306,6 +306,7 @@ export interface SendDshTurnOptions {
 export interface DispatchCanvasRequestOptions {
   ports?: TurnLifecyclePorts;
   materialsHost?: MaterialsHost;
+  workspaceSignals?: readonly string[];
 }
 
 export interface RequestBranchSendOptions {

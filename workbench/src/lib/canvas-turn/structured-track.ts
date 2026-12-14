@@ -15,14 +15,16 @@ import {
   projectStructuredTurnArtifacts,
   reconcileResearchTaskStatus,
 } from '../structured-research/index.ts';
+import { toDynamicSkillMountRecord } from '../domain-mode-mounting.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
+import { runDynamicSkillMountForTurn } from '../host-turn-runtime.ts';
 import { recordCanvasSession, sameRepairIdentity } from '../session-associations.ts';
 import {
   createDefaultTurnLifecyclePorts,
   readSessionExecutionLog,
   snapshotWorkbenchContext,
 } from './adapters.ts';
-import { finalizeStructuredTurnCompletion } from './finalize.ts';
+import { collectCanvasStageRoutingSummary, finalizeStructuredTurnCompletion } from './finalize.ts';
 import {
   canvasQuestionCard,
   prepareApprovalDecision,
@@ -444,6 +446,59 @@ export async function executeStructuredTurnInternal(
     if (!written) {
       throw new Error(hasMaterialsOrConvention ? '原请求不可用；引用资料未发送' : '原请求不可用；问题未发送');
     }
+
+    const structuredStageSummary = collectCanvasStageRoutingSummary({
+      nodes: state.nodes,
+      candidateNodeIds: draft.sourceNodeIds,
+      workspaceId: preparedTurn.workspaceId,
+    });
+    await runDynamicSkillMountForTurn({
+      agentPreset: preparedTurn.preset,
+      displayPrompt: preparedTurn.displayQuestion,
+      mountPrompt: preparedTurn.promptText,
+      sessionId: job.execution.sessionId!,
+      workspaceId: preparedTurn.workspaceId,
+      workspaceSignals: options?.workspaceSignals,
+      activeStageViews: structuredStageSummary.activeStageViews,
+      focusedStageViewId: structuredStageSummary.focusedStageViewId,
+      host: ports.host,
+      checkAbort: async () => {
+        if (
+          !isTurnTargetWritable(ports.graph.getActiveContext(), job.execution.projectId, nodeId, {
+            allowOffscreenProject: true,
+          })
+        ) {
+          throw new Error('原画布或节点状态已变更；问题未发送');
+        }
+      },
+      onStateChange: async (mountState, { stage }) => {
+        const record = toDynamicSkillMountRecord(mountState);
+        if (stage === 'deciding') {
+          const currentCtx = ports.graph.getActiveContext();
+          if (currentCtx.source === 'project' && currentCtx.projectId === job.execution.projectId) {
+            ports.graph.patchNodeDataLive(job.execution.projectId, nodeId, { dynamicSkillMount: record });
+          }
+          return;
+        }
+        const patched = await ports.graph.updateProjectGraph(job.execution.projectId, graph => {
+          const anchor = graph.nodes.find(
+            item => item.id === nodeId && item.data.canvasExecution?.attemptId === job.execution.attemptId,
+          );
+          if (!anchor || anchor.data.archived) return null;
+          return {
+            ...graph,
+            nodes: graph.nodes.map(item => (
+              item.id === nodeId
+                ? { ...item, data: { ...item.data, dynamicSkillMount: record } }
+                : item
+            )),
+          };
+        });
+        if (!patched) {
+          throw new Error('原请求已删除或已归档；问题未发送');
+        }
+      },
+    });
 
     const result = await job.observer.submit(preparedTurn.promptText, async requestId => {
       job.execution = {

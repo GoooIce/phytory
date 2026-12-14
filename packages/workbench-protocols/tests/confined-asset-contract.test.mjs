@@ -206,13 +206,40 @@ test('origin/referer checks, size caps, response headers, and relative asset bas
   assert.equal(artifactHeaders['content-length'], '128');
   assert.equal(artifactHeaders['content-security-policy'], CONFINED_ARTIFACT_OFFLINE_CSP);
   assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /default-src 'none'/);
-  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /http:\/\/127\.0\.0\.1:\*/);
-  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /phytory-app:/);
+  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /connect-src 'none'/);
+  assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /phytory-app:\/\/app\/workspace-assets\//);
+  assert.doesNotMatch(CONFINED_ARTIFACT_OFFLINE_CSP, /127\.0\.0\.1:\*|localhost:\*/);
   assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /object-src 'none'/);
   assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /base-uri 'none'/);
   assert.match(CONFINED_ARTIFACT_OFFLINE_CSP, /form-action 'none'/);
   assert.doesNotMatch(CONFINED_ARTIFACT_OFFLINE_CSP, /'self'/, "opaque Origin: null documents must not rely on 'self'");
   assert.doesNotMatch(CONFINED_ARTIFACT_OFFLINE_CSP, /\bhttps:|\bwss?:|cdn\./i);
+
+  const ipv4Headers = buildConfinedAssetResponseHeaders({
+    mimeType: 'text/html; charset=utf-8',
+    kind: 'workspace-artifact',
+    byteLength: 128,
+    expectedSameOrigin: 'http://127.0.0.1:3080',
+  });
+  assert.match(ipv4Headers['content-security-policy'], /script-src http:\/\/127\.0\.0\.1:3080\/workspace-assets\/ phytory-app:\/\/app\/workspace-assets\//);
+  assert.match(ipv4Headers['content-security-policy'], /connect-src 'none'/);
+  assert.doesNotMatch(ipv4Headers['content-security-policy'], /127\.0\.0\.1:\*/);
+
+  const ipv6Headers = buildConfinedAssetResponseHeaders({
+    mimeType: 'text/html; charset=utf-8',
+    kind: 'workspace-artifact',
+    byteLength: 128,
+    expectedSameOrigin: 'http://[::1]:4321',
+  });
+  assert.match(ipv6Headers['content-security-policy'], /script-src http:\/\/\[::1\]:4321\/workspace-assets\/ phytory-app:\/\/app\/workspace-assets\//);
+  assert.match(ipv6Headers['content-security-policy'], /connect-src 'none'/);
+
+  const offlineVizRoute = parseConfinedAssetPathname('/workspace-assets/__runtime__/phytory-offline-viz.js');
+  assert.equal(offlineVizRoute.ok, true);
+  if (offlineVizRoute.ok) {
+    assert.equal(offlineVizRoute.kind, 'runtime-asset');
+    assert.equal(offlineVizRoute.mimeType, 'text/javascript; charset=utf-8');
+  }
 
   const workspaceHeaders = buildConfinedAssetResponseHeaders({
     mimeType: 'application/json; charset=utf-8',

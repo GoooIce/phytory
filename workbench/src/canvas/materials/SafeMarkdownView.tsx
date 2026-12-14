@@ -59,6 +59,20 @@ export interface MarkdownGenerativeUiOptions {
   onOpenDetail?: () => void;
 }
 
+export function dispatchMarkdownArtifactPrefill(
+  draftPrompt: string,
+  generativeUi: Pick<MarkdownGenerativeUiOptions, 'readOnly' | 'canDispatchIntent' | 'onIntent'>,
+): boolean {
+  if (!generativeUi.onIntent) return false;
+  const intent = { type: 'prefill_followup' as const, prompt: draftPrompt };
+  const allowed = generativeUi.canDispatchIntent
+    ? generativeUi.canDispatchIntent(intent)
+    : !generativeUi.readOnly;
+  if (!allowed) return false;
+  generativeUi.onIntent(intent);
+  return true;
+}
+
 export function hasPhytoryUiFence(text: string): boolean {
   if (!text || !text.toLowerCase().includes(PHYTORY_UI_FENCE_LANG)) return false;
   return parseSafeMarkdown(text).some(
@@ -522,6 +536,11 @@ function renderBlocks(
                 locale={locale}
                 compact
                 readOnly={generativeUi.readOnly}
+                onPrefillFollowup={
+                  generativeUi.onIntent
+                    ? (draftPrompt) => dispatchMarkdownArtifactPrefill(draftPrompt, generativeUi)
+                    : undefined
+                }
                 onPinToStage={
                   !generativeUi.readOnly && generativeUi.onPinArtifactToStage
                     ? () => generativeUi.onPinArtifactToStage?.({ descriptor: desc, blockIndex: index })

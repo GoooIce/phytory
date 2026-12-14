@@ -4,6 +4,7 @@ import {
   isSessionArtifactScopeId,
   normalizeArtifactEntryPath,
   resolveArtifactScopeId,
+  validateGenerativeArtifactReturnMessage,
 } from '../../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import { buildConfinedAssetBases } from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import { IsolatedDomainPanel } from '../../evidence/IsolatedDomainPanel.tsx';
@@ -17,6 +18,7 @@ import {
   type GenerativeArtifactInspection,
 } from '../../lib/generative-artifacts-client.ts';
 import type {
+  IsolatedPanelCoordinator,
   IsolatedPanelStageAction,
   IsolatedPanelStageReturnHandler,
 } from '../../lib/isolated-panel-coordinator.ts';
@@ -55,6 +57,7 @@ export interface GenerativeArtifactSurfaceProps {
   stageAction?: IsolatedPanelStageAction | null;
   initPayload?: Record<string, unknown> | null;
   onStageReturn?: IsolatedPanelStageReturnHandler;
+  onPrefillFollowup?: (draftPrompt: string, meta: { panelId: string }) => boolean | void;
   onPinToStage?: () => void;
   onSendToCanvas?: () => void;
   onViewInCanvas?: (nodeId: string) => void;
@@ -105,6 +108,7 @@ export function GenerativeArtifactSurface({
   stageAction = null,
   initPayload = null,
   onStageReturn,
+  onPrefillFollowup,
   onPinToStage,
   onSendToCanvas,
   onViewInCanvas,
@@ -241,24 +245,28 @@ export function GenerativeArtifactSurface({
   );
 
   const defaultReturnHandler = useCallback<IsolatedPanelStageReturnHandler>(
-    (rawMessage, transportRejection) => {
-      if (onStageReturn) {
-        return onStageReturn(rawMessage, transportRejection);
-      }
-      if (!syntheticStageCard) return undefined;
-      return workbenchPanelCoordinator.handlePanelReturn(
-        {
-          kind: 'stage',
-          workspaceId: isSessionSandbox ? null : resolvedScopeId,
-          card: syntheticStageCard,
-          panelId: effectivePanelId,
-          locale,
-        },
-        rawMessage,
-        transportRejection,
-      );
-    },
-    [onStageReturn, syntheticStageCard, isSessionSandbox, resolvedScopeId, effectivePanelId, locale],
+    (rawMessage, transportRejection) =>
+      createGenerativeArtifactReturnHandler({
+        onStageReturn,
+        onPrefillFollowup,
+        readOnly,
+        syntheticStageCard,
+        isSessionSandbox,
+        resolvedScopeId,
+        effectivePanelId,
+        locale,
+        coordinator: workbenchPanelCoordinator,
+      })(rawMessage, transportRejection),
+    [
+      onStageReturn,
+      onPrefillFollowup,
+      readOnly,
+      syntheticStageCard,
+      isSessionSandbox,
+      resolvedScopeId,
+      effectivePanelId,
+      locale,
+    ],
   );
 
   const effectivePayload = useMemo(() => {
@@ -387,6 +395,7 @@ export function GenerativeArtifactSurface({
         className="wb-gen-artifact-compact-card nodrag nopan"
         data-generative-artifact-surface={artifactId}
         data-artifact-chrome-mode="compact-canvas-card"
+        data-artifact-prefill-route={onPrefillFollowup ? 'surface-intent' : 'stage-composer'}
         data-artifact-revision={String(effectiveRevision)}
         aria-label={effectiveTitle}
       >
@@ -460,6 +469,7 @@ export function GenerativeArtifactSurface({
       data-artifact-chrome-mode={chromeMode}
       data-artifact-scope={resolvedScopeId}
       data-artifact-session-sandbox={isSessionSandbox ? 'true' : 'false'}
+      data-artifact-prefill-route={onPrefillFollowup ? 'surface-intent' : 'stage-composer'}
       data-artifact-revision={String(effectiveRevision)}
       aria-label={effectiveTitle}
     >
@@ -715,4 +725,88 @@ export function GenerativeArtifactSurface({
       </div>
     </section>
   );
+}
+
+export function createGenerativeArtifactReturnHandler(params: {
+  onStageReturn?: IsolatedPanelStageReturnHandler;
+  onPrefillFollowup?: (draftPrompt: string, meta: { panelId: string }) => boolean | void;
+  readOnly?: boolean;
+  syntheticStageCard: ReturnType<typeof buildReportStageCardFromArtifact>;
+  isSessionSandbox: boolean;
+  resolvedScopeId: string;
+  effectivePanelId: string;
+  locale: WorkbenchLocale;
+  coordinator?: Pick<IsolatedPanelCoordinator, 'handlePanelReturn'>;
+}): IsolatedPanelStageReturnHandler {
+  const coordinator = params.coordinator ?? workbenchPanelCoordinator;
+  return (rawMessage, transportRejection) => {
+    if (params.onStageReturn) {
+      return params.onStageReturn(rawMessage, transportRejection);
+    }
+    if (!transportRejection && params.onPrefillFollowup) {
+      const rawRec =
+        rawMessage !== null && typeof rawMessage === 'object' && !Array.isArray(rawMessage)
+          ? (rawMessage as Record<string, unknown>)
+          : null;
+      const rawType = typeof rawRec?.type === 'string' ? rawRec.type.trim() : '';
+      if (rawType === 'phytory:stage-prefill') {
+        const checked = validateGenerativeArtifactReturnMessage(rawMessage, {
+          expectedPanelId: params.effectivePanelId,
+        });
+        if (!checked.ok || checked.event.type !== 'phytory:stage-prefill') {
+          if (!params.syntheticStageCard) {
+            return {
+              handled: false,
+              rejected: true,
+              type: 'phytory:stage-prefill',
+              error: !checked.ok ? checked.error : 'Invalid prefill event',
+            };
+          }
+          return coordinator.handlePanelReturn(
+            {
+              kind: 'stage',
+              workspaceId: params.isSessionSandbox ? null : params.resolvedScopeId,
+              card: params.syntheticStageCard,
+              panelId: params.effectivePanelId,
+              locale: params.locale,
+            },
+            rawMessage,
+            transportRejection,
+          );
+        }
+        if (params.readOnly) {
+          return {
+            handled: false,
+            rejected: true,
+            type: 'phytory:stage-prefill',
+            error: 'Artifact surface is read-only',
+          };
+        }
+        const accepted = params.onPrefillFollowup(checked.event.draftPrompt, {
+          panelId: checked.event.panelId,
+        });
+        if (accepted === false) {
+          return {
+            handled: false,
+            rejected: true,
+            type: 'phytory:stage-prefill',
+            error: 'Prefill followup blocked by surface permissions',
+          };
+        }
+        return { handled: true, event: checked.event };
+      }
+    }
+    if (!params.syntheticStageCard) return undefined;
+    return coordinator.handlePanelReturn(
+      {
+        kind: 'stage',
+        workspaceId: params.isSessionSandbox ? null : params.resolvedScopeId,
+        card: params.syntheticStageCard,
+        panelId: params.effectivePanelId,
+        locale: params.locale,
+      },
+      rawMessage,
+      transportRejection,
+    );
+  };
 }

@@ -41,6 +41,25 @@ interface ArtifactSurfaceHarness {
     externalHtmlReferencePreviewHtml: string;
     turnTouchUpdatedStageIds: string[];
   };
+  runCanvasParityScenarios: () => {
+    thoughtFullscreenBoundHtml: string;
+    thoughtFullscreenUnboundHtml: string;
+    drawerArtifactHtml: string;
+    composedDrawerArtifactHtml: string;
+    composedFullscreenArtifactHtml: string;
+    thoughtBranchDraftText: string | null;
+    thoughtBranchDraftIdle: boolean;
+    thoughtBranchEdgeWired: boolean;
+    thoughtFullscreenClosedOnPrefill: boolean;
+    composedChildDraftText: string | null;
+    composedChildDraftIdle: boolean;
+    composedEdgeWired: boolean;
+    composedFullscreenClosedOnPrefill: boolean;
+    sessionComposerPrefillAfterCanvas: unknown;
+    blockedReadOnlyHandled: boolean;
+    blockedAutoSendHandled: boolean;
+    draftCountUnchangedAfterBlocks: boolean;
+  };
 }
 
 let disposeHarness: (() => Promise<void>) | undefined;
@@ -56,10 +75,25 @@ const harnessPromise = (async () => {
     contents: `
       import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
-      import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
-      import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+      import {
+        GenerativeArtifactSurface,
+        createGenerativeArtifactReturnHandler,
+      } from '../components/generative/GenerativeArtifactSurface.tsx';
+      import {
+        SafeMarkdownView,
+        dispatchMarkdownArtifactPrefill,
+      } from '../canvas/materials/SafeMarkdownView.tsx';
       import { SanitizedHtmlStaticView } from '../canvas/materials/HtmlPreviewView.tsx';
-      import { ComposedSurface } from '../canvas/CanvasComposedViewCard.tsx';
+      import {
+        ComposedSurface,
+        dispatchComposedViewGenerativeIntent,
+      } from '../canvas/CanvasComposedViewCard.tsx';
+      import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
+      import { ThoughtNodeCard } from '../canvas/nodes/ThoughtNodeCard.tsx';
+      import { ReactFlowProvider } from '@xyflow/react';
+      import { openBranchDraft } from './canvas-draft-store.ts';
+      import { dispatchIsolatedPanelMessage } from './isolated-panel-coordinator.ts';
+      import { decodeGraph } from './model.ts';
       import { ReportStageCard } from '../session/ReportStageCard.tsx';
       import { ReportFocusedView } from '../session/ReportFocusedView.tsx';
       import { sanitizeHtmlToDocument } from './materials/html-sanitizer.ts';
@@ -434,6 +468,318 @@ const harnessPromise = (async () => {
           }
         });
       }
+
+      export function runCanvasParityScenarios() {
+        return withSsrBrowserMock({ syncSetTimeout: true }, () => {
+          const fakeShadowRoot = { nodeType: 11 } as unknown as ShadowRoot;
+          const FENCE = String.fromCharCode(96).repeat(3);
+          const mixedMarkdown = [
+            '全屏多模态校验：',
+            '',
+            FENCE + 'phytory-ui',
+            'm3d = Viewport3D("models/organoid.glb", "类器官网格")',
+            'cmp = MediaCompare("figures/pre.png", "figures/post.png", "处理前", "处理后")',
+            'root = Stack([m3d, cmp])',
+            FENCE,
+            '',
+            FENCE + 'phytory-artifact',
+            'artifactId: organoid-sim',
+            'viewId: view-organoid-sim',
+            'title: 类器官生长微应用',
+            'entry: index.html',
+            FENCE,
+          ].join('\\n');
+
+          try {
+            const decoded = decodeGraph({
+              nodes: [
+                {
+                  id: 'thought-fs-1',
+                  position: { x: 80, y: 100 },
+                  data: {
+                    stepKind: 'thought',
+                    question: '展示类器官三维模型与微应用',
+                    response: mixedMarkdown,
+                    summary: '三维模型与微应用已就绪',
+                    dshTurnState: 'completed',
+                    dshSessionId: 'sess-fs-1',
+                  },
+                },
+              ],
+              edges: [],
+            })!;
+            const thoughtNode = decoded.nodes[0]!;
+
+            resetWorkbenchStore({
+              ready: true,
+              source: 'project',
+              readOnly: false,
+              recordPresentation: false,
+              switchingProject: false,
+              tutorialActive: false,
+              locale: 'zh',
+              projectId: 'proj-fs-parity',
+              phytoryWorkspaceId: 'ws-fs-1',
+              nodes: [thoughtNode],
+              edges: [],
+            });
+            const init = useWorkbench.getInitialState();
+            Object.assign(init, useWorkbench.getState());
+
+            const thoughtFullscreenBoundHtml = renderToStaticMarkup(
+              React.createElement(
+                ReactFlowProvider,
+                null,
+                React.createElement(ThoughtNodeCard as unknown as React.ComponentType<Record<string, unknown>>, {
+                  id: thoughtNode.id,
+                  data: thoughtNode.data,
+                  selected: false,
+                  initialFullscreenRoot: fakeShadowRoot,
+                }),
+              ),
+            );
+
+            const drawerArtifactHtml = renderToStaticMarkup(
+              React.createElement(
+                ReactFlowProvider,
+                null,
+                React.createElement(CanvasRightDrawer, {
+                  node: thoughtNode,
+                  onClose: () => {},
+                }),
+              ),
+            );
+
+            // Unbound session (no phytoryWorkspaceId) must still resolve __session__:sess-fs-1 in fullscreen
+            useWorkbench.setState({ phytoryWorkspaceId: null });
+            Object.assign(init, useWorkbench.getState());
+            const thoughtFullscreenUnboundHtml = renderToStaticMarkup(
+              React.createElement(
+                ReactFlowProvider,
+                null,
+                React.createElement(ThoughtNodeCard as unknown as React.ComponentType<Record<string, unknown>>, {
+                  id: thoughtNode.id,
+                  data: thoughtNode.data,
+                  selected: false,
+                  initialFullscreenRoot: fakeShadowRoot,
+                }),
+              ),
+            );
+
+            // Composed View artifact prefill route marker across drawer & fullscreen
+            useWorkbench.setState({ phytoryWorkspaceId: 'ws-fs-1' });
+            Object.assign(init, useWorkbench.getState());
+            const stageCard = buildReportStageCardFromArtifact({
+              scopeId: 'ws-fs-1',
+              sessionId: 'sess-fs-1',
+              artifactId: 'organoid-sim',
+              viewId: 'view-organoid-sim',
+              title: '类器官生长微应用',
+              entry: 'index.html',
+              revision: 1,
+            });
+            const handoffRes = sendReportCardToCanvas(stageCard, {
+              workspaceId: 'ws-fs-1',
+              sessionId: 'sess-fs-1',
+              workbenchStore: useWorkbench,
+              stageStore: useSessionStageStore,
+            });
+            const composedNode = useWorkbench.getState().nodes.find((n) => n.id === handoffRes.nodeId)!;
+            const savedComposed = savedCanvasView(composedNode.data.canvasResearchView)!;
+            const receipt = savedComposed.declarations[0]!;
+
+            const composedDrawerArtifactHtml = renderToStaticMarkup(
+              React.createElement(ComposedSurface, {
+                nodeId: composedNode.id,
+                view: savedComposed,
+                receipt,
+                canMutate: true,
+                surfaceContext: 'drawer',
+              }),
+            );
+            const composedFullscreenArtifactHtml = renderToStaticMarkup(
+              React.createElement(ComposedSurface, {
+                nodeId: composedNode.id,
+                view: savedComposed,
+                receipt,
+                canMutate: true,
+                surfaceContext: 'fullscreen',
+                onCloseFullscreen: () => {},
+              }),
+            );
+
+            // End-to-end iframe postMessage (phytory:stage-prefill) on Canvas Thought (Drawer/Fullscreen) & Composed View
+            const fakeIframeWin = { postMessage: () => {} } as unknown as Window;
+            let thoughtFullscreenClosedOnPrefill = false;
+            const thoughtReturnHandler = createGenerativeArtifactReturnHandler({
+              readOnly: false,
+              syntheticStageCard: stageCard,
+              isSessionSandbox: false,
+              resolvedScopeId: 'ws-fs-1',
+              effectivePanelId: 'view-organoid-sim',
+              locale: 'zh',
+              onPrefillFollowup: (draftPrompt) =>
+                dispatchMarkdownArtifactPrefill(draftPrompt, {
+                  readOnly: false,
+                  onIntent: (intent) => {
+                    if (intent.type === 'prefill_followup') {
+                      openBranchDraft(thoughtNode.id, { initialGoal: intent.prompt });
+                      thoughtFullscreenClosedOnPrefill = true;
+                    }
+                  },
+                }),
+            });
+
+            const thoughtMsgRes = dispatchIsolatedPanelMessage(
+              {
+                source: fakeIframeWin,
+                origin: 'null',
+                data: {
+                  type: 'phytory:stage-prefill',
+                  panelId: 'view-organoid-sim',
+                  draftPrompt: '/grill-me 收敛类器官生长边界条件',
+                  readOnly: true,
+                },
+              },
+              {
+                panelId: 'view-organoid-sim',
+                iframeWindow: fakeIframeWin,
+                expectedOrigin: 'http://localhost:3080',
+                onReady: () => {},
+                onNavigateRoute: () => {},
+                onFocusNode: () => {},
+                onStageReturn: thoughtReturnHandler,
+              },
+            );
+            if (!thoughtMsgRes.handled) {
+              throw new Error('Expected Thought node phytory:stage-prefill to be handled');
+            }
+            const afterThoughtBranch = useWorkbench.getState();
+            const thoughtBranchNode = afterThoughtBranch.nodes.find(
+              (n) => n.id !== thoughtNode.id && n.id !== composedNode.id,
+            );
+
+            let composedFullscreenClosedOnPrefill = false;
+            const composedReturnHandler = createGenerativeArtifactReturnHandler({
+              readOnly: false,
+              syntheticStageCard: stageCard,
+              isSessionSandbox: false,
+              resolvedScopeId: 'ws-fs-1',
+              effectivePanelId: 'view-organoid-sim',
+              locale: 'zh',
+              onPrefillFollowup: (draftPrompt) => {
+                const spawned = dispatchComposedViewGenerativeIntent(
+                  { type: 'prefill_followup', prompt: draftPrompt },
+                  {
+                    nodeId: composedNode.id,
+                    canMutate: true,
+                    cardArchived: false,
+                    onCloseFullscreen: () => {
+                      composedFullscreenClosedOnPrefill = true;
+                    },
+                  },
+                );
+                return spawned.status === 'spawned';
+              },
+            });
+
+            const composedMsgRes = dispatchIsolatedPanelMessage(
+              {
+                source: fakeIframeWin,
+                origin: 'null',
+                data: {
+                  type: 'phytory:stage-prefill',
+                  panelId: 'view-organoid-sim',
+                  draftPrompt: '/to-spec 冻结类器官对比视图规格',
+                  readOnly: true,
+                },
+              },
+              {
+                panelId: 'view-organoid-sim',
+                iframeWindow: fakeIframeWin,
+                expectedOrigin: 'http://localhost:3080',
+                onReady: () => {},
+                onNavigateRoute: () => {},
+                onFocusNode: () => {},
+                onStageReturn: composedReturnHandler,
+              },
+            );
+            if (!composedMsgRes.handled) {
+              throw new Error('Expected Composed View phytory:stage-prefill to be handled');
+            }
+            const afterComposedSpawn = useWorkbench.getState();
+            const composedChildNode = afterComposedSpawn.nodes.find(
+              (n) =>
+                n.id !== thoughtNode.id
+                && n.id !== composedNode.id
+                && n.id !== thoughtBranchNode?.id,
+            );
+
+            // Fail-closed checks: readOnly surface AND autoSend: true must NOT create drafts or touch Session composer
+            const countBeforeBlocks = useWorkbench.getState().nodes.length;
+            const readOnlyHandler = createGenerativeArtifactReturnHandler({
+              readOnly: true,
+              syntheticStageCard: stageCard,
+              isSessionSandbox: false,
+              resolvedScopeId: 'ws-fs-1',
+              effectivePanelId: 'view-organoid-sim',
+              locale: 'zh',
+              onPrefillFollowup: (draftPrompt) => {
+                openBranchDraft(thoughtNode.id, { initialGoal: draftPrompt });
+                return true;
+              },
+            });
+            const blockedReadOnly = readOnlyHandler({
+              type: 'phytory:stage-prefill',
+              panelId: 'view-organoid-sim',
+              draftPrompt: '只读状态下不应创建分支草稿',
+              readOnly: true,
+            });
+            const blockedAutoSend = thoughtReturnHandler({
+              type: 'phytory:stage-prefill',
+              panelId: 'view-organoid-sim',
+              draftPrompt: '禁止自动发送',
+              readOnly: true,
+              autoSend: true,
+            });
+
+            return {
+              thoughtFullscreenBoundHtml,
+              thoughtFullscreenUnboundHtml,
+              drawerArtifactHtml,
+              composedDrawerArtifactHtml,
+              composedFullscreenArtifactHtml,
+              thoughtBranchDraftText: thoughtBranchNode?.data.questionDraft?.branchDraftText ?? null,
+              thoughtBranchDraftIdle: (thoughtBranchNode?.data.dshTurnState ?? 'idle') === 'idle',
+              thoughtBranchEdgeWired: Boolean(
+                thoughtBranchNode
+                && afterThoughtBranch.edges.some(
+                  (e) => e.source === thoughtNode.id && e.target === thoughtBranchNode.id,
+                ),
+              ),
+              thoughtFullscreenClosedOnPrefill,
+              composedChildDraftText: composedChildNode?.data.questionDraft?.branchDraftText ?? null,
+              composedChildDraftIdle: (composedChildNode?.data.dshTurnState ?? 'idle') === 'idle',
+              composedEdgeWired: Boolean(
+                composedChildNode
+                && afterComposedSpawn.edges.some(
+                  (e) => e.source === composedNode.id && e.target === composedChildNode.id,
+                ),
+              ),
+              composedFullscreenClosedOnPrefill,
+              sessionComposerPrefillAfterCanvas:
+                useSessionStageStore.getState().getWorkspaceSlice('ws-fs-1').composerPrefillDraft,
+              blockedReadOnlyHandled: Boolean(blockedReadOnly?.handled),
+              blockedAutoSendHandled: Boolean(blockedAutoSend?.handled),
+              draftCountUnchangedAfterBlocks:
+                useWorkbench.getState().nodes.length === countBeforeBlocks,
+            };
+          } finally {
+            useSessionStageStore.getState().reset();
+            resetWorkbenchStore();
+          }
+        });
+      }
     `,
   });
   disposeHarness = harness.dispose;
@@ -537,4 +883,39 @@ test('Cross-surface integration: SafeMarkdownView phytory-artifact fences, singl
 
   // 5. Turn-end tool file touch syncs flow-slice to Report Stage while ignoring .phytory/artifacts/deliveries/
   assert.deepEqual(res.turnTouchUpdatedStageIds, ['flow-slice']);
+});
+
+test('ThoughtNodeCard fullscreen modal passes workspaceId & sessionId parity with CanvasRightDrawer, and Canvas Mode phytory:stage-prefill routes to Canvas drafts instead of Session composer (#246 review fix)', async () => {
+  const harness = await harnessPromise;
+  const res = harness.runCanvasParityScenarios();
+
+  // 1. ThoughtNodeCard fullscreen modal renders Viewport3D, MediaCompare, and phytory-artifact with bound workspaceId
+  assert.match(res.thoughtFullscreenBoundHtml, /data-fullscreen-markdown-response=""/);
+  assert.match(res.thoughtFullscreenBoundHtml, /\/workspace-assets\/ws-fs-1\/figures\/pre\.png/);
+  assert.match(res.thoughtFullscreenBoundHtml, /\/workspace-assets\/ws-fs-1\/figures\/post\.png/);
+  assert.match(res.thoughtFullscreenBoundHtml, /data-viewport3d-asset-url="\/workspace-assets\/ws-fs-1\/models\/organoid\.glb"/);
+  assert.match(res.thoughtFullscreenBoundHtml, /data-artifact-scope="ws-fs-1"/);
+  assert.match(res.thoughtFullscreenBoundHtml, /data-artifact-prefill-route="surface-intent"/);
+
+  // 2. Unbound ThoughtNodeCard fullscreen modal passes sessionId so phytory-artifact resolves __session__:sess-fs-1
+  assert.match(res.thoughtFullscreenUnboundHtml, /data-artifact-scope="__session__:sess-fs-1"/);
+
+  // 3. CanvasRightDrawer and CanvasComposedViewCard (drawer + fullscreen) mark prefill routing as surface-intent (Canvas draft, not Session stage-composer)
+  assert.match(res.drawerArtifactHtml, /data-artifact-prefill-route="surface-intent"/);
+  assert.match(res.composedDrawerArtifactHtml, /data-artifact-prefill-route="surface-intent"/);
+  assert.match(res.composedFullscreenArtifactHtml, /data-artifact-prefill-route="surface-intent"/);
+
+  // 4. End-to-end phytory:stage-prefill postMessage on Canvas Mode creates unsent Canvas branch drafts and never pollutes Session composerPrefillDraft
+  assert.equal(res.thoughtBranchDraftText, '/grill-me 收敛类器官生长边界条件');
+  assert.equal(res.thoughtBranchDraftIdle, true);
+  assert.equal(res.thoughtBranchEdgeWired, true);
+  assert.equal(res.thoughtFullscreenClosedOnPrefill, true);
+  assert.equal(res.composedChildDraftText, '/to-spec 冻结类器官对比视图规格');
+  assert.equal(res.composedChildDraftIdle, true);
+  assert.equal(res.composedEdgeWired, true);
+  assert.equal(res.composedFullscreenClosedOnPrefill, true);
+  assert.equal(res.sessionComposerPrefillAfterCanvas, null);
+  assert.equal(res.blockedReadOnlyHandled, false);
+  assert.equal(res.blockedAutoSendHandled, false);
+  assert.equal(res.draftCountUnchangedAfterBlocks, true);
 });

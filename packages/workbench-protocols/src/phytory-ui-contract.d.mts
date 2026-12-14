@@ -25,20 +25,36 @@ export declare const PHYTORY_UI_VIEW_ID_RE: RegExp;
 
 export type PhytoryUiWorkspaceDataFormat = 'csv' | 'tsv' | 'json' | 'analysis_index';
 
-export interface PhytoryUiWorkspaceDataBinding {
+export interface PhytoryUiWorkspaceDataBindingBase {
   readonly __phytoryWorkspaceData: true;
-  readonly sourceKind: 'file' | 'analysis_index';
-  readonly path?: string;
-  readonly analysisIndexId?: string;
-  readonly table?: string;
-  readonly format: PhytoryUiWorkspaceDataFormat;
   readonly columns?: readonly string[];
   readonly limit: number;
   readonly offset: number;
   readonly filterColumn?: string;
   readonly filterValue?: string | number | boolean;
-  readonly recordsKey?: string;
 }
+
+export interface PhytoryUiWorkspaceFileDataBinding extends PhytoryUiWorkspaceDataBindingBase {
+  readonly sourceKind: 'file';
+  readonly path: string;
+  readonly format: 'csv' | 'tsv' | 'json';
+  readonly recordsKey?: string;
+  readonly analysisIndexId?: undefined;
+  readonly table?: undefined;
+}
+
+export interface PhytoryUiWorkspaceAnalysisIndexDataBinding extends PhytoryUiWorkspaceDataBindingBase {
+  readonly sourceKind: 'analysis_index';
+  readonly analysisIndexId: string;
+  readonly table?: string;
+  readonly format: 'analysis_index';
+  readonly path?: undefined;
+  readonly recordsKey?: undefined;
+}
+
+export type PhytoryUiWorkspaceDataBinding =
+  | PhytoryUiWorkspaceFileDataBinding
+  | PhytoryUiWorkspaceAnalysisIndexDataBinding;
 
 export interface PhytoryUiFenceInfo {
   readonly isPhytoryUi: boolean;

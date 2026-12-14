@@ -2872,3 +2872,247 @@ test('ADR-0034 Clause 4 Canvas Mode: follow-up Thought Node forwards parent gene
   assert.equal(settledChild.data.question.includes('<turn_ui_hint'), false);
   await cancelDshTurn('child-edit', { ports: env.ports });
 });
+
+test('Canvas turn artifact hot-reload & structured-track dynamic skill mount parity (#246 review fix)', async () => {
+  const {
+    extractGenerativeArtifactRefFromCard,
+    subscribeGenerativeArtifactRevision,
+  } = await import('./generative-artifacts-client.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+
+  useSessionStageStore.getState().reset();
+  const projectId = 'proj-canvas-artifact-hot-reload';
+  const parentMarkdown = [
+    '流场微应用初版：',
+    '',
+    '```phytory-artifact',
+    'artifactId: flow-sim',
+    'viewId: artifact-flow-sim',
+    'title: 二维流场仿真',
+    'entry: index.html',
+    '```',
+  ].join('\n');
+
+  const baseGraph = decodeGraph({
+    nodes: [
+      {
+        id: 'parent-art-src',
+        position: { x: 0, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '做一个二维流场仿真器',
+          response: parentMarkdown,
+          summary: '已生成二维流场仿真微应用',
+          dshTurnState: 'completed',
+          dshSessionId: 'sess-parent-src',
+          dshPreset: 'standard',
+          importIdentity: {
+            version: 1,
+            sourceId: 'sess-parent-src:1',
+            sessionId: 'sess-parent-src',
+            requestId: 'rpc-parent-src',
+            userMessageId: 'u-parent-src',
+            turn: 1,
+          },
+        },
+      },
+      {
+        id: 'dsh-touch-child',
+        position: { x: 420, y: 0 },
+        data: {
+          kind: 'thought',
+          question: '给流场仿真增加涡量等值线开关',
+          dshTurnState: 'draft',
+        },
+      },
+      {
+        id: 'struct-touch-child',
+        position: { x: 420, y: 320 },
+        data: {
+          kind: 'thought',
+          question: '',
+        },
+      },
+    ],
+    edges: [
+      {
+        id: 'e-parent-dsh',
+        source: 'parent-art-src',
+        target: 'dsh-touch-child',
+        data: { contextPassMode: 'output-citation', edgeRole: 'thought' },
+      },
+      {
+        id: 'e-parent-struct',
+        source: 'parent-art-src',
+        target: 'struct-touch-child',
+        data: { contextPassMode: 'output-citation', edgeRole: 'thought' },
+      },
+    ],
+  })!;
+
+  const structDraft = prepareCanvasDraft({
+    projectId,
+    requestId: 'struct-touch-child',
+    intent: 'branch',
+    sourceNodeIds: ['parent-art-src'],
+    branchParentNodeId: 'parent-art-src',
+    branchQuestionText: '在结构化轨道微调流场仿真的边界层参数',
+    contextPassMode: 'output-citation',
+    nodes: baseGraph.nodes,
+    edges: baseGraph.edges,
+    now: '2026-12-14T22:00:00Z',
+    workspaceId: 'ws-canvas-hot',
+    composition: { mode: 'entity', condition: 'ln', direction: 'both', datasetVersion: 'v-frozen' },
+  });
+  const nodesWithStructDraft = baseGraph.nodes.map((n) =>
+    n.id === 'struct-touch-child'
+      ? { ...n, data: { ...n.data, question: structDraft.question, questionDraft: structDraft } }
+      : n,
+  );
+
+  const mkArtifactTouchLog = (sessionId: string, rpcId: string, prompt: string, artifactId: string, answer: string) =>
+    [
+      { type: 'session', id: sessionId, cwd: '/workspace/ws-canvas-hot' },
+      { type: 'turn/start', seq: 1, data: { turn: 1 } },
+      { type: 'user/message', seq: 2, data: { id: `u-${rpcId}`, source: { kind: 'user', rpcId }, content: prompt } },
+      {
+        type: 'tool/call',
+        seq: 3,
+        data: {
+          callId: `call-${rpcId}`,
+          name: 'edit',
+          arguments: JSON.stringify({ path: `.phytory/artifacts/${artifactId}/app.js` }),
+        },
+      },
+      {
+        type: 'tool/result',
+        seq: 4,
+        data: {
+          message: {
+            source: { kind: 'tool', callId: `call-${rpcId}` },
+            isError: false,
+            content: [{ type: 'text', text: 'Edited app.js' }],
+          },
+        },
+      },
+      { type: 'assistant/message', seq: 5, data: { message: { id: `a-${rpcId}`, content: answer } } },
+      { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join('\n');
+
+  let sessionSeq = 0;
+  const env = createInMemoryTurnLifecycleEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-canvas-hot', files: {} }] },
+    graph: {
+      projectId,
+      nodes: nodesWithStructDraft,
+      edges: baseGraph.edges,
+      phytoryWorkspaceId: 'ws-canvas-hot',
+    },
+    host: {
+      onCreateSession: async () => `sess-hot-${++sessionSeq}`,
+      resolveRpcId: () => `rpc-hot-${sessionSeq}`,
+      onMountDynamicDomainSkills: async (req) => ({
+        ok: true,
+        phase: 'mounted',
+        routeKind: 'two_stage',
+        agentPreset: req.agentPreset,
+        mountedSkills: [{ id: 'cfd-vortex-helper', subdomain: 'CFD', source: 'workspace', summary: 'Vortex contour helper' }],
+        decisionDurationMs: 9,
+        reasonCode: 'ok',
+        driver: 'decisions',
+        turnUiHint: {
+          modality: 'artifact',
+          placement: 'stage',
+          target: { mode: 'edit', viewId: 'artifact-flow-sim', artifactId: 'flow-sim' },
+          reasonCode: 'ok',
+        },
+      }),
+    },
+  });
+
+  const dshPromptSample = '给流场仿真增加涡量等值线开关';
+  env.host.setSessionLog(
+    'sess-hot-1',
+    mkArtifactTouchLog('sess-hot-1', 'rpc-hot-1', dshPromptSample, 'flow-sim', '已在 app.js 中增加涡量等值线开关。'),
+  );
+  env.host.setSessionLog(
+    'sess-hot-2',
+    mkArtifactTouchLog('sess-hot-2', 'rpc-hot-2', structDraft.contextText, 'boundary-sim', '已更新边界层微应用参数。'),
+  );
+
+  const dshRevisions: number[] = [];
+  const structRevisions: number[] = [];
+  const unsubDsh = subscribeGenerativeArtifactRevision('ws-canvas-hot', 'flow-sim', (rev) => {
+    dshRevisions.push(rev);
+  });
+  const unsubStruct = subscribeGenerativeArtifactRevision('ws-canvas-hot', 'boundary-sim', (rev) => {
+    structRevisions.push(rev);
+  });
+
+  try {
+    // 1. dsh-track turn completion triggers artifact revision hot-reload & stage card sync
+    await sendDshTurn('dsh-touch-child', dshPromptSample, {
+      preset: 'standard',
+      sourceNodeIds: ['parent-art-src'],
+      ports: env.ports,
+    });
+    for (let i = 0; i < 20 && dshRevisions.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(dshRevisions.length, 1, 'expected dsh-track turn completion to bump flow-sim revision');
+    const dshSlice = useSessionStageStore.getState().getWorkspaceSlice('ws-canvas-hot');
+    assert.equal(
+      dshSlice.cards.some((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId === 'flow-sim'),
+      true,
+      'expected dsh-track turn completion to sync flow-sim onto Stage store',
+    );
+
+    // 2. structured-track aligns on runDynamicSkillMountForTurn (including upstream activeStageViews) AND syncs artifact touches on completion
+    const mountCallsBeforeStruct = env.host.mountSkillCalls.length;
+    await dispatchCanvasRequest(
+      'struct-touch-child',
+      structDraft.contextText,
+      structDraft,
+      projectId,
+      { ports: env.ports },
+    );
+    assert.equal(
+      env.host.mountSkillCalls.length,
+      mountCallsBeforeStruct + 1,
+      'expected structured-track dispatchCanvasRequest to run dynamic skill mounting + turn UI routing',
+    );
+    const structMountCall = env.host.mountSkillCalls[env.host.mountSkillCalls.length - 1]!;
+    assert.equal(structMountCall.sessionId, 'sess-hot-2');
+    assert.equal(structMountCall.focusedStageViewId, 'artifact-flow-sim');
+    assert.equal(
+      structMountCall.activeStageViews?.some((v) => v.artifactId === 'flow-sim' && v.surface === 'artifact'),
+      true,
+    );
+
+    // Wait briefly for readJob microtasks to finalize structured turn completion
+    for (let i = 0; i < 20 && structRevisions.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(structRevisions.length, 1, 'expected structured-track turn completion to bump boundary-sim revision');
+    assert.equal(
+      useSessionStageStore
+        .getState()
+        .getWorkspaceSlice('ws-canvas-hot')
+        .cards.some((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId === 'boundary-sim'),
+      true,
+      'expected structured-track turn completion to sync boundary-sim onto Stage store',
+    );
+
+    const updatedGraph = env.graph.getProjectGraph(projectId)!;
+    const structAnchor = updatedGraph.nodes.find((n) => n.id === 'struct-touch-child')!;
+    assert.equal(structAnchor.data.dynamicSkillMount?.phase, 'mounted');
+    assert.equal(structAnchor.data.dynamicSkillMount?.mountedSkills[0]?.id, 'cfd-vortex-helper');
+  } finally {
+    await cancelDshTurn('dsh-touch-child', { ports: env.ports }).catch(() => {});
+    unsubDsh();
+    unsubStruct();
+    useSessionStageStore.getState().reset();
+  }
+});

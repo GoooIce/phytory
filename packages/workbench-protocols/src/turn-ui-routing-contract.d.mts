@@ -90,4 +90,5 @@ export declare function parseTurnUiLlmResponse(
 export declare function renderTurnUiHint(
   decision: TurnUiRoutingDecision,
   activeViewMeta?: Partial<ActiveStageViewInput> | null,
+  options?: { sessionSandboxRoot?: string | null },
 ): string;
