@@ -20,6 +20,7 @@ import {
   isIsolatedPanelCard,
   isQueryablePresetCard,
   type SelectedVariableRef,
+  type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
@@ -29,6 +30,7 @@ import {
   ReportStageBlocksSurface,
   ReportStageDataTable,
   badgeTextForCard,
+  isSavableGenerativeViewCard,
   resolveCardBlocks,
 } from './ReportStageCard.tsx';
 
@@ -54,6 +56,10 @@ export interface ReportFocusedViewProps {
   workspaceId?: string | null;
   presentationMode?: boolean;
   locale: WorkbenchLocale;
+  viewVersionMeta?: StageViewVersionMeta | null;
+  onUndoViewRevision?: (viewId: string) => void;
+  onRedoViewRevision?: (viewId: string) => void;
+  onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
   onBack: () => void;
   onTogglePin: () => void;
   onCite: () => void;
@@ -138,6 +144,10 @@ export function ReportFocusedView({
   workspaceId = null,
   presentationMode = false,
   locale,
+  viewVersionMeta = null,
+  onUndoViewRevision,
+  onRedoViewRevision,
+  onSaveToWorkspaceViews,
   onBack,
   onTogglePin,
   onCite,
@@ -267,6 +277,19 @@ export function ReportFocusedView({
             {isEn ? '← Back to overview grid' : '← 返回总览网格'}
           </button>
           <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {card.viewId ? (
+            <span
+              className="wb-report-stage-chip wb-report-view-version-pill"
+              data-report-view-id={card.viewId}
+              data-report-view-version={
+                viewVersionMeta
+                  ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}`
+                  : '1/1'
+              }
+            >
+              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+            </span>
+          ) : null}
           {effectiveExcludeMissing !== undefined && (card.subscribesTo || typeof card.excludeSemanticMissing === 'boolean') ? (
             <span
               className={`wb-report-missing-pill${effectiveExcludeMissing ? ' is-excluded' : ' is-included'}`}
@@ -298,6 +321,46 @@ export function ReportFocusedView({
             ) : null}
           </div>
           <div className="wb-report-focused-actions">
+            {!presentationMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
+              <>
+                <button
+                  type="button"
+                  className="wb-toolbar-btn"
+                  data-report-view-undo={card.viewId}
+                  disabled={!viewVersionMeta.canUndo || !onUndoViewRevision}
+                  onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
+                >
+                  {isEn ? 'Undo' : '回退上一版'}
+                </button>
+                {viewVersionMeta.canRedo && onRedoViewRevision ? (
+                  <button
+                    type="button"
+                    className="wb-toolbar-btn"
+                    data-report-view-redo={card.viewId}
+                    onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
+                  >
+                    {isEn ? 'Redo' : '下一版'}
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+            {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
+              <button
+                type="button"
+                className={`wb-toolbar-btn${viewVersionMeta?.isSaved ? ' is-pressed' : ''}`}
+                data-report-save-view={card.viewId ?? card.id}
+                disabled={!workspaceId || viewVersionMeta?.saving === true}
+                onClick={() => onSaveToWorkspaceViews(card)}
+              >
+                {viewVersionMeta?.saving
+                  ? (isEn ? 'Saving…' : '保存中…')
+                  : viewVersionMeta?.isSaved
+                    ? (isEn ? 'Saved View' : '已保存视图')
+                    : viewVersionMeta?.hasSavedBefore
+                      ? (isEn ? 'Update Workspace View' : '更新工作区视图')
+                      : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
+              </button>
+            ) : null}
             <button
               type="button"
               className={`wb-toolbar-btn${pinned ? ' is-pressed' : ''}`}

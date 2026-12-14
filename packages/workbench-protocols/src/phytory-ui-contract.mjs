@@ -162,10 +162,44 @@ export const PROVENANCE_LOCKED_BLOCK_NAMES = Object.freeze([
   'LiteratureAuditCard',
   'PeerReviewChecklistCard',
   'ScientificPrediction',
+  'ToolReadReceipt',
+  'ToolReadReceiptBadge',
   'PublicationFigureViewer',
   'VerificationCriterion',
   'VerificationSources',
 ]);
+
+export const WORKSPACE_DATA_ALLOWED_EXTENSIONS = Object.freeze([
+  '.csv',
+  '.tsv',
+  '.json',
+]);
+export const MAX_WORKSPACE_DATA_SLICE_ROWS = 500;
+export const DEFAULT_WORKSPACE_DATA_SLICE_ROWS = 200;
+export const MAX_WORKSPACE_DATA_SLICE_OFFSET = 100_000;
+export const PHYTORY_UI_VIEW_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+const WORKSPACE_DATA_INDEX_ID_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/i;
+const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const FORBIDDEN_WORKSPACE_DATA_SEGMENTS = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
+const FORBIDDEN_LEDGER_FRAGMENTS = Object.freeze([
+  'human-records',
+  'human-decisions',
+  'human_records',
+  'human_decisions',
+]);
+const WORKSPACE_DATA_OPTION_KEYS = new Set([
+  'columns',
+  'limit',
+  'offset',
+  'table',
+  'analysisIndexId',
+  'indexId',
+  'filterColumn',
+  'filterValue',
+  'recordsKey',
+]);
+const FENCE_SPAN_SET = new Set(['full', 'wide', 'half', 'compact']);
+const FENCE_PLACEMENT_SET = new Set(['inline', 'stage']);
 
 const BANNED_CONSTRUCT_LOWER = new Set(BANNED_PHYTORY_UI_CONSTRUCTS.map((s) => s.toLowerCase()));
 const BANNED_ACTION_LOWER = new Set(BANNED_PHYTORY_UI_ACTIONS.map((s) => s.toLowerCase()));
@@ -176,7 +210,354 @@ const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const NODE_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const STATE_VAR_RE = /^\$[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const BLOCK_NAME_RE = /^[A-Z][A-Za-z0-9_]{0,63}$/;
-const RESERVED_NODE_IDS = new Set(['true', 'false', 'null', 'undefined', 'Action', 'Query', 'Mutation']);
+const RESERVED_NODE_IDS = new Set([
+  'true',
+  'false',
+  'null',
+  'undefined',
+  'Action',
+  'WorkspaceData',
+  'Query',
+  'Mutation',
+]);
+
+export function isWorkspaceDataBinding(value) {
+  return (
+    isPlainObject(value)
+    && value.__phytoryWorkspaceData === true
+    && (value.sourceKind === 'file' || value.sourceKind === 'analysis_index')
+  );
+}
+
+export function validateWorkspaceDataBinding(rawSource, rawOptions = undefined) {
+  if (rawOptions !== undefined && rawOptions !== null) {
+    if (
+      !isPlainObject(rawOptions)
+      || hasUnsafeTree(rawOptions, { forbidDynamicKeys: true })
+      || containsUnsafeHtmlOrScript(rawOptions)
+    ) {
+      return {
+        ok: false,
+        securityError: true,
+        error: 'WorkspaceData options must be a safe plain object without HTML or script',
+      };
+    }
+    for (const key of Object.keys(rawOptions)) {
+      if (!WORKSPACE_DATA_OPTION_KEYS.has(key)) {
+        return {
+          ok: false,
+          securityError: false,
+          error: `WorkspaceData options contains unsupported field "${key}"`,
+        };
+      }
+    }
+  }
+
+  const opts = isPlainObject(rawOptions) ? rawOptions : {};
+  let limit = DEFAULT_WORKSPACE_DATA_SLICE_ROWS;
+  if (opts.limit !== undefined && opts.limit !== null) {
+    if (!Number.isInteger(opts.limit) || opts.limit < 1 || opts.limit > MAX_WORKSPACE_DATA_SLICE_ROWS) {
+      return {
+        ok: false,
+        securityError: false,
+        error: `WorkspaceData limit must be an integer between 1 and ${MAX_WORKSPACE_DATA_SLICE_ROWS}`,
+      };
+    }
+    limit = opts.limit;
+  }
+
+  let offset = 0;
+  if (opts.offset !== undefined && opts.offset !== null) {
+    if (!Number.isInteger(opts.offset) || opts.offset < 0 || opts.offset > MAX_WORKSPACE_DATA_SLICE_OFFSET) {
+      return {
+        ok: false,
+        securityError: false,
+        error: `WorkspaceData offset must be an integer between 0 and ${MAX_WORKSPACE_DATA_SLICE_OFFSET}`,
+      };
+    }
+    offset = opts.offset;
+  }
+
+  let columns;
+  if (opts.columns !== undefined && opts.columns !== null) {
+    if (!Array.isArray(opts.columns) || opts.columns.length === 0 || opts.columns.length > 64) {
+      return {
+        ok: false,
+        securityError: false,
+        error: 'WorkspaceData columns must be a non-empty string array (1..64)',
+      };
+    }
+    columns = [];
+    for (const col of opts.columns) {
+      const clean = cleanShortString(col, 128);
+      if (!clean) {
+        return {
+          ok: false,
+          securityError: false,
+          error: 'WorkspaceData columns contains an invalid column name',
+        };
+      }
+      columns.push(clean);
+    }
+  }
+
+  let filterColumn;
+  if (opts.filterColumn !== undefined && opts.filterColumn !== null) {
+    filterColumn = cleanShortString(opts.filterColumn, 128);
+    if (!filterColumn) {
+      return {
+        ok: false,
+        securityError: false,
+        error: 'WorkspaceData filterColumn must be a safe non-empty column name',
+      };
+    }
+  }
+
+  let filterValue;
+  if (opts.filterValue !== undefined && opts.filterValue !== null && opts.filterValue !== '') {
+    if (typeof opts.filterValue === 'boolean') {
+      filterValue = opts.filterValue;
+    } else if (typeof opts.filterValue === 'number') {
+      if (!Number.isFinite(opts.filterValue)) {
+        return { ok: false, securityError: false, error: 'WorkspaceData filterValue must be finite' };
+      }
+      filterValue = opts.filterValue;
+    } else if (typeof opts.filterValue === 'string') {
+      const cleanFilterVal = cleanShortString(opts.filterValue, 240);
+      if (!cleanFilterVal) {
+        return { ok: false, securityError: true, error: 'WorkspaceData filterValue contains disallowed content' };
+      }
+      filterValue = cleanFilterVal;
+    } else {
+      return { ok: false, securityError: false, error: 'WorkspaceData filterValue must be a scalar value' };
+    }
+  }
+
+  let recordsKey;
+  if (opts.recordsKey !== undefined && opts.recordsKey !== null) {
+    recordsKey = cleanShortString(opts.recordsKey, 64);
+    if (!recordsKey) {
+      return { ok: false, securityError: false, error: 'WorkspaceData recordsKey is invalid' };
+    }
+  }
+
+  const optIndexId = opts.analysisIndexId ?? opts.indexId;
+  const trimmedSource = typeof rawSource === 'string' ? rawSource.trim() : '';
+  const isAnalysisIndexPrefix = trimmedSource.toLowerCase().startsWith('analysis-index:');
+
+  if (isAnalysisIndexPrefix || (optIndexId !== undefined && (!trimmedSource || trimmedSource === 'analysis-index'))) {
+    let rawIdxId = typeof optIndexId === 'string' ? optIndexId.trim() : '';
+    let inlineTable = null;
+    if (isAnalysisIndexPrefix) {
+      const rest = trimmedSource.slice('analysis-index:'.length).trim();
+      if (!rest || rest.includes('\\') || rest.includes('..') || STRICT_CONTROL_CHAR_RE.test(rest)) {
+        return {
+          ok: false,
+          securityError: true,
+          error: 'WorkspaceData Analysis Index identifier contains unsafe characters or path traversal',
+        };
+      }
+      const parts = rest.split('/');
+      if (parts.length > 2 || parts.some((p) => !p || p === '.' || p === '..')) {
+        return {
+          ok: false,
+          securityError: true,
+          error: 'WorkspaceData Analysis Index reference is malformed',
+        };
+      }
+      rawIdxId = parts[0];
+      if (parts.length === 2) inlineTable = parts[1];
+    }
+    if (
+      !rawIdxId
+      || rawIdxId.includes('..')
+      || rawIdxId.includes('/')
+      || rawIdxId.includes('\\')
+      || !WORKSPACE_DATA_INDEX_ID_RE.test(rawIdxId)
+    ) {
+      return {
+        ok: false,
+        securityError: true,
+        error: `Invalid WorkspaceData Analysis Index id "${String(rawIdxId)}"`,
+      };
+    }
+
+    const rawTable = opts.table !== undefined && opts.table !== null ? opts.table : inlineTable;
+    let table;
+    if (rawTable !== undefined && rawTable !== null) {
+      const cleanTable = typeof rawTable === 'string' ? rawTable.trim() : '';
+      if (!cleanTable || !SAFE_SQL_IDENT_RE.test(cleanTable)) {
+        return {
+          ok: false,
+          securityError: true,
+          error: `WorkspaceData Analysis Index table "${String(rawTable)}" must be a safe SQL identifier`,
+        };
+      }
+      table = cleanTable;
+    }
+
+    return {
+      ok: true,
+      binding: {
+        __phytoryWorkspaceData: true,
+        sourceKind: 'analysis_index',
+        analysisIndexId: rawIdxId,
+        ...(table ? { table } : {}),
+        format: 'analysis_index',
+        ...(columns ? { columns } : {}),
+        limit,
+        offset,
+        ...(filterColumn ? { filterColumn } : {}),
+        ...(filterValue !== undefined ? { filterValue } : {}),
+      },
+    };
+  }
+
+  if (typeof rawSource !== 'string' || !trimmedSource || trimmedSource.length > 1024) {
+    return {
+      ok: false,
+      securityError: true,
+      error: 'WorkspaceData source must be a non-empty workspace-relative path within 1024 characters',
+    };
+  }
+  if (
+    trimmedSource.includes('\0')
+    || trimmedSource.includes('\\')
+    || trimmedSource.startsWith('/')
+    || /^[A-Za-z]:/.test(trimmedSource)
+    || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmedSource)
+    || STRICT_CONTROL_CHAR_RE.test(trimmedSource)
+    || containsUnsafeHtmlOrScript(trimmedSource)
+  ) {
+    return {
+      ok: false,
+      securityError: true,
+      error: 'WorkspaceData path must be a confined workspace-relative POSIX path (external URLs and absolute paths are forbidden)',
+    };
+  }
+
+  const lowerPath = trimmedSource.toLowerCase();
+  if (FORBIDDEN_LEDGER_FRAGMENTS.some((frag) => lowerPath.includes(frag))) {
+    return {
+      ok: false,
+      securityError: true,
+      error: 'WorkspaceData cannot access append-only human or hypothesis ledgers',
+    };
+  }
+
+  const segments = trimmedSource.split('/');
+  if (
+    segments.some(
+      (seg) =>
+        seg === ''
+        || seg === '.'
+        || seg === '..'
+        || FORBIDDEN_WORKSPACE_DATA_SEGMENTS.has(seg),
+    )
+  ) {
+    return {
+      ok: false,
+      securityError: true,
+      error: 'WorkspaceData path must not contain traversal or restricted workspace directories',
+    };
+  }
+
+  const fileName = segments[segments.length - 1].toLowerCase();
+  const matchedExt = WORKSPACE_DATA_ALLOWED_EXTENSIONS.find((ext) => fileName.endsWith(ext));
+  if (!matchedExt) {
+    return {
+      ok: false,
+      securityError: true,
+      error: `WorkspaceData only supports workspace-relative ${WORKSPACE_DATA_ALLOWED_EXTENSIONS.join(', ')} files or analysis-index:<id>`,
+    };
+  }
+  const format = matchedExt === '.tsv' ? 'tsv' : matchedExt === '.json' ? 'json' : 'csv';
+
+  return {
+    ok: true,
+    binding: {
+      __phytoryWorkspaceData: true,
+      sourceKind: 'file',
+      path: trimmedSource,
+      format,
+      ...(columns ? { columns } : {}),
+      limit,
+      offset,
+      ...(filterColumn ? { filterColumn } : {}),
+      ...(filterValue !== undefined ? { filterValue } : {}),
+      ...(recordsKey ? { recordsKey } : {}),
+    },
+  };
+}
+
+/**
+ * Parses a Markdown code fence info string such as:
+ *   `phytory-ui`
+ *   `phytory-ui viewId=cohort-overview title="队列总览" span=wide placement=stage`
+ */
+export function parsePhytoryUiFenceInfo(rawInfo) {
+  const empty = {
+    isPhytoryUi: false,
+    viewId: null,
+    title: null,
+    placement: null,
+    span: null,
+  };
+  if (typeof rawInfo !== 'string') return empty;
+  const trimmed = rawInfo.trim();
+  if (!trimmed) return empty;
+  const langMatch = /^([A-Za-z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!langMatch || langMatch[1].toLowerCase() !== PHYTORY_UI_FENCE_LANG) {
+    return empty;
+  }
+  const attrStr = (langMatch[2] ?? '').trim();
+  if (!attrStr) {
+    return {
+      isPhytoryUi: true,
+      viewId: null,
+      title: null,
+      placement: null,
+      span: null,
+    };
+  }
+
+  let viewId = null;
+  let title = null;
+  let placement = null;
+  let span = null;
+
+  const attrRe = /([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s"']+))/g;
+  let match;
+  while ((match = attrRe.exec(attrStr)) !== null) {
+    const key = match[1];
+    const rawVal = (match[2] ?? match[3] ?? match[4] ?? '')
+      .replace(/\\(["'\\])/g, '$1')
+      .trim();
+    if (!rawVal) continue;
+    if (key === 'viewId' || key === 'view_id') {
+      if (PHYTORY_UI_VIEW_ID_RE.test(rawVal) && !rawVal.includes('..')) {
+        viewId = rawVal;
+      }
+    } else if (key === 'title') {
+      const cleanTitle = cleanShortString(rawVal, 160);
+      if (cleanTitle) title = cleanTitle;
+    } else if (key === 'placement' || key === 'target') {
+      const lower = rawVal.toLowerCase();
+      if (FENCE_PLACEMENT_SET.has(lower)) placement = lower;
+    } else if (key === 'span') {
+      const lower = rawVal.toLowerCase();
+      if (FENCE_SPAN_SET.has(lower)) span = lower;
+    }
+  }
+
+  return {
+    isPhytoryUi: true,
+    viewId,
+    title,
+    placement,
+    span,
+  };
+}
 
 export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
   Object.freeze({
@@ -247,7 +628,7 @@ export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
     childArgIndices: Object.freeze([]),
     stateVarArgIndices: Object.freeze([]),
     actionArgIndices: Object.freeze([]),
-    promptDescription: 'DataTable(columns: string[], rows: (object|array)[], caption?: string, filterValue?: any, filterColumn?: string)',
+    promptDescription: 'DataTable(columns: string[], rows: (object|array)[]|WorkspaceData(pathOrIndex, options?), caption?: string, filterValue?: any, filterColumn?: string)',
   }),
   Object.freeze({
     name: 'SimpleChart',
@@ -257,7 +638,37 @@ export const DEFAULT_PHYTORY_UI_BLOCK_SPECS = Object.freeze([
     childArgIndices: Object.freeze([]),
     stateVarArgIndices: Object.freeze([]),
     actionArgIndices: Object.freeze([]),
-    promptDescription: 'SimpleChart(chartType: "bar"|"line"|"point", data: object[], xKey: string, yKey: string, title?: string)',
+    promptDescription: 'SimpleChart(chartType: "bar"|"line"|"point", data: object[]|WorkspaceData(pathOrIndex, options?), xKey: string, yKey: string, title?: string)',
+  }),
+  Object.freeze({
+    name: 'SpecChart',
+    positionalArgs: Object.freeze(['spec', 'data', 'title']),
+    minArgs: 1,
+    maxArgs: 3,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'SpecChart(spec: { mark, encoding, regression?, layer?, facet?, transform?, title? }, data?: object[]|WorkspaceData(pathOrIndex, options?), title?: string)',
+  }),
+  Object.freeze({
+    name: 'Viewport3D',
+    positionalArgs: Object.freeze(['src', 'title', 'options']),
+    minArgs: 1,
+    maxArgs: 3,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'Viewport3D(src: string, title?: string, options?: { format?: "glb"|"gltf"|"obj"|"stl", cameraPreset?: "iso"|"front"|"top", autoActivate?: boolean, wireframe?: boolean })',
+  }),
+  Object.freeze({
+    name: 'MediaCompare',
+    positionalArgs: Object.freeze(['beforeSrc', 'afterSrc', 'beforeLabel', 'afterLabel', 'caption', 'defaultMode']),
+    minArgs: 2,
+    maxArgs: 6,
+    childArgIndices: Object.freeze([]),
+    stateVarArgIndices: Object.freeze([]),
+    actionArgIndices: Object.freeze([]),
+    promptDescription: 'MediaCompare(beforeSrc: string, afterSrc: string, beforeLabel?: string, afterLabel?: string, caption?: string, defaultMode?: "split"|"side-by-side")',
   }),
   Object.freeze({
     name: 'RankedList',
@@ -855,6 +1266,51 @@ class ExprParser {
           }
           return { kind: 'action', actions: flattened };
         }
+        if (tok.value === 'WorkspaceData') {
+          const args = this.parseArgList(depth + 1);
+          if (args.length < 1 || args.length > 2) {
+            throw new Error(`Line ${this.line}: WorkspaceData(...) accepts (pathOrIndex, options?)`);
+          }
+          const srcExpr = args[0];
+          const optExpr = args[1] ?? null;
+          if (srcExpr.kind === 'literal') {
+            if (!optExpr || isPureStaticLiteralExpr(optExpr)) {
+              const staticOpts = optExpr ? evalPureStaticLiteral(optExpr, this.line) : undefined;
+              const check = validateWorkspaceDataBinding(srcExpr.value, staticOpts);
+              if (!check.ok) {
+                if (check.securityError) this.failSecurity(check.error);
+                throw new Error(`Line ${this.line}: ${check.error}`);
+              }
+            } else {
+              const baseCheck = validateWorkspaceDataBinding(srcExpr.value, undefined);
+              if (!baseCheck.ok) {
+                if (baseCheck.securityError) this.failSecurity(baseCheck.error);
+                throw new Error(`Line ${this.line}: ${baseCheck.error}`);
+              }
+              if (optExpr.kind === 'object') {
+                const staticEntries = {};
+                for (const { key, value } of optExpr.entries) {
+                  if (!WORKSPACE_DATA_OPTION_KEYS.has(key)) {
+                    throw new Error(`Line ${this.line}: WorkspaceData options contains unsupported field "${key}"`);
+                  }
+                  if (isPureStaticLiteralExpr(value)) {
+                    staticEntries[key] = evalPureStaticLiteral(value, this.line);
+                  }
+                }
+                const partialCheck = validateWorkspaceDataBinding(srcExpr.value, staticEntries);
+                if (!partialCheck.ok) {
+                  if (partialCheck.securityError) this.failSecurity(partialCheck.error);
+                  throw new Error(`Line ${this.line}: ${partialCheck.error}`);
+                }
+              }
+            }
+          }
+          return {
+            kind: 'workspace_data',
+            sourceExpr: srcExpr,
+            optionsExpr: optExpr,
+          };
+        }
         const lockedCanonical = PROVENANCE_LOCKED_LOWER.get(tok.value.toLowerCase());
         if (lockedCanonical) {
           this.failSecurity(`Provenance-locked scientific block "${lockedCanonical}" cannot be synthesized in phytory-ui`);
@@ -914,6 +1370,22 @@ class ExprParser {
       return { kind: 'object', entries };
     }
     throw new Error(`Line ${this.line}: unexpected token "${tok.value}"`);
+  }
+}
+
+function isPureStaticLiteralExpr(expr) {
+  if (!expr) return false;
+  switch (expr.kind) {
+    case 'literal':
+      return true;
+    case 'unary':
+      return isPureStaticLiteralExpr(expr.arg);
+    case 'array':
+      return expr.items.every(isPureStaticLiteralExpr);
+    case 'object':
+      return expr.entries.every((e) => isPureStaticLiteralExpr(e.value));
+    default:
+      return false;
   }
 }
 
@@ -986,6 +1458,10 @@ function collectVarRefsInExpr(expr, out) {
     case 'action':
       for (const act of expr.actions) collectVarRefsInAction(act, out);
       break;
+    case 'workspace_data':
+      collectVarRefsInExpr(expr.sourceExpr, out);
+      if (expr.optionsExpr) collectVarRefsInExpr(expr.optionsExpr, out);
+      break;
     default:
       break;
   }
@@ -1036,6 +1512,10 @@ function collectNonChildBareRefs(expr, out) {
       collectNonChildBareRefs(expr.test, out);
       collectNonChildBareRefs(expr.consequent, out);
       collectNonChildBareRefs(expr.alternate, out);
+      break;
+    case 'workspace_data':
+      collectNonChildBareRefs(expr.sourceExpr, out);
+      if (expr.optionsExpr) collectNonChildBareRefs(expr.optionsExpr, out);
       break;
     default:
       break;
@@ -1100,6 +1580,9 @@ export function parsePhytoryUi(rawCode, options = {}) {
   const stateKeys = new Set();
   const nodes = new Map();
   const nodeOrder = [];
+  const dataBindings = new Map();
+  const dataBindingOrder = [];
+  const pendingNonChildRefChecks = [];
   const referencedStateVars = new Set();
 
   for (const stmt of statements) {
@@ -1188,6 +1671,35 @@ export function parsePhytoryUi(rawCode, options = {}) {
 
       if (rhsFirst.type === 'ident' && rhsSecond?.type === 'punct' && rhsSecond.value === '(') {
         const blockName = rhsFirst.value;
+        if (blockName === 'WorkspaceData') {
+          if (nodeId === 'root') {
+            errors.push(`Line ${stmt.line}: "root" must be a UI block, not a WorkspaceData binding`);
+            continue;
+          }
+          const wdParser = new ExprParser(tokens.slice(2), stmt.line);
+          try {
+            const wdExpr = wdParser.parseExpr(0);
+            if (wdParser.pos < wdParser.tokens.length) {
+              errors.push(`Line ${stmt.line}: unexpected trailing tokens after "WorkspaceData(...)"`);
+              continue;
+            }
+            collectVarRefsInExpr(wdExpr, referencedStateVars);
+            const nestedRefs = [];
+            collectNonChildBareRefs(wdExpr, nestedRefs);
+            if (nestedRefs.length > 0) {
+              errors.push(
+                `Line ${stmt.line}: unquoted identifier "${nestedRefs[0]}" in WorkspaceData("${nodeId}") (quote strings or use $var)`,
+              );
+              continue;
+            }
+            if (!dataBindings.has(nodeId)) dataBindingOrder.push(nodeId);
+            dataBindings.set(nodeId, { id: nodeId, expr: wdExpr, line: stmt.line });
+          } catch (err) {
+            if (wdParser.securityError) securityRejected = true;
+            errors.push(err instanceof Error ? err.message : String(err));
+          }
+          continue;
+        }
         if (BANNED_CONSTRUCT_LOWER.has(blockName.toLowerCase())) {
           securityRejected = true;
           errors.push(`Line ${stmt.line}: Banned side-effect primitive "${blockName}" is forbidden in phytory-ui`);
@@ -1237,14 +1749,16 @@ export function parsePhytoryUi(rawCode, options = {}) {
             if (childSlotSet.has(argIdx)) {
               collectChildRefsInSlotExpr(argExpr, childRefs, stmt.line);
             } else {
-              const illegalRefs = [];
-              collectNonChildBareRefs(argExpr, illegalRefs);
-              if (illegalRefs.length > 0) {
-                errors.push(
-                  `Line ${stmt.line}: unquoted identifier "${illegalRefs[0]}" in "${blockName}" argument #${argIdx + 1} (quote strings or use $var)`,
-                );
-                slotFailed = true;
-                break;
+              const bareRefs = [];
+              collectNonChildBareRefs(argExpr, bareRefs);
+              if (bareRefs.length > 0) {
+                pendingNonChildRefChecks.push({
+                  nodeId,
+                  blockName,
+                  argIdx,
+                  line: stmt.line,
+                  bareRefs,
+                });
               }
             }
 
@@ -1325,10 +1839,26 @@ export function parsePhytoryUi(rawCode, options = {}) {
       initialState,
       nodes,
       nodeOrder,
+      dataBindings,
       unresolvedRefs: [],
       warnings,
       errors,
     };
+  }
+
+  for (const check of pendingNonChildRefChecks) {
+    for (const refId of check.bareRefs) {
+      if (dataBindings.has(refId)) continue;
+      if (isStreaming && !nodes.has(refId)) {
+        // Allow forward WorkspaceData binding declaration during streaming
+        continue;
+      }
+      errors.push(
+        `Line ${check.line}: unquoted identifier "${refId}" in "${check.blockName}" argument #${check.argIdx + 1} (quote strings or use $var)`,
+      );
+      nodes.delete(check.nodeId);
+      break;
+    }
   }
 
   // Graph cycle & unresolved reference inspection
@@ -1383,6 +1913,7 @@ export function parsePhytoryUi(rawCode, options = {}) {
       initialState,
       nodes,
       nodeOrder,
+      dataBindings,
       unresolvedRefs,
       warnings,
       errors,
@@ -1399,6 +1930,7 @@ export function parsePhytoryUi(rawCode, options = {}) {
       initialState,
       nodes,
       nodeOrder,
+      dataBindings,
       unresolvedRefs,
       warnings,
       errors: [],
@@ -1413,6 +1945,7 @@ export function parsePhytoryUi(rawCode, options = {}) {
     initialState,
     nodes,
     nodeOrder,
+    dataBindings,
     unresolvedRefs: [],
     warnings,
     errors: [],
@@ -1420,9 +1953,9 @@ export function parsePhytoryUi(rawCode, options = {}) {
 }
 
 /**
- * Evaluates a `PhytoryUiExpr` purely against an immutable `state` map.
+ * Evaluates a `PhytoryUiExpr` purely against an immutable `state` map and optional resolved `dataBindings`.
  */
-export function evaluatePhytoryUiExpr(expr, state = {}) {
+export function evaluatePhytoryUiExpr(expr, state = {}, evalContext = undefined) {
   if (!expr) return null;
   switch (expr.kind) {
     case 'literal':
@@ -1430,35 +1963,38 @@ export function evaluatePhytoryUiExpr(expr, state = {}) {
     case 'var':
       return Object.prototype.hasOwnProperty.call(state, expr.name) ? state[expr.name] : null;
     case 'ref':
+      if (evalContext?.dataBindings && evalContext.dataBindings.has(expr.id)) {
+        return evalContext.dataBindings.get(expr.id);
+      }
       return expr.id;
     case 'array':
-      return expr.items.map((item) => evaluatePhytoryUiExpr(item, state));
+      return expr.items.map((item) => evaluatePhytoryUiExpr(item, state, evalContext));
     case 'object': {
       const out = {};
       for (const { key, value } of expr.entries) {
         if (!FORBIDDEN_OBJECT_KEYS.has(key)) {
-          out[key] = evaluatePhytoryUiExpr(value, state);
+          out[key] = evaluatePhytoryUiExpr(value, state, evalContext);
         }
       }
       return out;
     }
     case 'unary': {
-      const v = evaluatePhytoryUiExpr(expr.arg, state);
+      const v = evaluatePhytoryUiExpr(expr.arg, state, evalContext);
       if (expr.op === '!') return !v;
       if (expr.op === '-') return typeof v === 'number' && Number.isFinite(-v) ? -v : 0;
       return null;
     }
     case 'binary': {
       if (expr.op === '&&') {
-        const l = evaluatePhytoryUiExpr(expr.left, state);
-        return l ? evaluatePhytoryUiExpr(expr.right, state) : l;
+        const l = evaluatePhytoryUiExpr(expr.left, state, evalContext);
+        return l ? evaluatePhytoryUiExpr(expr.right, state, evalContext) : l;
       }
       if (expr.op === '||') {
-        const l = evaluatePhytoryUiExpr(expr.left, state);
-        return l ? l : evaluatePhytoryUiExpr(expr.right, state);
+        const l = evaluatePhytoryUiExpr(expr.left, state, evalContext);
+        return l ? l : evaluatePhytoryUiExpr(expr.right, state, evalContext);
       }
-      const l = evaluatePhytoryUiExpr(expr.left, state);
-      const r = evaluatePhytoryUiExpr(expr.right, state);
+      const l = evaluatePhytoryUiExpr(expr.left, state, evalContext);
+      const r = evaluatePhytoryUiExpr(expr.right, state, evalContext);
       switch (expr.op) {
         case '==':
         case '===':
@@ -1490,26 +2026,36 @@ export function evaluatePhytoryUiExpr(expr, state = {}) {
       }
     }
     case 'ternary': {
-      const cond = evaluatePhytoryUiExpr(expr.test, state);
+      const cond = evaluatePhytoryUiExpr(expr.test, state, evalContext);
       return cond
-        ? evaluatePhytoryUiExpr(expr.consequent, state)
-        : evaluatePhytoryUiExpr(expr.alternate, state);
+        ? evaluatePhytoryUiExpr(expr.consequent, state, evalContext)
+        : evaluatePhytoryUiExpr(expr.alternate, state, evalContext);
+    }
+    case 'workspace_data': {
+      const rawSource = evaluatePhytoryUiExpr(expr.sourceExpr, state, evalContext);
+      const rawOpts = expr.optionsExpr ? evaluatePhytoryUiExpr(expr.optionsExpr, state, evalContext) : undefined;
+      const checked = validateWorkspaceDataBinding(rawSource, rawOpts);
+      if (!checked.ok) {
+        evalContext?.errors?.push(checked.error);
+        return null;
+      }
+      return checked.binding;
     }
     case 'action':
-      return expr.actions.map((act) => resolveActionIntent(act, state)).filter(Boolean);
+      return expr.actions.map((act) => resolveActionIntent(act, state, evalContext)).filter(Boolean);
     default:
       return null;
   }
 }
 
-function resolveActionIntent(act, state) {
+function resolveActionIntent(act, state, evalContext = undefined) {
   switch (act.kind) {
     case 'set':
       return {
         type: 'local_state',
         op: 'set',
         key: act.stateKey,
-        value: evaluatePhytoryUiExpr(act.valueExpr, state),
+        value: evaluatePhytoryUiExpr(act.valueExpr, state, evalContext),
       };
     case 'reset':
       return {
@@ -1518,7 +2064,7 @@ function resolveActionIntent(act, state) {
         key: act.stateKey,
       };
     case 'stage_action': {
-      const rawParams = evaluatePhytoryUiExpr(act.paramsExpr, state);
+      const rawParams = evaluatePhytoryUiExpr(act.paramsExpr, state, evalContext);
       const params = isPlainObject(rawParams) && !hasUnsafeTree(rawParams, { forbidDynamicKeys: true })
         ? rawParams
         : {};
@@ -1529,9 +2075,9 @@ function resolveActionIntent(act, state) {
       };
     }
     case 'cite_entity': {
-      const rawKey = evaluatePhytoryUiExpr(act.keyExpr, state);
-      const rawVal = evaluatePhytoryUiExpr(act.valueExpr, state);
-      const rawLabel = act.labelExpr ? evaluatePhytoryUiExpr(act.labelExpr, state) : undefined;
+      const rawKey = evaluatePhytoryUiExpr(act.keyExpr, state, evalContext);
+      const rawVal = evaluatePhytoryUiExpr(act.valueExpr, state, evalContext);
+      const rawLabel = act.labelExpr ? evaluatePhytoryUiExpr(act.labelExpr, state, evalContext) : undefined;
       const key = typeof rawKey === 'string' && FILTER_KEY_RE.test(rawKey.trim()) ? rawKey.trim() : null;
       const val = typeof rawVal === 'number' && Number.isFinite(rawVal)
         ? String(rawVal)
@@ -1548,10 +2094,10 @@ function resolveActionIntent(act, state) {
       };
     }
     case 'prefill_followup': {
-      const rawPrompt = evaluatePhytoryUiExpr(act.promptExpr, state);
+      const rawPrompt = evaluatePhytoryUiExpr(act.promptExpr, state, evalContext);
       const prompt = cleanShortString(rawPrompt, 2000);
       if (!prompt) return null;
-      const rawLabel = act.labelExpr ? evaluatePhytoryUiExpr(act.labelExpr, state) : undefined;
+      const rawLabel = act.labelExpr ? evaluatePhytoryUiExpr(act.labelExpr, state, evalContext) : undefined;
       const label = rawLabel !== undefined ? cleanShortString(rawLabel, 120) : undefined;
       return {
         type: 'prefill_followup',
@@ -1589,12 +2135,22 @@ export function evaluatePhytoryUiProgram(parsed, stateOverrides = {}, options = 
     }
   }
 
+  const resolvedDataBindings = new Map();
+  const evalErrors = [];
+  const evalContext = { dataBindings: resolvedDataBindings, errors: evalErrors };
+  if (parsed.dataBindings instanceof Map) {
+    for (const [dataId, entry] of parsed.dataBindings.entries()) {
+      const binding = evaluatePhytoryUiExpr(entry.expr, state, evalContext);
+      if (binding) resolvedDataBindings.set(dataId, binding);
+    }
+  }
+
   const resolveNodeId = (id, seen = new Set()) => {
     if (!id || typeof id !== 'string' || seen.has(id)) return null;
     const node = parsed.nodes.get(id);
     if (!node) return id; // unresolved streaming placeholder
     if (node.kind === 'alias') {
-      const target = evaluatePhytoryUiExpr(node.aliasExpr, state);
+      const target = evaluatePhytoryUiExpr(node.aliasExpr, state, evalContext);
       if (typeof target === 'string') {
         const nextSeen = new Set(seen);
         nextSeen.add(id);
@@ -1643,7 +2199,7 @@ export function evaluatePhytoryUiProgram(parsed, stateOverrides = {}, options = 
       const propName = spec.positionalArgs[idx];
       const argExpr = node.argExprs[idx];
       if (childSlotSet.has(idx)) {
-        const rawEval = evaluatePhytoryUiExpr(argExpr, state);
+        const rawEval = evaluatePhytoryUiExpr(argExpr, state, evalContext);
         props[propName] = normalizeChildIds(rawEval);
       } else if (stateSlotSet.has(idx) && argExpr.kind === 'var') {
         props[propName] = {
@@ -1651,7 +2207,7 @@ export function evaluatePhytoryUiProgram(parsed, stateOverrides = {}, options = 
           value: state[argExpr.name],
         };
       } else {
-        props[propName] = evaluatePhytoryUiExpr(argExpr, state);
+        props[propName] = evaluatePhytoryUiExpr(argExpr, state, evalContext);
       }
     }
     evaluatedNodes.set(id, {
@@ -1659,6 +2215,17 @@ export function evaluatePhytoryUiProgram(parsed, stateOverrides = {}, options = 
       blockName: node.blockName,
       props,
     });
+  }
+
+  if (evalErrors.length > 0 && parsed.phase !== 'streaming') {
+    return {
+      ok: false,
+      phase: 'failed',
+      rootId: null,
+      state,
+      evaluatedNodes: new Map(),
+      errors: evalErrors,
+    };
   }
 
   const resolvedRoot = parsed.rootId ? resolveNodeId(parsed.rootId) : null;
@@ -1746,7 +2313,9 @@ export function compilePhytoryUiPromptSlice(customSpecs) {
     '- Pair aligned options with `ActionButton(label, @PrefillFollowup(prompt, label?))` so the user can assign a clear, concrete next-step prompt in one click — use direct task instructions when scope is clear, or prefill `/grill-me ...` (converge ambiguous decisions), `/wayfinder ...` (map multi-route explorations), or `/to-spec ...` (freeze an agreed specification) according to scope and ambiguity.',
     '- Push Right / human sign-off safety: `@PrefillFollowup` buttons ONLY prefill an editable draft (Session composer or Canvas Thought Node draft) for human review — they never auto-send turns, never silently mutate `.phytory/work/` truth files, and never replace explicit human approval.',
     'Rules:',
-    '- Line-oriented positional statements: `$var = literal` for local ephemeral UI state, `id = BlockName(arg1, arg2, ...)` for nodes, and a required `root = ...` entry node.',
+    '- Line-oriented positional statements: `$var = literal` for local ephemeral UI state, `dataId = WorkspaceData(pathOrIndex, options?)` for read-only workspace structured data bindings, `id = BlockName(arg1, arg2, ...)` for nodes, and a required `root = ...` entry node.',
+    '- Read-only workspace data bindings (> 32 KB safe): bind workspace-relative `.csv`, `.tsv`, `.json`, or `"analysis-index:<indexId>"` slices via `WorkspaceData("data/cohort.csv", { columns?: [...], limit?: 200, offset?: 0, filterColumn?: "...", filterValue?: $var, table?: "..." })` directly into `DataTable`, `SimpleChart`, or `SpecChart` instead of pasting large raw tables inline.',
+    `- Workspace Report Stage live view evolution: add \`viewId=<slug> title="..."\` on the fence header (e.g. \`\`\`${PHYTORY_UI_FENCE_LANG} viewId=cohort-overview title="Cohort Overview"\`) to create a persistent stage view or update an existing \`viewId\` in place with automatic version undo history.`,
     '- Stream friendly: define `root = Stack([...])` early or at the end; child slots take node identifiers (`[kpis, table]`).',
     '- Allowed actions inside `ActionButton`: `@Set($var, val)`, `@Reset($var)`, `@StageAction(actionName, flatParams)`, `@CiteEntity(key, value, label?)`, `@PrefillFollowup(prompt, label?)`, or `Action([...])`.',
     '- Strictly forbidden: `Query(...)`, `Mutation(...)`, `@Run(...)`, `@OpenUrl(...)`, raw HTML/script tags, or provenance-locked scientific evidence blocks.',

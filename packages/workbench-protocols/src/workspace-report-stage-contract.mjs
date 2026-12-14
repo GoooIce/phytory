@@ -41,6 +41,7 @@ export {
   REPORT_STAGE_EXTENDED_CHART_TYPES,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
+  VIEW_SLUG_RE,
   WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION_V1,
@@ -78,7 +79,9 @@ export {
 export {
   validateReportSlug,
   validateStageViewDef,
+  validateViewSlug,
   validateWorkspaceLocalReportPreset,
+  validateWorkspaceSavedView,
   validateWorkspaceStageConfig,
 } from './report-stage/presets-and-views.mjs';
 

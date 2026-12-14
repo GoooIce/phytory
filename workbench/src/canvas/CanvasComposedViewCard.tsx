@@ -561,12 +561,18 @@ function MaterialReading({ slot }: { slot: Slot }) {
         || component.markdown
         || material.markdown
         || '生成式探索块未通过视图校验，已安全回退为文本摘要。';
+      const resolvedWorkspaceId = owner.view.handoffProvenance?.workspaceId
+        ?? useWorkbench.getState().phytoryWorkspaceId
+        ?? useWorkbench.getState().sessionModeWorkspaceId
+        ?? null;
       return (
         <div data-composed-structured-block="generative_layout">
           <GenerativeSurface
             source={{ kind: 'phytory-ui', code, isStreaming: false }}
             locale={locale}
             readOnly={!owner.canMutate}
+            workspaceId={resolvedWorkspaceId}
+            containerSurface={owner.surfaceContext}
             onIntent={(intent) => {
               dispatchComposedViewGenerativeIntent(intent, {
                 nodeId: owner.nodeId,
@@ -716,6 +722,7 @@ export function ComposedSurface({
   cardArchived,
   canMutate,
   surfaceContext,
+  containerSurface,
   onCloseFullscreen,
 }: {
   nodeId: string;
@@ -724,9 +731,11 @@ export function ComposedSurface({
   cardArchived?: boolean;
   canMutate: boolean;
   surfaceContext?: ComposedSurfaceContext;
+  containerSurface?: ComposedSurfaceContext;
   onCloseFullscreen?: () => void;
 }) {
-  const resolvedSurfaceContext: ComposedSurfaceContext = surfaceContext ?? (onCloseFullscreen ? 'fullscreen' : 'canvas-card');
+  const resolvedSurfaceContext: ComposedSurfaceContext =
+    surfaceContext ?? containerSurface ?? (onCloseFullscreen ? 'fullscreen' : 'canvas-card');
   const nodes = useWorkbench(state => state.nodes);
   const components = useMemo(() => canvasViewOrder(view, receipt), [view, receipt]);
   const [selectedPair, choosePair] = useState<CanvasViewPairSelection | null>(null);
@@ -1218,6 +1227,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
             receipt={receipt}
             cardArchived={data.archived}
             canMutate={capabilities.canMutateNode}
+            surfaceContext="fullscreen"
             onCloseFullscreen={() => setFullscreen(false)}
           />
         ) : <p role="status">组合视图已回退为可读摘要。</p>}

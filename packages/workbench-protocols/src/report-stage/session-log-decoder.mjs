@@ -9,8 +9,10 @@ import {
   extractAnalysisChartCandidates,
 } from '../analysis-chart-contract.mjs';
 import {
+  REPORT_ID_RE,
   STAGE_ACTION_SCHEMA_VERSION,
   STAGE_ACTION_TOOL_NAME,
+  VIEW_SLUG_RE,
   isPlainObject,
 } from './constants.mjs';
 import { normalizeReportStageCard } from './blocks-and-cards.mjs';
@@ -166,14 +168,23 @@ export function normalizeChartToComposedReportAction(chartPayload, meta = {}) {
  */
 export function buildComposedReportArtifactCard(report, meta = {}) {
   if (!isPlainObject(report)) return null;
-  const cardId = canonicalArtifactCardId(report.id, {
-    sessionId: meta?.sessionId ?? null,
-    kind: meta?.kind === 'chart' ? 'chart' : 'composed',
-    seq: meta?.seq ?? 1,
-  });
+  const explicitViewId = typeof report.viewId === 'string'
+    && report.viewId.trim()
+    && !report.viewId.includes('..')
+    && VIEW_SLUG_RE.test(report.viewId.trim())
+    ? report.viewId.trim()
+    : null;
+  const cardId = explicitViewId
+    ? (typeof report.id === 'string' && REPORT_ID_RE.test(report.id.trim()) ? report.id.trim() : explicitViewId)
+    : canonicalArtifactCardId(report.id, {
+        sessionId: meta?.sessionId ?? null,
+        kind: meta?.kind === 'chart' ? 'chart' : 'composed',
+        seq: meta?.seq ?? 1,
+      });
   const baseProvenance = isPlainObject(report.provenance) ? report.provenance : {};
   const mergedProvenance = {
     ...baseProvenance,
+    ...(explicitViewId ? { viewId: explicitViewId } : {}),
     ...(meta?.sessionId ? { sessionId: meta.sessionId } : {}),
     ...(meta?.toolName ? { toolName: meta.toolName } : {}),
     ...(meta?.seq !== undefined ? { seq: meta.seq } : {}),
@@ -181,6 +192,8 @@ export function buildComposedReportArtifactCard(report, meta = {}) {
 
   return normalizeReportStageCard({
     id: cardId,
+    ...(explicitViewId ? { viewId: explicitViewId } : {}),
+    ...(report.span ? { span: report.span } : {}),
     kind: 'artifact',
     title: report.title,
     ...(report.subtitle ? { subtitle: report.subtitle } : {}),

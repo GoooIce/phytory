@@ -40,6 +40,7 @@ import {
   isIsolatedPanelCard,
   isQueryablePresetCard,
   type SelectedVariableRef,
+  type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
@@ -78,6 +79,7 @@ interface StageSurfaceContextValue {
   focused: boolean;
   locale: WorkbenchLocale;
   readOnly: boolean;
+  workspaceId: string | null;
   canDispatchIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => boolean;
   selectedRows: readonly number[];
   onToggleRow?: (rowIndex: number) => void;
@@ -99,6 +101,7 @@ const StageSurfaceContext = createContext<StageSurfaceContextValue>({
   focused: false,
   locale: 'zh',
   readOnly: false,
+  workspaceId: null,
   selectedRows: [],
 });
 
@@ -653,6 +656,8 @@ function StageBlockSurfaceSlot({
           source={{ kind: 'phytory-ui', code, isStreaming: false }}
           locale={surfaceCtx.locale}
           readOnly={surfaceCtx.readOnly}
+          workspaceId={surfaceCtx.workspaceId}
+          containerSurface="stage"
           canDispatchIntent={surfaceCtx.canDispatchIntent}
           onIntent={surfaceCtx.onSurfaceIntent}
           fallback={() => (
@@ -829,6 +834,7 @@ export function ReportStageBlocksSurface({
       focused,
       locale,
       readOnly: effectiveReadOnly,
+      workspaceId: workspaceId ?? activeWsId ?? null,
       canDispatchIntent: canDispatchStageIntent,
       selectedRows,
       onToggleRow,
@@ -849,6 +855,8 @@ export function ReportStageBlocksSurface({
       focused,
       locale,
       effectiveReadOnly,
+      workspaceId,
+      activeWsId,
       canDispatchStageIntent,
       selectedRows,
       onToggleRow,
@@ -923,10 +931,17 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
   const isEn = locale === 'en';
   if (card.badge && card.badge.trim()) return card.badge.trim();
   if (card.kind === 'workspace_progress') return isEn ? '.phytory/ Progress' : '.phytory/ 进度';
+  if (card.source === 'workspace_view') return isEn ? 'Workspace View' : '工作区视图';
   if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';
   if (card.kind === 'db_probe') return isEn ? 'Read-only Schema' : '库表只读概览';
   if (card.source === 'workspace_local') return isEn ? 'Local Preset · Read-only' : '本地预设 · 只读';
   return isEn ? 'Preset Report' : '预设报表';
+}
+
+export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
+  if (isIsolatedPanelCard(card) || extractGenerativeArtifactRefFromCard(card)) return false;
+  if (card.viewId) return true;
+  return Array.isArray(card.blocks) && card.blocks.some((b) => b.kind === 'generative_layout');
 }
 
 export interface ReportStageCardProps {
@@ -949,6 +964,10 @@ export interface ReportStageCardProps {
   workspaceId?: string | null;
   presentationMode?: boolean;
   locale: WorkbenchLocale;
+  viewVersionMeta?: StageViewVersionMeta | null;
+  onUndoViewRevision?: (viewId: string) => void;
+  onRedoViewRevision?: (viewId: string) => void;
+  onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
   onFocus: (card: ReportStageCard) => void;
   onCite: (card: ReportStageCard) => void;
   onTogglePin: (card: ReportStageCard) => void;
@@ -995,6 +1014,10 @@ export function ReportStageCard({
   workspaceId = null,
   presentationMode = false,
   locale,
+  viewVersionMeta = null,
+  onUndoViewRevision,
+  onRedoViewRevision,
+  onSaveToWorkspaceViews,
   onFocus,
   onCite,
   onTogglePin,
@@ -1119,6 +1142,19 @@ export function ReportStageCard({
       <div className="wb-report-stage-card-head">
         <div className="wb-report-stage-card-badges">
           <span className="wb-report-stage-chip">{badgeLabel}</span>
+          {card.viewId ? (
+            <span
+              className="wb-report-stage-chip wb-report-view-version-pill"
+              data-report-view-id={card.viewId}
+              data-report-view-version={
+                viewVersionMeta
+                  ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}`
+                  : '1/1'
+              }
+            >
+              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+            </span>
+          ) : null}
           {pinned ? (
             <span className="wb-report-pin-pill" data-report-pin-indicator="">
               {isEn ? 'Pinned' : '已置顶'}
@@ -1135,17 +1171,59 @@ export function ReportStageCard({
             </span>
           ) : null}
         </div>
-        {card.stale ? (
-          <button
-            type="button"
-            className="wb-report-stale-pill"
-            data-report-card-stale-pill={card.id}
-            disabled={loading}
-            onClick={() => onRefresh(card)}
-          >
-            {isEn ? 'Data changed · Refresh' : '数据已变更 · 刷新'}
-          </button>
-        ) : null}
+        <div className="wb-report-view-controls">
+          {!presentationMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
+            <>
+              <button
+                type="button"
+                className="wb-report-foot-btn"
+                data-report-view-undo={card.viewId}
+                disabled={!viewVersionMeta.canUndo || !onUndoViewRevision}
+                onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
+              >
+                {isEn ? 'Undo' : '回退上一版'}
+              </button>
+              {viewVersionMeta.canRedo && onRedoViewRevision ? (
+                <button
+                  type="button"
+                  className="wb-report-foot-btn"
+                  data-report-view-redo={card.viewId}
+                  onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
+                >
+                  {isEn ? 'Redo' : '下一版'}
+                </button>
+              ) : null}
+            </>
+          ) : null}
+          {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
+            <button
+              type="button"
+              className={`wb-report-foot-btn${viewVersionMeta?.isSaved ? ' is-active' : ''}`}
+              data-report-save-view={card.viewId ?? card.id}
+              disabled={!workspaceId || viewVersionMeta?.saving === true}
+              onClick={() => onSaveToWorkspaceViews(card)}
+            >
+              {viewVersionMeta?.saving
+                ? (isEn ? 'Saving…' : '保存中…')
+                : viewVersionMeta?.isSaved
+                  ? (isEn ? 'Saved View' : '已保存视图')
+                  : viewVersionMeta?.hasSavedBefore
+                    ? (isEn ? 'Update Workspace View' : '更新工作区视图')
+                    : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
+            </button>
+          ) : null}
+          {card.stale ? (
+            <button
+              type="button"
+              className="wb-report-stale-pill"
+              data-report-card-stale-pill={card.id}
+              disabled={loading}
+              onClick={() => onRefresh(card)}
+            >
+              {isEn ? 'Data changed · Refresh' : '数据已变更 · 刷新'}
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {/* Band 2: full-width untruncated title */}

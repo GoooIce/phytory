@@ -1050,6 +1050,7 @@ export function CanvasRightDrawer({
                       readOnly: !capabilities.canMutateNode,
                       workspaceId: effectiveWorkspaceId,
                       sessionId: node.data.dshSessionId ?? node.data.importSessionId ?? null,
+                      containerSurface: 'drawer',
                       onIntent: (intent) => {
                         if (intent.type === 'prefill_followup' && capabilities.canMutateNode) {
                           try {

@@ -1065,3 +1065,240 @@ test('ADR-0020 /query merges stageViews sharedFilters, allows subset queries wit
   }))
   assert.equal(undeclared.status, 400)
 })
+
+test('POST /data-slice reads >64KB workspace CSV/TSV/JSON and Analysis Index slices with projection/pagination and fails closed on symlinks, traversal, and ledgers', async (t) => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-data-slice-'))
+  t.after(async () => {
+    await rm(rootDir, { recursive: true, force: true })
+  })
+  const wsDir = join(rootDir, 'ws')
+  const outsideDir = join(rootDir, 'outside')
+  await mkdir(join(wsDir, 'datasets'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'reports'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'index'), { recursive: true })
+  await mkdir(join(wsDir, '.phytory', 'human-records'), { recursive: true })
+  await mkdir(outsideDir, { recursive: true })
+
+  // 1. Write a > 80 KB CSV with 2,000 rows, leading-zero IDs, quoted commas, and numeric columns
+  const csvLines = ['subject_id,arm,score,note']
+  for (let i = 1; i <= 2000; i += 1) {
+    const id = String(i).padStart(5, '0')
+    const arm = i % 2 === 0 ? 'treatment' : 'control'
+    const score = (10 + (i % 90) * 0.25).toFixed(2)
+    csvLines.push(`${id},${arm},${score},"cohort, sample #${i}"`)
+  }
+  const csvContent = csvLines.join('\n')
+  assert.ok(Buffer.byteLength(csvContent, 'utf8') > 64 * 1024, 'CSV fixture must exceed 64 KB')
+  await writeFile(join(wsDir, 'datasets', 'cohort-large.csv'), csvContent, 'utf8')
+
+  // 2. Write a TSV and a JSON dataset
+  await writeFile(
+    join(wsDir, 'datasets', 'genes.tsv'),
+    ['gene\tlog2fc\tsignificant', 'GENE1\t2.45\ttrue', 'GENE2\t-1.12\tfalse', 'GENE3\t0.08\tfalse'].join('\n'),
+    'utf8',
+  )
+  await writeFile(
+    join(wsDir, 'datasets', 'metrics.json'),
+    JSON.stringify({
+      rows: [
+        { model: 'M1', auc: 0.91, n: 150 },
+        { model: 'M2', auc: 0.87, n: 150 },
+      ],
+    }),
+    'utf8',
+  )
+
+  // 3. Write an Analysis Index SQLite database + manifest
+  const idxDbPath = join(wsDir, '.phytory', 'index', 'cohort.sqlite')
+  const db = new DatabaseSync(idxDbPath)
+  db.exec('CREATE TABLE biomarker_summary (marker TEXT, arm TEXT, effect REAL);')
+  db.exec(`
+    INSERT INTO biomarker_summary (marker, arm, effect) VALUES
+      ('BM-01', 'treatment', 0.84),
+      ('BM-02', 'treatment', 0.62),
+      ('BM-03', 'control', 0.19);
+  `)
+  db.close()
+
+  await writeFile(
+    join(wsDir, '.phytory', 'reports', 'analysis-index.json'),
+    JSON.stringify({
+      id: 'cohort-main',
+      title: '队列索引',
+      indexPath: '.phytory/index/cohort.sqlite',
+      engine: 'sqlite',
+      indexFingerprint: 'fp-cohort-1',
+      tables: [{ name: 'biomarker_summary', kind: 'summary' }],
+    }),
+    'utf8',
+  )
+
+  // 4. Write outside secret + escaping symlink + human ledger
+  const outsideCsv = join(outsideDir, 'secret.csv')
+  await writeFile(outsideCsv, 'secret\ntop-secret', 'utf8')
+  await symlink(outsideCsv, join(wsDir, 'datasets', 'escape-link.csv'))
+  await writeFile(join(wsDir, '.phytory', 'human-records', 'ledger.json'), '[{"private":true}]', 'utf8')
+
+  const handler = createWorkspaceReportsHandler(
+    makeCtx({ workspaces: { wsData: { id: 'wsData', path: wsDir } } }),
+  )
+
+  // Query >64KB CSV with filter (arm=treatment -> 1000 matching rows), projection, offset=10, limit=25
+  const csvRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: 'datasets/cohort-large.csv',
+    columns: ['subject_id', 'score'],
+    filterColumn: 'arm',
+    filterValue: 'treatment',
+    offset: 10,
+    limit: 25,
+  }))
+  assert.equal(csvRes.status, 200, JSON.stringify(csvRes.json))
+  assert.equal(csvRes.json.ok, true)
+  assert.equal(csvRes.json.totalRows, 1000)
+  assert.equal(csvRes.json.returnedRows, 25)
+  assert.equal(csvRes.json.truncated, true)
+  assert.deepEqual(csvRes.json.columns, ['subject_id', 'score'])
+  // 11th treatment row is i = 22 -> "00022" (leading zeros preserved!)
+  assert.equal(csvRes.json.rows[0].subject_id, '00022')
+  assert.equal(typeof csvRes.json.rows[0].score, 'number')
+  assert.equal(Object.hasOwn(csvRes.json.rows[0], 'note'), false)
+  const scoreSchema = csvRes.json.schema.find((col) => col.name === 'score')
+  assert.equal(scoreSchema?.type, 'number')
+  assert.equal(typeof scoreSchema?.min, 'number')
+  assert.equal(typeof scoreSchema?.max, 'number')
+
+  // Query TSV
+  const tsvRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: 'datasets/genes.tsv',
+  }))
+  assert.equal(tsvRes.status, 200)
+  assert.equal(tsvRes.json.rows.length, 3)
+  assert.equal(tsvRes.json.rows[0].log2fc, 2.45)
+  assert.equal(tsvRes.json.rows[0].significant, true)
+
+  // Query JSON object with { rows: [...] }
+  const jsonRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: 'datasets/metrics.json',
+  }))
+  assert.equal(jsonRes.status, 200)
+  assert.equal(jsonRes.json.rows.length, 2)
+  assert.equal(jsonRes.json.rows[0].auc, 0.91)
+
+  // Query Analysis Index slice
+  const idxRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    analysisIndexId: 'cohort-main',
+    table: 'biomarker_summary',
+    columns: ['marker', 'effect'],
+    filterColumn: 'arm',
+    filterValue: 'treatment',
+    limit: 10,
+  }))
+  assert.equal(idxRes.status, 200, JSON.stringify(idxRes.json))
+  assert.equal(idxRes.json.sourceKind, 'analysis_index')
+  assert.equal(idxRes.json.rows.length, 2)
+  assert.deepEqual(idxRes.json.columns, ['marker', 'effect'])
+  assert.equal(idxRes.json.rows[0].marker, 'BM-01')
+
+  // Security rejections: escaping symlink, traversal, absolute path, human ledger, undeclared index table
+  const symlinkRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: 'datasets/escape-link.csv',
+  }))
+  assert.equal(symlinkRes.status, 403)
+
+  const traversalRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: '../outside/secret.csv',
+  }))
+  assert.ok(traversalRes.status === 400 || traversalRes.status === 403)
+
+  const ledgerRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    path: '.phytory/human-records/ledger.json',
+  }))
+  assert.ok(ledgerRes.status === 400 || ledgerRes.status === 403)
+
+  const badTableRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/data-slice', {
+    workspaceId: 'wsData',
+    analysisIndexId: 'cohort-main',
+    table: 'undeclared_table',
+  }))
+  assert.ok(badTableRes.status === 400 || badTableRes.status === 403)
+})
+
+test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug confinement and GET /list loads saved views as Preset Reports', async (t) => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-save-view-'))
+  t.after(async () => {
+    await rm(rootDir, { recursive: true, force: true })
+  })
+  const wsDir = join(rootDir, 'ws')
+  await mkdir(wsDir, { recursive: true })
+
+  const handler = createWorkspaceReportsHandler(
+    makeCtx({ workspaces: { wsViews: { id: 'wsViews', path: wsDir } } }),
+  )
+
+  const validCode = [
+    'd = WorkspaceData("datasets/cohort.csv", { limit: 100 })',
+    't = DataTable(["id", "score"], d, "队列视图")',
+    'root = Stack([t])',
+  ].join('\n')
+
+  // Reject unconfirmed save
+  const unconfirmed = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: 'cohort-overview',
+    confirmed: false,
+    view: {
+      title: '队列总览',
+      blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
+    },
+  }))
+  assert.equal(unconfirmed.status, 400)
+
+  // Reject traversal viewId
+  const badSlug = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: '../escape',
+    confirmed: true,
+    view: {
+      title: 'Bad',
+      blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
+    },
+  }))
+  assert.equal(badSlug.status, 400)
+
+  // Confirmed save persists .phytory/views/cohort-overview.json
+  const saved = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: 'cohort-overview',
+    confirmed: true,
+    view: {
+      title: '队列总览视图',
+      subtitle: '已保存工作区探索视图',
+      span: 'wide',
+      blocks: [{ id: 'g1', kind: 'generative_layout', title: '探索表', payload: { code: validCode } }],
+    },
+  }))
+  assert.equal(saved.status, 201, JSON.stringify(saved.json))
+  assert.equal(saved.json.ok, true)
+  assert.equal(saved.json.relativePath, '.phytory/views/cohort-overview.json')
+  const persistedJson = JSON.parse(await readFile(join(wsDir, '.phytory', 'views', 'cohort-overview.json'), 'utf8'))
+  assert.equal(persistedJson.viewId, 'cohort-overview')
+  assert.equal(persistedJson.readOnly, true)
+
+  // GET /list automatically loads .phytory/views/*.json as workspace Preset Reports
+  const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews'))
+  assert.equal(listRes.status, 200)
+  assert.equal(listRes.json.presets.workspaceLocalCount, 1)
+  const loadedCard = listRes.json.cards.find((c) => c.id === 'cohort-overview')
+  assert.ok(loadedCard)
+  assert.equal(loadedCard.viewId, 'cohort-overview')
+  assert.equal(loadedCard.kind, 'preset')
+  assert.equal(loadedCard.source, 'workspace_view')
+  assert.equal(loadedCard.blocks?.[0]?.kind, 'generative_layout')
+})

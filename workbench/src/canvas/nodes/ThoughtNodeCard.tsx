@@ -1706,6 +1706,7 @@ export function ThoughtNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   mode: 'interactive',
                   isStreaming: data.dshTurnState === 'running',
                   readOnly: !canMutate,
+                  containerSurface: 'fullscreen',
                   onIntent: (intent) => {
                     if (intent.type === 'prefill_followup' && canMutate) {
                       try {

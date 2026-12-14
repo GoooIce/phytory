@@ -10,17 +10,25 @@ import {
   FILTER_KEY_RE,
   FORBIDDEN_DYNAMIC_KEYS,
   MAX_REPORT_QUERY_ROWS,
+  MAX_STAGE_BLOCKS,
   MAX_STAGE_VIEWS,
   REPORT_ID_RE,
   REPORT_SLUG_RE,
   VARIABLE_NAME_RE,
+  VIEW_SLUG_RE,
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   cleanShortString,
   containsUnsafeHtmlOrScript,
   hasUnsafeTree,
   isPlainObject,
+  validateSafeRelativeUrl,
   validateWorkspaceRelativeReportPath,
 } from './constants.mjs';
+import {
+  validateSafeChartPayload,
+  validateSafeTablePayload,
+  validateStageBlock,
+} from './blocks-and-cards.mjs';
 import {
   validateAnalysisIndexManifest,
   validateReportFilterDefs,
@@ -100,6 +108,20 @@ export function validateReportSlug(slug) {
     return {
       ok: false,
       error: `Invalid report preset slug "${String(slug)}": must match ${REPORT_SLUG_RE.source}`,
+    };
+  }
+  return { ok: true, slug: trimmed };
+}
+
+export function validateViewSlug(slug) {
+  if (typeof slug !== 'string') {
+    return { ok: false, error: 'Workspace view slug must be a string' };
+  }
+  const trimmed = slug.trim();
+  if (!trimmed || trimmed.includes('..') || !VIEW_SLUG_RE.test(trimmed)) {
+    return {
+      ok: false,
+      error: `Invalid workspace view slug "${String(slug)}": must match ${VIEW_SLUG_RE.source}`,
     };
   }
   return { ok: true, slug: trimmed };
@@ -711,6 +733,171 @@ export function validateWorkspaceLocalReportPreset(preset) {
       view,
       ...(chartCheck.chart ? { chart: chartCheck.chart } : {}),
       ...(table ? { table } : {}),
+      readOnly: true,
+    },
+  };
+}
+
+const SAVED_VIEW_ALLOWED_KEYS = new Set([
+  'schemaVersion',
+  'viewId',
+  'id',
+  'title',
+  'subtitle',
+  'description',
+  'badge',
+  'span',
+  'stageViewId',
+  'blocks',
+  'chart',
+  'table',
+  'isolatedPanelUrl',
+  'provenance',
+  'savedAt',
+  'readOnly',
+  'writesTruth',
+  'writesLedger',
+]);
+
+/**
+ * Validate a persisted `.phytory/views/<viewId>.json` generative exploration view preset (ADR-0034).
+ */
+export function validateWorkspaceSavedView(raw) {
+  if (!isPlainObject(raw) || hasUnsafeTree(raw, { forbidDynamicKeys: true })) {
+    return { ok: false, error: 'Workspace saved view must be a safe JSON object' };
+  }
+  for (const key of Object.keys(raw)) {
+    if (!SAVED_VIEW_ALLOWED_KEYS.has(key)) {
+      return { ok: false, error: `Workspace saved view contains unsupported field "${key}"` };
+    }
+  }
+  if (raw.readOnly === false || raw.writesTruth === true || raw.writesLedger === true) {
+    return { ok: false, error: 'Workspace saved views must be strictly read-only' };
+  }
+  if (raw.schemaVersion !== undefined) {
+    if (typeof raw.schemaVersion !== 'string' || !COMPAT_SCHEMA_VERSION_SET.has(raw.schemaVersion.trim())) {
+      return { ok: false, error: `Workspace saved view has unsupported schemaVersion "${String(raw.schemaVersion)}"` };
+    }
+  }
+
+  const rawViewId = raw.viewId !== undefined ? raw.viewId : raw.id;
+  const slugCheck = validateViewSlug(rawViewId);
+  if (!slugCheck.ok) {
+    return { ok: false, error: slugCheck.error };
+  }
+  const viewId = slugCheck.slug;
+
+  const title = cleanShortString(raw.title, 160);
+  if (!title) {
+    return { ok: false, error: `Workspace saved view "${viewId}" requires a safe non-empty title` };
+  }
+
+  let subtitle;
+  if (raw.subtitle !== undefined && raw.subtitle !== null) {
+    subtitle = cleanShortString(raw.subtitle, 240);
+    if (!subtitle) return { ok: false, error: `Workspace saved view "${viewId}" has an invalid subtitle` };
+  }
+
+  let description;
+  if (raw.description !== undefined && raw.description !== null) {
+    description = cleanShortString(raw.description, 500, { allowMultiline: true });
+    if (!description) return { ok: false, error: `Workspace saved view "${viewId}" has an invalid description` };
+  }
+
+  let badge;
+  if (raw.badge !== undefined && raw.badge !== null) {
+    badge = cleanShortString(raw.badge, 64);
+    if (!badge) return { ok: false, error: `Workspace saved view "${viewId}" has an invalid badge` };
+  }
+
+  let span;
+  if (raw.span !== undefined && raw.span !== null) {
+    const cleanSpan = typeof raw.span === 'string' ? raw.span.trim() : '';
+    if (!CARD_SPAN_SET.has(cleanSpan)) {
+      return { ok: false, error: `Workspace saved view "${viewId}" has unsupported span "${String(raw.span)}"` };
+    }
+    span = cleanSpan;
+  }
+
+  let stageViewId;
+  if (raw.stageViewId !== undefined && raw.stageViewId !== null) {
+    const cleanStageView = typeof raw.stageViewId === 'string' ? raw.stageViewId.trim() : '';
+    if (!cleanStageView || !REPORT_ID_RE.test(cleanStageView)) {
+      return { ok: false, error: `Workspace saved view "${viewId}" has invalid stageViewId` };
+    }
+    stageViewId = cleanStageView;
+  }
+
+  const blocks = [];
+  if (raw.blocks !== undefined && raw.blocks !== null) {
+    if (!Array.isArray(raw.blocks) || raw.blocks.length > MAX_STAGE_BLOCKS) {
+      return { ok: false, error: `Workspace saved view "${viewId}".blocks must be an array (<= ${MAX_STAGE_BLOCKS})` };
+    }
+    const seenIds = new Set();
+    for (let idx = 0; idx < raw.blocks.length; idx += 1) {
+      const check = validateStageBlock(raw.blocks[idx], idx);
+      if (!check.ok) return { ok: false, error: `Workspace saved view "${viewId}": ${check.error}` };
+      if (seenIds.has(check.block.id)) {
+        return { ok: false, error: `Workspace saved view "${viewId}" has duplicate block id "${check.block.id}"` };
+      }
+      seenIds.add(check.block.id);
+      blocks.push(check.block);
+    }
+  }
+
+  const chartCheck = validateSafeChartPayload(raw.chart);
+  if (!chartCheck.ok) return { ok: false, error: `Workspace saved view "${viewId}": ${chartCheck.error}` };
+
+  const tableCheck = validateSafeTablePayload(raw.table);
+  if (!tableCheck.ok) return { ok: false, error: `Workspace saved view "${viewId}": ${tableCheck.error}` };
+
+  let isolatedPanelUrl;
+  if (raw.isolatedPanelUrl !== undefined && raw.isolatedPanelUrl !== null) {
+    isolatedPanelUrl = validateSafeRelativeUrl(raw.isolatedPanelUrl);
+    if (!isolatedPanelUrl) {
+      return { ok: false, error: `Workspace saved view "${viewId}" has invalid isolatedPanelUrl` };
+    }
+  }
+
+  if (blocks.length === 0 && !chartCheck.chart && !tableCheck.table && !isolatedPanelUrl) {
+    return {
+      ok: false,
+      error: `Workspace saved view "${viewId}" requires at least one block, chart, table, or isolatedPanelUrl`,
+    };
+  }
+
+  let provenance;
+  if (raw.provenance !== undefined && raw.provenance !== null) {
+    if (!isPlainObject(raw.provenance) || containsUnsafeHtmlOrScript(raw.provenance)) {
+      return { ok: false, error: `Workspace saved view "${viewId}".provenance must be a safe plain object` };
+    }
+    provenance = raw.provenance;
+  }
+
+  let savedAt;
+  if (raw.savedAt !== undefined && raw.savedAt !== null) {
+    savedAt = cleanShortString(String(raw.savedAt), 64);
+    if (!savedAt) return { ok: false, error: `Workspace saved view "${viewId}" has invalid savedAt` };
+  }
+
+  return {
+    ok: true,
+    view: {
+      schemaVersion: raw.schemaVersion ? raw.schemaVersion.trim() : WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
+      viewId,
+      id: viewId,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(description ? { description } : {}),
+      ...(badge ? { badge } : {}),
+      ...(span ? { span } : {}),
+      ...(stageViewId ? { stageViewId } : {}),
+      ...(blocks.length > 0 ? { blocks } : {}),
+      ...(chartCheck.chart ? { chart: chartCheck.chart } : {}),
+      ...(tableCheck.table ? { table: tableCheck.table } : {}),
+      ...(isolatedPanelUrl ? { isolatedPanelUrl } : {}),
+      ...(provenance ? { provenance } : {}),
+      ...(savedAt ? { savedAt } : {}),
       readOnly: true,
     },
   };

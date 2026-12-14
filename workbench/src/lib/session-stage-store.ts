@@ -15,8 +15,10 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
 import {
   BASE_STAGE_VIEWS,
+  buildComposedReportArtifactCard,
   canonicalizeReportFilters,
   normalizeReportStageCard,
+  validateViewSlug,
   type FocusedEntityRef,
   type ReportFilterValue,
   type ReportStageCard,
@@ -35,19 +37,25 @@ import {
   EMPTY_WORKSPACE_STAGE_SLICE,
   MAX_CITED_REPORTS,
   MAX_FALLBACK_NOTICES,
+  computeStageViewContentFingerprint,
   createEmptyWorkspaceStageSlice,
   nextStageId,
   stageWorkspaceKey,
   type ApplyCanvasViewReplayResult,
   type ApplyStageActionResult,
   type CitedReportChip,
+  type SaveStageViewResult,
   type SessionStageStoreState,
   type StageCategory,
   type StageFallbackNotice,
   type StageRefreshChange,
+  type StageViewHistoryEntry,
+  type StageViewVersionMeta,
+  type UpsertGenerativeStageViewInput,
   type WorkspaceStageSlice,
 } from './session-stage/types.ts';
 import {
+  applyViewRevisionToSlice,
   areFilterValuesEqual,
   cardMatchesRefreshBatch,
   cardMatchesStageCategory,
@@ -92,14 +100,20 @@ export type {
   StageRefreshChange,
   StageViewReplayBanner,
   SynthesizedStageContext,
+  UpsertGenerativeStageViewInput,
   VariableDictionaryQueryOptions,
   ViewReplayStatus,
   WorkspaceStageSlice,
+  SaveStageViewResult,
+  StageViewHistoryEntry,
+  StageViewVersionMeta,
 } from './session-stage/types.ts';
 
 export {
   EMPTY_WORKSPACE_STAGE_SLICE,
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
+  MAX_STAGE_VIEW_REVISIONS,
+  computeStageViewContentFingerprint,
   createEmptyWorkspaceStageSlice,
   stageWorkspaceKey,
 } from './session-stage/types.ts';
@@ -258,12 +272,43 @@ function reconcileWorkspaceListHydration(
     : (mode === 'probe' ? prev.excludeSemanticMissingDefault : true);
   const nextExclude = prev.loadedOnce ? prev.excludeSemanticMissing : nextDefaultExclude;
 
+  const mergedCards = mergeCardsPreservingState(result.cards, prev);
+  const nextHistoryByViewId: Record<string, StageViewHistoryEntry> = {
+    ...prev.viewHistoryByViewId,
+  };
+  for (const incomingCard of result.cards) {
+    if (!incomingCard.viewId) continue;
+    const fp = incomingCard.fingerprint ?? computeStageViewContentFingerprint(incomingCard);
+    const cardWithFp: ReportStageCard = { ...incomingCard, fingerprint: fp };
+    const existingEntry = nextHistoryByViewId[incomingCard.viewId];
+    if (!existingEntry) {
+      nextHistoryByViewId[incomingCard.viewId] = {
+        viewId: incomingCard.viewId,
+        snapshots: [cardWithFp],
+        currentIndex: 0,
+        savedFingerprint: incomingCard.source === 'workspace_view' ? fp : null,
+        saving: false,
+        saveError: null,
+      };
+    } else if (incomingCard.source === 'workspace_view' && !existingEntry.savedFingerprint) {
+      nextHistoryByViewId[incomingCard.viewId] = {
+        ...existingEntry,
+        savedFingerprint: fp,
+      };
+    }
+  }
+
   return {
     ...prev,
     ...(mode === 'load' ? { loading: false, error: null } : {}),
     loadedOnce: true,
     warnings: result.warnings,
-    cards: mergeCardsPreservingState(result.cards, prev),
+    cards: mergedCards.map((c) => (
+      c.viewId && !c.fingerprint
+        ? { ...c, fingerprint: computeStageViewContentFingerprint(c) }
+        : c
+    )),
+    viewHistoryByViewId: nextHistoryByViewId,
     stageViews: nextStageViews,
     activeStageViewId: nextActiveViewId,
     sharedFilterDefs: nextSharedFilterDefs,
@@ -1462,6 +1507,329 @@ export function createSessionStageStore(
       }
 
       return evaluated.result;
+    },
+
+    upsertGenerativeStageView(workspaceId, input: UpsertGenerativeStageViewInput) {
+      const slice = get().getWorkspaceSlice(workspaceId);
+      if (input.eventId && slice.appliedEventIds[input.eventId]) {
+        return {
+          applied: true,
+          duplicate: true,
+          ...(input.viewId ? { viewId: input.viewId, reportId: input.viewId } : {}),
+        };
+      }
+      const trimmedViewId = typeof input.viewId === 'string' ? input.viewId.trim() : '';
+      if (trimmedViewId) {
+        const slugCheck = validateViewSlug(trimmedViewId);
+        if (!slugCheck.ok) {
+          return { applied: false, error: slugCheck.error };
+        }
+      }
+      const card = buildComposedReportArtifactCard(
+        {
+          ...(trimmedViewId ? { id: trimmedViewId, viewId: trimmedViewId } : (input.id ? { id: input.id } : {})),
+          title: input.title,
+          ...(input.subtitle ? { subtitle: input.subtitle } : {}),
+          ...(input.span ? { span: input.span } : {}),
+          ...(input.badge ? { badge: input.badge } : {}),
+          blocks: [
+            {
+              id: 'gen-1',
+              kind: 'generative_layout',
+              title: input.title,
+              payload: { code: input.code },
+            },
+          ],
+        },
+        {
+          sessionId: input.sessionId ?? undefined,
+          pinned: input.pin === true,
+          updatedAt: nowFn(),
+        },
+      );
+      if (!card) {
+        return { applied: false, error: 'Invalid generative view payload' };
+      }
+      set((state) => updateSlice(state, workspaceId, (prev) =>
+        applyViewRevisionToSlice(prev, card, {
+          focusOnNew: input.focus !== false,
+          forceFocus: input.focus === true,
+          pin: input.pin === true,
+          eventId: input.eventId,
+        }),
+      ));
+      return {
+        applied: true,
+        reportId: card.id,
+        ...(card.viewId ? { viewId: card.viewId } : {}),
+      };
+    },
+
+    undoStageViewRevision(workspaceId, viewId) {
+      const cleanId = typeof viewId === 'string' ? viewId.trim() : '';
+      if (!cleanId) return false;
+      const slice = get().getWorkspaceSlice(workspaceId);
+      const entry = slice.viewHistoryByViewId[cleanId];
+      if (!entry || entry.currentIndex <= 0) return false;
+      const nextIndex = entry.currentIndex - 1;
+      const targetSnap = entry.snapshots[nextIndex];
+      if (!targetSnap) return false;
+
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        const curEntry = prev.viewHistoryByViewId[cleanId];
+        if (!curEntry || curEntry.currentIndex <= 0) return prev;
+        const snap = curEntry.snapshots[nextIndex];
+        if (!snap) return prev;
+        const idx = prev.cards.findIndex((c) => c.viewId === cleanId || c.id === snap.id);
+        const existing = idx >= 0 ? prev.cards[idx] : undefined;
+        const pinned = prev.pinnedReportIds.includes(snap.id) || existing?.pinned === true;
+        const restored: ReportStageCard = {
+          ...snap,
+          ...(existing?.source === 'workspace_view' ? { source: 'workspace_view' } : {}),
+          pinned,
+        };
+        const nextCards = [...prev.cards];
+        if (idx >= 0) {
+          nextCards[idx] = restored;
+        } else {
+          nextCards.unshift(restored);
+        }
+        return {
+          ...prev,
+          cards: nextCards,
+          viewHistoryByViewId: {
+            ...prev.viewHistoryByViewId,
+            [cleanId]: {
+              ...curEntry,
+              currentIndex: nextIndex,
+              saveError: null,
+            },
+          },
+        };
+      }));
+      return true;
+    },
+
+    redoStageViewRevision(workspaceId, viewId) {
+      const cleanId = typeof viewId === 'string' ? viewId.trim() : '';
+      if (!cleanId) return false;
+      const slice = get().getWorkspaceSlice(workspaceId);
+      const entry = slice.viewHistoryByViewId[cleanId];
+      if (!entry || entry.currentIndex >= entry.snapshots.length - 1) return false;
+      const nextIndex = entry.currentIndex + 1;
+      const targetSnap = entry.snapshots[nextIndex];
+      if (!targetSnap) return false;
+
+      set((state) => updateSlice(state, workspaceId, (prev) => {
+        const curEntry = prev.viewHistoryByViewId[cleanId];
+        if (!curEntry || curEntry.currentIndex >= curEntry.snapshots.length - 1) return prev;
+        const snap = curEntry.snapshots[nextIndex];
+        if (!snap) return prev;
+        const idx = prev.cards.findIndex((c) => c.viewId === cleanId || c.id === snap.id);
+        const existing = idx >= 0 ? prev.cards[idx] : undefined;
+        const pinned = prev.pinnedReportIds.includes(snap.id) || existing?.pinned === true;
+        const restored: ReportStageCard = {
+          ...snap,
+          ...(existing?.source === 'workspace_view' ? { source: 'workspace_view' } : {}),
+          pinned,
+        };
+        const nextCards = [...prev.cards];
+        if (idx >= 0) {
+          nextCards[idx] = restored;
+        } else {
+          nextCards.unshift(restored);
+        }
+        return {
+          ...prev,
+          cards: nextCards,
+          viewHistoryByViewId: {
+            ...prev.viewHistoryByViewId,
+            [cleanId]: {
+              ...curEntry,
+              currentIndex: nextIndex,
+              saveError: null,
+            },
+          },
+        };
+      }));
+      return true;
+    },
+
+    getStageViewVersionMeta(workspaceId, viewId): StageViewVersionMeta | null {
+      const cleanId = typeof viewId === 'string' ? viewId.trim() : '';
+      if (!cleanId) return null;
+      const slice = get().getWorkspaceSlice(workspaceId);
+      const entry = slice.viewHistoryByViewId[cleanId];
+      const card = slice.cards.find((c) => c.viewId === cleanId || c.id === cleanId);
+      if (!entry) {
+        if (!card) return null;
+        const fp = card.fingerprint ?? computeStageViewContentFingerprint(card);
+        const saved = card.source === 'workspace_view';
+        return {
+          viewId: cleanId,
+          versionNumber: 1,
+          totalVersions: 1,
+          canUndo: false,
+          canRedo: false,
+          isSaved: saved && Boolean(fp),
+          hasSavedBefore: saved,
+          saving: false,
+          saveError: null,
+        };
+      }
+      const activeSnap = entry.snapshots[entry.currentIndex] ?? card;
+      const activeFp = activeSnap
+        ? (activeSnap.fingerprint ?? computeStageViewContentFingerprint(activeSnap))
+        : null;
+      return {
+        viewId: cleanId,
+        versionNumber: entry.currentIndex + 1,
+        totalVersions: entry.snapshots.length,
+        canUndo: entry.currentIndex > 0,
+        canRedo: entry.currentIndex < entry.snapshots.length - 1,
+        isSaved: Boolean(entry.savedFingerprint && activeFp && entry.savedFingerprint === activeFp),
+        hasSavedBefore: entry.savedFingerprint !== null,
+        saving: entry.saving === true,
+        saveError: entry.saveError ?? null,
+      };
+    },
+
+    async saveStageViewToWorkspace(workspaceId, cardIdOrViewId): Promise<SaveStageViewResult> {
+      const wsTrimmed = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (!wsTrimmed) {
+        return { ok: false, error: '当前未绑定工作区，无法保存工作区视图。' };
+      }
+      if (!transport.saveView) {
+        return { ok: false, error: '当前传输层未启用工作区视图保存端点。' };
+      }
+      const lookup = typeof cardIdOrViewId === 'string' ? cardIdOrViewId.trim() : '';
+      const slice = get().getWorkspaceSlice(wsTrimmed);
+      const card = slice.cards.find((c) => c.viewId === lookup || c.id === lookup);
+      if (!card) {
+        return { ok: false, error: `未找到报表视图「${lookup}」` };
+      }
+
+      const rawSlug = card.viewId
+        ?? card.id
+          .replace(/^artifact:/i, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 64);
+      const slugCheck = validateViewSlug(rawSlug);
+      if (!slugCheck.ok) {
+        return { ok: false, error: slugCheck.error };
+      }
+      const resolvedViewId = slugCheck.slug;
+      const cardFp = card.fingerprint ?? computeStageViewContentFingerprint(card);
+
+      set((state) => updateSlice(state, wsTrimmed, (prev) => {
+        const prevEntry = prev.viewHistoryByViewId[resolvedViewId] ?? {
+          viewId: resolvedViewId,
+          snapshots: [{ ...card, viewId: resolvedViewId, fingerprint: cardFp }],
+          currentIndex: 0,
+          savedFingerprint: null,
+        };
+        return {
+          ...prev,
+          viewHistoryByViewId: {
+            ...prev.viewHistoryByViewId,
+            [resolvedViewId]: {
+              ...prevEntry,
+              saving: true,
+              saveError: null,
+            },
+          },
+        };
+      }));
+
+      const viewDefinition: Record<string, unknown> = {
+        schema_version: 'phytory-workspace-view/1',
+        viewId: resolvedViewId,
+        title: card.title,
+        ...(card.subtitle ? { subtitle: card.subtitle } : {}),
+        ...(card.description ? { description: card.description } : {}),
+        ...(card.badge ? { badge: card.badge } : {}),
+        ...(card.span ? { span: card.span } : {}),
+        blocks: card.blocks ?? [],
+        updatedAt: new Date(nowFn()).toISOString(),
+      };
+
+      const res = await transport.saveView({
+        workspaceId: wsTrimmed,
+        viewId: resolvedViewId,
+        view: viewDefinition,
+        confirmed: true,
+      });
+
+      if (!res.ok) {
+        const errMsg = res.error ?? '保存工作区视图失败';
+        set((state) => updateSlice(state, wsTrimmed, (prev) => {
+          const prevEntry = prev.viewHistoryByViewId[resolvedViewId];
+          return {
+            ...prev,
+            viewHistoryByViewId: prevEntry
+              ? {
+                  ...prev.viewHistoryByViewId,
+                  [resolvedViewId]: {
+                    ...prevEntry,
+                    saving: false,
+                    saveError: errMsg,
+                  },
+                }
+              : prev.viewHistoryByViewId,
+          };
+        }));
+        get().recordFallbackNotice(wsTrimmed, {
+          message: errMsg,
+          action: 'save_workspace_view',
+          dedupeKey: `save-view:${resolvedViewId}:${errMsg}`,
+        });
+        return { ok: false, viewId: resolvedViewId, error: errMsg };
+      }
+
+      listCacheByWorkspace.delete(stageWorkspaceKey(wsTrimmed));
+      const relPath = res.relativePath ?? `.phytory/views/${resolvedViewId}.json`;
+
+      set((state) => updateSlice(state, wsTrimmed, (prev) => {
+        const idx = prev.cards.findIndex((c) => c.viewId === resolvedViewId || c.id === card.id);
+        const nextCards = [...prev.cards];
+        if (idx >= 0) {
+          const cur = nextCards[idx]!;
+          nextCards[idx] = {
+            ...cur,
+            viewId: resolvedViewId,
+            source: 'workspace_view',
+            fingerprint: cur.fingerprint ?? cardFp,
+            provenance: {
+              ...(cur.provenance ?? {}),
+              sourcePath: relPath,
+            },
+          };
+        }
+        const prevEntry = prev.viewHistoryByViewId[resolvedViewId];
+        return {
+          ...prev,
+          cards: nextCards,
+          viewHistoryByViewId: prevEntry
+            ? {
+                ...prev.viewHistoryByViewId,
+                [resolvedViewId]: {
+                  ...prevEntry,
+                  savedFingerprint: cardFp,
+                  saving: false,
+                  saveError: null,
+                },
+              }
+            : prev.viewHistoryByViewId,
+        };
+      }));
+
+      return {
+        ok: true,
+        viewId: resolvedViewId,
+        relativePath: relPath,
+      };
     },
 
     ingestSessionLogEvents(workspaceId, eventsOrLogText, options = {}) {

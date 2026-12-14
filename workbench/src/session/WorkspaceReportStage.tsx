@@ -379,6 +379,11 @@ export function WorkspaceReportStage({
   const citeReport = useSessionStageStore((state) => state.citeReport);
   const dismissFallbackNotice = useSessionStageStore((state) => state.dismissFallbackNotice);
   const dismissViewReplayBanner = useSessionStageStore((state) => state.dismissViewReplayBanner);
+  const undoStageViewRevision = useSessionStageStore((state) => state.undoStageViewRevision);
+  const redoStageViewRevision = useSessionStageStore((state) => state.redoStageViewRevision);
+  const getStageViewVersionMeta = useSessionStageStore((state) => state.getStageViewVersionMeta);
+  const saveStageViewToWorkspace = useSessionStageStore((state) => state.saveStageViewToWorkspace);
+  const notify = useWorkbench((state) => state.notify);
 
   const [dictDrawerOpen, setDictDrawerOpen] = useState(false);
   const [audienceExportOpen, setAudienceExportOpen] = useState(initialAudienceExportOpen);
@@ -638,6 +643,27 @@ export function WorkspaceReportStage({
       void loadWorkspaceStage(workspaceId, { forceRefresh: true });
     }
   };
+
+  const handleSaveCardToWorkspaceViews = useCallback(
+    (targetCard: ReportStageCardModel) => {
+      void saveStageViewToWorkspace(workspaceId, targetCard.viewId ?? targetCard.id).then((res) => {
+        if (res.ok) {
+          notify(
+            'success',
+            isEn
+              ? `Saved view to ${res.relativePath ?? `.phytory/views/${res.viewId}.json`}`
+              : `已保存为工作区视图（${res.relativePath ?? `.phytory/views/${res.viewId}.json`}）`,
+          );
+        } else {
+          notify(
+            'error',
+            res.error ?? (isEn ? 'Failed to save workspace view.' : '保存工作区视图失败。'),
+          );
+        }
+      });
+    },
+    [isEn, notify, saveStageViewToWorkspace, workspaceId],
+  );
 
   const handleRefreshStaleOrList = () => {
     if (focusedCard && isQueryablePresetCard(focusedCard)) {
@@ -1304,6 +1330,10 @@ export function WorkspaceReportStage({
             workspaceId={workspaceId}
             presentationMode={presentationMode}
             locale={locale}
+            viewVersionMeta={focusedCard.viewId ? getStageViewVersionMeta(workspaceId, focusedCard.viewId) : null}
+            onUndoViewRevision={(vid) => { undoStageViewRevision(workspaceId, vid); }}
+            onRedoViewRevision={(vid) => { redoStageViewRevision(workspaceId, vid); }}
+            onSaveToWorkspaceViews={handleSaveCardToWorkspaceViews}
             onBack={() => focusReport(workspaceId, null)}
             onTogglePin={() => togglePinReport(workspaceId, focusedCard.id)}
             onCite={() => handleCiteCard(focusedCard)}
@@ -1364,6 +1394,10 @@ export function WorkspaceReportStage({
                 workspaceId={workspaceId}
                 presentationMode={presentationMode}
                 locale={locale}
+                viewVersionMeta={card.viewId ? getStageViewVersionMeta(workspaceId, card.viewId) : null}
+                onUndoViewRevision={(vid) => { undoStageViewRevision(workspaceId, vid); }}
+                onRedoViewRevision={(vid) => { redoStageViewRevision(workspaceId, vid); }}
+                onSaveToWorkspaceViews={handleSaveCardToWorkspaceViews}
                 onFocus={handleFocusCard}
                 onCite={handleCiteCard}
                 onTogglePin={(target) => togglePinReport(workspaceId, target.id)}

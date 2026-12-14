@@ -10,8 +10,11 @@ import {
   PROVENANCE_LOCKED_BLOCK_NAMES,
   compilePhytoryUiPromptSlice,
   evaluatePhytoryUiProgram,
+  isWorkspaceDataBinding,
   parsePhytoryUi,
+  parsePhytoryUiFenceInfo,
   validateGenerativeLayoutPayload,
+  validateWorkspaceDataBinding,
 } from '../src/phytory-ui-contract.mjs';
 import { validateStageAction, validateStageBlock } from '../src/workspace-report-stage-contract.mjs';
 
@@ -264,4 +267,118 @@ test('compilePhytoryUiPromptSlice includes upper-layer project visualization ali
       downgradedFrom: 'ToAssistant',
     },
   ]);
+});
+
+test('WorkspaceData read-only bindings, scientific exploration blocks (SpecChart, Viewport3D, MediaCompare), and fence viewId parsing work while keeping remote/write & provenance blocks locked', () => {
+  // 1. Prompt compiler includes WorkspaceData, viewId, SpecChart, Viewport3D, MediaCompare, and zero locked provenance blocks
+  const prompt = compilePhytoryUiPromptSlice();
+  assert.match(prompt, /WorkspaceData\(/);
+  assert.match(prompt, /SpecChart\(/);
+  assert.match(prompt, /Viewport3D\(/);
+  assert.match(prompt, /MediaCompare\(/);
+  assert.match(prompt, /viewId=/);
+  assert.doesNotMatch(prompt, /ToolReadReceipt|ScientificPrediction|DeliveryBrief|EvidenceSpecimen/);
+
+  // ToolReadReceipt must also be provenance-locked against spoofing
+  assert.ok(PROVENANCE_LOCKED_BLOCK_NAMES.includes('ToolReadReceipt'));
+  assert.equal(
+    parsePhytoryUi('r = ToolReadReceipt("verified")\nroot = Stack([r])', { isStreaming: false }).securityRejected,
+    true,
+  );
+
+  // 2. Declarative WorkspaceData bindings (top-level assigned & inline, CSV/TSV/JSON & Analysis Index, reactive $var options)
+  const dataBoundProgram = [
+    '$arm = "treatment"',
+    'cohortCsv = WorkspaceData("datasets/cohort-large.csv", { columns: ["patient_id", "arm", "response"], limit: 250, offset: 0, filterColumn: "arm", filterValue: $arm })',
+    'idxSlice = WorkspaceData("analysis-index:cohort-main", { table: "biomarker_summary", limit: 120 })',
+    'tbl = DataTable(["patient_id", "arm", "response"], cohortCsv, "队列大表切片")',
+    'chart = SpecChart({ mark: "point", regression: true, encoding: { x: { field: "dose", type: "quantitative" }, y: { field: "response", type: "quantitative" }, color: { field: "arm", type: "nominal" } } }, idxSlice, "剂量反应回归")',
+    'mesh = Viewport3D("models/rotor-mesh.glb", "网格结构视口", { cameraPreset: "iso" })',
+    'cmp = MediaCompare("figures/baseline.png", "figures/post-filter.png", "滤波前", "滤波后", "显微切片对比", "split")',
+    'root = Stack([tbl, chart, mesh, cmp])',
+  ].join('\n');
+
+  const parsed = parsePhytoryUi(dataBoundProgram, { isStreaming: false });
+  assert.equal(parsed.ok, true, parsed.errors.join('; '));
+  const evaluated = evaluatePhytoryUiProgram(parsed, { $arm: 'control' });
+  assert.equal(evaluated.ok, true, evaluated.errors.join('; '));
+
+  const tblRowsBinding = evaluated.evaluatedNodes.get('tbl').props.rows;
+  assert.equal(isWorkspaceDataBinding(tblRowsBinding), true);
+  assert.deepEqual(tblRowsBinding, {
+    __phytoryWorkspaceData: true,
+    sourceKind: 'file',
+    path: 'datasets/cohort-large.csv',
+    format: 'csv',
+    columns: ['patient_id', 'arm', 'response'],
+    limit: 250,
+    offset: 0,
+    filterColumn: 'arm',
+    filterValue: 'control',
+  });
+
+  const chartDataBinding = evaluated.evaluatedNodes.get('chart').props.data;
+  assert.equal(isWorkspaceDataBinding(chartDataBinding), true);
+  assert.deepEqual(chartDataBinding, {
+    __phytoryWorkspaceData: true,
+    sourceKind: 'analysis_index',
+    analysisIndexId: 'cohort-main',
+    table: 'biomarker_summary',
+    format: 'analysis_index',
+    limit: 120,
+    offset: 0,
+  });
+
+  assert.equal(evaluated.evaluatedNodes.get('mesh').props.src, 'models/rotor-mesh.glb');
+  assert.equal(evaluated.evaluatedNodes.get('cmp').props.beforeSrc, 'figures/baseline.png');
+  assert.equal(evaluated.evaluatedNodes.get('cmp').props.afterSrc, 'figures/post-filter.png');
+
+  // 3. Path traversal, absolute paths, URLs, human ledgers, and disallowed extensions fail closed
+  const unsafeBindings = [
+    ['../outside.csv', {}],
+    ['/etc/passwd', {}],
+    ['C:\\secret\\table.csv', {}],
+    ['https://evil.example/data.csv', {}],
+    ['.phytory/human-records/ledger.json', {}],
+    ['.phytory/human-decisions/decisions.json', {}],
+    ['.git/config.json', {}],
+    ['secrets/.env', {}],
+    ['analysis-index:bad/../id', { table: 't' }],
+    ['datasets/ok.csv', { limit: 5000 }],
+    ['datasets/ok.csv', { offset: -5 }],
+  ];
+  for (const [src, opts] of unsafeBindings) {
+    const check = validateWorkspaceDataBinding(src, opts);
+    assert.equal(check.ok, false, `Expected validateWorkspaceDataBinding rejection for ${src} ${JSON.stringify(opts)}`);
+  }
+
+  const traversalProgram = 'd = WorkspaceData("../secret.csv")\nt = DataTable(["a"], d)\nroot = Stack([t])';
+  const traversalStream = parsePhytoryUi(traversalProgram, { isStreaming: true });
+  assert.equal(traversalStream.ok, false);
+  assert.equal(traversalStream.securityRejected, true);
+
+  // 4. Fence info string parsing for viewId & title
+  assert.deepEqual(parsePhytoryUiFenceInfo('phytory-ui'), {
+    isPhytoryUi: true,
+    viewId: null,
+    title: null,
+    placement: null,
+    span: null,
+  });
+  assert.deepEqual(
+    parsePhytoryUiFenceInfo('phytory-ui viewId=cohort-overview title="队列亚组总览" span=wide placement=stage'),
+    {
+      isPhytoryUi: true,
+      viewId: 'cohort-overview',
+      title: '队列亚组总览',
+      placement: 'stage',
+      span: 'wide',
+    },
+  );
+  assert.equal(parsePhytoryUiFenceInfo('python').isPhytoryUi, false);
+  // Invalid traversal viewId or XSS title dropped safely without treating fence as executable viewId
+  const badFence = parsePhytoryUiFenceInfo('phytory-ui viewId=../escape title="<script>alert(1)</script>"');
+  assert.equal(badFence.isPhytoryUi, true);
+  assert.equal(badFence.viewId, null);
+  assert.equal(badFence.title, null);
 });

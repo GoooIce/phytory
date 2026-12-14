@@ -15,6 +15,7 @@ import {
   composeSessionTurnPrompt,
   createSessionStageStore,
   extractStageEventsFromSessionLog,
+  isQueryablePresetCard,
   splitUserCitedPrefix,
   useSessionStageStore,
 } from './session-stage-store.ts';
@@ -1327,4 +1328,221 @@ test('live emit_composed_report card IDs match host /list extracted artifact IDs
   const afterRefreshCards = store.getState().getWorkspaceSlice(wsId).cards;
   assert.equal(afterRefreshCards.length, 2);
   assert.deepEqual(afterRefreshCards.map((c) => c.id).sort(), ['artifact:composed-1', 'artifact:sess-live-1-composed-3']);
+});
+
+test('Slice 5 (#249): viewId live creation focuses Stage, subsequent revisions update in place with bounded Undo/Redo stack, and Save to Workspace Views persists .phytory/views/<viewId>.json without triggering SQL /query', async () => {
+  const wsId = 'ws-view-evolution';
+  const savedViewsOnDisk = new Map<string, Record<string, unknown>>();
+  let sqlQueryCalls = 0;
+
+  const store = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchList: () => ({
+        workspaceId: wsId,
+        cards: [
+          {
+            id: 'preset-baseline',
+            title: '基线预设报表',
+            badge: '预设报表',
+            kind: 'preset',
+            source: 'workspace_local',
+            status: 'ready',
+            pinned: false,
+            stale: false,
+            blocks: [{ id: 's0', kind: 'summary', markdown: '基线摘要' }],
+          },
+          ...[...savedViewsOnDisk.entries()].map(([viewId, saved]) => ({
+            id: viewId,
+            viewId,
+            title: String(saved.title ?? viewId),
+            badge: '工作区视图',
+            kind: 'preset' as const,
+            source: 'workspace_view' as const,
+            status: 'ready' as const,
+            pinned: false,
+            stale: false,
+            blocks: (saved.blocks as ReportStageCard['blocks']) ?? [],
+            provenance: { sourcePath: `.phytory/views/${viewId}.json` },
+          })),
+        ],
+      }),
+      fetchQuery: (req) => {
+        sqlQueryCalls += 1;
+        return {
+          ok: false,
+          status: 404,
+          card: null,
+          warnings: [],
+          error: `unexpected SQL query for ${req.reportId}`,
+        };
+      },
+      saveView: (req) => {
+        assert.equal(req.confirmed, true);
+        savedViewsOnDisk.set(req.viewId, req.view);
+        return {
+          ok: true,
+          status: 200,
+          viewId: req.viewId,
+          relativePath: `.phytory/views/${req.viewId}.json`,
+        };
+      },
+    }),
+  );
+
+  await store.getState().loadWorkspaceStage(wsId);
+
+  const storeAny = store.getState() as unknown as {
+    upsertGenerativeStageView: (
+      workspaceId: string | null,
+      input: {
+        viewId: string;
+        title: string;
+        code: string;
+        sessionId?: string | null;
+        eventId?: string;
+      },
+    ) => { applied: boolean; reportId?: string };
+    undoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
+    redoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
+    getStageViewVersionMeta: (workspaceId: string | null, viewId: string) => {
+      versionNumber: number;
+      totalVersions: number;
+      canUndo: boolean;
+      canRedo: boolean;
+      isSaved: boolean;
+    } | null;
+    saveStageViewToWorkspace: (
+      workspaceId: string | null,
+      cardIdOrViewId: string,
+    ) => Promise<{ ok: boolean; viewId?: string; relativePath?: string; error?: string }>;
+  };
+
+  assert.equal(typeof storeAny.upsertGenerativeStageView, 'function');
+
+  // 1. Creating a new viewId adds and focuses it on Workspace Report Stage
+  const v1Code = 'k = KpiStrip([{ label: "N", value: "120" }], "第一版")\nroot = Stack([k])';
+  const r1 = storeAny.upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-overview',
+    title: '队列总览 v1',
+    code: v1Code,
+    sessionId: 'sess-1',
+    eventId: 'fence:sess-1:t0:b0',
+  });
+  assert.equal(r1.applied, true);
+  let slice = store.getState().getWorkspaceSlice(wsId);
+  assert.equal(slice.focusedReportId, 'cohort-overview');
+  const idxBefore = slice.cards.findIndex((c) => c.id === 'cohort-overview');
+  assert.ok(idxBefore >= 0);
+  const fpV1 = slice.cards[idxBefore]!.fingerprint;
+  assert.ok(fpV1);
+
+  // Pin it and unfocus to verify in-place preservation on v2
+  store.getState().togglePinReport(wsId, 'cohort-overview', true);
+  store.getState().focusReport(wsId, null);
+
+  // 2. Subsequent revision with the same viewId updates IN PLACE and pushes v1 onto undo stack
+  const v2Code = 'k = KpiStrip([{ label: "N", value: "240" }], "第二版")\nroot = Stack([k])';
+  const r2 = storeAny.upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-overview',
+    title: '队列总览 v2',
+    code: v2Code,
+    sessionId: 'sess-1',
+    eventId: 'fence:sess-1:t1:b0',
+  });
+  assert.equal(r2.applied, true);
+  slice = store.getState().getWorkspaceSlice(wsId);
+  const idxAfter = slice.cards.findIndex((c) => c.id === 'cohort-overview');
+  assert.equal(idxAfter, idxBefore, 'viewId revision must update card in place');
+  assert.equal(slice.cards[idxAfter]!.title, '队列总览 v2');
+  assert.equal(slice.cards[idxAfter]!.pinned, true);
+  assert.notEqual(slice.cards[idxAfter]!.fingerprint, fpV1);
+
+  let meta = storeAny.getStageViewVersionMeta(wsId, 'cohort-overview');
+  assert.deepEqual(
+    { v: meta?.versionNumber, total: meta?.totalVersions, undo: meta?.canUndo, redo: meta?.canRedo },
+    { v: 2, total: 2, undo: true, redo: false },
+  );
+
+  // 3. One-click Undo reverts to v1; re-ingesting same settled fence eventId does NOT clobber Undo
+  assert.equal(storeAny.undoStageViewRevision(wsId, 'cohort-overview'), true);
+  slice = store.getState().getWorkspaceSlice(wsId);
+  assert.equal(slice.cards[idxAfter]!.title, '队列总览 v1');
+  assert.equal(slice.cards[idxAfter]!.fingerprint, fpV1);
+
+  storeAny.upsertGenerativeStageView(wsId, {
+    viewId: 'cohort-overview',
+    title: '队列总览 v2',
+    code: v2Code,
+    sessionId: 'sess-1',
+    eventId: 'fence:sess-1:t1:b0',
+  });
+  assert.equal(
+    store.getState().getWorkspaceSlice(wsId).cards[idxAfter]!.title,
+    '队列总览 v1',
+    'duplicate settled fence eventId must not clobber user Undo state',
+  );
+
+  // Redo restores v2
+  assert.equal(storeAny.redoStageViewRevision(wsId, 'cohort-overview'), true);
+  assert.equal(store.getState().getWorkspaceSlice(wsId).cards[idxAfter]!.title, '队列总览 v2');
+
+  // 4. Bounded version stack cap (MAX_STAGE_VIEW_REVISIONS = 16)
+  for (let i = 3; i <= 20; i++) {
+    store.getState().applyStageAction(wsId, {
+      action: 'emit_composed_report',
+      viewId: 'cohort-overview',
+      title: `队列总览 v${i}`,
+      blocks: [
+        {
+          id: 'gen-1',
+          kind: 'generative_layout',
+          payload: { code: `k = KpiStrip([{ label: "Rev", value: "${i}" }])\nroot = Stack([k])` },
+        },
+      ],
+    });
+  }
+  meta = storeAny.getStageViewVersionMeta(wsId, 'cohort-overview');
+  assert.equal(meta?.totalVersions, 16);
+  assert.equal(meta?.versionNumber, 16);
+
+  // 5. Save to Workspace Views persists .phytory/views/cohort-overview.json and reloads as non-SQL Preset
+  const saveRes = await storeAny.saveStageViewToWorkspace(wsId, 'cohort-overview');
+  assert.equal(saveRes.ok, true);
+  assert.equal(saveRes.relativePath, '.phytory/views/cohort-overview.json');
+  assert.equal(savedViewsOnDisk.has('cohort-overview'), true);
+  meta = storeAny.getStageViewVersionMeta(wsId, 'cohort-overview');
+  assert.equal(meta?.isSaved, true);
+
+  // Fresh store hydration loads saved view as Preset without triggering SQL queryReport
+  const freshStore = createSessionStageStore(
+    createMemoryWorkspaceReportsTransport({
+      fetchList: () => ({
+        workspaceId: wsId,
+        cards: [...savedViewsOnDisk.entries()].map(([viewId, saved]) => ({
+          id: viewId,
+          viewId,
+          title: String(saved.title ?? viewId),
+          badge: '工作区视图',
+          kind: 'preset' as const,
+          source: 'workspace_view' as const,
+          status: 'ready' as const,
+          pinned: false,
+          stale: false,
+          blocks: (saved.blocks as ReportStageCard['blocks']) ?? [],
+          provenance: { sourcePath: `.phytory/views/${viewId}.json` },
+        })),
+      }),
+      fetchQuery: () => {
+        sqlQueryCalls += 1;
+        throw new Error('Saved workspace_view preset must not trigger SQL /query');
+      },
+    }),
+  );
+  await freshStore.getState().loadWorkspaceStage(wsId);
+  const reloadedCard = freshStore.getState().getWorkspaceSlice(wsId).cards.find((c) => c.id === 'cohort-overview');
+  assert.ok(reloadedCard);
+  assert.equal(reloadedCard.kind, 'preset');
+  assert.equal(reloadedCard.source, 'workspace_view');
+  assert.equal(isQueryablePresetCard(reloadedCard), false);
+  assert.equal(sqlQueryCalls, 0);
 });

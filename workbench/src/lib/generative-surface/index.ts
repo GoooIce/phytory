@@ -3,13 +3,41 @@ export type {
   BlockRenderArgs,
   BlockSpec,
   EvaluatedSurfaceNode,
+  GenerativeContainerSurface,
   GenerativeSurfaceSource,
   PhytoryUiStateBinding,
+  PhytoryUiWorkspaceDataBinding,
   StructuredBlockInput,
   SurfaceEnv,
   SurfaceEvaluation,
   SurfaceIntent,
 } from './types.ts';
+
+export {
+  canonicalWorkspaceDataBindingKey,
+  clearWorkspaceDataSliceCache,
+  workspaceDataBindingSchema,
+} from './workspace-data.tsx';
+
+export {
+  VIEWPORT3D_ALLOWED_EXTENSIONS,
+  buildConfinedWorkspaceAssetUrl,
+  createWebglViewportBudget,
+  defaultWebglViewportBudget,
+  validateConfinedWorkspaceMediaPath,
+  viewport3dPropsSchema,
+  type WebglViewportBudget,
+} from './Viewport3DBlock.tsx';
+
+export {
+  MEDIACOMPARE_ALLOWED_EXTENSIONS,
+  mediaComparePropsSchema,
+} from './MediaCompareBlock.tsx';
+
+export {
+  specChartPropsSchema,
+  vegaLiteSubsetSpecSchema,
+} from './SpecChartBlock.tsx';
 
 export {
   applyLocalStateIntent,

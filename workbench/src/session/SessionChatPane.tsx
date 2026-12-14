@@ -9,8 +9,14 @@ import { ExecutionChannelPicker } from '../canvas/ExecutionChannelPicker.tsx';
 import { isImeComposing, preferredScrollBehavior } from '../lib/a11y.ts';
 import { Icon } from '../canvas/icons.tsx';
 import { SafeMarkdownView, type MarkdownGenerativeUiOptions } from '../canvas/materials/SafeMarkdownView.tsx';
-import type { SurfaceIntent } from '../lib/generative-surface/index.ts';
+import {
+  DEFAULT_EXPLORATION_CATALOG,
+  evaluateSurface,
+  type SurfaceIntent,
+} from '../lib/generative-surface/index.ts';
+import { parsePhytoryUiFenceInfo } from '../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
 import { buildComposedReportArtifactCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import { parseSafeMarkdown } from '../lib/materials/safe-markdown.ts';
 import {
   buildReportStageCardFromArtifact,
   emitGenerativeArtifactToStage,
@@ -770,17 +776,29 @@ export function SessionChatPane({
   );
 
   const buildExplorationCardFromFence = useCallback(
-    (turnIndex: number, blockIndex: number, code: string, turnQuestion?: string) => {
-      const titleSeed = turnQuestion?.trim().split('\n')[0]?.slice(0, 48)
+    (
+      turnIndex: number,
+      blockIndex: number,
+      code: string,
+      turnQuestion?: string,
+      fenceMeta?: { viewId?: string; title?: string; span?: 'full' | 'wide' | 'half' | 'compact' },
+    ) => {
+      const titleSeed = fenceMeta?.title?.trim()
+        || turnQuestion?.trim().split('\n')[0]?.slice(0, 48)
         || (isEn ? `Exploration View #${turnIndex + 1}` : `探索视图 #${turnIndex + 1}`);
-      const reportId = `gen-${(effectiveSessionId ?? 'local').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}-t${turnIndex}-b${blockIndex}`;
+      const reportId = fenceMeta?.viewId?.trim()
+        || `gen-${(effectiveSessionId ?? 'local').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}-t${turnIndex}-b${blockIndex}`;
       return {
         reportId,
+        viewId: fenceMeta?.viewId?.trim() || undefined,
         title: titleSeed,
+        span: fenceMeta?.span,
         card: buildComposedReportArtifactCard(
           {
             id: reportId,
+            ...(fenceMeta?.viewId?.trim() ? { viewId: fenceMeta.viewId.trim() } : {}),
             title: titleSeed,
+            ...(fenceMeta?.span ? { span: fenceMeta.span } : {}),
             badge: isEn ? 'Generative Exploration' : '生成式探索块',
             blocks: [
               {
@@ -797,6 +815,38 @@ export function SessionChatPane({
     },
     [effectiveSessionId, isEn],
   );
+
+  // Automatically project settled `phytory-ui viewId=...` fences onto Workspace Report Stage
+  // (adding/focusing brand-new viewIds and evolving subsequent revisions in place via undo stack).
+  useEffect(() => {
+    for (const turn of parsedSession.turns) {
+      if (!turn.response || !turn.response.toLowerCase().includes('phytory-ui')) continue;
+      const blocks = parseSafeMarkdown(turn.response);
+      blocks.forEach((block, blockIndex) => {
+        if (block.type !== 'code') return;
+        const fenceInfo = parsePhytoryUiFenceInfo(block.lang);
+        if (!fenceInfo.isPhytoryUi || !fenceInfo.viewId) return;
+        const evalRes = evaluateSurface(
+          { kind: 'phytory-ui', code: block.code, isStreaming: false },
+          DEFAULT_EXPLORATION_CATALOG,
+        );
+        if (evalRes.status !== 'ready') return;
+        const titleSeed = fenceInfo.title?.trim()
+          || turn.question?.trim().split('\n')[0]?.slice(0, 48)
+          || fenceInfo.viewId;
+        const eventId = `fence-view:${effectiveSessionId ?? 'local'}:t${turn.index}:b${blockIndex}`;
+        useSessionStageStore.getState().upsertGenerativeStageView(workspaceId, {
+          viewId: fenceInfo.viewId,
+          title: titleSeed,
+          ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
+          code: block.code,
+          badge: isEn ? 'Generative Exploration' : '生成式探索块',
+          sessionId: effectiveSessionId,
+          eventId,
+        });
+      });
+    }
+  }, [effectiveSessionId, isEn, parsedSession.turns, workspaceId]);
   const latestTurn = parsedSession.turns.at(-1) ?? null;
   const latestTurnSentNodeId = latestTurn
     ? (findExistingTurnHandoffNode(canvasNodes, effectiveSessionId, latestTurn)?.id ?? null)
@@ -1086,6 +1136,7 @@ export function SessionChatPane({
                           readOnly: writeBlocked,
                           workspaceId,
                           sessionId: effectiveSessionId,
+                          containerSurface: 'chat',
                           canDispatchIntent: canDispatchChatIntent,
                           onIntent: handleChatGenerativeIntent,
                           onPinArtifactToStage: ({ descriptor }) => {
@@ -1131,12 +1182,41 @@ export function SessionChatPane({
                               locale,
                             });
                           },
-                          onPinToStage: ({ code, blockIndex }) => {
-                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);
+                          onPinToStage: ({ code, blockIndex, viewId, title, span }) => {
+                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question, {
+                              viewId,
+                              title,
+                              span,
+                            });
+                            if (built.viewId) {
+                              const upserted = useSessionStageStore.getState().upsertGenerativeStageView(workspaceId, {
+                                viewId: built.viewId,
+                                title: built.title,
+                                ...(built.span ? { span: built.span } : {}),
+                                code,
+                                badge: isEn ? 'Generative Exploration' : '生成式探索块',
+                                sessionId: effectiveSessionId,
+                                focus: true,
+                              });
+                              if (upserted.applied) {
+                                focusReport(workspaceId, built.viewId);
+                                notify(
+                                  'success',
+                                  isEn ? 'Focused exploration view on Report Stage.' : '已在工作区报表台聚焦该探索视图。',
+                                );
+                              } else {
+                                notify(
+                                  'error',
+                                  upserted.error || (isEn ? 'Could not update exploration view.' : '无法更新该探索视图。'),
+                                );
+                              }
+                              return;
+                            }
                             const res = useSessionStageStore.getState().applyStageAction(workspaceId, {
                               action: 'emit_composed_report',
                               id: built.reportId,
                               title: built.title,
+                              ...(built.span ? { span: built.span } : {}),
                               badge: isEn ? 'Generative Exploration' : '生成式探索块',
                               blocks: [
                                 {
@@ -1147,8 +1227,8 @@ export function SessionChatPane({
                                 },
                               ],
                             });
-                            if (res.applied) {
-                              focusReport(workspaceId, built.reportId);
+                            if (res.applied && res.reportId) {
+                              focusReport(workspaceId, res.reportId);
                               notify(
                                 'success',
                                 isEn ? 'Pinned exploration block to Report Stage.' : '已将生成式探索块固定到工作区报表台。',
@@ -1160,13 +1240,22 @@ export function SessionChatPane({
                               );
                             }
                           },
-                          onSendToCanvas: ({ code, blockIndex }) => {
-                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question);
-                            if (!built.card) {
+                          onSendToCanvas: ({ code, blockIndex, viewId, title, span }) => {
+                            const stageSlice = useSessionStageStore.getState().getWorkspaceSlice(workspaceId);
+                            const existingStageCard = viewId
+                              ? stageSlice.cards.find((c) => c.viewId === viewId || c.id === viewId)
+                              : undefined;
+                            const built = buildExplorationCardFromFence(turn.index, blockIndex, code, turn.question, {
+                              viewId,
+                              title,
+                              span,
+                            });
+                            const cardToSend = existingStageCard ?? built.card;
+                            if (!cardToSend) {
                               notify('error', isEn ? 'Invalid exploration block.' : '探索块未通过校验，无法发送到画布。');
                               return;
                             }
-                            workbenchPanelCoordinator.handoffReportCardToCanvas(built.card, {
+                            workbenchPanelCoordinator.handoffReportCardToCanvas(cardToSend, {
                               sessionId: effectiveSessionId,
                               workspaceId,
                               locale,
@@ -1314,6 +1403,7 @@ export function SessionChatPane({
                     readOnly: true,
                     workspaceId,
                     sessionId: effectiveSessionId,
+                    containerSurface: 'chat',
                   }}
                 />
               </div>

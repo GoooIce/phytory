@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -1410,4 +1411,473 @@ test('F7 (#253): phytory-ui DataTable preserves case-sensitive scientific identi
     /\.wb-gen-table\s+tbody\s+th\s*\{[^}]*text-transform:\s*none;[^}]*\}/s,
     '.wb-gen-table tbody th must explicitly enforce text-transform: none',
   );
+});
+
+test('WorkspaceData bindings and SpecChart render >32KB slices, scatter+regression, histogram, multi-series line/area, 2D heatmap, and facets offline with non-blocking diagnostic fallbacks', async () => {
+  const { canonicalWorkspaceDataBindingKey } = await import('./generative-surface/index.ts');
+  const { validateWorkspaceDataBinding } = await import('../../../packages/workbench-protocols/src/phytory-ui-contract.mjs');
+
+  const cohortBindingCheck = validateWorkspaceDataBinding('datasets/cohort-large.csv', {
+    limit: 200,
+    offset: 0,
+  });
+  assert.equal(cohortBindingCheck.ok, true);
+  if (!cohortBindingCheck.ok) return;
+  const cohortKey = canonicalWorkspaceDataBindingKey(cohortBindingCheck.binding);
+
+  const escapeBindingCheck = validateWorkspaceDataBinding('datasets/escape-symlink.csv', {
+    limit: 50,
+    offset: 0,
+  });
+  assert.equal(escapeBindingCheck.ok, true);
+  if (!escapeBindingCheck.ok) return;
+  const escapeKey = canonicalWorkspaceDataBindingKey(escapeBindingCheck.binding);
+
+  const code = [
+    'cohort = WorkspaceData("datasets/cohort-large.csv", { limit: 200, offset: 0 })',
+    'tbl = DataTable([], cohort, "大型队列只读切片")',
+    'scatterReg = SpecChart({',
+    '  mark: "point",',
+    '  regression: true,',
+    '  encoding: {',
+    '    x: { field: "dose", type: "quantitative", title: "Dose (mg)" },',
+    '    y: { field: "response", type: "quantitative", title: "Response" },',
+    '    color: { field: "arm", type: "nominal" }',
+    '  }',
+    '}, cohort, "剂量反应线性回归")',
+    'hist = SpecChart({',
+    '  mark: "bar",',
+    '  encoding: {',
+    '    x: { field: "response", type: "quantitative", bin: true },',
+    '    y: { aggregate: "count", type: "quantitative" }',
+    '  },',
+    '  title: "响应值分布直方图"',
+    '}, cohort)',
+    'multiArea = SpecChart({',
+    '  mark: "area",',
+    '  data: { values: [',
+    '    { day: 1, val: 1.2, series: "Control" },',
+    '    { day: 2, val: 1.8, series: "Control" },',
+    '    { day: 1, val: 1.4, series: "Treated" },',
+    '    { day: 2, val: 2.9, series: "Treated" }',
+    '  ] },',
+    '  encoding: {',
+    '    x: { field: "day", type: "quantitative" },',
+    '    y: { field: "val", type: "quantitative" },',
+    '    color: { field: "series", type: "nominal" }',
+    '  },',
+    '  title: "多序列面积趋势"',
+    '})',
+    'heatmap = SpecChart({',
+    '  mark: "rect",',
+    '  data: { values: [',
+    '    { gene: "G1", cond: "T0", expr: 0.2 },',
+    '    { gene: "G1", cond: "T1", expr: 2.8 },',
+    '    { gene: "G2", cond: "T0", expr: 1.9 },',
+    '    { gene: "G2", cond: "T1", expr: 0.4 }',
+    '  ] },',
+    '  encoding: {',
+    '    x: { field: "cond", type: "ordinal" },',
+    '    y: { field: "gene", type: "ordinal" },',
+    '    color: { field: "expr", type: "quantitative" }',
+    '  },',
+    '  title: "二维表达热力矩阵"',
+    '})',
+    'faceted = SpecChart({',
+    '  mark: "line",',
+    '  facet: { field: "arm" },',
+    '  encoding: {',
+    '    x: { field: "dose", type: "quantitative" },',
+    '    y: { field: "response", type: "quantitative" }',
+    '  },',
+    '  title: "按组别分面趋势"',
+    '}, cohort)',
+    'badSliceTbl = DataTable(["a"], WorkspaceData("datasets/escape-symlink.csv", { limit: 50 }), "越界软链测试")',
+    'root = Stack([tbl, scatterReg, hist, multiArea, heatmap, faceted, badSliceTbl])',
+  ].join('\n');
+
+  const html = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code, isStreaming: false },
+      locale: 'zh',
+      workspaceId: 'ws-sci-1',
+      workspaceDataSlices: {
+        [cohortKey]: {
+          ok: true,
+          fingerprint: '100:98304',
+          columns: ['subject_id', 'arm', 'dose', 'response'],
+          schema: [
+            { name: 'subject_id', type: 'string', nullable: false },
+            { name: 'arm', type: 'string', nullable: false },
+            { name: 'dose', type: 'number', nullable: false, min: 10, max: 40 },
+            { name: 'response', type: 'number', nullable: false, min: 1.1, max: 4.8 },
+          ],
+          rows: [
+            { subject_id: '0001', arm: 'Control', dose: 10, response: 1.1 },
+            { subject_id: '0002', arm: 'Control', dose: 20, response: 1.8 },
+            { subject_id: '0003', arm: 'Treated', dose: 30, response: 3.4 },
+            { subject_id: '0004', arm: 'Treated', dose: 40, response: 4.8 },
+          ],
+          totalRows: 2400,
+          returnedRows: 4,
+          offset: 0,
+          limit: 200,
+          truncated: true,
+          warnings: [],
+        },
+        [escapeKey]: {
+          ok: false,
+          status: 403,
+          fingerprint: null,
+          columns: [],
+          schema: [],
+          rows: [],
+          totalRows: 0,
+          returnedRows: 0,
+          offset: 0,
+          limit: 50,
+          truncated: false,
+          warnings: [],
+          error: 'symlink targets are not permitted',
+        },
+      },
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  assert.match(html, /data-generative-surface="ready"/);
+  assert.match(html, /<th scope="col">subject_id<\/th>/);
+  assert.match(html, /2400/);
+  assert.match(html, /data-gen-block="SpecChart"/);
+  assert.match(html, /data-spec-chart-regression=""/);
+  assert.match(html, /data-spec-chart-mark="histogram"/);
+  assert.match(html, /data-spec-chart-mark="area"/);
+  assert.match(html, /data-spec-chart-mark="heatmap"/);
+  assert.match(html, /data-spec-chart-facet-panel=/);
+  assert.match(html, /data-gen-workspace-data-status="error"/);
+  assert.match(html, /symlink targets are not permitted/);
+  assert.doesNotMatch(html, /https?:\/\//i);
+
+  // External data URL inside SpecChart MUST fail closed when settled
+  const remoteUrlEval = evaluateSurface(
+    {
+      kind: 'phytory-ui',
+      code: 'c = SpecChart({ mark: "bar", data: { url: "https://cdn.example/leak.json" }, encoding: { x: { field: "a" }, y: { field: "b" } } })\nroot = Stack([c])',
+      isStreaming: false,
+    },
+    DEFAULT_EXPLORATION_CATALOG,
+  );
+  assert.equal(remoteUrlEval.status, 'failed');
+});
+
+test('Viewport3D, single-active-WebGL budget guard, MediaCompare accessible split-slider, and provenance anti-spoofing enforce strict workspace confinement', async () => {
+  const gsModule = await import('./generative-surface/index.ts');
+  const { createWebglViewportBudget } = gsModule as typeof gsModule & {
+    createWebglViewportBudget: (maxActive?: number) => {
+      acquire: (id: string, onEvict: () => void) => boolean;
+      release: (id: string) => void;
+      isActive: (id: string) => boolean;
+      activeIds: () => string[];
+    };
+  };
+  assert.equal(typeof createWebglViewportBudget, 'function');
+
+  // 1. Verify single-active-WebGL budget guard evicts prior viewport on second acquire
+  const budget = createWebglViewportBudget(1);
+  const evicted: string[] = [];
+  assert.equal(budget.acquire('vp-1', () => evicted.push('vp-1')), true);
+  assert.deepEqual(budget.activeIds(), ['vp-1']);
+  assert.equal(budget.acquire('vp-2', () => evicted.push('vp-2')), true);
+  assert.deepEqual(evicted, ['vp-1']);
+  assert.equal(budget.isActive('vp-1'), false);
+  assert.equal(budget.isActive('vp-2'), true);
+  budget.release('vp-2');
+  assert.deepEqual(budget.activeIds(), []);
+
+  // 2. Render Viewport3D + MediaCompare with confined /workspace-assets/<workspaceId>/... URLs
+  const code = [
+    'mesh = Viewport3D("models/vascular scaffold.glb", "三维血管支架网格", { cameraPreset: "iso", caption: "离线 Three.js 网格检视" })',
+    'cmp = MediaCompare("figures/day0.png", "figures/day7.webp", "Day 0 基线", "Day 7 处理后", "组织切片前后对比", "split")',
+    'root = Stack([mesh, cmp])',
+  ].join('\n');
+
+  const html = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code, isStreaming: false },
+      locale: 'zh',
+      workspaceId: 'ws-alpha',
+      containerSurface: 'canvas-card',
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+
+  assert.match(html, /data-generative-surface="ready"/);
+  assert.match(html, /data-gen-block="Viewport3D"/);
+  assert.match(html, /data-viewport3d-state="poster"/);
+  assert.match(html, /data-viewport3d-format="glb"/);
+  assert.match(
+    html,
+    /data-viewport3d-asset-url="\/workspace-assets\/ws-alpha\/models\/vascular%20scaffold\.glb"/,
+  );
+  assert.match(html, /data-viewport3d-activate=""/);
+
+  assert.match(html, /data-gen-block="MediaCompare"/);
+  assert.match(html, /data-mediacompare-mode="split"/);
+  assert.match(html, /\/workspace-assets\/ws-alpha\/figures\/day0\.png/);
+  assert.match(html, /\/workspace-assets\/ws-alpha\/figures\/day7\.webp/);
+  // Modern web guidance: labeled <input type="range"> for split slider
+  assert.match(html, /<label[^>]+for="([^"]+)"[^>]*>[\s\S]*?<input[^>]+id="\1"[^>]+type="range"/);
+
+  // Unbound workspaceId renders clean non-blocking status fallback instead of broken URLs
+  const unboundHtml = renderToStaticMarkup(
+    React.createElement(GenerativeSurface, {
+      source: { kind: 'phytory-ui', code, isStreaming: false },
+      locale: 'zh',
+      workspaceId: null,
+      fallback: (errs) => React.createElement('div', { 'data-fallback': '' }, errs.join(';')),
+    }),
+  );
+  assert.match(unboundHtml, /data-viewport3d-status="unbound"/);
+  assert.match(unboundHtml, /data-mediacompare-status="unbound"/);
+  assert.doesNotMatch(unboundHtml, /\/workspace-assets\//);
+
+  // 3. Path traversal, external URLs, and SVG in MediaCompare / Viewport3D fail closed
+  for (const badCode of [
+    'v = Viewport3D("../secret.glb")\nroot = Stack([v])',
+    'v = Viewport3D("https://evil.example/mesh.glb")\nroot = Stack([v])',
+    'v = Viewport3D(".phytory/human-notes.glb")\nroot = Stack([v])',
+    'm = MediaCompare("figures/ok.png", "../escape.png")\nroot = Stack([m])',
+    'm = MediaCompare("figures/xss.svg", "figures/ok.png")\nroot = Stack([m])',
+    'm = MediaCompare("https://cdn.example/a.png", "figures/ok.png")\nroot = Stack([m])',
+  ]) {
+    const res = evaluateSurface(
+      { kind: 'phytory-ui', code: badCode, isStreaming: false },
+      DEFAULT_EXPLORATION_CATALOG,
+    );
+    assert.equal(res.status, 'failed', `expected fail-closed for: ${badCode}`);
+  }
+
+  // 4. Provenance anti-spoofing guard (ADR-0032 Clause 6 / ADR-0034 Clause 3)
+  for (const spoofCode of [
+    'p = ToolReadReceipt("verified")\nroot = Stack([p])',
+    'p = ScientificPrediction("claim", "0.99")\nroot = Stack([p])',
+    'p = DeliveryBrief("S-grade")\nroot = Stack([p])',
+  ]) {
+    const res = evaluateSurface(
+      { kind: 'phytory-ui', code: spoofCode, isStreaming: false },
+      DEFAULT_EXPLORATION_CATALOG,
+    );
+    assert.equal(res.status, 'failed', `expected provenance lock rejection for: ${spoofCode}`);
+  }
+
+  // 5. CSS rules check: separate WebKit and Moz slider pseudo-selectors + theme series tokens
+  const css = await readFile(new URL('../styles/workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.wb-gen-media-slider::-webkit-slider-thumb\s*\{/);
+  assert.match(css, /\.wb-gen-media-slider::-moz-range-thumb\s*\{/);
+  assert.doesNotMatch(
+    css,
+    /::-webkit-slider-[^,{]+,\s*[^{]*::-moz-range-/,
+    'WebKit and Firefox range slider pseudo-selectors must never be combined in a comma list',
+  );
+});
+
+test('Slice 5 (#249): phytory-ui viewId fences, ReportStageCard Undo/Save controls, and Composed View Canvas/Drawer/Fullscreen parity preserve workspaceId confinement', async () => {
+  const { SafeMarkdownView, hasPhytoryUiFence } = await import('../canvas/materials/SafeMarkdownView.tsx');
+  const { CompactCitationResponse } = await import('../canvas/InlineCitationText.tsx');
+  const { ReportStageCard } = await import('../session/ReportStageCard.tsx');
+  const { ReportFocusedView } = await import('../session/ReportFocusedView.tsx');
+  const { ComposedSurface } = await import('../canvas/CanvasComposedViewCard.tsx');
+  const { sendReportCardToCanvas } = await import('./session-canvas-handoff.ts');
+  const { useWorkbench } = await import('../store.ts');
+  const { normalizeReportStageCard } = await import('../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs');
+
+  // 1. Fence with viewId=... and title="..." is recognized across SafeMarkdownView & CompactCitationResponse
+  const mdWithViewId = [
+    '探索对比如下：',
+    '```phytory-ui viewId=cohort-overview title="队列对比视图" span=wide',
+    'cmp = MediaCompare("figures/pre.png", "figures/post.png", "处理前", "处理后", "切片对比")',
+    'mesh = Viewport3D("models/organoid.glb", "类器官网格")',
+    'root = Stack([cmp, mesh])',
+    '```',
+  ].join('\n');
+
+  assert.equal(hasPhytoryUiFence(mdWithViewId), true);
+
+  let pinnedMeta: Record<string, unknown> | null = null;
+  const fenceHtml = await renderWithLiveStores(
+    React.createElement(SafeMarkdownView, {
+      text: mdWithViewId,
+      generativeUi: {
+        mode: 'interactive',
+        isStreaming: false,
+        readOnly: false,
+        workspaceId: 'ws-fence-1',
+        onPinToStage: (payload) => {
+          pinnedMeta = payload as unknown as Record<string, unknown>;
+        },
+      } as Parameters<typeof SafeMarkdownView>[0]['generativeUi'],
+    }),
+  );
+  assert.match(fenceHtml, /data-phytory-ui-view-id="cohort-overview"/);
+  assert.match(fenceHtml, /\/workspace-assets\/ws-fence-1\/figures\/pre\.png/);
+  assert.match(fenceHtml, /\/workspace-assets\/ws-fence-1\/models\/organoid\.glb/);
+  assert.equal(pinnedMeta, null);
+
+  const compactHtml = renderToStaticMarkup(
+    React.createElement(CompactCitationResponse, {
+      markdown: mdWithViewId,
+      context: {},
+      locale: 'zh',
+    }),
+  );
+  assert.doesNotMatch(compactHtml, /MediaCompare\(/);
+
+  // 2. ReportStageCard and ReportFocusedView render version pill, Undo/Redo, and Save to Workspace Views
+  const stageCard = normalizeReportStageCard({
+    id: 'cohort-overview',
+    viewId: 'cohort-overview',
+    title: '队列对比视图 v2',
+    kind: 'artifact',
+    source: 'session_artifact',
+    status: 'ready',
+    span: 'wide',
+    blocks: [
+      {
+        id: 'gen-1',
+        kind: 'generative_layout',
+        title: '队列对比视图 v2',
+        payload: {
+          code: [
+            'cmp = MediaCompare("figures/pre.png", "figures/post.png", "处理前", "处理后")',
+            'mesh = Viewport3D("models/organoid.glb", "类器官网格")',
+            'root = Stack([cmp, mesh])',
+          ].join('\n'),
+        },
+      },
+    ],
+  });
+  assert.ok(stageCard);
+
+  const cardProps = {
+    card: stageCard,
+    pinned: true,
+    cited: false,
+    workspaceId: 'ws-stage-9',
+    locale: 'zh' as const,
+    viewVersionMeta: {
+      viewId: 'cohort-overview',
+      versionNumber: 2,
+      totalVersions: 3,
+      canUndo: true,
+      canRedo: true,
+      isSaved: false,
+      hasSavedBefore: true,
+      saving: false,
+      saveError: null,
+    },
+    onUndoViewRevision: () => {},
+    onRedoViewRevision: () => {},
+    onSaveToWorkspaceViews: () => {},
+    onFocus: () => {},
+    onCite: () => {},
+    onTogglePin: () => {},
+    onRefresh: () => {},
+    onSendToCanvas: () => {},
+  };
+
+  const stageCardHtml = await renderWithLiveStores(
+    React.createElement(ReportStageCard, cardProps as unknown as Parameters<typeof ReportStageCard>[0]),
+  );
+  assert.match(stageCardHtml, /data-report-view-version="2\/3"/);
+  assert.match(stageCardHtml, /data-report-view-undo="cohort-overview"/);
+  assert.match(stageCardHtml, /回退上一版/);
+  assert.match(stageCardHtml, /data-report-view-redo="cohort-overview"/);
+  assert.match(stageCardHtml, /data-report-save-view="cohort-overview"/);
+  assert.match(stageCardHtml, /\/workspace-assets\/ws-stage-9\/figures\/pre\.png/);
+
+  const focusedHtml = await renderWithLiveStores(
+    React.createElement(ReportFocusedView, {
+      card: stageCard,
+      pinned: true,
+      cited: false,
+      activeFilters: {},
+      updatedByAgent: false,
+      selectedRows: [],
+      workspaceId: 'ws-stage-9',
+      locale: 'zh',
+      viewVersionMeta: cardProps.viewVersionMeta,
+      onUndoViewRevision: () => {},
+      onRedoViewRevision: () => {},
+      onSaveToWorkspaceViews: () => {},
+      onBack: () => {},
+      onTogglePin: () => {},
+      onCite: () => {},
+      onSendToCanvas: () => {},
+      onRefresh: () => {},
+      onApplyFilters: () => {},
+      onToggleRow: () => {},
+      onClearRows: () => {},
+    } as unknown as Parameters<typeof ReportFocusedView>[0]),
+  );
+  assert.match(focusedHtml, /data-report-view-version="2\/3"/);
+  assert.match(focusedHtml, /data-report-view-undo="cohort-overview"/);
+  assert.match(focusedHtml, /data-report-save-view="cohort-overview"/);
+
+  // 3. Send to Canvas creates a Composed View Node that renders Workspace assets across Canvas card, Drawer, and Fullscreen
+  const prevState = useWorkbench.getState();
+  try {
+    useWorkbench.setState({
+      source: 'project',
+      projectId: 'proj-parity',
+      switchingProject: false,
+      readOnly: false,
+      recordPresentation: false,
+      phytoryWorkspaceId: null,
+      sessionModeWorkspaceId: null,
+      nodes: [],
+      edges: [],
+    });
+    const { savedCanvasView } = await import('./canvas-composed-view.ts');
+    const sent = sendReportCardToCanvas(stageCard, { workspaceId: 'ws-stage-9' });
+    assert.equal(sent.ok, true);
+    const composedNode = useWorkbench.getState().nodes.find((n) => n.id === sent.nodeId);
+    assert.ok(composedNode);
+    const savedView = savedCanvasView(composedNode.data.canvasResearchView);
+    assert.ok(savedView);
+    const latestReceipt = savedView.declarations.at(-1)!;
+
+    for (const surface of ['canvas-card', 'drawer', 'fullscreen'] as const) {
+      const composedHtml = await renderWithLiveStores(
+        React.createElement(ComposedSurface, {
+          nodeId: composedNode.id,
+          view: savedView,
+          receipt: latestReceipt,
+          canMutate: true,
+          containerSurface: surface,
+        } as unknown as Parameters<typeof ComposedSurface>[0]),
+      );
+      assert.match(
+        composedHtml,
+        /\/workspace-assets\/ws-stage-9\/figures\/pre\.png/,
+        `ComposedSurface (${surface}) must resolve workspaceId from handoffProvenance`,
+      );
+      assert.match(
+        composedHtml,
+        /data-viewport3d-asset-url="\/workspace-assets\/ws-stage-9\/models\/organoid\.glb"/,
+        `ComposedSurface (${surface}) must render Viewport3D confined asset URL`,
+      );
+    }
+  } finally {
+    useWorkbench.setState({
+      source: prevState.source,
+      projectId: prevState.projectId,
+      switchingProject: prevState.switchingProject,
+      readOnly: prevState.readOnly,
+      recordPresentation: prevState.recordPresentation,
+      phytoryWorkspaceId: prevState.phytoryWorkspaceId,
+      sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
+      nodes: prevState.nodes,
+      edges: prevState.edges,
+    });
+  }
 });

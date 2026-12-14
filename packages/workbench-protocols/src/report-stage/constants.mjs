@@ -107,6 +107,7 @@ export const MAX_STAGE_VIEWS = 32;
 
 export const REPORT_ID_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/i;
 export const REPORT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const VIEW_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 export const FILTER_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
 
 export const COMPAT_SCHEMA_VERSION_SET = new Set(WORKSPACE_REPORT_STAGE_COMPAT_SCHEMA_VERSIONS);
