@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createSessionStageStore } from './session-stage-store.ts';
 import {
   createHttpWorkspaceReportsTransport,
-  createMemoryWorkspaceReportsTransport,
 } from './workspace-reports-client.ts';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -511,40 +514,145 @@ test('createHttpWorkspaceReportsTransport fetchDataSlice and saveView normalize 
   assert.equal(savedView.relativePath, '.phytory/views/cohort-overview.json');
   assert.equal(seenCalls.length, 3);
 
-  // Memory transport saveView enforces validateWorkspaceSavedView for HTTP parity
-  let customSaveCalls = 0;
-  const memTransport = createMemoryWorkspaceReportsTransport({
-    saveView: (req) => {
-      customSaveCalls += 1;
-      return {
-        ok: true,
-        status: 201,
-        viewId: req.viewId,
-        relativePath: `.phytory/views/${req.viewId}.json`,
-      };
-    },
-  });
-  const memBad = await memTransport.saveView!({
-    workspaceId: 'ws-1',
-    viewId: 'cohort-overview',
-    view: { title: 'Missing Content', unknownField: true },
-    confirmed: true,
-  });
-  assert.equal(memBad.ok, false);
-  assert.equal(memBad.status, 400);
-  assert.equal(customSaveCalls, 0);
+  // Real host handler parity over mkdtemp workspace (replacing retired createMemoryWorkspaceReportsTransport)
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-reports-client-host-'));
+  try {
+    const wsDir = join(rootDir, 'ws-1');
+    const artifactDir = join(wsDir, '.phytory', 'artifacts', 'vortex-sim');
+    await mkdir(artifactDir, { recursive: true });
+    await writeFile(
+      join(artifactDir, 'index.html'),
+      '<!doctype html><html><head><title>二维涡量场微应用</title></head><body><canvas id="c"></canvas></body></html>',
+      'utf8',
+    );
+    await writeFile(join(artifactDir, 'app.js'), 'const RE = 1200;\n', 'utf8');
 
-  const memRouteAOk = await memTransport.saveView!({
-    workspaceId: 'ws-1',
-    viewId: 'cohort-overview',
-    view: {
-      schema_version: 'phytory-workspace-view/1',
-      title: 'Cohort Overview',
-      blocks: [{ id: 's1', kind: 'summary', markdown: 'ok' }],
-      updatedAt: '2026-12-14T22:00:00.000Z',
-    },
-    confirmed: true,
-  });
-  assert.equal(memRouteAOk.ok, true);
-  assert.equal(customSaveCalls, 1);
+    const reportsMod = (await import(new URL('../../dsh/workspace-reports.mjs', import.meta.url).href)) as {
+      createWorkspaceReportsHandler: (ctx: unknown, config?: Record<string, unknown>) => (req: unknown, res: unknown) => Promise<void>;
+    };
+    const genMod = (await import(new URL('../../dsh/generative-artifacts.mjs', import.meta.url).href)) as {
+      createGenerativeArtifactsService: (ctx: unknown, config?: Record<string, unknown>) => { dispose: () => Promise<void> };
+      createGenerativeArtifactsHandler: (ctx: unknown, config?: Record<string, unknown>, svc?: unknown) => (req: unknown, res: unknown) => Promise<void>;
+    };
+    const ctx = {
+      workspaceRegistry: {
+        get: (id: string) => (id === 'ws-1' ? { id, path: wsDir } : undefined),
+      },
+    };
+    const artifactService = genMod.createGenerativeArtifactsService(ctx, { stateDir: join(rootDir, 'state') });
+    const reportsHandler = reportsMod.createWorkspaceReportsHandler(ctx, {
+      generativeArtifactsService: artifactService,
+    });
+    const artifactsHandler = genMod.createGenerativeArtifactsHandler(
+      ctx,
+      { stateDir: join(rootDir, 'state') },
+      artifactService,
+    );
+
+    const realHostTransport = createHttpWorkspaceReportsTransport({
+      fetchImpl: async (input, init) => {
+        const parsed = new URL(String(input), 'http://127.0.0.1:3080');
+        const method = (init?.method ?? 'GET').toUpperCase();
+        const rawBody = typeof init?.body === 'string' ? init.body : null;
+        const req = Readable.from(rawBody === null ? [] : [rawBody]) as Readable & {
+          method: string;
+          url: string;
+          headers: Record<string, string>;
+        };
+        req.method = method;
+        req.url = `${parsed.pathname}${parsed.search}`;
+        req.headers = {
+          host: '127.0.0.1:3080',
+          ...(method !== 'GET' ? { origin: 'http://127.0.0.1:3080', 'content-type': 'application/json' } : {}),
+        };
+        const chunks: Buffer[] = [];
+        let status = 200;
+        let headers: Record<string, string> = {};
+        const res = {
+          writeHead(s: number, h: Record<string, string> = {}) {
+            status = s;
+            headers = h;
+          },
+          end(chunk?: string | Buffer) {
+            if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          },
+        };
+        const targetHandler = parsed.pathname.includes('/generative-artifacts/')
+          ? artifactsHandler
+          : reportsHandler;
+        await targetHandler(req, res);
+        return new Response(Buffer.concat(chunks).toString('utf8'), { status, headers });
+      },
+    });
+
+    const hostBad = await realHostTransport.saveView!({
+      workspaceId: 'ws-1',
+      viewId: 'cohort-overview',
+      view: { title: 'Missing Content', unknownField: true },
+      confirmed: true,
+    });
+    assert.equal(hostBad.ok, false);
+    assert.equal(hostBad.status, 400);
+
+    const hostReserved = await realHostTransport.saveView!({
+      workspaceId: 'ws-1',
+      viewId: 'stage',
+      view: { kind: 'generative_artifact', artifactId: 'vortex-sim', title: 'Reserved' },
+      confirmed: true,
+    });
+    assert.equal(hostReserved.ok, false);
+    assert.equal(hostReserved.status, 400);
+
+    const hostRouteAOk = await realHostTransport.saveView!({
+      workspaceId: 'ws-1',
+      viewId: 'cohort-overview',
+      view: {
+        schema_version: 'phytory-workspace-view/1',
+        title: 'Cohort Overview',
+        blocks: [{ id: 's1', kind: 'summary', markdown: 'ok' }],
+        updatedAt: '2026-12-14T22:00:00.000Z',
+      },
+      confirmed: true,
+    });
+    assert.equal(hostRouteAOk.ok, true);
+    assert.equal(hostRouteAOk.status, 201);
+
+    // Inspect, edit, rollback, and save micro-app view via unified stage transport
+    const inspectedV1 = await realHostTransport.inspectArtifact!({
+      workspaceId: 'ws-1',
+      artifactId: 'vortex-sim',
+    });
+    assert.equal(inspectedV1.ok, true);
+    if (inspectedV1.ok) assert.equal(inspectedV1.artifact.revision, 1);
+
+    await writeFile(join(artifactDir, 'app.js'), 'const RE = 4800;\n', 'utf8');
+    const listed = await realHostTransport.listArtifacts!({ workspaceId: 'ws-1' });
+    assert.equal(listed.ok, true);
+    if (listed.ok) assert.equal(listed.artifacts[0]?.revision, 2);
+
+    const rolled = await realHostTransport.rollbackArtifact!({
+      workspaceId: 'ws-1',
+      artifactId: 'vortex-sim',
+      targetRevision: 1,
+    });
+    assert.equal(rolled.ok, true);
+    if (rolled.ok) assert.equal(rolled.restoredFromRevision, 1);
+
+    const hostRouteBOk = await realHostTransport.saveView!({
+      workspaceId: 'ws-1',
+      viewId: 'vortex-sim-saved',
+      view: {
+        kind: 'generative_artifact',
+        artifactId: 'vortex-sim',
+        title: '已保存涡量场微应用',
+      },
+      confirmed: true,
+    });
+    assert.equal(hostRouteBOk.ok, true);
+    assert.equal(hostRouteBOk.relativePath, '.phytory/views/vortex-sim-saved.json');
+
+    await artifactService.dispose();
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
 });

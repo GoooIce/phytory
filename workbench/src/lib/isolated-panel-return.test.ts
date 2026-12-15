@@ -22,7 +22,7 @@ import {
   createSessionStageStore,
 } from './session-stage-store.ts';
 import {
-  createMemoryWorkspaceReportsTransport,
+  createHttpWorkspaceReportsTransport,
   type WorkspaceReportQueryRequest,
 } from './workspace-reports-client.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
@@ -92,14 +92,25 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
   const wsId = 'ws-panel';
   const queriedRequests: WorkspaceReportQueryRequest[] = [];
   const stageStore = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchQuery: (request) => {
-        queriedRequests.push(request);
-        return {
-          ok: true,
-          fingerprint: 'fp-panel-1',
-          card: SUBSCRIBED_CARD,
-        };
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (url.includes('/query')) {
+          const request = JSON.parse(String(init?.body ?? '{}')) as WorkspaceReportQueryRequest;
+          queriedRequests.push(request);
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              fingerprint: 'fp-panel-1',
+              card: SUBSCRIBED_CARD,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, cards: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
       },
     }),
   );
@@ -255,7 +266,7 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
 
 test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mismatch, write/autoSend flags, HTML/JS, prototype pollution, and oversize payloads', () => {
   const wsId = 'ws-panel-reject';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   stageStore.getState().seedCards(wsId, [PANEL_CARD]);
   stageStore.getState().seedStageState(wsId, {
     loadedOnce: true,
@@ -427,7 +438,7 @@ test('IsolatedDomainPanel fails closed on phytory:send-prompt, source/origin mis
 
 test('IsolatedDomainPanel fails closed on undeclared sharedFilters when workspace declares none (Finding 4)', () => {
   const wsId = 'ws-zero-shared-filters';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   stageStore.getState().seedCards(wsId, [PANEL_CARD]);
   stageStore.getState().seedStageState(wsId, {
     loadedOnce: true,
@@ -553,7 +564,7 @@ test('IsolatedDomainPanel bridge preserves ready state and pinned opaque origin 
 
   try {
     const wsId = 'ws-bridge-pin';
-    const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+    const stageStore = createSessionStageStore();
     stageStore.getState().seedCards(wsId, [PANEL_CARD]);
     stageStore.getState().seedStageState(wsId, {
       loadedOnce: true,
@@ -699,7 +710,7 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
   });
 
   const wsId = 'ws-present';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const coordinator = createWorkbenchPanelCoordinator({
     stageStore,
     presentationStore: createPresentationModeStore(),
@@ -818,7 +829,7 @@ test('Session stage store presentation mode auto-focuses primary isolated panel,
 
 test('IsolatedDomainPanel handles phytory:stage-export-image with host download helper and posts phytory:export-image-result back to iframe', () => {
   const wsId = 'ws-export-img';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   stageStore.getState().seedCards(wsId, [PANEL_CARD]);
   stageStore.getState().seedStageState(wsId, { loadedOnce: true });
 
@@ -964,7 +975,7 @@ test('IsolatedDomainPanel handles phytory:stage-export-image with host download 
 
 test('IsolatedDomainPanel silently ignores benign non-phytory extension broadcasts while keeping fail-closed rejection and notice deduplication (#F5)', () => {
   const wsId = 'ws-ext-broadcast';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const secondCard: ReportStageCard = {
     ...PANEL_CARD,
     id: 'mini-topology-2',

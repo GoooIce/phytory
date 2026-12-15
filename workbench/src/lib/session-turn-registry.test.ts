@@ -14,7 +14,7 @@ import {
   resetSessionComposerDrafts,
   setSessionComposerDraft,
 } from './session-draft-store.ts';
-import { createMemoryWorkspaceReportsTransport } from './workspace-reports-client.ts';
+import { createHttpWorkspaceReportsTransport } from './workspace-reports-client.ts';
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 10));
@@ -79,7 +79,7 @@ test('Q6=A & Q7=A: headless turn survives route unmount (Cmd+1), keeps approvals
       'sess-a': makeHostMeta('sess-a', '初始会话 A', '/tmp/w1'),
     },
   });
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   let route: 'session' | 'canvas' = 'session';
   const registry = createSessionTurnRegistry({
     host,
@@ -172,7 +172,7 @@ test('Q6=A & Q7=A: session A -> session B switch isolates stream/approvals/error
       return { accepted: true };
     },
   });
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const registry = createSessionTurnRegistry({
     host,
     stageStore,
@@ -283,32 +283,46 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
   const queryCalls: Array<{ workspaceId: string | null; reportId: string; filters: Record<string, unknown> }> = [];
   const stageLoads: Array<string | null> = [];
 
-  const transport = createMemoryWorkspaceReportsTransport({
-    fetchList: async (workspaceId) => {
-      stageLoads.push(workspaceId);
-      return {
-        cards: workspaceId === 'ws-1'
-          ? [makePresetCard('rpt-metrics', '批次吞吐指标')]
-          : [makePresetCard('rpt-w2', 'W2 独立报表')],
+  const transport = createHttpWorkspaceReportsTransport({
+    fetchImpl: async (input, init) => {
+      const parsed = new URL(String(input), 'http://127.0.0.1:3080');
+      if (parsed.pathname.endsWith('/list')) {
+        const workspaceId = parsed.searchParams.get('workspaceId');
+        stageLoads.push(workspaceId);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            cards: workspaceId === 'ws-1'
+              ? [makePresetCard('rpt-metrics', '批次吞吐指标')]
+              : [makePresetCard('rpt-w2', 'W2 独立报表')],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const request = JSON.parse(String(init?.body ?? '{}')) as {
+        workspaceId?: string | null;
+        reportId: string;
+        filters?: Record<string, unknown>;
       };
-    },
-    fetchQuery: async (request) => {
       queryCalls.push({
         workspaceId: request.workspaceId ?? null,
         reportId: request.reportId,
         filters: { ...(request.filters ?? {}) },
       });
-      return {
-        ok: true,
-        card: {
-          ...makePresetCard(request.reportId, '批次吞吐指标'),
-          status: 'ready',
-          stale: false,
-          activeFilters: request.filters ?? {},
-          blocks: [{ id: 'b-fresh', kind: 'summary', markdown: `刷新完成 window=${String(request.filters?.window)}` }],
-        },
-        cached: false,
-      };
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          card: {
+            ...makePresetCard(request.reportId, '批次吞吐指标'),
+            status: 'ready',
+            stale: false,
+            activeFilters: request.filters ?? {},
+            blocks: [{ id: 'b-fresh', kind: 'summary', markdown: `刷新完成 window=${String(request.filters?.window)}` }],
+          },
+          cached: false,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
     },
   });
 
@@ -460,7 +474,7 @@ test('Q9=A: background W1 Stage Actions update W1 immediately with 0 queries whi
 });
 
 test('Q9=A: refreshSessionLog routes Stage Action replay to session originWorkspaceId and refuses foreign-cwd misattribution', async () => {
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   stageStore.getState().seedCards('ws-1', [makePresetCard('rpt-w1', 'W1 指标')]);
   stageStore.getState().seedCards('ws-2', [makePresetCard('rpt-w2', 'W2 指标')]);
 
@@ -519,7 +533,7 @@ test('Q9=A: refreshSessionLog routes Stage Action replay to session originWorksp
 
 test('Q6=A & Q10=A: __new__ migrates atomically to real sessionId, persists pending title, and never hijacks switched selection', async () => {
   const host = createInMemoryHostTurnPort();
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   let selectedSessionId: string | null = null;
   const selectEvents: Array<string | null> = [];
 
@@ -684,7 +698,7 @@ test('Q6=A early cancelTurn race: cancelling during async createSession prevents
       return 'sess-fresh-2';
     },
   });
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const selectedIds: Array<string | null> = [];
   let activeSelected: string | null = null;
 

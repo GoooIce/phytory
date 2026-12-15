@@ -24,11 +24,6 @@ import {
   validateWorkspaceDataBinding,
 } from '../../packages/workbench-protocols/src/phytory-ui-contract.mjs'
 import {
-  GENERATIVE_ARTIFACT_EXTENSION_TYPE,
-  GENERATIVE_ARTIFACT_REVISIONS_DIRNAME,
-  buildGenerativeArtifactEntryUrl,
-} from '../../packages/workbench-protocols/src/generative-artifact-contract.mjs'
-import {
   DEFAULT_REPORT_QUERY_ROWS,
   DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
   MAX_REPORT_QUERY_ROWS,
@@ -48,9 +43,7 @@ import {
   validateSharedFiltersMap,
   validateStageViewDef,
   validateVariableDictionary,
-  validateViewSlug,
   validateWorkspaceLocalReportPreset,
-  validateWorkspaceSavedView,
   validateWorkspaceStageConfig,
 } from '../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs'
 import {
@@ -76,6 +69,12 @@ import {
   queryLocalDataFile,
   resolveStrictWorkspaceFile,
 } from './readonly-data-engine.mjs'
+import {
+  RESERVED_REPORT_SLUGS,
+  hydrateSavedViewStageCard,
+  loadWorkspaceSavedViews,
+  persistWorkspaceSavedView,
+} from './workspace-views-persistence.mjs'
 
 const MAX_QUERY_BODY_BYTES = 64 * 1024
 const MAX_SAVE_BODY_BYTES = 128 * 1024
@@ -93,11 +92,6 @@ const RESERVED_REPORT_CONFIG_FILES = new Set([
   'stage.json',
   'analysis-index.json',
   'variable-dictionary.json',
-])
-const RESERVED_REPORT_SLUGS = new Set([
-  'stage',
-  'analysis-index',
-  'variable-dictionary',
 ])
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000
 const MAX_CACHE_ENTRIES = 128
@@ -197,75 +191,6 @@ async function loadWorkspaceLocalPresets(workspacePath) {
   }
 
   return { presets, warnings }
-}
-
-/**
- * Load and validate workspace `.phytory/views/*.json` saved generative exploration views
- * alongside `.phytory/reports/*.json` strictly read-only.
- */
-async function loadWorkspaceSavedViews(workspacePath) {
-  const views = []
-  const warnings = []
-  const wsReal = await realpath(workspacePath).catch(() => null)
-  if (!wsReal) return { views, warnings }
-
-  const phytoryDir = join(wsReal, '.phytory')
-  const phytoryLst = await lstat(phytoryDir).catch(() => null)
-  if (!phytoryLst || phytoryLst.isSymbolicLink() || !phytoryLst.isDirectory()) {
-    return { views, warnings }
-  }
-
-  const viewsDir = join(phytoryDir, 'views')
-  const viewsLst = await lstat(viewsDir).catch(() => null)
-  if (!viewsLst || viewsLst.isSymbolicLink() || !viewsLst.isDirectory()) {
-    return { views, warnings }
-  }
-
-  const entries = await readdir(viewsDir, { withFileTypes: true }).catch(() => [])
-  const jsonFiles = entries
-    .filter((e) => e.isFile() && !e.isSymbolicLink() && e.name.endsWith('.json'))
-    .map((e) => e.name)
-    .sort()
-    .slice(0, MAX_LOCAL_PRESETS)
-
-  const seenIds = new Set()
-  for (const fileName of jsonFiles) {
-    const absPath = join(viewsDir, fileName)
-    const relPath = `.phytory/views/${fileName}`
-    const st = await lstat(absPath).catch(() => null)
-    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > MAX_PRESET_FILE_BYTES) {
-      warnings.push(`跳过无效或过大的工作区视图配置：${relPath}`)
-      continue
-    }
-    let parsed
-    try {
-      parsed = JSON.parse(await readFile(absPath, 'utf8'))
-    } catch {
-      warnings.push(`工作区视图 JSON 解析失败：${relPath}`)
-      continue
-    }
-    const slugFallback = fileName.slice(0, -'.json'.length)
-    const candidate = isPlainObject(parsed) && !parsed.viewId && !parsed.id
-      ? { ...parsed, viewId: slugFallback }
-      : parsed
-    const check = validateWorkspaceSavedView(candidate)
-    if (!check.ok) {
-      warnings.push(`工作区视图未通过校验（${relPath}）：${check.error}`)
-      continue
-    }
-    if (seenIds.has(check.view.viewId)) {
-      warnings.push(`重复的工作区视图 ID（${relPath}）：${check.view.viewId}`)
-      continue
-    }
-    seenIds.add(check.view.viewId)
-    views.push({
-      ...check.view,
-      viewPath: relPath,
-      fingerprint: `${Math.trunc(st.mtimeMs)}:${st.size}`,
-    })
-  }
-
-  return { views, warnings }
 }
 
 const STRICT_NUMERIC_LITERAL_RE = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/
@@ -1503,7 +1428,10 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
 
       const { presets: localPresets, warnings: localWarnings } = await loadWorkspaceLocalPresets(workspace.path)
       warnings.push(...localWarnings)
-      const { views: savedViews, warnings: savedViewWarnings } = await loadWorkspaceSavedViews(workspace.path)
+      const { views: savedViews, warnings: savedViewWarnings } = await loadWorkspaceSavedViews(workspace.path, {
+        maxViews: MAX_LOCAL_PRESETS,
+        maxFileBytes: MAX_PRESET_FILE_BYTES,
+      })
       warnings.push(...savedViewWarnings)
       const seenCardIds = new Set()
       let loadedPresetCardCount = 0
@@ -1572,144 +1500,10 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
           continue
         }
 
-        if (savedView.kind === 'generative_artifact' && savedView.artifactId) {
-          const entry = savedView.entry || 'index.html'
-          let status = 'ready'
-          let statusReason
-          let diskRevision = null
-
-          const artifactsDir = join(workspace.path, '.phytory', 'artifacts')
-          const artifactDir = join(artifactsDir, savedView.artifactId)
-          const entryAbs = join(artifactDir, ...entry.split('/'))
-          const artifactsSt = await lstat(artifactsDir).catch(() => null)
-          const artifactDirSt = await lstat(artifactDir).catch(() => null)
-          const entrySt = await lstat(entryAbs).catch(() => null)
-          if (
-            !artifactsSt
-            || artifactsSt.isSymbolicLink()
-            || !artifactsSt.isDirectory()
-            || !artifactDirSt
-            || artifactDirSt.isSymbolicLink()
-            || !artifactDirSt.isDirectory()
-            || !entrySt
-            || entrySt.isSymbolicLink()
-            || !entrySt.isFile()
-          ) {
-            status = 'unavailable'
-            statusReason = `微应用入口文件不可用：${savedView.artifactPath || `.phytory/artifacts/${savedView.artifactId}/${entry}`}`
-          } else {
-            const manifestPath = join(artifactDir, GENERATIVE_ARTIFACT_REVISIONS_DIRNAME, 'manifest.json')
-            const manifestSt = await lstat(manifestPath).catch(() => null)
-            if (manifestSt && !manifestSt.isSymbolicLink() && manifestSt.isFile()) {
-              try {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-                if (typeof manifest?.currentRevision === 'number' && Number.isInteger(manifest.currentRevision) && manifest.currentRevision >= 1) {
-                  diskRevision = manifest.currentRevision
-                }
-              } catch {
-                /* ignore malformed manifest on read-only list */
-              }
-            }
-          }
-
-          const revision = diskRevision ?? savedView.savedRevision ?? 1
-          const entryUrl = buildGenerativeArtifactEntryUrl({
-            scopeId: workspaceId,
-            artifactId: savedView.artifactId,
-            entry,
-            revision,
-          })
-          const summaryMarkdown = savedView.description
-            || savedView.subtitle
-            || `离线生成式微应用：\`${savedView.artifactId}/${entry}\``
-          const artifactPayload = {
-            schemaVersion: 'generative-artifact/1',
-            artifactId: savedView.artifactId,
-            scopeId: workspaceId,
-            viewId: savedView.viewId,
-            title: savedView.title,
-            ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
-            ...(savedView.description ? { description: savedView.description } : {}),
-            entry,
-            revision,
-            ...(entryUrl ? { entryUrl, panelUrl: entryUrl } : {}),
-            ...(savedView.savedHash ? { savedHash: savedView.savedHash } : {}),
-          }
-
-          const card = normalizeReportStageCard({
-            id: savedView.viewId,
-            viewId: savedView.viewId,
-            kind: 'artifact',
-            title: savedView.title,
-            ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
-            ...(savedView.description ? { description: savedView.description } : {}),
-            badge: savedView.badge || '生成式微应用',
-            source: 'workspace_view',
-            span: savedView.span || 'full',
-            ...(savedView.stageViewId ? { stageViewId: savedView.stageViewId } : {}),
-            status,
-            ...(statusReason ? { statusReason } : {}),
-            stale: false,
-            fingerprint: savedView.fingerprint || `generative-artifact:${workspaceId}:${savedView.artifactId}:rev-${revision}`,
-            ...(entryUrl ? { isolatedPanelUrl: entryUrl } : {}),
-            blocks: [
-              {
-                id: 'artifact-1',
-                kind: 'extension',
-                extensionType: GENERATIVE_ARTIFACT_EXTENSION_TYPE,
-                title: savedView.title,
-                markdown: summaryMarkdown,
-                payload: artifactPayload,
-              },
-            ],
-            provenance: {
-              ...(savedView.provenance ?? {}),
-              generativeArtifact: true,
-              artifactId: savedView.artifactId,
-              scopeId: workspaceId,
-              viewId: savedView.viewId,
-              viewPath: savedView.viewPath,
-              entry,
-              artifactPath: savedView.artifactPath || `.phytory/artifacts/${savedView.artifactId}/${entry}`,
-              revision,
-              ...(entryUrl ? { panelUrl: entryUrl, entryUrl } : {}),
-              ...(savedView.savedRevision !== undefined ? { savedRevision: savedView.savedRevision } : {}),
-              ...(savedView.savedHash ? { savedHash: savedView.savedHash } : {}),
-              ...(savedView.savedAt ? { savedAt: savedView.savedAt } : {}),
-            },
-          })
-          if (card) {
-            seenCardIds.add(card.id)
-            loadedPresetCardCount += 1
-            cards.push(card)
-          }
-          continue
-        }
-
-        const card = normalizeReportStageCard({
-          id: savedView.viewId,
-          viewId: savedView.viewId,
-          kind: 'preset',
-          title: savedView.title,
-          ...(savedView.subtitle ? { subtitle: savedView.subtitle } : {}),
-          ...(savedView.description ? { description: savedView.description } : {}),
-          badge: savedView.badge || '工作区探索视图',
-          source: 'workspace_view',
-          ...(savedView.span ? { span: savedView.span } : {}),
-          ...(savedView.stageViewId ? { stageViewId: savedView.stageViewId } : {}),
-          status: 'ready',
-          stale: false,
-          ...(savedView.fingerprint ? { fingerprint: savedView.fingerprint } : {}),
-          ...(savedView.blocks ? { blocks: savedView.blocks } : {}),
-          ...(savedView.chart ? { chart: savedView.chart } : {}),
-          ...(savedView.table ? { table: savedView.table } : {}),
-          ...(savedView.isolatedPanelUrl ? { isolatedPanelUrl: savedView.isolatedPanelUrl } : {}),
-          provenance: {
-            ...(savedView.provenance ?? {}),
-            viewId: savedView.viewId,
-            viewPath: savedView.viewPath,
-            ...(savedView.savedAt ? { savedAt: savedView.savedAt } : {}),
-          },
+        const card = await hydrateSavedViewStageCard({
+          savedView,
+          workspacePath: workspace.path,
+          workspaceId,
         })
         if (card) {
           seenCardIds.add(card.id)
@@ -2238,56 +2032,23 @@ export function createWorkspaceReportsHandler(ctx, config = {}) {
       },
     })
 
-    if (body.confirmed !== true) {
-      fail(400, 'explicit confirmation (confirmed: true) is required to save a workspace view')
-    }
-
-    const workspaceId = validateWorkspaceId(body.workspaceId, { message: 'invalid workspaceId' })
-    const workspace = resolveWorkspace(ctx, workspaceId, {
-      registryUnavailableMessage: 'workspace registry unavailable',
-      notFoundMessage: 'workspace not found',
+    const saved = await persistWorkspaceSavedView({
+      ctx,
+      workspaceId: body.workspaceId,
+      viewId: body.viewId,
+      slug: body.slug,
+      view: body.view,
+      confirmed: body.confirmed,
+      generativeArtifactsService: config.generativeArtifactsService ?? null,
+      invalidateReportCache,
+      nowFn,
     })
-
-    const rawSlug = body.viewId !== undefined ? body.viewId : body.slug
-    const slugCheck = validateViewSlug(rawSlug)
-    if (!slugCheck.ok) {
-      fail(400, slugCheck.error)
-    }
-    if (RESERVED_REPORT_SLUGS.has(slugCheck.slug.toLowerCase())) {
-      fail(400, `viewId "${slugCheck.slug}" is reserved for workspace stage configuration`)
-    }
-
-    if (!isPlainObject(body.view)) {
-      fail(400, 'view must be a JSON object')
-    }
-
-    const nowIso = new Date(nowFn()).toISOString()
-    const viewCandidate = {
-      ...body.view,
-      viewId: slugCheck.slug,
-      id: slugCheck.slug,
-      savedAt: body.view.savedAt ?? body.view.updatedAt ?? nowIso,
-    }
-    const viewCheck = validateWorkspaceSavedView(viewCandidate)
-    if (!viewCheck.ok) {
-      fail(400, viewCheck.error)
-    }
-
-    const toPersist = {
-      ...viewCheck.view,
-      savedAt: viewCheck.view.savedAt ?? nowIso,
-      readOnly: true,
-    }
-
-    const relativeParts = ['.phytory', 'views', `${slugCheck.slug}.json`]
-    await atomicWriteText(workspace.path, relativeParts, `${JSON.stringify(toPersist, null, 2)}\n`)
-    invalidateReportCache(workspaceId, viewCheck.view.viewId)
 
     return send(res, 201, {
       ok: true,
-      viewId: slugCheck.slug,
-      relativePath: relativeParts.join('/'),
-      view: viewCheck.view,
+      viewId: saved.viewId,
+      relativePath: saved.relativePath,
+      view: saved.view,
     })
   }
 

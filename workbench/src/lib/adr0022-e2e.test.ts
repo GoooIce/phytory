@@ -35,7 +35,6 @@ import {
 } from './session-stage-store.ts';
 import { readWorkbenchMode, subscribeWorkbenchMode } from './sidebar-bridge.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
-import { createMemoryWorkspaceReportsTransport } from './workspace-reports-client.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
 
@@ -476,7 +475,7 @@ test('ADR-0022 E2E (1): sandboxed isolated panel executes under opaque origin "n
   );
 
   const wsId = 'ws-smoke-e2e';
-  const stageStore = createSessionStageStore(createMemoryWorkspaceReportsTransport());
+  const stageStore = createSessionStageStore();
   const presentationStore = createPresentationModeStore();
   const coordinator = createWorkbenchPanelCoordinator({ stageStore, presentationStore });
   const smokeCard = makeSmokePanelCard();

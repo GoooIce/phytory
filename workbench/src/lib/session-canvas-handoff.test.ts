@@ -9,7 +9,7 @@ import {
 } from './session-canvas-handoff.ts';
 import { createSessionStageStore, useSessionStageStore } from './session-stage-store.ts';
 import { loadTsxHarness } from './test-tsx-ssr.ts';
-import { createMemoryWorkspaceReportsTransport } from './workspace-reports-client.ts';
+import { createHttpWorkspaceReportsTransport } from './workspace-reports-client.ts';
 import { useWorkbench, type WorkbenchState } from '../store.ts';
 
 const resolveDir = dirname(fileURLToPath(import.meta.url));
@@ -1004,28 +1004,33 @@ test('session-canvas-handoff supports injected workbenchStore and stageStore por
   const globalByWsBefore = useSessionStageStore.getState().byWorkspace;
 
   const injectedStageStore = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchList: () => ({
-        workspaceId: 'ws-injected',
-        stageViews: [{ id: 'v-main', title: '主视角', sharedFilters: [{ key: 'env', label: '环境', type: 'select', required: false, options: [{ value: 'prod', label: '生产' }] }], readOnly: true }],
-        defaultStageViewId: 'v-main',
-        sharedFilters: [{ key: 'env', label: '环境', type: 'select', required: false, options: [{ value: 'prod', label: '生产' }] }],
-        analysisIndexFingerprint: 'idx-injected-v1',
-        cards: [
-          {
-            id: 'rep-injected',
-            kind: 'preset',
-            title: '注入测试报表',
-            badge: '预设报表',
-            source: 'workspace_local',
-            stageViewId: 'v-main',
-            status: 'ready',
-            pinned: false,
-            stale: false,
-            provenance: { sessionId: 'sess-injected' },
-          },
-        ],
-      }),
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            workspaceId: 'ws-injected',
+            stageViews: [{ id: 'v-main', title: '主视角', sharedFilters: [{ key: 'env', label: '环境', type: 'select', required: false, options: [{ value: 'prod', label: '生产' }] }], readOnly: true }],
+            defaultStageViewId: 'v-main',
+            sharedFilters: [{ key: 'env', label: '环境', type: 'select', required: false, options: [{ value: 'prod', label: '生产' }] }],
+            analysisIndexFingerprint: 'idx-injected-v1',
+            cards: [
+              {
+                id: 'rep-injected',
+                kind: 'preset',
+                title: '注入测试报表',
+                badge: '预设报表',
+                source: 'workspace_local',
+                stageViewId: 'v-main',
+                status: 'ready',
+                pinned: false,
+                stale: false,
+                provenance: { sessionId: 'sess-injected' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
     }),
   );
   await injectedStageStore.getState().loadWorkspaceStage('ws-injected');

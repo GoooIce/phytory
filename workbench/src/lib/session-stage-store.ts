@@ -14,8 +14,15 @@
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
 import {
+  extractGenerativeArtifactRefFromCard,
+  isSessionArtifactScopeId,
+  normalizeArtifactEntryPath,
+  resolveArtifactScopeId,
+} from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
   BASE_STAGE_VIEWS,
   buildComposedReportArtifactCard,
+  buildReportStageCardFromArtifact,
   canonicalizeReportFilters,
   normalizeReportStageCard,
   validateViewSlug,
@@ -26,6 +33,7 @@ import {
 import {
   DEFAULT_REPORTS_CACHE_TTL_MS,
   httpWorkspaceReportsTransport,
+  type GenerativeArtifactInspection,
   type VariableDictionarySlice,
   type WorkspaceReportQueryRequest,
   type WorkspaceReportQueryResult,
@@ -44,6 +52,7 @@ import {
   type ApplyCanvasViewReplayResult,
   type ApplyStageActionResult,
   type CitedReportChip,
+  type SaveStageArtifactOverride,
   type SaveStageViewResult,
   type SessionStageStoreState,
   type StageCategory,
@@ -51,6 +60,7 @@ import {
   type StageRefreshChange,
   type StageViewHistoryEntry,
   type StageViewVersionMeta,
+  type UpsertGenerativeArtifactStageCardInput,
   type UpsertGenerativeStageViewInput,
   type WorkspaceStageSlice,
 } from './session-stage/types.ts';
@@ -104,9 +114,11 @@ export type {
   VariableDictionaryQueryOptions,
   ViewReplayStatus,
   WorkspaceStageSlice,
+  SaveStageArtifactOverride,
   SaveStageViewResult,
   StageViewHistoryEntry,
   StageViewVersionMeta,
+  UpsertGenerativeArtifactStageCardInput,
 } from './session-stage/types.ts';
 
 export {
@@ -170,6 +182,10 @@ interface CachedReportSnapshot {
   fetchedAt: number;
   stale: boolean;
   latestFingerprint?: string | null;
+}
+
+function artifactChannelKey(scopeId: string, artifactId: string): string {
+  return `${scopeId}::${artifactId}`;
 }
 
 function updateSlice(
@@ -572,6 +588,9 @@ export function createSessionStageStore(
 
   return create<SessionStageStoreState>((set, get) => ({
     byWorkspace: {},
+    artifactRevisionsByKey: {},
+    artifactInspectionsByKey: {},
+    artifactRevisionSeq: 1000,
     lastCanvasHandoff: null,
 
     getWorkspaceSlice(workspaceId) {
@@ -1567,6 +1586,243 @@ export function createSessionStageStore(
       };
     },
 
+    upsertGenerativeArtifactCard(workspaceId, input: UpsertGenerativeArtifactStageCardInput) {
+      const resolvedScope = typeof input.scopeId === 'string' && input.scopeId.trim()
+        ? resolveArtifactScopeId({ workspaceId: input.scopeId.trim(), sessionId: input.sessionId ?? null })
+        : resolveArtifactScopeId({ workspaceId, sessionId: input.sessionId ?? null });
+      const knownRev = get().getArtifactRevision(resolvedScope, input.artifactId);
+      const effectiveRevision = (
+        typeof input.revision === 'number'
+        && Number.isInteger(input.revision)
+        && input.revision >= 1
+      )
+        ? input.revision
+        : (knownRev ?? 1);
+
+      const card = buildReportStageCardFromArtifact({
+        scopeId: resolvedScope,
+        workspaceId,
+        sessionId: input.sessionId ?? null,
+        artifactId: input.artifactId,
+        viewId: input.viewId,
+        title: input.title,
+        subtitle: input.subtitle,
+        description: input.description,
+        badge: input.badge,
+        entry: input.entry,
+        revision: effectiveRevision,
+        pinned: input.pin === true,
+      });
+      if (!card) {
+        return {
+          applied: false,
+          card: null,
+          fallbackNotice: 'Invalid generative artifact descriptor',
+        };
+      }
+      const key = artifactChannelKey(resolvedScope, extractGenerativeArtifactRefFromCard(card)?.artifactId ?? input.artifactId);
+      set((state) => ({
+        ...updateSlice(state, workspaceId, (prev) =>
+          applyViewRevisionToSlice(prev, card, {
+            focusOnNew: input.focus === true,
+            forceFocus: input.focus === true,
+            pin: input.pin === true,
+            eventId: input.eventId,
+          }),
+        ),
+        artifactRevisionsByKey: {
+          ...state.artifactRevisionsByKey,
+          [key]: effectiveRevision,
+        },
+      }));
+      return {
+        applied: true,
+        reportId: card.id,
+        ...(card.viewId ? { viewId: card.viewId } : {}),
+        card,
+      };
+    },
+
+    getArtifactRevision(scopeId, artifactId) {
+      return get().artifactRevisionsByKey[artifactChannelKey(scopeId, artifactId)];
+    },
+
+    getArtifactInspection(scopeId, artifactId) {
+      return get().artifactInspectionsByKey[artifactChannelKey(scopeId, artifactId)] ?? null;
+    },
+
+    bumpArtifactRevision(scopeId, artifactId, revision) {
+      const key = artifactChannelKey(scopeId, artifactId);
+      let resolvedRev = 1;
+      set((state) => {
+        const nextSeq = typeof revision === 'number' && Number.isFinite(revision) && revision > 0
+          ? state.artifactRevisionSeq
+          : state.artifactRevisionSeq + 1;
+        resolvedRev = typeof revision === 'number' && Number.isFinite(revision) && revision > 0
+          ? Math.trunc(revision)
+          : nextSeq;
+        return {
+          artifactRevisionSeq: nextSeq,
+          artifactRevisionsByKey: {
+            ...state.artifactRevisionsByKey,
+            [key]: resolvedRev,
+          },
+        };
+      });
+      return resolvedRev;
+    },
+
+    async listGenerativeArtifacts(request) {
+      if (!transport.listArtifacts) {
+        return { ok: false, status: 0, error: '当前传输层未启用生成式微应用列表端点。' };
+      }
+      const res = await transport.listArtifacts(request);
+      if (res.ok && res.artifacts.length > 0) {
+        set((state) => {
+          const nextRevs = { ...state.artifactRevisionsByKey };
+          const nextInspections = { ...state.artifactInspectionsByKey };
+          for (const art of res.artifacts) {
+            const key = artifactChannelKey(art.scopeId, art.artifactId);
+            nextRevs[key] = art.revision;
+            nextInspections[key] = art;
+          }
+          return {
+            artifactRevisionsByKey: nextRevs,
+            artifactInspectionsByKey: nextInspections,
+          };
+        });
+      }
+      return res;
+    },
+
+    async inspectGenerativeArtifact(request) {
+      if (!transport.inspectArtifact) {
+        return { ok: false, status: 0, error: '当前传输层未启用生成式微应用检视端点。' };
+      }
+      const res = await transport.inspectArtifact(request);
+      if (res.ok) {
+        const art = res.artifact;
+        const key = artifactChannelKey(art.scopeId, art.artifactId);
+        const targetWs = art.isSessionSandbox ? (request.workspaceId ?? null) : art.scopeId;
+        set((state) => {
+          const sliceKey = stageWorkspaceKey(targetWs);
+          const prevSlice = state.byWorkspace[sliceKey];
+          const existingCard = prevSlice?.cards.find((c) => {
+            const ref = extractGenerativeArtifactRefFromCard(c);
+            return ref?.artifactId === art.artifactId && ref.scopeId === art.scopeId;
+          });
+          let byWorkspacePatch: Pick<SessionStageStoreState, 'byWorkspace'> | null = null;
+          if (existingCard) {
+            const existingRef = extractGenerativeArtifactRefFromCard(existingCard);
+            if (existingRef?.revision !== art.revision) {
+              const refreshedCard = buildReportStageCardFromArtifact({
+                scopeId: art.scopeId,
+                artifactId: art.artifactId,
+                viewId: existingCard.viewId ?? art.viewId,
+                id: existingCard.id,
+                title: art.title || existingCard.title,
+                subtitle: art.subtitle ?? existingCard.subtitle,
+                description: art.description ?? existingCard.description,
+                badge: art.badge ?? existingCard.badge,
+                source: existingCard.source,
+                span: existingCard.span,
+                stageViewId: existingCard.stageViewId,
+                entry: art.entry,
+                revision: art.revision,
+                pinned: existingCard.pinned,
+                provenance: existingCard.provenance,
+              });
+              if (refreshedCard) {
+                byWorkspacePatch = updateSlice(state, targetWs, (prev) =>
+                  applyViewRevisionToSlice(prev, refreshedCard, {
+                    focusOnNew: false,
+                    forceFocus: false,
+                    pin: existingCard.pinned,
+                  }),
+                );
+              }
+            }
+          }
+          return {
+            ...(byWorkspacePatch ?? {}),
+            artifactRevisionsByKey: {
+              ...state.artifactRevisionsByKey,
+              [key]: art.revision,
+            },
+            artifactInspectionsByKey: {
+              ...state.artifactInspectionsByKey,
+              [key]: art,
+            },
+          };
+        });
+      }
+      return res;
+    },
+
+    async rollbackGenerativeArtifact(request) {
+      if (!transport.rollbackArtifact) {
+        return { ok: false, status: 0, error: '当前传输层未启用生成式微应用版本回退端点。' };
+      }
+      const res = await transport.rollbackArtifact(request);
+      if (res.ok) {
+        const art = res.artifact;
+        const key = artifactChannelKey(art.scopeId, art.artifactId);
+        const targetWs = art.isSessionSandbox ? (request.workspaceId ?? null) : art.scopeId;
+        if (!art.isSessionSandbox) {
+          listCacheByWorkspace.delete(stageWorkspaceKey(art.scopeId));
+        }
+        set((state) => {
+          const sliceKey = stageWorkspaceKey(targetWs);
+          const prevSlice = state.byWorkspace[sliceKey];
+          const existingCard = prevSlice?.cards.find((c) => {
+            const ref = extractGenerativeArtifactRefFromCard(c);
+            return ref?.artifactId === art.artifactId && ref.scopeId === art.scopeId;
+          });
+          let byWorkspacePatch: Pick<SessionStageStoreState, 'byWorkspace'> | null = null;
+          if (existingCard) {
+            const refreshedCard = buildReportStageCardFromArtifact({
+              scopeId: art.scopeId,
+              artifactId: art.artifactId,
+              viewId: existingCard.viewId ?? art.viewId,
+              id: existingCard.id,
+              title: art.title || existingCard.title,
+              subtitle: art.subtitle ?? existingCard.subtitle,
+              description: art.description ?? existingCard.description,
+              badge: art.badge ?? existingCard.badge,
+              source: existingCard.source,
+              span: existingCard.span,
+              stageViewId: existingCard.stageViewId,
+              entry: art.entry,
+              revision: art.revision,
+              pinned: existingCard.pinned,
+              provenance: existingCard.provenance,
+            });
+            if (refreshedCard) {
+              byWorkspacePatch = updateSlice(state, targetWs, (prev) =>
+                applyViewRevisionToSlice(prev, refreshedCard, {
+                  focusOnNew: false,
+                  forceFocus: false,
+                  pin: existingCard.pinned,
+                }),
+              );
+            }
+          }
+          return {
+            ...(byWorkspacePatch ?? {}),
+            artifactRevisionsByKey: {
+              ...state.artifactRevisionsByKey,
+              [key]: art.revision,
+            },
+            artifactInspectionsByKey: {
+              ...state.artifactInspectionsByKey,
+              [key]: art,
+            },
+          };
+        });
+      }
+      return res;
+    },
+
     undoStageViewRevision(workspaceId, viewId) {
       const cleanId = typeof viewId === 'string' ? viewId.trim() : '';
       if (!cleanId) return false;
@@ -1696,9 +1952,13 @@ export function createSessionStageStore(
       };
     },
 
-    async saveStageViewToWorkspace(workspaceId, cardIdOrViewId): Promise<SaveStageViewResult> {
+    async saveStageViewToWorkspace(
+      workspaceId,
+      cardIdOrViewId,
+      artifactOverride?: SaveStageArtifactOverride,
+    ): Promise<SaveStageViewResult> {
       const wsTrimmed = typeof workspaceId === 'string' ? workspaceId.trim() : '';
-      if (!wsTrimmed) {
+      if (!wsTrimmed || isSessionArtifactScopeId(wsTrimmed)) {
         return { ok: false, error: '当前未绑定工作区，无法保存工作区视图。' };
       }
       if (!transport.saveView) {
@@ -1706,13 +1966,41 @@ export function createSessionStageStore(
       }
       const lookup = typeof cardIdOrViewId === 'string' ? cardIdOrViewId.trim() : '';
       const slice = get().getWorkspaceSlice(wsTrimmed);
-      const card = slice.cards.find((c) => c.viewId === lookup || c.id === lookup);
+      const existingCard = slice.cards.find((c) => {
+        if (c.viewId === lookup || c.id === lookup) return true;
+        const ref = extractGenerativeArtifactRefFromCard(c);
+        return Boolean(ref && (ref.viewId === lookup || ref.artifactId === lookup));
+      });
+      const card = existingCard ?? (artifactOverride
+        ? buildReportStageCardFromArtifact({
+            scopeId: wsTrimmed,
+            workspaceId: wsTrimmed,
+            artifactId: artifactOverride.artifactId,
+            viewId: artifactOverride.viewId ?? (lookup || undefined),
+            title: artifactOverride.title,
+            subtitle: artifactOverride.subtitle,
+            description: artifactOverride.description,
+            badge: artifactOverride.badge,
+            entry: artifactOverride.entry,
+            revision: artifactOverride.revision ?? get().getArtifactRevision(wsTrimmed, artifactOverride.artifactId) ?? 1,
+          })
+        : null);
       if (!card) {
         return { ok: false, error: `未找到报表视图「${lookup}」` };
       }
 
-      const rawSlug = card.viewId
-        ?? card.id
+      const extractedArtifactRef = extractGenerativeArtifactRefFromCard(card);
+      const artifactRef = artifactOverride
+        ? {
+            artifactId: artifactOverride.artifactId,
+            entry: normalizeArtifactEntryPath(artifactOverride.entry ?? extractedArtifactRef?.entry) || 'index.html',
+            revision: artifactOverride.revision ?? extractedArtifactRef?.revision,
+          }
+        : extractedArtifactRef;
+
+      const rawSlug = (artifactOverride?.viewId && artifactOverride.viewId.trim())
+        || card.viewId
+        || card.id
           .replace(/^artifact:/i, '')
           .toLowerCase()
           .replace(/[^a-z0-9_-]+/g, '-')
@@ -1745,17 +2033,54 @@ export function createSessionStageStore(
         };
       }));
 
-      const viewDefinition: Record<string, unknown> = {
-        schema_version: 'phytory-workspace-view/1',
-        viewId: resolvedViewId,
-        title: card.title,
-        ...(card.subtitle ? { subtitle: card.subtitle } : {}),
-        ...(card.description ? { description: card.description } : {}),
-        ...(card.badge ? { badge: card.badge } : {}),
-        ...(card.span ? { span: card.span } : {}),
-        blocks: card.blocks ?? [],
-        updatedAt: new Date(nowFn()).toISOString(),
-      };
+      const nowIso = new Date(nowFn()).toISOString();
+      let viewDefinition: Record<string, unknown>;
+      if (artifactRef) {
+        const knownInspection: GenerativeArtifactInspection | null = get().getArtifactInspection(
+          wsTrimmed,
+          artifactRef.artifactId,
+        );
+        const effectiveRevision = artifactOverride?.revision
+          ?? knownInspection?.revision
+          ?? get().getArtifactRevision(wsTrimmed, artifactRef.artifactId)
+          ?? artifactRef.revision;
+        const effectiveHash = artifactOverride?.hash ?? knownInspection?.hash;
+        const effectiveTitle = (artifactOverride?.title && artifactOverride.title.trim()) || card.title;
+        const effectiveSubtitle = artifactOverride?.subtitle ?? card.subtitle;
+        const effectiveDescription = artifactOverride?.description ?? card.description;
+        const effectiveBadge = artifactOverride?.badge ?? card.badge;
+        viewDefinition = {
+          schemaVersion: 'generative-artifact-view/1',
+          viewId: resolvedViewId,
+          id: resolvedViewId,
+          kind: 'generative_artifact',
+          artifactId: artifactRef.artifactId,
+          title: effectiveTitle,
+          ...(effectiveSubtitle ? { subtitle: effectiveSubtitle } : {}),
+          ...(effectiveDescription ? { description: effectiveDescription } : {}),
+          ...(effectiveBadge ? { badge: effectiveBadge } : {}),
+          ...(card.span ? { span: card.span } : {}),
+          entry: artifactRef.entry,
+          artifactPath: `.phytory/artifacts/${artifactRef.artifactId}/${artifactRef.entry}`,
+          ...(typeof effectiveRevision === 'number' && Number.isInteger(effectiveRevision) && effectiveRevision >= 1
+            ? { savedRevision: effectiveRevision }
+            : {}),
+          ...(effectiveHash ? { savedHash: effectiveHash } : {}),
+          updatedAt: nowIso,
+        };
+      } else {
+        viewDefinition = {
+          schema_version: 'phytory-workspace-view/1',
+          viewId: resolvedViewId,
+          title: card.title,
+          ...(card.subtitle ? { subtitle: card.subtitle } : {}),
+          ...(card.description ? { description: card.description } : {}),
+          ...(card.badge ? { badge: card.badge } : {}),
+          ...(card.span ? { span: card.span } : {}),
+          blocks: card.blocks ?? [],
+          updatedAt: nowIso,
+        };
+      }
 
       const res = await transport.saveView({
         workspaceId: wsTrimmed,
@@ -1794,22 +2119,82 @@ export function createSessionStageStore(
       const relPath = res.relativePath ?? `.phytory/views/${resolvedViewId}.json`;
 
       set((state) => updateSlice(state, wsTrimmed, (prev) => {
-        const idx = prev.cards.findIndex((c) => c.viewId === resolvedViewId || c.id === card.id);
+        const idx = prev.cards.findIndex((c) => {
+          if (c.viewId === resolvedViewId || c.id === card.id) return true;
+          if (artifactRef) {
+            const ref = extractGenerativeArtifactRefFromCard(c);
+            return ref?.artifactId === artifactRef.artifactId;
+          }
+          return false;
+        });
         const nextCards = [...prev.cards];
-        if (idx >= 0) {
-          const cur = nextCards[idx]!;
-          nextCards[idx] = {
-            ...cur,
+        const baseCard = idx >= 0 ? nextCards[idx]! : card;
+        let savedCard: ReportStageCard;
+        if (artifactRef) {
+          const rebuilt = buildReportStageCardFromArtifact({
+            scopeId: wsTrimmed,
+            artifactId: artifactRef.artifactId,
+            viewId: resolvedViewId,
+            id: idx >= 0 ? baseCard.id : resolvedViewId,
+            title: res.view?.title ?? ((artifactOverride?.title && artifactOverride.title.trim()) || baseCard.title),
+            subtitle: res.view?.subtitle ?? artifactOverride?.subtitle ?? baseCard.subtitle,
+            description: res.view?.description ?? artifactOverride?.description ?? baseCard.description,
+            badge: res.view?.badge ?? artifactOverride?.badge ?? baseCard.badge,
+            source: 'workspace_view',
+            span: baseCard.span,
+            stageViewId: baseCard.stageViewId,
+            entry: res.view?.entry ?? artifactRef.entry,
+            revision: res.view?.savedRevision ?? artifactRef.revision ?? 1,
+            pinned: baseCard.pinned,
+            viewPath: relPath,
+            savedRevision: res.view?.savedRevision,
+            savedHash: res.view?.savedHash,
+            savedAt: res.view?.savedAt,
+            provenance: {
+              ...(baseCard.provenance ?? {}),
+              sourcePath: relPath,
+            },
+          });
+          savedCard = rebuilt ?? {
+            ...baseCard,
             viewId: resolvedViewId,
             source: 'workspace_view',
-            fingerprint: cur.fingerprint ?? cardFp,
+            fingerprint: baseCard.fingerprint ?? cardFp,
             provenance: {
-              ...(cur.provenance ?? {}),
+              ...(baseCard.provenance ?? {}),
+              viewId: resolvedViewId,
+              viewPath: relPath,
+              sourcePath: relPath,
+            },
+          };
+        } else {
+          savedCard = {
+            ...baseCard,
+            viewId: resolvedViewId,
+            source: 'workspace_view',
+            fingerprint: baseCard.fingerprint ?? cardFp,
+            provenance: {
+              ...(baseCard.provenance ?? {}),
               sourcePath: relPath,
             },
           };
         }
+        const savedFp = savedCard.fingerprint ?? cardFp;
+        if (idx >= 0) {
+          nextCards[idx] = savedCard;
+        } else {
+          nextCards.unshift(savedCard);
+        }
         const prevEntry = prev.viewHistoryByViewId[resolvedViewId];
+        const nextSnapshots = prevEntry ? [...prevEntry.snapshots] : [savedCard];
+        const activeSnapIdx = prevEntry ? prevEntry.currentIndex : 0;
+        if (nextSnapshots[activeSnapIdx]) {
+          nextSnapshots[activeSnapIdx] = {
+            ...nextSnapshots[activeSnapIdx]!,
+            ...savedCard,
+            fingerprint: savedFp,
+          };
+        }
         return {
           ...prev,
           cards: nextCards,
@@ -1818,7 +2203,8 @@ export function createSessionStageStore(
                 ...prev.viewHistoryByViewId,
                 [resolvedViewId]: {
                   ...prevEntry,
-                  savedFingerprint: cardFp,
+                  snapshots: nextSnapshots,
+                  savedFingerprint: savedFp,
                   saving: false,
                   saveError: null,
                 },
@@ -1961,7 +2347,13 @@ export function createSessionStageStore(
       inFlightQueryByKey.clear();
       replayGenerationByWorkspace.clear();
       dictQueryGenerationByWorkspace.clear();
-      set({ byWorkspace: {}, lastCanvasHandoff: null });
+      set({
+        byWorkspace: {},
+        artifactRevisionsByKey: {},
+        artifactInspectionsByKey: {},
+        artifactRevisionSeq: 1000,
+        lastCanvasHandoff: null,
+      });
       storeOptions.onReset?.();
     },
   }));

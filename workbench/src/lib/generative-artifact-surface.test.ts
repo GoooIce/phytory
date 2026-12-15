@@ -15,6 +15,7 @@ interface ArtifactSurfaceHarness {
     compactCanvasCardHtml: string;
     builtStageCard: {
       id: string;
+      viewId?: string;
       kind: string;
       isolatedPanelUrl?: string;
       isArtifactCard: boolean;
@@ -256,6 +257,7 @@ const harnessPromise = (async () => {
               compactCanvasCardHtml,
               builtStageCard: {
                 id: card ? card.id : '',
+                viewId: card ? card.viewId : undefined,
                 kind: card ? card.kind : '',
                 isolatedPanelUrl: card ? card.isolatedPanelUrl : undefined,
                 isArtifactCard: Boolean(card && isGenerativeArtifactStageCard(card)),
@@ -827,6 +829,7 @@ test('GenerativeArtifactSurface renders single-layer host header chrome, sandbox
 
   // 6. Stage card builder & hot-reload revision pub/sub
   assert.equal(res.builtStageCard.id, 'view-vortex-sim');
+  assert.equal(res.builtStageCard.viewId, 'view-vortex-sim');
   assert.equal(res.builtStageCard.kind, 'artifact');
   assert.equal(
     res.builtStageCard.isolatedPanelUrl,
@@ -860,9 +863,16 @@ test('Cross-surface integration: SafeMarkdownView phytory-artifact fences, singl
   assert.match(res.reportStageArtifactCardHtml, /data-generative-artifact-header="single-layer"/);
   assert.doesNotMatch(res.reportStageArtifactCardHtml, /class="wb-report-stage-card-foot/);
 
-  // Focused view embeds artifact revision/rollback/source controls inside ReportFocusedView without repeating outer card title
+  // Focused view renders ONE single outer header bar carrying artifact controls (zero nested inner micro-app header bar, ADR-0034 Clause 5)
   assert.match(res.reportFocusedArtifactHtml, /data-report-focused-view="view-flow-slice"/);
-  assert.match(res.reportFocusedArtifactHtml, /data-artifact-chrome-mode="embedded-controls"/);
+  assert.match(res.reportFocusedArtifactHtml, /data-artifact-chrome-mode="headless"/);
+  assert.equal((res.reportFocusedArtifactHtml.match(/<header\b/g) ?? []).length, 1);
+  assert.doesNotMatch(res.reportFocusedArtifactHtml, /wb-gen-artifact-head/);
+  assert.doesNotMatch(res.reportFocusedArtifactHtml, /data-generative-artifact-header=/);
+  assert.match(res.reportFocusedArtifactHtml, /data-artifact-save-view="flow-slice"/);
+  assert.match(res.reportFocusedArtifactHtml, /data-report-save-view="view-flow-slice"/);
+  assert.match(res.reportFocusedArtifactHtml, /data-artifact-rollback="flow-slice"/);
+  assert.match(res.reportFocusedArtifactHtml, /data-artifact-view-source="flow-slice"/);
   assert.match(res.reportFocusedArtifactHtml, /sandbox="allow-scripts"/);
 
   // 3. Canvas Composed View Node: board card is WebGL-safe (zero auto iframe), Drawer & Fullscreen mount sandboxed iframe

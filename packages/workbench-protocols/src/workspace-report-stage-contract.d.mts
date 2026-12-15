@@ -929,6 +929,11 @@ export declare function validateStageAction(
 
 export declare function normalizeReportStageCard(raw: unknown): ReportStageCard | null;
 
+export {
+  buildReportStageCardFromArtifact,
+  type BuildReportStageCardFromArtifactInput,
+} from './generative-artifact-contract.mjs';
+
 export declare function validateIsolatedPanelReturnMessage(
   rawMessage: unknown,
   options?: { expectedPanelId?: string; sharedFilterDefs?: readonly ReportFilterDef[]; maxBytes?: number },

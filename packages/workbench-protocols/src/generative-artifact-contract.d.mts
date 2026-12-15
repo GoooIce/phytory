@@ -1,4 +1,10 @@
-import type { ReadOnlyStageAction, ReportFilterDef } from './workspace-report-stage-contract.mjs';
+import type {
+  ReadOnlyStageAction,
+  ReportCardSpan,
+  ReportCardStatus,
+  ReportFilterDef,
+  ReportStageCard,
+} from './workspace-report-stage-contract.mjs';
 
 export const PHYTORY_ARTIFACT_FENCE_LANG: 'phytory-artifact';
 export const GENERATIVE_ARTIFACT_SCHEMA_VERSION: 'generative-artifact/1';
@@ -103,12 +109,66 @@ export function normalizeGenerativeArtifactMetadata(
   fallbackArtifactId?: string | null,
 ): { ok: true; metadata: GenerativeArtifactMetadata } | { ok: false; error: string };
 
+export interface BuildReportStageCardFromArtifactInput {
+  scopeId?: string | null;
+  workspaceId?: string | null;
+  sessionId?: string | null;
+  artifactId: string;
+  viewId?: string | null;
+  id?: string | null;
+  title?: string | null;
+  subtitle?: string | null;
+  description?: string | null;
+  badge?: string | null;
+  source?: string | null;
+  span?: ReportCardSpan | null;
+  stageViewId?: string | null;
+  entry?: string | null;
+  artifactPath?: string | null;
+  revision?: number | null;
+  status?: ReportCardStatus | null;
+  statusReason?: string | null;
+  pinned?: boolean;
+  stale?: boolean;
+  fingerprint?: string | null;
+  viewPath?: string | null;
+  savedRevision?: number | null;
+  savedHash?: string | null;
+  savedAt?: string | null;
+  provenance?: Record<string, unknown> | null;
+  updatedAt?: string | number | null;
+}
+
 export function buildGenerativeArtifactEntryUrl(params?: {
   scopeId?: string | null;
   artifactId?: string | null;
   entry?: string | null;
   revision?: number | string | null;
 }): string | null;
+
+export interface GenerativeArtifactCardRef {
+  artifactId: string;
+  scopeId: string;
+  viewId: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  entry: string;
+  revision?: number;
+  isSessionSandbox: boolean;
+}
+
+export function buildReportStageCardFromArtifact(
+  params: BuildReportStageCardFromArtifactInput,
+): ReportStageCard | null;
+
+export function extractGenerativeArtifactRefFromPayload(
+  rawPayload: unknown,
+): GenerativeArtifactCardRef | null;
+
+export function extractGenerativeArtifactRefFromCard(
+  card: ReportStageCard | null | undefined,
+): GenerativeArtifactCardRef | null;
 
 export function parsePhytoryArtifactDescriptor(
   rawText: unknown,

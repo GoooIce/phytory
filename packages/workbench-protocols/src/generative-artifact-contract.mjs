@@ -9,12 +9,15 @@
  */
 import {
   CONFINED_ASSET_ROUTE_PREFIX,
+  extractRawUrlPathname,
   normalizeConfinedArtifactId,
   normalizeConfinedWorkspaceId,
+  parseConfinedAssetPathname,
 } from './confined-asset-contract.mjs';
 import {
   MAX_ISOLATED_PANEL_MESSAGE_BYTES,
   REPORT_ID_RE,
+  VIEW_SLUG_RE,
   cleanShortString,
   containsUnsafeHtmlOrScript,
   hasUnsafeTree,
@@ -22,6 +25,7 @@ import {
   utf8ByteLength,
 } from './report-stage/constants.mjs';
 import { validateStageAction } from './report-stage/actions-and-bridge.mjs';
+import { normalizeReportStageCard } from './report-stage/blocks-and-cards.mjs';
 
 export const PHYTORY_ARTIFACT_FENCE_LANG = 'phytory-artifact';
 export const GENERATIVE_ARTIFACT_SCHEMA_VERSION = 'generative-artifact/1';
@@ -362,6 +366,266 @@ export function buildGenerativeArtifactEntryUrl({
     return `${base}?rev=${encodeURIComponent(String(revision).trim())}`;
   }
   return base;
+}
+
+/**
+ * Canonical `ReportStageCard` builder for Route B File-Backed Offline Generative Micro-App Artifacts,
+ * shared identically by host `/list` hydration (`workspace-reports.mjs`) and browser projection
+ * (`session-stage-store.ts` / `generative-artifacts-client.ts`).
+ */
+export function buildReportStageCardFromArtifact(params = {}) {
+  if (!isPlainObject(params)) return null;
+  const cleanArtifactId = normalizeConfinedArtifactId(
+    typeof params.artifactId === 'string' ? params.artifactId.trim() : params.artifactId,
+  );
+  if (!cleanArtifactId || RESERVED_NON_MICROAPP_SET.has(cleanArtifactId.toLowerCase())) {
+    return null;
+  }
+
+  const resolvedScope = typeof params.scopeId === 'string' && params.scopeId.trim()
+    ? resolveArtifactScopeId({ workspaceId: params.scopeId.trim(), sessionId: params.sessionId ?? null })
+    : resolveArtifactScopeId({ workspaceId: params.workspaceId ?? null, sessionId: params.sessionId ?? null });
+
+  const cleanEntry = normalizeArtifactEntryPath(params.entry) || 'index.html';
+
+  const rawViewCandidate = typeof params.viewId === 'string' && params.viewId.trim()
+    ? params.viewId.trim()
+    : `artifact-${cleanArtifactId}`;
+  const cleanViewId = (!rawViewCandidate.includes('..') && VIEW_SLUG_RE.test(rawViewCandidate))
+    ? rawViewCandidate
+    : rawViewCandidate
+        .replace(/[^A-Za-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64);
+  if (!cleanViewId || !VIEW_SLUG_RE.test(cleanViewId)) {
+    return null;
+  }
+
+  const cleanCardId = typeof params.id === 'string' && params.id.trim() && REPORT_ID_RE.test(params.id.trim())
+    ? params.id.trim()
+    : cleanViewId;
+
+  const cleanTitle = (typeof params.title === 'string' && params.title.trim())
+    ? (cleanShortString(params.title, 160) ?? cleanArtifactId)
+    : cleanArtifactId;
+  const cleanSubtitle = typeof params.subtitle === 'string' && params.subtitle.trim()
+    ? cleanShortString(params.subtitle, 240)
+    : null;
+  const cleanDescription = typeof params.description === 'string' && params.description.trim()
+    ? cleanShortString(params.description.trim().slice(0, 500), 500, { allowMultiline: true })
+    : null;
+  const cleanBadge = (typeof params.badge === 'string' && params.badge.trim()
+    ? cleanShortString(params.badge, 64)
+    : null) || '生成式微应用';
+  const cleanSource = (typeof params.source === 'string' && params.source.trim()
+    ? cleanShortString(params.source, 128)
+    : null) || 'session_artifact';
+
+  const effectiveRevision = (
+    typeof params.revision === 'number'
+    && Number.isInteger(params.revision)
+    && params.revision >= 1
+  )
+    ? params.revision
+    : 1;
+
+  const entryUrl = buildGenerativeArtifactEntryUrl({
+    scopeId: resolvedScope,
+    artifactId: cleanArtifactId,
+    entry: cleanEntry,
+    revision: effectiveRevision,
+  });
+  if (!entryUrl) return null;
+
+  const cleanArtifactPath = (typeof params.artifactPath === 'string' && params.artifactPath.trim())
+    ? params.artifactPath.trim()
+    : `.phytory/artifacts/${cleanArtifactId}/${cleanEntry}`;
+
+  const summaryMarkdown = cleanDescription
+    || cleanSubtitle
+    || `离线生成式微应用：\`${cleanArtifactId}/${cleanEntry}\``;
+
+  const cleanSavedHash = typeof params.savedHash === 'string' && params.savedHash.trim()
+    ? cleanShortString(params.savedHash, 128)
+    : null;
+  const cleanSavedAt = typeof params.savedAt === 'string' && params.savedAt.trim()
+    ? cleanShortString(params.savedAt, 64)
+    : null;
+  const cleanViewPath = typeof params.viewPath === 'string' && params.viewPath.trim()
+    ? cleanShortString(params.viewPath, 240)
+    : null;
+  const cleanSessionId = typeof params.sessionId === 'string' && params.sessionId.trim()
+    ? cleanShortString(params.sessionId, 128)
+    : null;
+  const hasSavedRevision = (
+    typeof params.savedRevision === 'number'
+    && Number.isInteger(params.savedRevision)
+    && params.savedRevision >= 1
+  );
+
+  const payload = {
+    schemaVersion: GENERATIVE_ARTIFACT_SCHEMA_VERSION,
+    artifactId: cleanArtifactId,
+    scopeId: resolvedScope,
+    viewId: cleanViewId,
+    title: cleanTitle,
+    ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
+    entry: cleanEntry,
+    revision: effectiveRevision,
+    entryUrl,
+    panelUrl: entryUrl,
+    ...(cleanSavedHash ? { savedHash: cleanSavedHash } : {}),
+  };
+
+  const baseProvenance = isPlainObject(params.provenance) ? params.provenance : {};
+  const provenance = {
+    ...baseProvenance,
+    generativeArtifact: true,
+    artifactId: cleanArtifactId,
+    scopeId: resolvedScope,
+    viewId: cleanViewId,
+    entry: cleanEntry,
+    artifactPath: cleanArtifactPath,
+    revision: effectiveRevision,
+    panelUrl: entryUrl,
+    entryUrl,
+    ...(cleanViewPath ? { viewPath: cleanViewPath } : {}),
+    ...(hasSavedRevision ? { savedRevision: params.savedRevision } : {}),
+    ...(cleanSavedHash ? { savedHash: cleanSavedHash } : {}),
+    ...(cleanSavedAt ? { savedAt: cleanSavedAt } : {}),
+    ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+  };
+
+  const cleanFingerprint = typeof params.fingerprint === 'string' && params.fingerprint.trim()
+    ? params.fingerprint.trim().slice(0, 160)
+    : `generative-artifact:${resolvedScope}:${cleanArtifactId}:rev-${effectiveRevision}`.slice(0, 160);
+
+  return normalizeReportStageCard({
+    id: cleanCardId,
+    viewId: cleanViewId,
+    kind: 'artifact',
+    title: cleanTitle,
+    ...(cleanSubtitle ? { subtitle: cleanSubtitle } : {}),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
+    badge: cleanBadge,
+    source: cleanSource,
+    span: (typeof params.span === 'string' && params.span.trim()) ? params.span.trim() : 'full',
+    ...(typeof params.stageViewId === 'string' && params.stageViewId.trim() ? { stageViewId: params.stageViewId.trim() } : {}),
+    status: (typeof params.status === 'string' && params.status.trim()) ? params.status.trim() : 'ready',
+    ...(typeof params.statusReason === 'string' && params.statusReason.trim() ? { statusReason: params.statusReason.trim() } : {}),
+    pinned: params.pinned === true,
+    stale: params.stale === true,
+    fingerprint: cleanFingerprint,
+    isolatedPanelUrl: entryUrl,
+    blocks: [
+      {
+        id: 'artifact-1',
+        kind: 'extension',
+        extensionType: GENERATIVE_ARTIFACT_EXTENSION_TYPE,
+        title: cleanTitle,
+        markdown: summaryMarkdown,
+        payload,
+      },
+    ],
+    provenance,
+    ...(params.updatedAt !== undefined && params.updatedAt !== null ? { updatedAt: params.updatedAt } : {}),
+  });
+}
+
+export function extractGenerativeArtifactRefFromPayload(rawPayload) {
+  if (!isPlainObject(rawPayload)) return null;
+  const artifactId = normalizeConfinedArtifactId(
+    typeof rawPayload.artifactId === 'string' ? rawPayload.artifactId.trim() : '',
+  );
+  const scopeId = typeof rawPayload.scopeId === 'string' && rawPayload.scopeId.trim()
+    ? rawPayload.scopeId.trim()
+    : '';
+  if (!artifactId || !scopeId || RESERVED_NON_MICROAPP_SET.has(artifactId.toLowerCase())) {
+    return null;
+  }
+  const entry = normalizeArtifactEntryPath(rawPayload.entry) || 'index.html';
+  const viewId = typeof rawPayload.viewId === 'string' && rawPayload.viewId.trim()
+    ? rawPayload.viewId.trim()
+    : `artifact-${artifactId}`;
+  const title = typeof rawPayload.title === 'string' && rawPayload.title.trim()
+    ? rawPayload.title.trim()
+    : artifactId;
+  const revision = typeof rawPayload.revision === 'number' && Number.isFinite(rawPayload.revision)
+    ? rawPayload.revision
+    : undefined;
+
+  return {
+    artifactId,
+    scopeId,
+    viewId,
+    title,
+    ...(typeof rawPayload.subtitle === 'string' && rawPayload.subtitle.trim()
+      ? { subtitle: rawPayload.subtitle.trim() }
+      : {}),
+    ...(typeof rawPayload.description === 'string' && rawPayload.description.trim()
+      ? { description: rawPayload.description.trim() }
+      : {}),
+    entry,
+    ...(revision !== undefined ? { revision } : {}),
+    isSessionSandbox: isSessionArtifactScopeId(scopeId),
+  };
+}
+
+export function extractGenerativeArtifactRefFromCard(card) {
+  if (!isPlainObject(card)) return null;
+
+  const prov = isPlainObject(card.provenance) ? card.provenance : null;
+  if (prov?.generativeArtifact === true) {
+    const fromProv = extractGenerativeArtifactRefFromPayload({
+      ...prov,
+      title: card.title,
+      subtitle: card.subtitle,
+      description: card.description,
+    });
+    if (fromProv) return fromProv;
+  }
+
+  if (Array.isArray(card.blocks)) {
+    for (const block of card.blocks) {
+      if (isPlainObject(block) && block.kind === 'extension' && block.extensionType === GENERATIVE_ARTIFACT_EXTENSION_TYPE) {
+        const fromBlock = extractGenerativeArtifactRefFromPayload(block.payload);
+        if (fromBlock) return fromBlock;
+      }
+    }
+  }
+
+  if (typeof card.isolatedPanelUrl === 'string' && card.isolatedPanelUrl.trim()) {
+    const pathname = extractRawUrlPathname(card.isolatedPanelUrl);
+    if (pathname) {
+      const parsed = parseConfinedAssetPathname(pathname);
+      if (parsed.ok && parsed.kind === 'workspace-artifact') {
+        const entry = parsed.segments.slice(3).join('/') || 'index.html';
+        let rev;
+        const qIdx = card.isolatedPanelUrl.indexOf('?');
+        if (qIdx >= 0) {
+          const sp = new URLSearchParams(card.isolatedPanelUrl.slice(qIdx + 1));
+          const rawRev = Number(sp.get('rev'));
+          if (Number.isInteger(rawRev) && rawRev > 0) rev = rawRev;
+        }
+        return {
+          artifactId: parsed.artifactId,
+          scopeId: parsed.workspaceId,
+          viewId: typeof card.viewId === 'string' && card.viewId.trim()
+            ? card.viewId.trim()
+            : String(card.id ?? `artifact-${parsed.artifactId}`),
+          title: typeof card.title === 'string' && card.title.trim() ? card.title.trim() : parsed.artifactId,
+          ...(typeof card.subtitle === 'string' && card.subtitle.trim() ? { subtitle: card.subtitle.trim() } : {}),
+          ...(typeof card.description === 'string' && card.description.trim() ? { description: card.description.trim() } : {}),
+          entry,
+          ...(rev !== undefined ? { revision: rev } : {}),
+          isSessionSandbox: isSessionArtifactScopeId(parsed.workspaceId),
+        };
+      }
+    }
+  }
+
+  return null;
 }
 
 const RAW_HTML_BUNDLE_RE = /<!doctype\s+html|<html\b|<script\b|<body\b/i;
