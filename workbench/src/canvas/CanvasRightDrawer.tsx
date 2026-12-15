@@ -32,10 +32,11 @@ import { navigateInlineCitation } from './InlineCitationText.tsx';
 import { shortModelDisplayName } from '../lib/execution-channel.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
 import {
-  emitOpenCardFullscreen,
+  defaultInspectorShell,
   isDeliveryArtifactNodeData,
   nodeSupportsCardFullscreenModal,
   resolveDrawerNodeIdentity,
+  type RightDrawerTab,
 } from '../lib/drawer-shell-sync.ts';
 import {
   cancelDshTurn,
@@ -89,7 +90,7 @@ import { useCarriedSessionAncestors, useNodePremiseDrift } from './CanvasSemanti
 import type { NodePremiseDriftReport } from '../lib/premise-drift.ts';
 import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 
-export type RightDrawerTab = 'content' | 'qa' | 'delivery' | 'charts' | 'literature' | 'review' | 'evidence' | 'execution';
+export type { RightDrawerTab };
 
 interface DrawerTabAvailability {
   hasQa: boolean;
@@ -128,6 +129,7 @@ export function CanvasRightDrawer({
   onTogglePin,
   onWidthChange,
   onToggleExpand,
+  onOpenFullscreen,
   onClose,
   onReturnRequest,
 }: {
@@ -142,6 +144,7 @@ export function CanvasRightDrawer({
   onTogglePin?: () => void;
   onWidthChange?: (width: number) => void;
   onToggleExpand?: () => void;
+  onOpenFullscreen?: (triggerEl: HTMLElement) => void;
   onClose: () => void;
   onReturnRequest?: (nodeId: string) => void;
 }) {
@@ -472,7 +475,11 @@ export function CanvasRightDrawer({
               data-drawer-fullscreen=""
               title={copy.drawer.fullscreenTitle}
               onClick={(event) => {
-                emitOpenCardFullscreen(node.id, { returnFocusEl: event.currentTarget });
+                if (onOpenFullscreen) {
+                  onOpenFullscreen(event.currentTarget);
+                  return;
+                }
+                defaultInspectorShell.switchDrawerToFullscreen(node.id, { returnFocusEl: event.currentTarget });
               }}
             >
               {copy.drawer.fullscreen}

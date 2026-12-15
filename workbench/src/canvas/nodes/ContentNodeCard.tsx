@@ -19,7 +19,8 @@ import { KIND_LABEL } from '../node-meta.ts';
 import { OverviewCardShell, type OverviewAccentTone } from './OverviewCardShell.tsx';
 import { FIXED_CARD_WIDTH, overviewCardSummary } from '../../lib/canvas-card-layout.ts';
 import type { WorkbenchCardProps } from '../types.ts';
-import { CardFullscreenModal, useCardFullscreenBridge } from '../CardFullscreenModal.tsx';
+import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
+import { useInspectorCardFullscreen } from '../../lib/drawer-shell-sync.ts';
 import { commitNoteEdit, readNoteVersion } from '../../lib/canvas-notes.ts';
 import { submitsBranchKey } from '../../lib/canvas-drafts.ts';
 import { openBranchDraft } from '../../lib/canvas-draft-store.ts';
@@ -32,7 +33,6 @@ import type { MaterialPageRange } from '../../lib/materials/types.ts';
 import { formatByteSize, validateWorkspacePathDraft } from '../../lib/materials/workspace-match.ts';
 import { inheritedCanvasWorkspace } from '../../lib/canvas-workspace-selection.ts';
 import { useIsActiveDrawerNode, useNodeLineageState } from '../CanvasSemanticContexts.tsx';
-import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
 import {
   buildSourceHighlightFromExcerpt,
   formatSourceExcerptAnchorLabel,
@@ -94,11 +94,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const activeReaderNodeId = useWorkbench((state) => state.sourceReader?.nodeId ?? null);
 
   // Fullscreen modal state is ONLY used for note/link/excerpt cards (file cards use single-instance Source Reader).
-  const [fullscreen, setFullscreen] = useState(false);
-  const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
-  const cardRootRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenShell = useInspectorCardFullscreen(id, { enabled: kind !== null && kind !== 'file' });
   const fullscreenBtnRef = useRef<HTMLButtonElement | null>(null);
-  const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
   const activeInDrawer = useIsActiveDrawerNode(id);
   const isInspecting = kind !== 'file' && activeInDrawer;
   const [fallbackModalRoot, setFallbackModalRoot] = useState<ShadowRoot | Document | null>(null);
@@ -182,18 +179,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
     window.addEventListener('wb-start-node-rename', onStartRename);
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle]);
-
-  useCardFullscreenBridge({
-    nodeId: id,
-    enabled: kind !== null && kind !== 'file',
-    triggerRef: fullscreenBtnRef,
-    cardRootRef,
-    returnFocusRef: fullscreenReturnFocusRef,
-    onOpen: (root) => {
-      setFullscreenRoot(root);
-      setFullscreen(true);
-    },
-  });
 
   if (kind === null) return null;
 
@@ -776,7 +761,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   const handleOpenExcerptOrigin = (rootNode: ShadowRoot | Document | null) => {
     if (!normalizedExcerpt) return;
-    setFullscreen(false);
+    fullscreenShell.close({ restoreFocus: false });
     const highlight = buildSourceHighlightFromExcerpt(id, data.question, data.researchExcerpt);
     if (highlight && excerptSource) {
       openSourceReader(excerptSource.id, {
@@ -803,7 +788,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
   return (
     <div
-      ref={cardRootRef}
       className={rootClass}
       style={kind === 'note' ? undefined : MATERIAL_FONT_SIZES}
       data-workbench-node-id={id}
@@ -970,9 +954,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                   aria-label={copy.fullscreenAria}
                   onClick={(event) => {
                     event.stopPropagation();
-                    fullscreenReturnFocusRef.current = event.currentTarget;
-                    setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
-                    setFullscreen(true);
+                    fullscreenShell.open(event.currentTarget);
                   }}
                 >
                   {copy.fullscreen}
@@ -1089,9 +1071,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                         charts={[excerptCharts[safeChartIndex]]}
                         variant="drawer"
                         onOpenFullscreen={() => {
-                          fullscreenReturnFocusRef.current = fullscreenBtnRef.current;
-                          setFullscreenRoot(fullscreenBtnRef.current?.getRootNode() as ShadowRoot | Document ?? document);
-                          setFullscreen(true);
+                          fullscreenShell.open(fullscreenBtnRef.current);
                         }}
                       />
                     </div>
@@ -1303,11 +1283,10 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       )}
       {kind !== 'file' ? (
         <CardFullscreenModal
-          open={fullscreen}
+          open={fullscreenShell.isOpen}
           title={`${badgeLabel} · ${displayTitle}`}
-          root={fullscreenRoot}
-          returnFocusTo={fullscreenReturnFocusRef}
-          onClose={() => setFullscreen(false)}
+          root={fullscreenShell.root}
+          onClose={() => { fullscreenShell.close(); }}
           headerActions={(
             <button
               type="button"
@@ -1315,10 +1294,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
               data-fullscreen-open-drawer=""
               aria-label={getCanvasCopy(locale).fullscreen.openDetailsAria}
               onClick={() => {
-                fullscreenReturnFocusRef.current = null;
-                setFullscreen(false);
-                useWorkbench.getState().select(id);
-                emitOpenDrawer({ nodeId: id, tab: 'content' });
+                fullscreenShell.switchToDrawer('content');
               }}
             >
               {getCanvasCopy(locale).fullscreen.openDetails}
@@ -1378,7 +1354,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 })) {
                   event.preventDefault();
                   finishEditingNote(event.currentTarget.value);
-                  setFullscreen(false);
+                  fullscreenShell.close();
                 }
               }}
             />

@@ -137,6 +137,7 @@ export interface DesktopBridge {
 export type WorkbenchDrawerTab =
   | 'content'
   | 'qa'
+  | 'delivery'
   | 'charts'
   | 'literature'
   | 'review'
@@ -145,6 +146,7 @@ export type WorkbenchDrawerTab =
 
 export interface OpenDrawerEventDetail {
   nodeId?: string;
+  deliverySlug?: string;
   tab?: WorkbenchDrawerTab;
   section?: 'premise-drift';
   anchorId?: string;
