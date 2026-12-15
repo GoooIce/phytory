@@ -125,7 +125,6 @@ export function ThoughtNodeCard({
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const focusNode = useWorkbench((state) => state.focusNode);
   const probeSessionTurns = useWorkbench((state) => state.probeSessionTurns);
@@ -168,11 +167,10 @@ export function ThoughtNodeCard({
       recordPresentation,
       switchingProject,
       projectRecovery,
-      tutorialActive,
       projectId,
       workspaceId: effectiveWorkspaceId,
     }),
-    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, effectiveWorkspaceId],
+    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, effectiveWorkspaceId],
   );
   const canMutate = capabilities.canMutateNode;
   const domainReceipts = data.domainDocReceipts ?? [];

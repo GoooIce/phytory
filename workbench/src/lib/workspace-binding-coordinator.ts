@@ -540,7 +540,7 @@ export function createWorkspaceBindingCoordinator(config: {
     const isActiveAtStart = stateAtStart.source === 'project' && stateAtStart.projectId === projectId;
     const capturedEpoch = options.expectedEpoch ?? (isActiveAtStart ? stateAtStart.bindingEpoch : getBindingEpoch());
 
-    // Refuse starting a new flush while the target active canvas is strictly read-only / tutorial / recovery.
+    // Refuse starting a new flush while the target active canvas is strictly read-only / recovery.
     if (isActiveAtStart && !canWriteGraph(stateAtStart, 'graph-edit').ok) {
       return { flushedExcerpts: new Map(), flushedImports: new Map(), probed: false };
     }
@@ -697,7 +697,7 @@ export function createWorkspaceBindingCoordinator(config: {
     if (disposed) return;
     const state = store.getState();
 
-    if (state.switchingProject || state.projectRecovery !== null || state.tutorialActive) {
+    if (state.switchingProject || state.projectRecovery !== null) {
       teardownSse();
       return;
     }
@@ -823,8 +823,7 @@ export function createWorkspaceBindingCoordinator(config: {
         || state.readOnly !== prev.readOnly
         || state.recordPresentation !== prev.recordPresentation
         || state.switchingProject !== prev.switchingProject
-        || state.projectRecovery !== prev.projectRecovery
-        || state.tutorialActive !== prev.tutorialActive;
+        || state.projectRecovery !== prev.projectRecovery;
 
       if (bindingChanged || lockOrRouteChanged) {
         syncActiveBinding();

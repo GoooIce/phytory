@@ -112,7 +112,6 @@ export interface TurnGraphContextSnapshot {
   presentation?: boolean;
   switchingProject: boolean;
   projectRecovery: 'missing' | 'unreadable' | null;
-  tutorialActive?: boolean;
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   phytoryWorkspaceId: string | null;
@@ -462,7 +461,6 @@ export function isTurnContextWritable(
         recordPresentation: isRecordPresentationActive(ctx),
         switchingProject: ctx.switchingProject,
         projectRecovery: ctx.projectRecovery,
-        tutorialActive: Boolean(ctx.tutorialActive),
       },
       'graph-edit',
       { requireReady: true, requireProject: requireProjectId },

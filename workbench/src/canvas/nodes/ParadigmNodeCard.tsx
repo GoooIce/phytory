@@ -18,7 +18,6 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const projectId = useWorkbench((state) => state.projectId);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const setNodeKind = useWorkbench((state) => state.setNodeKind);
@@ -38,11 +37,10 @@ export function ParadigmNodeCard({ id, data, selected }: WorkbenchCardProps) {
       recordPresentation,
       switchingProject,
       projectRecovery,
-      tutorialActive,
       projectId,
       workspaceId: phytoryWorkspaceId,
     }),
-    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
+    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
   );
   const canMutate = capabilities.canMutateNode;
   const canDelete = capabilities.canDelete;

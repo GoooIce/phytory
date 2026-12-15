@@ -151,13 +151,11 @@ export function canOpenRadialWheel(mode: {
   presentation?: boolean;
   switchingProject?: boolean;
   projectRecovery?: 'missing' | 'unreadable' | null;
-  tutorialActive?: boolean;
 }): boolean {
   return !mode.readOnly
     && !isRecordPresentationActive(mode)
     && !mode.switchingProject
-    && (mode.projectRecovery ?? null) === null
-    && !mode.tutorialActive;
+    && (mode.projectRecovery ?? null) === null;
 }
 
 /** Whether a pointer/mouse event is a macOS Ctrl+left-click trigger without extra modifiers. */

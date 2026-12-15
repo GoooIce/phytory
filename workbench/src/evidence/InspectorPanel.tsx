@@ -94,7 +94,6 @@ export function InspectorPanel({
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const requestConfirm = useWorkbench((state) => state.requestConfirm);
   const notify = useWorkbench((state) => state.notify);
@@ -109,12 +108,11 @@ export function InspectorPanel({
           recordPresentation,
           switchingProject,
           projectRecovery,
-          tutorialActive,
           projectId,
           workspaceId: phytoryWorkspaceId,
         })
       : null),
-    [node, readOnlyProp, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
+    [node, readOnlyProp, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
   );
   const canMutate = Boolean(!readOnlyProp && capabilities?.canMutateNode);
   const record = node?.data.record ?? null;

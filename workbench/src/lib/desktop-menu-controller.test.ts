@@ -31,9 +31,6 @@ function resetWorkbenchForMenuTest(overrides: Record<string, unknown> = {}) {
     projectRecovery: null,
     readOnly: false,
     recordPresentation: false,
-    tutorialActive: false,
-    tutorialStep: 0,
-    tutorialReturnSnapshot: null,
     switchingProject: false,
     route: 'canvas',
     locale: 'zh',
@@ -90,7 +87,7 @@ function makeFakeDesktopMenuBridge() {
   };
 }
 
-test('computeDesktopMenuState derives all 9 fields including canWriteGraph, hasActiveCanvas, and dual presentations', () => {
+test('computeDesktopMenuState derives all 8 fields including canWriteGraph, hasActiveCanvas, and dual presentations', () => {
   const presentationStore = createPresentationModeStore();
   resetWorkbenchForMenuTest({
     locale: 'en',
@@ -107,7 +104,6 @@ test('computeDesktopMenuState derives all 9 fields including canWriteGraph, hasA
     readOnly: false,
     recordPresentation: true,
     stagePresentation: false,
-    tutorialActive: false,
     hasActiveCanvas: true,
     canWriteCanvas: false, // recordPresentation locks canWriteGraph
     sidebarCollapsed: true,
@@ -221,7 +217,6 @@ test('controller silently suppresses navigation and creation commands when a blo
     'switch-canvas-mode',
     'switch-session-mode',
     'open-settings',
-    'open-guided-tutorial',
   ] as const) {
     assert.equal(await controller.handleCommand(cmd), false, `expected ${cmd} suppressed while modal is open`);
   }
@@ -232,8 +227,8 @@ test('controller silently suppresses navigation and creation commands when a blo
 
   // Once modal closes, commands execute normally
   modalOpen = false;
-  assert.equal(await controller.handleCommand('open-guided-tutorial'), true);
-  assert.equal(useWorkbench.getState().tutorialActive, true);
+  assert.equal(await controller.handleCommand('open-settings'), true);
+  assert.equal(useWorkbench.getState().route, 'aux');
 });
 
 test('controller default modal guard inspects light DOM and workbench ShadowRoot for <dialog open>', async () => {
@@ -276,13 +271,13 @@ test('controller default modal guard inspects light DOM and workbench ShadowRoot
   }
 });
 
-test('controller enforces genuine readOnly vs guided-tutorial auto-exit on new-canvas, new-session, switch-session-mode, and open-settings', async () => {
+test('controller enforces readOnly blocking and workspace scope inheritance on new-canvas, new-session, switch-session-mode, and open-settings', async () => {
   const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const env = createInMemoryHostEnvironmentPort({ desktop: { menu: fakeMenu.bridge } });
 
-  const createdCanvases: Array<{ switchingDuringCreate: boolean; tutorialDuringCreate: boolean }> = [];
-  const createdSessions: Array<{ workspaceId: string | null | undefined; tutorialDuringCreate: boolean }> = [];
+  const createdCanvases: Array<{ switchingDuringCreate: boolean }> = [];
+  const createdSessions: Array<{ workspaceId: string | null | undefined }> = [];
 
   const controller = createDesktopMenuController({
     env,
@@ -293,7 +288,6 @@ test('controller enforces genuine readOnly vs guided-tutorial auto-exit on new-c
       createSessionInScope: async (opts) => {
         createdSessions.push({
           workspaceId: opts?.workspaceId,
-          tutorialDuringCreate: useWorkbench.getState().tutorialActive,
         });
         useWorkbench.getState().enterSessionMode({
           sessionId: 'sess-new',
@@ -306,7 +300,6 @@ test('controller enforces genuine readOnly vs guided-tutorial auto-exit on new-c
       const s = useWorkbench.getState();
       createdCanvases.push({
         switchingDuringCreate: s.switchingProject,
-        tutorialDuringCreate: s.tutorialActive,
       });
       useWorkbench.setState({ projectId: 'proj-fresh', source: 'project', route: 'canvas', readOnly: false });
       return 'proj-fresh';
@@ -314,57 +307,43 @@ test('controller enforces genuine readOnly vs guided-tutorial auto-exit on new-c
     hasOpenModal: () => false,
   });
 
-  // 1. Genuine readOnly snapshot (readOnly: true, tutorialActive: false) blocks mutating/nav commands
-  resetWorkbenchForMenuTest({ readOnly: true, tutorialActive: false, route: 'canvas', source: 'share' });
+  // 1. Read-only snapshot blocks mutating/nav commands while allowing switch-canvas-mode
+  resetWorkbenchForMenuTest({ readOnly: true, route: 'canvas', source: 'share' });
   assert.equal(await controller.handleCommand('new-canvas'), false);
   assert.equal(await controller.handleCommand('new-session'), false);
   assert.equal(await controller.handleCommand('switch-session-mode'), false);
   assert.equal(await controller.handleCommand('open-settings'), false);
   assert.equal(await controller.handleCommand('switch-canvas-mode'), true);
-  assert.equal(await controller.handleCommand('open-guided-tutorial'), true);
-  assert.equal(useWorkbench.getState().tutorialActive, true);
 
-  // 2. Guided tutorial auto-exit for new-canvas (must NOT trigger async switchProject race)
+  // 2. Writable new-canvas creates fresh project cleanly
   resetWorkbenchForMenuTest({
     projectId: 'proj-existing',
     readOnly: false,
     route: 'canvas',
     sidebarWorkspaceFilter: 'ws-bio',
   });
-  useWorkbench.getState().openGuidedTutorial();
-  assert.equal(useWorkbench.getState().tutorialActive, true);
-  assert.equal(useWorkbench.getState().readOnly, true);
-
   assert.equal(await controller.handleCommand('new-canvas'), true);
-  assert.equal(useWorkbench.getState().tutorialActive, false);
   assert.equal(useWorkbench.getState().projectId, 'proj-fresh');
-  assert.deepEqual(createdCanvases, [{ switchingDuringCreate: false, tutorialDuringCreate: false }]);
+  assert.deepEqual(createdCanvases, [{ switchingDuringCreate: false }]);
 
-  // 3. Guided tutorial auto-exit for new-session (preserves workspace scope & route)
+  // 3. Writable new-session preserves workspace scope
   resetWorkbenchForMenuTest({
     projectId: null,
     readOnly: false,
     route: 'aux',
     sidebarWorkspaceFilter: 'ws-lab',
   });
-  useWorkbench.getState().openGuidedTutorial();
   assert.equal(await controller.handleCommand('new-session'), true);
-  assert.equal(useWorkbench.getState().tutorialActive, false);
   assert.equal(useWorkbench.getState().route, 'session');
-  assert.deepEqual(createdSessions, [{ workspaceId: 'ws-lab', tutorialDuringCreate: false }]);
+  assert.deepEqual(createdSessions, [{ workspaceId: 'ws-lab' }]);
 
-  // 4. Guided tutorial auto-exit for switch-session-mode
+  // 4. switch-session-mode and open-settings
   resetWorkbenchForMenuTest({ projectId: null, readOnly: false, route: 'aux' });
-  useWorkbench.getState().openGuidedTutorial();
   assert.equal(await controller.handleCommand('switch-session-mode'), true);
-  assert.equal(useWorkbench.getState().tutorialActive, false);
   assert.equal(useWorkbench.getState().route, 'session');
 
-  // 5. Guided tutorial auto-exit for open-settings
   resetWorkbenchForMenuTest({ projectId: null, readOnly: false, route: 'canvas' });
-  useWorkbench.getState().openGuidedTutorial();
   assert.equal(await controller.handleCommand('open-settings'), true);
-  assert.equal(useWorkbench.getState().tutorialActive, false);
   assert.equal(useWorkbench.getState().route, 'aux');
 });
 
@@ -395,7 +374,6 @@ test('undo/redo mutates canvas graph history only on active writable Canvas Mode
       route: 'canvas',
       readOnly: false,
       recordPresentation: false,
-      tutorialActive: false,
       nodes: [nodeA],
       edges: [],
       history: recordHistory(emptyHistory(), { nodes: [], edges: [] }),
@@ -522,11 +500,10 @@ test('undo/redo mutates canvas graph history only on active writable Canvas Mode
     assert.equal(openWorkbenchCalls, 0);
     workbenchActive = true;
 
-    // 7. Canvas write-locked states (readOnly, recordPresentation, tutorialActive, projectRecovery) -> native fallback
+    // 7. Canvas write-locked states (readOnly, recordPresentation, projectRecovery) -> native fallback
     for (const lockedOverrides of [
       { readOnly: true },
       { recordPresentation: true },
-      { tutorialActive: true, readOnly: true },
       { projectRecovery: 'unreadable' },
     ]) {
       seedUndoableCanvas(lockedOverrides);
@@ -715,7 +692,7 @@ test('fit-canvas-view fits viewport only on Canvas Mode and respects blocking mo
   assert.equal(useWorkbench.getState().fitRequest, 6);
 });
 
-test('toggle-presentation independently toggles Canvas recordPresentation (with fit on enter) vs Session/Extension ADR-0022 Presentation Mode, and disables on Settings/Tutorial', async () => {
+test('toggle-presentation independently toggles Canvas recordPresentation (with fit on enter) vs Session/Extension ADR-0022 Presentation Mode, and disables on Settings', async () => {
   const presentationStore = createPresentationModeStore();
   const stageStore = createSessionStageStore();
   const panelCoordinator = createWorkbenchPanelCoordinator({
@@ -756,8 +733,8 @@ test('toggle-presentation independently toggles Canvas recordPresentation (with 
     assert.equal(useWorkbench.getState().fitRequest, 3, 'exiting recordPresentation must not trigger extra fit');
     assert.equal(fakeMenu.syncedStates.at(-1)?.recordPresentation, false);
 
-    // Works on genuine read-only canvas snapshot (non-tutorial)
-    resetWorkbenchForMenuTest({ route: 'canvas', readOnly: true, tutorialActive: false, recordPresentation: false, fitRequest: 3 });
+    // Works on read-only canvas snapshot
+    resetWorkbenchForMenuTest({ route: 'canvas', readOnly: true, recordPresentation: false, fitRequest: 3 });
     assert.equal(await controller.handleCommand('toggle-presentation'), true);
     assert.equal(useWorkbench.getState().recordPresentation, true);
     assert.equal(useWorkbench.getState().fitRequest, 4);
@@ -802,14 +779,7 @@ test('toggle-presentation independently toggles Canvas recordPresentation (with 
     assert.equal(useWorkbench.getState().recordPresentation, false);
     assert.equal(presentationStore.getSnapshot().active, false);
 
-    // 5. Guided Tutorial -> disabled
-    resetWorkbenchForMenuTest({ route: 'canvas', readOnly: false, tutorialActive: false, recordPresentation: false });
-    useWorkbench.getState().openGuidedTutorial();
-    assert.equal(await controller.handleCommand('toggle-presentation'), false);
-    assert.equal(useWorkbench.getState().tutorialActive, true);
-    assert.equal(useWorkbench.getState().recordPresentation, false);
-
-    // 6. Blocking modal suppresses toggle-presentation
+    // 4. Blocking modal suppresses toggle-presentation
     resetWorkbenchForMenuTest({ route: 'canvas', recordPresentation: false });
     modalOpen = true;
     assert.equal(await controller.handleCommand('toggle-presentation'), false);
@@ -865,11 +835,10 @@ test('controller gates import-reference-sources strictly to writable active Canv
     assert.equal(openWorkbenchCalls, 0);
     workbenchActive = true;
 
-    // Read-only, recordPresentation, tutorialActive, projectRecovery, not-ready, and open modal all block
+    // Read-only, recordPresentation, projectRecovery, not-ready, and open modal all block
     for (const overrides of [
-      { readOnly: true, tutorialActive: false, source: 'share' },
+      { readOnly: true, source: 'share' },
       { recordPresentation: true },
-      { tutorialActive: true, readOnly: true },
       { projectRecovery: 'unreadable' },
       { ready: false },
     ]) {
@@ -887,7 +856,7 @@ test('controller gates import-reference-sources strictly to writable active Canv
   }
 });
 
-test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks tutorial/recovery, and gates sensitive paths behind workbench requestConfirm', async () => {
+test('controller handles export-canvas-json and export-canvas-html across routes/readOnly, blocks recovery/unloaded states, and gates sensitive paths behind workbench requestConfirm', async () => {
   const presentationStore = createPresentationModeStore();
   const fakeMenu = makeFakeDesktopMenuBridge();
   const cleanNodes: WorkbenchNode[] = [
@@ -938,12 +907,11 @@ test('controller handles export-canvas-json and export-canvas-html across routes
   assert.equal(useWorkbench.getState().toasts[0]?.kind, 'success');
   assert.match(useWorkbench.getState().toasts[0]?.text ?? '', /JSON/);
 
-  // 2. Export allowed in genuine readOnly snapshot and in English locale
+  // 2. Export allowed in readOnly snapshot and in English locale
   resetWorkbenchForMenuTest({
     route: 'canvas',
     locale: 'en',
     readOnly: true,
-    tutorialActive: false,
     source: 'share',
     projectId: null,
     projectName: 'Shared Snapshot',
@@ -957,9 +925,8 @@ test('controller handles export-canvas-json and export-canvas-html across routes
   assert.equal(useWorkbench.getState().toasts[0]?.kind, 'success');
   assert.match(useWorkbench.getState().toasts[0]?.text ?? '', /Exported canvas HTML/i);
 
-  // 3. Export blocked in tutorialActive, projectRecovery, or unloaded/no active canvas
+  // 3. Export blocked in projectRecovery or unloaded/no active canvas
   for (const blockedState of [
-    { tutorialActive: true, readOnly: true },
     { projectRecovery: 'unreadable' },
     { source: null, projectId: null },
     { source: 'project', projectId: null },

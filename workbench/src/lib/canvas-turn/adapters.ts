@@ -91,7 +91,6 @@ export function snapshotWorkbenchContext(): TurnGraphContextSnapshot {
     presentation: state.recordPresentation,
     switchingProject: state.switchingProject,
     projectRecovery: state.projectRecovery,
-    tutorialActive: state.tutorialActive,
     nodes: state.nodes,
     edges: state.edges,
     phytoryWorkspaceId: state.phytoryWorkspaceId,

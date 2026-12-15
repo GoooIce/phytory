@@ -156,7 +156,6 @@ export function CanvasRightDrawer({
   const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const projectRecovery = useWorkbench(state => state.projectRecovery);
-  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const locale = useWorkbench(state => state.locale);
   const copy = useMemo(() => getCanvasCopy(locale), [locale]);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
@@ -272,12 +271,11 @@ export function CanvasRightDrawer({
       recordPresentation,
       switchingProject,
       projectRecovery,
-      tutorialActive,
       projectId,
       workspaceId: effectiveWorkspaceId,
       hasLinkedChartViewer: Boolean(linkedViewerNode),
     }),
-    [node, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, effectiveWorkspaceId, linkedViewerNode],
+    [node, readOnly, recordPresentation, switchingProject, projectRecovery, projectId, effectiveWorkspaceId, linkedViewerNode],
   );
 
   const [tab, setTab] = useState<RightDrawerTab>(() => resolveDrawerTab(initialTab, {

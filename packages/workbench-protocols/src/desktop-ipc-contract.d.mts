@@ -57,8 +57,7 @@ export type DesktopMenuCommandId =
   | 'switch-canvas-mode'
   | 'switch-session-mode'
   | 'fit-canvas-view'
-  | 'toggle-presentation'
-  | 'open-guided-tutorial';
+  | 'toggle-presentation';
 
 export type DesktopMenuLocale = 'zh' | 'en';
 export type DesktopMenuRoute = 'canvas' | 'session' | 'aux';
@@ -74,7 +73,6 @@ export interface DesktopMenuCheckedState {
 
 export interface DesktopMenuEnablement {
   readonly isApp: boolean;
-  readonly tutorialActive: boolean;
   readonly effectiveReadOnly: boolean;
   readonly presenting: boolean;
   readonly presentationKind: DesktopMenuPresentationKind;
@@ -93,7 +91,6 @@ export interface DesktopMenuState {
   readonly readOnly: boolean;
   readonly recordPresentation: boolean;
   readonly stagePresentation: boolean;
-  readonly tutorialActive: boolean;
   readonly hasActiveCanvas: boolean;
   readonly canWriteCanvas: boolean;
   readonly sidebarCollapsed: boolean;

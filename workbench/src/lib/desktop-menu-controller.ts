@@ -87,8 +87,8 @@ export function normalizeDesktopMenuRoute(route: unknown): DesktopMenuRoute {
 }
 
 /**
- * Compute the canonical 9-field read-only `DesktopMenuState` snapshot from the
- * workbench store and presentation coordinator (ADR-0031 §1 & §4).
+ * Compute the canonical 8-field read-only `DesktopMenuState` snapshot from the
+ * workbench store and presentation coordinator (ADR-0031 §1 & §4, ADR-0035).
  */
 export function computeDesktopMenuState(
   state: Pick<
@@ -97,7 +97,6 @@ export function computeDesktopMenuState(
     | 'route'
     | 'readOnly'
     | 'recordPresentation'
-    | 'tutorialActive'
     | 'ready'
     | 'source'
     | 'projectId'
@@ -112,7 +111,6 @@ export function computeDesktopMenuState(
     state.ready
     && state.source !== null
     && state.projectRecovery === null
-    && !state.tutorialActive
     && (state.source !== 'project' || state.projectId !== null),
   );
   const canWriteCanvas = canWriteGraph(state, 'graph-edit', { requireReady: true }).ok;
@@ -127,7 +125,6 @@ export function computeDesktopMenuState(
     readOnly: Boolean(state.readOnly),
     recordPresentation: isRecordPresentationActive(state),
     stagePresentation,
-    tutorialActive: Boolean(state.tutorialActive),
     hasActiveCanvas,
     canWriteCanvas,
     sidebarCollapsed: Boolean(state.sidebarCollapsed),
@@ -211,7 +208,7 @@ export function createDesktopMenuController(
 
     const modalOpen = Boolean(hasOpenModal()) || store.getState().confirmRequest !== null;
     // Blocking <dialog open> silently suppresses all navigation/creation/search/import/export/
-    // presentation/tutorial/sidebar commands; undo/redo delegate to native webContents fallback.
+    // presentation/sidebar commands; undo/redo delegate to native webContents fallback.
     if (modalOpen && commandId !== 'undo' && commandId !== 'redo') {
       return false;
     }
@@ -224,15 +221,6 @@ export function createDesktopMenuController(
     }
     const workbenchActive = isWorkbenchActive();
 
-    const exitTutorialIfNeeded = (exitOpts?: {
-      skipProjectRestore?: boolean;
-      preserveRoute?: boolean;
-    }): void => {
-      if (store.getState().tutorialActive) {
-        store.getState().exitGuidedTutorial(exitOpts);
-      }
-    };
-
     switch (commandId) {
       case 'switch-canvas-mode': {
         openWorkbench();
@@ -240,15 +228,11 @@ export function createDesktopMenuController(
         return true;
       }
       case 'switch-session-mode': {
-        exitTutorialIfNeeded({ preserveRoute: true });
         openWorkbench();
         store.getState().enterSessionMode();
         return true;
       }
       case 'new-canvas': {
-        // Skip restoring previous project so createCanvas -> switchProject never collides
-        // with an in-flight tutorial exit switchProject().
-        exitTutorialIfNeeded({ skipProjectRestore: true });
         openWorkbench();
         const createdId = await createCanvas();
         return createdId !== null;
@@ -257,7 +241,6 @@ export function createDesktopMenuController(
         const resolvedWorkspaceId = state.sidebarWorkspaceFilter.trim()
           || state.sessionModeWorkspaceId?.trim()
           || null;
-        exitTutorialIfNeeded({ preserveRoute: true });
         openWorkbench();
         if (typeof hostAdapter.createSessionInScope === 'function') {
           await hostAdapter.createSessionInScope({ workspaceId: resolvedWorkspaceId });
@@ -283,7 +266,6 @@ export function createDesktopMenuController(
             source: state.source,
             projectId: state.projectId,
             projectName: state.projectName,
-            tutorialActive: state.tutorialActive,
             nodes: state.nodes,
             edges: state.edges,
           },
@@ -295,14 +277,8 @@ export function createDesktopMenuController(
         return result.ok;
       }
       case 'open-settings': {
-        exitTutorialIfNeeded({ preserveRoute: true });
         openWorkbench();
         store.getState().setRoute('aux');
-        return true;
-      }
-      case 'open-guided-tutorial': {
-        openWorkbench();
-        store.getState().openGuidedTutorial();
         return true;
       }
       case 'undo':

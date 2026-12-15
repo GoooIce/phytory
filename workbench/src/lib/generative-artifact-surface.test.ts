@@ -516,7 +516,6 @@ const harnessPromise = (async () => {
               readOnly: false,
               recordPresentation: false,
               switchingProject: false,
-              tutorialActive: false,
               locale: 'zh',
               projectId: 'proj-fs-parity',
               phytoryWorkspaceId: 'ws-fs-1',

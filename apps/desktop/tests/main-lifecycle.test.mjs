@@ -817,7 +817,6 @@ test('desktop main fails closed on recovery and loading shell pages, blocking wo
   findMenuItemById(recoveryMenu, 'import-reference-sources').click();
   findMenuItemById(recoveryMenu, 'export-canvas-json').click();
   findMenuItemById(recoveryMenu, 'export-canvas-html').click();
-  findMenuItemById(recoveryMenu, 'open-guided-tutorial').click();
   assert.deepEqual(
     fixture.sentEvents.filter((ev) => ev.channel === DESKTOP_PRELOAD_CHANNELS.MENU_COMMAND),
     [],
@@ -1192,7 +1191,6 @@ test('Windows system tray menu syncs dynamically with locale/surface/readOnly, r
     ...DEFAULT_DESKTOP_MENU_STATE,
     locale: 'en',
     readOnly: true,
-    tutorialActive: false,
   });
   assert.equal(fixture.trayMenus.length, trayCountBefore + 1);
   assert.equal(findMenuItemById(fixture.latestTrayMenu, 'show-main-window').label, 'Show Main Window');

@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import { hasOpenModalDialog } from './lib/a11y.ts';
-import { GUIDED_TUTORIAL_STEPS, buildGuidedTutorialGraph } from './lib/guided-tutorial.ts';
 import type { SourceHighlightTarget, SourceReaderCardMemory } from './lib/materials/types.ts';
 import type { ResearchLocatorNavigation, VerificationVisit } from './lib/structured-research/index.ts';
 import { assignUnassignedChatDraft, chatDraftKey, queueChatHandoff } from './lib/chat-drafts.ts';
@@ -365,18 +364,6 @@ export interface WorkbenchState {
   /** The single evidence node shown by the optional presentation card. */
   presentationRecordId: string | null;
   tutorialDone: boolean;
-  tutorialActive: boolean;
-  tutorialStep: number;
-  tutorialReturnSnapshot: {
-    projectId: string | null;
-    source: 'project' | 'corpus' | 'share' | null;
-    corpusId: string | null;
-    route: WorkbenchRoute;
-    readOnly: boolean;
-  } | null;
-  openGuidedTutorial: () => void;
-  setTutorialStep: (index: number) => void;
-  exitGuidedTutorial: (options?: { skipProjectRestore?: boolean; preserveRoute?: boolean }) => void;
   paper: 'plain' | 'grid';
   theme: WorkbenchTheme;
   /** Outer host sidebar collapsed state (defaults false = expanded when standalone/unbridged). */
@@ -979,9 +966,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       recordPresentation: settings.recordPresentation,
       presentationRecordId: null,
       tutorialDone: settings.tutorialDone,
-      tutorialActive: false,
-      tutorialStep: 0,
-      tutorialReturnSnapshot: null,
       paper: settings.paper,
       theme: settings.theme,
       sidebarCollapsed: false,
@@ -3734,130 +3718,6 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       set({ saveError: `${archived ? '归档' : '取消归档'}画布失败：${error instanceof Error ? error.message : String(error)}` });
       return false;
     }
-  },
-  openGuidedTutorial: () => {
-    const current = get();
-    rememberCanvasView(current);
-    coordinator.clearAllContentConflicts();
-    const snapshot = current.tutorialActive
-      ? current.tutorialReturnSnapshot
-      : {
-          projectId: current.projectId,
-          source: current.source,
-          corpusId: current.corpusId,
-          route: current.route,
-          readOnly: current.readOnly,
-        };
-    const graph = buildGuidedTutorialGraph();
-    const firstStep = GUIDED_TUTORIAL_STEPS[0];
-    const firstLandmark = firstStep?.landmarkNodeId ?? null;
-    set({
-      ready: true,
-      route: 'canvas',
-      readOnly: true,
-      source: 'corpus',
-      corpusId: 'guided-tutorial',
-      projectId: null,
-      projectName: '使用教程',
-      projectTitleSource: null,
-      projectTitleLocked: false,
-      projectRecovery: null,
-      error: null,
-      saveError: null,
-      phytorySnapshot: null,
-      phytoryWorkspaceId: null,
-      workItemConflicts: {},
-      bindingEpoch: current.bindingEpoch + 1,
-      nodes: graph.nodes,
-      edges: graph.edges,
-      selectedId: null,
-      selectedIds: [],
-      selectedEdgeId: null,
-      dirty: false,
-      tutorialActive: true,
-      tutorialStep: 0,
-      tutorialReturnSnapshot: snapshot,
-      focusRequest: firstLandmark
-        ? { id: firstLandmark, nonce: nextFocusNonce(current), ...(firstStep?.recommendedZoom ? { zoom: firstStep.recommendedZoom } : {}) }
-        : null,
-    });
-  },
-  setTutorialStep: (index) => {
-    const current = get();
-    if (!current.tutorialActive) return;
-    const clamped = Math.max(0, Math.min(GUIDED_TUTORIAL_STEPS.length - 1, Math.trunc(index)));
-    const step = GUIDED_TUTORIAL_STEPS[clamped];
-    const landmark = step?.landmarkNodeId ?? null;
-    set({
-      tutorialStep: clamped,
-      focusRequest: landmark
-        ? { id: landmark, nonce: nextFocusNonce(current), ...(step?.recommendedZoom ? { zoom: step.recommendedZoom } : {}) }
-        : current.focusRequest,
-    });
-  },
-  exitGuidedTutorial: (options) => {
-    const current = get();
-    const snapshot = current.tutorialReturnSnapshot;
-    const preserveRoute = options?.preserveRoute === true;
-    const skipProjectRestore = options?.skipProjectRestore === true;
-    const returnRoute = snapshot?.route ?? 'canvas';
-    set({
-      tutorialActive: false,
-      tutorialStep: 0,
-      tutorialReturnSnapshot: null,
-      readOnly: false,
-      ...(preserveRoute ? {} : { route: returnRoute }),
-      phytorySnapshot: null,
-      phytoryWorkspaceId: null,
-      workItemConflicts: {},
-      bindingEpoch: current.bindingEpoch + 1,
-    });
-    if (!skipProjectRestore && snapshot?.projectId) {
-      const routeAtStart = get().route;
-      void get().switchProject(snapshot.projectId).then(() => {
-        if (!preserveRoute && returnRoute !== 'canvas' && get().route === routeAtStart) {
-          set({ route: returnRoute });
-        }
-      });
-      return;
-    }
-    if (!skipProjectRestore && snapshot?.source === 'corpus' && snapshot.corpusId && snapshot.corpusId !== 'guided-tutorial') {
-      const restored = corpusGraph(snapshot.corpusId);
-      set({
-        source: 'corpus',
-        projectId: null,
-        projectName: null,
-        projectTitleSource: null,
-        projectTitleLocked: false,
-        corpusId: snapshot.corpusId,
-        readOnly: snapshot.readOnly ?? true,
-        nodes: restored.nodes,
-        edges: restored.edges,
-        selectedId: null,
-        selectedIds: [],
-        selectedEdgeId: null,
-        dirty: false,
-        ...(preserveRoute ? {} : { route: returnRoute }),
-      });
-      return;
-    }
-    const empty = corpusGraph('empty');
-    set({
-      source: 'project',
-      projectId: null,
-      projectName: null,
-      projectTitleSource: null,
-      projectTitleLocked: false,
-      corpusId: null,
-      readOnly: false,
-      nodes: empty.nodes,
-      edges: empty.edges,
-      selectedId: null,
-      selectedIds: [],
-      selectedEdgeId: null,
-      dirty: false,
-      ...(preserveRoute ? {} : { route: returnRoute }),
-    });
   },
   deleteCanvas: async (projectId) => {
     try {

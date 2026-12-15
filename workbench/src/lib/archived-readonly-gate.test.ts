@@ -715,7 +715,7 @@ test('CanvasRightDrawer, NodeContextMenu, ContentNodeCard, and SourceReaderPanel
   }
 });
 
-test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Canvas enforce readOnly, presentation, switchingProject, and archived gating', async () => {
+test('Drawer sub-panels, ThoughtNodeCard, and FrameNodeCard enforce readOnly, presentation, switchingProject, and archived gating', async () => {
   const harness = await loadTsxHarness<{
     renderSubPanelsAndCards: () => Record<string, {
       composedControlsHtml: string;
@@ -734,16 +734,6 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
       thoughtErrorHtml: string;
       frameHtml: string;
     }>;
-    renderGuidedTutorial: () => {
-      menuHtml: string;
-      drawerBranchHtml: string;
-      drawerNoteHtml: string;
-      drawerComposedHtml: string;
-      noteCardHtml: string;
-      thoughtRootHtml: string;
-      thought4Html: string;
-      frameHtmls: string[];
-    };
   }>({
     contents: `
       import React from 'react';
@@ -752,7 +742,6 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
       import { useWorkbench } from '../store.ts';
       import { decodeGraph } from '../lib/model.ts';
       import { corpusGraph } from '../lib/corpus.ts';
-      import { buildGuidedTutorialGraph } from '../lib/guided-tutorial.ts';
       import { CanvasComposedViewControls } from '../canvas/CanvasComposedViewControls.tsx';
       import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
       import { PhytoryRouterCard } from '../canvas/PhytoryRouterCard.tsx';
@@ -1234,66 +1223,6 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
           archived: runCase({ readOnly: false, recordPresentation: false, switchingProject: false, archived: true }),
         };
       }
-
-      export function renderGuidedTutorial() {
-        const graph = buildGuidedTutorialGraph();
-        useWorkbench.setState({
-          ready: true,
-          source: 'corpus',
-          corpusId: 'guided-tutorial',
-          tutorialActive: true,
-          projectId: null,
-          readOnly: true,
-          recordPresentation: false,
-          switchingProject: false,
-          nodes: graph.nodes,
-          edges: graph.edges,
-          viewport: { x: 0, y: 0, zoom: 1 },
-        });
-        const init = useWorkbench.getInitialState();
-        const prev = { nodes: init.nodes, edges: init.edges, menu: init.menu, readOnly: init.readOnly, projectId: init.projectId, viewport: init.viewport };
-        try {
-          init.nodes = graph.nodes;
-          init.edges = graph.edges;
-          init.readOnly = true;
-          init.projectId = null;
-          init.viewport = { x: 0, y: 0, zoom: 1 };
-          init.menu = { kind: 'node', x: 80, y: 80, nodeId: 'tut-node-1-branch' };
-
-          const wrap = (el: React.ReactElement) => renderToString(
-            React.createElement(
-              ReactFlowProvider,
-              null,
-              React.createElement(
-                CanvasSemanticContextsProvider,
-                { semanticLineage: null, premiseDriftMap: computePremiseDriftMap(graph.nodes, graph.edges) },
-                el,
-              ),
-            ),
-          );
-          const byId = (id: string) => graph.nodes.find((n) => n.id === id)!;
-
-          return {
-            menuHtml: wrap(React.createElement(NodeContextMenu, { onOpenDrawer: () => {} })),
-            drawerBranchHtml: wrap(React.createElement(CanvasRightDrawer, { node: byId('tut-node-1-branch'), onClose: () => {} })),
-            drawerNoteHtml: wrap(React.createElement(CanvasRightDrawer, { node: byId('tut-node-2-note'), onClose: () => {} })),
-            drawerComposedHtml: wrap(React.createElement(CanvasRightDrawer, { node: byId('tut-node-4-composed'), onClose: () => {} })),
-            noteCardHtml: wrap(React.createElement(ContentNodeCard, { id: 'tut-node-2-note', data: byId('tut-node-2-note').data as never, selected: true })),
-            thoughtRootHtml: wrap(React.createElement(ThoughtNodeCard, { id: 'tut-node-1-root', data: byId('tut-node-1-root').data as never, selected: true })),
-            thought4Html: wrap(React.createElement(ThoughtNodeCard, { id: 'tut-node-4-thought', data: byId('tut-node-4-thought').data as never, selected: true })),
-            frameHtmls: ['tut-frame-1', 'tut-frame-2', 'tut-frame-3', 'tut-frame-4'].map((fid) =>
-              wrap(React.createElement(FrameNodeCard, { id: fid, data: byId(fid).data as never, selected: true })),
-            ),
-          };
-        } finally {
-          init.nodes = prev.nodes;
-          init.edges = prev.edges;
-          init.menu = prev.menu;
-          init.readOnly = prev.readOnly;
-          init.projectId = prev.projectId;
-          init.viewport = prev.viewport;
-        }
-      }
     `,
   });
 
@@ -1354,22 +1283,6 @@ test('Drawer sub-panels, ThoughtNodeCard, FrameNodeCard, and Guided Tutorial Can
       if (key !== 'archived') {
         assert.doesNotMatch(sample.frameHtml, /aria-label="删除区域"/, `${key} FrameNodeCard leaked delete`);
       }
-    }
-
-    const tut = harness.exports.renderGuidedTutorial();
-    assert.doesNotMatch(tut.menuHtml, /继续追问|对照重跑|排除此分支|恢复此分支|转为工作项|标记为探索否定|显式升格为工作项|覆盖本节点执行通道|折叠节点|展开节点|复制节点|归档节点|删除节点/);
-    for (const drawerHtml of [tut.drawerBranchHtml, tut.drawerNoteHtml, tut.drawerComposedHtml]) {
-      assert.equal(countFormControls(drawerHtml), 0, 'Guided Tutorial drawer must not render form controls');
-      assert.doesNotMatch(drawerHtml, /data-drawer-composed-controls|data-drawer-comparative-replay|data-drawer-reject-toggle|data-drawer-wait-what|data-drawer-handoff|data-session-to-spec-open|转为工作项|显式升格|白话解释|交接续跑/);
-    }
-    assert.doesNotMatch(tut.noteCardHtml, /<button[^>]*data-note-body|aria-label="删除节点"/);
-    for (const thoughtHtml of [tut.thoughtRootHtml, tut.thought4Html]) {
-      assert.doesNotMatch(thoughtHtml, /data-prototype-follow-up-bar|data-comparative-replay-btn|aria-label="(?:折叠|展开)节点"/);
-      assert.equal(countFormControls(thoughtHtml), 0);
-    }
-    for (const frameHtml of tut.frameHtmls) {
-      assert.doesNotMatch(frameHtml, /wb-resize-handle|wb-frame-palette|aria-label="删除区域"|拖动区域时/);
-      assert.equal(countFormControls(frameHtml), 0);
     }
   } finally {
     await harness.dispose();
@@ -4078,7 +3991,7 @@ test('standalone WorkspacePathRelocatePicker and ResearchPdfViewer (omitted node
   }
 });
 
-test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail closed across readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, and archived', async () => {
+test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail closed across readOnly, recordPresentation, switchingProject, projectRecovery, and archived', async () => {
   const harness = await loadTsxHarness<{
     runSeamMatrix: () => Promise<{
       modeResults: Record<string, Record<string, boolean>>;
@@ -4187,7 +4100,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
             { name: 'recordPresentation', patch: { recordPresentation: true } },
             { name: 'switchingProject', patch: { switchingProject: true } },
             { name: 'projectRecovery', patch: { projectRecovery: 'unreadable' as const } },
-            { name: 'tutorialActive', patch: { tutorialActive: true } },
           ];
 
           const modeResults: Record<string, Record<string, boolean>> = {};
@@ -4204,7 +4116,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
                 recordPresentation: false,
                 switchingProject: false,
                 projectRecovery: null,
-                tutorialActive: false,
                 ...mode.patch,
                 nodes: structuredClone(baseGraph.nodes),
                 edges: structuredClone(baseGraph.edges),
@@ -4353,7 +4264,6 @@ test('Q15/Q17/Q18=A: transactGraph seam matrix and pre-side-effect guards fail c
             recordPresentation: false,
             switchingProject: false,
             projectRecovery: null,
-            tutorialActive: false,
             nodes: archGraph.nodes,
             edges: [],
             selectedId: null,

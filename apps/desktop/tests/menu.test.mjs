@@ -133,7 +133,6 @@ test('Edit menu provides custom undo/redo + quick-search, keeps native clipboard
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', readOnly: true, hasActiveCanvas: false, canWriteCanvas: false },
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'session', stagePresentation: true },
     { ...DEFAULT_DESKTOP_MENU_STATE, route: 'aux' },
-    { ...DEFAULT_DESKTOP_MENU_STATE, route: 'canvas', readOnly: true, tutorialActive: true },
   ]) {
     const template = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app', menuState });
     assert.equal(findItemById(template, 'undo').enabled, true);
@@ -275,19 +274,6 @@ test('View menu wires Toggle Left Sidebar (Cmd/Ctrl+B), Fit View (no bare F), an
     const auxPres = findItemById(auxTemplate, 'toggle-presentation');
     assert.equal(auxPres.enabled, false);
     assert.equal(auxPres.checked, false);
-
-    // 4. Guided tutorial: presentation slot disabled (and unchecked)
-    const tutorialTemplate = buildDesktopMenuTemplate({
-      platform: 'darwin',
-      locale,
-      surface: 'app',
-      menuState: { ...DEFAULT_DESKTOP_MENU_STATE, locale, route: 'canvas', readOnly: true, tutorialActive: true },
-    });
-    assert.equal(findItemById(tutorialTemplate, 'fit-canvas-view').enabled, true);
-    const tutPres = findItemById(tutorialTemplate, 'toggle-presentation');
-    assert.equal(tutPres.label, locale === 'zh' ? '画布只读展示' : 'Canvas Read-Only Presentation');
-    assert.equal(tutPres.enabled, false);
-    assert.equal(tutPres.checked, false);
   }
 });
 
@@ -306,6 +292,11 @@ test('Help menu consolidates Troubleshooting, enforces dev-only reload accelerat
         false,
         'must never include a Check for Updates item (ADR-0007)',
       );
+
+      const helpCol = template.find((col) => col.label === (locale === 'zh' ? '帮助' : 'Help'));
+      assert.ok(helpCol);
+      assert.notEqual(helpCol.submenu[0]?.type, 'separator');
+      assert.equal(findItemById(template, 'open-guided-tutorial'), null);
 
       const releases = findItemById(template, 'open-releases');
       assert.ok(releases);
@@ -362,7 +353,6 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
     'switch-session-mode',
     'fit-canvas-view',
     'toggle-presentation',
-    'open-guided-tutorial',
   ]) {
     const item = findItemById(template, wbId);
     assert.ok(item, `expected menu item ${wbId}`);
@@ -390,13 +380,11 @@ test('shell surface disables every workbench item while keeping Quit, About, Win
   }
 });
 
-test('distinguishes genuine readOnly snapshots from guided tutorialActive across enablement matrix', () => {
-  // Genuine read-only snapshot (readOnly: true, tutorialActive: false)
+test('enforces readOnly snapshot and presentation enablement rules across menu items', () => {
   const readOnlyState = {
     ...DEFAULT_DESKTOP_MENU_STATE,
     route: 'canvas',
     readOnly: true,
-    tutorialActive: false,
     hasActiveCanvas: true,
     canWriteCanvas: false,
   };
@@ -408,7 +396,6 @@ test('distinguishes genuine readOnly snapshots from guided tutorialActive across
   assert.equal(roEnablement.commands['open-settings'], false);
   assert.equal(roEnablement.commands['import-reference-sources'], false);
   assert.equal(roEnablement.commands['switch-canvas-mode'], true);
-  assert.equal(roEnablement.commands['open-guided-tutorial'], true);
   assert.equal(roEnablement.commands['export-canvas-json'], true);
   assert.equal(roEnablement.commands['export-canvas-html'], true);
 
@@ -422,36 +409,6 @@ test('distinguishes genuine readOnly snapshots from guided tutorialActive across
   assert.equal(findItemById(roTemplate, 'switch-session-mode').enabled, false);
   assert.equal(findItemById(roTemplate, 'open-settings').enabled, false);
   assert.equal(findItemById(roTemplate, 'switch-canvas-mode').enabled, true);
-
-  // Guided tutorial (readOnly: true AND tutorialActive: true)
-  const tutorialState = {
-    ...DEFAULT_DESKTOP_MENU_STATE,
-    route: 'canvas',
-    readOnly: true,
-    tutorialActive: true,
-    hasActiveCanvas: false,
-    canWriteCanvas: false,
-  };
-  const tutEnablement = resolveDesktopMenuEnablement({ surface: 'app', menuState: tutorialState });
-  assert.equal(tutEnablement.effectiveReadOnly, false);
-  assert.equal(tutEnablement.commands['new-canvas'], true);
-  assert.equal(tutEnablement.commands['new-session'], true);
-  assert.equal(tutEnablement.commands['switch-session-mode'], true);
-  assert.equal(tutEnablement.commands['open-settings'], true);
-  assert.equal(tutEnablement.commands['import-reference-sources'], false);
-  assert.equal(tutEnablement.commands['export-canvas-json'], false);
-  assert.equal(tutEnablement.commands['export-canvas-html'], false);
-  assert.equal(tutEnablement.commands['toggle-presentation'], false);
-
-  const tutTemplate = buildDesktopMenuTemplate({ platform: 'darwin', locale: 'zh', surface: 'app', menuState: tutorialState });
-  assert.equal(findItemById(tutTemplate, 'new-canvas').enabled, true);
-  assert.equal(findItemById(tutTemplate, 'new-session').enabled, true);
-  assert.equal(findItemById(tutTemplate, 'import-reference-sources').enabled, false);
-  assert.equal(findItemById(tutTemplate, 'export-canvas').enabled, false);
-  assert.equal(findItemById(tutTemplate, 'export-canvas-json').enabled, false);
-  assert.equal(findItemById(tutTemplate, 'export-canvas-html').enabled, false);
-  assert.equal(findItemById(tutTemplate, 'switch-session-mode').enabled, true);
-  assert.equal(findItemById(tutTemplate, 'open-settings').enabled, true);
 
   // Presentation mode disables toggle-sidebar (for T2 seam verification)
   const presentingEnablement = resolveDesktopMenuEnablement({
@@ -498,7 +455,6 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     'switch-session-mode',
     'fit-canvas-view',
     'toggle-presentation',
-    'open-guided-tutorial',
     'about',
     'open-releases',
     'open-data-dir',
@@ -530,7 +486,6 @@ test('menu clicks invoke expected command IDs and desktop shell callbacks', () =
     ['command', 'switch-session-mode'],
     ['command', 'fit-canvas-view'],
     ['command', 'toggle-presentation'],
-    ['command', 'open-guided-tutorial'],
     ['about'],
     ['releases'],
     ['data-dir'],
@@ -635,11 +590,10 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I) and export-canvas su
   assert.equal(findItemById(recordPresTemplate, 'export-canvas-json').enabled, true);
   assert.equal(findItemById(recordPresTemplate, 'export-canvas-html').enabled, true);
 
-  // Defense-in-depth: stale canWriteCanvas=true alongside recordPresentation/readOnly/tutorialActive still disables import-reference-sources
+  // Defense-in-depth: stale canWriteCanvas=true alongside recordPresentation/readOnly still disables import-reference-sources
   for (const override of [
     { recordPresentation: true },
     { readOnly: true },
-    { tutorialActive: true },
   ]) {
     const res = resolveDesktopMenuEnablement({
       surface: 'app',
@@ -671,7 +625,7 @@ test('File menu wires import-reference-sources (Cmd/Ctrl+I) and export-canvas su
   assert.equal(findItemById(noCanvasTemplate, 'export-canvas-html').enabled, false);
 });
 
-test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with shell, readOnly, and tutorial enablement', () => {
+test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with shell and readOnly enablement', () => {
   const calls = [];
   const zhApp = buildDesktopTrayMenuTemplate({
     locale: 'zh',
@@ -749,19 +703,10 @@ test('buildDesktopTrayMenuTemplate builds 7 localized items in 3 groups with she
   const readOnlyTray = buildDesktopTrayMenuTemplate({
     locale: 'zh',
     surface: 'app',
-    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, readOnly: true, tutorialActive: false },
+    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, readOnly: true },
   });
   for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
     assert.equal(findItemById(readOnlyTray, wbId).enabled, false);
-  }
-
-  const tutorialTray = buildDesktopTrayMenuTemplate({
-    locale: 'zh',
-    surface: 'app',
-    menuState: { ...DEFAULT_DESKTOP_MENU_STATE, readOnly: true, tutorialActive: true },
-  });
-  for (const wbId of ['new-canvas', 'new-session', 'switch-session-mode']) {
-    assert.equal(findItemById(tutorialTray, wbId).enabled, true);
   }
 });
 

@@ -349,7 +349,6 @@ export function createCardInteractiveViewOrchestrator(
       || previous.switchingProject
       || previous.source !== 'project'
       || previous.projectId !== projectId
-      || previous.tutorialActive
       || previous.readOnly
     );
 
