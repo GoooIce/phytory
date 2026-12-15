@@ -15,7 +15,7 @@ import {
   type RetroProposalCardData,
 } from '../lib/phytory-retro-client.ts';
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
-import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { useNodeCapabilities } from '../lib/node-action-policy.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { getCollabAndGatesCopy } from '../lib/canvas-specialty-i18n.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
@@ -42,30 +42,11 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
   const locale = useWorkbench((s) => s.locale);
   const copy = getCollabAndGatesCopy(locale).retro;
   const payload = data.retroProposal as RetroProposalCardData | undefined;
-  const storeReadOnly = useWorkbench((s) => s.readOnly);
-  const recordPresentation = useWorkbench((s) => s.recordPresentation);
-  const switchingProject = useWorkbench((s) => s.switchingProject);
-  const projectRecovery = useWorkbench((s) => s.projectRecovery);
-  const projectId = useWorkbench((s) => s.projectId);
-  const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
   const notify = useWorkbench((s) => s.notify);
   const conflictKey = payload?.report?.slug ? `retro:${payload.report.slug}` : '';
   const conflict = useWorkbench((s) => (conflictKey ? s.workItemConflicts[conflictKey] : undefined));
   const resolveWorkItemConflict = useWorkbench((s) => s.resolveWorkItemConflict);
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(
-      { id, position: { x: 0, y: 0 }, data },
-      {
-        readOnly: storeReadOnly,
-        recordPresentation,
-        switchingProject,
-        projectRecovery,
-        projectId,
-        workspaceId: phytoryWorkspaceId,
-      },
-    ),
-    [id, data, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
-  );
+  const capabilities = useNodeCapabilities({ id, data });
   const readOnly = !capabilities.canMutateNode;
 
   const [checkedMap, setCheckedMap] = useState<Record<string, boolean>>({});

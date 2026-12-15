@@ -61,7 +61,8 @@ const harnessPromise = (async () => {
       import { renderToStaticMarkup } from 'react-dom/server';
       import { WorkbenchApp } from '../App.tsx';
       import { CanvasRightDrawer } from '../canvas/CanvasRightDrawer.tsx';
-      import { NodeContextMenu, clampContextMenuPosition } from '../canvas/NodeContextMenu.tsx';
+      import { NodeContextMenu } from '../canvas/NodeContextMenu.tsx';
+      import { clampContextMenuPosition } from './context-menu-layout.ts';
       import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
       import { SettingsRoute } from '../evidence/SettingsRoute.tsx';
       import { SessionChatPane } from '../session/SessionChatPane.tsx';

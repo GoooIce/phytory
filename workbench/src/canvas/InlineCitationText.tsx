@@ -1,6 +1,10 @@
 import { Fragment, useMemo, type ReactNode } from 'react';
 import { parsePhytoryUiFenceInfo } from '../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
-import { findMountedWorkspacePathNode } from '../lib/canvas-mention-autocomplete.ts';
+import {
+  navigateInlineCitation,
+  type InlineCitationNavigateResult,
+  type NavigateInlineCitationOptions,
+} from '../lib/canvas-node-actions.ts';
 import {
   tokenizeInlineCitations,
   type InlineCitationContext,
@@ -12,151 +16,10 @@ import {
   type MarkdownInline,
   type MarkdownListBlock,
 } from '../lib/materials/safe-markdown.ts';
-import type { SourceExcerptAnchor, SourceHighlightTarget } from '../lib/materials/types.ts';
-import type { TurnProvenanceSnapshot } from '../lib/provenance-types.ts';
 import { summarizeMarkdownTable } from '../lib/model.ts';
-import { buildSourceHighlightFromExcerpt } from '../lib/research-excerpt.ts';
-import { useWorkbench } from '../store.ts';
 import { MentionText } from './MentionText.tsx';
 
-export type InlineCitationNavigateResult =
-  | { navigated: true; action: 'focus-node'; nodeId: string }
-  | { navigated: true; action: 'open-reader'; nodeId: string; anchor?: SourceExcerptAnchor }
-  | { navigated: false; reason: 'self-annotated' | 'missing-node' | 'unmounted-path' };
-
-export interface NavigateInlineCitationOptions {
-  notify?: (tone: 'success' | 'info' | 'error', message: string) => void;
-  provenance?: TurnProvenanceSnapshot;
-}
-
-/**
- * Click navigation for inline claim citation pills (ADR-0012 §3 / Ticket #112):
- * - Verified `[N*]` -> focuses and selects the upstream canvas node
- * - Verified `[E*]` -> opens the originating Reference Source at its frozen excerpt anchor (or focuses excerpt card)
- * - Verified `[S*]` / `[M*]` / `@path` -> opens the single-instance Source Reader at the validated anchor
- * - Self-annotated pills NEVER forge a jump target; they only surface an honest verification notice.
- */
-export function navigateInlineCitation(
-  citation: ResolvedInlineCitation,
-  options: NavigateInlineCitationOptions = {},
-): InlineCitationNavigateResult {
-  const { notify, provenance } = options;
-
-  if (citation.tier !== 'verified') {
-    notify?.('info', citation.reason);
-    return { navigated: false, reason: 'self-annotated' };
-  }
-
-  const state = useWorkbench.getState();
-
-  if (citation.targetKind === 'node') {
-    const target = citation.targetNodeId
-      ? state.nodes.find(n => n.id === citation.targetNodeId && !n.data.archived)
-      : undefined;
-    if (!target) {
-      notify?.('info', '该上游节点已归档或移出画布');
-      return { navigated: false, reason: 'missing-node' };
-    }
-    state.select(target.id);
-    state.focusNode(target.id);
-    return { navigated: true, action: 'focus-node', nodeId: target.id };
-  }
-
-  if (citation.targetKind === 'excerpt') {
-    const originFile = citation.sourceNodeId
-      ? state.nodes.find(n => n.id === citation.sourceNodeId && !n.data.archived && n.data.kind === 'file')
-      : undefined;
-    if (originFile) {
-      const excerptMat = citation.targetNodeId
-        ? provenance?.materials.find(m => m.kind === 'excerpt' && m.nodeId === citation.targetNodeId)
-        : undefined;
-      const liveExcerpt = citation.targetNodeId
-        ? state.nodes.find(n => n.id === citation.targetNodeId && !n.data.archived)
-        : undefined;
-      const derivedHighlight = (excerptMat && excerptMat.kind === 'excerpt'
-        ? buildSourceHighlightFromExcerpt(excerptMat.nodeId, excerptMat.text, excerptMat.provenance)
-        : null)
-        ?? (liveExcerpt
-          ? buildSourceHighlightFromExcerpt(liveExcerpt.id, liveExcerpt.data.question, liveExcerpt.data.researchExcerpt)
-          : null);
-
-      const fallbackHighlight: SourceHighlightTarget | null = citation.anchor
-        ? {
-            ...(citation.targetNodeId ? { excerptNodeId: citation.targetNodeId } : {}),
-            ...(citation.entryId ? { entryId: citation.entryId } : {}),
-            ...(citation.sourceKind ? { sourceKind: citation.sourceKind } : {}),
-            filename: originFile.data.workspacePath?.split('/').pop() ?? originFile.data.question.split('\n')[0],
-            ...(citation.fileVersion ?? originFile.data.fileVersion
-              ? { fileVersion: citation.fileVersion ?? originFile.data.fileVersion }
-              : {}),
-            anchor: citation.anchor,
-          }
-        : null;
-
-      const highlight = derivedHighlight ?? fallbackHighlight;
-      if (highlight) {
-        const entryId = highlight.entryId ?? citation.entryId;
-        state.openSourceReader(originFile.id, {
-          ...(entryId ? { entryId } : {}),
-          highlight,
-        });
-        return { navigated: true, action: 'open-reader', nodeId: originFile.id, anchor: highlight.anchor };
-      }
-      state.openSourceReader(originFile.id, citation.entryId ? { entryId: citation.entryId } : undefined);
-      return { navigated: true, action: 'open-reader', nodeId: originFile.id };
-    }
-
-    const excerptCard = citation.targetNodeId
-      ? state.nodes.find(n => n.id === citation.targetNodeId && !n.data.archived)
-      : undefined;
-    if (excerptCard) {
-      state.select(excerptCard.id);
-      state.focusNode(excerptCard.id);
-      return { navigated: true, action: 'focus-node', nodeId: excerptCard.id };
-    }
-    const originNode = citation.sourceNodeId
-      ? state.nodes.find(n => n.id === citation.sourceNodeId && !n.data.archived)
-      : undefined;
-    if (originNode) {
-      state.select(originNode.id);
-      state.focusNode(originNode.id);
-      return { navigated: true, action: 'focus-node', nodeId: originNode.id };
-    }
-    notify?.('info', '该资料摘录及其原资料已移出画布');
-    return { navigated: false, reason: 'missing-node' };
-  }
-
-  // source | mention | path
-  const directFile = citation.targetNodeId
-    ? state.nodes.find(n => n.id === citation.targetNodeId && !n.data.archived && n.data.kind === 'file')
-    : undefined;
-  const mountedFile = directFile
-    ?? (citation.targetPath ? findMountedWorkspacePathNode(state.nodes, citation.targetPath) : undefined);
-
-  if (mountedFile && !mountedFile.data.archived && mountedFile.data.kind === 'file') {
-    if (citation.anchor) {
-      const highlight: SourceHighlightTarget = {
-        ...(citation.entryId ? { entryId: citation.entryId } : {}),
-        ...(citation.sourceKind ? { sourceKind: citation.sourceKind } : {}),
-        filename: mountedFile.data.workspacePath?.split('/').pop() ?? citation.targetPath?.split('/').pop(),
-        ...(citation.fileVersion ?? mountedFile.data.fileVersion
-          ? { fileVersion: citation.fileVersion ?? mountedFile.data.fileVersion }
-          : {}),
-        anchor: citation.anchor,
-      };
-      state.openSourceReader(mountedFile.id, {
-        ...(citation.entryId ? { entryId: citation.entryId } : {}),
-        highlight,
-      });
-      return { navigated: true, action: 'open-reader', nodeId: mountedFile.id, anchor: citation.anchor };
-    }
-    state.openSourceReader(mountedFile.id, citation.entryId ? { entryId: citation.entryId } : undefined);
-    return { navigated: true, action: 'open-reader', nodeId: mountedFile.id };
-  }
-
-  notify?.('info', `${citation.reason}（该文件尚未挂载到画布，可在来源与实读回执中查看）`);
-  return { navigated: false, reason: 'unmounted-path' };
-}
+export { navigateInlineCitation, type InlineCitationNavigateResult, type NavigateInlineCitationOptions };
 
 export function InlineCitationPill({
   citation,

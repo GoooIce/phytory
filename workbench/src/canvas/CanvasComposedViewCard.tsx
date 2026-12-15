@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { z } from 'zod';
 import {
   GenerativeSurface,
@@ -39,7 +39,8 @@ import { ResearchPreview } from './ResearchPreview.tsx';
 import { CardFullscreenModal } from './CardFullscreenModal.tsx';
 import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
 import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
-import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { useInlineNodeRename } from '../lib/canvas-node-actions.ts';
+import { useNodeCapabilities } from '../lib/node-action-policy.ts';
 import type { WorkbenchCardProps } from './types.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
 import { Icon } from './icons.tsx';
@@ -914,36 +915,12 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
   const tier = useZoomTier();
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
-  const readOnly = useWorkbench(state => state.readOnly);
-  const recordPresentation = useWorkbench(state => state.recordPresentation);
-  const switchingProject = useWorkbench(state => state.switchingProject);
-  const projectRecovery = useWorkbench(state => state.projectRecovery);
-  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const locale = useWorkbench(state => state.locale);
   const copy = useMemo(() => getCanvasCopy(locale), [locale]);
   const toggleCollapse = useWorkbench(state => state.toggleCollapse);
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(
-      { id, position: { x: 0, y: 0 }, data },
-      {
-        readOnly,
-        recordPresentation,
-        switchingProject,
-        projectRecovery,
-        projectId,
-        workspaceId: phytoryWorkspaceId,
-      },
-    ),
-    [id, data, readOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
-  );
+  const capabilities = useNodeCapabilities({ id, data });
   const fullscreenShell = useInspectorCardFullscreen(id);
   const isInspecting = useIsActiveDrawerNode(id);
-  const [editingAlias, setEditingAlias] = useState(false);
-  const [aliasDraft, setAliasDraft] = useState('');
-  const aliasInputRef = useRef<HTMLInputElement | null>(null);
-  const aliasComposingRef = useRef(false);
-  const aliasCommitGuardRef = useRef(false);
-  const aliasInitialDraftRef = useRef('');
   const collapsed = data.isCollapsed;
   const view = savedCanvasView(data.canvasResearchView);
   const receipt = view?.declarations.at(-1);
@@ -1006,70 +983,22 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
     || copy.composed.defaultTitle;
   const overviewTitle = aliasTitle ?? naturalTitle;
   const workHeadTitle = aliasTitle ?? (data.question || copy.composed.defaultTitle);
-
-  const startAliasEdit = () => {
-    if (!capabilities.canEditDisplayAlias) return;
-    const initial = aliasTitle ?? workHeadTitle;
-    aliasInitialDraftRef.current = initial;
-    aliasCommitGuardRef.current = false;
-    setAliasDraft(initial);
-    setEditingAlias(true);
-  };
-
-  const cancelAliasEdit = () => {
-    aliasCommitGuardRef.current = true;
-    setEditingAlias(false);
-    setAliasDraft(aliasTitle ?? workHeadTitle);
-  };
-
-  const commitAliasEdit = () => {
-    if (aliasCommitGuardRef.current) return;
-    aliasCommitGuardRef.current = true;
-    setEditingAlias(false);
-    if (!capabilities.canEditDisplayAlias) return;
-    const trimmed = aliasDraft.trim();
-    if (trimmed === '') {
-      useWorkbench.getState().setNodeDisplayTitle(id, null, { record: true });
-      return;
-    }
-    if (trimmed === aliasInitialDraftRef.current.trim()) return;
-    useWorkbench.getState().setNodeDisplayTitle(id, trimmed, {
-      source: 'user',
-      locked: true,
-      record: true,
-    });
-  };
-
-  useEffect(() => {
-    if (!editingAlias) return;
-    const frame = requestAnimationFrame(() => {
-      aliasInputRef.current?.focus();
-      aliasInputRef.current?.select();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [editingAlias]);
-
-  useEffect(() => {
-    if (!capabilities.canEditDisplayAlias && editingAlias) {
-      setEditingAlias(false);
-    }
-  }, [capabilities.canEditDisplayAlias, editingAlias]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onStartRename = (event: Event) => {
-      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
-      if (detail?.nodeId === id && tier === 'work' && capabilities.canEditDisplayAlias) {
-        const initial = aliasTitle ?? workHeadTitle;
-        aliasInitialDraftRef.current = initial;
-        aliasCommitGuardRef.current = false;
-        setAliasDraft(initial);
-        setEditingAlias(true);
-      }
-    };
-    window.addEventListener('wb-start-node-rename', onStartRename);
-    return () => window.removeEventListener('wb-start-node-rename', onStartRename);
-  }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle, workHeadTitle]);
+  const {
+    editing: aliasEditing,
+    draft: aliasDraft,
+    bindInput: bindAliasInput,
+    start: startAliasRename,
+    setDraft: setAliasDraft,
+    commit: commitAliasRename,
+    onCompositionStart: onAliasCompositionStart,
+    onCompositionEnd: onAliasCompositionEnd,
+    onKeyDown: onAliasKeyDown,
+  } = useInlineNodeRename({
+    nodeId: id,
+    mode: 'alias',
+    canEdit: capabilities.canEditDisplayAlias,
+    externalValue: aliasTitle ?? workHeadTitle,
+  });
 
   return <div className={`wb-node wb-node--thought wb-node--composed wb-node--${tier}${collapsed && tier === 'work' ? ' is-collapsed' : ''} wb-composed-view${selected ? ' is-selected' : ''}${isInspecting ? ' is-inspecting' : ''}`}
     data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} data-node-tier={tier} role="group" tabIndex={0}
@@ -1099,9 +1028,9 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
           <span className="wb-node-mark" data-tone="composed" aria-hidden="true">
             <Icon name="chart" size={16} />
           </span>
-          {editingAlias && capabilities.canEditDisplayAlias ? (
+          {aliasEditing && capabilities.canEditDisplayAlias ? (
             <input
-              ref={aliasInputRef}
+              ref={bindAliasInput}
               type="text"
               className="wb-node-title-input nodrag nopan"
               data-node-alias-input={id}
@@ -1109,24 +1038,14 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
               placeholder={data.question || copy.composed.defaultTitle}
               value={aliasDraft}
               onChange={(event) => setAliasDraft(event.currentTarget.value)}
-              onCompositionStart={() => { aliasComposingRef.current = true; }}
-              onCompositionEnd={() => { aliasComposingRef.current = false; }}
+              onCompositionStart={onAliasCompositionStart}
+              onCompositionEnd={onAliasCompositionEnd}
               onPointerDown={(event) => event.stopPropagation()}
               onMouseDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
               onDoubleClick={(event) => event.stopPropagation()}
-              onBlur={commitAliasEdit}
-              onKeyDown={(event) => {
-                event.stopPropagation();
-                if (event.nativeEvent.isComposing || aliasComposingRef.current || event.nativeEvent.keyCode === 229) return;
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  commitAliasEdit();
-                } else if (event.key === 'Escape') {
-                  event.preventDefault();
-                  cancelAliasEdit();
-                }
-              }}
+              onBlur={() => { commitAliasRename(); }}
+              onKeyDown={onAliasKeyDown}
             />
           ) : (
             <div className="wb-node-title-slot">
@@ -1138,7 +1057,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
                 onDoubleClick={(event) => {
                   if (!capabilities.canEditDisplayAlias) return;
                   event.stopPropagation();
-                  startAliasEdit();
+                  startAliasRename();
                 }}
               >
                 {workHeadTitle}

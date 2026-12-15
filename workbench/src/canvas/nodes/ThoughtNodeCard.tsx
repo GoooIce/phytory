@@ -1,13 +1,29 @@
 import { writeClipboardText } from '../../lib/browser-compat.ts';
-import { isImeComposing } from '../../lib/a11y.ts';
 import { NodePorts } from '../NodePorts.tsx';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import { nodeFinding, stripMarkdown, type WorkbenchNode, type WorkbenchNodeData } from '../../lib/model.ts';
-import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
+import { nodeFinding, stripMarkdown, type WorkbenchNodeData } from '../../lib/model.ts';
+import {
+  applyQaRoundDomainDocProposals,
+  authorizeDomainDocProposalConflict,
+  buildAnswerCitationContext,
+  dismissNodeDomainDocConflict,
+  editAndRetryThoughtTurn,
+  recoverFailedThoughtTurn,
+  resolveAnswerRequestAnchorNode,
+  resolveTurnErrorRecoveryView,
+  resolveValidatedCardInteractiveView,
+  retryStructuredThoughtNodeRequest,
+  setNodeCardInteractiveViewMode,
+  stopRunningThoughtTurn,
+  undoNodeDomainDocReceipt,
+  updateNodeCardInteractiveViewLocalState,
+  useClipboardCopyFeedback,
+  useInlineNodeRename,
+} from '../../lib/canvas-node-actions.ts';
+import { useNodeCapabilities } from '../../lib/node-action-policy.ts';
 import { openBranchDraft, openComparativeReplayDraft } from '../../lib/canvas-draft-store.ts';
 import { openDshSession } from '../../lib/host-bridge.ts';
 import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
-import { retryThoughtNodeRequest } from '../../lib/canvas-turn/index.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
 import { EvidenceChip } from '../EvidenceChip.tsx';
@@ -41,13 +57,9 @@ import { RevisionInvarianceBanner } from '../../academic/RevisionInvarianceBanne
 import { filterStandaloneAcademicArtifacts } from '../../lib/academic/contracts.ts';
 import {
   answerLiveSessionQuestion,
-  cancelDshTurn,
   cancelLiveSessionQuestion,
   getLiveSessionQaState,
   getNodeChannelOverride,
-  reopenFailedDshDraft,
-  resumeFailedDshTurn,
-  sendDshTurn,
   subscribeLiveSessionQaState,
   syncDshTurnFromSession,
 } from '../../lib/canvas-turn/index.ts';
@@ -55,9 +67,8 @@ import {
   hasPhytoryArtifactFence,
   hasPhytoryUiFence,
   SafeMarkdownView,
-  type MarkdownCitationContext,
 } from '../materials/SafeMarkdownView.tsx';
-import { CompactCitationResponse, navigateInlineCitation } from '../InlineCitationText.tsx';
+import { CompactCitationResponse } from '../InlineCitationText.tsx';
 import { PhytoryRouterCard } from '../PhytoryRouterCard.tsx';
 import { InlineSessionQaCard } from '../InlineSessionQaCard.tsx';
 import { DomainModelReceiptStrip } from '../DomainModelReceiptStrip.tsx';
@@ -69,28 +80,13 @@ import { PhaseBoundaryBar } from '../PhaseBoundaryBar.tsx';
 import { PaperDraftGateBanner } from '../PaperDraftGateBanner.tsx';
 import { WaitWhatInlineBox } from '../WaitWhatInlineBox.tsx';
 import { HandoffPanel } from '../HandoffPanel.tsx';
-import {
-  collectAdoptedDomainProposals,
-  markDomainReceiptUndone,
-  mergeDomainReceipts,
-} from '../../lib/domain-model-session.ts';
-import {
-  DomainDocConflictError,
-  applyDomainDocProposalApi,
-  undoDomainDocReceiptApi,
-} from '../../lib/phytory-planning-client.ts';
-import {
-  isCardInteractiveViewAllowedForNode,
-  normalizeCardInteractiveViewRecord,
-  sliceMarkdownForCardView,
-  validateCardViewDecision,
-  type CardInteractiveViewLocalState,
-  type CardViewDriver,
-  type CardViewMode,
+import type {
+  CardInteractiveViewLocalState,
+  CardViewDriver,
+  CardViewMode,
 } from '../../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
 import { CardInteractiveSurface } from '../CardInteractiveSurface.tsx';
 import {
-  classifyTurnError,
   getCanvasCopy,
   localizeStepKind,
   localizeTypeBadgeLabel,
@@ -122,11 +118,6 @@ export function ThoughtNodeCard({
   const tier = useZoomTier();
   const toggleCollapse = useWorkbench((state) => state.toggleCollapse);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
-  const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
-  const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
   const focusNode = useWorkbench((state) => state.focusNode);
   const probeSessionTurns = useWorkbench((state) => state.probeSessionTurns);
   const importSessionById = useWorkbench((state) => state.importSessionById);
@@ -155,24 +146,8 @@ export function ThoughtNodeCard({
   const [importing, setImporting] = useState(false);
   const notify = useWorkbench((state) => state.notify);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
-  const updateNodeData = useWorkbench((state) => state.updateNodeData);
   const effectiveWorkspaceId = phytoryWorkspaceId ?? data.questionDraft?.workspaceId ?? null;
-  const syntheticNode = useMemo<WorkbenchNode>(() => ({
-    id,
-    position: { x: 0, y: 0 },
-    data,
-  }), [id, data]);
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(syntheticNode, {
-      readOnly: storeReadOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      projectId,
-      workspaceId: effectiveWorkspaceId,
-    }),
-    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, effectiveWorkspaceId],
-  );
+  const capabilities = useNodeCapabilities({ id, data }, { workspaceId: effectiveWorkspaceId });
   const canMutate = capabilities.canMutateNode;
   const domainReceipts = data.domainDocReceipts ?? [];
   const domainConflict = data.domainDocConflict ?? null;
@@ -182,16 +157,9 @@ export function ThoughtNodeCard({
   const isFullscreenOpen = fullscreenShell.isOpen || Boolean(initialFullscreenRoot);
   const effectiveFullscreenRoot = fullscreenShell.root ?? initialFullscreenRoot;
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const [copiedFullscreen, setCopiedFullscreen] = useState(false);
-  const copiedFullscreenTimerRef = useRef<number | null>(null);
+  const fullscreenCopyFeedback = useClipboardCopyFeedback({ resetKey: id, notify });
   const isInspecting = useIsActiveDrawerNode(id);
   const retryLock = useRef(false);
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const titleComposingRef = useRef(false);
-  const titleCommitGuardRef = useRef(false);
-  const titleInitialDraftRef = useRef('');
   const compose = useCanvasDraftComposer();
   const liveQaState = useSyncExternalStore(
     subscribeLiveSessionQaState,
@@ -252,53 +220,40 @@ export function ThoughtNodeCard({
   );
   const question = data.question;
   const requestAnchorNode = useMemo(
-    () => (data.canvasAnswer?.requestNodeId
-      ? nodes.find(node => node.id === data.canvasAnswer?.requestNodeId)
-      : undefined),
-    [data.canvasAnswer?.requestNodeId, nodes],
+    () => resolveAnswerRequestAnchorNode(data, nodes),
+    [data, nodes],
   );
-  const effectiveProvenance = data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
-  const effectiveToolReadReceipt = data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
   const effectiveDynamicSkillMount = data.dynamicSkillMount ?? requestAnchorNode?.data.dynamicSkillMount;
+  const carriedAncestors = useCarriedSessionAncestors(id);
+  const {
+    effectiveToolReadReceipt,
+    citationContext: answerCitationContext,
+  } = useMemo(
+    () => buildAnswerCitationContext({
+      data,
+      requestAnchorNode,
+      carriedAncestors,
+      nodes,
+      notify,
+    }),
+    [data, requestAnchorNode, carriedAncestors, nodes, notify],
+  );
   const mcpReadReceipts = useMemo(
     () => (effectiveToolReadReceipt?.entries ?? []).filter((entry) => entry.kind === 'mcp-read'),
     [effectiveToolReadReceipt],
   );
-  const carriedAncestors = useCarriedSessionAncestors(id);
-  const answerCitationContext = useMemo<MarkdownCitationContext>(() => ({
-    provenance: effectiveProvenance,
-    toolReadReceipt: effectiveToolReadReceipt,
-    carriedAncestorReceipts: carriedAncestors.receipts,
-    carriedAncestorProvenances: carriedAncestors.provenances,
-    nodes,
-    isStreaming: data.dshTurnState === 'running' || data.dshTurnState === 'waiting',
-    onSelectCitation: (citation) => {
-      navigateInlineCitation(citation, { notify, provenance: effectiveProvenance });
-    },
-  }), [effectiveProvenance, effectiveToolReadReceipt, carriedAncestors, data.dshTurnState, nodes, notify]);
   const identityIssues = researchQuestionIdentityIssues(question);
   const repairable = !data.researchDelivery || data.researchDelivery === 'failed' || data.researchDelivery === 'manual';
   const response = stripMarkdown(data.response, locale);
-  const allowCardInteractiveView = useMemo(() => isCardInteractiveViewAllowedForNode(data), [data]);
   const isStreamingResponse = data.dshTurnState === 'running';
-  const slicedCardMarkdown = useMemo(
-    () => (allowCardInteractiveView && !isStreamingResponse && data.response !== ''
-      ? sliceMarkdownForCardView(data.response)
-      : null),
-    [allowCardInteractiveView, isStreamingResponse, data.response],
+  const {
+    allowed: allowCardInteractiveView,
+    sliced: slicedCardMarkdown,
+    activeView: activeCardView,
+  } = useMemo(
+    () => resolveValidatedCardInteractiveView(data, { allowWhileWaiting: true }),
+    [data],
   );
-  const activeCardView = useMemo(() => {
-    if (!allowCardInteractiveView || !slicedCardMarkdown || !data.cardInteractiveView) return null;
-    const normalized = normalizeCardInteractiveViewRecord(data.cardInteractiveView);
-    if (!normalized) return null;
-    if (normalized.responseFingerprint !== slicedCardMarkdown.responseFingerprint) return null;
-    const validated = validateCardViewDecision(
-      { shouldUpgrade: true, blocks: normalized.selectedBlocks },
-      slicedCardMarkdown,
-    );
-    if (!validated || !validated.shouldUpgrade || validated.blocks.length === 0) return null;
-    return normalized;
-  }, [allowCardInteractiveView, slicedCardMarkdown, data.cardInteractiveView]);
   const [ephemeralCardViewMode, setEphemeralCardViewMode] = useState<CardViewMode | null>(null);
   const effectiveCardViewMode: CardViewMode = activeCardView
     ? (!canMutate && ephemeralCardViewMode !== null ? ephemeralCardViewMode : activeCardView.mode)
@@ -314,23 +269,11 @@ export function ThoughtNodeCard({
       setEphemeralCardViewMode(nextMode);
       return;
     }
-    if (activeCardView.mode === nextMode) return;
-    updateNodeData(id, {
-      cardInteractiveView: {
-        ...activeCardView,
-        mode: nextMode,
-      },
-    }, false);
+    setNodeCardInteractiveViewMode(id, activeCardView, nextMode);
   };
   const handleCardViewLocalStateChange = (nextLocalState: CardInteractiveViewLocalState | undefined) => {
     if (!activeCardView || !canMutate) return;
-    const nextRecord = { ...activeCardView };
-    if (nextLocalState) {
-      nextRecord.localState = nextLocalState;
-    } else {
-      delete nextRecord.localState;
-    }
-    updateNodeData(id, { cardInteractiveView: nextRecord }, false);
+    updateNodeCardInteractiveViewLocalState(id, activeCardView, nextLocalState);
   };
   const handleCardFollowupDraft = (promptText: string) => {
     if (!canMutate) return;
@@ -376,14 +319,10 @@ export function ThoughtNodeCard({
 
   const retrySend = async () => {
     if (retryLock.current || !canMutate || data.researchDelivery === 'pending' || data.researchDelivery === 'unknown' || question.trim() === '') return;
-    if (identityIssues.length) { notify('error', identityIssues.join('\n')); return; }
     retryLock.current = true;
     setRetrying(true);
     try {
-      const result = await retryThoughtNodeRequest(id);
-      notify(result.mode === 'inline-dsh' || result.delivery === 'sent' ? 'success' : 'info', result.message);
-    } catch (caught) {
-      notify('error', caught instanceof Error ? caught.message : String(caught));
+      await retryStructuredThoughtNodeRequest(id, question, { notify });
     } finally {
       retryLock.current = false;
       setRetrying(false);
@@ -418,74 +357,22 @@ export function ThoughtNodeCard({
   const resolvedTitle = resolveThoughtNodeSemanticTitle(data, locale === 'en' ? thoughtKindLabel : KIND_LABEL.thought);
   const semanticTitle = resolvedTitle.title;
   const fallbackTitle = resolvedTitle.fallbackTitle;
-
-  const startTitleEdit = () => {
-    if (!capabilities.canEditThoughtTitle) return;
-    const initial = data.displayTitle ?? semanticTitle;
-    titleInitialDraftRef.current = initial;
-    titleCommitGuardRef.current = false;
-    setTitleDraft(initial);
-    setEditingTitle(true);
-  };
-
-  const cancelTitleEdit = () => {
-    titleCommitGuardRef.current = true;
-    setEditingTitle(false);
-    setTitleDraft(data.displayTitle ?? semanticTitle);
-  };
-
-  const commitTitleEdit = () => {
-    if (titleCommitGuardRef.current) return;
-    titleCommitGuardRef.current = true;
-    setEditingTitle(false);
-    if (!capabilities.canEditThoughtTitle) return;
-    const trimmed = titleDraft.trim();
-    if (trimmed === '') {
-      useWorkbench.getState().setNodeDisplayTitle(id, null, { record: true });
-      return;
-    }
-    if (trimmed === titleInitialDraftRef.current.trim()) return;
-    useWorkbench.getState().setNodeDisplayTitle(id, trimmed, {
-      source: 'user',
-      locked: true,
-      record: true,
-    });
-  };
-
-  useEffect(() => {
-    if (!editingTitle) return;
-    const frame = requestAnimationFrame(() => {
-      titleInputRef.current?.focus();
-      titleInputRef.current?.select();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [editingTitle]);
-
-  useEffect(() => {
-    if (!capabilities.canEditThoughtTitle && editingTitle) {
-      setEditingTitle(false);
-    }
-  }, [capabilities.canEditThoughtTitle, editingTitle]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onStartRename = (event: Event) => {
-      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
-      if (detail?.nodeId === id && tier === 'work' && capabilities.canEditThoughtTitle) {
-        const initial = data.displayTitle ?? semanticTitle;
-        titleInitialDraftRef.current = initial;
-        titleCommitGuardRef.current = false;
-        setTitleDraft(initial);
-        setEditingTitle(true);
-      }
-    };
-    window.addEventListener('wb-start-node-rename', onStartRename);
-    return () => window.removeEventListener('wb-start-node-rename', onStartRename);
-  }, [id, tier, capabilities.canEditThoughtTitle, data.displayTitle, semanticTitle]);
-
-  useEffect(() => () => {
-    if (copiedFullscreenTimerRef.current !== null) window.clearTimeout(copiedFullscreenTimerRef.current);
-  }, []);
+  const {
+    editing: titleEditing,
+    draft: titleDraft,
+    bindInput: bindTitleInput,
+    start: startTitleRename,
+    setDraft: setTitleDraft,
+    commit: commitTitleRename,
+    onCompositionStart: onTitleCompositionStart,
+    onCompositionEnd: onTitleCompositionEnd,
+    onKeyDown: onTitleKeyDown,
+  } = useInlineNodeRename({
+    nodeId: id,
+    mode: 'thought',
+    canEdit: capabilities.canEditThoughtTitle,
+    externalValue: data.displayTitle ?? semanticTitle,
+  });
 
   const overviewIcon = badge?.icon ?? (example ? 'layout' : 'thought');
   const overviewTone = 'thought';
@@ -684,9 +571,9 @@ export function ThoughtNodeCard({
             <span className="wb-node-mark" data-tone="research" aria-hidden="true">
               <Icon name={example ? 'layout' : 'thought'} size={16} />
             </span>
-            {editingTitle && capabilities.canEditThoughtTitle ? (
+            {titleEditing && capabilities.canEditThoughtTitle ? (
               <input
-                ref={titleInputRef}
+                ref={bindTitleInput}
                 type="text"
                 className="wb-node-title-input nodrag nopan"
                 data-node-title-input={id}
@@ -694,24 +581,14 @@ export function ThoughtNodeCard({
                 placeholder={fallbackTitle}
                 value={titleDraft}
                 onChange={(event) => setTitleDraft(event.currentTarget.value)}
-                onCompositionStart={() => { titleComposingRef.current = true; }}
-                onCompositionEnd={() => { titleComposingRef.current = false; }}
+                onCompositionStart={onTitleCompositionStart}
+                onCompositionEnd={onTitleCompositionEnd}
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={(event) => event.stopPropagation()}
                 onDoubleClick={(event) => event.stopPropagation()}
-                onBlur={commitTitleEdit}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (isImeComposing(event, titleComposingRef.current)) return;
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    commitTitleEdit();
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    cancelTitleEdit();
-                  }
-                }}
+                onBlur={() => { commitTitleRename(); }}
+                onKeyDown={onTitleKeyDown}
               />
             ) : (
               <div className="wb-node-title-slot">
@@ -724,7 +601,7 @@ export function ThoughtNodeCard({
                   onDoubleClick={(event) => {
                     if (!capabilities.canEditThoughtTitle) return;
                     event.stopPropagation();
-                    startTitleEdit();
+                    startTitleRename();
                   }}
                 >
                   {semanticTitle}
@@ -1171,43 +1048,22 @@ export function ThoughtNodeCard({
                   onSubmitAnswer={async (key, callId, answers) => {
                     if (!canMutate) return;
                     const activeRound = effectiveQaRounds.find((r) => r.callId === callId);
-                    const adopted = activeRound
-                      ? collectAdoptedDomainProposals(activeRound.questions, answers)
-                      : [];
-                    if (adopted.length > 0 && effectiveWorkspaceId) {
-                      let nextReceipts = [...domainReceipts];
-                      for (const proposal of adopted) {
-                        try {
-                          const res = await applyDomainDocProposalApi(effectiveWorkspaceId, proposal, {
-                            nodeId: id,
-                            sessionId: data.dshSessionId ?? liveQaState?.sessionId,
-                          });
-                          nextReceipts = mergeDomainReceipts(nextReceipts, [res.receipt]);
-                          updateNodeData(id, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
-                        } catch (error) {
-                          if (error instanceof DomainDocConflictError) {
-                            pendingQaAnswersRef.current = { key, callId, answers };
-                            updateNodeData(
-                              id,
-                              {
-                                domainDocReceipts: nextReceipts,
-                                domainDocConflict: {
-                                  proposal,
-                                  conflicts: error.conflicts,
-                                  requiresAuthorization: error.requiresAuthorization,
-                                  roundKey: key,
-                                  callId,
-                                  message: error.message,
-                                },
-                              },
-                              false,
-                            );
-                            notify('error', error.message);
-                            return;
-                          }
-                          throw error;
-                        }
-                      }
+                    const outcome = await applyQaRoundDomainDocProposals(
+                      {
+                        nodeId: id,
+                        workspaceId: effectiveWorkspaceId,
+                        sessionId: data.dshSessionId ?? liveQaState?.sessionId,
+                        roundKey: key,
+                        callId,
+                        questions: activeRound?.questions,
+                        answers,
+                        existingReceipts: domainReceipts,
+                      },
+                      { notify },
+                    );
+                    if (outcome.status === 'conflict') {
+                      pendingQaAnswersRef.current = { key, callId, answers };
+                      return;
                     }
                     await answerLiveSessionQuestion(id, key, callId, answers);
                   }}
@@ -1225,20 +1081,33 @@ export function ThoughtNodeCard({
                 readOnly={!canMutate}
                 onUndoReceipt={async (receiptId) => {
                   if (!canMutate || !effectiveWorkspaceId) return;
-                  await undoDomainDocReceiptApi(effectiveWorkspaceId, receiptId);
-                  updateNodeData(id, { domainDocReceipts: markDomainReceiptUndone(domainReceipts, receiptId) }, false);
-                  notify('info', '已一键撤回该次领域模型写入');
+                  await undoNodeDomainDocReceipt(
+                    {
+                      nodeId: id,
+                      workspaceId: effectiveWorkspaceId,
+                      receiptId,
+                      existingReceipts: domainReceipts,
+                      locale,
+                      undoneMessage: '已一键撤回该次领域模型写入',
+                    },
+                    { notify },
+                  );
                 }}
                 onAuthorizeConflict={async (mode) => {
                   if (!canMutate || !effectiveWorkspaceId || !domainConflict) return;
-                  const res = await applyDomainDocProposalApi(effectiveWorkspaceId, domainConflict.proposal, {
-                    ...(mode === 'authorizeRevision' ? { authorizeRevision: true } : { authorizeSupersede: true }),
-                    nodeId: id,
-                    sessionId: data.dshSessionId ?? liveQaState?.sessionId,
-                  });
-                  const nextReceipts = mergeDomainReceipts(domainReceipts, [res.receipt]);
-                  updateNodeData(id, { domainDocReceipts: nextReceipts, domainDocConflict: null }, false);
-                  notify('success', `已按授权落盘：${res.receipt.summary}`);
+                  await authorizeDomainDocProposalConflict(
+                    {
+                      nodeId: id,
+                      workspaceId: effectiveWorkspaceId,
+                      sessionId: data.dshSessionId ?? liveQaState?.sessionId,
+                      conflict: domainConflict,
+                      existingReceipts: domainReceipts,
+                      mode,
+                      locale,
+                      formatSuccessMessage: (summary) => `已按授权落盘：${summary}`,
+                    },
+                    { notify },
+                  );
                   const pending = pendingQaAnswersRef.current;
                   pendingQaAnswersRef.current = null;
                   if (pending && liveQaState?.rounds.some((r) => r.callId === pending.callId && r.answerable)) {
@@ -1248,7 +1117,7 @@ export function ThoughtNodeCard({
                 onDismissConflict={() => {
                   if (!canMutate) return;
                   pendingQaAnswersRef.current = null;
-                  updateNodeData(id, { domainDocConflict: null }, false);
+                  dismissNodeDomainDocConflict(id);
                 }}
               />
               <PhaseBoundaryBar
@@ -1331,10 +1200,7 @@ export function ThoughtNodeCard({
                       onClick={event => {
                         event.stopPropagation();
                         if (!capabilities.canCancelDshTurn) return;
-                        void cancelDshTurn(id).then(res => {
-                          if (res.ok) notify('info', locale === 'en' ? 'Stop request sent' : '已发送停止生成请求');
-                          else notify('error', res.error || (locale === 'en' ? 'Failed to stop generation' : '停止生成失败'));
-                        });
+                        void stopRunningThoughtTurn(id, { locale }, { notify });
                       }}
                     >
                       {copy.stop}
@@ -1360,10 +1226,7 @@ export function ThoughtNodeCard({
                 </div>
               ) : null}
               {data.dshTurnState === 'error' ? (() => {
-                const classified = classifyTurnError(data.dshTurnError, {
-                  locale,
-                  hasSessionId: Boolean(data.dshSessionId),
-                });
+                const { classified, primaryAction } = resolveTurnErrorRecoveryView(data, { locale });
                 return (
                   <div
                     className="wb-dsh-error-panel nodrag nopan"
@@ -1389,7 +1252,7 @@ export function ThoughtNodeCard({
                     ) : null}
                     {canMutate ? (
                       <div className="wb-dsh-error-actions">
-                        {data.dshSessionId ? (
+                        {primaryAction === 'resume' ? (
                           <button
                             type="button"
                             className="wb-toolbar-btn wb-toolbar-btn--primary"
@@ -1398,8 +1261,7 @@ export function ThoughtNodeCard({
                             onClick={event => {
                               event.stopPropagation();
                               if (!canMutate) return;
-                              void resumeFailedDshTurn(id, data)
-                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                              void recoverFailedThoughtTurn(id, data, { notify });
                             }}
                           >
                             {copy.resumeSession}
@@ -1412,12 +1274,7 @@ export function ThoughtNodeCard({
                             onClick={event => {
                               event.stopPropagation();
                               if (!canMutate) return;
-                              void sendDshTurn(id, data.question, {
-                                preset: data.dshPreset,
-                                model: data.dshModel,
-                                reasoningEffort: data.dshReasoningEffort,
-                              })
-                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                              void recoverFailedThoughtTurn(id, data, { notify });
                             }}
                           >
                             {copy.retry}
@@ -1430,7 +1287,7 @@ export function ThoughtNodeCard({
                           onClick={event => {
                             event.stopPropagation();
                             if (!canMutate) return;
-                            reopenFailedDshDraft(id, { openChannelOverride: true });
+                            editAndRetryThoughtTurn(id);
                           }}
                         >
                           {copy.editRetry}
@@ -1449,7 +1306,7 @@ export function ThoughtNodeCard({
                     onClick={event => {
                       event.stopPropagation();
                       if (!canMutate) return;
-                      reopenFailedDshDraft(id, { openChannelOverride: true });
+                      editAndRetryThoughtTurn(id);
                     }}
                   >
                     {copy.editRetry}
@@ -1632,22 +1489,13 @@ export function ThoughtNodeCard({
                 data-fullscreen-copy-response=""
                 onClick={() => {
                   const fsCopy = getCanvasCopy(locale).fullscreen;
-                  void writeClipboardText(data.response)
-                    .then(() => {
-                      setCopiedFullscreen(true);
-                      notify('success', fsCopy.copySuccess);
-                      if (copiedFullscreenTimerRef.current !== null) window.clearTimeout(copiedFullscreenTimerRef.current);
-                      copiedFullscreenTimerRef.current = window.setTimeout(() => {
-                        setCopiedFullscreen(false);
-                        copiedFullscreenTimerRef.current = null;
-                      }, 1800);
-                    })
-                    .catch(() => {
-                      notify('error', fsCopy.copyFailed);
-                    });
+                  void fullscreenCopyFeedback.copy(data.response, {
+                    success: fsCopy.copySuccess,
+                    error: fsCopy.copyFailed,
+                  });
                 }}
               >
-                {copiedFullscreen ? getCanvasCopy(locale).fullscreen.copied : getCanvasCopy(locale).fullscreen.copyAnswer}
+                {fullscreenCopyFeedback.copied ? getCanvasCopy(locale).fullscreen.copied : getCanvasCopy(locale).fullscreen.copyAnswer}
               </button>
             ) : null}
             <button

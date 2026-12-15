@@ -922,8 +922,8 @@ test('#F12: target sizes >= 24x24px, zero hardcoded smooth scrollIntoView, and I
     'session/SessionChatPane.tsx',
     'canvas/NodeContextMenuPanels.tsx',
     'lib/composer-interaction-engine.ts',
+    'lib/canvas-node-actions.ts',
     'canvas/CanvasQuickSearch.tsx',
-    'canvas/nodes/FrameNodeCard.tsx',
     'canvas/nodes/ParadigmNodeCard.tsx',
     'canvas/WaitWhatInlineBox.tsx',
   ]) {

@@ -1,8 +1,6 @@
 import { NodePorts } from '../NodePorts.tsx';
 import { NodeResizer } from '@xyflow/react';
 import {
-  useEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -47,7 +45,8 @@ import {
   extractSingleChartToCanvasNode,
   readAnswerChartExcerpt,
 } from '../../lib/figures/chart-node-projection.ts';
-import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
+import { useInlineNodeRename } from '../../lib/canvas-node-actions.ts';
+import { resolveNodeCapabilitiesFromState, useNodeCapabilities } from '../../lib/node-action-policy.ts';
 
 function contentKind(kind: StepKind): 'note' | 'file' | 'link' | null {
   if (kind === 'note' || kind === 'file' || kind === 'link') return kind;
@@ -111,77 +110,42 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const [workspacePathError, setWorkspacePathError] = useState<string | null>(null);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
-  const [editingAlias, setEditingAlias] = useState(false);
-  const [aliasDraft, setAliasDraft] = useState('');
-  const aliasInputRef = useRef<HTMLInputElement | null>(null);
-  const aliasComposingRef = useRef(false);
-  const aliasCommitGuardRef = useRef(false);
-  const aliasInitialDraftRef = useRef('');
   const [activeChartIndex, setActiveChartIndex] = useState<number>(() => readAnswerChartExcerpt(data.researchExcerpt)?.activeIndex ?? 0);
   const noteComposingRef = useRef(false);
-  const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
-  const projectRecovery = useWorkbench((state) => state.projectRecovery);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const sourceNodes = useWorkbench((state) => state.nodes);
   const projectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
   const notify = useWorkbench((state) => state.notify);
 
-  const syntheticNode = useMemo<WorkbenchNode>(() => ({
-    id,
-    position: { x: 0, y: 0 },
-    data,
-  }), [id, data]);
   const lineageState = useNodeLineageState(id);
   const boundWorkspaceId = projectId ? inheritedCanvasWorkspace(projectId, [], sourceNodes) : undefined;
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(syntheticNode, {
-      readOnly: storeReadOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      projectId,
-      workspaceId: boundWorkspaceId ?? phytoryWorkspaceId,
-    }),
-    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, boundWorkspaceId, phytoryWorkspaceId],
+  const capabilities = useNodeCapabilities(
+    { id, data },
+    { workspaceId: boundWorkspaceId ?? phytoryWorkspaceId },
   );
 
   const aliasTitle = nodeDisplayTitle(data);
-
-  useEffect(() => {
-    if (!editingAlias) return;
-    const frame = requestAnimationFrame(() => {
-      aliasInputRef.current?.focus();
-      aliasInputRef.current?.select();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [editingAlias]);
-
-  useEffect(() => {
-    if (!capabilities.canEditDisplayAlias && editingAlias) {
-      setEditingAlias(false);
-    }
-  }, [capabilities.canEditDisplayAlias, editingAlias]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onStartRename = (event: Event) => {
-      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
-      if (detail?.nodeId === id && tier === 'work' && capabilities.canEditDisplayAlias) {
-        const initial = aliasTitle ?? '';
-        aliasInitialDraftRef.current = initial;
-        aliasCommitGuardRef.current = false;
-        setAliasDraft(initial);
-        setEditingAlias(true);
-      }
-    };
-    window.addEventListener('wb-start-node-rename', onStartRename);
-    return () => window.removeEventListener('wb-start-node-rename', onStartRename);
-  }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle]);
+  const {
+    editing: aliasEditing,
+    draft: aliasDraft,
+    bindInput: bindAliasInput,
+    start: startAliasRename,
+    setDraft: setAliasDraft,
+    commit: commitAliasRename,
+    onCompositionStart: onAliasCompositionStart,
+    onCompositionEnd: onAliasCompositionEnd,
+    onKeyDown: onAliasKeyDown,
+  } = useInlineNodeRename({
+    nodeId: id,
+    mode: 'alias',
+    canEdit: capabilities.canEditDisplayAlias,
+    externalValue: aliasTitle ?? '',
+    currentAlias: aliasTitle,
+  });
 
   if (kind === null) return null;
 
+  const syntheticNode: WorkbenchNode = { id, position: { x: 0, y: 0 }, data };
   const fileMeta = kind === 'file' ? readReferenceSourceMetadata(syntheticNode) : null;
   const materialPreview = data.materialPreview as import('../../lib/canvas-material-import.ts').CanvasMaterialPreview | undefined;
 
@@ -281,38 +245,22 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   ]);
 
   const startAliasEdit = () => {
-    if (!capabilities.canEditDisplayAlias) return;
-    const initial = aliasTitle ?? naturalTitle;
-    aliasInitialDraftRef.current = aliasTitle ?? '';
-    aliasCommitGuardRef.current = false;
-    setAliasDraft(initial);
-    setEditingAlias(true);
-  };
-
-  const cancelAliasEdit = () => {
-    aliasCommitGuardRef.current = true;
-    setEditingAlias(false);
-    setAliasDraft(aliasTitle ?? '');
+    startAliasRename(aliasTitle ?? naturalTitle);
   };
 
   const commitAliasEdit = () => {
-    if (aliasCommitGuardRef.current) return;
-    aliasCommitGuardRef.current = true;
-    setEditingAlias(false);
-    if (!capabilities.canEditDisplayAlias) return;
-    const trimmed = aliasDraft.trim();
-    if (trimmed === '' || trimmed === naturalTitle) {
-      if (aliasTitle !== null) {
-        useWorkbench.getState().setNodeDisplayTitle(id, null, { record: true });
-      }
-      return;
+    if (aliasDraft.trim() === naturalTitle) {
+      setAliasDraft('');
     }
-    if (trimmed === aliasInitialDraftRef.current.trim()) return;
-    useWorkbench.getState().setNodeDisplayTitle(id, trimmed, {
-      source: 'user',
-      locked: true,
-      record: true,
-    });
+    commitAliasRename();
+  };
+
+  const handleAliasKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation();
+    if (event.key === 'Enter' && aliasDraft.trim() === naturalTitle) {
+      setAliasDraft('');
+    }
+    onAliasKeyDown(event);
   };
 
   const startEditingNote = () => {
@@ -328,16 +276,8 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       'graph-edit',
       { targetNodeIds: [id] },
       (state) => {
-        const freshProjectId = state.source === 'project' && !state.readOnly ? state.projectId : null;
         const freshNode = state.nodes.find((item) => item.id === id) ?? syntheticNode;
-        const freshCaps = resolveNodeActionCapabilities(freshNode, {
-          readOnly: state.readOnly,
-          recordPresentation: state.recordPresentation,
-          switchingProject: state.switchingProject,
-          projectRecovery: state.projectRecovery,
-          projectId: freshProjectId,
-          workspaceId: state.phytoryWorkspaceId,
-        });
+        const freshCaps = resolveNodeCapabilitiesFromState(freshNode, state);
         if (!freshCaps.canEditStickyNote) return null;
         const result = commitNoteEdit(state.nodes, state.edges, id, nextText);
         if (!result.changed) return null;
@@ -569,9 +509,9 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
 
     return (
       <div className="wb-source-summary-body" data-source-summary-card="">
-        {editingAlias && capabilities.canEditDisplayAlias ? (
+        {aliasEditing && capabilities.canEditDisplayAlias ? (
           <input
-            ref={aliasInputRef}
+            ref={bindAliasInput}
             type="text"
             className="wb-node-alias-input nodrag nopan"
             data-node-alias-input={id}
@@ -579,24 +519,14 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             placeholder={title}
             value={aliasDraft}
             onChange={(event) => setAliasDraft(event.currentTarget.value)}
-            onCompositionStart={() => { aliasComposingRef.current = true; }}
-            onCompositionEnd={() => { aliasComposingRef.current = false; }}
+            onCompositionStart={onAliasCompositionStart}
+            onCompositionEnd={onAliasCompositionEnd}
             onPointerDown={(event) => event.stopPropagation()}
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
             onBlur={commitAliasEdit}
-            onKeyDown={(event) => {
-              event.stopPropagation();
-              if (isImeComposing(event, aliasComposingRef.current)) return;
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                commitAliasEdit();
-              } else if (event.key === 'Escape') {
-                event.preventDefault();
-                cancelAliasEdit();
-              }
-            }}
+            onKeyDown={handleAliasKeyDown}
           />
         ) : (
           <div
@@ -850,9 +780,9 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             >
               {badgeLabel}
             </span>
-            {kind === 'note' && editingAlias && capabilities.canEditDisplayAlias ? (
+            {kind === 'note' && aliasEditing && capabilities.canEditDisplayAlias ? (
               <input
-                ref={aliasInputRef}
+                ref={bindAliasInput}
                 type="text"
                 className="wb-node-title-input nodrag nopan"
                 data-node-alias-input={id}
@@ -860,24 +790,14 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 placeholder={naturalTitle}
                 value={aliasDraft}
                 onChange={(event) => setAliasDraft(event.currentTarget.value)}
-                onCompositionStart={() => { aliasComposingRef.current = true; }}
-                onCompositionEnd={() => { aliasComposingRef.current = false; }}
+                onCompositionStart={onAliasCompositionStart}
+                onCompositionEnd={onAliasCompositionEnd}
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={(event) => event.stopPropagation()}
                 onDoubleClick={(event) => event.stopPropagation()}
                 onBlur={commitAliasEdit}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                  if (isImeComposing(event, aliasComposingRef.current)) return;
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    commitAliasEdit();
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault();
-                    cancelAliasEdit();
-                  }
-                }}
+                onKeyDown={handleAliasKeyDown}
               />
             ) : kind === 'note' && aliasTitle ? (
               <span
@@ -908,7 +828,7 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
             ) : !isExcerptCard && !isStickyNote ? (
               <span className="wb-node-token">{domainOf(data.linkUrl)}</span>
             ) : null}
-            {!(kind === 'note' && (editingAlias || Boolean(aliasTitle))) ? <span className="wb-spacer" /> : null}
+            {!(kind === 'note' && (aliasEditing || Boolean(aliasTitle))) ? <span className="wb-spacer" /> : null}
             {kind === 'file' ? (
               <div className="fileActions nodrag nopan">
                 <button
@@ -1192,9 +1112,9 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                 </div>
               ) : (
                 <div className="wb-link-body">
-                  {editingAlias && capabilities.canEditDisplayAlias ? (
+                  {aliasEditing && capabilities.canEditDisplayAlias ? (
                     <input
-                      ref={aliasInputRef}
+                      ref={bindAliasInput}
                       type="text"
                       className="wb-node-alias-input nodrag nopan"
                       data-node-alias-input={id}
@@ -1202,24 +1122,14 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
                       placeholder={data.linkTitle || data.linkUrl || copy.untitledLink}
                       value={aliasDraft}
                       onChange={(event) => setAliasDraft(event.currentTarget.value)}
-                      onCompositionStart={() => { aliasComposingRef.current = true; }}
-                      onCompositionEnd={() => { aliasComposingRef.current = false; }}
+                      onCompositionStart={onAliasCompositionStart}
+                      onCompositionEnd={onAliasCompositionEnd}
                       onPointerDown={(event) => event.stopPropagation()}
                       onMouseDown={(event) => event.stopPropagation()}
                       onClick={(event) => event.stopPropagation()}
                       onDoubleClick={(event) => event.stopPropagation()}
                       onBlur={commitAliasEdit}
-                      onKeyDown={(event) => {
-                        event.stopPropagation();
-                        if (isImeComposing(event, aliasComposingRef.current)) return;
-                        if (event.key === 'Enter') {
-                          event.preventDefault();
-                          commitAliasEdit();
-                        } else if (event.key === 'Escape') {
-                          event.preventDefault();
-                          cancelAliasEdit();
-                        }
-                      }}
+                      onKeyDown={handleAliasKeyDown}
                     />
                   ) : (
                     <div

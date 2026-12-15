@@ -21,13 +21,15 @@ import {
   useHostModelCatalog,
 } from '../lib/host-environment-port.ts';
 import {
+  computeExecutionChannelOverridePatch,
+  computeExecutionEffortOnlyOverridePatch,
+  resetNodeExecutionChannelOverride,
+  resolveExecutionChannelPickerView,
+} from '../lib/canvas-node-actions.ts';
+import {
   localizeReasoningEffortLabel,
-  localizeReasoningEffortOption,
-  reconcileReasoningEffort,
-  resolveModelCatalogEntry,
   shortModelDisplayName,
 } from '../lib/execution-channel.ts';
-import { toCanvasModelId } from '../lib/dsh-model-id.ts';
 import { useDomainDraftForms } from '../lib/domain-extensions.ts';
 import { summarizeMaterialContext } from '../lib/materials/context-summary.ts';
 import { useZoomTier } from '../lib/use-zoom-tier.ts';
@@ -59,18 +61,22 @@ function DraftRetryChannelStrip({
 
   if (readOnly) return null;
 
-  const currentModel = dshModel ? toCanvasModelId(dshModel) : toCanvasModelId(agentModel);
-  const currentEffort = dshReasoningEffort !== undefined ? dshReasoningEffort : agentReasoningEffort;
-  const resolvedModel = resolveModelCatalogEntry(currentModel, catalog);
-  const reconciledEffort = reconcileReasoningEffort(currentEffort, resolvedModel);
-  const localizedEfforts = resolvedModel.efforts.map((effort) => localizeReasoningEffortOption(effort, locale));
-  const normalizedGlobalEffort = agentReasoningEffort.trim();
-  const hostDefaultResolved = resolveModelCatalogEntry('harness/agent', catalog);
-  const hostDefaultLabel = hostDefaultResolved.model
-    ? shortModelDisplayName(hostDefaultResolved.model, locale)
-    : ((catalog.defaultSelection ?? catalog.default)?.model
-      ? shortModelDisplayName((catalog.defaultSelection ?? catalog.default)?.model, locale)
-      : '');
+  const {
+    currentModel,
+    currentEffort,
+    resolvedModel,
+    reconciledEffort,
+    localizedEfforts,
+    hostDefaultLabel,
+  } = resolveExecutionChannelPickerView({
+    dshModel,
+    dshReasoningEffort,
+    agentPreset: '',
+    agentModel,
+    agentReasoningEffort,
+    catalog,
+    locale,
+  });
 
   return (
     <div className="wb-draft-retry-channel nodrag nopan" data-draft-retry-channel-strip={nodeId}>
@@ -82,12 +88,18 @@ function DraftRetryChannelStrip({
         value={currentModel}
         onChange={event => {
           const nextModel = event.target.value;
-          const nextResolved = resolveModelCatalogEntry(nextModel, catalog);
-          const nextEffort = reconcileReasoningEffort(currentEffort, nextResolved);
-          updateNodeData(nodeId, {
-            dshModel: nextModel === toCanvasModelId(agentModel) ? undefined : nextModel,
-            dshReasoningEffort: nextEffort === normalizedGlobalEffort ? undefined : nextEffort,
-          }, true);
+          updateNodeData(
+            nodeId,
+            computeExecutionChannelOverridePatch({
+              modelDraft: nextModel,
+              effortDraft: currentEffort,
+              agentModel,
+              agentReasoningEffort,
+              catalog,
+              includePreset: false,
+            }),
+            true,
+          );
         }}
       >
         {catalog.models.map(item => (
@@ -113,9 +125,14 @@ function DraftRetryChannelStrip({
           value={reconciledEffort}
           onChange={event => {
             const nextEffort = event.target.value;
-            updateNodeData(nodeId, {
-              dshReasoningEffort: nextEffort === normalizedGlobalEffort ? undefined : nextEffort,
-            }, true);
+            updateNodeData(
+              nodeId,
+              computeExecutionEffortOnlyOverridePatch({
+                effortDraft: nextEffort,
+                agentReasoningEffort,
+              }),
+              true,
+            );
           }}
         >
           <option value="">
@@ -133,12 +150,11 @@ function DraftRetryChannelStrip({
       <button
         type="button"
         className="wb-link-btn"
-        onClick={() => updateNodeData(nodeId, {
-          dshPreset: undefined,
-          dshModel: undefined,
-          dshReasoningEffort: undefined,
-          dshOverridePrompt: undefined,
-        }, false)}
+        onClick={() => resetNodeExecutionChannelOverride(nodeId, {
+          clearOverridePrompt: true,
+          record: false,
+          updateNodeData,
+        })}
       >
         {copy.draft.resetDefault}
       </button>

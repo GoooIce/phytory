@@ -814,7 +814,7 @@ test('archived thought nodes enforce read-only gating across store, NodeContextM
 
 test('context-menu branch exclusion emits one-click undo toast that clears rejectedExploration and propagated Premise Drift, and emits zero toasts when blocked', async () => {
   const { computePremiseDriftMap } = await import('./premise-drift.ts');
-  const { toggleNodeRejectedExplorationWithUndo } = await import('../canvas/NodeContextMenu.tsx');
+  const { toggleNodeRejectedExplorationWithUndo } = await import('./canvas-node-actions.ts');
   const { FeedbackLayer } = await import('../FeedbackLayer.tsx');
   const { renderTsxToStaticMarkup } = await import('./test-tsx-ssr.ts');
   const React = await import('react');
@@ -923,11 +923,11 @@ test('context-menu branch exclusion emits one-click undo toast that clears rejec
 });
 
 test('RejectedExplorationDrawerSection auto-saves exclusion reason on blur, Enter, node switch, and drawer close; skips flush on restore; enforces read-only/archived/presentation gates', async () => {
+  const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
   const {
-    CanvasRightDrawer,
     createRejectedReasonAutoSaveSession,
     getRejectedExplorationSectionKey,
-  } = await import('../canvas/CanvasRightDrawer.tsx');
+  } = await import('./canvas-node-actions.ts');
   const { renderTsxToStaticMarkup } = await import('./test-tsx-ssr.ts');
   const { ReactFlowProvider } = await import('@xyflow/react');
   const React = await import('react');
@@ -1200,7 +1200,7 @@ test('store updateNodeRejectedExplorationReason & setNodeRejectedExploration ret
 });
 
 test('toggleNodeRejectedExplorationWithUndo scopes undo toast to captured projectId and bindingEpoch', async () => {
-  const { toggleNodeRejectedExplorationWithUndo } = await import('../canvas/NodeContextMenu.tsx');
+  const { toggleNodeRejectedExplorationWithUndo } = await import('./canvas-node-actions.ts');
 
   mountTestGraph({
     nodes: [
