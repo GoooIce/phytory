@@ -26,11 +26,7 @@ import {
 import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
-import {
-  forkRuntimeSession,
-  openRuntimeNativeSession,
-  type AgentApproval,
-} from '../lib/host-turn-runtime.ts';
+import type { AgentApproval } from '../lib/host-turn-runtime.ts';
 import { useHostModelCatalog, useHostPresets } from '../lib/host-environment-port.ts';
 import {
   ComposerMentionPopup,
@@ -620,7 +616,7 @@ export function SessionChatPane({
   const handleForkSession = async () => {
     if (!sessionId || sending) return;
     try {
-      const forkedId = await forkRuntimeSession(sessionId);
+      const forkedId = await sessionTurnRegistry.forkSession(sessionId);
       if (forkedId) {
         onSelectSession(forkedId);
         notify('success', isEn ? `Forked session ${forkedId}` : `已分叉新会话 ${forkedId}`);
@@ -992,7 +988,7 @@ export function SessionChatPane({
                   disabled={!sessionId}
                   onClick={() => {
                     setMoreOpen(false);
-                    if (sessionId && !openRuntimeNativeSession(sessionId)) {
+                    if (sessionId && !sessionTurnRegistry.openNativeSession(sessionId)) {
                       notify('info', isEn ? 'Host session view unavailable in this runtime.' : '当前运行环境不支持直接打开宿主原会话。');
                     }
                   }}

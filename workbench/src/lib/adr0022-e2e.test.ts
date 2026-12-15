@@ -20,7 +20,8 @@ import {
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { clearDomainExtensions } from './domain-extensions.ts';
 import { emptyHistory } from './history.ts';
-import { createInMemoryHostTurnPort, runSessionModeTurn } from './host-turn-runtime.ts';
+import { createInMemoryHostTurnPort } from './host-turn-runtime.ts';
+import { createSessionTurnRegistry } from './session-turn-registry.ts';
 import {
   replayNodeViewInPresentationMode,
   replayNodeViewInSessionMode,
@@ -972,16 +973,20 @@ test('ADR-0034 Clauses 2 & 5 × ADR-0022 E2E (3): built-in preset dispatches fre
       },
     });
 
-    const result = await runSessionModeTurn({
+    const registry = createSessionTurnRegistry({
+      host: directHost,
+      stageStore: createSessionStageStore(),
+    });
+    const result = await registry.sendTurn({
       sessionId: null,
-      turnsCount: 0,
+      workspaceId: 'ws-smoke-e2e',
       displayPrompt: rawPrompt,
       outgoingPrompt: rawPrompt,
       agentPreset: 'standard',
       model: 'harness/agent',
       pollDelayMs: () => 10,
-      host: directHost,
     });
+    assert.equal(result.ok, true);
     assert.equal(result.cancelled, false);
     assert.equal(directHost.mountSkillCalls.length, 1);
     assert.equal(directHost.submittedPrompts.length, 1);

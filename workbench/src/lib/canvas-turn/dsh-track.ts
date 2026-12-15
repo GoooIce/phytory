@@ -6,10 +6,12 @@ import { localizePresetLabel, localizeReasoningEffortLabel, shortModelDisplayNam
 import { observeExecution } from '../structured-research/index.ts';
 import type { CanvasHostObserver } from '../host-bridge.ts';
 import {
-  createIncrementalSessionPoller,
   FALLBACK_DSH_PRESETS,
-  getDefaultHostTurnPort,
   getFallbackDshPresets,
+} from '../host-environment-port.ts';
+import {
+  createIncrementalSessionPoller,
+  getDefaultHostTurnPort,
   nextTurnPollDelayMs,
 } from '../host-turn-runtime.ts';
 import { isCompletedThoughtNode, isContextEdge, type WorkbenchNode } from '../model.ts';

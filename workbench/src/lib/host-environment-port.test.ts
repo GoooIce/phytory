@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
+import { getHostDriftState, resetHostDriftForTests } from './dsh-host-drift.ts';
 import {
   createBrowserHostEnvironmentPort,
   createInMemoryHostEnvironmentPort,
@@ -13,6 +14,11 @@ import {
   type WorkspaceBoundEventDetail,
   type WorkspaceConventionSavedEventDetail,
 } from './host-environment-port.ts';
+import { createInMemoryMaterialsHost } from './materials/host.ts';
+
+afterEach(() => {
+  resetHostDriftForTests();
+});
 
 test('in-memory HostEnvironmentPort exposes typed desktop bridge and records external URL opens without window globals', async () => {
   const secretCalls: Array<{ stepId: string; key: string; value: string }> = [];
@@ -396,4 +402,197 @@ test('mergeUnifiedModelCatalog canonicalizes model IDs, preserves host default f
   assert.equal(merged.apiModelCount, 1);
   assert.equal(merged.totalCount, 3);
   assert.equal(merged.defaultLabel, 'deepseek-account::deepseek-chat');
+});
+
+test('browser HostEnvironmentPort.catalog performs at most ONE /models HTTP fetch and at most ONE /thoughtdag/api/skills HTTP fetch per discovery cycle (including bridge fallback & concurrent callers)', async () => {
+  const { createHostBridge } = await import(
+    new URL('../../dsh/client-src/host-bridge.mjs', import.meta.url).href
+  ) as {
+    createHostBridge: (adapter: Record<string, unknown>) => { hostApi: unknown };
+  };
+  const httpUrls: string[] = [];
+  let skillsHttpStatus = 200;
+
+  const dshBridge = createHostBridge({
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { 'sess-fb-1': { id: 'sess-fb-1' } } }) },
+      create: () => 'sess-fb-1',
+      retain: () => ({ ready: Promise.resolve({}), release() {} }),
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    layout: {},
+    getRemoteSession: () => null, // Empty in-page modelCatalog (previously caused duplicate /models HTTP fallback!)
+    getRemoteSkills: () => ({
+      async list({ sessionId }: { sessionId: string }) {
+        return {
+          ok: true,
+          value: {
+            skills: [
+              {
+                name: 'bridge-fallback-skill',
+                description: `from-remote:${sessionId}`,
+                path: '/repo/.dsh/skills/bridge-fallback-skill/SKILL.md',
+                modelInvocable: false,
+              },
+            ],
+          },
+        };
+      },
+    }),
+    fetchImpl: async (url: string) => {
+      httpUrls.push(`dsh:${url}`);
+      return { ok: false, status: 503, async json() { return {}; } };
+    },
+  });
+
+  const browserFetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    httpUrls.push(url);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (url === '/thoughtdag/api/models') {
+      return Response.json({
+        models: [
+          { id: 'deepseek::deepseek-reasoner', name: 'DeepSeek R1', provider: 'deepseek' },
+        ],
+        default: 'deepseek::deepseek-reasoner',
+        defaultSelection: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' },
+        capabilities: { webSearch: true },
+      });
+    }
+    if (url.startsWith('/thoughtdag/api/skills')) {
+      if (skillsHttpStatus === 200) {
+        return Response.json({
+          skills: [{ name: 'route-skill', description: 'from HTTP route' }],
+          workspaceSignals: ['python'],
+        });
+      }
+      return new Response('unavailable', { status: skillsHttpStatus });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const materialsHost = createInMemoryMaterialsHost({
+    workspaces: [
+      { workspaceId: 'ws-1', title: 'WS 1', path: '/tmp/ws-1', sessionIds: ['sess-fb-1'] },
+    ],
+  });
+
+  const env = createBrowserHostEnvironmentPort({
+    window: {
+      __dshThoughtDagHost: dshBridge.hostApi as unknown as BrowserWindowLike['__dshThoughtDagHost'],
+    },
+    fetch: browserFetch,
+    materialsHost,
+  });
+
+  // 1. Concurrent model catalog loads -> strictly 1 GET /thoughtdag/api/models
+  const [m1, m2, m3] = await Promise.all([
+    env.catalog.ensureModelCatalogLoaded(),
+    env.catalog.ensureModelCatalogLoaded(),
+    env.catalog.ensureModelCatalogLoaded(),
+  ]);
+  const modelUrls = httpUrls.filter((u) => u.includes('/models'));
+  assert.equal(modelUrls.length, 1, `expected strictly 1 /models fetch, got: ${JSON.stringify(httpUrls)}`);
+  assert.equal(Object.is(m1, m2), true);
+  assert.equal(Object.is(m2, m3), true);
+  assert.deepEqual(m1.catalog.models.map((m) => m.id), ['harness/agent', 'deepseek::deepseek-reasoner']);
+
+  // 2. Concurrent skill catalog loads -> strictly 1 GET /thoughtdag/api/skills
+  httpUrls.length = 0;
+  const [s1, s2] = await Promise.all([
+    env.catalog.loadSkills({ workspaceId: 'ws-1', agentPreset: 'standard' }),
+    env.catalog.loadSkills({ workspaceId: 'ws-1', agentPreset: 'standard' }),
+  ]);
+  assert.equal(httpUrls.length, 1, `expected strictly 1 /skills fetch on concurrent load, got: ${JSON.stringify(httpUrls)}`);
+  assert.equal(s1.status, 'ok');
+  assert.equal(s1.skills[0]?.name, 'route-skill');
+  assert.deepEqual(s2.workspaceSignals, ['python']);
+
+  // 3. Fallback when /thoughtdag/api/skills returns 503 -> falls back to dshBridge remote.skills with ZERO second HTTP /skills request!
+  httpUrls.length = 0;
+  skillsHttpStatus = 503;
+  const fallback503 = await env.catalog.loadSkills({ workspaceId: 'ws-2', sessionId: 'sess-fb-1', forceRefresh: true });
+  assert.equal(httpUrls.length, 1, `expected strictly 1 /skills fetch even on bridge fallback, got: ${JSON.stringify(httpUrls)}`);
+  assert.equal(fallback503.status, 'ok');
+  assert.equal(fallback503.skills[0]?.name, 'bridge-fallback-skill');
+  assert.equal(fallback503.skills[0]?.description, 'from-remote:sess-fb-1');
+
+  // 4. HTTP 404 reports route drift once, resolves workspace fallback sessionId, and HTTP 200 clears drift
+  httpUrls.length = 0;
+  skillsHttpStatus = 404;
+  const fallback404 = await env.catalog.loadSkills({ workspaceId: 'ws-1', forceRefresh: true });
+  assert.equal(httpUrls.length, 1);
+  assert.equal(fallback404.status, 'ok');
+  assert.equal(fallback404.skills[0]?.name, 'bridge-fallback-skill');
+  assert.equal(getHostDriftState().drifted, true);
+  assert.deepEqual(getHostDriftState().missingRoutes, ['/thoughtdag/api/skills']);
+
+  httpUrls.length = 0;
+  skillsHttpStatus = 200;
+  const recovered = await env.catalog.loadSkills({ workspaceId: 'ws-1', forceRefresh: true });
+  assert.equal(httpUrls.length, 1);
+  assert.equal(recovered.skills[0]?.name, 'route-skill');
+  assert.equal(getHostDriftState().drifted, false);
+});
+
+test('HostEnvironmentPort.catalog enforces 30s skill TTL, forceRefresh, peekSkills, and stale-on-unavailable preservation', async () => {
+  let clockMs = 10_000;
+  let fetchCount = 0;
+  let nextUnavailable = false;
+
+  const env = createInMemoryHostEnvironmentPort({
+    now: () => new Date(clockMs),
+    skillCacheTtlMs: 30_000,
+    skills: () => {
+      fetchCount += 1;
+      if (nextUnavailable) {
+        return { skills: [], workspaceSignals: [], status: 'unavailable' };
+      }
+      return {
+        skills: [{ name: `skill-${fetchCount}`, description: 'desc' }],
+        workspaceSignals: ['python'],
+        status: 'ok',
+        cacheable: true,
+      };
+    },
+  });
+
+  assert.equal(env.catalog.peekSkills({ sessionId: 's1', workspaceId: 'w1', agentPreset: 'standard' }), null);
+
+  const r1 = await env.catalog.loadSkills({ sessionId: 's1', workspaceId: 'w1', agentPreset: 'standard' });
+  assert.equal(r1.status, 'ok');
+  assert.equal(r1.skills[0]?.name, 'skill-1');
+  assert.equal(fetchCount, 1);
+
+  // Within 30s TTL -> cache hit
+  clockMs += 15_000;
+  const peeked = env.catalog.peekSkills({ sessionId: 's1', workspaceId: 'w1', agentPreset: 'standard' });
+  assert.equal(peeked?.skills[0]?.name, 'skill-1');
+  const r2 = await env.catalog.loadSkills({ sessionId: 's1', workspaceId: 'w1', agentPreset: 'standard' });
+  assert.equal(r2.skills[0]?.name, 'skill-1');
+  assert.equal(fetchCount, 1);
+
+  // forceRefresh bypasses TTL
+  const r3 = await env.catalog.loadSkills({
+    sessionId: 's1',
+    workspaceId: 'w1',
+    agentPreset: 'standard',
+    forceRefresh: true,
+  });
+  assert.equal(r3.skills[0]?.name, 'skill-2');
+  assert.equal(fetchCount, 2);
+
+  // After TTL expires, transient unavailable preserves stale cached skills
+  clockMs += 31_000;
+  assert.equal(env.catalog.peekSkills({ sessionId: 's1', workspaceId: 'w1', agentPreset: 'standard' }), null);
+  nextUnavailable = true;
+  const r4 = await env.catalog.loadSkills({ sessionId: 's1', workspaceId: 'w1', agentPreset: 'standard' });
+  assert.equal(r4.status, 'ok');
+  assert.equal(r4.skills[0]?.name, 'skill-2');
+
+  // clearSkillsCache drops stale cache so unavailable surfaces cleanly
+  env.catalog.clearSkillsCache();
+  const r5 = await env.catalog.loadSkills({ sessionId: 's1', workspaceId: 'w1', agentPreset: 'standard' });
+  assert.equal(r5.status, 'unavailable');
+  assert.deepEqual(r5.skills, []);
 });

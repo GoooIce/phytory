@@ -16,14 +16,10 @@ import {
 import type { DshSkillOption, WorkspaceSearchResult, WorkspaceTreeEntry } from './host-bridge.ts';
 import {
   createInMemoryHostEnvironmentPort,
+  getDefaultHostEnvironmentPort,
   withHostEnvironmentPort,
+  withHostEnvironmentPortAsync,
 } from './host-environment-port.ts';
-import {
-  createTestHostTurnPort,
-  loadHostSkillsCatalog,
-  peekCachedHostSkillsCatalog,
-  withHostTurnPortAsync,
-} from './host-turn-runtime.ts';
 import { createInMemoryMaterialsHost } from './materials/host.ts';
 import {
   clearSessionComposerDraft,
@@ -267,32 +263,33 @@ test('slash skills: 3-group layout, collapsible global, no 12-item truncation, u
   engine.dispose();
 });
 
-test('scoped withHostTurnPortAsync + peekCachedHostSkillsCatalog isolate skills cache across test scopes', async () => {
+test('scoped withHostEnvironmentPortAsync + HostEnvironmentPort.catalog isolate skills cache across test scopes', async () => {
   const customSkills: DshSkillOption[] = [
     { name: 'scoped-port-skill', description: 'From injected port', role: 'research-action' },
   ];
-  const portA = createTestHostTurnPort({
-    listSkills: async () => ({
+  const envA = createInMemoryHostEnvironmentPort({
+    skills: {
       skills: customSkills,
       workspaceSignals: ['python'],
       status: 'ok',
-    }),
+    },
   });
 
-  await withHostTurnPortAsync(portA, async () => {
-    assert.equal(peekCachedHostSkillsCatalog({ workspaceId: 'ws-a', agentPreset: 'standard' }), null);
-    const loaded = await loadHostSkillsCatalog({ workspaceId: 'ws-a', agentPreset: 'standard' });
+  await withHostEnvironmentPortAsync(envA, async () => {
+    const adapter = createDefaultComposerLookupAdapter();
+    assert.equal(adapter.peekSkills?.({ workspaceId: 'ws-a', agentPreset: 'standard' }), null);
+    const loaded = await adapter.loadSkills({ workspaceId: 'ws-a', agentPreset: 'standard' });
     assert.equal(loaded.status, 'ok');
     assert.equal(loaded.skills[0]?.name, 'scoped-port-skill');
 
-    const peeked = peekCachedHostSkillsCatalog({ workspaceId: 'ws-a', agentPreset: 'standard' });
+    const peeked = adapter.peekSkills?.({ workspaceId: 'ws-a', agentPreset: 'standard' });
     assert.ok(peeked);
     assert.deepEqual(peeked.workspaceSignals, ['python']);
     assert.equal(peeked.skills[0]?.name, 'scoped-port-skill');
   });
 
-  // Outside the scoped port, the scoped cache must NOT leak
-  assert.equal(peekCachedHostSkillsCatalog({ workspaceId: 'ws-a', agentPreset: 'standard' }), null);
+  // Outside the scoped environment port, the scoped cache must NOT leak
+  assert.equal(getDefaultHostEnvironmentPort().catalog.peekSkills({ workspaceId: 'ws-a', agentPreset: 'standard' }), null);
 });
 
 test('@ workspace files: 90ms debounce (0ms empty), monotonic request sequence drops stale out-of-order responses, real size/mtimeMs via HostEnvironmentPort, and extra Canvas mentions', async () => {
@@ -617,7 +614,7 @@ test('SSR parity: SessionChatPane & ResearchCanvasDraftInput share grouped `/` p
       import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
       import { ComposerSlashSkillPopup, ComposerMentionPopup } from './ComposerAutocompletePopups.tsx';
       import { groupAndFilterSlashSkills } from './canvas-slash-skills.ts';
-      import { createTestHostTurnPort, loadHostSkillsCatalog, withHostTurnPortAsync } from './host-turn-runtime.ts';
+      import { createInMemoryHostEnvironmentPort, withHostEnvironmentPortAsync } from './host-environment-port.ts';
       import { resetSessionComposerDrafts, setSessionComposerDraft } from './session-draft-store.ts';
       import { resetWorkbenchStore, useWorkbench } from '../store.ts';
       import { emptyHistory } from './history.ts';
@@ -640,13 +637,11 @@ test('SSR parity: SessionChatPane & ResearchCanvasDraftInput share grouped `/` p
           path: '/Users/tester/.dsh/skills/global-extra/SKILL.md',
         });
 
-        const port = createTestHostTurnPort({
-          listSkills: async () => ({ skills, workspaceSignals: [], status: 'ok' }),
-        });
+        const env = createInMemoryHostEnvironmentPort({ skills });
 
-        return withHostTurnPortAsync(port, async () => {
-          await loadHostSkillsCatalog({ workspaceId: 'ws-parity', agentPreset: 'standard' });
-          await loadHostSkillsCatalog({ agentPreset: 'standard' });
+        return withHostEnvironmentPortAsync(env, async () => {
+          await env.catalog.loadSkills({ workspaceId: 'ws-parity', agentPreset: 'standard' });
+          await env.catalog.loadSkills({ agentPreset: 'standard' });
 
           resetWorkbenchStore({
             ready: true,

@@ -801,3 +801,450 @@ test('React 19 useSyncExternalStore invariant: snapshot getters are referentiall
   offB();
   registry.reset();
 });
+
+test('SessionTurnRegistry drives incremental readSessionEventsSince polling without full-JSONL readSessionLog fallback, forwards reasoningEffort/canonical model ID, and answers observer approvals + forms', async () => {
+  const host = createInMemoryHostTurnPort({
+    available: true,
+    onCreateSession: async () => 'sess-obs-1',
+    onMountDynamicDomainSkills: async (req) => ({
+      ok: true,
+      phase: 'mounted',
+      routeKind: 'two_stage',
+      agentPreset: req.agentPreset,
+      mountedSkills: [{ id: 'cohort-audit', subdomain: '队列', source: 'workspace', summary: '队列质控' }],
+      decisionDurationMs: 14,
+      reasonCode: 'ok',
+      driver: 'decisions',
+    }),
+    onSubmitPrompt: async ({ sessionId, requestId }) => {
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u1', source: { kind: 'user', rpcId: requestId }, content: '检查异常值' } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/repo', agentPreset: 'standard' },
+      );
+      return { accepted: true };
+    },
+  });
+
+  const stageStore = createSessionStageStore();
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: () => true,
+  });
+
+  const turnPromise = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-obs',
+    displayPrompt: '检查异常值',
+    outgoingPrompt: '检查异常值',
+    agentPreset: 'standard',
+    model: 'harness/agent/deepseek/deepseek-reasoner',
+    reasoningEffort: 'high',
+    cwd: '/repo',
+    pollDelayMs: () => 12,
+  });
+
+  await flushMicrotasks();
+  assert.equal(host.hasActiveObserver('sess-obs-1'), true);
+
+  // Live stream chunk + confirm approval via observer
+  host.emitSnapshot('sess-obs-1', liveSnapshot({
+    running: true,
+    liveAnswers: [{ sessionId: 'sess-obs-1', turn: 1, step: 1, attemptId: 'a1', text: '正在检查' }],
+    interaction: {
+      key: 'appr-live-1',
+      kind: 'approval',
+      sessionId: 'sess-obs-1',
+      toolName: 'bash',
+      callId: 'call-1',
+      reason: 'Run readonly query',
+      answerable: true,
+    },
+  }));
+  const midSnap = registry.getSessionSnapshot('sess-obs-1');
+  assert.equal(midSnap.streamText, '正在检查');
+  assert.equal(midSnap.approvals.length, 1);
+  await registry.answerApproval('sess-obs-1', midSnap.approvals[0], 'allowed-once');
+
+  // Form question via observer
+  host.emitSnapshot('sess-obs-1', liveSnapshot({
+    running: true,
+    interaction: {
+      key: 'question-live-2',
+      kind: 'question',
+      sessionId: 'sess-obs-1',
+      toolName: 'ask_user_question',
+      callId: 'call-2',
+      reason: 'Pick threshold',
+      answerable: true,
+      questions: [{ id: 'q-thresh', question: '阈值？', options: [{ label: '0.05' }] }],
+    },
+  }));
+  const formSnap = registry.getSessionSnapshot('sess-obs-1');
+  assert.equal(formSnap.approvals[0]?.kind, 'form');
+  await registry.answerApprovalForm('sess-obs-1', formSnap.approvals[0]!, [{ id: 'q-thresh', selected: ['0.05'] }]);
+
+  // Finish turn via incremental events
+  host.appendSessionEvents('sess-obs-1', [
+    { type: 'assistant/message', seq: 3, data: { message: { id: 'm1', content: [{ type: 'text', text: '检查完成，共 2 条异常。' }] } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]);
+  host.emitSnapshot('sess-obs-1', liveSnapshot({ running: false, interaction: null }));
+
+  const outcome = await turnPromise;
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.transport, 'observer');
+  assert.equal(outcome.cancelled, false);
+  assert.equal(outcome.sessionId, 'sess-obs-1');
+  assert.equal(outcome.resolvedMount?.phase, 'mounted');
+  assert.equal(host.submittedPrompts.length, 1);
+  assert.equal(host.submittedPrompts[0]?.options?.model, 'deepseek::deepseek-reasoner');
+  assert.equal(host.submittedPrompts[0]?.options?.reasoningEffort, 'high');
+  assert.equal(host.submittedPrompts[0]?.options?.agentPreset, 'standard');
+  assert.ok(host.eventsSinceCalls.length >= 1, 'must poll incrementally via readSessionEventsSince');
+  assert.equal(host.logReads.length, 0, 'must NOT fall back to full-JSONL readSessionLog when incremental completes the turn');
+
+  const finalSnap = registry.getSessionSnapshot('sess-obs-1');
+  assert.equal(finalSnap.sessionData.parsed.turns.length, 1);
+  assert.equal(finalSnap.sessionData.lastSeq, 4);
+  assert.equal(finalSnap.turnMountsByIndex[0]?.mountedSkills[0]?.id, 'cohort-audit');
+  assert.equal(host.approvalCalls.length, 2);
+  assert.equal(host.approvalCalls[0]?.via, 'observer');
+  assert.equal(host.approvalCalls[0]?.outcome, 'allowed-once');
+  assert.equal(host.approvalCalls[1]?.via, 'observer');
+  assert.deepEqual(host.approvalCalls[1]?.answers, [{ id: 'q-thresh', selected: ['0.05'] }]);
+});
+
+test('SessionTurnRegistry supports mid-flight cancelTurn during dynamic skill mount and during active observer streaming', async () => {
+  // 1) Cancel while async dynamic skill mount is in flight
+  {
+    let notifyMountStarted!: () => void;
+    const mountStarted = new Promise<void>((r) => { notifyMountStarted = r; });
+    let releaseMount!: () => void;
+    const mountGate = new Promise<void>((r) => { releaseMount = r; });
+
+    const host = createInMemoryHostTurnPort({
+      available: true,
+      onCreateSession: async () => 'sess-cancel-mount',
+      onMountDynamicDomainSkills: async (req) => {
+        notifyMountStarted();
+        await mountGate;
+        return {
+          ok: true,
+          phase: 'mounted',
+          routeKind: 'two_stage',
+          agentPreset: req.agentPreset,
+          mountedSkills: [],
+          decisionDurationMs: 5,
+          reasonCode: 'ok',
+          driver: 'decisions',
+        };
+      },
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+    });
+
+    const turnPromise = registry.sendTurn({
+      sessionId: null,
+      workspaceId: 'ws-1',
+      displayPrompt: '长时间任务',
+      outgoingPrompt: '长时间任务',
+      agentPreset: 'ptc',
+      model: 'harness/agent',
+    });
+    await mountStarted;
+    await registry.cancelTurn('sess-cancel-mount');
+    releaseMount();
+
+    const res = await turnPromise;
+    assert.equal(res.cancelled, true);
+    assert.equal(host.submittedPrompts.length, 0, 'cancelled turn must not submit prompt');
+  }
+
+  // 2) Cancel while observer is running
+  {
+    const host = createInMemoryHostTurnPort({
+      available: true,
+      onCreateSession: async () => 'sess-cancel-stream',
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+    });
+
+    const turnPromise = registry.sendTurn({
+      sessionId: null,
+      workspaceId: 'ws-1',
+      displayPrompt: '运行中取消',
+      outgoingPrompt: '运行中取消',
+      agentPreset: 'standard',
+      model: 'harness/agent',
+      pollDelayMs: () => 50,
+    });
+    await flushMicrotasks();
+    host.emitSnapshot('sess-cancel-stream', liveSnapshot({ running: true }));
+    await registry.cancelTurn('sess-cancel-stream');
+
+    const res = await turnPromise;
+    assert.equal(res.cancelled, true);
+    assert.deepEqual(host.cancelCalls, ['sess-cancel-stream']);
+  }
+});
+
+test('SessionTurnRegistry /stream fallback forwards ADR-0010 reasoningEffort, canonical model ID, agentPreset, activeToolHint, and HTTP approvals', async () => {
+  const completedLog = [
+    { type: 'session', id: 'sess-stream-fb', cwd: '/repo', agentPreset: 'ptc' },
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { id: 'u-fb', source: { kind: 'user', rpcId: 'rpc-fb' }, content: '执行回归检验' } },
+    { type: 'assistant/message', seq: 3, data: { message: { id: 'a-fb', content: [{ type: 'text', text: '回归检验已完成。' }] } } },
+    { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+  ].map((line) => JSON.stringify(line)).join('\n');
+
+  let notifyApprovalEmitted!: () => void;
+  const approvalEmitted = new Promise<void>((r) => { notifyApprovalEmitted = r; });
+  let releaseStreamFinish!: () => void;
+  const streamFinishGate = new Promise<void>((r) => { releaseStreamFinish = r; });
+
+  const host = createInMemoryHostTurnPort({
+    available: false,
+    sessionLogs: { 'sess-stream-fb': completedLog },
+    onStreamTurnFallback: async (req) => {
+      req.handlers?.onSession?.('sess-stream-fb', false);
+      req.handlers?.onTool?.({ name: 'bash', query: 'python3 check.py' });
+      req.handlers?.onApproval?.({
+        id: 'appr-http-1',
+        kind: 'confirm',
+        toolName: 'bash',
+        callId: 'c-http',
+        reason: 'Run script',
+        name: 'bash',
+        query: 'python3 check.py',
+        arguments: null,
+      });
+      notifyApprovalEmitted();
+      await streamFinishGate;
+      req.handlers?.onText?.('回归检验已完成。', '回归检验已完成。');
+      return { text: '回归检验已完成。', sessionId: 'sess-stream-fb', turn: null };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore: createSessionStageStore(),
+    isStageVisible: () => true,
+  });
+
+  const turnPromise = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-fb',
+    displayPrompt: '执行回归检验',
+    outgoingPrompt: '执行回归检验',
+    agentPreset: 'ptc',
+    model: 'deepseek::deepseek-reasoner',
+    reasoningEffort: 'xhigh',
+    cwd: '/repo',
+  });
+
+  await approvalEmitted;
+  const midSnap = registry.getSessionSnapshot('sess-stream-fb');
+  assert.equal(midSnap.activeToolHint, 'bash: python3 check.py');
+  assert.equal(midSnap.approvals.length, 1);
+
+  await registry.answerApproval('sess-stream-fb', midSnap.approvals[0], 'allowed-once');
+  assert.equal(registry.getSessionSnapshot('sess-stream-fb').approvals.length, 0);
+  assert.equal(host.approvalCalls.length, 1);
+  assert.equal(host.approvalCalls[0]?.via, 'fallback');
+  assert.equal(host.approvalCalls[0]?.id, 'appr-http-1');
+  assert.equal(host.approvalCalls[0]?.outcome, 'allowed-once');
+
+  releaseStreamFinish();
+  const res = await turnPromise;
+
+  assert.equal(res.ok, true);
+  assert.equal(res.transport, 'stream');
+  assert.equal(res.sessionId, 'sess-stream-fb');
+  assert.equal(host.streamFallbackCalls.length, 1);
+  assert.equal(host.streamFallbackCalls[0]?.model, 'harness/agent/deepseek/deepseek-reasoner');
+  assert.equal(host.streamFallbackCalls[0]?.agentPreset, 'ptc');
+  assert.equal(host.streamFallbackCalls[0]?.reasoningEffort, 'xhigh');
+  assert.equal(host.logReads.length, 1, 'stream fallback reads completed session log once');
+  assert.equal(registry.getSessionSnapshot('sess-stream-fb').sessionData.parsed.turns[0]?.response, '回归检验已完成。');
+});
+
+test('SessionTurnRegistry synchronizes blank-session preset before Turn 1 (in-place selectPreset or fresh recreation) and guards locked sessions', async () => {
+  // 1) Blank session switches preset in-place when selectSessionPreset succeeds
+  {
+    const host = createInMemoryHostTurnPort({
+      onSubmitPrompt: async ({ sessionId }) => {
+        setTimeout(() => {
+          host.setSessionLog(sessionId, makeCompletedLog(sessionId, '/repo', 'Q', 'A'));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 5);
+        return { accepted: true };
+      },
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+    });
+    registry.seedSessionSnapshot('sess-blank-1', {
+      workspaceId: 'ws-1',
+      logText: JSON.stringify({ type: 'session', id: 'sess-blank-1', cwd: '/repo', agentPreset: 'standard' }),
+    });
+
+    const out = await registry.sendTurn({
+      sessionId: 'sess-blank-1',
+      workspaceId: 'ws-1',
+      displayPrompt: 'Q',
+      outgoingPrompt: 'Q',
+      agentPreset: 'ptc',
+      model: 'harness/agent',
+      cwd: '/repo',
+      pollDelayMs: () => 20,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.sessionId, 'sess-blank-1');
+    assert.deepEqual(host.selectPresetCalls, [{ sessionId: 'sess-blank-1', agentPreset: 'ptc' }]);
+    assert.equal(host.createCalls.length, 0);
+  }
+
+  // 2) Blank session recreates a fresh session and migrates selection when selectSessionPreset fails
+  {
+    const selected: Array<string | null> = [];
+    let currentSelected: string | null = 'sess-blank-2';
+    const host = createInMemoryHostTurnPort({
+      onSelectSessionPreset: async () => ({ ok: false, error: 'unsupported' }),
+      onCreateSession: async () => 'sess-fresh-2',
+      onSubmitPrompt: async ({ sessionId }) => {
+        setTimeout(() => {
+          host.setSessionLog(sessionId, makeCompletedLog(sessionId, '/repo', 'Q2', 'A2'));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 5);
+        return { accepted: true };
+      },
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+      getActiveSelectedSessionId: () => currentSelected,
+      selectSession: (sid) => {
+        currentSelected = sid;
+        selected.push(sid);
+      },
+    });
+    registry.seedSessionSnapshot('sess-blank-2', {
+      workspaceId: 'ws-1',
+      logText: JSON.stringify({ type: 'session', id: 'sess-blank-2', cwd: '/repo', agentPreset: 'standard' }),
+    });
+
+    const out = await registry.sendTurn({
+      sessionId: 'sess-blank-2',
+      workspaceId: 'ws-1',
+      displayPrompt: 'Q2',
+      outgoingPrompt: 'Q2',
+      agentPreset: 'ptc',
+      model: 'harness/agent',
+      cwd: '/repo',
+      pollDelayMs: () => 20,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.sessionId, 'sess-fresh-2');
+    assert.equal(host.createCalls[0]?.agentPreset, 'ptc');
+    assert.deepEqual(selected, ['sess-fresh-2']);
+  }
+
+  // 3) Locked session (turns.length > 0) NEVER calls selectSessionPreset or createSession
+  {
+    const host = createInMemoryHostTurnPort({
+      onSubmitPrompt: async ({ sessionId }) => {
+        setTimeout(() => {
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 5);
+        return { accepted: true };
+      },
+    });
+    const registry = createSessionTurnRegistry({
+      host,
+      stageStore: createSessionStageStore(),
+    });
+    registry.seedSessionSnapshot('sess-locked-3', {
+      workspaceId: 'ws-1',
+      logText: makeCompletedLog('sess-locked-3', '/repo', 'First Q', 'First A'),
+    });
+
+    const out = await registry.sendTurn({
+      sessionId: 'sess-locked-3',
+      workspaceId: 'ws-1',
+      displayPrompt: 'Second Q',
+      outgoingPrompt: 'Second Q',
+      agentPreset: 'ptc',
+      model: 'harness/agent',
+      cwd: '/repo',
+      pollDelayMs: () => 20,
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.sessionId, 'sess-locked-3');
+    assert.equal(host.selectPresetCalls.length, 0);
+    assert.equal(host.createCalls.length, 0);
+  }
+});
+
+test('SessionTurnRegistry coordinates forkSession (native + fallback), openNativeSession, and ADR-0034 Clause 2 verbatim @ reference dispatch', async () => {
+  const rawText = '机构：北辰中心\n姓名：张明，手机号：13812345678，请查看 @scans/raw-01.png 与表格 @data/metrics.csv';
+  const host = createInMemoryHostTurnPort({
+    supportsFork: false,
+    onOpenNativeSession: (sid) => sid === 'sess-open-ok',
+    onSubmitPrompt: async ({ sessionId }) => {
+      host.setSessionEvents(
+        sessionId,
+        [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u-dir', content: rawText } },
+          { type: 'assistant/message', seq: 3, data: { message: { id: 'a-dir', content: [{ type: 'text', text: '已直接收到原始输入。' }] } } },
+          { type: 'turn/end', seq: 4, data: { turn: 1, reason: { kind: 'completed' } } },
+        ],
+        { type: 'session', id: sessionId, cwd: '/ws', agentPreset: 'standard' },
+      );
+      setTimeout(() => {
+        host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+        host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+      }, 5);
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore: createSessionStageStore(),
+  });
+
+  const forked = await registry.forkSession('sess-meta');
+  assert.equal(forked, 'mem-http-fork-1');
+  assert.equal(host.forkFallbackCalls.length, 1);
+
+  assert.equal(registry.openNativeSession('sess-open-ok'), true);
+  assert.equal(registry.openNativeSession('sess-other'), false);
+
+  const res = await registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-1',
+    displayPrompt: rawText,
+    outgoingPrompt: rawText,
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    pollDelayMs: () => 10,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.cancelled, false);
+  assert.equal(host.mountSkillCalls[0]?.prompt, rawText);
+  assert.equal(host.submittedPrompts[0]?.prompt, rawText);
+});

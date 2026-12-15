@@ -11,7 +11,6 @@ import {
   BUILTIN_GENERAL_PRESET_IDS,
   classifyLocalPreMount,
   collectActiveStageViewsForTurn,
-  ensureBlankSessionTargetPreset,
   isBuiltinPresetId,
   runDynamicSkillMountForTurn,
   sanitizeDynamicSkillMountRecord,
@@ -268,12 +267,11 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
     import { ResearchCanvasDraftInput } from '../canvas/ResearchCanvasDraftInput.tsx';
     import { SessionChatPane } from '../session/SessionChatPane.tsx';
     import { clearDomainExtensions } from './domain-extensions.ts';
-    import { getFallbackDshPresets } from './canvas-turn/index.ts';
     import {
-      createTestHostTurnPort,
-      loadHostSkillsCatalog,
-      withHostTurnPortAsync,
-    } from './host-turn-runtime.ts';
+      createInMemoryHostEnvironmentPort,
+      getFallbackDshPresets,
+      withHostEnvironmentPortAsync,
+    } from './host-environment-port.ts';
     import {
       resetSessionComposerDrafts,
       setSessionComposerDraft,
@@ -603,17 +601,14 @@ const uiHarnessPromise = loadTsxHarness<DomainModeUiHarness>({
           },
         };
 
-        const { canvasDraftUnreadySlashHtml, sessionUnreadySlashHtml } = await withHostTurnPortAsync(
-          createTestHostTurnPort({
-            listSkills: async () => ({
-              skills: UNREADY_SKILLS,
-              workspaceSignals: [],
-              status: 'ok',
-            }),
-          }),
+        const unreadyEnv = createInMemoryHostEnvironmentPort({
+          skills: UNREADY_SKILLS,
+        });
+        const { canvasDraftUnreadySlashHtml, sessionUnreadySlashHtml } = await withHostEnvironmentPortAsync(
+          unreadyEnv,
           async () => {
-            await loadHostSkillsCatalog({ agentPreset: 'standard' });
-            await loadHostSkillsCatalog({ workspaceId: 'ws-neutral', agentPreset: 'standard' });
+            await unreadyEnv.catalog.loadSkills({ agentPreset: 'standard' });
+            await unreadyEnv.catalog.loadSkills({ workspaceId: 'ws-neutral', agentPreset: 'standard' });
             setSessionComposerDraft('ws-neutral', null, '/disabled');
             try {
               const canvasHtml = withWorkbenchPatch({
@@ -815,62 +810,6 @@ test('Slice 3 regression: production host streamTurnFallback forwards agentPrese
   assert.equal((capturedBody as Record<string, unknown>).reasoningEffort, 'high');
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.agentPreset, 'ptc');
   assert.equal(((capturedBody as Record<string, unknown>).harness as Record<string, unknown>)?.reasoningEffort, 'high');
-});
-
-test('Slice 3 regression: ensureBlankSessionTargetPreset switches blank session preset cleanly before submit and guards locked sessions', async () => {
-  // 1) Existing blank session switched to a different preset uses selectPreset in-place
-  const calls1: string[] = [];
-  const sid1 = await ensureBlankSessionTargetPreset({
-    sessionId: 'sess-blank-1',
-    turnsCount: 0,
-    recordedAgentPreset: 'standard',
-    targetAgentPreset: 'ptc',
-    workspaceId: 'ws-1',
-    cwd: '/repo',
-    hostExec: {
-      create: async () => { calls1.push('create'); return 'sess-recreated'; },
-      selectPreset: async (sid, preset) => { calls1.push(`select:${sid}:${preset}`); return { ok: true, preset }; },
-    },
-    onSelectSession: (sid) => { calls1.push(`onSelect:${sid}`); },
-  });
-  assert.equal(sid1, 'sess-blank-1');
-  assert.deepEqual(calls1, ['select:sess-blank-1:ptc']);
-
-  // 2) Existing blank session falls back to recreating a clean session if selectPreset fails
-  const calls2: string[] = [];
-  const sid2 = await ensureBlankSessionTargetPreset({
-    sessionId: 'sess-blank-2',
-    turnsCount: 0,
-    recordedAgentPreset: 'standard',
-    targetAgentPreset: 'ptc',
-    workspaceId: 'ws-1',
-    cwd: '/repo',
-    hostExec: {
-      create: async (opts) => { calls2.push(`create:${opts?.agentPreset}`); return 'sess-fresh-2'; },
-      selectPreset: async () => { calls2.push('select:fail'); return { ok: false, error: 'unsupported' }; },
-    },
-    onSelectSession: (sid) => { calls2.push(`onSelect:${sid}`); },
-  });
-  assert.equal(sid2, 'sess-fresh-2');
-  assert.deepEqual(calls2, ['select:fail', 'create:ptc', 'onSelect:sess-fresh-2']);
-
-  // 3) Locked session (turnsCount > 0) NEVER calls selectPreset or create
-  const calls3: string[] = [];
-  const sid3 = await ensureBlankSessionTargetPreset({
-    sessionId: 'sess-locked-3',
-    turnsCount: 2,
-    recordedAgentPreset: 'standard',
-    targetAgentPreset: 'ptc',
-    workspaceId: 'ws-1',
-    cwd: '/repo',
-    hostExec: {
-      create: async () => { calls3.push('create'); return 'never'; },
-      selectPreset: async () => { calls3.push('select'); return { ok: true }; },
-    },
-    onSelectSession: () => { calls3.push('onSelect'); },
-  });
-  assert.equal(sid3, 'sess-locked-3');
-  assert.deepEqual(calls3, []);
 });
 
 test('Slice 8 regression: .wb-dm-popover explicitly resets gap-0 so it does not inherit .wb-portal-popover gap-2.5', () => {

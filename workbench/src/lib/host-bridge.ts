@@ -316,29 +316,9 @@ export interface ThoughtDagHost {
     cancel?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
     create(options?: { agentPreset?: string; researchTask?: boolean; protocol?: 'investigation.v1'; compareExplanations?: boolean; workspaceId?: string; cwd?: string }): Promise<string>;
     observe(sessionId: string, listener: (snapshot: CanvasHostSnapshot) => void): Promise<CanvasHostObserver>;
-    streamEvents?(sessionId: string, options?: { since?: number }): Promise<IncrementalSessionEventsResult>;
-    subagents?: {
-      list(): Promise<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }>;
-      dispatch(input: {
-        lane?: 'foreground' | 'background';
-        prompt: string;
-        skill?: string;
-        callerSkill?: string;
-        cwd?: string;
-        workspaceId?: string;
-        parentSessionId?: string;
-        agentPreset?: string;
-        metadata?: Record<string, unknown>;
-      }): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }>;
-      status(jobId: string): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }>;
-      cancel(jobId: string): Promise<{ ok: boolean; job?: SubagentJobSummary; stats?: SubagentQueueStats; error?: string }>;
-    };
   };
-  subagents?: NonNullable<ThoughtDagHost['canvasExecution']>['subagents'];
   openSession?: (sessionId: string) => boolean;
   currentSession?: () => { id: string; title: string | null; cwd: string | null } | null;
-  /** Optional draft hand-off; hosts without it degrade to a copied prompt. */
-  startDraft?: (options: { preset: string; prompt: string }) => boolean | Promise<boolean>;
   /** Open the unified host Model Connection modal (ADR-0014). */
   openModelConnection?: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
   /** Read non-secret host Model Connection summary (ADR-0014). */
@@ -507,22 +487,11 @@ export async function listSessions(): Promise<{ sessions: HostSession[]; error: 
   return { sessions, error };
 }
 
-export async function readSessionLog(session: HostSession): Promise<string> {
-  const prefix = session.live ? '/sessions/' : '/disksessions/';
-  const response = await fetch(`${API}${prefix}${encodeURIComponent(session.id)}/log`, { credentials: 'same-origin' });
-  if (!response.ok) throw new Error(`session log: HTTP ${response.status}`);
-  return response.text();
-}
-
 /** Read only events after `sinceSeq` from the host incremental session stream. */
 export async function readSessionEventsSince(
   sessionId: string,
   sinceSeq = 0,
 ): Promise<IncrementalSessionEventsResult> {
-  const hostStream = window.__dshThoughtDagHost?.canvasExecution?.streamEvents;
-  if (typeof hostStream === 'function') {
-    return hostStream(sessionId, { since: sinceSeq });
-  }
   const response = await fetch(
     `${API}/session-events/${encodeURIComponent(sessionId)}?since=${Math.max(0, Math.floor(sinceSeq))}`,
     { credentials: 'same-origin' },
@@ -1583,8 +1552,6 @@ export async function dispatchSubagent(input: {
   agentPreset?: string;
   metadata?: Record<string, unknown>;
 }): Promise<{ job: SubagentJobSummary; stats: SubagentQueueStats }> {
-  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
-  if (hostSub?.dispatch) return hostSub.dispatch(input);
   return hostJson<{ job: SubagentJobSummary; stats: SubagentQueueStats }>('/subagents/dispatch', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1593,14 +1560,10 @@ export async function dispatchSubagent(input: {
 }
 
 export async function listSubagents(): Promise<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }> {
-  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
-  if (hostSub?.list) return hostSub.list();
   return hostJson<{ jobs: SubagentJobSummary[]; stats: SubagentQueueStats }>('/subagents');
 }
 
 export async function cancelSubagent(jobId: string): Promise<{ ok: boolean; error?: string }> {
-  const hostSub = window.__dshThoughtDagHost?.canvasExecution?.subagents ?? window.__dshThoughtDagHost?.subagents;
-  if (hostSub?.cancel) return hostSub.cancel(jobId);
   return hostJson<{ ok: boolean; error?: string }>(`/subagents/${encodeURIComponent(jobId)}/cancel`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1763,18 +1726,29 @@ function parseHostModelDefault(value: unknown): HostModelDefault | null {
   };
 }
 
-export async function listModels(): Promise<{
+export async function listModels(fetchImpl?: typeof fetch): Promise<{
   models: HostModel[];
   default: string | null;
   defaultSelection: HostModelDefault | null;
   capabilities: Record<string, unknown> | null;
 }> {
-  const payload = await json<{
+  let payload: {
     models?: unknown;
     default?: unknown;
     defaultSelection?: unknown;
     capabilities?: unknown;
-  }>('/models');
+  };
+  if (typeof fetchImpl === 'function') {
+    const response = await fetchImpl(`${API}/models`, { credentials: 'same-origin' });
+    if (!response.ok) {
+      let detail = '';
+      try { detail = (await response.text()).slice(0, 300); } catch { /* ignore */ }
+      throw new HostHttpError('/models', response.status, detail);
+    }
+    payload = await response.json() as typeof payload;
+  } else {
+    payload = await json<typeof payload>('/models');
+  }
   const models = Array.isArray(payload.models)
     ? payload.models.map((entry): HostModel | null => {
       const record = asRecord(entry);
@@ -1812,18 +1786,6 @@ export async function listModels(): Promise<{
 export async function hostVersion(): Promise<{ version: string | null; latest: string | null; checkedAt: string | null }> {
   const payload = await json<{ version?: unknown; latest?: unknown; checkedAt?: unknown }>('/version');
   return { version: asText(payload.version), latest: asText(payload.latest), checkedAt: asText(payload.checkedAt) };
-}
-
-/** Research Lab prefill. The host may expose a draft hand-off; when it does
- *  not, the caller copies the prompt and says so instead of pretending. */
-export async function startResearchLabDraft(prompt: string): Promise<boolean> {
-  const start = window.__dshThoughtDagHost?.startDraft;
-  if (typeof start !== 'function') return false;
-  try {
-    return (await start({ preset: 'research', prompt })) !== false;
-  } catch {
-    return false;
-  }
 }
 
 export {
