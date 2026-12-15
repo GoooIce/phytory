@@ -12,7 +12,6 @@ import {
 import {
   buildDeterministicCanvasTitleFallback,
   buildDeterministicFrameTitleSuggestion,
-  registerTitleActionHandlers,
   resolveThoughtNodeSemanticTitle,
 } from './title-actions.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
@@ -134,7 +133,7 @@ test('sidebar-bridge & store synchronize canvas title inline rename, default non
 
   // Injectable handler for Slice 4 (#130) intercepts regenerateCanvasTitle cleanly
   let invokedFor: string | null = null;
-  const unregister = registerTitleActionHandlers({
+  const unregister = useWorkbench.getState().registerTitleActionHandlers({
     regenerateCanvasTitle: async (pid) => {
       invokedFor = pid;
       return true;

@@ -1,5 +1,6 @@
 /** Local execution receipt and leaf question schemas. Scientific validation remains on EvidenceRecord. */
 import type { ResearchTaskOptions, ResearchTaskStatus } from './host-bridge.ts';
+import type { StorageLike } from './host-environment-port.ts';
 
 export interface ResearchQuestion {
   id: string;
@@ -92,4 +93,119 @@ export function executionLabel(execution: CanvasExecution, subject: '执行' | '
   if (execution.observation === 'running') return `已观察到${subject}回合`;
   const labels = { preparing: `正在创建${subject}会话`, submitting: '正在等待送达回执', accepted: '宿主已接收，等待回合记录', rejected: '宿主拒绝了请求', unknown: '送达未知；只读取记录，不会自动重试' };
   return labels[execution.delivery];
+}
+
+// ---------------------------------------------------------------------------
+// Synchronous durable execution receipt journal (leaf storage boundary)
+// ---------------------------------------------------------------------------
+
+export const CANVAS_EXECUTION_JOURNAL_KEY = 'phytory.canvas-executions.v1';
+const journalListeners = new Set<() => void>();
+
+export function subscribeCanvasExecutionReceipts(listener: () => void): () => void {
+  journalListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === CANVAS_EXECUTION_JOURNAL_KEY || event.key === null) listener();
+  };
+  globalThis.addEventListener?.('storage', onStorage);
+  return () => {
+    journalListeners.delete(listener);
+    globalThis.removeEventListener?.('storage', onStorage);
+  };
+}
+
+/** Receipt identity only. Free-text errors/reasons can contain prompts or secrets. */
+export function sanitizeExecutionReceipt(execution: CanvasExecution): CanvasExecution {
+  const {
+    version,
+    projectId,
+    nodeId,
+    attemptId,
+    startedAt,
+    delivery,
+    observation,
+    sessionId,
+    requestId,
+    userMessageId,
+    turn,
+    turnSeq,
+    endSeq,
+    task,
+    questionReply,
+    questionReplies,
+    associationIntent,
+  } = execution;
+  const sanitizedReplies = Array.isArray(questionReplies) && questionReplies.length > 0
+    ? questionReplies.map(item => ({ ...item, answers: [], error: undefined }))
+    : undefined;
+  return {
+    version,
+    projectId,
+    nodeId,
+    attemptId,
+    startedAt,
+    delivery,
+    observation,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(requestId === undefined ? {} : { requestId }),
+    ...(userMessageId === undefined ? {} : { userMessageId }),
+    ...(turn === undefined ? {} : { turn }),
+    ...(turnSeq === undefined ? {} : { turnSeq }),
+    ...(endSeq === undefined ? {} : { endSeq }),
+    ...(task
+      ? {
+        task: {
+          taskId: task.taskId,
+          maxCalls: task.maxCalls,
+          deadlineMs: task.deadlineMs,
+          ...(task.protocol ? { protocol: task.protocol } : {}),
+          ...(task.datasetVersion ? { datasetVersion: task.datasetVersion } : {}),
+          ...(task.compareExplanations === undefined ? {} : { compareExplanations: task.compareExplanations }),
+        },
+      }
+      : {}),
+    ...(associationIntent
+      ? {
+        associationIntent: {
+          version: associationIntent.version,
+          projectName: associationIntent.projectName,
+          state: associationIntent.state,
+        },
+      }
+      : {}),
+    ...(questionReply ? { questionReply: { ...questionReply, answers: [], error: undefined } } : {}),
+    ...(sanitizedReplies ? { questionReplies: sanitizedReplies } : {}),
+  };
+}
+
+/** In-flight delivery decodes as unknown; reading this index never resubmits. */
+export function listCanvasExecutions(executionJournal?: StorageLike): CanvasExecution[] {
+  const storage = executionJournal ?? globalThis.localStorage;
+  const raw = storage.getItem(CANVAS_EXECUTION_JOURNAL_KEY);
+  if (raw === null) return [];
+  const entries: unknown = JSON.parse(raw);
+  if (!Array.isArray(entries)) throw new Error('本地执行回执索引无法读取');
+  return entries.map(entry => {
+    const decoded = decodeCanvasExecution(entry);
+    if (decoded === undefined) throw new Error('本地执行回执索引包含无效记录');
+    return sanitizeExecutionReceipt(decoded);
+  });
+}
+
+/** Synchronous durable boundary: storage errors must stop prompt admission. */
+export function journalCanvasExecution(execution: CanvasExecution, executionJournal?: StorageLike): void {
+  if (decodeCanvasExecution(execution) === undefined) throw new Error('执行回执无效');
+  const storage = executionJournal ?? globalThis.localStorage;
+  const entries = listCanvasExecutions(storage);
+  const index = entries.findIndex(
+    entry => entry.projectId === execution.projectId
+      && entry.nodeId === execution.nodeId
+      && entry.attemptId === execution.attemptId,
+  );
+  if (index < 0) entries.push(sanitizeExecutionReceipt(execution));
+  else entries[index] = sanitizeExecutionReceipt(execution);
+  storage.setItem(CANVAS_EXECUTION_JOURNAL_KEY, JSON.stringify(entries));
+  for (const listener of journalListeners) {
+    try { listener(); } catch { /* readers own their errors */ }
+  }
 }

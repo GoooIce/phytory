@@ -5,7 +5,7 @@ import { WorkbenchApp } from './App.tsx';
 import { workbenchPerf } from './lib/perf.ts';
 import { startCanvasExecutions } from './lib/canvas-turn/index.ts';
 import { startBranchSendQueue } from './lib/canvas-turn/index.ts';
-import { startSessionCopies } from './lib/session-copy-runtime.ts';
+import { startSessionCopies } from './lib/session-copies.ts';
 import { cleanInvitationUrl, installUuidFallback } from './lib/browser-compat.ts';
 import { composeShadowStylesheet, hoistShadowProperties } from './lib/shadow-tailwind.ts';
 import { loadSettings } from './lib/settings.ts';

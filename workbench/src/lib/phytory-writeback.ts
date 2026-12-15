@@ -1,25 +1,53 @@
 /**
- * Pure state machine & validators for Ticket #36:
- * - Bidirectional dependency edge add/remove planning with cycle detection
- * - Legal frame drag-in/out & cross-type drop rejection
- * - Non-destructive explicit promotion draft & provenance edge builders
- * - 3-tier work-item delete boundary confirmation planner
- * - `etag` conflict state & deterministic line diff computation
+ * Deep Work-Item Canvas Writeback module (Ticket #36, ADR-0027, ADR-0028, #262):
+ * - Pure state machine & validators:
+ *   - Bidirectional dependency edge add/remove planning with cycle detection
+ *   - Legal frame drag-in/out & cross-type drop rejection
+ *   - Non-destructive explicit promotion draft & provenance edge builders
+ *   - 3-tier work-item delete boundary confirmation planner
+ *   - `etag` conflict state & deterministic line diff computation
+ * - Guarded thought-draft & provenance-edge spawners (absorbed from `phytory-draft-spawn.ts`)
+ * - Standalone `createWorkItemCanvasWritebackController` built over `transactGraph` +
+ *   `WorkspaceBindingCoordinator` (zero global `useWorkbench` dependency).
  */
 import {
   detectDependencyCycle,
+  type CollaborationArtifactRecord,
   type PhytoryWorkspaceSnapshot,
   type WorkItemKind,
   type WorkItemState,
 } from '../../../packages/workbench-protocols/src/phytory-work-contract.mjs';
-import { nodeCenter, nodeRect } from './graph.ts';
+import {
+  canWriteGraph,
+  type GraphTransactionPatch,
+  type GraphTransactionRecipe,
+  type GraphTransactionStateSlice,
+  type GraphWriteExpectation,
+  type GraphWriteResult,
+} from './canvas-graph-transaction.ts';
+import { inheritedCanvasWorkspace } from './canvas-workspace-selection.ts';
+import { NODE_WIDTH, nodeCenter, nodeRect } from './graph.ts';
+import type { StorageLike } from './host-environment-port.ts';
 import type { WorkbenchEdge, WorkbenchNode } from './model.ts';
 import {
   isPhytoryRegionFrame,
   isPinnedArtifactNode,
   isWorkDependencyEdge,
   isWorkItemProjectionNode,
+  mergeWorkItemProjection,
+  phytoryRegionFrameId,
+  pinnedArtifactNodeId,
+  workItemNodeId,
 } from './phytory-projection.ts';
+import {
+  createPhytoryContextPointer,
+  createPhytoryWorkItem,
+  deletePhytoryWorkItem,
+  fetchPhytorySnapshot,
+  updatePhytoryWorkItem,
+  type UpdateWorkItemInput,
+} from './phytory-work-client.ts';
+import type { WorkspaceBindingCoordinator } from './workspace-binding-coordinator.ts';
 
 const WORK_KIND_LABELS: Record<WorkItemKind, string> = {
   effort: '探索地图',
@@ -498,4 +526,1171 @@ export function computeLineDiff(diskText: string, localText: string): DiffLine[]
     j += 1;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Per-canvas hidden work-item storage helpers
+// ---------------------------------------------------------------------------
+
+const HIDDEN_WORK_ITEMS_PREFIX = 'phytory.canvas-hidden-work-items.v1:';
+
+export function readHiddenWorkItemIds(
+  projectId: string | null,
+  storage?: Pick<StorageLike, 'getItem'> | null,
+): string[] {
+  const store = storage ?? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null);
+  if (!projectId || !store) return [];
+  try {
+    const raw = store.getItem(`${HIDDEN_WORK_ITEMS_PREFIX}${encodeURIComponent(projectId)}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeHiddenWorkItemIds(
+  projectId: string | null,
+  ids: string[],
+  storage?: (Pick<StorageLike, 'setItem'> & { removeItem?: (key: string) => void }) | null,
+): void {
+  const store = storage ?? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null);
+  if (!projectId || !store) return;
+  try {
+    const key = `${HIDDEN_WORK_ITEMS_PREFIX}${encodeURIComponent(projectId)}`;
+    if (ids.length === 0) {
+      if (typeof store.removeItem === 'function') store.removeItem(key);
+      else store.setItem(key, '[]');
+    } else {
+      store.setItem(key, JSON.stringify([...new Set(ids)]));
+    }
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Guarded thought-draft & provenance-edge spawning (absorbed from phytory-draft-spawn.ts)
+// ---------------------------------------------------------------------------
+
+export interface SpawnPrefilledThoughtDraftOptions {
+  /** Prefix used for the spawned thought node ID (e.g. `thought-triage`, `thought-route`). */
+  idPrefix: string;
+  /** Source node ID the spawned draft attaches to. */
+  sourceNodeId: string;
+  /** Whether the source node must exist in the graph before spawning (default `true`). */
+  requireSourceNode?: boolean;
+  /** Fallback position when `requireSourceNode` is `false` and the source node is not yet present. */
+  fallbackPosition?: { x: number; y: number };
+  question: string;
+  summary: string;
+  topic: string;
+  branchContext?: string;
+  draftSkill?: string;
+  edgeRole: 'thought' | 'provenance';
+  /** Prefix used for the connecting edge ID (`<edgeIdPrefix>:<source>-><target>`). */
+  edgeIdPrefix: string;
+  /** Explicit workspace override; defaults to source/canvas inherited workspace. */
+  workspaceId?: string;
+  /** Sibling counting mode for vertical stacking to the right of `sourceNodeId`. */
+  siblingFilter?: 'all' | 'non-dependency' | 'thought-only';
+  /** Optional expectation bounds verified atomically at commit time. */
+  expect?: GraphWriteExpectation;
+}
+
+export interface DraftSpawnStorePort<TState extends GraphTransactionStateSlice = GraphTransactionStateSlice> {
+  transactGraph: <TResult = void>(
+    intent: 'graph-edit',
+    expect: GraphWriteExpectation | undefined,
+    recipe: GraphTransactionRecipe<TState, TResult>,
+  ) => GraphWriteResult<TResult>;
+  focusNode: (id: string, options?: { draftInput?: boolean }) => void;
+}
+
+/**
+ * Guarded single seam for spawning a prefilled right-side Thought Draft card plus its
+ * connecting thought/provenance edge from a work item or router card (Q15/Q20).
+ */
+export function spawnPrefilledWorkItemThoughtDraftOnStore<TState extends GraphTransactionStateSlice>(
+  storePort: DraftSpawnStorePort<TState>,
+  options: SpawnPrefilledThoughtDraftOptions,
+): string | null {
+  const newId = `${options.idPrefix}-${crypto.randomUUID().slice(0, 8)}`;
+  const requireSource = options.requireSourceNode !== false;
+  const siblingFilter = options.siblingFilter ?? 'all';
+
+  const tx = storePort.transactGraph(
+    'graph-edit',
+    {
+      ...options.expect,
+      targetNodeIds: [options.sourceNodeId],
+    },
+    (current) => {
+      const projectId = current.projectId ?? (requireSource ? null : 'default');
+      if (!projectId) return null;
+      const source = current.nodes.find((node) => node.id === options.sourceNodeId);
+      if (requireSource && !source) return null;
+      if (source?.data.archived) return null;
+
+      const now = new Date().toISOString();
+      const workspaceId = options.workspaceId
+        ?? source?.data.questionDraft?.workspaceId
+        ?? (current.projectId
+          ? (current.phytoryWorkspaceId
+            ?? inheritedCanvasWorkspace(current.projectId, [options.sourceNodeId], current.nodes))
+          : undefined)
+        ?? current.phytoryWorkspaceId
+        ?? undefined;
+
+      const existingSiblings = current.edges.filter((edge) => {
+        if (edge.source !== options.sourceNodeId) return false;
+        if (siblingFilter === 'non-dependency') {
+          return edge.data.edgeRole !== 'dependency';
+        }
+        if (siblingFilter === 'thought-only') {
+          return edge.data.edgeRole !== 'dependency' && edge.data.edgeRole !== 'provenance';
+        }
+        return true;
+      }).length;
+
+      const position = source
+        ? {
+            x: Math.round(source.position.x + NODE_WIDTH + 96),
+            y: Math.round(source.position.y + existingSiblings * 180),
+          }
+        : (options.fallbackPosition ?? { x: 560, y: 120 });
+
+      const newNode: WorkbenchNode = {
+        id: newId,
+        position,
+        data: {
+          kind: 'thought',
+          question: options.question,
+          response: '',
+          summary: options.summary,
+          topic: options.topic,
+          isCollapsed: false,
+          archived: false,
+          tokenCount: 0,
+          branchContext: options.branchContext ?? options.summary,
+          evidence: null,
+          evidenceSummary: '',
+          instruction: '',
+          linkUrl: '',
+          linkTitle: '',
+          attachmentNames: [],
+          frameColor: 'gray',
+          frameCarry: true,
+          createdAt: now,
+          modifiedAt: now,
+          highlights: [],
+          highlightCount: 0,
+          isRoot: false,
+          isBranch: true,
+          isEvaluator: false,
+          importSource: false,
+          ...(options.draftSkill ? { draftSkill: options.draftSkill } : {}),
+          dshPreset: source?.data.dshPreset ?? 'standard',
+          ...(source?.data.dshModel ? { dshModel: source.data.dshModel } : {}),
+          dshTurnState: 'draft',
+          questionDraft: {
+            version: 1,
+            requestId: newId,
+            projectId,
+            composition: {
+              mode: 'entity',
+              condition: 'ln',
+              direction: 'both',
+              datasetVersion: null,
+            },
+            question: options.question,
+            branchDraftText: options.question,
+            intent: 'branch',
+            branchParentNodeId: options.sourceNodeId,
+            sourceNodeIds: [options.sourceNodeId],
+            sourceSnapshots: [],
+            contextText: options.question,
+            ...(workspaceId ? { workspaceId } : {}),
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+      };
+
+      const newEdge: WorkbenchEdge = {
+        id: `${options.edgeIdPrefix}:${options.sourceNodeId}->${newId}`,
+        source: options.sourceNodeId,
+        target: newId,
+        data: {
+          isCrossLink: options.edgeRole === 'provenance',
+          edgeRole: options.edgeRole,
+          createdAt: now,
+        },
+      };
+
+      return {
+        nodes: [...current.nodes, newNode],
+        edges: [...current.edges, newEdge],
+        selectedIds: [newId],
+        selectedId: newId,
+        markDirty: true,
+        bumpRevision: true,
+      };
+    },
+  );
+
+  if (!tx.ok || !tx.changed) return null;
+  storePort.focusNode(newId, { draftInput: true });
+  return newId;
+}
+
+/**
+ * Guarded helper to attach a deduplicated provenance edge between two canvas nodes
+ * through `transactGraph`.
+ */
+export function ensureGuardedProvenanceEdgeOnStore<TState extends GraphTransactionStateSlice>(
+  storePort: Pick<DraftSpawnStorePort<TState>, 'transactGraph'>,
+  sourceNodeId: string,
+  targetNodeId: string,
+  options?: {
+    edgeId?: string;
+    expect?: GraphWriteExpectation;
+  },
+): boolean {
+  const edgeId = options?.edgeId ?? `prov:${sourceNodeId}->${targetNodeId}`;
+  const tx = storePort.transactGraph(
+    'graph-edit',
+    {
+      ...options?.expect,
+      targetNodeIds: [sourceNodeId],
+    },
+    (current) => {
+      const liveSource = current.nodes.find((node) => node.id === sourceNodeId);
+      if (!liveSource || liveSource.data.archived) return null;
+      const exists = current.edges.some(
+        (edge) =>
+          edge.source === sourceNodeId
+          && edge.target === targetNodeId
+          && edge.data.edgeRole === 'provenance',
+      );
+      if (exists) return null;
+      return {
+        edges: [
+          ...current.edges,
+          {
+            id: edgeId,
+            source: sourceNodeId,
+            target: targetNodeId,
+            data: {
+              isCrossLink: true,
+              edgeRole: 'provenance',
+              createdAt: new Date().toISOString(),
+            },
+          },
+        ],
+        markDirty: true,
+        bumpRevision: true,
+      };
+    },
+  );
+  return tx.ok && tx.changed;
+}
+
+// ---------------------------------------------------------------------------
+// Deep Work-Item Canvas Writeback Controller (extracted from store.ts)
+// ---------------------------------------------------------------------------
+
+export interface PromoteThoughtNodeInput {
+  sourceNodeId: string;
+  targetKind: PromotionTargetKind;
+  title: string;
+  body: string;
+  targetEffortSlug?: string;
+  targetEffortId?: string | null;
+}
+
+export interface UpdateWorkItemTruthOptions {
+  localDraft?: {
+    title?: string;
+    body?: string;
+    state?: WorkItemState;
+    claimedBy?: string | null;
+  };
+}
+
+export interface WorkItemWritebackClient {
+  updatePhytoryWorkItem: typeof updatePhytoryWorkItem;
+  deletePhytoryWorkItem: typeof deletePhytoryWorkItem;
+  fetchPhytorySnapshot: typeof fetchPhytorySnapshot;
+  createPhytoryWorkItem: typeof createPhytoryWorkItem;
+  createPhytoryContextPointer: typeof createPhytoryContextPointer;
+}
+
+export interface WorkItemWritebackStoreSlice extends GraphTransactionStateSlice {
+  projectId: string | null;
+  bindingEpoch: number;
+  selectedEdgeId: string | null;
+  focusRequest: { id: string; nonce: number; draftInput?: boolean } | null;
+  focusHandledNonce: number;
+  workItemDeleteConfirm: WorkItemDeleteBoundaryConfirm | null;
+  promotionPrompt: { sourceNodeId: string } | null;
+  triageCreatePromptOpen: boolean;
+  notify: (kind: 'info' | 'success' | 'error', text: string) => void;
+  focusNode: (id: string, options?: { draftInput?: boolean }) => void;
+  openWorkspaceInitPrompt: (req: {
+    mode?: 'onboarding' | 'bind';
+    command: string;
+    reason: string;
+    pendingText?: string;
+    sourceNodeId?: string;
+    preserveActiveCanvasBinding?: boolean;
+  }) => void;
+  transactGraph: <TResult = void>(
+    intent: 'graph-edit',
+    expect: GraphWriteExpectation | undefined,
+    recipe: GraphTransactionRecipe<WorkItemWritebackStoreSlice, TResult>,
+  ) => GraphWriteResult<TResult>;
+}
+
+export interface WorkItemWritebackCoordinatorPort {
+  runWorkItemWrite: WorkspaceBindingCoordinator['runWorkItemWrite'];
+  clearContentConflict: WorkspaceBindingCoordinator['clearContentConflict'];
+  adoptWorkItemSnapshot: WorkspaceBindingCoordinator['adoptWorkItemSnapshot'];
+  getContentConflictRetryHandler: WorkspaceBindingCoordinator['getContentConflictRetryHandler'];
+  isBindingCurrent: WorkspaceBindingCoordinator['isBindingCurrent'];
+}
+
+export interface WorkItemWritebackControllerDeps<
+  TState extends WorkItemWritebackStoreSlice = WorkItemWritebackStoreSlice,
+> {
+  getState: () => TState;
+  setState: (partial: Partial<TState>) => void;
+  getCoordinator: () => WorkItemWritebackCoordinatorPort;
+  removeNodes: (state: TState, targets: Set<string>) => GraphTransactionPatch<TState>;
+  nextFocusNonce: (state: { focusRequest: { id: string; nonce: number } | null; focusHandledNonce: number }) => number;
+  writeHiddenWorkItemIds?: (projectId: string | null, ids: string[]) => void;
+  client?: Partial<WorkItemWritebackClient>;
+}
+
+export interface WorkItemCanvasWritebackController {
+  hideWorkItemsInView: (workItemIds: string[]) => void;
+  restoreHiddenWorkItems: () => void;
+  updateWorkItemTruth: (
+    workItemId: string,
+    patch: UpdateWorkItemInput,
+    options?: UpdateWorkItemTruthOptions,
+  ) => Promise<{ ok: boolean; conflict?: boolean; error?: string }>;
+  resolveWorkItemConflict: (
+    workItemId: string,
+    resolution: 'adopt-disk' | 'overwrite-local',
+  ) => Promise<boolean>;
+  handleNodeDragDrop: (nodeId: string, preDragPosition: { x: number; y: number }) => Promise<void>;
+  cancelWorkItemDeleteBoundary: () => void;
+  confirmWorkItemDeleteBoundary: (tier: WorkItemDeleteTier, physicalConfirmed: boolean) => Promise<void>;
+  openPromotionPrompt: (sourceNodeId: string) => void;
+  closePromotionPrompt: () => void;
+  openTriageCreatePrompt: () => void;
+  closeTriageCreatePrompt: () => void;
+  addProvenanceEdge: (sourceNodeId: string, targetNodeId: string) => void;
+  promoteThoughtNode: (input: PromoteThoughtNodeInput) => Promise<{ ok: boolean; targetNodeId?: string; error?: string }>;
+  pinArtifactToCanvas: (artifact: CollaborationArtifactRecord, ownerNodeId?: string) => void;
+  connectDependencyEdge: (sourceNodeId: string, targetNodeId: string) => boolean;
+  removeDependencyEdges: (depEdges: readonly WorkbenchEdge[]) => void;
+  spawnPrefilledThoughtDraft: (options: SpawnPrefilledThoughtDraftOptions) => string | null;
+  ensureProvenanceEdge: (
+    sourceNodeId: string,
+    targetNodeId: string,
+    options?: { edgeId?: string; expect?: GraphWriteExpectation },
+  ) => boolean;
+}
+
+/**
+ * Create a standalone, instance-scoped Work-Item Canvas Writeback controller built over
+ * `transactGraph` (ADR-0027) and `WorkspaceBindingCoordinator` (ADR-0028).
+ */
+export function createWorkItemCanvasWritebackController<TState extends WorkItemWritebackStoreSlice>(
+  deps: WorkItemWritebackControllerDeps<TState>,
+): WorkItemCanvasWritebackController {
+  const client: WorkItemWritebackClient = {
+    updatePhytoryWorkItem,
+    deletePhytoryWorkItem,
+    fetchPhytorySnapshot,
+    createPhytoryWorkItem,
+    createPhytoryContextPointer,
+    ...deps.client,
+  };
+  const persistHiddenIds = deps.writeHiddenWorkItemIds ?? writeHiddenWorkItemIds;
+
+  const hideWorkItemsInView = (workItemIds: string[]): void => {
+    const state = deps.getState();
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
+    const nextHidden = [...new Set([...state.hiddenWorkItemIds, ...workItemIds])];
+    persistHiddenIds(state.projectId, nextHidden);
+    state.transactGraph('graph-edit', { allowArchivedMutation: true }, (current) => {
+      const merged = mergeWorkItemProjection(current.nodes, current.edges, current.phytorySnapshot, {
+        hiddenWorkItemIds: new Set(nextHidden),
+      });
+      const validIds = new Set(merged.nodes.map((node) => node.id));
+      const nextSelectedIds = current.selectedIds.filter((id) => validIds.has(id));
+      return {
+        hiddenWorkItemIds: nextHidden,
+        nodes: merged.nodes,
+        edges: merged.edges,
+        selectedIds: nextSelectedIds,
+        selectedId: current.selectedId && validIds.has(current.selectedId) ? current.selectedId : (nextSelectedIds[0] ?? null),
+        markDirty: false,
+        bumpRevision: false,
+      };
+    });
+  };
+
+  const restoreHiddenWorkItems = (): void => {
+    const state = deps.getState();
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
+    if (state.hiddenWorkItemIds.length === 0) return;
+    persistHiddenIds(state.projectId, []);
+    state.transactGraph('graph-edit', { allowArchivedMutation: true }, (current) => {
+      const merged = mergeWorkItemProjection(current.nodes, current.edges, current.phytorySnapshot, {
+        hiddenWorkItemIds: new Set(),
+      });
+      return {
+        hiddenWorkItemIds: [],
+        nodes: merged.nodes,
+        edges: merged.edges,
+        markDirty: false,
+        bumpRevision: false,
+      };
+    });
+    deps.getState().notify('info', '已恢复当前画布隐藏的工作项视图');
+  };
+
+  const updateWorkItemTruth = async (
+    workItemId: string,
+    patch: UpdateWorkItemInput,
+    options?: UpdateWorkItemTruthOptions,
+  ): Promise<{ ok: boolean; conflict?: boolean; error?: string }> => {
+    const state = deps.getState();
+    const targetNode = state.nodes.find((node) => node.data.workItemProjection?.item.id === workItemId);
+    const guard = canWriteGraph(state, 'graph-edit', {
+      targetNodeIds: targetNode ? [targetNode.id] : undefined,
+    });
+    if (!guard.ok) {
+      return { ok: false, error: guard.reason === 'archived-node' ? '已归档工作项只读' : '当前画布只读' };
+    }
+    const wsId = state.phytoryWorkspaceId;
+    if (!wsId) {
+      state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+      return { ok: false, error: '未绑定本地工作区' };
+    }
+    const outcome = await deps.getCoordinator().runWorkItemWrite({
+      workspaceId: wsId,
+      workItemId,
+      conflictClass: 'content',
+      execute: () => client.updatePhytoryWorkItem(wsId, workItemId, patch),
+      describeContentConflict: (_error, existingItem) => ({
+        conflictKey: workItemId,
+        workItemId,
+        origin: 'work-item-truth',
+        localTitle: options?.localDraft?.title ?? patch.title ?? existingItem?.title ?? '',
+        localBody: options?.localDraft?.body ?? patch.body ?? existingItem?.body ?? '',
+        ...(options?.localDraft?.state !== undefined
+          ? { localState: options.localDraft.state }
+          : patch.state !== undefined ? { localState: patch.state } : {}),
+        ...(options?.localDraft?.claimedBy !== undefined
+          ? { localClaimedBy: options.localDraft.claimedBy }
+          : patch.claimedBy !== undefined ? { localClaimedBy: patch.claimedBy } : {}),
+      }),
+    });
+    if (outcome.ok) return { ok: true };
+    return {
+      ok: false,
+      ...(outcome.conflict ? { conflict: true } : {}),
+      error: outcome.error,
+    };
+  };
+
+  const resolveWorkItemConflict = async (
+    workItemId: string,
+    resolution: 'adopt-disk' | 'overwrite-local',
+  ): Promise<boolean> => {
+    const state = deps.getState();
+    const targetNode = state.nodes.find((node) => node.data.workItemProjection?.item.id === workItemId);
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: targetNode ? [targetNode.id] : undefined }).ok) {
+      return false;
+    }
+    const wsId = state.phytoryWorkspaceId;
+    const conflict = state.workItemConflicts[workItemId];
+    if (!wsId || !conflict) return false;
+    const capturedProjectId = state.projectId;
+    const capturedEpoch = state.bindingEpoch;
+    const coordinator = deps.getCoordinator();
+
+    if (resolution === 'adopt-disk') {
+      try {
+        const snapshot = await client.fetchPhytorySnapshot(wsId);
+        coordinator.clearContentConflict(workItemId);
+        coordinator.adoptWorkItemSnapshot(wsId, snapshot, {
+          projectId: capturedProjectId,
+          bindingEpoch: capturedEpoch,
+        });
+        deps.getState().notify('info', '已采用磁盘最新版本并清除冲突态');
+        return true;
+      } catch (error) {
+        deps.getState().notify('error', error instanceof Error ? error.message : String(error));
+        return false;
+      }
+    }
+
+    const customRetry = coordinator.getContentConflictRetryHandler(workItemId);
+    if (customRetry) {
+      try {
+        const retryRes = await customRetry(conflict.diskEtag || '');
+        if (retryRes.ok) {
+          coordinator.clearContentConflict(workItemId);
+          if (retryRes.snapshot !== undefined) {
+            coordinator.adoptWorkItemSnapshot(wsId, retryRes.snapshot, {
+              projectId: capturedProjectId,
+              bindingEpoch: capturedEpoch,
+            });
+          }
+          deps.getState().notify('success', '已用当前画布编辑覆盖磁盘文件');
+          return true;
+        }
+        if (retryRes.error) deps.getState().notify('error', retryRes.error);
+        return false;
+      } catch (error) {
+        deps.getState().notify('error', error instanceof Error ? error.message : String(error));
+        return false;
+      }
+    }
+
+    const res = await updateWorkItemTruth(
+      workItemId,
+      {
+        expectedEtag: conflict.diskEtag || undefined,
+        title: conflict.localTitle,
+        body: conflict.localBody,
+        ...(conflict.localState !== undefined ? { state: conflict.localState } : {}),
+        ...(conflict.localClaimedBy !== undefined ? { claimedBy: conflict.localClaimedBy } : {}),
+      },
+      {
+        localDraft: {
+          title: conflict.localTitle,
+          body: conflict.localBody,
+          ...(conflict.localState !== undefined ? { state: conflict.localState } : {}),
+          ...(conflict.localClaimedBy !== undefined ? { claimedBy: conflict.localClaimedBy } : {}),
+        },
+      },
+    );
+    if (res.ok) {
+      deps.getState().notify('success', '已用当前画布编辑覆盖磁盘文件');
+    }
+    return res.ok;
+  };
+
+  const handleNodeDragDrop = async (
+    nodeId: string,
+    preDragPosition: { x: number; y: number },
+  ): Promise<void> => {
+    const state = deps.getState();
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [nodeId] }).ok) return;
+    const node = state.nodes.find((candidate) => candidate.id === nodeId);
+    if (!node || node.data.archived) return;
+    const initialDrop = evaluateWorkItemFrameDrop(node, state.nodes);
+    if (initialDrop.action === 'noop') return;
+    const capturedProjectId = state.projectId;
+    const capturedEpoch = state.bindingEpoch;
+
+    const revertNodePosition = () => {
+      deps.getState().transactGraph(
+        'graph-edit',
+        { projectId: capturedProjectId, bindingEpoch: capturedEpoch, targetNodeIds: [nodeId] },
+        (prev) => ({
+          nodes: prev.nodes.map((candidate) => (
+            candidate.id === nodeId ? { ...candidate, position: { ...preDragPosition } } : candidate
+          )),
+          markDirty: false,
+          bumpRevision: false,
+        }),
+      );
+    };
+
+    if (initialDrop.action === 'reject') {
+      revertNodePosition();
+      deps.getState().notify('error', initialDrop.reason);
+      return;
+    }
+
+    const wsId = state.phytoryWorkspaceId;
+    if (!wsId) {
+      revertNodePosition();
+      deps.getState().notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+      return;
+    }
+
+    let activeDrop: Extract<typeof initialDrop, { action: 'reparent' | 'detach' }> = initialDrop;
+    const outcome = await deps.getCoordinator().runWorkItemWrite({
+      workspaceId: wsId,
+      workItemId: activeDrop.workItemId,
+      conflictClass: 'intent',
+      execute: () => client.updatePhytoryWorkItem(wsId, activeDrop.workItemId, {
+        expectedEtag: activeDrop.expectedEtag,
+        parentSlug: activeDrop.parentSlug,
+        parentId: activeDrop.parentId,
+      }),
+      reverifyOnConflict: () => {
+        const freshState = deps.getState();
+        const freshNode = freshState.nodes.find((candidate) => candidate.id === nodeId);
+        if (!freshNode || freshNode.data.archived) {
+          return { retry: false, notice: '目标工作项在冲突后已不可移动，已恢复原位置' };
+        }
+        const replanned = evaluateWorkItemFrameDrop(
+          { ...freshNode, position: node.position },
+          freshState.nodes,
+        );
+        if (replanned.action === 'reparent' || replanned.action === 'detach') {
+          activeDrop = replanned;
+          return { retry: true };
+        }
+        return {
+          retry: false,
+          notice: replanned.action === 'reject'
+            ? replanned.reason
+            : '工作项在磁盘侧已处于最新归属，无需重复移动',
+        };
+      },
+    });
+    if (!outcome.ok) {
+      revertNodePosition();
+      return;
+    }
+    if (activeDrop.action === 'reparent') {
+      deps.getState().notify('success', `已将工作项移入「${activeDrop.targetRegionTitle}」并同步磁盘真源`);
+    } else {
+      deps.getState().notify('info', '已将工作项移出父区域框并同步磁盘真源');
+    }
+  };
+
+  const cancelWorkItemDeleteBoundary = (): void => {
+    const pending = deps.getState().workItemDeleteConfirm;
+    if (pending === null || pending.busy) return;
+    deps.setState({ workItemDeleteConfirm: null } as Partial<TState>);
+  };
+
+  const confirmWorkItemDeleteBoundary = async (
+    tier: WorkItemDeleteTier,
+    physicalConfirmed: boolean,
+  ): Promise<void> => {
+    const state = deps.getState();
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
+    const pending = state.workItemDeleteConfirm;
+    if (pending === null || pending.busy) return;
+    if (tier === 'physical' && !physicalConfirmed) {
+      deps.getState().notify('error', '请先勾选危险确认项并核对受影响的依赖边清单，再执行物理删除');
+      return;
+    }
+    const wsId = state.phytoryWorkspaceId;
+    if ((tier === 'close' || tier === 'physical') && !wsId) {
+      deps.getState().notify('error', '当前画布尚未绑定本地工作区');
+      deps.setState({ workItemDeleteConfirm: null } as Partial<TState>);
+      return;
+    }
+    const capturedProjectId = state.projectId;
+    const capturedEpoch = state.bindingEpoch;
+    const originalTargetIds = [
+      ...pending.items.map((item) => item.nodeId),
+      ...pending.otherNodeIds,
+    ];
+    const coordinator = deps.getCoordinator();
+
+    deps.setState({ workItemDeleteConfirm: { ...pending, busy: true } } as Partial<TState>);
+    if (tier === 'hide') {
+      const hideIds = pending.items.map((item) => item.workItemId);
+      deps.setState({ workItemDeleteConfirm: null } as Partial<TState>);
+      if (pending.otherNodeIds.length > 0) {
+        deps.getState().transactGraph(
+          'graph-edit',
+          { projectId: capturedProjectId, bindingEpoch: capturedEpoch, allowArchivedMutation: true },
+          (prev) => deps.removeNodes(prev as TState, new Set(pending.otherNodeIds)),
+        );
+      }
+      hideWorkItemsInView(hideIds);
+      deps.getState().notify('info', '已仅从当前画布隐藏该视图，磁盘真源未作任何改动');
+      return;
+    }
+
+    const outcome = await coordinator.runWorkItemWrite({
+      workspaceId: wsId!,
+      conflictClass: 'destructive',
+      execute: async () => {
+        let latestSnapshot: PhytoryWorkspaceSnapshot | null = null;
+        if (tier === 'close') {
+          for (const item of pending.items) {
+            const res = await client.updatePhytoryWorkItem(wsId!, item.workItemId, {
+              expectedEtag: item.etag,
+              state: item.closeState,
+            });
+            latestSnapshot = res.snapshot;
+          }
+        } else {
+          for (const item of pending.items) {
+            const res = await client.deletePhytoryWorkItem(wsId!, item.workItemId, item.etag);
+            latestSnapshot = res.snapshot;
+          }
+        }
+        return { snapshot: latestSnapshot };
+      },
+      onDestructiveConflict: (freshSnapshot) => {
+        const latestState = deps.getState();
+        const refreshedPlan = planWorkItemDeleteBoundary({
+          nodes: latestState.nodes,
+          targetIds: originalTargetIds,
+          snapshot: freshSnapshot,
+        });
+        deps.setState({ workItemDeleteConfirm: refreshedPlan } as Partial<TState>);
+      },
+    });
+
+    if (!outcome.ok) {
+      if (!outcome.conflict) {
+        deps.setState({ workItemDeleteConfirm: { ...pending, busy: false } } as Partial<TState>);
+      }
+      return;
+    }
+
+    // Commit post-await canvas cleanup ONLY via guarded transactGraph with captured expectations!
+    if (tier === 'close') {
+      const hideIds = pending.items.map((item) => item.workItemId);
+      const latest = deps.getState();
+      if (coordinator.isBindingCurrent(capturedProjectId, wsId!, capturedEpoch)) {
+        const nextHidden = [...new Set([...latest.hiddenWorkItemIds, ...hideIds])];
+        persistHiddenIds(latest.projectId, nextHidden);
+        deps.setState({ hiddenWorkItemIds: nextHidden, workItemDeleteConfirm: null } as Partial<TState>);
+        if (pending.otherNodeIds.length > 0) {
+          deps.getState().transactGraph(
+            'graph-edit',
+            { projectId: capturedProjectId, workspaceId: wsId, bindingEpoch: capturedEpoch, allowArchivedMutation: true },
+            (prev) => deps.removeNodes(prev as TState, new Set(pending.otherNodeIds)),
+          );
+        }
+        if (outcome.value.snapshot) {
+          coordinator.adoptWorkItemSnapshot(wsId!, outcome.value.snapshot, {
+            projectId: capturedProjectId,
+            bindingEpoch: capturedEpoch,
+          });
+        }
+      } else {
+        deps.setState({ workItemDeleteConfirm: null } as Partial<TState>);
+      }
+      deps.getState().notify('info', '已关闭工作项并移出活跃画布，磁盘 .md 历史文件已保留');
+      return;
+    }
+
+    deps.setState({ workItemDeleteConfirm: null } as Partial<TState>);
+    if (pending.otherNodeIds.length > 0) {
+      deps.getState().transactGraph(
+        'graph-edit',
+        { projectId: capturedProjectId, workspaceId: wsId, bindingEpoch: capturedEpoch, allowArchivedMutation: true },
+        (prev) => deps.removeNodes(prev as TState, new Set(pending.otherNodeIds)),
+      );
+    }
+    deps.getState().notify('info', '已永久删除所选工作项的磁盘 .md 真源文件');
+  };
+
+  const openPromotionPrompt = (sourceNodeId: string): void => {
+    const state = deps.getState();
+    if (!canWriteGraph(state, 'graph-edit', { targetNodeIds: [sourceNodeId] }).ok) return;
+    const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
+    if (!sourceNode || sourceNode.data.archived || isWorkItemProjectionNode(sourceNode)) return;
+    if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
+      state.openWorkspaceInitPrompt({
+        command: 'init-workspace',
+        reason: '转为工作项需要把新工作项写入本地 .phytory/ 真源。请先绑定本地工作区目录并完成初始化。',
+        sourceNodeId,
+      });
+      return;
+    }
+    deps.setState({ promotionPrompt: { sourceNodeId } } as Partial<TState>);
+  };
+
+  const closePromotionPrompt = (): void => {
+    deps.setState({ promotionPrompt: null } as Partial<TState>);
+  };
+
+  const openTriageCreatePrompt = (): void => {
+    const state = deps.getState();
+    if (!canWriteGraph(state, 'graph-edit').ok) return;
+    if (!state.phytoryWorkspaceId || state.phytorySnapshot?.initialized !== true) {
+      state.openWorkspaceInitPrompt({
+        command: 'triage',
+        reason: '新建接诊单需要写入本地 .phytory/work/triage/ 真源。请先绑定本地工作区目录并完成初始化。',
+      });
+      return;
+    }
+    deps.setState({ triageCreatePromptOpen: true } as Partial<TState>);
+  };
+
+  const closeTriageCreatePrompt = (): void => {
+    deps.setState({ triageCreatePromptOpen: false } as Partial<TState>);
+  };
+
+  const addProvenanceEdge = (sourceNodeId: string, targetNodeId: string): void => {
+    deps.getState().transactGraph('graph-edit', { targetNodeIds: [sourceNodeId] }, (state) => {
+      const exists = state.edges.some(
+        (edge) => edge.source === sourceNodeId && edge.target === targetNodeId && edge.data.edgeRole === 'provenance',
+      );
+      if (exists) return null;
+      return {
+        edges: [...state.edges, createProvenanceEdge(sourceNodeId, targetNodeId)],
+      };
+    });
+  };
+
+  const pinArtifactToCanvas = (artifact: CollaborationArtifactRecord, ownerNodeId?: string): void => {
+    const nodeId = pinnedArtifactNodeId(artifact.relativePath);
+    const current = deps.getState();
+    const existing = current.nodes.find((node) => node.id === nodeId);
+    const owner = ownerNodeId ? current.nodes.find((node) => node.id === ownerNodeId) : undefined;
+    const targetIds = [
+      ...(existing ? [existing.id] : []),
+      ...(owner ? [owner.id] : []),
+    ];
+    current.transactGraph('graph-edit', { targetNodeIds: targetIds }, (state) => {
+      const liveExisting = state.nodes.find((node) => node.id === nodeId);
+      const liveOwner = ownerNodeId ? state.nodes.find((node) => node.id === ownerNodeId) : undefined;
+      if (liveExisting?.data.archived || liveOwner?.data.archived) return null;
+      if (liveExisting) {
+        return {
+          selectedIds: [nodeId],
+          selectedId: nodeId,
+          focusRequest: { id: nodeId, nonce: deps.nextFocusNonce(state) },
+          markDirty: false,
+          bumpRevision: false,
+        };
+      }
+      const position = liveOwner
+        ? { x: liveOwner.position.x + 460, y: liveOwner.position.y }
+        : { x: 120, y: 120 };
+      const pinnedNode: WorkbenchNode = {
+        id: nodeId,
+        position,
+        data: {
+          kind: 'file',
+          question: artifact.title,
+          response: '',
+          summary: artifact.relativePath,
+          topic: artifact.category,
+          isCollapsed: false,
+          archived: false,
+          tokenCount: 0,
+          branchContext: '',
+          evidence: null,
+          evidenceSummary: '',
+          instruction: '',
+          linkUrl: '',
+          linkTitle: '',
+          attachmentNames: [artifact.relativePath],
+          frameColor: 'gray',
+          frameCarry: true,
+          highlights: [],
+          highlightCount: 0,
+          isRoot: false,
+          isBranch: false,
+          isEvaluator: false,
+          importSource: false,
+          workspacePath: artifact.relativePath,
+          phytoryPinnedArtifactPath: artifact.relativePath,
+          phytoryPinnedArtifact: artifact,
+        },
+      };
+      const nextEdges = liveOwner
+        ? [
+            ...state.edges,
+            {
+              id: `prov-art:${liveOwner.id}->${nodeId}`,
+              source: liveOwner.id,
+              target: nodeId,
+              data: { isCrossLink: true, edgeRole: 'provenance' as const },
+            },
+          ]
+        : state.edges;
+      return {
+        nodes: [...state.nodes, pinnedNode],
+        edges: nextEdges,
+        selectedIds: [nodeId],
+        selectedId: nodeId,
+      };
+    });
+  };
+
+  const promoteThoughtNode = async (
+    input: PromoteThoughtNodeInput,
+  ): Promise<{ ok: boolean; targetNodeId?: string; error?: string }> => {
+    const state = deps.getState();
+    const guard = canWriteGraph(state, 'graph-edit', { targetNodeIds: [input.sourceNodeId] });
+    if (!guard.ok) {
+      return { ok: false, error: guard.reason === 'archived-node' ? '已归档节点只读' : '当前画布只读' };
+    }
+    const wsId = state.phytoryWorkspaceId;
+    const sourceNode = state.nodes.find((node) => node.id === input.sourceNodeId);
+    if (!wsId || !sourceNode) {
+      return { ok: false, error: '未绑定工作区或原思维节点不存在' };
+    }
+    if (sourceNode.data.archived) {
+      return { ok: false, error: '已归档节点只读' };
+    }
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) {
+      return { ok: false, error: '标题不能为空' };
+    }
+    const capturedProjectId = state.projectId;
+    const capturedEpoch = state.bindingEpoch;
+    const postWriteExpect: GraphWriteExpectation = {
+      projectId: capturedProjectId,
+      workspaceId: wsId,
+      bindingEpoch: capturedEpoch,
+      targetNodeIds: [input.sourceNodeId],
+    };
+    const coordinator = deps.getCoordinator();
+
+    try {
+      if (input.targetKind === 'triage') {
+        const res = await client.createPhytoryWorkItem(wsId, {
+          kind: 'triage',
+          title: cleanTitle,
+          body: input.body,
+        });
+        const targetId = workItemNodeId(res.item.id);
+        const provEdge = createProvenanceEdge(input.sourceNodeId, targetId);
+        const tx = deps.getState().transactGraph('graph-edit', postWriteExpect, (prev) => ({
+          edges: [...prev.edges, provEdge],
+          promotionPrompt: null,
+        }));
+        if (tx.ok) {
+          coordinator.adoptWorkItemSnapshot(wsId, res.snapshot, {
+            projectId: capturedProjectId,
+            bindingEpoch: capturedEpoch,
+          });
+        }
+        deps.getState().notify('success', `已转为接诊单 ${res.item.id}，原思维节点完整保留`);
+        return { ok: true, targetNodeId: targetId };
+      }
+
+      if (input.targetKind === 'decision') {
+        const targetSlug = input.targetEffortSlug?.trim();
+        if (!targetSlug) {
+          return { ok: false, error: '请先选择目标探索地图' };
+        }
+        const res = await client.createPhytoryWorkItem(wsId, {
+          kind: 'decision',
+          title: cleanTitle,
+          body: input.body,
+          parentSlug: targetSlug,
+          parentId: input.targetEffortId ?? null,
+        });
+        const targetId = workItemNodeId(res.item.id);
+        const provEdge = createProvenanceEdge(input.sourceNodeId, targetId);
+        const tx = deps.getState().transactGraph('graph-edit', postWriteExpect, (prev) => ({
+          edges: [...prev.edges, provEdge],
+          promotionPrompt: null,
+        }));
+        if (tx.ok) {
+          coordinator.adoptWorkItemSnapshot(wsId, res.snapshot, {
+            projectId: capturedProjectId,
+            bindingEpoch: capturedEpoch,
+          });
+        }
+        deps.getState().notify('success', `已转为决策票 ${res.item.id}，原思维节点完整保留`);
+        return { ok: true, targetNodeId: targetId };
+      }
+
+      if (input.targetKind === 'fog') {
+        const findEffort = (snap: PhytoryWorkspaceSnapshot | null) => snap?.workItems.find(
+          (item) => item.kind === 'effort' && (item.id === input.targetEffortId || item.slug === input.targetEffortSlug),
+        );
+        let activeEffort = findEffort(state.phytorySnapshot);
+        if (!activeEffort) {
+          return { ok: false, error: '请先选择目标探索地图以追加迷雾条目' };
+        }
+        const fogEntryId = `fog-${Date.now().toString(36)}`;
+        const outcome = await coordinator.runWorkItemWrite({
+          workspaceId: wsId,
+          workItemId: activeEffort.id,
+          conflictClass: 'intent',
+          execute: async ({ freshSnapshot }) => {
+            const targetEffort = freshSnapshot ? findEffort(freshSnapshot) ?? activeEffort! : activeEffort!;
+            const nextFogItems = [
+              ...(targetEffort.fogItems ?? []),
+              { id: fogEntryId, text: cleanTitle },
+            ];
+            return client.updatePhytoryWorkItem(wsId, targetEffort.id, {
+              expectedEtag: targetEffort.etag,
+              fogItems: nextFogItems,
+            });
+          },
+          reverifyOnConflict: (freshSnap) => {
+            const latestEffort = findEffort(freshSnap);
+            if (!latestEffort) {
+              return { retry: false, notice: '目标探索地图已不存在，无法追加迷雾条目' };
+            }
+            if ((latestEffort.fogItems ?? []).some((f) => f.text.trim() === cleanTitle)) {
+              return { retry: false, notice: '该迷雾条目已存在于最新探索地图中' };
+            }
+            activeEffort = latestEffort;
+            return { retry: true };
+          },
+        });
+        if (!outcome.ok) {
+          return { ok: false, error: outcome.error };
+        }
+        const targetFrameId = phytoryRegionFrameId('effort', activeEffort.slug);
+        const provEdge = createProvenanceEdge(input.sourceNodeId, targetFrameId);
+        deps.getState().transactGraph('graph-edit', postWriteExpect, (prev) => ({
+          edges: [...prev.edges, provEdge],
+          promotionPrompt: null,
+        }));
+        deps.getState().notify('success', `已转为「${activeEffort.title}」的迷雾条目，原思维节点完整保留`);
+        return { ok: true, targetNodeId: targetFrameId };
+      }
+
+      // targetKind === 'context-pointer'
+      const res = await client.createPhytoryContextPointer(wsId, {
+        title: cleanTitle,
+        sourceNodeId: input.sourceNodeId,
+        summary: sourceNode.data.summary || undefined,
+        body: input.body,
+      });
+      if (coordinator.isBindingCurrent(capturedProjectId, wsId, capturedEpoch)) {
+        deps.setState({ promotionPrompt: null } as Partial<TState>);
+        coordinator.adoptWorkItemSnapshot(wsId, res.snapshot, {
+          projectId: capturedProjectId,
+          bindingEpoch: capturedEpoch,
+        });
+        pinArtifactToCanvas(res.artifact, input.sourceNodeId);
+      }
+      deps.getState().notify('success', `已转为上下文指针「${res.artifact.title}」，原思维节点完整保留`);
+      return { ok: true, targetNodeId: pinnedArtifactNodeId(res.artifact.relativePath) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      deps.getState().notify('error', message);
+      return { ok: false, error: message };
+    }
+  };
+
+  const connectDependencyEdge = (sourceNodeId: string, targetNodeId: string): boolean => {
+    const state = deps.getState();
+    const initialPlan = planDependencyEdgeAdd(state.nodes, state.edges, sourceNodeId, targetNodeId);
+    if (!initialPlan.ok) {
+      state.notify('error', initialPlan.reason);
+      return false;
+    }
+    const wsId = state.phytoryWorkspaceId;
+    if (!wsId) {
+      state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+      return false;
+    }
+    let activePlan = initialPlan;
+    void deps.getCoordinator().runWorkItemWrite({
+      workspaceId: wsId,
+      workItemId: activePlan.targetWorkItemId,
+      conflictClass: 'intent',
+      execute: () => client.updatePhytoryWorkItem(wsId, activePlan.targetWorkItemId, {
+        expectedEtag: activePlan.expectedEtag,
+        blockedBy: activePlan.nextBlockedBy,
+      }),
+      reverifyOnConflict: () => {
+        const freshState = deps.getState();
+        const replanned = planDependencyEdgeAdd(freshState.nodes, freshState.edges, sourceNodeId, targetNodeId);
+        if (!replanned.ok) {
+          return { retry: false, notice: replanned.reason };
+        }
+        activePlan = replanned;
+        return { retry: true };
+      },
+    }).then((res) => {
+      if (res.ok) {
+        deps.getState().notify('success', `已写入依赖边 ${activePlan.sourceWorkItemId} → ${activePlan.targetWorkItemId}`);
+      }
+    });
+    return true;
+  };
+
+  const removeDependencyEdges = (depEdges: readonly WorkbenchEdge[]): void => {
+    const state = deps.getState();
+    const wsId = state.phytoryWorkspaceId;
+    const coordinator = deps.getCoordinator();
+    for (const depEdge of depEdges) {
+      const initialPlan = planDependencyEdgeRemove(state.nodes, depEdge);
+      if (!initialPlan.ok) {
+        state.notify('error', initialPlan.reason);
+        continue;
+      }
+      if (!wsId) {
+        state.notify('error', '当前画布尚未绑定本地工作区，无法回写磁盘真源');
+        continue;
+      }
+      let activePlan = initialPlan;
+      void coordinator.runWorkItemWrite({
+        workspaceId: wsId,
+        workItemId: activePlan.targetWorkItemId,
+        conflictClass: 'intent',
+        execute: () => client.updatePhytoryWorkItem(wsId, activePlan.targetWorkItemId, {
+          expectedEtag: activePlan.expectedEtag,
+          blockedBy: activePlan.nextBlockedBy,
+        }),
+        reverifyOnConflict: () => {
+          const freshState = deps.getState();
+          const freshEdge = freshState.edges.find(
+            (e) => e.source === depEdge.source && e.target === depEdge.target && isWorkDependencyEdge(e),
+          );
+          if (!freshEdge) {
+            return { retry: false, notice: '该工作项依赖边在最新磁盘真源中已不存在' };
+          }
+          const replanned = planDependencyEdgeRemove(freshState.nodes, freshEdge);
+          if (!replanned.ok) {
+            return { retry: false, notice: replanned.reason };
+          }
+          activePlan = replanned;
+          return { retry: true };
+        },
+      }).then((res) => {
+        if (res.ok) {
+          deps.getState().notify('info', `已移除依赖边 ${activePlan.sourceWorkItemId} → ${activePlan.targetWorkItemId} 并同步真源`);
+        }
+      });
+    }
+  };
+
+  const spawnPrefilledThoughtDraft = (options: SpawnPrefilledThoughtDraftOptions): string | null =>
+    spawnPrefilledWorkItemThoughtDraftOnStore(deps.getState(), options);
+
+  const ensureProvenanceEdge = (
+    sourceNodeId: string,
+    targetNodeId: string,
+    options?: { edgeId?: string; expect?: GraphWriteExpectation },
+  ): boolean => ensureGuardedProvenanceEdgeOnStore(deps.getState(), sourceNodeId, targetNodeId, options);
+
+  return {
+    hideWorkItemsInView,
+    restoreHiddenWorkItems,
+    updateWorkItemTruth,
+    resolveWorkItemConflict,
+    handleNodeDragDrop,
+    cancelWorkItemDeleteBoundary,
+    confirmWorkItemDeleteBoundary,
+    openPromotionPrompt,
+    closePromotionPrompt,
+    openTriageCreatePrompt,
+    closeTriageCreatePrompt,
+    addProvenanceEdge,
+    promoteThoughtNode,
+    pinArtifactToCanvas,
+    connectDependencyEdge,
+    removeDependencyEdges,
+    spawnPrefilledThoughtDraft,
+    ensureProvenanceEdge,
+  };
 }

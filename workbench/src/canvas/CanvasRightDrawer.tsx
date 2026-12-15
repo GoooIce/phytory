@@ -80,8 +80,7 @@ import {
   isImageExcerptKind,
   readSourceExcerptProvenance,
 } from '../lib/research-excerpt.ts';
-import { beginSessionCopyVisit } from '../lib/session-copies.ts';
-import { removeSessionCopyTurn } from '../lib/session-copy-runtime.ts';
+import { beginSessionCopyVisit, removeSessionCopyTurn } from '../lib/session-copies.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
 import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
