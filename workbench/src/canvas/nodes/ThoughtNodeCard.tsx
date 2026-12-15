@@ -29,7 +29,8 @@ import { FrozenTableCitationsView, ResearchSubmissionSnapshotView } from '../Res
 import { ResearchFigureExcerpt } from '../ResearchFigureExcerpt.tsx';
 import { summarizeMaterialContext } from '../../lib/materials/context-summary.ts';
 import { overviewCardSummary, resolveThoughtOverviewStatus, sessionCardLayoutState } from '../../lib/canvas-card-layout.ts';
-import { CardFullscreenModal, useCardFullscreenBridge } from '../CardFullscreenModal.tsx';
+import { CardFullscreenModal } from '../CardFullscreenModal.tsx';
+import { useInspectorCardFullscreen } from '../../lib/drawer-shell-sync.ts';
 import { AnalysisChartList } from '../../figures/AnalysisChartSurface.tsx';
 import { AnalysisChartSummaryBar } from '../../figures/AnalysisChartSummaryBar.tsx';
 import { useCanvasTopology, useCarriedSessionAncestors, useIsActiveDrawerNode, useNodeLineageState, useNodePremiseDrift } from '../CanvasSemanticContexts.tsx';
@@ -177,11 +178,10 @@ export function ThoughtNodeCard({
   const domainConflict = data.domainDocConflict ?? null;
   const pendingQaAnswersRef = useRef<{ key: string; callId: string; answers: ResearchQuestionAnswer[] } | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const [fullscreen, setFullscreen] = useState(Boolean(initialFullscreenRoot));
-  const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(initialFullscreenRoot);
-  const cardRootRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenShell = useInspectorCardFullscreen(id);
+  const isFullscreenOpen = fullscreenShell.isOpen || Boolean(initialFullscreenRoot);
+  const effectiveFullscreenRoot = fullscreenShell.root ?? initialFullscreenRoot;
   const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
   const [copiedFullscreen, setCopiedFullscreen] = useState(false);
   const copiedFullscreenTimerRef = useRef<number | null>(null);
   const isInspecting = useIsActiveDrawerNode(id);
@@ -483,17 +483,6 @@ export function ThoughtNodeCard({
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditThoughtTitle, data.displayTitle, semanticTitle]);
 
-  useCardFullscreenBridge({
-    nodeId: id,
-    triggerRef: fullscreenTriggerRef,
-    cardRootRef,
-    returnFocusRef: fullscreenReturnFocusRef,
-    onOpen: (root) => {
-      setFullscreenRoot(root);
-      setFullscreen(true);
-    },
-  });
-
   useEffect(() => () => {
     if (copiedFullscreenTimerRef.current !== null) window.clearTimeout(copiedFullscreenTimerRef.current);
   }, []);
@@ -641,7 +630,6 @@ export function ThoughtNodeCard({
 
   return (
     <div
-      ref={cardRootRef}
       className={rootClass}
       data-workbench-node-id={id}
       data-node-kind="thought"
@@ -801,9 +789,7 @@ export function ThoughtNodeCard({
                 aria-label={copy.fullscreenAria}
                 onClick={event => {
                   event.stopPropagation();
-                  fullscreenReturnFocusRef.current = event.currentTarget;
-                  setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
-                  setFullscreen(true);
+                  fullscreenShell.open(event.currentTarget);
                 }}
               >
                 {copy.fullscreen}
@@ -1290,9 +1276,7 @@ export function ThoughtNodeCard({
                     emitOpenDrawer({ nodeId: id, tab: 'literature' });
                   }}
                   onOpenFullscreen={() => {
-                    const rootNode = fullscreenTriggerRef.current?.getRootNode();
-                    setFullscreenRoot((rootNode instanceof ShadowRoot || rootNode instanceof Document) ? rootNode : document);
-                    setFullscreen(true);
+                    fullscreenShell.open(fullscreenTriggerRef.current);
                   }}
                 />
               ) : null}
@@ -1307,9 +1291,7 @@ export function ThoughtNodeCard({
                     emitOpenDrawer({ nodeId: id, tab: 'review' });
                   }}
                   onOpenFullscreen={() => {
-                    const rootNode = fullscreenTriggerRef.current?.getRootNode();
-                    setFullscreenRoot((rootNode instanceof ShadowRoot || rootNode instanceof Document) ? rootNode : document);
-                    setFullscreen(true);
+                    fullscreenShell.open(fullscreenTriggerRef.current);
                   }}
                 />
               ) : null}
@@ -1323,9 +1305,7 @@ export function ThoughtNodeCard({
                     emitOpenDrawer({ nodeId: id, tab: 'charts' });
                   }}
                   onOpenFullscreen={() => {
-                    const rootNode = fullscreenTriggerRef.current?.getRootNode();
-                    setFullscreenRoot((rootNode instanceof ShadowRoot || rootNode instanceof Document) ? rootNode : document);
-                    setFullscreen(true);
+                    fullscreenShell.open(fullscreenTriggerRef.current);
                   }}
                 />
               ) : null}
@@ -1639,11 +1619,10 @@ export function ThoughtNodeCard({
         </>
       )}
       <CardFullscreenModal
-        open={fullscreen}
+        open={isFullscreenOpen}
         title={semanticTitle}
-        root={fullscreenRoot}
-        returnFocusTo={fullscreenReturnFocusRef}
-        onClose={() => setFullscreen(false)}
+        root={effectiveFullscreenRoot}
+        onClose={() => { fullscreenShell.close(); }}
         headerActions={(
           <>
             {data.response ? (
@@ -1677,10 +1656,7 @@ export function ThoughtNodeCard({
               data-fullscreen-open-drawer=""
               aria-label={getCanvasCopy(locale).fullscreen.openDetailsAria}
               onClick={() => {
-                fullscreenReturnFocusRef.current = null;
-                setFullscreen(false);
-                useWorkbench.getState().select(id);
-                emitOpenDrawer({ nodeId: id, tab: 'content' });
+                fullscreenShell.switchToDrawer('content');
               }}
             >
               {getCanvasCopy(locale).fullscreen.openDetails}
@@ -1723,7 +1699,7 @@ export function ThoughtNodeCard({
                     if (intent.type === 'prefill_followup' && canMutate) {
                       try {
                         openBranchDraft(id, { initialGoal: intent.prompt });
-                        setFullscreen(false);
+                        fullscreenShell.close({ restoreFocus: false });
                       } catch (err) {
                         notify('error', err instanceof Error ? err.message : String(err));
                       }

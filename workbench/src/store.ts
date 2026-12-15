@@ -4468,6 +4468,16 @@ const defaultWorkbench = createWorkbenchStore();
 export const useWorkbench = defaultWorkbench.store;
 export const defaultWorkspaceBindingCoordinator = defaultWorkbench.coordinator;
 
+const defaultWorkbenchResetHooks = new Set<() => void>();
+
+/** Register a singleton reset callback invoked whenever `resetWorkbenchStore` runs. */
+export function registerDefaultWorkbenchResetHook(hook: () => void): () => void {
+  defaultWorkbenchResetHooks.add(hook);
+  return () => {
+    defaultWorkbenchResetHooks.delete(hook);
+  };
+}
+
 export function rememberCanvasCardSize(data: WorkbenchNodeData, size: CardSize): void {
   defaultWorkbench.rememberCardSize(data, size);
 }
@@ -4518,6 +4528,9 @@ export function persistActiveCanvas(): Promise<void> {
 /** Reset the default workbench singleton and dispose all timers/subscriptions. */
 export function resetWorkbenchStore(overrides?: Partial<WorkbenchState>): void {
   defaultWorkbench.reset(overrides);
+  for (const hook of defaultWorkbenchResetHooks) {
+    hook();
+  }
 }
 
 /** One subscription per page, independent of panel mounts. */

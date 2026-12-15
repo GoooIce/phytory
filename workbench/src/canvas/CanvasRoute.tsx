@@ -60,8 +60,12 @@ import { defaultWorkspaceBindingCoordinator, rememberCanvasCardSize, useWorkbenc
 import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
 import { workbenchPerf } from '../lib/perf.ts';
 import { CanvasRelationReadingProvider, canvasRelationReadingOwner } from '../evidence/CurrentRelationReading.tsx';
-import { CanvasRightDrawer, type RightDrawerTab } from './CanvasRightDrawer.tsx';
-import { resolveDrawerSelectionFollowTarget } from '../lib/drawer-shell-sync.ts';
+import { CanvasRightDrawer } from './CanvasRightDrawer.tsx';
+import {
+  defaultInspectorShell,
+  resolveInspectorShellView,
+  useInspectorShellSnapshot,
+} from '../lib/drawer-shell-sync.ts';
 import { SourceReaderPanel } from './SourceReaderPanel.tsx';
 import { CanvasQuickSearch } from './CanvasQuickSearch.tsx';
 import { CanvasToolbar } from './CanvasToolbar.tsx';
@@ -500,14 +504,24 @@ function CanvasSurface() {
   } | null>(null);
   const sourceReader = useWorkbench((state) => state.sourceReader);
   const relocateSourceNodeId = useWorkbench((state) => state.relocateSourceNodeId);
-  const openSourceReader = useWorkbench((state) => state.openSourceReader);
-  const closeSourceReader = useWorkbench((state) => state.closeSourceReader);
   const setSourceReaderMode = useWorkbench((state) => state.setSourceReaderMode);
   const clearSourceReaderHighlight = useWorkbench((state) => state.clearSourceReaderHighlight);
+  const shellSnapshot = useInspectorShellSnapshot();
   useLayoutEffect(() => {
     const next = resolvePortalRoot(canvasRef.current);
     if (next) setCanvasRoot((prev) => (prev === next ? prev : next));
   }, [ready, importPrompt, quickSearchOpen, sourceReader, stageBoundaryConfirm, relocateSourceNodeId, resolvePortalRoot]);
+  useLayoutEffect(() => {
+    return defaultInspectorShell.bindSurface({
+      getPortalRoot: () => resolvePortalRoot(canvasRef.current),
+      getViewportWidth: () => (typeof window !== 'undefined' ? window.innerWidth : 1440),
+      focusCanvasNode: (nodeId) => {
+        canvasRef.current
+          ?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(nodeId)}"]`)
+          ?.focus({ preventScroll: true });
+      },
+    });
+  }, [resolvePortalRoot]);
   const [fileDragOver, setFileDragOver] = useState(false);
   const [lineageActive, setLineageActive] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
@@ -518,19 +532,7 @@ function CanvasSurface() {
   const [expandedFoldIds, setExpandedFoldIds] = useState<Set<string>>(() => new Set());
   const [wiring, setWiring] = useState(false);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
-  const [drawerState, setDrawerState] = useState<{
-    nodeId: string;
-    tab: RightDrawerTab;
-    section?: 'premise-drift';
-    anchorId?: string;
-    anchorNonce?: number;
-  } | null>(null);
-  const [drawerPinned, setDrawerPinned] = useState(false);
-  const [drawerWidth, setDrawerWidth] = useState<number>(380);
-  const clampDrawerWidth = useCallback((next: number) => {
-    const viewportCap = typeof window !== 'undefined' ? Math.max(460, Math.floor(window.innerWidth * 0.72)) : 960;
-    return Math.max(340, Math.min(Math.min(960, viewportCap), Math.round(next)));
-  }, []);
+  const drawerWidth = shellSnapshot.width;
   const suppressPaneClickRef = useRef(false);
   const suppressPaneClickTimerRef = useRef<number | null>(null);
   const [contextMenuGuard] = useState(() => createContextMenuSuppressionGuard(
@@ -589,32 +591,9 @@ function CanvasSurface() {
     if (!selectedId) setLineageActive(false);
   }, [selectedId]);
   useEffect(() => {
+    defaultInspectorShell.ensureStarted();
     const env = getDefaultHostEnvironmentPort();
     const onOpenSearch = () => setQuickSearchOpen(true);
-    const allowedDrawerTabs = new Set<RightDrawerTab>(['content', 'qa', 'charts', 'literature', 'review', 'evidence', 'execution']);
-    const offOpenDrawer = env.events.onOpenDrawer((detail) => {
-      const state = useWorkbench.getState();
-      const targetId = detail?.nodeId ?? state.selectedId;
-      const nextTab = detail?.tab && allowedDrawerTabs.has(detail.tab) ? detail.tab : 'content';
-      const nextSection = detail?.section === 'premise-drift' ? 'premise-drift' : undefined;
-      const nextAnchorId = typeof detail?.anchorId === 'string' && detail.anchorId.trim() !== ''
-        ? detail.anchorId.trim()
-        : undefined;
-      if (!targetId) return;
-      const targetNode = state.nodes.find((candidate) => candidate.id === targetId && !candidate.data.archived);
-      if (targetNode?.data.kind === 'file') {
-        setDrawerState(null);
-        state.openSourceReader(targetId);
-        return;
-      }
-      state.closeSourceReader();
-      setDrawerState((prev) => ({
-        nodeId: targetId,
-        tab: nextTab,
-        ...(nextSection ? { section: nextSection } : {}),
-        ...(nextAnchorId ? { anchorId: nextAnchorId, anchorNonce: (prev?.anchorNonce ?? 0) + 1 } : {}),
-      }));
-    });
     const offOpenImportMaterials = env.events.onOpenImportMaterials((detail) => {
       const state = useWorkbench.getState();
       if (state.route !== 'canvas' || !canWriteGraph(state, 'graph-edit', { requireReady: true }).ok) return;
@@ -629,7 +608,6 @@ function CanvasSurface() {
     window.addEventListener('wb-open-quick-search', onOpenSearch);
     return () => {
       window.removeEventListener('wb-open-quick-search', onOpenSearch);
-      offOpenDrawer();
       offOpenImportMaterials();
     };
   }, []);
@@ -665,31 +643,18 @@ function CanvasSurface() {
   const relationReadingOwner = useMemo(() => source === 'project' && !switchingProject
     ? canvasRelationReadingOwner(projectId, selectedNode?.id, selectedNode?.data.record) : null,
   [source, switchingProject, projectId, selectedNode?.id, selectedNode?.data.record]);
-  const sourceReaderNode = sourceReader !== null
-    ? nodes.find((node) => node.id === sourceReader.nodeId && !node.data.archived && node.data.kind === 'file')
-    : undefined;
-  const sourceReaderOpen = sourceReaderNode !== undefined && !recordPresentation;
-  const drawerNode = drawerState !== null
-    ? nodes.find(node => node.id === drawerState.nodeId && !node.data.archived)
-    : undefined;
-  // Keep right drawer and Source Reader drawer strictly single-instance.
-  useEffect(() => {
-    if (sourceReader !== null && drawerState !== null) {
-      setDrawerPinned(false);
-      setDrawerState(null);
-    }
-  }, [sourceReader, drawerState]);
-  // ADR 0035: On-demand docked drawer (380px) never auto-opens to cover cards on click.
-  // Only open when user explicitly triggers detail/activity or navigates from saved evidence.
-  useEffect(() => {
-    if (focusRequest !== null && focusRequest.nonce > focusHandledNonce && focusRequest.savedEvidence) {
-      closeSourceReader();
-      setDrawerState({ nodeId: focusRequest.id, tab: 'evidence' });
-    }
-  }, [focusRequest, focusHandledNonce, closeSourceReader]);
+  const {
+    sourceReaderNode,
+    sourceReaderOpen,
+    drawerNode,
+    drawerOpen,
+    activeDrawerNodeId,
+  } = useMemo(
+    () => resolveInspectorShellView(shellSnapshot, { nodes, sourceReader, recordPresentation }),
+    [shellSnapshot, nodes, sourceReader, recordPresentation],
+  );
   useEffect(() => {
     setLegendOpen(false);
-    setDrawerPinned(false);
   }, [projectId, source]);
   useEffect(() => {
     if (nodes.length === 0 && legendOpen) setLegendOpen(false);
@@ -715,24 +680,6 @@ function CanvasSurface() {
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [legendOpen]);
-  const drawerOpen = drawerNode !== undefined && !sourceReaderOpen && !recordPresentation;
-  const prevSelectionKeyRef = useRef<string | null>(selectedIds.length === 1 ? selectedId : null);
-  useEffect(() => {
-    const selectionKey = selectedIds.length === 1 ? selectedId : null;
-    const prevKey = prevSelectionKeyRef.current;
-    prevSelectionKeyRef.current = selectionKey;
-    if (selectionKey === prevKey) return;
-    const nextNodeId = resolveDrawerSelectionFollowTarget({
-      drawerOpen,
-      pinned: drawerPinned,
-      currentDrawerNodeId: drawerNode?.id ?? null,
-      selectedIds,
-      selectedId,
-      nodes,
-    });
-    if (!nextNodeId) return;
-    setDrawerState({ nodeId: nextNodeId, tab: 'content' });
-  }, [drawerOpen, drawerPinned, drawerNode?.id, selectedIds, selectedId, nodes]);
   const inspectorOverlay = isInspectorOverlayWidth(surfaceWidth);
   const inspectorMode: 'docked' | 'overlay' = inspectorOverlay ? 'overlay' : 'docked';
   const inspectorWidth = !inspectorOverlay && (drawerOpen || (sourceReaderOpen && sourceReader?.mode === 'drawer'))
@@ -808,26 +755,9 @@ function CanvasSurface() {
 
   // Workspace binding, onboarding, post-bind flush/probe, and visibility-scoped SSE are
   // owned by the route-independent headless coordinator (`defaultWorkspaceBindingCoordinator`).
-  // CanvasRoute only ensures it is started (never tearing it down on unmount) and listens
-  // for local drawer UI events.
+  // CanvasRoute only ensures it is started (never tearing it down on unmount).
   useEffect(() => {
     defaultWorkspaceBindingCoordinator.ensureStarted();
-    const onOpenDeliveryDrawer = (event: Event) => {
-      const detail = (event as CustomEvent<{ slug?: string }>).detail;
-      const slug = detail?.slug;
-      const wb = useWorkbench.getState();
-      const target = (slug
-        ? wb.nodes.find((n) => n.data.phytoryPinnedArtifactPath?.endsWith(`/${slug}.md`))
-        : null)
-        ?? (wb.selectedId ? wb.nodes.find((n) => n.id === wb.selectedId) : null);
-      if (target) {
-        setDrawerState({ nodeId: target.id, tab: 'delivery' });
-      }
-    };
-    window.addEventListener('phytory:open-delivery-drawer', onOpenDeliveryDrawer);
-    return () => {
-      window.removeEventListener('phytory:open-delivery-drawer', onOpenDeliveryDrawer);
-    };
   }, []);
 
   const spotlight = useMemo(() => computeSpotlightDimmed({
@@ -1123,12 +1053,6 @@ function CanvasSurface() {
     markFitHandled(fitRequest);
     void fitAll(instance);
   }, [fitAll, fitHandledNonce, fitRequest, flowReady, markFitHandled, projectId, source, syncCssZoom]);
-
-  useEffect(() => {
-    if (focusRequest !== null && focusRequest.savedEvidence) {
-      setDrawerState({ nodeId: focusRequest.id, tab: 'evidence' });
-    }
-  }, [focusRequest]);
 
   useEffect(() => {
     if (!flowReady) return;
@@ -1503,7 +1427,7 @@ function CanvasSurface() {
         topology={topology}
         semanticLineage={effectiveSemanticLineage}
         premiseDriftMap={premiseDriftMap}
-        activeDrawerNodeId={drawerOpen && drawerNode ? drawerNode.id : null}
+        activeDrawerNodeId={activeDrawerNodeId}
       >
       <CanvasRelationReadingProvider owner={relationReadingOwner}>
       <div
@@ -1940,14 +1864,7 @@ function CanvasSurface() {
         {canvasWritable ? (
           <NodeContextMenu
             onOpenDrawer={(nodeId, tab) => {
-              const target = useWorkbench.getState().nodes.find((candidate) => candidate.id === nodeId);
-              if (target?.data.kind === 'file') {
-                setDrawerState(null);
-                openSourceReader(nodeId);
-                return;
-              }
-              closeSourceReader();
-              setDrawerState({ nodeId, tab: tab ?? 'content' });
+              defaultInspectorShell.openDrawer({ nodeId, tab: tab ?? 'content' });
             }}
           />
         ) : null}
@@ -1963,39 +1880,38 @@ function CanvasSurface() {
           readOnly={!canvasWritable}
           workspaceId={phytoryWorkspaceId}
           root={canvasRoot}
-          onWidthChange={(next) => setDrawerWidth(clampDrawerWidth(next))}
-          onToggleExpand={() => setDrawerWidth((current) => (current >= 620 ? 460 : clampDrawerWidth(820)))}
+          onWidthChange={(next) => { defaultInspectorShell.setWidth(next); }}
+          onToggleExpand={() => { defaultInspectorShell.toggleSourceReaderExpand(); }}
           onSetMode={setSourceReaderMode}
           onClearHighlight={clearSourceReaderHighlight}
           onClose={() => {
-            const targetId = sourceReaderNode.id;
-            closeSourceReader();
-            canvasRef.current?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(targetId)}"]`)?.focus({ preventScroll: true });
+            defaultInspectorShell.closeSourceReader({ restoreFocus: true });
           }}
         />
       ) : null}
       {drawerOpen && drawerNode !== undefined ? (
         <CanvasRightDrawer
           node={drawerNode}
-          initialTab={drawerState?.tab}
-          focusSection={drawerState?.section}
-          focusAnchorId={drawerState?.anchorId}
-          focusAnchorNonce={drawerState?.anchorNonce}
+          initialTab={shellSnapshot.drawer?.tab}
+          focusSection={shellSnapshot.drawer?.section}
+          focusAnchorId={shellSnapshot.drawer?.anchorId}
+          focusAnchorNonce={shellSnapshot.drawer?.anchorNonce}
           width={drawerWidth}
           overlay={inspectorOverlay}
-          pinned={drawerPinned}
-          onTogglePin={() => setDrawerPinned(current => !current)}
-          onWidthChange={next => setDrawerWidth(clampDrawerWidth(next))}
-          onToggleExpand={() => setDrawerWidth(current => (current >= 560 ? 380 : clampDrawerWidth(760)))}
-          onReturnRequest={id => {
+          pinned={shellSnapshot.pinned}
+          onTogglePin={() => { defaultInspectorShell.togglePin(); }}
+          onWidthChange={(next) => { defaultInspectorShell.setWidth(next); }}
+          onToggleExpand={() => { defaultInspectorShell.toggleDrawerExpand(); }}
+          onOpenFullscreen={(triggerEl) => {
+            defaultInspectorShell.switchDrawerToFullscreen(drawerNode.id, { returnFocusEl: triggerEl });
+          }}
+          onReturnRequest={(id) => {
             useWorkbench.getState().focusNode(id);
             const pending = useWorkbench.getState().focusRequest;
             requestReturnFocus.current = pending?.id === id ? { id, nonce: pending.nonce } : null;
           }}
           onClose={() => {
-            setDrawerPinned(false);
-            setDrawerState(null);
-            canvasRef.current?.querySelector<HTMLElement>(`[data-workbench-node-id="${CSS.escape(drawerNode.id)}"]`)?.focus({ preventScroll: true });
+            defaultInspectorShell.closeDrawer({ restoreFocus: true });
           }}
         />
       ) : null}

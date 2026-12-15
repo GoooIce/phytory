@@ -21,7 +21,7 @@ import { getCanvasCopy, localizeComposedBlockKind, localizeComposedPresetLabel }
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
 import { GENERATIVE_ARTIFACT_EXTENSION_TYPE } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
-import { emitOpenCardFullscreen } from '../lib/drawer-shell-sync.ts';
+import { defaultInspectorShell, useInspectorCardFullscreen } from '../lib/drawer-shell-sync.ts';
 import { extractGenerativeArtifactRefFromPayload } from '../lib/generative-artifacts-client.ts';
 import { emitOpenDrawer } from '../lib/host-environment-port.ts';
 import { useIsActiveDrawerNode } from './CanvasSemanticContexts.tsx';
@@ -36,7 +36,7 @@ import { CanvasResearchSurface, CriterionExcerptAction } from './CanvasResearchS
 import { CanvasViewComparison } from './CanvasViewComparison.tsx';
 import { ResearchVerificationBranch } from './ResearchVerificationBranch.tsx';
 import { ResearchPreview } from './ResearchPreview.tsx';
-import { CardFullscreenModal, useCardFullscreenBridge } from './CardFullscreenModal.tsx';
+import { CardFullscreenModal } from './CardFullscreenModal.tsx';
 import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
 import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
@@ -476,7 +476,7 @@ function ExtensionBlock({ component, material }: { component: Extract<CanvasView
             onOpenFullscreen={
               owner
                 ? () => {
-                    emitOpenCardFullscreen(owner.nodeId);
+                    defaultInspectorShell.openCardFullscreen(owner.nodeId);
                   }
                 : undefined
             }
@@ -932,11 +932,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
     ),
     [id, data, readOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
   );
-  const [fullscreen, setFullscreen] = useState(false);
-  const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);
-  const cardRootRef = useRef<HTMLDivElement | null>(null);
-  const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const fullscreenReturnFocusRef = useRef<HTMLElement | null>(null);
+  const fullscreenShell = useInspectorCardFullscreen(id);
   const isInspecting = useIsActiveDrawerNode(id);
   const [editingAlias, setEditingAlias] = useState(false);
   const [aliasDraft, setAliasDraft] = useState('');
@@ -1071,18 +1067,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
     return () => window.removeEventListener('wb-start-node-rename', onStartRename);
   }, [id, tier, capabilities.canEditDisplayAlias, aliasTitle, workHeadTitle]);
 
-  useCardFullscreenBridge({
-    nodeId: id,
-    triggerRef: fullscreenTriggerRef,
-    cardRootRef,
-    returnFocusRef: fullscreenReturnFocusRef,
-    onOpen: (root) => {
-      setFullscreenRoot(root);
-      setFullscreen(true);
-    },
-  });
-
-  return <div ref={cardRootRef} className={`wb-node wb-node--thought wb-node--composed wb-node--${tier}${collapsed && tier === 'work' ? ' is-collapsed' : ''} wb-composed-view${selected ? ' is-selected' : ''}${isInspecting ? ' is-inspecting' : ''}`}
+  return <div className={`wb-node wb-node--thought wb-node--composed wb-node--${tier}${collapsed && tier === 'work' ? ' is-collapsed' : ''} wb-composed-view${selected ? ' is-selected' : ''}${isInspecting ? ' is-inspecting' : ''}`}
     data-workbench-node-id={id} data-canvas-composed-view={id} data-composed-view-id={view?.viewId} data-node-tier={tier} role="group" tabIndex={0}
     aria-label={overviewTitle} onClick={() => useWorkbench.getState().select(id)}
     onDoubleClick={(event) => {
@@ -1172,16 +1157,13 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
               {isInspecting ? copy.composed.viewing : copy.composed.details}
             </button>
             <button
-              ref={fullscreenTriggerRef}
               type="button"
               className="wb-toolbar-btn wb-card-fullscreen-btn nodrag nopan"
               data-card-fullscreen=""
               aria-label={copy.composed.fullscreenAria}
               onClick={(event) => {
                 event.stopPropagation();
-                fullscreenReturnFocusRef.current = event.currentTarget;
-                setFullscreenRoot(event.currentTarget.getRootNode() as ShadowRoot | Document);
-                setFullscreen(true);
+                fullscreenShell.open(event.currentTarget);
               }}
             >
               {copy.composed.fullscreen}
@@ -1223,11 +1205,10 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
         </>
       )}
     <CardFullscreenModal
-      open={fullscreen}
+      open={fullscreenShell.isOpen}
       title={overviewTitle}
-      root={fullscreenRoot}
-      returnFocusTo={fullscreenReturnFocusRef}
-      onClose={() => setFullscreen(false)}
+      root={fullscreenShell.root}
+      onClose={() => { fullscreenShell.close(); }}
       headerActions={(
         <button
           type="button"
@@ -1235,10 +1216,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
           data-fullscreen-open-drawer=""
           aria-label={copy.fullscreen.openDetailsAria}
           onClick={() => {
-            fullscreenReturnFocusRef.current = null;
-            setFullscreen(false);
-            useWorkbench.getState().select(id);
-            emitOpenDrawer({ nodeId: id, tab: 'content' });
+            fullscreenShell.switchToDrawer('content');
           }}
         >
           {copy.fullscreen.openDetails}
@@ -1254,7 +1232,7 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
             cardArchived={data.archived}
             canMutate={capabilities.canMutateNode}
             surfaceContext="fullscreen"
-            onCloseFullscreen={() => setFullscreen(false)}
+            onCloseFullscreen={() => { fullscreenShell.close({ restoreFocus: false }); }}
           />
         ) : <p role="status">组合视图已回退为可读摘要。</p>}
       </div>
