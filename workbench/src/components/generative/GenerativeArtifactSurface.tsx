@@ -10,11 +10,6 @@ import { buildConfinedAssetBases } from '../../../../packages/workbench-protocol
 import { IsolatedDomainPanel } from '../../evidence/IsolatedDomainPanel.tsx';
 import {
   buildReportStageCardFromArtifact,
-  fetchGenerativeArtifactInspection,
-  getKnownGenerativeArtifactRevision,
-  rollbackGenerativeArtifact,
-  saveGenerativeArtifactView,
-  subscribeGenerativeArtifactRevision,
   type GenerativeArtifactInspection,
 } from '../../lib/generative-artifacts-client.ts';
 import type {
@@ -22,6 +17,10 @@ import type {
   IsolatedPanelStageAction,
   IsolatedPanelStageReturnHandler,
 } from '../../lib/isolated-panel-coordinator.ts';
+import {
+  useSessionStageStore,
+  type SessionStageStoreApi,
+} from '../../lib/session-stage-store.ts';
 import { buildIsolatedPanelInitPayload } from '../../lib/session-stage/stage-context.ts';
 import type { WorkbenchLocale } from '../../lib/settings.ts';
 import { workbenchPanelCoordinator } from '../../lib/workbench-panel-coordinator.ts';
@@ -30,6 +29,7 @@ import { useWorkbench } from '../../store.ts';
 export type GenerativeArtifactChromeMode =
   | 'full'
   | 'embedded-controls'
+  | 'headless'
   | 'compact-canvas-card';
 
 export interface GenerativeArtifactSurfaceProps {
@@ -51,8 +51,11 @@ export interface GenerativeArtifactSurfaceProps {
   pinned?: boolean;
   sentCanvasNodeId?: string | null;
   chromeMode?: GenerativeArtifactChromeMode;
+  stageStore?: SessionStageStoreApi;
   initialInspection?: GenerativeArtifactInspection | null;
   initialShowSource?: boolean;
+  showSource?: boolean;
+  onToggleSource?: () => void;
   initialSelectedFilePath?: string | null;
   stageAction?: IsolatedPanelStageAction | null;
   initPayload?: Record<string, unknown> | null;
@@ -102,8 +105,11 @@ export function GenerativeArtifactSurface({
   pinned = false,
   sentCanvasNodeId = null,
   chromeMode = 'full',
+  stageStore: propStageStore,
   initialInspection = null,
   initialShowSource = false,
+  showSource: controlledShowSource,
+  onToggleSource,
   initialSelectedFilePath = null,
   stageAction = null,
   initPayload = null,
@@ -120,6 +126,7 @@ export function GenerativeArtifactSurface({
   onOpenFullscreen,
   onInspectionChange,
 }: GenerativeArtifactSurfaceProps) {
+  const activeStageStore = propStageStore ?? useSessionStageStore;
   const storeLocale = useWorkbench((s) => s.locale);
   const locale = propLocale ?? storeLocale;
   const isEn = locale === 'en';
@@ -133,11 +140,15 @@ export function GenerativeArtifactSurface({
     [explicitScopeId, workspaceId, sessionId],
   );
   const isSessionSandbox = isSessionArtifactScopeId(resolvedScopeId);
+  const artifactStoreKey = `${resolvedScopeId}::${artifactId}`;
+  const knownStoreRevision = activeStageStore((s) => s.artifactRevisionsByKey[artifactStoreKey]);
+  const cachedStoreInspection = activeStageStore((s) => s.artifactInspectionsByKey[artifactStoreKey] ?? null);
 
-  const [inspection, setInspection] = useState<GenerativeArtifactInspection | null>(initialInspection);
-  const [refreshTick, setRefreshTick] = useState(0);
+  const [localInspection, setLocalInspection] = useState<GenerativeArtifactInspection | null>(initialInspection);
+  const inspection = localInspection ?? cachedStoreInspection;
   const [busyAction, setBusyAction] = useState<'rollback' | 'save' | null>(null);
-  const [showSource, setShowSource] = useState(initialShowSource);
+  const [uncontrolledShowSource, setUncontrolledShowSource] = useState(initialShowSource);
+  const showSource = controlledShowSource !== undefined ? controlledShowSource : uncontrolledShowSource;
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(
     initialSelectedFilePath ?? initialInspection?.files[0]?.path ?? null,
   );
@@ -145,7 +156,8 @@ export function GenerativeArtifactSurface({
 
   useEffect(() => {
     if (initialInspection) {
-      setInspection(initialInspection);
+      setLocalInspection(initialInspection);
+      onInspectionChange?.(initialInspection);
       if (!selectedFilePath && initialInspection.files.length > 0) {
         setSelectedFilePath(initialInspection.files[0]?.path ?? null);
       }
@@ -154,42 +166,40 @@ export function GenerativeArtifactSurface({
   }, [initialInspection]);
 
   useEffect(() => {
-    return subscribeGenerativeArtifactRevision(resolvedScopeId, artifactId, () => {
-      setRefreshTick((n) => n + 1);
-    });
-  }, [resolvedScopeId, artifactId]);
-
-  useEffect(() => {
     if (chromeMode === 'compact-canvas-card' && !inlineCanvasPreviewActive && initialInspection) {
       return undefined;
     }
     let cancelled = false;
-    void fetchGenerativeArtifactInspection({
-      scopeId: resolvedScopeId,
-      workspaceId: isSessionSandbox ? null : resolvedScopeId,
-      sessionId,
-      artifactId,
-      includeSource: true,
-    }).then((res) => {
-      if (cancelled || !res.ok) return;
-      setInspection(res.artifact);
-      onInspectionChange?.(res.artifact);
-      setSelectedFilePath((prev) => (
-        prev && res.artifact.files.some((f) => f.path === prev)
-          ? prev
-          : (res.artifact.files[0]?.path ?? null)
-      ));
-    });
+    void activeStageStore
+      .getState()
+      .inspectGenerativeArtifact({
+        scopeId: resolvedScopeId,
+        workspaceId: isSessionSandbox ? null : resolvedScopeId,
+        sessionId,
+        artifactId,
+        includeSource: true,
+      })
+      .then((res) => {
+        if (cancelled || !res.ok) return;
+        setLocalInspection(res.artifact);
+        onInspectionChange?.(res.artifact);
+        setSelectedFilePath((prev) => (
+          prev && res.artifact.files.some((f) => f.path === prev)
+            ? prev
+            : (res.artifact.files[0]?.path ?? null)
+        ));
+      });
     return () => {
       cancelled = true;
     };
   }, [
+    activeStageStore,
     resolvedScopeId,
     isSessionSandbox,
     sessionId,
     artifactId,
     propRevision,
-    refreshTick,
+    knownStoreRevision,
     chromeMode,
     inlineCanvasPreviewActive,
     initialInspection,
@@ -201,9 +211,14 @@ export function GenerativeArtifactSurface({
   const effectiveDescription = inspection?.description ?? propDescription ?? undefined;
   const effectiveViewId = inspection?.viewId || viewId || `artifact-${artifactId}`;
   const effectiveEntry = normalizeArtifactEntryPath(inspection?.entry ?? propEntry) || 'index.html';
-  const knownBusRevision = getKnownGenerativeArtifactRevision(resolvedScopeId, artifactId);
-  const effectiveRevision = inspection?.revision ?? knownBusRevision ?? propRevision ?? 1;
+  const effectiveRevision = inspection?.revision ?? knownStoreRevision ?? propRevision ?? 1;
   const effectivePanelId = explicitPanelId || effectiveViewId;
+  const savedViewMeta = activeStageStore((s) => {
+    if (isSessionSandbox) return null;
+    // Subscribe to workspace slice so saved state updates reactively after saveStageViewToWorkspace
+    void s.byWorkspace;
+    return s.getStageViewVersionMeta(resolvedScopeId, effectiveViewId);
+  });
 
   const entryUrl = useMemo(
     () => (
@@ -307,23 +322,32 @@ export function GenerativeArtifactSurface({
     entryUrl,
   ]);
 
+  const isSavingView = busyAction === 'save' || savedViewMeta?.saving === true;
   const canRollback = !readOnly && busyAction === null && (inspection?.revisions.length ?? 0) > 1;
-  const canSaveToWorkspaceViews = !readOnly && busyAction === null && !isSessionSandbox;
+  const canSaveToWorkspaceViews = !readOnly && busyAction === null && !isSavingView && !isSessionSandbox;
   const hygieneWarnings = inspection?.hygiene.warnings ?? [];
   const primaryHygieneWarning = hygieneWarnings[0] ?? null;
+
+  const handleToggleSource = useCallback(() => {
+    if (onToggleSource) {
+      onToggleSource();
+      return;
+    }
+    setUncontrolledShowSource((prev) => !prev);
+  }, [onToggleSource]);
 
   const handleRollback = useCallback(async () => {
     if (!canRollback) return;
     setBusyAction('rollback');
     try {
-      const res = await rollbackGenerativeArtifact({
+      const res = await activeStageStore.getState().rollbackGenerativeArtifact({
         scopeId: resolvedScopeId,
         workspaceId: isSessionSandbox ? null : resolvedScopeId,
         sessionId,
         artifactId,
       });
       if (res.ok) {
-        setInspection(res.artifact);
+        setLocalInspection(res.artifact);
         onInspectionChange?.(res.artifact);
         useWorkbench.getState().notify(
           'success',
@@ -342,6 +366,7 @@ export function GenerativeArtifactSurface({
     }
   }, [
     canRollback,
+    activeStageStore,
     resolvedScopeId,
     isSessionSandbox,
     sessionId,
@@ -355,19 +380,27 @@ export function GenerativeArtifactSurface({
     if (!canSaveToWorkspaceViews) return;
     setBusyAction('save');
     try {
-      const res = await saveGenerativeArtifactView({
-        workspaceId: resolvedScopeId,
-        artifactId,
-        viewId: effectiveViewId,
-        title: effectiveTitle,
-        description: effectiveDescription,
-      });
+      const res = await activeStageStore.getState().saveStageViewToWorkspace(
+        resolvedScopeId,
+        effectiveViewId,
+        {
+          artifactId,
+          viewId: effectiveViewId,
+          title: effectiveTitle,
+          subtitle: effectiveSubtitle,
+          description: effectiveDescription,
+          entry: effectiveEntry,
+          revision: effectiveRevision,
+          hash: inspection?.hash,
+        },
+      );
       if (res.ok) {
+        const relPath = res.relativePath ?? `.phytory/views/${res.viewId ?? effectiveViewId}.json`;
         useWorkbench.getState().notify(
           'success',
           isEn
-            ? `Saved view to ${res.relativePath}`
-            : `已保存为工作区预设视图（${res.relativePath}）`,
+            ? `Saved view to ${relPath}`
+            : `已保存为工作区预设视图（${relPath}）`,
         );
       } else {
         useWorkbench.getState().notify(
@@ -380,11 +413,16 @@ export function GenerativeArtifactSurface({
     }
   }, [
     canSaveToWorkspaceViews,
+    activeStageStore,
     resolvedScopeId,
     artifactId,
     effectiveViewId,
     effectiveTitle,
+    effectiveSubtitle,
     effectiveDescription,
+    effectiveEntry,
+    effectiveRevision,
+    inspection?.hash,
     isEn,
   ]);
 
@@ -464,6 +502,7 @@ export function GenerativeArtifactSurface({
         compact ? 'is-compact' : '',
         presentationMode ? 'is-presenting' : '',
         chromeMode === 'embedded-controls' ? 'is-embedded-controls' : '',
+        chromeMode === 'headless' ? 'is-headless' : '',
       ].filter(Boolean).join(' ')}
       data-generative-artifact-surface={artifactId}
       data-artifact-chrome-mode={chromeMode}
@@ -473,193 +512,197 @@ export function GenerativeArtifactSurface({
       data-artifact-revision={String(effectiveRevision)}
       aria-label={effectiveTitle}
     >
-      {/* Single-Layer Host Card Header Chrome (exclusively owns stage/canvas/rollback/presentation/source controls) */}
-      <header
-        className="wb-gen-artifact-head nodrag nopan"
-        data-generative-artifact-header="single-layer"
-      >
-        <div className="wb-gen-artifact-identity">
-          <div className="wb-gen-artifact-badges">
-            <span className="wb-report-stage-chip">
-              {isEn ? 'Generative Micro-App' : '生成式微应用'}
-            </span>
-            <span className="wb-gen-artifact-rev-pill wb-tabular" data-artifact-rev-pill={effectiveRevision}>
-              {isEn ? `v${effectiveRevision}` : `修订 v${effectiveRevision}`}
-            </span>
-            {pinned ? (
-              <span className="wb-report-pin-pill" data-report-pin-indicator="">
-                {isEn ? 'Pinned' : '已置顶'}
+      {/* Single-Layer Host Card Header Chrome (omitted in `headless` mode when outer ReportFocusedView owns the single header bar) */}
+      {chromeMode !== 'headless' ? (
+        <header
+          className="wb-gen-artifact-head nodrag nopan"
+          data-generative-artifact-header="single-layer"
+        >
+          <div className="wb-gen-artifact-identity">
+            <div className="wb-gen-artifact-badges">
+              <span className="wb-report-stage-chip">
+                {isEn ? 'Generative Micro-App' : '生成式微应用'}
               </span>
-            ) : null}
-            {isSessionSandbox ? (
-              <span className="wb-gen-artifact-sandbox-pill">
-                {isEn ? 'Session Sandbox' : '会话临时沙箱'}
+              <span className="wb-gen-artifact-rev-pill wb-tabular" data-artifact-rev-pill={effectiveRevision}>
+                {isEn ? `v${effectiveRevision}` : `修订 v${effectiveRevision}`}
               </span>
-            ) : null}
-            {primaryHygieneWarning ? (
-              <span
-                className="wb-gen-artifact-hygiene-pill"
-                role="status"
-                data-artifact-hygiene-warning={primaryHygieneWarning.code}
-                title={primaryHygieneWarning.message}
-              >
-                {primaryHygieneWarning.code === 'duplicate_host_chrome'
-                  ? (isEn ? 'Hygiene: inner bar detected' : '规范提示：检测到内层重复操作栏')
-                  : (isEn ? 'Hygiene: external URL blocked by CSP' : '规范提示：外链已被离线 CSP 阻断')}
-              </span>
-            ) : null}
-          </div>
-          {chromeMode === 'full' ? (
-            <div className="wb-gen-artifact-titles">
-              <h3 className="wb-gen-artifact-title">{effectiveTitle}</h3>
-              {effectiveSubtitle ? (
-                <p className="wb-gen-artifact-subtitle">{effectiveSubtitle}</p>
+              {pinned ? (
+                <span className="wb-report-pin-pill" data-report-pin-indicator="">
+                  {isEn ? 'Pinned' : '已置顶'}
+                </span>
+              ) : null}
+              {isSessionSandbox ? (
+                <span className="wb-gen-artifact-sandbox-pill">
+                  {isEn ? 'Session Sandbox' : '会话临时沙箱'}
+                </span>
+              ) : null}
+              {primaryHygieneWarning ? (
+                <span
+                  className="wb-gen-artifact-hygiene-pill"
+                  role="status"
+                  data-artifact-hygiene-warning={primaryHygieneWarning.code}
+                  title={primaryHygieneWarning.message}
+                >
+                  {primaryHygieneWarning.code === 'duplicate_host_chrome'
+                    ? (isEn ? 'Hygiene: inner bar detected' : '规范提示：检测到内层重复操作栏')
+                    : (isEn ? 'Hygiene: external URL blocked by CSP' : '规范提示：外链已被离线 CSP 阻断')}
+                </span>
               ) : null}
             </div>
-          ) : null}
-        </div>
+            {chromeMode === 'full' ? (
+              <div className="wb-gen-artifact-titles">
+                <h3 className="wb-gen-artifact-title">{effectiveTitle}</h3>
+                {effectiveSubtitle ? (
+                  <p className="wb-gen-artifact-subtitle">{effectiveSubtitle}</p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
 
-        <div className="wb-gen-artifact-actions">
-          {onFocusExpand ? (
+          <div className="wb-gen-artifact-actions">
+            {onFocusExpand ? (
+              <button
+                type="button"
+                className="wb-gen-mini-btn"
+                data-artifact-focus-expand={artifactId}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onFocusExpand();
+                }}
+              >
+                {isEn ? 'Focus' : '聚焦展开'}
+              </button>
+            ) : null}
+
+            {onCiteInChat ? (
+              <button
+                type="button"
+                className={`wb-gen-mini-btn${citedInChat ? ' is-active' : ''}`}
+                data-artifact-cite-chat={artifactId}
+                aria-pressed={citedInChat}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCiteInChat();
+                }}
+              >
+                {citedInChat ? (isEn ? 'Cited' : '已引用') : (isEn ? 'Cite' : '引用到对话')}
+              </button>
+            ) : null}
+
+            {onPinToStage ? (
+              <button
+                type="button"
+                className={`wb-gen-mini-btn${pinned ? ' is-active' : ''}`}
+                data-artifact-pin-stage={artifactId}
+                aria-pressed={pinned}
+                disabled={readOnly}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onPinToStage();
+                }}
+              >
+                {pinned ? (isEn ? 'Unpin' : '取消置顶') : (isEn ? 'Pin to Stage' : '固定到报表台')}
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              className={`wb-gen-mini-btn${savedViewMeta?.isSaved ? ' is-active' : ''}`}
+              data-artifact-save-view={artifactId}
+              disabled={!canSaveToWorkspaceViews}
+              title={
+                isSessionSandbox
+                  ? (isEn ? 'Bind a workspace to persist preset views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
+                  : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区预设视图（.phytory/views/）')
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                void handleSaveView();
+              }}
+            >
+              {isSavingView
+                ? (isEn ? 'Saving…' : '保存中…')
+                : savedViewMeta?.isSaved
+                  ? (isEn ? 'Saved View' : '已保存视图')
+                  : (isEn ? 'Save View' : '保存视图')}
+            </button>
+
+            {sentCanvasNodeId && onViewInCanvas ? (
+              <button
+                type="button"
+                className="wb-gen-mini-btn is-active"
+                data-artifact-view-canvas={artifactId}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onViewInCanvas(sentCanvasNodeId);
+                }}
+              >
+                {isEn ? 'On Canvas' : '在画布查看'}
+              </button>
+            ) : onSendToCanvas ? (
+              <button
+                type="button"
+                className="wb-gen-mini-btn"
+                data-artifact-send-canvas={artifactId}
+                disabled={readOnly}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSendToCanvas();
+                }}
+              >
+                {isEn ? 'Send to Canvas' : '发送到画布'}
+              </button>
+            ) : null}
+
             <button
               type="button"
               className="wb-gen-mini-btn"
-              data-artifact-focus-expand={artifactId}
+              data-artifact-rollback={artifactId}
+              disabled={!canRollback}
               onClick={(event) => {
                 event.stopPropagation();
-                onFocusExpand();
+                void handleRollback();
               }}
             >
-              {isEn ? 'Focus' : '聚焦展开'}
+              {busyAction === 'rollback'
+                ? (isEn ? 'Rolling back…' : '回退中…')
+                : (isEn ? 'Rollback' : '版本回退')}
             </button>
-          ) : null}
 
-          {onCiteInChat ? (
+            {onTogglePresentation ? (
+              <button
+                type="button"
+                className={`wb-gen-mini-btn${presentationMode ? ' is-active' : ''}`}
+                data-artifact-presentation={artifactId}
+                aria-pressed={presentationMode}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onTogglePresentation();
+                }}
+              >
+                {presentationMode
+                  ? (isEn ? 'Exit Presentation' : '退出演示态')
+                  : (isEn ? 'Presentation' : '演示态')}
+              </button>
+            ) : null}
+
             <button
               type="button"
-              className={`wb-gen-mini-btn${citedInChat ? ' is-active' : ''}`}
-              data-artifact-cite-chat={artifactId}
-              aria-pressed={citedInChat}
+              className={`wb-gen-mini-btn${showSource ? ' is-active' : ''}`}
+              data-artifact-view-source={artifactId}
+              aria-pressed={showSource}
               onClick={(event) => {
                 event.stopPropagation();
-                onCiteInChat();
+                handleToggleSource();
               }}
             >
-              {citedInChat ? (isEn ? 'Cited' : '已引用') : (isEn ? 'Cite' : '引用到对话')}
+              {showSource
+                ? (isEn ? 'Hide Source' : '收起源码')
+                : (isEn ? 'View Source' : '查看源码')}
             </button>
-          ) : null}
-
-          {onPinToStage ? (
-            <button
-              type="button"
-              className={`wb-gen-mini-btn${pinned ? ' is-active' : ''}`}
-              data-artifact-pin-stage={artifactId}
-              aria-pressed={pinned}
-              disabled={readOnly}
-              onClick={(event) => {
-                event.stopPropagation();
-                onPinToStage();
-              }}
-            >
-              {pinned ? (isEn ? 'Unpin' : '取消置顶') : (isEn ? 'Pin to Stage' : '固定到报表台')}
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            className="wb-gen-mini-btn"
-            data-artifact-save-view={artifactId}
-            disabled={!canSaveToWorkspaceViews}
-            title={
-              isSessionSandbox
-                ? (isEn ? 'Bind a workspace to persist preset views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
-                : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区预设视图（.phytory/views/）')
-            }
-            onClick={(event) => {
-              event.stopPropagation();
-              void handleSaveView();
-            }}
-          >
-            {busyAction === 'save'
-              ? (isEn ? 'Saving…' : '保存中…')
-              : (isEn ? 'Save View' : '保存视图')}
-          </button>
-
-          {sentCanvasNodeId && onViewInCanvas ? (
-            <button
-              type="button"
-              className="wb-gen-mini-btn is-active"
-              data-artifact-view-canvas={artifactId}
-              onClick={(event) => {
-                event.stopPropagation();
-                onViewInCanvas(sentCanvasNodeId);
-              }}
-            >
-              {isEn ? 'On Canvas' : '在画布查看'}
-            </button>
-          ) : onSendToCanvas ? (
-            <button
-              type="button"
-              className="wb-gen-mini-btn"
-              data-artifact-send-canvas={artifactId}
-              disabled={readOnly}
-              onClick={(event) => {
-                event.stopPropagation();
-                onSendToCanvas();
-              }}
-            >
-              {isEn ? 'Send to Canvas' : '发送到画布'}
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            className="wb-gen-mini-btn"
-            data-artifact-rollback={artifactId}
-            disabled={!canRollback}
-            onClick={(event) => {
-              event.stopPropagation();
-              void handleRollback();
-            }}
-          >
-            {busyAction === 'rollback'
-              ? (isEn ? 'Rolling back…' : '回退中…')
-              : (isEn ? 'Rollback' : '版本回退')}
-          </button>
-
-          {onTogglePresentation ? (
-            <button
-              type="button"
-              className={`wb-gen-mini-btn${presentationMode ? ' is-active' : ''}`}
-              data-artifact-presentation={artifactId}
-              aria-pressed={presentationMode}
-              onClick={(event) => {
-                event.stopPropagation();
-                onTogglePresentation();
-              }}
-            >
-              {presentationMode
-                ? (isEn ? 'Exit Presentation' : '退出演示态')
-                : (isEn ? 'Presentation' : '演示态')}
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            className={`wb-gen-mini-btn${showSource ? ' is-active' : ''}`}
-            data-artifact-view-source={artifactId}
-            aria-pressed={showSource}
-            onClick={(event) => {
-              event.stopPropagation();
-              setShowSource((prev) => !prev);
-            }}
-          >
-            {showSource
-              ? (isEn ? 'Hide Source' : '收起源码')
-              : (isEn ? 'View Source' : '查看源码')}
-          </button>
-        </div>
-      </header>
+          </div>
+        </header>
+      ) : null}
 
       {/* Optional collapsible read-only workspace source file inspector */}
       {showSource ? (

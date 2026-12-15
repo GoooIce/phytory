@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isSessionArtifactScopeId } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import type {
   FocusedEntityRef,
   ReportFilterDef,
@@ -9,7 +10,10 @@ import type {
 import { Icon } from '../canvas/icons.tsx';
 import { GenerativeArtifactSurface } from '../components/generative/GenerativeArtifactSurface.tsx';
 import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
-import { extractGenerativeArtifactRefFromCard } from '../lib/generative-artifacts-client.ts';
+import {
+  extractGenerativeArtifactRefFromCard,
+  type GenerativeArtifactInspection,
+} from '../lib/generative-artifacts-client.ts';
 import type {
   IsolatedPanelReturnRejectedInfo,
   IsolatedPanelReturnResult,
@@ -19,12 +23,15 @@ import {
   buildIsolatedPanelInitPayload,
   isIsolatedPanelCard,
   isQueryablePresetCard,
+  useSessionStageStore,
   type SelectedVariableRef,
+  type SessionStageStoreApi,
   type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
 } from '../lib/session-stage-store.ts';
 import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
+import { useWorkbench } from '../store.ts';
 import type { StageEntityCitePayload } from './stage-blocks.tsx';
 import {
   ReportStageBlocksSurface,
@@ -57,6 +64,7 @@ export interface ReportFocusedViewProps {
   presentationMode?: boolean;
   locale: WorkbenchLocale;
   viewVersionMeta?: StageViewVersionMeta | null;
+  stageStore?: SessionStageStoreApi;
   onUndoViewRevision?: (viewId: string) => void;
   onRedoViewRevision?: (viewId: string) => void;
   onSaveToWorkspaceViews?: (card: ReportStageCard) => void;
@@ -145,6 +153,7 @@ export function ReportFocusedView({
   presentationMode = false,
   locale,
   viewVersionMeta = null,
+  stageStore: propStageStore,
   onUndoViewRevision,
   onRedoViewRevision,
   onSaveToWorkspaceViews,
@@ -163,6 +172,7 @@ export function ReportFocusedView({
   onCiteEntity,
   onIsolatedPanelReturn,
 }: ReportFocusedViewProps) {
+  const activeStageStore = propStageStore ?? useSessionStageStore;
   const isEn = locale === 'en';
   const filterDefs = useMemo(() => card.filters ?? [], [card.filters]);
   const [draftFilters, setDraftFilters] = useState<Record<string, ReportFilterValue>>(() =>
@@ -176,6 +186,139 @@ export function ReportFocusedView({
   }, [card.id, activeFiltersKey, filterDefs]);
 
   const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
+  const [artifactInspection, setArtifactInspection] = useState<GenerativeArtifactInspection | null>(null);
+  const [showArtifactSource, setShowArtifactSource] = useState(false);
+  const [artifactBusyAction, setArtifactBusyAction] = useState<'rollback' | 'save' | null>(null);
+
+  useEffect(() => {
+    setArtifactInspection(null);
+    setShowArtifactSource(false);
+    setArtifactBusyAction(null);
+  }, [card.id]);
+
+  const artifactStoreKey = generativeArtifactRef
+    ? `${generativeArtifactRef.scopeId}::${generativeArtifactRef.artifactId}`
+    : '';
+  const knownStoreArtifactRevision = activeStageStore((s) =>
+    artifactStoreKey ? s.artifactRevisionsByKey[artifactStoreKey] : undefined,
+  );
+  const cachedStoreArtifactInspection = activeStageStore((s) =>
+    artifactStoreKey ? (s.artifactInspectionsByKey[artifactStoreKey] ?? null) : null,
+  );
+  const effectiveArtifactInspection = artifactInspection ?? cachedStoreArtifactInspection;
+  const effectiveArtifactRevision = effectiveArtifactInspection?.revision
+    ?? knownStoreArtifactRevision
+    ?? generativeArtifactRef?.revision
+    ?? 1;
+  const effectiveArtifactViewId = card.viewId || generativeArtifactRef?.viewId || card.id;
+  const isArtifactSessionSandbox = Boolean(generativeArtifactRef?.isSessionSandbox);
+  const effectiveSaveWorkspaceId = workspaceId && !isSessionArtifactScopeId(workspaceId)
+    ? workspaceId
+    : (generativeArtifactRef && !generativeArtifactRef.isSessionSandbox
+        ? generativeArtifactRef.scopeId
+        : null);
+  const storeArtifactViewMeta = activeStageStore((s) => {
+    if (!generativeArtifactRef || !effectiveSaveWorkspaceId) return null;
+    void s.byWorkspace;
+    return s.getStageViewVersionMeta(effectiveSaveWorkspaceId, effectiveArtifactViewId);
+  });
+  const effectiveViewVersionMeta = viewVersionMeta ?? storeArtifactViewMeta;
+  const primaryArtifactHygieneWarning = effectiveArtifactInspection?.hygiene.warnings[0] ?? null;
+  const canRollbackArtifact = Boolean(
+    generativeArtifactRef
+      && !presentationMode
+      && artifactBusyAction === null
+      && (effectiveArtifactInspection?.revisions.length ?? 0) > 1,
+  );
+  const isSavingArtifactView = artifactBusyAction === 'save' || effectiveViewVersionMeta?.saving === true;
+  const canSaveArtifactView = Boolean(
+    generativeArtifactRef
+      && !presentationMode
+      && artifactBusyAction === null
+      && !isSavingArtifactView
+      && effectiveSaveWorkspaceId
+      && !isArtifactSessionSandbox,
+  );
+
+  const handleArtifactRollback = useCallback(async () => {
+    if (!generativeArtifactRef || !canRollbackArtifact) return;
+    setArtifactBusyAction('rollback');
+    try {
+      const res = await activeStageStore.getState().rollbackGenerativeArtifact({
+        scopeId: generativeArtifactRef.scopeId,
+        workspaceId: generativeArtifactRef.isSessionSandbox ? null : generativeArtifactRef.scopeId,
+        artifactId: generativeArtifactRef.artifactId,
+      });
+      if (res.ok) {
+        setArtifactInspection(res.artifact);
+        useWorkbench.getState().notify(
+          'success',
+          isEn
+            ? `Rolled back "${card.title}" to revision v${res.restoredFromRevision}.`
+            : `已将微应用「${card.title}」回退至修订 v${res.restoredFromRevision}。`,
+        );
+      } else {
+        useWorkbench.getState().notify(
+          'error',
+          res.error || (isEn ? 'Could not roll back artifact revision.' : '无法回退微应用修订版本。'),
+        );
+      }
+    } finally {
+      setArtifactBusyAction(null);
+    }
+  }, [generativeArtifactRef, canRollbackArtifact, activeStageStore, isEn, card.title]);
+
+  const handleArtifactSaveView = useCallback(async () => {
+    if (!generativeArtifactRef || !canSaveArtifactView || !effectiveSaveWorkspaceId) return;
+    if (onSaveToWorkspaceViews) {
+      onSaveToWorkspaceViews(card);
+      return;
+    }
+    setArtifactBusyAction('save');
+    try {
+      const res = await activeStageStore.getState().saveStageViewToWorkspace(
+        effectiveSaveWorkspaceId,
+        effectiveArtifactViewId,
+        {
+          artifactId: generativeArtifactRef.artifactId,
+          viewId: effectiveArtifactViewId,
+          title: card.title,
+          subtitle: card.subtitle,
+          description: card.description,
+          entry: generativeArtifactRef.entry,
+          revision: effectiveArtifactRevision,
+          hash: effectiveArtifactInspection?.hash,
+        },
+      );
+      if (res.ok) {
+        const relPath = res.relativePath ?? `.phytory/views/${res.viewId ?? effectiveArtifactViewId}.json`;
+        useWorkbench.getState().notify(
+          'success',
+          isEn
+            ? `Saved view to ${relPath}`
+            : `已保存为工作区视图（${relPath}）`,
+        );
+      } else {
+        useWorkbench.getState().notify(
+          'error',
+          res.error || (isEn ? 'Failed to save workspace view.' : '保存工作区视图失败。'),
+        );
+      }
+    } finally {
+      setArtifactBusyAction(null);
+    }
+  }, [
+    generativeArtifactRef,
+    canSaveArtifactView,
+    effectiveSaveWorkspaceId,
+    onSaveToWorkspaceViews,
+    card,
+    activeStageStore,
+    effectiveArtifactViewId,
+    effectiveArtifactRevision,
+    effectiveArtifactInspection?.hash,
+    isEn,
+  ]);
   const isolated = isIsolatedPanelCard(card);
   const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
@@ -277,17 +420,46 @@ export function ReportFocusedView({
             {isEn ? '← Back to overview grid' : '← 返回总览网格'}
           </button>
           <span className="wb-report-stage-chip">{badgeLabel}</span>
-          {card.viewId ? (
+          {generativeArtifactRef ? (
+            <>
+              <span
+                className="wb-gen-artifact-rev-pill wb-tabular"
+                data-artifact-rev-pill={effectiveArtifactRevision}
+                data-report-view-id={effectiveArtifactViewId}
+              >
+                {isEn
+                  ? `v${effectiveArtifactRevision} · ${effectiveArtifactViewId}`
+                  : `修订 v${effectiveArtifactRevision} · ${effectiveArtifactViewId}`}
+              </span>
+              {isArtifactSessionSandbox ? (
+                <span className="wb-gen-artifact-sandbox-pill">
+                  {isEn ? 'Session Sandbox' : '会话临时沙箱'}
+                </span>
+              ) : null}
+              {primaryArtifactHygieneWarning ? (
+                <span
+                  className="wb-gen-artifact-hygiene-pill"
+                  role="status"
+                  data-artifact-hygiene-warning={primaryArtifactHygieneWarning.code}
+                  title={primaryArtifactHygieneWarning.message}
+                >
+                  {primaryArtifactHygieneWarning.code === 'duplicate_host_chrome'
+                    ? (isEn ? 'Hygiene: inner bar detected' : '规范提示：检测到内层重复操作栏')
+                    : (isEn ? 'Hygiene: external URL blocked by CSP' : '规范提示：外链已被离线 CSP 阻断')}
+                </span>
+              ) : null}
+            </>
+          ) : card.viewId ? (
             <span
               className="wb-report-stage-chip wb-report-view-version-pill"
               data-report-view-id={card.viewId}
               data-report-view-version={
-                viewVersionMeta
-                  ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}`
+                effectiveViewVersionMeta
+                  ? `${effectiveViewVersionMeta.versionNumber}/${effectiveViewVersionMeta.totalVersions}`
                   : '1/1'
               }
             >
-              {`v${viewVersionMeta ? `${viewVersionMeta.versionNumber}/${viewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
+              {`v${effectiveViewVersionMeta ? `${effectiveViewVersionMeta.versionNumber}/${effectiveViewVersionMeta.totalVersions}` : '1/1'} · ${card.viewId}`}
             </span>
           ) : null}
           {effectiveExcludeMissing !== undefined && (card.subscribesTo || typeof card.excludeSemanticMissing === 'boolean') ? (
@@ -321,46 +493,100 @@ export function ReportFocusedView({
             ) : null}
           </div>
           <div className="wb-report-focused-actions">
-            {!presentationMode && card.viewId && viewVersionMeta && (viewVersionMeta.totalVersions > 1 || viewVersionMeta.canUndo || viewVersionMeta.canRedo) ? (
+            {generativeArtifactRef ? (
               <>
+                {!presentationMode ? (
+                  <>
+                    <button
+                      type="button"
+                      className={`wb-toolbar-btn${effectiveViewVersionMeta?.isSaved ? ' is-pressed' : ''}`}
+                      data-report-save-view={effectiveArtifactViewId}
+                      data-artifact-save-view={generativeArtifactRef.artifactId}
+                      disabled={!canSaveArtifactView}
+                      title={
+                        isArtifactSessionSandbox
+                          ? (isEn ? 'Bind a workspace to persist preset views to .phytory/views/' : '绑定本地工作区后可保存至 .phytory/views/')
+                          : (isEn ? 'Save to workspace .phytory/views/' : '保存为工作区预设视图（.phytory/views/）')
+                      }
+                      onClick={() => { void handleArtifactSaveView(); }}
+                    >
+                      {isSavingArtifactView
+                        ? (isEn ? 'Saving…' : '保存中…')
+                        : effectiveViewVersionMeta?.isSaved
+                          ? (isEn ? 'Saved View' : '已保存视图')
+                          : effectiveViewVersionMeta?.hasSavedBefore
+                            ? (isEn ? 'Update Workspace View' : '更新工作区视图')
+                            : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
+                    </button>
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn"
+                      data-artifact-rollback={generativeArtifactRef.artifactId}
+                      disabled={!canRollbackArtifact}
+                      onClick={() => { void handleArtifactRollback(); }}
+                    >
+                      {artifactBusyAction === 'rollback'
+                        ? (isEn ? 'Rolling back…' : '回退中…')
+                        : (isEn ? 'Rollback' : '版本回退')}
+                    </button>
+                  </>
+                ) : null}
                 <button
                   type="button"
-                  className="wb-toolbar-btn"
-                  data-report-view-undo={card.viewId}
-                  disabled={!viewVersionMeta.canUndo || !onUndoViewRevision}
-                  onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
+                  className={`wb-toolbar-btn${showArtifactSource ? ' is-pressed' : ''}`}
+                  data-artifact-view-source={generativeArtifactRef.artifactId}
+                  aria-pressed={showArtifactSource}
+                  onClick={() => setShowArtifactSource((prev) => !prev)}
                 >
-                  {isEn ? 'Undo' : '回退上一版'}
+                  {showArtifactSource
+                    ? (isEn ? 'Hide Source' : '收起源码')
+                    : (isEn ? 'View Source' : '查看源码')}
                 </button>
-                {viewVersionMeta.canRedo && onRedoViewRevision ? (
+              </>
+            ) : (
+              <>
+                {!presentationMode && card.viewId && effectiveViewVersionMeta && (effectiveViewVersionMeta.totalVersions > 1 || effectiveViewVersionMeta.canUndo || effectiveViewVersionMeta.canRedo) ? (
+                  <>
+                    <button
+                      type="button"
+                      className="wb-toolbar-btn"
+                      data-report-view-undo={card.viewId}
+                      disabled={!effectiveViewVersionMeta.canUndo || !onUndoViewRevision}
+                      onClick={() => card.viewId && onUndoViewRevision?.(card.viewId)}
+                    >
+                      {isEn ? 'Undo' : '回退上一版'}
+                    </button>
+                    {effectiveViewVersionMeta.canRedo && onRedoViewRevision ? (
+                      <button
+                        type="button"
+                        className="wb-toolbar-btn"
+                        data-report-view-redo={card.viewId}
+                        onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
+                      >
+                        {isEn ? 'Redo' : '下一版'}
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+                {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
                   <button
                     type="button"
-                    className="wb-toolbar-btn"
-                    data-report-view-redo={card.viewId}
-                    onClick={() => card.viewId && onRedoViewRevision(card.viewId)}
+                    className={`wb-toolbar-btn${effectiveViewVersionMeta?.isSaved ? ' is-pressed' : ''}`}
+                    data-report-save-view={card.viewId ?? card.id}
+                    disabled={!workspaceId || effectiveViewVersionMeta?.saving === true}
+                    onClick={() => onSaveToWorkspaceViews(card)}
                   >
-                    {isEn ? 'Redo' : '下一版'}
+                    {effectiveViewVersionMeta?.saving
+                      ? (isEn ? 'Saving…' : '保存中…')
+                      : effectiveViewVersionMeta?.isSaved
+                        ? (isEn ? 'Saved View' : '已保存视图')
+                        : effectiveViewVersionMeta?.hasSavedBefore
+                          ? (isEn ? 'Update Workspace View' : '更新工作区视图')
+                          : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
                   </button>
                 ) : null}
               </>
-            ) : null}
-            {!presentationMode && isSavableGenerativeViewCard(card) && onSaveToWorkspaceViews ? (
-              <button
-                type="button"
-                className={`wb-toolbar-btn${viewVersionMeta?.isSaved ? ' is-pressed' : ''}`}
-                data-report-save-view={card.viewId ?? card.id}
-                disabled={!workspaceId || viewVersionMeta?.saving === true}
-                onClick={() => onSaveToWorkspaceViews(card)}
-              >
-                {viewVersionMeta?.saving
-                  ? (isEn ? 'Saving…' : '保存中…')
-                  : viewVersionMeta?.isSaved
-                    ? (isEn ? 'Saved View' : '已保存视图')
-                    : viewVersionMeta?.hasSavedBefore
-                      ? (isEn ? 'Update Workspace View' : '更新工作区视图')
-                      : (isEn ? 'Save to Workspace Views' : '保存为工作区视图')}
-              </button>
-            ) : null}
+            )}
             <button
               type="button"
               className={`wb-toolbar-btn${pinned ? ' is-pressed' : ''}`}
@@ -643,10 +869,14 @@ export function ReportFocusedView({
             subtitle={card.subtitle}
             description={card.description}
             entry={generativeArtifactRef.entry}
-            revision={generativeArtifactRef.revision ?? null}
+            revision={effectiveArtifactRevision}
             panelId={card.id}
             locale={locale}
-            chromeMode="embedded-controls"
+            chromeMode="headless"
+            stageStore={activeStageStore}
+            showSource={showArtifactSource}
+            onToggleSource={() => setShowArtifactSource((prev) => !prev)}
+            onInspectionChange={setArtifactInspection}
             compact={false}
             presentationMode={presentationMode}
             pinned={pinned}

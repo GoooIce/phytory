@@ -25,7 +25,7 @@ import {
 import { createSessionStageStore, useSessionStageStore } from './session-stage-store.ts';
 import type { SessionTurn } from './session-turns.ts';
 import {
-  createMemoryWorkspaceReportsTransport,
+  createHttpWorkspaceReportsTransport,
   type WorkspaceReportQueryRequest,
 } from './workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
@@ -518,47 +518,55 @@ test('Slice 2: replayNodeViewInSessionMode restores all 3 states (exact, index_c
 
   const queryCalls: Array<{ reportId: string; body: WorkspaceReportQueryRequest }> = [];
   const stageStore = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchList: (workspaceId) => {
-        if (workspaceId === 'ws-unloaded') {
-          return {
-            workspaceId: 'ws-unloaded',
-            cards: [sampleLinkedReportCard({ analysisIndexFingerprint: 'idx-fp-v2-remote' })],
-            presets: { domainPackCount: 0, workspaceLocalCount: 1 },
-            stageViews: [stageViewDef],
-            defaultStageViewId: 'cohort-overview',
-            sharedFilters: sharedFilterDefs,
-            excludeSemanticMissingDefault: true,
-            analysisIndexFingerprint: 'idx-fp-v2-remote',
-          };
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async (input, init) => {
+        const parsed = new URL(String(input), 'http://127.0.0.1:3080');
+        if (parsed.pathname.endsWith('/list')) {
+          const workspaceId = parsed.searchParams.get('workspaceId');
+          const body = workspaceId === 'ws-unloaded'
+            ? {
+                ok: true,
+                workspaceId: 'ws-unloaded',
+                cards: [sampleLinkedReportCard({ analysisIndexFingerprint: 'idx-fp-v2-remote' })],
+                presets: { workspaceLocalCount: 1 },
+                stageViews: [stageViewDef],
+                defaultStageViewId: 'cohort-overview',
+                sharedFilters: sharedFilterDefs,
+                excludeSemanticMissingDefault: true,
+                analysisIndexFingerprint: 'idx-fp-v2-remote',
+              }
+            : {
+                ok: true,
+                workspaceId: 'ws-cohort-alpha',
+                cards: [
+                  sampleLinkedReportCard({
+                    analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
+                    subscribesTo: { sharedFilters: ['site', 'age_band'], focusEntity: true, respectsSemanticMissing: true },
+                  }),
+                ],
+                presets: { workspaceLocalCount: 1 },
+                stageViews: [stageViewDef],
+                defaultStageViewId: 'cohort-overview',
+                sharedFilters: sharedFilterDefs,
+                excludeSemanticMissingDefault: true,
+                analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
+              };
+          return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
         }
-        return {
-          workspaceId: 'ws-cohort-alpha',
-          cards: [
-            sampleLinkedReportCard({
-              analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
-              subscribesTo: { sharedFilters: ['site', 'age_band'], focusEntity: true, respectsSemanticMissing: true },
-            }),
-          ],
-          presets: { domainPackCount: 0, workspaceLocalCount: 1 },
-          stageViews: [stageViewDef],
-          defaultStageViewId: 'cohort-overview',
-          sharedFilters: sharedFilterDefs,
-          excludeSemanticMissingDefault: true,
-          analysisIndexFingerprint: 'idx-fp-v2-e5f6g7h8',
-        };
-      },
-      fetchQuery: (request) => {
+        const request = JSON.parse(String(init?.body ?? '{}')) as WorkspaceReportQueryRequest;
         queryCalls.push({ reportId: request.reportId, body: request });
-        return {
-          ok: true,
-          fingerprint: 'file-fp-v2',
-          analysisIndexFingerprint: request.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8',
-          card: sampleLinkedReportCard({
-            analysisIndexFingerprint: String(request.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8'),
-            activeFilters: (request.filters as Record<string, unknown>) ?? { visit_window: 'baseline' },
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            fingerprint: 'file-fp-v2',
+            analysisIndexFingerprint: request.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8',
+            card: sampleLinkedReportCard({
+              analysisIndexFingerprint: String(request.analysisIndexFingerprint ?? 'idx-fp-v2-e5f6g7h8'),
+              activeFilters: (request.filters as Record<string, unknown>) ?? { visit_window: 'baseline' },
+            }),
           }),
-        };
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
       },
     }),
   );
@@ -875,42 +883,51 @@ test('Finding 8: probeWorkspaceStageIndex refreshes live fingerprint on cold/pos
   };
 
   const stageStore = createSessionStageStore(
-    createMemoryWorkspaceReportsTransport({
-      fetchList: () => {
-        listCalls += 1;
-        return {
-          workspaceId: wsId,
-          cards: [sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp })],
-          presets: { domainPackCount: 0, workspaceLocalCount: 1 },
-          stageViews: includeStageView ? [stageViewDef] : [],
-          defaultStageViewId: includeStageView ? 'cohort-overview' : null,
-          sharedFilters: sharedFilterDefs,
-          excludeSemanticMissingDefault: true,
-          analysisIndexFingerprint: currentServerFp,
-          analysisIndexes: [
-            {
-              id: 'cohort-idx',
-              indexPath: '.phytory/analysis-index/cohort.duckdb',
-              engine: 'duckdb',
-              indexFingerprint: currentServerFp,
-              diskFingerprint: null,
-              effectiveFingerprint: currentServerFp,
-              available: true,
-              stale: false,
-              staleReasons: [],
-              sourceChecks: [],
-            },
-          ],
-        };
-      },
-      fetchQuery: (request) => {
+    createHttpWorkspaceReportsTransport({
+      fetchImpl: async (input, init) => {
+        const parsed = new URL(String(input), 'http://127.0.0.1:3080');
+        if (parsed.pathname.endsWith('/list')) {
+          listCalls += 1;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              workspaceId: wsId,
+              cards: [sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp })],
+              presets: { workspaceLocalCount: 1 },
+              stageViews: includeStageView ? [stageViewDef] : [],
+              defaultStageViewId: includeStageView ? 'cohort-overview' : null,
+              sharedFilters: sharedFilterDefs,
+              excludeSemanticMissingDefault: true,
+              analysisIndexFingerprint: currentServerFp,
+              analysisIndexes: [
+                {
+                  id: 'cohort-idx',
+                  indexPath: '.phytory/analysis-index/cohort.duckdb',
+                  engine: 'duckdb',
+                  indexFingerprint: currentServerFp,
+                  diskFingerprint: null,
+                  effectiveFingerprint: currentServerFp,
+                  available: true,
+                  stale: false,
+                  staleReasons: [],
+                  sourceChecks: [],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        const request = JSON.parse(String(init?.body ?? '{}')) as WorkspaceReportQueryRequest;
         queryCalls.push({ reportId: request.reportId, forceRefresh: request.forceRefresh });
-        return {
-          ok: true,
-          fingerprint: 'file-fp-live',
-          analysisIndexFingerprint: currentServerFp,
-          card: sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp }),
-        };
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            fingerprint: 'file-fp-live',
+            analysisIndexFingerprint: currentServerFp,
+            card: sampleLinkedReportCard({ analysisIndexFingerprint: currentServerFp }),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
       },
     }),
   );

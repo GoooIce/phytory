@@ -1293,8 +1293,7 @@ test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug 
   assert.equal(persistedJson.viewId, 'cohort-overview')
   assert.equal(persistedJson.readOnly, true)
 
-  // Also save a Route B micro-app artifact view into .phytory/views/ via createGenerativeArtifactsService
-  const { createGenerativeArtifactsService } = await import('./generative-artifacts.mjs')
+  // Also save a Route B micro-app artifact view into .phytory/views/ via the unified /save-view route (#257)
   const artifactDir = join(wsDir, '.phytory', 'artifacts', 'flow-field')
   await mkdir(artifactDir, { recursive: true })
   await writeFile(
@@ -1302,20 +1301,69 @@ test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug 
     '<!doctype html><html><head><title>涡量场微应用</title></head><body><canvas id="c"></canvas></body></html>',
     'utf8',
   )
-  const artifactService = createGenerativeArtifactsService(
-    makeCtx({ workspaces: { wsViews: { id: 'wsViews', path: wsDir } } }),
-    { stateDir: join(rootDir, 'state') },
-  )
-  t.after(() => artifactService.dispose())
-  const savedRouteB = await artifactService.saveArtifactView({
+
+  // Guard 1: Reject unconfirmed micro-app view save
+  const unconfirmedRouteB = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
     workspaceId: 'wsViews',
-    artifactId: 'flow-field',
     viewId: 'flow-field-saved',
-    title: '已保存涡量场微应用',
-    description: '三维流场切片交互微应用',
-  })
-  assert.equal(savedRouteB.ok, true)
-  assert.equal(savedRouteB.relativePath, '.phytory/views/flow-field-saved.json')
+    confirmed: false,
+    view: {
+      kind: 'generative_artifact',
+      artifactId: 'flow-field',
+      title: '未确认微应用视图',
+    },
+  }))
+  assert.equal(unconfirmedRouteB.status, 400)
+
+  // Guard 2: Reject all RESERVED_REPORT_SLUGS (stage / analysis-index / variable-dictionary) for micro-app views
+  for (const reservedSlug of ['stage', 'analysis-index', 'variable-dictionary', 'STAGE']) {
+    const reservedRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+      workspaceId: 'wsViews',
+      viewId: reservedSlug,
+      confirmed: true,
+      view: {
+        kind: 'generative_artifact',
+        artifactId: 'flow-field',
+        title: '试图覆盖保留名配置',
+      },
+    }))
+    assert.equal(reservedRes.status, 400, `Expected 400 for reserved slug ${reservedSlug}`)
+  }
+
+  // Guard 3: Reject symlink escape on .phytory/views/<viewId>.json target file
+  const outsideTarget = join(rootDir, 'outside-hijack.json')
+  await writeFile(outsideTarget, '{"original":true}\n', 'utf8')
+  const symlinkedViewPath = join(wsDir, '.phytory', 'views', 'symlink-hijack.json')
+  await symlink(outsideTarget, symlinkedViewPath)
+  const symlinkEscapeRes = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: 'symlink-hijack',
+    confirmed: true,
+    view: {
+      kind: 'generative_artifact',
+      artifactId: 'flow-field',
+      title: '试图通过软链越界写盘',
+    },
+  }))
+  assert.equal(symlinkEscapeRes.status, 403)
+  assert.equal(await readFile(outsideTarget, 'utf8'), '{"original":true}\n')
+  await rm(symlinkedViewPath, { force: true })
+
+  // Confirmed micro-app save succeeds via /thoughtdag/api/workbench/reports/save-view
+  const savedRouteB = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: 'flow-field-saved',
+    confirmed: true,
+    view: {
+      kind: 'generative_artifact',
+      artifactId: 'flow-field',
+      title: '已保存涡量场微应用',
+      description: '三维流场切片交互微应用',
+    },
+  }))
+  assert.equal(savedRouteB.status, 201, JSON.stringify(savedRouteB.json))
+  assert.equal(savedRouteB.json.ok, true)
+  assert.equal(savedRouteB.json.relativePath, '.phytory/views/flow-field-saved.json')
 
   // GET /list automatically loads BOTH Route A and Route B .phytory/views/*.json without validation warnings
   const listRes = await callHandler(handler, mockReq('GET', '/thoughtdag/api/workbench/reports/list?workspaceId=wsViews'))
@@ -1345,4 +1393,80 @@ test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug 
     loadedArtifactCard.provenance?.panelUrl,
     '/workspace-assets/wsViews/.phytory/artifacts/flow-field/index.html?rev=1',
   )
+
+  // Parity check: host /list card matches shared protocol buildReportStageCardFromArtifact shape
+  const { buildReportStageCardFromArtifact } = await import('../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs')
+  const expectedFromProtocol = buildReportStageCardFromArtifact({
+    scopeId: 'wsViews',
+    artifactId: 'flow-field',
+    viewId: 'flow-field-saved',
+    title: '已保存涡量场微应用',
+    description: '三维流场切片交互微应用',
+    entry: 'index.html',
+    revision: 1,
+    source: 'workspace_view',
+    fingerprint: loadedArtifactCard.fingerprint,
+    viewPath: '.phytory/views/flow-field-saved.json',
+    savedRevision: savedRouteB.json.view.savedRevision,
+    savedHash: savedRouteB.json.view.savedHash,
+    savedAt: savedRouteB.json.view.savedAt,
+  })
+  assert.deepEqual(loadedArtifactCard, expectedFromProtocol)
+
+  // Guard 4: Saving a micro-app view via /save-view invalidates host report cache for that (workspaceId, viewId)
+  const { DatabaseSync } = await import('node:sqlite')
+  const dbPath = join(wsDir, 'cache-probe.sqlite')
+  const db = new DatabaseSync(dbPath)
+  db.exec('CREATE TABLE metrics (id INTEGER PRIMARY KEY, val INTEGER); INSERT INTO metrics VALUES (1, 42);')
+  db.close()
+
+  await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-preset', {
+    workspaceId: 'wsViews',
+    slug: 'flow-field-cache-test',
+    confirmed: true,
+    preset: {
+      id: 'flow-field-cache-test',
+      title: '缓存校验预设',
+      sourcePath: 'cache-probe.sqlite',
+      sql: 'SELECT id, val FROM metrics',
+      filters: [],
+      maxRows: 10,
+      view: 'table',
+    },
+  }))
+  const q1 = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsViews',
+    reportId: 'flow-field-cache-test',
+    filters: {},
+  }))
+  assert.equal(q1.status, 200)
+  assert.equal(q1.json.cached, false)
+
+  const q2 = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsViews',
+    reportId: 'flow-field-cache-test',
+    filters: {},
+  }))
+  assert.equal(q2.status, 200)
+  assert.equal(q2.json.cached, true)
+
+  const saveInvalidating = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/save-view', {
+    workspaceId: 'wsViews',
+    viewId: 'flow-field-cache-test',
+    confirmed: true,
+    view: {
+      kind: 'generative_artifact',
+      artifactId: 'flow-field',
+      title: '缓存失效校验微应用视图',
+    },
+  }))
+  assert.equal(saveInvalidating.status, 201)
+
+  const q3AfterSaveView = await callHandler(handler, mockReq('POST', '/thoughtdag/api/workbench/reports/query', {
+    workspaceId: 'wsViews',
+    reportId: 'flow-field-cache-test',
+    filters: {},
+  }))
+  assert.equal(q3AfterSaveView.status, 200)
+  assert.equal(q3AfterSaveView.json.cached, false, 'POST /save-view must invalidate host report cache')
 })

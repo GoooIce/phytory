@@ -14,9 +14,16 @@ import type {
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type {
   EvaluatedAnalysisIndex,
+  GenerativeArtifactInspection,
   HydratedStageViewDef,
   VariableDictionarySlice,
   VariableDictionarySummary,
+  WorkspaceGenerativeArtifactInspectRequest,
+  WorkspaceGenerativeArtifactInspectResult,
+  WorkspaceGenerativeArtifactRollbackRequest,
+  WorkspaceGenerativeArtifactRollbackResult,
+  WorkspaceGenerativeArtifactsListRequest,
+  WorkspaceGenerativeArtifactsListResult,
   WorkspaceReportsListResult,
 } from '../workspace-reports-client.ts';
 
@@ -245,6 +252,34 @@ export interface UpsertGenerativeStageViewInput {
   pin?: boolean;
 }
 
+export interface UpsertGenerativeArtifactStageCardInput {
+  scopeId?: string | null;
+  sessionId?: string | null;
+  artifactId: string;
+  viewId?: string | null;
+  title?: string | null;
+  subtitle?: string | null;
+  description?: string | null;
+  badge?: string | null;
+  entry?: string | null;
+  revision?: number | null;
+  eventId?: string;
+  focus?: boolean;
+  pin?: boolean;
+}
+
+export interface SaveStageArtifactOverride {
+  artifactId: string;
+  viewId?: string | null;
+  title?: string | null;
+  subtitle?: string | null;
+  description?: string | null;
+  badge?: string | null;
+  entry?: string | null;
+  revision?: number | null;
+  hash?: string | null;
+}
+
 export interface SaveStageViewResult {
   ok: boolean;
   viewId?: string;
@@ -305,6 +340,9 @@ export interface WorkspaceStageSlice {
 
 export interface SessionStageStoreState {
   byWorkspace: Record<string, WorkspaceStageSlice>;
+  artifactRevisionsByKey: Record<string, number>;
+  artifactInspectionsByKey: Record<string, GenerativeArtifactInspection>;
+  artifactRevisionSeq: number;
   lastCanvasHandoff: {
     kind: 'report' | 'turn';
     workspaceId: string | null;
@@ -451,12 +489,35 @@ export interface SessionStageStoreState {
     workspaceId: string | null,
     input: UpsertGenerativeStageViewInput,
   ) => { applied: boolean; duplicate?: boolean; reportId?: string; viewId?: string; error?: string };
+  upsertGenerativeArtifactCard: (
+    workspaceId: string | null,
+    input: UpsertGenerativeArtifactStageCardInput,
+  ) => {
+    applied: boolean;
+    reportId?: string;
+    viewId?: string;
+    card: ReportStageCard | null;
+    fallbackNotice?: string;
+  };
+  getArtifactRevision: (scopeId: string, artifactId: string) => number | undefined;
+  getArtifactInspection: (scopeId: string, artifactId: string) => GenerativeArtifactInspection | null;
+  bumpArtifactRevision: (scopeId: string, artifactId: string, revision?: number) => number;
+  listGenerativeArtifacts: (
+    request: WorkspaceGenerativeArtifactsListRequest,
+  ) => Promise<WorkspaceGenerativeArtifactsListResult>;
+  inspectGenerativeArtifact: (
+    request: WorkspaceGenerativeArtifactInspectRequest,
+  ) => Promise<WorkspaceGenerativeArtifactInspectResult>;
+  rollbackGenerativeArtifact: (
+    request: WorkspaceGenerativeArtifactRollbackRequest,
+  ) => Promise<WorkspaceGenerativeArtifactRollbackResult>;
   undoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
   redoStageViewRevision: (workspaceId: string | null, viewId: string) => boolean;
   getStageViewVersionMeta: (workspaceId: string | null, viewId: string) => StageViewVersionMeta | null;
   saveStageViewToWorkspace: (
     workspaceId: string | null,
     cardIdOrViewId: string,
+    artifactOverride?: SaveStageArtifactOverride,
   ) => Promise<SaveStageViewResult>;
   ingestSessionLogEvents: (
     workspaceId: string | null,

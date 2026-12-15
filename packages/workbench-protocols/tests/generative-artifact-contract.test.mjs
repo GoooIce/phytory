@@ -520,3 +520,67 @@ test('3-theme token maps and phytory-artifact-bridge.js synchronize CSS variable
   assert.equal(Number.isFinite(proj.x), true);
   assert.equal(Number.isFinite(proj.y), true);
 });
+
+test('buildReportStageCardFromArtifact emits canonical ReportStageCard shape with matching top-level viewId and provenance across session and workspace_view sources', async () => {
+  const { buildReportStageCardFromArtifact } = await import('../src/workspace-report-stage-contract.mjs');
+
+  const liveProjected = buildReportStageCardFromArtifact({
+    workspaceId: 'ws-cfd-01',
+    artifactId: 'flow-field',
+    viewId: 'flow-field-view',
+    title: '二维涡量场微应用',
+    subtitle: '实时剖切流线',
+    description: '读取工作区 CSV 并交互渲染涡核。',
+    entry: 'index.html',
+    revision: 2,
+  });
+  assert.ok(liveProjected);
+  assert.equal(liveProjected.id, 'flow-field-view');
+  assert.equal(liveProjected.viewId, 'flow-field-view');
+  assert.equal(liveProjected.kind, 'artifact');
+  assert.equal(liveProjected.source, 'session_artifact');
+  assert.equal(liveProjected.span, 'full');
+  assert.equal(
+    liveProjected.isolatedPanelUrl,
+    '/workspace-assets/ws-cfd-01/.phytory/artifacts/flow-field/index.html?rev=2',
+  );
+  assert.deepEqual(liveProjected.provenance, {
+    generativeArtifact: true,
+    artifactId: 'flow-field',
+    scopeId: 'ws-cfd-01',
+    viewId: 'flow-field-view',
+    entry: 'index.html',
+    artifactPath: '.phytory/artifacts/flow-field/index.html',
+    revision: 2,
+    panelUrl: '/workspace-assets/ws-cfd-01/.phytory/artifacts/flow-field/index.html?rev=2',
+    entryUrl: '/workspace-assets/ws-cfd-01/.phytory/artifacts/flow-field/index.html?rev=2',
+  });
+
+  const hydratedSaved = buildReportStageCardFromArtifact({
+    scopeId: 'ws-cfd-01',
+    artifactId: 'flow-field',
+    viewId: 'flow-field-view',
+    title: '二维涡量场微应用',
+    subtitle: '实时剖切流线',
+    description: '读取工作区 CSV 并交互渲染涡核。',
+    entry: 'index.html',
+    revision: 2,
+    source: 'workspace_view',
+    viewPath: '.phytory/views/flow-field-view.json',
+    savedRevision: 2,
+    savedHash: 'a1b2c3d4',
+  });
+  assert.ok(hydratedSaved);
+  assert.equal(hydratedSaved.id, liveProjected.id);
+  assert.equal(hydratedSaved.viewId, liveProjected.viewId);
+  assert.equal(hydratedSaved.isolatedPanelUrl, liveProjected.isolatedPanelUrl);
+  assert.equal(hydratedSaved.provenance.artifactId, liveProjected.provenance.artifactId);
+  assert.equal(hydratedSaved.provenance.viewId, liveProjected.provenance.viewId);
+  assert.equal(hydratedSaved.provenance.artifactPath, liveProjected.provenance.artifactPath);
+  assert.equal(hydratedSaved.provenance.panelUrl, liveProjected.provenance.panelUrl);
+  assert.equal(hydratedSaved.provenance.viewPath, '.phytory/views/flow-field-view.json');
+
+  // Rejects reserved non-microapp directories and invalid artifactId
+  assert.equal(buildReportStageCardFromArtifact({ workspaceId: 'ws-1', artifactId: 'deliveries' }), null);
+  assert.equal(buildReportStageCardFromArtifact({ workspaceId: 'ws-1', artifactId: '../escape' }), null);
+});

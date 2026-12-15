@@ -939,7 +939,8 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
 }
 
 export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
-  if (isIsolatedPanelCard(card) || extractGenerativeArtifactRefFromCard(card)) return false;
+  if (extractGenerativeArtifactRefFromCard(card)) return true;
+  if (isIsolatedPanelCard(card)) return false;
   if (card.viewId) return true;
   return Array.isArray(card.blocks) && card.blocks.some((b) => b.kind === 'generative_layout');
 }

@@ -9,14 +9,17 @@
  *   in-flight deduplication live solely inside `createSessionStageStore`.
  */
 import {
+  isSessionArtifactScopeId,
+  resolveArtifactScopeId,
+  type ArtifactHygieneReport,
+} from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
+import {
   WORKSPACE_REPORT_STAGE_SCHEMA_VERSION,
   containsUnsafeHtmlOrScript,
   normalizeReportStageCard,
   normalizeVariableDictionarySlice,
   validateReportFilterDefs,
   validateStageViewDef,
-  validateViewSlug,
-  validateWorkspaceSavedView,
   type AnalysisIndexTableDef,
   type FocusedEntityRef,
   type LocalReportEngine,
@@ -34,6 +37,7 @@ import {
 export type { VariableDictionarySlice };
 
 const REPORTS_API_BASE = '/thoughtdag/api/workbench/reports';
+export const GENERATIVE_ARTIFACTS_HTTP_API_BASE = '/thoughtdag/api/workbench/generative-artifacts';
 export const DEFAULT_REPORTS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export interface WorkspaceReportsPresetCounts {
@@ -209,6 +213,87 @@ export interface WorkspaceReportsListOptions {
   dictLimit?: number;
 }
 
+export interface GenerativeArtifactFileEntry {
+  path: string;
+  size: number;
+  mimeType: string;
+  isText: boolean;
+  content?: string;
+}
+
+export interface GenerativeArtifactRevisionEntry {
+  revision: number;
+  hash: string;
+  createdAt: string;
+  files: Array<{ path: string; size: number }>;
+  restoredFromRevision?: number;
+}
+
+export interface GenerativeArtifactInspection {
+  schemaVersion: 'generative-artifact/1';
+  artifactId: string;
+  viewId: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  entry: string;
+  description?: string;
+  scopeId: string;
+  isSessionSandbox: boolean;
+  entryUrl: string | null;
+  revision: number;
+  hash: string;
+  updatedAt: string;
+  hygiene: ArtifactHygieneReport;
+  revisions: GenerativeArtifactRevisionEntry[];
+  files: GenerativeArtifactFileEntry[];
+}
+
+export interface WorkspaceGenerativeArtifactsListRequest {
+  workspaceId?: string | null;
+  sessionId?: string | null;
+  scopeId?: string | null;
+}
+
+export type WorkspaceGenerativeArtifactsListResult =
+  | {
+      ok: true;
+      status?: number;
+      scopeId: string;
+      isSessionSandbox: boolean;
+      artifacts: GenerativeArtifactInspection[];
+    }
+  | { ok: false; status?: number; error: string };
+
+export interface WorkspaceGenerativeArtifactInspectRequest {
+  workspaceId?: string | null;
+  sessionId?: string | null;
+  scopeId?: string | null;
+  artifactId: string;
+  includeSource?: boolean;
+}
+
+export type WorkspaceGenerativeArtifactInspectResult =
+  | { ok: true; status?: number; artifact: GenerativeArtifactInspection }
+  | { ok: false; status?: number; error: string };
+
+export interface WorkspaceGenerativeArtifactRollbackRequest {
+  workspaceId?: string | null;
+  sessionId?: string | null;
+  scopeId?: string | null;
+  artifactId: string;
+  targetRevision?: number;
+}
+
+export type WorkspaceGenerativeArtifactRollbackResult =
+  | {
+      ok: true;
+      status?: number;
+      restoredFromRevision: number;
+      artifact: GenerativeArtifactInspection;
+    }
+  | { ok: false; status?: number; error: string };
+
 export interface WorkspaceReportsTransport {
   fetchList(
     workspaceId: string | null,
@@ -230,34 +315,24 @@ export interface WorkspaceReportsTransport {
     request: WorkspaceReportSaveViewRequest,
     options?: { signal?: AbortSignal },
   ): Promise<WorkspaceReportSaveViewResult>;
+  listArtifacts?(
+    request: WorkspaceGenerativeArtifactsListRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<WorkspaceGenerativeArtifactsListResult>;
+  inspectArtifact?(
+    request: WorkspaceGenerativeArtifactInspectRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<WorkspaceGenerativeArtifactInspectResult>;
+  rollbackArtifact?(
+    request: WorkspaceGenerativeArtifactRollbackRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<WorkspaceGenerativeArtifactRollbackResult>;
 }
 
 export interface HttpWorkspaceReportsTransportOptions {
   apiBase?: string;
+  artifactsApiBase?: string;
   fetchImpl?: typeof fetch;
-}
-
-export interface MemoryWorkspaceReportsTransportHandlers {
-  fetchList?: (
-    workspaceId: string | null,
-    options: WorkspaceReportsListOptions,
-  ) => Partial<WorkspaceReportsListResult> | Promise<Partial<WorkspaceReportsListResult>>;
-  fetchQuery?: (
-    request: WorkspaceReportQueryRequest,
-    options: { signal?: AbortSignal },
-  ) => Partial<WorkspaceReportQueryResult> | Promise<Partial<WorkspaceReportQueryResult>>;
-  savePreset?: (
-    request: WorkspaceReportSavePresetRequest,
-    options: { signal?: AbortSignal },
-  ) => Partial<WorkspaceReportSavePresetResult> | Promise<Partial<WorkspaceReportSavePresetResult>>;
-  fetchDataSlice?: (
-    request: WorkspaceDataSliceRequest,
-    options: { signal?: AbortSignal },
-  ) => Partial<WorkspaceDataSliceResult> | Promise<Partial<WorkspaceDataSliceResult>>;
-  saveView?: (
-    request: WorkspaceReportSaveViewRequest,
-    options: { signal?: AbortSignal },
-  ) => Partial<WorkspaceReportSaveViewResult> | Promise<Partial<WorkspaceReportSaveViewResult>>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -409,9 +484,15 @@ export function createHttpWorkspaceReportsTransport(
   options: HttpWorkspaceReportsTransportOptions = {},
 ): WorkspaceReportsTransport {
   const apiBase = (options.apiBase ?? REPORTS_API_BASE).replace(/\/+$/, '');
+  const artifactsApiBase = (options.artifactsApiBase ?? GENERATIVE_ARTIFACTS_HTTP_API_BASE).replace(/\/+$/, '');
   const resolveFetch = (): typeof fetch | undefined => (
     options.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined)
   );
+  const canUseHostOrigin = (): boolean => {
+    if (options.fetchImpl) return true;
+    if (typeof window === 'undefined') return false;
+    return Boolean(window.location?.origin && window.location.origin !== 'null');
+  };
 
   return {
     async fetchList(workspaceId, listOptions = {}): Promise<WorkspaceReportsListResult> {
@@ -907,7 +988,7 @@ export function createHttpWorkspaceReportsTransport(
         };
       }
       const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
-      if (!normalizedWsId) {
+      if (!normalizedWsId || isSessionArtifactScopeId(normalizedWsId)) {
         return {
           ok: false,
           status: 400,
@@ -973,214 +1054,164 @@ export function createHttpWorkspaceReportsTransport(
         ...(asRecord(payload.view) ? { view: payload.view as unknown as WorkspaceSavedViewDef } : {}),
       };
     },
-  };
-}
 
-export function createMemoryWorkspaceReportsTransport(
-  handlers: MemoryWorkspaceReportsTransportHandlers = {},
-): WorkspaceReportsTransport {
-  return {
-    async fetchList(workspaceId, listOptions = {}): Promise<WorkspaceReportsListResult> {
-      const partial = handlers.fetchList ? await handlers.fetchList(workspaceId, listOptions) : {};
-      return createEmptyWorkspaceReportsListResult(workspaceId, partial);
+    async listArtifacts(request, reqOptions = {}): Promise<WorkspaceGenerativeArtifactsListResult> {
+      const fetchFn = resolveFetch();
+      if (typeof fetchFn !== 'function' || !canUseHostOrigin()) {
+        return { ok: false, status: 0, error: '当前运行环境不可访问生成式微应用服务' };
+      }
+      const params = new URLSearchParams();
+      if (typeof request.workspaceId === 'string' && request.workspaceId.trim()) {
+        params.set('workspaceId', request.workspaceId.trim());
+      }
+      if (typeof request.sessionId === 'string' && request.sessionId.trim()) {
+        params.set('sessionId', request.sessionId.trim());
+      }
+      if (typeof request.scopeId === 'string' && request.scopeId.trim()) {
+        params.set('scopeId', request.scopeId.trim());
+      }
+      const qs = params.toString();
+      try {
+        const res = await fetchFn(`${artifactsApiBase}/list${qs ? `?${qs}` : ''}`, {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+          ...(reqOptions.signal ? { signal: reqOptions.signal } : {}),
+        });
+        const json = asRecord(await res.json().catch(() => null));
+        if (!res.ok || !json || json.ok !== true || !Array.isArray(json.artifacts)) {
+          return {
+            ok: false,
+            status: res.status,
+            error: (typeof json?.error === 'string' && json.error) || `HTTP ${res.status}`,
+          };
+        }
+        const scopeId = typeof json.scopeId === 'string' && json.scopeId.trim()
+          ? json.scopeId.trim()
+          : resolveArtifactScopeId({
+              workspaceId: request.workspaceId ?? null,
+              sessionId: request.sessionId ?? null,
+            });
+        return {
+          ok: true,
+          status: res.status,
+          scopeId,
+          isSessionSandbox: json.isSessionSandbox === true || isSessionArtifactScopeId(scopeId),
+          artifacts: json.artifacts as GenerativeArtifactInspection[],
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 0,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
     },
 
-    async fetchQuery(request, queryOptions = {}): Promise<WorkspaceReportQueryResult> {
-      if (!handlers.fetchQuery) {
+    async inspectArtifact(request, reqOptions = {}): Promise<WorkspaceGenerativeArtifactInspectResult> {
+      const fetchFn = resolveFetch();
+      if (typeof fetchFn !== 'function' || !canUseHostOrigin()) {
+        return { ok: false, status: 0, error: '当前运行环境不可访问生成式微应用服务' };
+      }
+      const artifactId = typeof request.artifactId === 'string' ? request.artifactId.trim() : '';
+      if (!artifactId) {
+        return { ok: false, status: 400, error: '缺少有效的微应用标识（artifactId）' };
+      }
+      const params = new URLSearchParams();
+      if (typeof request.workspaceId === 'string' && request.workspaceId.trim()) {
+        params.set('workspaceId', request.workspaceId.trim());
+      }
+      if (typeof request.sessionId === 'string' && request.sessionId.trim()) {
+        params.set('sessionId', request.sessionId.trim());
+      }
+      if (typeof request.scopeId === 'string' && request.scopeId.trim()) {
+        params.set('scopeId', request.scopeId.trim());
+      }
+      params.set('artifactId', artifactId);
+      params.set('includeSource', request.includeSource === false ? '0' : '1');
+      try {
+        const res = await fetchFn(`${artifactsApiBase}/inspect?${params.toString()}`, {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+          ...(reqOptions.signal ? { signal: reqOptions.signal } : {}),
+        });
+        const json = asRecord(await res.json().catch(() => null));
+        if (!res.ok || !json || json.ok !== true || !asRecord(json.artifact)) {
+          return {
+            ok: false,
+            status: res.status,
+            error: (typeof json?.error === 'string' && json.error) || `HTTP ${res.status}`,
+          };
+        }
+        return {
+          ok: true,
+          status: res.status,
+          artifact: json.artifact as unknown as GenerativeArtifactInspection,
+        };
+      } catch (err) {
         return {
           ok: false,
-          status: 404,
-          degraded: false,
-          cardStatus: 'error',
-          cached: false,
-          stale: false,
-          fingerprint: null,
-          card: null,
-          warnings: [],
-          error: `No in-memory query handler for "${request.reportId}"`,
+          status: 0,
+          error: err instanceof Error ? err.message : String(err),
         };
       }
-      const partial = await handlers.fetchQuery(request, queryOptions);
-      const card = partial.card ?? null;
-      const ok = partial.ok ?? Boolean(card);
-      return {
-        ok,
-        status: partial.status ?? (ok ? 200 : 500),
-        degraded: partial.degraded ?? false,
-        cardStatus: partial.cardStatus ?? card?.status ?? (ok ? 'ready' : 'error'),
-        cached: partial.cached ?? false,
-        stale: partial.stale ?? false,
-        fingerprint: partial.fingerprint !== undefined ? partial.fingerprint : (card?.fingerprint ?? null),
-        ...(partial.analysisIndexFingerprint !== undefined
-          ? { analysisIndexFingerprint: partial.analysisIndexFingerprint }
-          : card?.analysisIndexFingerprint
-            ? { analysisIndexFingerprint: card.analysisIndexFingerprint }
-            : {}),
-        ...(partial.excludeSemanticMissing !== undefined
-          ? { excludeSemanticMissing: partial.excludeSemanticMissing }
-          : typeof card?.excludeSemanticMissing === 'boolean'
-            ? { excludeSemanticMissing: card.excludeSemanticMissing }
-            : {}),
-        card,
-        ...(partial.table ? { table: partial.table } : card?.table ? { table: card.table } : {}),
-        ...(partial.chart ? { chart: partial.chart } : card?.chart ? { chart: card.chart } : {}),
-        warnings: partial.warnings ?? [],
-        ...(partial.error ? { error: partial.error } : {}),
-      };
     },
 
-    async savePreset(request, saveOptions = {}): Promise<WorkspaceReportSavePresetResult> {
-      if (handlers.savePreset) {
-        const partial = await handlers.savePreset(request, saveOptions);
-        return {
-          ok: partial.ok ?? true,
-          status: partial.status ?? (partial.ok === false ? 400 : 201),
-          ...(partial.slug ? { slug: partial.slug } : {}),
-          ...(partial.relativePath ? { relativePath: partial.relativePath } : {}),
-          ...(partial.preset ? { preset: partial.preset } : {}),
-          ...(partial.error ? { error: partial.error } : {}),
-        };
+    async rollbackArtifact(request, reqOptions = {}): Promise<WorkspaceGenerativeArtifactRollbackResult> {
+      const fetchFn = resolveFetch();
+      if (typeof fetchFn !== 'function' || !canUseHostOrigin()) {
+        return { ok: false, status: 0, error: '当前运行环境不可访问生成式微应用服务' };
       }
-      if (request.confirmed !== true) {
-        return {
-          ok: false,
-          status: 400,
-          error: '保存工作区预设报表需要人工显式确认（confirmed: true）',
-        };
+      const artifactId = typeof request.artifactId === 'string' ? request.artifactId.trim() : '';
+      if (!artifactId) {
+        return { ok: false, status: 400, error: '缺少有效的微应用标识（artifactId）' };
       }
-      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
-      if (!normalizedWsId) {
-        return {
-          ok: false,
-          status: 400,
-          error: '保存预设报表需要已绑定的工作区',
-        };
-      }
-      return {
-        ok: true,
-        status: 201,
-        slug: request.slug,
-        relativePath: `.phytory/reports/${request.slug}.json`,
-      };
-    },
-
-    async fetchDataSlice(request, sliceOptions = {}): Promise<WorkspaceDataSliceResult> {
-      if (!handlers.fetchDataSlice) {
-        return {
-          ok: false,
-          status: 404,
-          fingerprint: null,
-          columns: [],
-          schema: [],
-          rows: [],
-          totalRows: 0,
-          returnedRows: 0,
-          offset: request.offset ?? 0,
-          limit: request.limit ?? 200,
-          truncated: false,
-          warnings: [],
-          error: `No in-memory data-slice handler for "${request.path ?? request.analysisIndexId ?? ''}"`,
-        };
-      }
-      const partial = await handlers.fetchDataSlice(request, sliceOptions);
-      const rows = partial.rows ?? [];
-      const ok = partial.ok ?? true;
-      return {
-        ok,
-        status: partial.status ?? (ok ? 200 : 400),
-        sourceKind: partial.sourceKind ?? (request.analysisIndexId ? 'analysis_index' : 'file'),
-        ...(partial.path ?? request.path ? { path: partial.path ?? request.path } : {}),
-        ...(partial.analysisIndexId ?? request.analysisIndexId
-          ? { analysisIndexId: partial.analysisIndexId ?? request.analysisIndexId }
-          : {}),
-        ...(partial.table ?? request.table ? { table: partial.table ?? request.table } : {}),
-        ...(partial.format ? { format: partial.format } : {}),
-        fingerprint: partial.fingerprint ?? null,
-        columns: partial.columns ?? (rows[0] ? Object.keys(rows[0]) : []),
-        schema: partial.schema ?? [],
-        rows,
-        totalRows: partial.totalRows ?? rows.length,
-        returnedRows: partial.returnedRows ?? rows.length,
-        offset: partial.offset ?? request.offset ?? 0,
-        limit: partial.limit ?? request.limit ?? 200,
-        truncated: partial.truncated ?? false,
-        warnings: partial.warnings ?? [],
-        ...(partial.error ? { error: partial.error } : {}),
-      };
-    },
-
-    async saveView(request, saveOptions = {}): Promise<WorkspaceReportSaveViewResult> {
-      if (request.confirmed !== true) {
-        return {
-          ok: false,
-          status: 400,
-          error: '保存工作区视图需要人工显式确认（confirmed: true）',
-        };
-      }
-      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
-      if (!normalizedWsId) {
-        return {
-          ok: false,
-          status: 400,
-          error: '保存工作区视图需要已绑定的本地工作区',
-        };
-      }
-      const slugCheck = validateViewSlug(request.viewId);
-      if (!slugCheck.ok) {
-        return {
-          ok: false,
-          status: 400,
-          error: slugCheck.error,
-        };
-      }
-      const rawView = asRecord(request.view);
-      if (!rawView) {
-        return {
-          ok: false,
-          status: 400,
-          error: 'view must be a JSON object',
-        };
-      }
-      const viewCheck = validateWorkspaceSavedView({
-        ...rawView,
-        viewId: slugCheck.slug,
-        id: slugCheck.slug,
-        savedAt: rawView.savedAt ?? rawView.updatedAt ?? new Date().toISOString(),
-      });
-      if (!viewCheck.ok) {
-        return {
-          ok: false,
-          status: 400,
-          error: viewCheck.error,
-        };
-      }
-      if (handlers.saveView) {
-        const partial = await handlers.saveView(
-          {
-            ...request,
-            viewId: slugCheck.slug,
-            view: viewCheck.view as unknown as Record<string, unknown>,
+      try {
+        const res = await fetchFn(`${artifactsApiBase}/rollback`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
           },
-          saveOptions,
-        );
+          body: JSON.stringify({
+            ...(typeof request.workspaceId === 'string' && request.workspaceId.trim()
+              ? { workspaceId: request.workspaceId.trim() }
+              : {}),
+            ...(typeof request.sessionId === 'string' && request.sessionId.trim()
+              ? { sessionId: request.sessionId.trim() }
+              : {}),
+            ...(typeof request.scopeId === 'string' && request.scopeId.trim()
+              ? { scopeId: request.scopeId.trim() }
+              : {}),
+            artifactId,
+            ...(request.targetRevision !== undefined ? { targetRevision: request.targetRevision } : {}),
+          }),
+          ...(reqOptions.signal ? { signal: reqOptions.signal } : {}),
+        });
+        const json = asRecord(await res.json().catch(() => null));
+        if (!res.ok || !json || json.ok !== true || !asRecord(json.artifact)) {
+          return {
+            ok: false,
+            status: res.status,
+            error: (typeof json?.error === 'string' && json.error) || `HTTP ${res.status}`,
+          };
+        }
+        const artifact = json.artifact as unknown as GenerativeArtifactInspection;
         return {
-          ok: partial.ok ?? true,
-          status: partial.status ?? (partial.ok === false ? 400 : 201),
-          ...(partial.viewId ? { viewId: partial.viewId } : { viewId: slugCheck.slug }),
-          ...(partial.relativePath
-            ? { relativePath: partial.relativePath }
-            : { relativePath: `.phytory/views/${slugCheck.slug}.json` }),
-          ...(partial.view ? { view: partial.view } : { view: viewCheck.view }),
-          ...(partial.error ? { error: partial.error } : {}),
+          ok: true,
+          status: res.status,
+          restoredFromRevision: Number(json.restoredFromRevision ?? artifact.revision),
+          artifact,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 0,
+          error: err instanceof Error ? err.message : String(err),
         };
       }
-      return {
-        ok: true,
-        status: 201,
-        viewId: slugCheck.slug,
-        relativePath: `.phytory/views/${slugCheck.slug}.json`,
-        view: viewCheck.view,
-      };
     },
   };
 }
