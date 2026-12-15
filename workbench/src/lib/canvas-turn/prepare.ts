@@ -1,5 +1,4 @@
 import type { WorkbenchStoreInstance } from '../../store.ts';
-import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import {
   isCarryableThoughtNode,
   inspectCanvasDraft,
@@ -15,16 +14,12 @@ import {
 } from '../pre-turn-routing.ts';
 import { appendShortCodeLegendToPrompt } from '../inline-citations.ts';
 import { markUsedReferenceEdges } from '../materials/context-summary.ts';
-import {
-  diffReferenceSourceNodePatch,
-  reconcileWorkspaceReferences,
-} from '../materials/reference-lifecycle.ts';
+import { diffReferenceSourceNodePatch } from '../materials/reference-lifecycle.ts';
 import {
   collectWiredReferenceNodeIds,
   inspectReferenceSourcesForSubmission,
   ReferenceSourceGateError,
 } from '../materials/reference-submission-gate.ts';
-import { flushPendingImportedCopiesForProject } from '../materials/workspace-reference.ts';
 import {
   isCompletedThoughtNode,
   isContextEdge,
@@ -34,7 +29,6 @@ import {
   type WorkbenchGraph,
   type WorkbenchNode,
 } from '../model.ts';
-import { flushPendingExcerptsForProject } from '../pending-excerpts.ts';
 import {
   prepareResearchSubmission,
   type ResearchSubmissionAttachment,
@@ -297,110 +291,21 @@ export async function reconcileAndGateReferenceSources(
 ): Promise<ReconciledReferencesSnapshot> {
   const wiredIds = collectWiredReferenceNodeIds(input.nodes, input.sourceNodeIds, input.edges, input.nodeId);
   const prepTargetIds = [...new Set([...input.sourceNodeIds, ...wiredIds])];
-  const prepTargetSet = new Set(prepTargetIds);
   let effectiveNodes = [...input.nodes];
-  const driftedNodeIds = new Set<string>();
+  let driftedNodeIds = new Set<string>();
   let didAsyncPrep = false;
 
   if (input.workspaceId && prepTargetIds.length > 0) {
-    didAsyncPrep = true;
-    const shouldContinue = () => canWriteGraph(deps.store.store.getState(), 'graph-edit').ok;
-    const commitPatch = ({ projectId, nodeId, patch }: { projectId: string; nodeId: string; patch: Partial<WorkbenchNode['data']> }) => {
-      patchTurnNodeLive(deps.store, projectId, nodeId, patch);
-    };
-
-    const flushedExcerpts = await flushPendingExcerptsForProject(
-      input.projectId,
-      input.workspaceId,
-      {
-        nodes: effectiveNodes,
-        host: deps.materials,
-        shouldContinue,
-        commitPatch,
-      },
-    );
-    if (flushedExcerpts.size > 0) {
-      effectiveNodes = effectiveNodes.map(node => {
-        const relativePath = flushedExcerpts.get(node.id);
-        if (!relativePath || !node.data.researchExcerpt || typeof node.data.researchExcerpt !== 'object') return node;
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            researchExcerpt: {
-              ...(node.data.researchExcerpt as Record<string, unknown>),
-              persistedPath: relativePath,
-              workspaceId: input.workspaceId,
-              persistenceStatus: 'persisted',
-            },
-          },
-        };
-      });
-    }
-
-    const wiredNodes = effectiveNodes.filter(node => prepTargetSet.has(node.id));
-    const flushedPatches = new Map<string, Partial<WorkbenchNode['data']>>();
-    const flushedImports = await flushPendingImportedCopiesForProject(
-      input.projectId,
-      input.workspaceId,
-      {
-        nodes: wiredNodes,
-        host: deps.materials,
-        shouldContinue,
-        onNodeUpdated: (updatedId, patch) => {
-          flushedPatches.set(updatedId, patch);
-        },
-        commitPatch,
-      },
-    ).catch(() => new Map<string, string>());
-    if (flushedImports.size > 0) {
-      effectiveNodes = effectiveNodes.map(node => {
-        const relativePath = flushedImports.get(node.id);
-        if (!relativePath) return node;
-        const fullPatch = flushedPatches.get(node.id);
-        return {
-          ...node,
-          data: {
-            ...node.data,
-            sourceOrigin: 'imported-copy',
-            workspacePath: relativePath,
-            workspacePathStatus: 'matched',
-            workspacePathCandidates: [relativePath],
-            ...(fullPatch ?? {}),
-          },
-        };
-      });
-    }
-
-    const reconciled = await reconcileWorkspaceReferences({
-      nodes: effectiveNodes,
+    const flushed = await deps.store.coordinator.flushAndReconcileReferences({
+      projectId: input.projectId,
       workspaceId: input.workspaceId,
+      nodes: effectiveNodes,
       targetNodeIds: prepTargetIds,
-      includeHash: true,
-      refreshFolders: false,
       host: deps.materials,
     });
-    if (reconciled.ok) {
-      effectiveNodes = reconciled.updatedNodes;
-      for (const driftedId of reconciled.driftedNodeIds) {
-        driftedNodeIds.add(driftedId);
-      }
-    }
-  }
-
-  if (didAsyncPrep) {
-    const workingByIdPreGate = new Map(input.nodes.map(item => [item.id, item]));
-    const activeAfterPrep = deps.store.store.getState();
-    if (activeAfterPrep.source === 'project' && activeAfterPrep.projectId === input.projectId) {
-      for (const updated of effectiveNodes) {
-        const orig = workingByIdPreGate.get(updated.id);
-        if (!orig) continue;
-        const patch = diffReferenceSourceNodePatch(orig, updated);
-        if (Object.keys(patch).length > 0) {
-          patchTurnNodeLive(deps.store, input.projectId, updated.id, patch);
-        }
-      }
-    }
+    effectiveNodes = flushed.effectiveNodes;
+    driftedNodeIds = flushed.driftedNodeIds;
+    didAsyncPrep = flushed.didAsyncPrep;
   }
 
   // Fail-closed Reference Source gate (ADR-0011) BEFORE any host createSession / dispatching claim
@@ -620,13 +525,8 @@ export async function prepareThoughtTurnInternal(
       workspaceId,
       protocol,
       {
-        projectId: input.projectId,
         includeConvention,
         host: deps.materials,
-        edges: effectiveEdges,
-        requestId: input.nodeId,
-        skipFlushAndReconcile: true,
-        skipGate: true,
         driftedNodeIds,
         readConvention: readWorkspaceConvention,
       },

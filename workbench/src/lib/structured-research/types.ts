@@ -6,7 +6,7 @@ import type { EvidenceRecord } from '../evidence/types.ts';
 import type { ExecutionIntent } from '../execution-context.ts';
 import type { ForestProjection } from '../figures/types.ts';
 import type { MaterialsHost } from '../materials/host.ts';
-import type { WorkbenchEdge, WorkbenchNode } from '../model.ts';
+import type { WorkbenchNode } from '../model.ts';
 import type { ResearchMaterialSnapshot } from '../research-material-snapshot.ts';
 import type { ParsedSession, SessionObservedApproval, SessionTurn } from '../session-turns.ts';
 import type { WorkbenchState } from '../../store.ts';
@@ -85,13 +85,8 @@ export interface ResearchSubmissionSnapshot {
 export type ResearchSubmissionAttachment = never;
 
 export interface PrepareResearchSubmissionOptions {
-  projectId?: string;
   includeConvention?: boolean;
   host?: MaterialsHost;
-  edges?: readonly WorkbenchEdge[];
-  requestId?: string;
-  skipFlushAndReconcile?: boolean;
-  skipGate?: boolean;
   driftedNodeIds?: ReadonlySet<string>;
   readConvention?: (workspaceId: string) => Promise<WorkspaceConvention | null>;
 }

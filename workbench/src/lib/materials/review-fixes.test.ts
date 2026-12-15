@@ -6,8 +6,9 @@ import type { UseStore } from 'idb-keyval';
 import { useWorkbench } from '../../store.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph } from '../model.ts';
+import { reconcileAndGateReferenceSources } from '../canvas-turn/index.ts';
 import { prepareResearchSubmission } from '../structured-research/index.ts';
-import { installFakeIndexedDB } from '../test-adapters.ts';
+import { createTestCanvasTurnEnv, installFakeIndexedDB } from '../test-adapters.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { createInMemoryMaterialsHost } from './host.ts';
 import { buildTestZip } from './ooxml-test-zip.ts';
@@ -471,17 +472,32 @@ test('Finding 6: mountWorkspaceReferences, flushPendingImportedCopiesForProject,
   // Mutate docs/report.docx on disk to V2 so fileVersion drifts right before submission!
   host.seedFile('ws-6', 'docs/report.docx', docxV2);
 
+  const prepEnv = createTestCanvasTurnEnv({
+    graph: { projectId: 'p-rf-6', nodes: bareNodes.nodes, edges: bareNodes.edges, phytoryWorkspaceId: 'ws-6' },
+  });
+  const reconciled = await reconcileAndGateReferenceSources(
+    {
+      projectId: 'p-rf-6',
+      nodeId: 'req-rf-6',
+      sourceNodeIds: ['n-bare-docx', 'n-bare-csv'],
+      nodes: bareNodes.nodes,
+      edges: bareNodes.edges,
+      workspaceId: 'ws-6',
+    },
+    { store: prepEnv.store, materials: host },
+  );
   const prepared = await prepareResearchSubmission(
     '请对比报告与表格',
-    bareNodes.nodes,
+    reconciled.effectiveNodes,
     ['n-bare-docx', 'n-bare-csv'],
     'ws-6',
     undefined,
     {
-      projectId: 'p-rf-6',
       host,
+      driftedNodeIds: reconciled.driftedNodeIds,
     },
   );
+  prepEnv.dispose();
 
   // Prompt contains freshly rebuilt V2 companion cache + freshly hydrated CSV headers
   assert.match(prepared.text, new RegExp(`\\.phytory/runtime/source-cache/${shaDocxV2}\\.md`));

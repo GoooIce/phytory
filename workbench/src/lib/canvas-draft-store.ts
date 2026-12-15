@@ -1,81 +1,36 @@
-import { defaultWorkbench, useWorkbench, type WorkbenchStoreInstance } from '../store.ts';
-import { canWriteGraph } from './canvas-graph-transaction.ts';
-import { isCompletedThoughtNode, isContentKind, type ContextPassMode, type RejectedExplorationState } from './model.ts';
-import type { ResearchRevision } from './structured-research/index.ts';
 import {
-  applyCanvasDraftCommand,
-  draftWireRejectionReason,
+  commitCanvasDraftCommand,
+  defaultWorkbench,
+  type CommitCanvasDraftCommandOptions,
+  type WorkbenchStoreInstance,
+} from '../store.ts';
+import { formatOrdinaryDeleteToastText } from './canvas-delete-protection.ts';
+import {
   hasAncestorContext,
   isBranchReferenceEdge,
   isInlineThoughtDraft,
   laterBranchAnswers,
+  notifyDraftPassModeChanged,
   submitsBranchKey,
   wireReferenceToFollowUpInGraph,
-  type CanvasDraftCommand,
   type CanvasQuestionDraft,
-  type DraftTransitionResult,
 } from './canvas-drafts.ts';
-import { formatOrdinaryDeleteToastText } from './canvas-delete-protection.ts';
-import { clearSessionCarryBlock } from './canvas-turn/index.ts';
-import { connectionProblem } from './graph.ts';
+import { canWriteGraph } from './canvas-graph-transaction.ts';
 import { datasetVersion } from './host-bridge.ts';
+import { isCompletedThoughtNode, type ContextPassMode } from './model.ts';
+import type { ResearchRevision } from './structured-research/index.ts';
 
 export {
+  commitCanvasDraftCommand,
   hasAncestorContext,
   isBranchReferenceEdge,
   isCompletedThoughtNode,
   isInlineThoughtDraft,
   laterBranchAnswers,
   submitsBranchKey,
+  wireReferenceToFollowUpInGraph,
+  type CommitCanvasDraftCommandOptions,
 };
-
-export function commitCanvasDraftCommand(
-  command: CanvasDraftCommand,
-  options: {
-    recordHistory?: boolean;
-    focusDraftInput?: boolean;
-    selectDraft?: boolean;
-    now?: string;
-    store?: WorkbenchStoreInstance;
-  } = {},
-): DraftTransitionResult {
-  const wb = options.store ?? defaultWorkbench;
-  const state = wb.store.getState();
-  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok || !state.projectId) {
-    throw new Error('请先打开或新建一个可保存的画布。');
-  }
-  const result = applyCanvasDraftCommand(
-    { projectId: state.projectId, nodes: state.nodes, edges: state.edges },
-    command,
-    {
-      now: options.now,
-      defaultLimits: state.executionBudget,
-      placeNodes: wb.placeCanvasNodes,
-    },
-  );
-  if (result.noOp) return result;
-  const selectId = (options.selectDraft ?? true) ? result.draftId : undefined;
-  const tx = wb.store.getState().transactGraph(
-    'graph-edit',
-    { projectId: state.projectId, requireProject: true },
-    () => ({
-      nodes: [...result.graph.nodes],
-      edges: [...result.graph.edges],
-      recordHistory: options.recordHistory !== false,
-      markDirty: true,
-      bumpRevision: true,
-      ...(selectId ? { selectedId: selectId, selectedIds: [selectId], selectedEdgeId: null } : {}),
-      ...(result.selectedEdgeId !== undefined && !selectId ? { selectedEdgeId: result.selectedEdgeId } : {}),
-    }),
-  );
-  if (!tx.ok) {
-    throw new Error('请先打开或新建一个可保存的画布。');
-  }
-  if (result.draftId && (options.focusDraftInput ?? result.focusDraftInput)) {
-    wb.store.getState().focusNode(result.draftId, { draftInput: true });
-  }
-  return result;
-}
 
 /** Save through the existing store/persistence owner. This never allocates a
  * host session. The caller has already shown contextText and reconciled changes. */
@@ -116,10 +71,12 @@ export async function launchInlineThoughtOnCanvas(options: {
   initialText?: string;
   onCreatedDraft?: (draftId: string) => void;
   onFallback?: (position?: { x: number; y: number }) => void;
+  store?: WorkbenchStoreInstance;
 } = {}): Promise<string | null> {
   const { position, initialText, onCreatedDraft, onFallback } = options;
+  const wb = options.store ?? defaultWorkbench;
   const hasInitialText = typeof initialText === 'string' && initialText.length > 0;
-  const state = useWorkbench.getState();
+  const state = wb.store.getState();
   if (state.source !== 'project' || !state.projectId) {
     const createdId = await state.createCanvas(
       undefined,
@@ -131,6 +88,7 @@ export async function launchInlineThoughtOnCanvas(options: {
     const draftId = openThoughtDraft({
       ...(position ? { position } : {}),
       ...(initialText !== undefined ? { initialText } : {}),
+      store: wb,
     });
     onCreatedDraft?.(draftId);
     return draftId;
@@ -179,9 +137,11 @@ export function openPanelRevisionDraft(
     researchRevision?: ResearchRevision;
     initialGoal?: string;
     limits?: { maxCalls: number; deadlineMs: number };
+    store?: WorkbenchStoreInstance;
   } = {},
 ): string {
-  const state = useWorkbench.getState();
+  const wb = options.store ?? defaultWorkbench;
+  const state = wb.store.getState();
   if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
     throw new Error('请先打开或新建一个可编辑的画布');
   }
@@ -193,7 +153,7 @@ export function openPanelRevisionDraft(
       initialGoal: options.initialGoal,
       limits: options.limits,
     },
-    { focusDraftInput: true, selectDraft: true },
+    { focusDraftInput: true, selectDraft: true, store: wb },
   );
   return res.draftId!;
 }
@@ -201,9 +161,10 @@ export function openPanelRevisionDraft(
 /** Start an inline fan-in draft card directly on canvas from >= 2 selected nodes with upstream edges pre-wired. */
 export function openFanInDraft(
   sourceIds: string[],
-  options: { position?: { x: number; y: number }; initialGoal?: string } = {},
+  options: { position?: { x: number; y: number }; initialGoal?: string; store?: WorkbenchStoreInstance } = {},
 ): string {
-  const state = useWorkbench.getState();
+  const wb = options.store ?? defaultWorkbench;
+  const state = wb.store.getState();
   if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
     throw new Error('请先打开或新建一个可编辑的画布');
   }
@@ -214,21 +175,25 @@ export function openFanInDraft(
       position: options.position,
       initialGoal: options.initialGoal,
     },
-    { focusDraftInput: true, selectDraft: true },
+    { focusDraftInput: true, selectDraft: true, store: wb },
   );
   return res.draftId!;
 }
 
 /** G3: Refresh upstream context snapshots & compiled prompt text in place on an
  * unsent draft while preserving the user's handwritten question verbatim. */
-export function syncCanvasDraftContext(nodeId: string): CanvasQuestionDraft | null {
-  const state = useWorkbench.getState();
+export function syncCanvasDraftContext(
+  nodeId: string,
+  options?: { store?: WorkbenchStoreInstance },
+): CanvasQuestionDraft | null {
+  const wb = options?.store ?? defaultWorkbench;
+  const state = wb.store.getState();
   if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     return null;
   }
   const res = commitCanvasDraftCommand(
     { type: 'sync-context', nodeId },
-    { recordHistory: false, selectDraft: false, focusDraftInput: false },
+    { recordHistory: false, selectDraft: false, focusDraftInput: false, store: wb },
   );
   if (res.noOp || !res.draftId) return null;
   return res.graph.nodes.find(item => item.id === nodeId)?.data.questionDraft ?? null;
@@ -300,47 +265,29 @@ export async function fetchAndApplyDraftDatasetVersion(
   return { ok: true, datasetVersion: liveVersion, draft: updated };
 }
 
-function replaceDraftSourcesInStore(nodeId: string, sourceIds: string[]): void {
-  const res = commitCanvasDraftCommand(
-    {
-      type: 'reconcile-sources',
-      nodeId,
-      sourceNodeIds: sourceIds,
-      allowRemovePinnedParent: false,
-    },
-    { recordHistory: true, selectDraft: true },
-  );
-  if (res.focusDraftInput) {
-    useWorkbench.getState().focusNode(nodeId, { draftInput: true });
-  }
-}
-
-/** Drop a wire onto an answered card's compact follow-up bar: deduplicate ancestor context or attach to follow-up draft. */
+/** Drop a wire onto an answered card's compact follow-up bar: deduplicate ancestor context or attach to follow-up draft in a single undoable transaction. */
 export function wireReferenceToFollowUp(
   targetCardId: string,
   sourceId: string,
+  options?: { store?: WorkbenchStoreInstance },
 ): { status: 'duplicate' | 'attached'; draftId?: string } {
-  const state = useWorkbench.getState();
-  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
+  const wb = options?.store ?? defaultWorkbench;
+  const state = wb.store.getState();
+  if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
     throw new Error('请先打开或新建一个可保存的画布。');
   }
-  const existing = state.nodes.find(node =>
-    !node.data.archived
-    && !node.data.canvasExecution
-    && !node.data.researchDelivery
-    && node.data.questionDraft?.branchParentNodeId === targetCardId,
+  const res = commitCanvasDraftCommand(
+    { type: 'wire-follow-up', targetCardId, sourceId },
+    { recordHistory: true, selectDraft: true, store: wb },
   );
-  const existingIsOutputCitation = existing?.data.questionDraft?.contextPassMode === 'output-citation';
-  if (!existingIsOutputCitation && hasAncestorContext(sourceId, targetCardId, state.nodes, state.edges)) {
+  if (res.wireStatus === 'duplicate') {
     return { status: 'duplicate' };
   }
-  const draftId = existing ? existing.id : openBranchDraft(targetCardId);
-  addBranchReference(draftId, sourceId);
-  return { status: 'attached', draftId };
+  return {
+    status: 'attached',
+    ...(res.draftId ? { draftId: res.draftId } : {}),
+  };
 }
-
-/** Pure graph preview/wire helper re-exported for callers. */
-export { wireReferenceToFollowUpInGraph };
 
 /** Toggle an unsent draft between Session Carry (`session-carry`) and Output Citation (`output-citation`), syncing its incoming edges losslessly. */
 export function setDraftContextPassMode(
@@ -358,80 +305,80 @@ export function setDraftContextPassMode(
     { recordHistory: true, selectDraft: false, focusDraftInput: false, store: wb },
   );
   if (!res.noOp) {
-    clearSessionCarryBlock(nodeId, state.projectId ?? undefined);
+    notifyDraftPassModeChanged(state.projectId ?? undefined, nodeId);
   }
 }
 
-export function addBranchReference(nodeId: string, sourceId: string): void {
-  const state = useWorkbench.getState();
+export function addBranchReference(
+  nodeId: string,
+  sourceId: string,
+  options?: { store?: WorkbenchStoreInstance },
+): void {
+  const wb = options?.store ?? defaultWorkbench;
+  const state = wb.store.getState();
   const node = state.nodes.find(item => item.id === nodeId);
-  const draft = node?.data.questionDraft;
-  if (!draft || !node) throw new Error('草稿已不存在');
-  if (node.data.archived || node.data.canvasExecution || node.data.researchDelivery
-    || !canWriteGraph(state, 'graph-edit').ok) {
+  if (!node?.data.questionDraft) throw new Error('草稿已不存在');
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
-  const wireRejection = draftWireRejectionReason(draft);
-  if (wireRejection) throw new Error(wireRejection);
-  let source = state.nodes.find(item => item.id === sourceId);
-  if (source?.data.canvasExecution && !source.data.canvasAnswer && !isContentKind(source.data.kind)) {
-    const answer = state.nodes.find(item => item.id === source!.data.answeredByNodeId && item.data.canvasAnswer?.requestNodeId === sourceId);
-    if (!answer) throw new Error('回答尚未出现，请在回答出现后引用');
-    source = answer;
-    sourceId = answer.id;
-  }
-  if (draft.sourceNodeIds.includes(sourceId)) return;
-  const material = !!source && isContentKind(source.data.kind)
-    && Boolean(
-      source.data.question.trim()
-      || source.data.linkUrl?.trim()
-      || source.data.researchFile
-      || source.data.researchExcerpt
-      || source.data.attachmentNames.length,
-    );
-  const isRunningDshSource = source?.data.dshTurnState === 'running' || source?.data.dshTurnState === 'waiting';
-  const usable = !!source && !source.data.archived && (
-    Boolean(source.data.response)
-    || Boolean(source.data.canvasAnswer)
-    || Boolean(source.data.record)
-    || material
-    || isRunningDshSource
+  commitCanvasDraftCommand(
+    { type: 'add-reference', nodeId, sourceId },
+    { recordHistory: true, selectDraft: true, store: wb },
   );
-  if (!usable) {
-    throw new Error('请选择可读引用资料或已有回答的来源');
-  }
-  const issue = connectionProblem({ source: sourceId, target: nodeId }, state.nodes, state.edges);
-  if (issue) throw new Error(issue);
-  replaceDraftSourcesInStore(nodeId, [...draft.sourceNodeIds, sourceId]);
 }
 
-export function removeBranchReference(nodeId: string, sourceId: string): void {
-  const state = useWorkbench.getState();
+export function removeBranchReference(
+  nodeId: string,
+  sourceId: string,
+  options?: { store?: WorkbenchStoreInstance },
+): void {
+  const wb = options?.store ?? defaultWorkbench;
+  const state = wb.store.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
   if (!draft || !draft.sourceNodeIds.includes(sourceId)) throw new Error('待发送的引用已不存在');
-  if (!node || node.data.archived || node.data.canvasExecution || node.data.researchDelivery
-    || !canWriteGraph(state, 'graph-edit').ok) {
+  if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
-  replaceDraftSourcesInStore(nodeId, draft.sourceNodeIds.filter(id => id !== sourceId));
-  useWorkbench.getState().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: 1 }), {
+  commitCanvasDraftCommand(
+    { type: 'remove-reference', nodeId, sourceId },
+    { recordHistory: true, selectDraft: true, store: wb },
+  );
+  wb.store.getState().notify('info', formatOrdinaryDeleteToastText({ nodeCount: 0, edgeCount: 1 }), {
     undoable: true,
   });
 }
 
-export function chooseLaterBranchAnswer(nodeId: string, sourceId: string, laterId: string, choice: 'replace' | 'both'): void {
-  const state = useWorkbench.getState();
+export function chooseLaterBranchAnswer(
+  nodeId: string,
+  sourceId: string,
+  laterId: string,
+  choice: 'replace' | 'both',
+  options?: { store?: WorkbenchStoreInstance },
+): void {
+  const wb = options?.store ?? defaultWorkbench;
+  const state = wb.store.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
-  if (!node || node.data.archived || !canWriteGraph(state, 'graph-edit').ok) {
+  if (!node || node.data.archived || !canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) {
     throw new Error('只能修改当前画布中尚未发送的草稿');
   }
   if (!draft || !draft.sourceNodeIds.slice(1).includes(sourceId)
-    || !laterBranchAnswers(sourceId, state.nodes, state.edges).includes(laterId)) throw new Error('后续回答已不可用');
-  const sources = choice === 'replace' ? draft.sourceNodeIds.map(id => id === sourceId ? laterId : id)
+    || !laterBranchAnswers(sourceId, state.nodes, state.edges).includes(laterId)) {
+    throw new Error('后续回答已不可用');
+  }
+  const sources = choice === 'replace'
+    ? draft.sourceNodeIds.map(id => (id === sourceId ? laterId : id))
     : [...draft.sourceNodeIds, laterId];
-  replaceDraftSourcesInStore(nodeId, [...new Set(sources)]);
+  commitCanvasDraftCommand(
+    {
+      type: 'reconcile-sources',
+      nodeId,
+      sourceNodeIds: [...new Set(sources)],
+      allowRemovePinnedParent: false,
+    },
+    { recordHistory: true, selectDraft: true, store: wb },
+  );
 }
 
 export function saveBranchQuestionText(
@@ -450,21 +397,30 @@ export function saveBranchQuestionText(
   );
 }
 
-export function clearQueueRevertReason(nodeId: string): void {
-  const state = useWorkbench.getState();
+export function clearQueueRevertReason(
+  nodeId: string,
+  options?: { store?: WorkbenchStoreInstance },
+): void {
+  const wb = options?.store ?? defaultWorkbench;
+  const state = wb.store.getState();
   if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) return;
   commitCanvasDraftCommand(
     { type: 'clear-queue-revert-reason', nodeId },
-    { recordHistory: false, selectDraft: false, focusDraftInput: false },
+    { recordHistory: false, selectDraft: false, focusDraftInput: false, store: wb },
   );
 }
 
-export function saveDraftSkill(nodeId: string, skillId: string | undefined): void {
-  const state = useWorkbench.getState();
+export function saveDraftSkill(
+  nodeId: string,
+  skillId: string | undefined,
+  options?: { store?: WorkbenchStoreInstance },
+): void {
+  const wb = options?.store ?? defaultWorkbench;
+  const state = wb.store.getState();
   if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) return;
   commitCanvasDraftCommand(
     { type: 'set-draft-skill', nodeId, skillId },
-    { recordHistory: false, selectDraft: false, focusDraftInput: false },
+    { recordHistory: false, selectDraft: false, focusDraftInput: false, store: wb },
   );
 }
 
@@ -507,18 +463,4 @@ export function openComparativeReplayDraft(
     { recordHistory: true, selectDraft: true, focusDraftInput: true, store: wb },
   );
   return res.draftId!;
-}
-
-/**
- * Pure canvas-only negative-result toggle for **探索否定（Rejected Exploration）**.
- * Strictly isolated to the Thought Node (`data.rejectedExploration`); never writes to
- * Hypothesis Ledger, Human Ledger, `/api/human-records`, or `.phytory/` work items.
- */
-export function setNodeRejectedExploration(
-  nodeId: string,
-  rejected: boolean,
-  reason?: string,
-): RejectedExplorationState | undefined {
-  useWorkbench.getState().setNodeRejectedExploration(nodeId, rejected, reason);
-  return useWorkbench.getState().nodes.find((node) => node.id === nodeId)?.data.rejectedExploration;
 }

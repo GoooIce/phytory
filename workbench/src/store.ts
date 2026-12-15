@@ -48,7 +48,6 @@ import {
 import {
   encodeGraph,
   decodeGraph,
-  isContentKind,
   isContextEdge,
   isTruthProjectedNodeData,
   type DecodedGraph,
@@ -70,7 +69,12 @@ import {
   buildDeterministicNodeTitleFallback,
   getTitleActionHandlers,
 } from './lib/title-actions.ts';
-import { applyCanvasDraftCommand, draftWireRejectionReason } from './lib/canvas-drafts.ts';
+import {
+  applyCanvasDraftCommand,
+  draftWireRejectionReason,
+  type CanvasDraftCommand,
+  type DraftTransitionResult,
+} from './lib/canvas-drafts.ts';
 import {
   clearActiveProject,
   createWorkbenchProject,
@@ -2634,46 +2638,22 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
       && state.source === 'project'
       && state.projectId === targetDraft.projectId
     ) {
-      if (targetNode.data.archived || draftWireRejectionReason(targetDraft)) return false;
-      let resolvedSource = rawSource;
-      const sourceNode = state.nodes.find((node) => node.id === resolvedSource);
-      if (sourceNode?.data.canvasExecution && !sourceNode.data.canvasAnswer && !isContentKind(sourceNode.data.kind)) {
-        const answer = state.nodes.find((node) => node.id === sourceNode.data.answeredByNodeId
-          && node.data.canvasAnswer?.requestNodeId === resolvedSource);
-        if (!answer) return false;
-        resolvedSource = answer.id;
-      }
-      if (!targetDraft.sourceNodeIds.includes(resolvedSource)
-        && !canConnect({ source: resolvedSource, target }, state.nodes, state.edges)) {
-        return false;
-      }
-      const nextSources = targetDraft.sourceNodeIds.includes(resolvedSource)
-        ? targetDraft.sourceNodeIds
-        : [...targetDraft.sourceNodeIds, resolvedSource];
-      const tx = get().transactGraph('graph-edit', { projectId: state.projectId, targetNodeIds: [target] }, (current) => {
-        const reconciled = applyCanvasDraftCommand(
-          { projectId: current.projectId!, nodes: current.nodes, edges: current.edges },
-          {
-            type: 'reconcile-sources',
-            nodeId: target,
-            sourceNodeIds: nextSources,
-            allowRemovePinnedParent: true,
-            silentOnRejected: true,
-          },
-          { now: new Date().toISOString() },
-        );
-        if (reconciled.noOp) return null;
-        const addedEdgeId = reconciled.graph.edges.find(
-          (edge) => edge.target === targetDraft.requestId && edge.source === resolvedSource && isContextEdge(edge),
-        )?.id ?? `${targetDraft.requestId}:context:${resolvedSource}`;
-        return {
+      if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok) return false;
+      const result = commitDraftCommand(
+        {
+          type: 'add-reference',
+          nodeId: target,
+          sourceId: rawSource,
+          allowRemovePinnedParent: true,
+          silentOnRejected: true,
+        },
+        {
           recordHistory: true,
-          nodes: [...reconciled.graph.nodes],
-          edges: [...reconciled.graph.edges],
-          selectedEdgeId: addedEdgeId,
-        };
-      });
-      return tx.ok && tx.changed;
+          selectDraft: false,
+          focusDraftInput: false,
+        },
+      );
+      return !result.noOp;
     }
     if (!canConnect(connection, state.nodes, state.edges)) return false;
     const source = rawSource;
@@ -4431,10 +4411,57 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     graphWrite = Promise.resolve();
   }
 
+  function commitDraftCommand(
+    command: CanvasDraftCommand,
+    commitOptions: {
+      recordHistory?: boolean;
+      focusDraftInput?: boolean;
+      selectDraft?: boolean;
+      now?: string;
+    } = {},
+  ): DraftTransitionResult {
+    const state = store.getState();
+    if (!canWriteGraph(state, 'graph-edit', { requireProject: true }).ok || !state.projectId) {
+      throw new Error('请先打开或新建一个可保存的画布。');
+    }
+    const result = applyCanvasDraftCommand(
+      { projectId: state.projectId, nodes: state.nodes, edges: state.edges },
+      command,
+      {
+        now: commitOptions.now,
+        defaultLimits: state.executionBudget,
+        placeNodes,
+      },
+    );
+    if (result.noOp) return result;
+    const selectId = (commitOptions.selectDraft ?? true) ? result.draftId : undefined;
+    const tx = store.getState().transactGraph(
+      'graph-edit',
+      { projectId: state.projectId, requireProject: true },
+      () => ({
+        nodes: [...result.graph.nodes],
+        edges: [...result.graph.edges],
+        recordHistory: commitOptions.recordHistory !== false,
+        markDirty: true,
+        bumpRevision: true,
+        ...(selectId ? { selectedId: selectId, selectedIds: [selectId], selectedEdgeId: null } : {}),
+        ...(result.selectedEdgeId !== undefined && !selectId ? { selectedEdgeId: result.selectedEdgeId } : {}),
+      }),
+    );
+    if (!tx.ok) {
+      throw new Error('请先打开或新建一个可保存的画布。');
+    }
+    if (result.draftId && (commitOptions.focusDraftInput ?? result.focusDraftInput)) {
+      store.getState().focusNode(result.draftId, { draftInput: true });
+    }
+    return result;
+  }
+
   return {
     store,
     persistence,
     coordinator,
+    commitDraftCommand,
     hydrate,
     retryProject,
     startPersistence,
@@ -4535,6 +4562,23 @@ export function updateCanvasProject(
 /** Explicit Save waits for the same ordered writer as autosave. */
 export function persistActiveCanvas(): Promise<void> {
   return defaultWorkbench.persistActiveCanvas();
+}
+
+export interface CommitCanvasDraftCommandOptions {
+  recordHistory?: boolean;
+  focusDraftInput?: boolean;
+  selectDraft?: boolean;
+  now?: string;
+  store?: WorkbenchStoreInstance;
+}
+
+/** Single canonical draft-command commit seam across UI draft helpers, store edge hooks, and canvas-turn. */
+export function commitCanvasDraftCommand(
+  command: CanvasDraftCommand,
+  options: CommitCanvasDraftCommandOptions = {},
+): DraftTransitionResult {
+  const wb = options.store ?? defaultWorkbench;
+  return wb.commitDraftCommand(command, options);
 }
 
 /** Reset the default workbench singleton and dispose all timers/subscriptions. */

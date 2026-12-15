@@ -296,3 +296,82 @@ test('Finding 6: addBranchReference accepts link (with linkUrl) and running/wait
     );
   }
 });
+
+test('wireReferenceToFollowUp commits a single undoable transaction and shares usability/redirection rules with addBranchReference and store.connect', () => {
+  const fixture = decodeGraph({
+    nodes: [
+      { id: 'answered-card', data: { question: '已答主卡', response: '已答结论' } },
+      {
+        id: 'exec-req',
+        data: {
+          question: '结构化请求',
+          answeredByNodeId: 'exec-ans',
+          canvasExecution: {
+            version: 1,
+            projectId: 'p',
+            nodeId: 'exec-req',
+            attemptId: 'att-1',
+            startedAt: '2026-12-01T00:00:00Z',
+            delivery: 'accepted',
+            observation: 'completed',
+          },
+        },
+      },
+      {
+        id: 'exec-ans',
+        data: {
+          question: '结构化请求',
+          response: '结构化回答正文',
+          canvasAnswer: {
+            sessionId: 's-1',
+            requestId: 'r-1',
+            userMessageId: 'u-1',
+            sourceId: 'src-1',
+            requestNodeId: 'exec-req',
+          },
+        },
+      },
+      { id: 'empty-note', data: { kind: 'note', question: '   ' } },
+      { id: 'unanswered-thought', data: { kind: 'thought', question: '未发送也无回答' } },
+    ],
+    edges: [],
+  })!;
+
+  const cur = useWorkbench.getState();
+  useWorkbench.setState({
+    nodes: [...cur.nodes, ...fixture.nodes],
+    edges: [...cur.edges],
+    history: emptyHistory(),
+  });
+  const nodeCountBefore = useWorkbench.getState().nodes.length;
+  const edgeCountBefore = useWorkbench.getState().edges.length;
+
+  // 1) Unusable sources (blank note, unanswered non-running thought) fail identically across all 3 entrypoints and never spawn a stray draft
+  for (const badSourceId of ['empty-note', 'unanswered-thought']) {
+    assert.throws(() => addBranchReference('draft', badSourceId), /可读引用资料|已有回答/);
+    assert.throws(() => wireReferenceToFollowUp('answered-card', badSourceId), /可读引用资料|已有回答/);
+    assert.equal(useWorkbench.getState().connect({ source: badSourceId, target: 'draft' }), false);
+    assert.equal(useWorkbench.getState().nodes.length, nodeCountBefore, 'failed wireReferenceToFollowUp must not leave a stray draft');
+  }
+
+  // 2) wireReferenceToFollowUp redirects request->answer AND creates follow-up + attaches reference in ONE single undo step
+  const wired = wireReferenceToFollowUp('answered-card', 'exec-req');
+  assert.equal(wired.status, 'attached');
+  assert.ok(wired.draftId);
+  assert.equal(useWorkbench.getState().history.undoStack.length, 1, 'wireReferenceToFollowUp must record exactly 1 undo snapshot');
+
+  const followUpDraft = useWorkbench.getState().nodes.find((n) => n.id === wired.draftId)?.data.questionDraft;
+  assert.deepEqual(followUpDraft?.sourceNodeIds, ['answered-card', 'exec-ans']);
+
+  // Single undo restores both the follow-up card and both edges atomically
+  useWorkbench.getState().undo();
+  assert.equal(useWorkbench.getState().nodes.length, nodeCountBefore);
+  assert.equal(useWorkbench.getState().edges.length, edgeCountBefore);
+
+  // 3) store.connect onto an existing draft also redirects request->answer cleanly via commitDraftCommand
+  assert.equal(useWorkbench.getState().connect({ source: 'exec-req', target: 'draft' }), true);
+  assert.deepEqual(
+    useWorkbench.getState().nodes.find((n) => n.id === 'draft')?.data.questionDraft?.sourceNodeIds,
+    ['parent', 'exec-ans'],
+  );
+});

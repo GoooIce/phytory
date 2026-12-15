@@ -17,9 +17,10 @@ import { detectSlashQuery } from '../canvas-slash-skills.ts';
 import { compileExecutionContext } from '../execution-context.ts';
 import { emptyHistory } from '../history.ts';
 import { decodeGraph, encodeGraph } from '../model.ts';
-import { submitInlineCanvasDraft } from '../canvas-turn/index.ts';
+import { reconcileAndGateReferenceSources, submitInlineCanvasDraft } from '../canvas-turn/index.ts';
 import { prepareResearchSubmission } from '../structured-research/index.ts';
 import { snapshotResearchMaterials } from '../research-material-snapshot.ts';
+import { createTestCanvasTurnEnv } from '../test-adapters.ts';
 import { loadTsxHarness } from '../test-tsx-ssr.ts';
 import { createInMemoryMaterialsHost } from './host.ts';
 import {
@@ -195,9 +196,22 @@ test('Slice 1: prepareResearchSubmission fails closed on unbound local-preview, 
   assert.equal(report.warnings[0].nodeId, 'n-stale-table');
   assert.match(report.warnings[0].summary, /old_root_len/);
 
-  // 2. Programmatic prepareResearchSubmission fails closed on unbound local-preview (never emits bare @unbound-report.pdf)
+  // 2. Pre-submit seam fails closed on unbound local-preview (never emits bare @unbound-report.pdf)
+  const unboundEnv = createTestCanvasTurnEnv({
+    graph: { projectId: 'p-107', nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: null },
+  });
   await assert.rejects(
-    prepareResearchSubmission('请总结', graph.nodes, ['n-local-preview']),
+    reconcileAndGateReferenceSources(
+      {
+        projectId: 'p-107',
+        nodeId: 'req-unbound',
+        sourceNodeIds: ['n-local-preview'],
+        nodes: graph.nodes,
+        edges: graph.edges,
+        workspaceId: undefined,
+      },
+      unboundEnv.deps,
+    ),
     (err: unknown) => {
       assert.ok(err instanceof ReferenceSourceGateError);
       assert.equal(err.issues[0]?.reason, 'local-preview');
@@ -205,10 +219,25 @@ test('Slice 1: prepareResearchSubmission fails closed on unbound local-preview, 
       return true;
     },
   );
+  unboundEnv.dispose();
 
-  // 3. Programmatic prepareResearchSubmission fails closed on missing path (never emits dead @docs/deleted.md)
+  // 3. Pre-submit seam fails closed on missing path (never emits dead @docs/deleted.md)
+  const missingEnv = createTestCanvasTurnEnv({
+    materials: { workspaces: [{ workspaceId: 'ws-107' }] },
+    graph: { projectId: 'p-107', nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-107' },
+  });
   await assert.rejects(
-    prepareResearchSubmission('请总结', graph.nodes, ['n-missing-ref'], 'ws-107'),
+    reconcileAndGateReferenceSources(
+      {
+        projectId: 'p-107',
+        nodeId: 'req-missing',
+        sourceNodeIds: ['n-missing-ref'],
+        nodes: graph.nodes,
+        edges: graph.edges,
+        workspaceId: 'ws-107',
+      },
+      missingEnv.deps,
+    ),
     (err: unknown) => {
       assert.ok(err instanceof ReferenceSourceGateError);
       assert.equal(err.issues[0]?.reason, 'missing');
@@ -218,11 +247,18 @@ test('Slice 1: prepareResearchSubmission fails closed on unbound local-preview, 
   );
 
   // 4. Live stat probe detects file deleted on disk right before dispatch and blocks submission
-  const missingHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-107' }] });
   await assert.rejects(
-    prepareResearchSubmission('分析数据', graph.nodes, ['n-live-gone'], 'ws-107', undefined, {
-      host: missingHost,
-    }),
+    reconcileAndGateReferenceSources(
+      {
+        projectId: 'p-107',
+        nodeId: 'req-live-gone',
+        sourceNodeIds: ['n-live-gone'],
+        nodes: graph.nodes,
+        edges: graph.edges,
+        workspaceId: 'ws-107',
+      },
+      missingEnv.deps,
+    ),
     (err: unknown) => {
       assert.ok(err instanceof ReferenceSourceGateError);
       assert.equal(err.issues[0]?.nodeId, 'n-live-gone');
@@ -230,22 +266,72 @@ test('Slice 1: prepareResearchSubmission fails closed on unbound local-preview, 
       return true;
     },
   );
+  missingEnv.dispose();
 
-  // 5. Bound workspace auto-flushes pending local-preview imported copy to .phytory/runtime/imports/ and succeeds
-  const flushHost = createInMemoryMaterialsHost({ workspaces: [{ workspaceId: 'ws-107' }] });
-  const flushedRes = await prepareResearchSubmission('请总结', graph.nodes, ['n-local-preview'], 'ws-107', undefined, {
-    projectId: 'p-107',
-    host: flushHost,
+  // 5. Bound workspace auto-flushes pending local-preview imported copy to .phytory/runtime/imports/ via coordinator seam and succeeds
+  const flushEnv = createTestCanvasTurnEnv({
+    materials: {
+      workspaces: [{
+        workspaceId: 'ws-107',
+        files: { 'data/drifted.csv': 'gene,shifted_col\nZm01,999\n' },
+      }],
+    },
+    graph: { projectId: 'p-107', nodes: graph.nodes, edges: graph.edges, phytoryWorkspaceId: 'ws-107' },
   });
+  const reconciledFlush = await reconcileAndGateReferenceSources(
+    {
+      projectId: 'p-107',
+      nodeId: 'req-flush',
+      sourceNodeIds: ['n-local-preview'],
+      nodes: flushEnv.store.store.getState().nodes,
+      edges: flushEnv.store.store.getState().edges,
+      workspaceId: 'ws-107',
+    },
+    flushEnv.deps,
+  );
+  const flushedRes = await prepareResearchSubmission(
+    '请总结',
+    reconciledFlush.effectiveNodes,
+    ['n-local-preview'],
+    'ws-107',
+    undefined,
+    {
+      host: flushEnv.materials,
+      driftedNodeIds: reconciledFlush.driftedNodeIds,
+    },
+  );
   assert.deepEqual(flushedRes.attachments, []);
   assert.match(flushedRes.text, /@\.phytory\/runtime\/imports\/unbound-report-[a-f0-9]{12}\.pdf/);
   assert.equal(
     flushedRes.updatedNodes.find(n => n.id === 'n-local-preview')?.data.sourceOrigin,
     'imported-copy',
   );
+  assert.equal(
+    flushEnv.store.store.getState().nodes.find(n => n.id === 'n-local-preview')?.data.sourceOrigin,
+    'imported-copy',
+  );
 
   // 6. Stale table warning does NOT block submission and NEVER emits shifted column 'shifted_col'
-  const staleRes = await prepareResearchSubmission('分析漂移表', graph.nodes, ['n-stale-table'], 'ws-107');
+  const reconciledStale = await reconcileAndGateReferenceSources(
+    {
+      projectId: 'p-107',
+      nodeId: 'req-stale',
+      sourceNodeIds: ['n-stale-table'],
+      nodes: flushEnv.store.store.getState().nodes,
+      edges: flushEnv.store.store.getState().edges,
+      workspaceId: 'ws-107',
+    },
+    flushEnv.deps,
+  );
+  const staleRes = await prepareResearchSubmission(
+    '分析漂移表',
+    reconciledStale.effectiveNodes,
+    ['n-stale-table'],
+    'ws-107',
+    undefined,
+    { host: flushEnv.materials },
+  );
+  flushEnv.dispose();
   assert.deepEqual(staleRes.attachments, []);
   assert.match(staleRes.text, /@data\/drifted\.csv/);
   assert.match(staleRes.text, /引用列名：gene（第 1 列）/);

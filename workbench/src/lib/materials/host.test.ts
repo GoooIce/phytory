@@ -12,16 +12,15 @@ import { createMaterialsHandler } from '../../../dsh/materials.mjs';
 // @ts-expect-error host route module is plain ESM without .d.mts declarations
 import { createWorkbenchStateHandler } from '../../../dsh/workbench-state.mjs';
 import { createHttpMaterialsHost } from '../host-bridge.ts';
-import { emptyHistory } from '../history.ts';
+import { reconcileAndGateReferenceSources } from '../canvas-turn/index.ts';
 import { decodeGraph } from '../model.ts';
 import { persistExcerptToHost } from '../pending-excerpts.ts';
 import { prepareResearchSubmission } from '../structured-research/index.ts';
-import { useWorkbench } from '../../store.ts';
+import { createTestCanvasTurnEnv } from '../test-adapters.ts';
 import { createInMemoryMaterialsHost } from './host.ts';
 import { syncCompanionMarkdownCache } from './ooxml-cache.ts';
 import { buildTestZip } from './ooxml-test-zip.ts';
 import { hydrateNodeSkeletonForSubmission } from './skeleton-hydration.ts';
-import { flushPendingImportedCopiesForProject } from './workspace-reference.ts';
 
 function createNodeHandlerFetch(routes: Array<{ prefix: string; handler: (req: unknown, res: unknown) => Promise<unknown> }>) {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -562,32 +561,35 @@ test('multi-step Reference Source lifecycle runs end-to-end against createInMemo
   }, host);
   assert.equal(excerptRes.ok, true);
 
-  // 5. Flush (no-op for already bound) + prepareResearchSubmission
-  const prevState = useWorkbench.getState();
-  try {
-    useWorkbench.setState({
-      ready: true,
-      source: 'project',
+  // 5. Coordinator pre-submit flush & reconcile seam (no-op flush for already bound) + prepareResearchSubmission
+  const prepEnv = createTestCanvasTurnEnv({
+    graph: {
       projectId: 'p-life',
-      readOnly: false,
-      recordPresentation: false,
-      switchingProject: false,
-      projectRecovery: null,
       nodes: [hydratedDocx, graph.nodes[1]],
       edges: [],
-      history: emptyHistory(),
-      revision: 0,
-    });
-    const flushed = await flushPendingImportedCopiesForProject('p-life', 'ws-life', { host });
-    assert.equal(flushed.size, 0);
+      phytoryWorkspaceId: 'ws-life',
+    },
+  });
+  try {
+    const reconciled = await reconcileAndGateReferenceSources(
+      {
+        projectId: 'p-life',
+        nodeId: 'req-life',
+        sourceNodeIds: ['n-docx', 'n-csv'],
+        nodes: [hydratedDocx, graph.nodes[1]],
+        edges: [],
+        workspaceId: 'ws-life',
+      },
+      { store: prepEnv.store, materials: host },
+    );
 
     const prepared = await prepareResearchSubmission(
       '请结合方案与表型分析',
-      [hydratedDocx, graph.nodes[1]],
+      reconciled.effectiveNodes,
       ['n-docx', 'n-csv'],
       'ws-life',
       undefined,
-      { projectId: 'p-life', includeConvention: false, host },
+      { includeConvention: false, host, driftedNodeIds: reconciled.driftedNodeIds },
     );
     assert.deepEqual(prepared.attachments, []);
     assert.match(prepared.text, new RegExp(`\\.phytory/runtime/source-cache/${imported.sha256}\\.md`));
@@ -596,6 +598,6 @@ test('multi-step Reference Source lifecycle runs end-to-end against createInMemo
     assert.ok(host.calls.statWorkspacePaths >= 2);
     assert.ok(host.calls.readWorkspaceBytes >= 2);
   } finally {
-    useWorkbench.setState(prevState, true);
+    prepEnv.dispose();
   }
 });
