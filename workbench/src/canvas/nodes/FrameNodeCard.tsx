@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
-import type { WorkbenchNode } from '../../lib/model.ts';
-import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
+import { useInlineNodeRename } from '../../lib/canvas-node-actions.ts';
+import { useNodeCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { useWorkbench } from '../../store.ts';
-import { isImeComposing } from '../../lib/a11y.ts';
 import { getCanvasCopy, localizeFrameColorLabel } from '../../lib/canvas-i18n.ts';
 import { emitOpenDrawer } from '../../lib/host-environment-port.ts';
 import { useIsActiveDrawerNode } from '../CanvasSemanticContexts.tsx';
@@ -21,66 +20,33 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const record = useWorkbench((state) => state.record);
   const deleteNodes = useWorkbench((state) => state.deleteNodes);
   const updateNodeData = useWorkbench((state) => state.updateNodeData);
-  const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
-  const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const projectId = useWorkbench((state) => (state.source === 'project' ? state.projectId : null));
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(data.question);
   const [specQuizOpen, setSpecQuizOpen] = useState(false);
   const isInspecting = useIsActiveDrawerNode(id);
 
-  const syntheticNode = useMemo<WorkbenchNode>(() => ({
-    id,
-    position: { x: 0, y: 0 },
-    data,
-  }), [id, data]);
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(syntheticNode, {
-      readOnly: storeReadOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      projectId,
-    }),
-    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId],
-  );
+  const capabilities = useNodeCapabilities({ id, data });
   const canMutate = capabilities.canMutateNode;
   const region = data.phytoryRegion;
   const isTruthProjectedRegion = Boolean(region || data.phytoryRegionId);
   const canInlineEditTitle = capabilities.canEditFrameTitle && !isTruthProjectedRegion;
+  const {
+    editing: frameEditing,
+    draft: frameDraft,
+    bindInput: bindFrameInput,
+    start: startFrameRename,
+    setDraft: setFrameDraft,
+    commit: commitFrameRename,
+    onCompositionStart: onFrameCompositionStart,
+    onCompositionEnd: onFrameCompositionEnd,
+    onKeyDown: onFrameKeyDown,
+  } = useInlineNodeRename({
+    nodeId: id,
+    mode: 'frame',
+    canEdit: canInlineEditTitle,
+    externalValue: data.question,
+    selectOnFocus: false,
+  });
 
-  useEffect(() => {
-    if (!editing) setDraft(data.question);
-  }, [data.question, editing]);
-
-  useEffect(() => {
-    if (!canInlineEditTitle && editing) {
-      setEditing(false);
-    }
-  }, [canInlineEditTitle, editing]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onStartRename = (event: Event) => {
-      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
-      if (detail?.nodeId === id && tier === 'work' && canInlineEditTitle) {
-        setDraft(data.question);
-        setEditing(true);
-      }
-    };
-    window.addEventListener('wb-start-node-rename', onStartRename);
-    return () => window.removeEventListener('wb-start-node-rename', onStartRename);
-  }, [id, tier, canInlineEditTitle, data.question]);
-
-  const commit = () => {
-    setEditing(false);
-    if (!canInlineEditTitle) return;
-    if (draft !== data.question) updateNodeData(id, { question: draft }, true);
-  };
-
-  const isEditingTitle = editing && tier === 'work' && canInlineEditTitle;
+  const isEditingTitle = frameEditing && tier === 'work' && canInlineEditTitle;
   const regionLabel = region
     ? (region.kind === 'effort'
       ? copy.regionEffort
@@ -145,19 +111,15 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
       <div className="wb-frame-head drag-handle">
         {isEditingTitle ? (
           <input
+            ref={bindFrameInput}
             className="wb-frame-input nodrag"
-            value={draft}
+            value={frameDraft}
             autoFocus
-            onChange={(event) => setDraft(event.target.value)}
-            onBlur={commit}
-            onKeyDown={(event) => {
-              if (isImeComposing(event)) return;
-              if (event.key === 'Enter') commit();
-              if (event.key === 'Escape') {
-                setDraft(data.question);
-                setEditing(false);
-              }
-            }}
+            onChange={(event) => setFrameDraft(event.target.value)}
+            onCompositionStart={onFrameCompositionStart}
+            onCompositionEnd={onFrameCompositionEnd}
+            onBlur={() => { commitFrameRename(); }}
+            onKeyDown={onFrameKeyDown}
           />
         ) : (
           <span
@@ -167,7 +129,7 @@ export function FrameNodeCard({ id, data, selected }: WorkbenchCardProps) {
             onDoubleClick={(event) => {
               event.stopPropagation();
               if (tier === 'work' && canInlineEditTitle) {
-                setEditing(true);
+                startFrameRename();
               } else if (tier === 'work' && isTruthProjectedRegion) {
                 const state = useWorkbench.getState();
                 state.select(id);

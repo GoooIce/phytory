@@ -10,8 +10,7 @@ import {
   evaluateManualTriageStateOverride,
 } from '../../lib/phytory-triage-flow.ts';
 import { computeLineDiff } from '../../lib/phytory-writeback.ts';
-import { resolveNodeActionCapabilities } from '../../lib/node-action-policy.ts';
-import type { WorkbenchNode } from '../../lib/model.ts';
+import { useNodeCapabilities } from '../../lib/node-action-policy.ts';
 import { useZoomTier } from '../../lib/use-zoom-tier.ts';
 import { getWorkItemCardCopy } from '../../lib/canvas-specialty-i18n.ts';
 import { useWorkbench } from '../../store.ts';
@@ -78,11 +77,6 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const tier = useZoomTier();
   const locale = useWorkbench((state) => state.locale);
   const copy = getWorkItemCardCopy(locale);
-  const storeReadOnly = useWorkbench((state) => state.readOnly);
-  const recordPresentation = useWorkbench((state) => state.recordPresentation);
-  const switchingProject = useWorkbench((state) => state.switchingProject);
-  const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const projectId = useWorkbench((state) => state.projectId);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const toggleCollapse = useWorkbench((state) => state.toggleCollapse);
   const pinArtifactToCanvas = useWorkbench((state) => state.pinArtifactToCanvas);
@@ -90,22 +84,7 @@ export function WorkItemNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const resolveWorkItemConflict = useWorkbench((state) => state.resolveWorkItemConflict);
   const notify = useWorkbench((state) => state.notify);
 
-  const syntheticNode = useMemo<WorkbenchNode>(() => ({
-    id,
-    position: { x: 0, y: 0 },
-    data,
-  }), [id, data]);
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(syntheticNode, {
-      readOnly: storeReadOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      projectId,
-      workspaceId: phytoryWorkspaceId,
-    }),
-    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
-  );
+  const capabilities = useNodeCapabilities({ id, data });
   const canMutate = capabilities.canMutateNode;
   const readOnly = !canMutate;
 

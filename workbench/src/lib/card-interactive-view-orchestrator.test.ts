@@ -19,9 +19,10 @@ import {
   type CardViewModelsSnapshot,
 } from './card-interactive-view-client.ts';
 import {
-  CARD_VIEW_REGENERATE_EVENT,
   createCardInteractiveViewOrchestrator,
+  regenerateNodeCardInteractiveView,
 } from './card-interactive-view-orchestrator.ts';
+import { triggerCardInteractiveViewRegeneration } from './canvas-node-actions.ts';
 import { createWorkbenchProject, listPersistedProjects } from './graph-storage.ts';
 import { DEFAULT_CANVAS_TITLE, decodeGraph, type WorkbenchNode } from './model.ts';
 import { useWorkbench } from '../store.ts';
@@ -127,31 +128,6 @@ function createDeferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((res) => { resolve = res; });
   return { promise, resolve };
-}
-
-function createMockEventTarget() {
-  const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
-  return {
-    addEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
-      if (!listener) return;
-      let set = listeners.get(type);
-      if (!set) {
-        set = new Set();
-        listeners.set(type, set);
-      }
-      set.add(listener);
-    },
-    removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null) {
-      if (!listener) return;
-      listeners.get(type)?.delete(listener);
-    },
-    dispatch(event: Event) {
-      for (const listener of listeners.get(event.type) ?? []) {
-        if (typeof listener === 'function') listener(event);
-        else listener.handleEvent(event);
-      }
-    },
-  };
 }
 
 function makeStubClient(handlers: {
@@ -414,7 +390,6 @@ test('Zero streaming calls and single async upgrade on running -> completed with
   const orchestrator = createCardInteractiveViewOrchestrator({
     client,
     now: () => fixedNow,
-    eventTarget: null,
   });
   orchestrator.start();
   try {
@@ -501,7 +476,7 @@ test('Zero streaming calls and single async upgrade on running -> completed with
 test('Short plain response (direct_text) and disabled toggle produce ZERO calls', async () => {
   await seedProjectInStore({ cardInteractiveViewEnabled: true });
   const { client, decideCalls } = makeStubClient();
-  const orchestrator = createCardInteractiveViewOrchestrator({ client, eventTarget: null });
+  const orchestrator = createCardInteractiveViewOrchestrator({ client });
   orchestrator.start();
   try {
     const shortRunning = buildNode('n-short', {
@@ -542,7 +517,7 @@ test('Short plain response (direct_text) and disabled toggle produce ZERO calls'
 
 test('Zero historical backfill: loading and switching canvases with pre-existing completed long nodes fires ZERO calls', async () => {
   const { client, decideCalls } = makeStubClient();
-  const orchestrator = createCardInteractiveViewOrchestrator({ client, eventTarget: null });
+  const orchestrator = createCardInteractiveViewOrchestrator({ client });
   orchestrator.start();
   try {
     await seedProjectInStore({
@@ -592,7 +567,7 @@ test('Anti-race guard drops stale writes when response mutates or project switch
       return callIndex === 1 ? d1.promise : d2.promise;
     },
   });
-  const orchestrator = createCardInteractiveViewOrchestrator({ client, eventTarget: null });
+  const orchestrator = createCardInteractiveViewOrchestrator({ client });
   orchestrator.start();
   try {
     // Case 1: response mutates while request is in-flight
@@ -688,7 +663,7 @@ test('Anti-race guard drops stale writes when response mutates or project switch
   }
 });
 
-test('Manual wb-regenerate-card-view regenerates historical nodes, preserves localState, and emits crisp toasts', async () => {
+test('Manual triggerCardInteractiveViewRegeneration regenerates historical nodes, preserves localState, and emits crisp toasts without window CustomEvent glue', async () => {
   const histNode = buildNode('hist-regen', {
     kind: 'thought',
     isRoot: true,
@@ -712,21 +687,18 @@ test('Manual wb-regenerate-card-view regenerates historical nodes, preserves loc
     cardViewDecisionStrategy: 'magpie_only',
     cardViewDecisionModel: 'bailian/decision-model-preview',
   });
-  const eventTarget = createMockEventTarget();
   const { client, decideCalls } = makeStubClient();
   const orchestrator = createCardInteractiveViewOrchestrator({
     client,
-    eventTarget,
   });
   orchestrator.start();
   try {
     // Baseline load fired zero calls
     assert.equal(decideCalls.length, 0);
 
-    // Dispatch manual regenerate event from context menu
-    eventTarget.dispatch(new CustomEvent(CARD_VIEW_REGENERATE_EVENT, {
-      detail: { nodeId: 'hist-regen' },
-    }));
+    // Trigger manual regeneration directly through the headless actions module
+    const upgraded = await triggerCardInteractiveViewRegeneration('hist-regen', regenerateNodeCardInteractiveView);
+    assert.equal(upgraded, true);
     await orchestrator.waitForIdle();
 
     assert.equal(decideCalls.length, 1);

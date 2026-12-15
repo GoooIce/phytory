@@ -2,28 +2,15 @@ import { useRef, useState } from 'react';
 import { updateCanvasProject, useWorkbench } from '../store.ts';
 import { canvasViewEditMatches, canvasViewOrder, editCanvasView, savedCanvasView, uniqueCanvasViewNode, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
 import type { WorkbenchNode } from '../lib/model.ts';
-import { resolveNodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { resolveNodeCapabilitiesFromState, useNodeCapabilities } from '../lib/node-action-policy.ts';
 import { getCanvasCopy, localizeComposedBlockKind } from '../lib/canvas-i18n.ts';
 
 export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: string; view: SavedCanvasView; node?: WorkbenchNode }) {
   const storeNode = useWorkbench(state => uniqueCanvasViewNode(state.nodes, nodeId));
-  const readOnly = useWorkbench(state => state.readOnly);
-  const recordPresentation = useWorkbench(state => state.recordPresentation);
-  const switchingProject = useWorkbench(state => state.switchingProject);
-  const projectRecovery = useWorkbench(state => state.projectRecovery);
-  const projectId = useWorkbench(state => state.projectId);
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale);
   const targetNode = node ?? storeNode;
-  const writable = targetNode
-    ? resolveNodeActionCapabilities(targetNode, {
-        readOnly,
-        recordPresentation,
-        switchingProject,
-        projectRecovery,
-        projectId,
-      }).canEditComposedView
-    : false;
+  const writable = useNodeCapabilities(targetNode)?.canEditComposedView ?? false;
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState('');
@@ -34,15 +21,7 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
     const expected = structuredClone(view);
     const currentNode = uniqueCanvasViewNode(before.nodes, nodeId);
     const current = savedCanvasView(currentNode?.data.canvasResearchView);
-    const beforeCanEdit = currentNode
-      ? resolveNodeActionCapabilities(currentNode, {
-          readOnly: before.readOnly,
-          recordPresentation: before.recordPresentation,
-          switchingProject: before.switchingProject,
-          projectRecovery: before.projectRecovery,
-          projectId: before.projectId,
-        }).canEditComposedView
-      : false;
+    const beforeCanEdit = resolveNodeCapabilitiesFromState(currentNode, before)?.canEditComposedView ?? false;
     if (busy.current) return;
     if (before.source !== 'project' || before.projectId !== view.projectId || !beforeCanEdit
       || !current || !canvasViewEditMatches(current, expected, Boolean(change.move))) {
@@ -55,15 +34,7 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
       const written = await updateCanvasProject(view.projectId, graph => {
         const state = useWorkbench.getState();
         const graphNode = uniqueCanvasViewNode(graph.nodes, nodeId);
-        const canEditInGraph = graphNode
-          ? resolveNodeActionCapabilities(graphNode, {
-              readOnly: state.readOnly,
-              recordPresentation: state.recordPresentation,
-              switchingProject: state.switchingProject,
-              projectRecovery: state.projectRecovery,
-              projectId: state.projectId,
-            }).canEditComposedView
-          : false;
+        const canEditInGraph = resolveNodeCapabilitiesFromState(graphNode, state)?.canEditComposedView ?? false;
         if (state.source !== 'project' || state.projectId !== view.projectId || !canEditInGraph) return null;
         if (change.hide) return editCanvasView(graph, nodeId, { hidden: true }, expected);
         const current = savedCanvasView(graphNode?.data.canvasResearchView);

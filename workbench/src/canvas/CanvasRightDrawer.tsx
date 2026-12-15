@@ -1,12 +1,9 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
-import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
-import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
-import { ensureGuardedProvenanceEdge } from '../lib/phytory-draft-spawn.ts';
-import { writeClipboardText } from '../lib/browser-compat.ts';
-import { classifyTurnError, getCanvasCopy } from '../lib/canvas-i18n.ts';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useWorkbench } from '../store.ts';
+import { getCanvasCopy } from '../lib/canvas-i18n.ts';
 import { getWorkItemCardCopy } from '../lib/canvas-specialty-i18n.ts';
 import { Icon } from './icons.tsx';
-import { isImeComposing, preferredScrollBehavior, resolveTablistArrowTarget, shouldDismissInspectorOnEscape, type ImeKeyEventLike } from '../lib/a11y.ts';
+import { preferredScrollBehavior, resolveTablistArrowTarget, shouldDismissInspectorOnEscape } from '../lib/a11y.ts';
 import { InspectorPanel } from '../evidence/InspectorPanel.tsx';
 import { CanvasExecutionPanel } from './CanvasExecutionPanel.tsx';
 import { EvidenceSpecimen } from '../evidence/EvidenceSpecimen.tsx';
@@ -26,11 +23,23 @@ import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
 import { openBranchDraft } from '../lib/canvas-draft-store.ts';
-import { SafeMarkdownView, type MarkdownCitationContext } from './materials/SafeMarkdownView.tsx';
+import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
 import { ResearchAnswerExcerpt } from './ResearchAnswerExcerpt.tsx';
-import { navigateInlineCitation } from './InlineCitationText.tsx';
 import { shortModelDisplayName } from '../lib/execution-channel.ts';
 import { filterStandaloneAcademicArtifacts } from '../lib/academic/contracts.ts';
+import {
+  buildAnswerCitationContext,
+  convertTriageWorkItemToDiagnostic,
+  createRejectedReasonAutoSaveSession,
+  editAndRetryThoughtTurn,
+  getRejectedExplorationSectionKey,
+  recoverFailedThoughtTurn,
+  resolveAnswerRequestAnchorNode,
+  resolveTurnErrorRecoveryView,
+  stopRunningThoughtTurn,
+  syncThoughtTurnFromSessionWithToast,
+  useClipboardCopyFeedback,
+} from '../lib/canvas-node-actions.ts';
 import {
   defaultInspectorShell,
   isDeliveryArtifactNodeData,
@@ -39,21 +48,16 @@ import {
   type RightDrawerTab,
 } from '../lib/drawer-shell-sync.ts';
 import {
-  cancelDshTurn,
   getLiveSessionQaState,
   getRunningTurnTrail,
-  reopenFailedDshDraft,
-  resumeFailedDshTurn,
-  sendDshTurn,
   subscribeLiveSessionQaState,
   subscribeRunningTurnTrail,
-  syncDshTurnFromSession,
 } from '../lib/canvas-turn/index.ts';
 import { useCanvasExecutions, executionKey } from '../lib/canvas-turn/index.ts';
 import type { SourceHighlightTarget } from '../lib/materials/types.ts';
 import type { RejectedExplorationState, WorkbenchNode } from '../lib/model.ts';
 import { openComparativeReplayDraft } from '../lib/canvas-draft-store.ts';
-import { resolveNodeActionCapabilities, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
+import { useNodeCapabilities, type NodeActionCapabilities } from '../lib/node-action-policy.ts';
 import {
   continueNodeInSessionMode,
   replayNodeViewInSessionMode,
@@ -82,13 +86,12 @@ import {
 } from '../lib/research-excerpt.ts';
 import { beginSessionCopyVisit } from '../lib/session-copies.ts';
 import { removeSessionCopyTurn } from '../lib/session-copy-runtime.ts';
-import { workItemNodeId } from '../lib/phytory-projection.ts';
-import { createPhytoryDiagnosticLoop } from '../lib/phytory-diagnostics-client.ts';
 import { usePhytoryCollabUi } from '../lib/phytory-collab-ui-store.ts';
 import { TurnProvenancePanel } from './TurnProvenancePanel.tsx';
 import { useCarriedSessionAncestors, useNodePremiseDrift } from './CanvasSemanticContexts.tsx';
 import type { NodePremiseDriftReport } from '../lib/premise-drift.ts';
 import { sliceMarkdownForCardView } from '../../../packages/workbench-protocols/src/card-interactive-view-contract.mjs';
+import type { RefObject } from 'react';
 
 export type { RightDrawerTab };
 
@@ -156,24 +159,10 @@ export function CanvasRightDrawer({
   const projectId = useWorkbench(state => state.projectId);
   const nodes = useWorkbench(state => state.nodes);
   const readOnly = useWorkbench(state => state.readOnly);
-  const recordPresentation = useWorkbench(state => state.recordPresentation);
-  const switchingProject = useWorkbench(state => state.switchingProject);
-  const projectRecovery = useWorkbench(state => state.projectRecovery);
   const locale = useWorkbench(state => state.locale);
   const copy = useMemo(() => getCanvasCopy(locale), [locale]);
-  const [copiedAnswer, setCopiedAnswer] = useState(false);
-  const copiedTimerRef = useRef<number | null>(null);
-  useEffect(() => {
-    setCopiedAnswer(false);
-    if (copiedTimerRef.current !== null) {
-      window.clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = null;
-    }
-  }, [node.id]);
-  useEffect(() => () => {
-    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
-  }, []);
   const notify = useWorkbench(state => state.notify);
+  const answerCopyFeedback = useClipboardCopyFeedback({ resetKey: node.id, notify });
   const focusNode = useWorkbench(state => state.focusNode);
   const select = useWorkbench(state => state.select);
   const openSourceReader = useWorkbench(state => state.openSourceReader);
@@ -188,29 +177,21 @@ export function CanvasRightDrawer({
   );
   const isThoughtDetailNode = node.data.kind === 'thought' && !node.data.workItemProjection && node.data.canvasResearchView === undefined;
   const requestAnchorNode = useMemo(
-    () => (node.data.canvasAnswer?.requestNodeId
-      ? nodes.find(item => item.id === node.data.canvasAnswer?.requestNodeId)
-      : undefined),
-    [node.data.canvasAnswer?.requestNodeId, nodes],
+    () => resolveAnswerRequestAnchorNode(node.data, nodes),
+    [node.data, nodes],
   );
-  const effectiveProvenance = node.data.turnProvenance ?? requestAnchorNode?.data.turnProvenance;
-  const effectiveToolReadReceipt = node.data.toolReadReceipt ?? requestAnchorNode?.data.toolReadReceipt;
   const carriedAncestors = useCarriedSessionAncestors(isThoughtDetailNode ? node.id : null);
-  const answerCitationContext = useMemo<MarkdownCitationContext | undefined>(() => {
-    if (!isThoughtDetailNode) return undefined;
-    const isStreaming = node.data.dshTurnState === 'running' || node.data.dshTurnState === 'waiting';
-    return {
-      provenance: effectiveProvenance,
-      toolReadReceipt: effectiveToolReadReceipt,
-      carriedAncestorReceipts: carriedAncestors.receipts,
-      carriedAncestorProvenances: carriedAncestors.provenances,
+  const { citationContext: answerCitationContext } = useMemo(
+    () => buildAnswerCitationContext({
+      data: node.data,
+      requestAnchorNode,
+      carriedAncestors,
       nodes,
-      isStreaming,
-      onSelectCitation: (citation) => {
-        navigateInlineCitation(citation, { notify, provenance: effectiveProvenance });
-      },
-    };
-  }, [isThoughtDetailNode, node.data.dshTurnState, effectiveProvenance, effectiveToolReadReceipt, carriedAncestors, nodes, notify]);
+      notify,
+      enabled: isThoughtDetailNode,
+    }),
+    [isThoughtDetailNode, node.data, requestAnchorNode, carriedAncestors, nodes, notify],
+  );
 
   const liveQaState = useSyncExternalStore(
     subscribeLiveSessionQaState,
@@ -268,18 +249,10 @@ export function CanvasRightDrawer({
       ?? cardMatch?.analysisIndexFingerprint
       ?? null;
   }, [replayContext, replayStageSlice]);
-  const capabilities = useMemo(
-    () => resolveNodeActionCapabilities(node, {
-      readOnly,
-      recordPresentation,
-      switchingProject,
-      projectRecovery,
-      projectId,
-      workspaceId: effectiveWorkspaceId,
-      hasLinkedChartViewer: Boolean(linkedViewerNode),
-    }),
-    [node, readOnly, recordPresentation, switchingProject, projectRecovery, projectId, effectiveWorkspaceId, linkedViewerNode],
-  );
+  const capabilities = useNodeCapabilities(node, {
+    workspaceId: effectiveWorkspaceId,
+    hasLinkedChartViewer: Boolean(linkedViewerNode),
+  });
 
   const [tab, setTab] = useState<RightDrawerTab>(() => resolveDrawerTab(initialTab, {
     hasQa,
@@ -848,7 +821,9 @@ export function CanvasRightDrawer({
                         type="button"
                         className="wb-toolbar-btn"
                         data-drawer-dsh-sync=""
-                        onClick={() => { void syncDshTurnFromSession(node.id); }}
+                        onClick={() => {
+                          void syncThoughtTurnFromSessionWithToast(node.id, { locale, toastOnStatus: false }, { notify });
+                        }}
                       >
                         {copy.drawer.syncProgress}
                       </button>
@@ -861,11 +836,7 @@ export function CanvasRightDrawer({
                         disabled={cancelling}
                         onClick={() => {
                           setCancelling(true);
-                          void cancelDshTurn(node.id)
-                            .then(res => {
-                              if (res.ok) notify('info', locale === 'en' ? 'Sent stop generation request' : '已发送停止生成请求');
-                              else notify('error', res.error || (locale === 'en' ? 'Failed to stop generation' : '停止生成失败'));
-                            })
+                          void stopRunningThoughtTurn(node.id, { locale }, { notify })
                             .finally(() => setCancelling(false));
                         }}
                       >
@@ -877,9 +848,9 @@ export function CanvasRightDrawer({
               </section>
             ) : null}
             {node.data.dshTurnState === 'error' && (node.data.dshTurnError || capabilities.canMutateNode) ? (() => {
-              const classified = classifyTurnError(node.data.dshTurnError || copy.drawer.errorHeading, {
+              const { classified, primaryAction } = resolveTurnErrorRecoveryView(node.data, {
                 locale,
-                hasSessionId: Boolean(node.data.dshSessionId),
+                fallbackErrorText: copy.drawer.errorHeading,
               });
               const showSync = Boolean(node.data.dshSessionId && capabilities.canSyncDshTurn);
               return (
@@ -902,7 +873,7 @@ export function CanvasRightDrawer({
                   {capabilities.canMutateNode || showSync ? (
                     <div className="wb-drawer-btn-row">
                       {capabilities.canMutateNode ? (
-                        node.data.dshSessionId ? (
+                        primaryAction === 'resume' ? (
                           <button
                             type="button"
                             className="wb-toolbar-btn wb-toolbar-btn--primary"
@@ -910,8 +881,7 @@ export function CanvasRightDrawer({
                             title={copy.thought.resumeSessionTitle}
                             onClick={() => {
                               if (!capabilities.canMutateNode) return;
-                              void resumeFailedDshTurn(node.id, node.data)
-                                .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                              void recoverFailedThoughtTurn(node.id, node.data, { notify });
                             }}
                           >
                             {copy.thought.resumeSession}
@@ -923,11 +893,7 @@ export function CanvasRightDrawer({
                             data-drawer-dsh-retry=""
                             onClick={() => {
                               if (!capabilities.canMutateNode) return;
-                              void sendDshTurn(node.id, node.data.question, {
-                                preset: node.data.dshPreset,
-                                model: node.data.dshModel,
-                                reasoningEffort: node.data.dshReasoningEffort,
-                              }).catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                              void recoverFailedThoughtTurn(node.id, node.data, { notify });
                             }}
                           >
                             {copy.thought.retry}
@@ -941,7 +907,7 @@ export function CanvasRightDrawer({
                           data-drawer-dsh-edit-retry=""
                           onClick={() => {
                             if (!capabilities.canMutateNode) return;
-                            reopenFailedDshDraft(node.id, { openChannelOverride: true });
+                            editAndRetryThoughtTurn(node.id);
                           }}
                         >
                           {copy.thought.editRetry}
@@ -953,13 +919,7 @@ export function CanvasRightDrawer({
                           className="wb-toolbar-btn"
                           data-drawer-dsh-sync=""
                           onClick={() => {
-                            void syncDshTurnFromSession(node.id)
-                              .then(status => {
-                                if (status === 'completed') notify('success', locale === 'en' ? 'Synced latest completed result from session' : '已从会话同步最新完成结果');
-                                else if (status === 'running') notify('info', locale === 'en' ? 'Session is still running; refreshed latest progress' : '会话仍在运行中，已刷新最新进度');
-                                else if (status === 'missing') notify('error', locale === 'en' ? 'Could not find matching turn in session log' : '未在会话日志中找到对应回合');
-                              })
-                              .catch(caught => notify('error', caught instanceof Error ? caught.message : String(caught)));
+                            void syncThoughtTurnFromSessionWithToast(node.id, { locale, toastOnStatus: true }, { notify });
                           }}
                         >
                           {copy.drawer.syncResult}
@@ -984,7 +944,7 @@ export function CanvasRightDrawer({
                       data-drawer-dsh-edit-retry=""
                       onClick={() => {
                         if (!capabilities.canMutateNode) return;
-                        reopenFailedDshDraft(node.id, { openChannelOverride: true });
+                        editAndRetryThoughtTurn(node.id);
                       }}
                     >
                       {copy.thought.editRetry}
@@ -1024,23 +984,14 @@ export function CanvasRightDrawer({
                     className="wb-toolbar-btn wb-drawer-copy-btn"
                     data-drawer-copy-response=""
                     onClick={() => {
-                      void writeClipboardText(node.data.response)
-                        .then(() => {
-                          setCopiedAnswer(true);
-                          notify('success', copy.drawer.copySuccess);
-                          if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
-                          copiedTimerRef.current = window.setTimeout(() => {
-                            setCopiedAnswer(false);
-                            copiedTimerRef.current = null;
-                          }, 1800);
-                        })
-                        .catch(() => {
-                          notify('error', copy.drawer.copyFailed);
-                        });
+                      void answerCopyFeedback.copy(node.data.response, {
+                        success: copy.drawer.copySuccess,
+                        error: copy.drawer.copyFailed,
+                      });
                     }}
                   >
-                    <Icon name={copiedAnswer ? 'check' : 'copy-clipboard'} size={13} />
-                    <span>{copiedAnswer ? copy.drawer.copied : copy.drawer.copyAnswer}</span>
+                    <Icon name={answerCopyFeedback.copied ? 'check' : 'copy-clipboard'} size={13} />
+                    <span>{answerCopyFeedback.copied ? copy.drawer.copied : copy.drawer.copyAnswer}</span>
                   </button>
                 </div>
                 <div className="wb-drawer-markdown" data-drawer-markdown-response="">
@@ -1387,89 +1338,6 @@ function PremiseDriftDrawerSection({
       ) : null}
     </section>
   );
-}
-
-export function getRejectedExplorationSectionKey(
-  nodeId: string,
-  rejected: RejectedExplorationState,
-): string {
-  return `${nodeId}:${rejected.rejectedAt}`;
-}
-
-export interface RejectedReasonAutoSaveKeyEvent extends ImeKeyEventLike {
-  readonly key: string;
-  readonly preventDefault?: () => void;
-}
-
-export interface RejectedReasonAutoSaveSession {
-  syncContext: (next: { nodeId: string; readOnly: boolean }) => void;
-  syncExternalReason: (externalReason: string | undefined) => string;
-  setDraft: (nextDraft: string) => void;
-  getDraft: () => string;
-  flush: () => boolean;
-  handleBlur: (options?: { movingToRestoreButton?: boolean }) => boolean;
-  handleKeyDown: (event: RejectedReasonAutoSaveKeyEvent, localComposing?: boolean) => boolean;
-  restoreBranch: () => boolean;
-  unmount: () => boolean;
-}
-
-export function createRejectedReasonAutoSaveSession(initial: {
-  nodeId: string;
-  initialReason?: string;
-  readOnly: boolean;
-}): RejectedReasonAutoSaveSession {
-  let currentNodeId = initial.nodeId;
-  let currentReadOnly = initial.readOnly;
-  let currentDraft = initial.initialReason ?? '';
-  let skipFlushOnUnmount = false;
-
-  const flush = (): boolean => {
-    if (currentReadOnly || skipFlushOnUnmount) return false;
-    return useWorkbench.getState().updateNodeRejectedExplorationReason(currentNodeId, currentDraft);
-  };
-
-  return {
-    syncContext(next) {
-      currentNodeId = next.nodeId;
-      currentReadOnly = next.readOnly;
-    },
-    syncExternalReason(externalReason) {
-      currentDraft = externalReason ?? '';
-      return currentDraft;
-    },
-    setDraft(nextDraft) {
-      currentDraft = nextDraft;
-    },
-    getDraft() {
-      return currentDraft;
-    },
-    flush,
-    handleBlur(options) {
-      if (options?.movingToRestoreButton) return false;
-      return flush();
-    },
-    handleKeyDown(event, localComposing = false) {
-      if (event.key !== 'Enter' || isImeComposing(event, localComposing)) {
-        return false;
-      }
-      event.preventDefault?.();
-      return flush();
-    },
-    restoreBranch() {
-      if (currentReadOnly) return false;
-      skipFlushOnUnmount = true;
-      const changed = useWorkbench.getState().setNodeRejectedExploration(currentNodeId, false);
-      if (!changed) {
-        skipFlushOnUnmount = false;
-        return false;
-      }
-      return true;
-    },
-    unmount() {
-      if (skipFlushOnUnmount) return false;
-      return flush();
-    },
-  };
 }
 
 function RejectedExplorationDrawerSection({
@@ -1907,36 +1775,18 @@ function WorkItemDrawerPanel({ node, capabilities, notify, phytoryWorkspaceId }:
 
   const handleConvertTriageToDiagnostic = async () => {
     if (!capabilities.canConvertTriageToDiagnostic || !phytoryWorkspaceId) return;
-    const startState = useWorkbench.getState();
-    const capturedProjectId = startState.projectId;
-    const capturedEpoch = startState.bindingEpoch;
     setSaving(true);
     try {
-      const res = await createPhytoryDiagnosticLoop(phytoryWorkspaceId, {
-        title: workCopy.diagTitlePrefix(item.title),
-        symptom: item.body,
-        sourceTriageId: item.id,
-      });
-      const targetNodeId = workItemNodeId(res.item.id);
-      const latestWb = useWorkbench.getState();
-      if (!canWriteGraph(latestWb, 'graph-edit', {
-        targetNodeIds: [node.id],
-        expect: { projectId: capturedProjectId, bindingEpoch: capturedEpoch },
-      }).ok) {
-        return;
-      }
-      defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(phytoryWorkspaceId, res.snapshot, {
-        projectId: capturedProjectId,
-        bindingEpoch: capturedEpoch,
-      });
-      ensureGuardedProvenanceEdge(node.id, targetNodeId, {
-        expect: { projectId: capturedProjectId, bindingEpoch: capturedEpoch },
-      });
-      latestWb.select(targetNodeId);
-      latestWb.focusNode(targetNodeId);
-      notify('success', workCopy.notifyConvertedDiag(item.id, res.item.id));
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : String(error));
+      await convertTriageWorkItemToDiagnostic(
+        {
+          nodeId: node.id,
+          item,
+          workspaceId: phytoryWorkspaceId,
+          canConvert: capabilities.canConvertTriageToDiagnostic,
+          locale,
+        },
+        { notify },
+      );
     } finally {
       setSaving(false);
     }
