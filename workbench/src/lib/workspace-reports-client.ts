@@ -21,16 +21,11 @@ import {
   validateReportFilterDefs,
   validateStageViewDef,
   type AnalysisIndexTableDef,
-  type FocusedEntityRef,
   type LocalReportEngine,
-  type ReportCardStatus,
   type ReportFilterDef,
-  type ReportFilterValue,
   type ReportStageCard,
-  type ReportStageTable,
   type StageViewDef,
   type VariableDictionarySlice,
-  type WorkspaceLocalReportPresetDef,
   type WorkspaceSavedViewDef,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 
@@ -40,8 +35,8 @@ const REPORTS_API_BASE = '/thoughtdag/api/workbench/reports';
 export const GENERATIVE_ARTIFACTS_HTTP_API_BASE = '/thoughtdag/api/workbench/generative-artifacts';
 export const DEFAULT_REPORTS_CACHE_TTL_MS = 5 * 60 * 1000;
 
-export interface WorkspaceReportsPresetCounts {
-  workspaceLocalCount: number;
+export interface WorkspaceReportsSavedViewCounts {
+  count: number;
 }
 
 export type HydratedStageViewDef = StageViewDef;
@@ -86,7 +81,7 @@ export interface WorkspaceReportsListResult {
   workspaceId: string | null;
   workspaceBound: boolean;
   cards: ReportStageCard[];
-  presets: WorkspaceReportsPresetCounts;
+  savedViews: WorkspaceReportsSavedViewCounts;
   stageViews: HydratedStageViewDef[];
   defaultStageViewId: string | null;
   sharedFilters: ReportFilterDef[];
@@ -99,50 +94,6 @@ export interface WorkspaceReportsListResult {
   variableDictionaries: VariableDictionarySummary[];
   warnings: string[];
   cached: boolean;
-  error?: string;
-}
-
-export interface WorkspaceReportQueryRequest {
-  workspaceId?: string | null;
-  reportId: string;
-  filters?: Record<string, unknown>;
-  sharedFilters?: Record<string, ReportFilterValue | null>;
-  focusedEntity?: FocusedEntityRef | null;
-  excludeSemanticMissing?: boolean;
-  analysisIndexFingerprint?: string | null;
-  forceRefresh?: boolean;
-}
-
-export interface WorkspaceReportQueryResult {
-  ok: boolean;
-  status?: number;
-  degraded?: boolean;
-  cardStatus?: ReportCardStatus;
-  cached: boolean;
-  stale: boolean;
-  fingerprint: string | null;
-  analysisIndexFingerprint?: string | null;
-  excludeSemanticMissing?: boolean;
-  card: ReportStageCard | null;
-  table?: ReportStageTable;
-  chart?: Record<string, unknown>;
-  warnings: string[];
-  error?: string;
-}
-
-export interface WorkspaceReportSavePresetRequest {
-  workspaceId: string;
-  slug: string;
-  preset: Record<string, unknown>;
-  confirmed: boolean;
-}
-
-export interface WorkspaceReportSavePresetResult {
-  ok: boolean;
-  status?: number;
-  slug?: string;
-  relativePath?: string;
-  preset?: WorkspaceLocalReportPresetDef;
   error?: string;
 }
 
@@ -299,14 +250,6 @@ export interface WorkspaceReportsTransport {
     workspaceId: string | null,
     options?: WorkspaceReportsListOptions,
   ): Promise<WorkspaceReportsListResult>;
-  fetchQuery(
-    request: WorkspaceReportQueryRequest,
-    options?: { signal?: AbortSignal },
-  ): Promise<WorkspaceReportQueryResult>;
-  savePreset(
-    request: WorkspaceReportSavePresetRequest,
-    options?: { signal?: AbortSignal },
-  ): Promise<WorkspaceReportSavePresetResult>;
   fetchDataSlice?(
     request: WorkspaceDataSliceRequest,
     options?: { signal?: AbortSignal },
@@ -463,7 +406,7 @@ export function createEmptyWorkspaceReportsListResult(
     workspaceId: normalizedWsId,
     workspaceBound: normalizedWsId !== null,
     cards: [],
-    presets: { workspaceLocalCount: 0 },
+    savedViews: { count: 0 },
     stageViews: [],
     defaultStageViewId: null,
     sharedFilters: [],
@@ -562,9 +505,11 @@ export function createHttpWorkspaceReportsTransport(
         normalizedCards.push(card);
       }
 
-      const rawPresets = asRecord(payload.presets);
-      const presets: WorkspaceReportsPresetCounts = {
-        workspaceLocalCount: typeof rawPresets?.workspaceLocalCount === 'number' ? rawPresets.workspaceLocalCount : 0,
+      const rawSavedViews = asRecord(payload.savedViews);
+      const savedViews: WorkspaceReportsSavedViewCounts = {
+        count: typeof rawSavedViews?.count === 'number'
+          ? rawSavedViews.count
+          : normalizedCards.filter((c) => c.source === 'workspace_view').length,
       };
       const workspaceBound = typeof payload.workspaceBound === 'boolean'
         ? payload.workspaceBound
@@ -609,7 +554,7 @@ export function createHttpWorkspaceReportsTransport(
         workspaceId: responseWorkspaceId,
         workspaceBound,
         cards: normalizedCards,
-        presets,
+        savedViews,
         stageViews,
         defaultStageViewId,
         sharedFilters,
@@ -622,241 +567,6 @@ export function createHttpWorkspaceReportsTransport(
         variableDictionaries,
         warnings,
         cached: false,
-      };
-    },
-
-    async fetchQuery(request, queryOptions = {}): Promise<WorkspaceReportQueryResult> {
-      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
-      const reportId = typeof request.reportId === 'string' ? request.reportId.trim() : '';
-      if (!reportId) {
-        return {
-          ok: false,
-          status: 400,
-          degraded: false,
-          cardStatus: 'error',
-          cached: false,
-          stale: false,
-          fingerprint: null,
-          card: null,
-          warnings: [],
-          error: '缺少有效的 reportId',
-        };
-      }
-
-      const fetchFn = resolveFetch();
-      if (typeof fetchFn !== 'function') {
-        return {
-          ok: false,
-          status: 0,
-          degraded: true,
-          cardStatus: 'unavailable',
-          cached: false,
-          stale: false,
-          fingerprint: null,
-          card: null,
-          warnings: [],
-          error: '当前运行环境不可访问只读报表查询服务',
-        };
-      }
-
-      let response: Response;
-      try {
-        response = await fetchFn(`${apiBase}/query`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            ...(normalizedWsId ? { workspaceId: normalizedWsId } : {}),
-            reportId,
-            ...(request.filters !== undefined ? { filters: request.filters } : {}),
-            ...(request.sharedFilters !== undefined ? { sharedFilters: request.sharedFilters } : {}),
-            ...(request.focusedEntity !== undefined ? { focusedEntity: request.focusedEntity } : {}),
-            ...(request.excludeSemanticMissing !== undefined
-              ? { excludeSemanticMissing: request.excludeSemanticMissing }
-              : {}),
-            ...(request.forceRefresh === true ? { forceRefresh: true } : {}),
-          }),
-          ...(queryOptions.signal ? { signal: queryOptions.signal } : {}),
-        });
-      } catch (error) {
-        return {
-          ok: false,
-          status: 0,
-          degraded: true,
-          cardStatus: 'degraded',
-          cached: false,
-          stale: false,
-          fingerprint: null,
-          card: null,
-          warnings: [],
-          error: error instanceof Error && error.message ? error.message : '只读报表查询请求失败',
-        };
-      }
-
-      const rawPayload = await response.json().catch(() => null);
-      const payload = asRecord(rawPayload);
-      if (!response.ok || !payload) {
-        const msg = typeof payload?.error === 'string' && payload.error
-          ? payload.error
-          : `只读报表查询失败（HTTP ${response.status}）`;
-        return {
-          ok: false,
-          status: response.status,
-          degraded: response.status >= 500 || response.status === 503,
-          cardStatus: 'error',
-          cached: false,
-          stale: false,
-          fingerprint: null,
-          card: null,
-          warnings: [],
-          error: msg,
-        };
-      }
-
-      const warnings = Array.isArray(payload.warnings)
-        ? payload.warnings.filter((w): w is string => typeof w === 'string' && w.trim() !== '')
-        : [];
-      const normalizedCard = payload.card !== undefined && payload.card !== null
-        ? normalizeReportStageCard(payload.card)
-        : null;
-
-      if (payload.ok === false) {
-        const reason = typeof payload.error === 'string' && payload.error
-          ? payload.error
-          : (normalizedCard?.statusReason ?? '报表查询已降级');
-        return {
-          ok: false,
-          status: response.status,
-          degraded: payload.degraded !== false,
-          cardStatus: normalizedCard?.status ?? 'degraded',
-          cached: false,
-          stale: false,
-          fingerprint: normalizedCard?.fingerprint ?? null,
-          card: normalizedCard,
-          warnings,
-          error: reason,
-        };
-      }
-
-      if (!normalizedCard) {
-        return {
-          ok: false,
-          status: 422,
-          degraded: true,
-          cardStatus: 'error',
-          cached: false,
-          stale: false,
-          fingerprint: null,
-          card: null,
-          warnings,
-          error: '报表响应未通过安全校验（已按 fail-closed 拦截）',
-        };
-      }
-
-      const resolvedFingerprint = typeof payload.fingerprint === 'string' && payload.fingerprint.trim()
-        ? payload.fingerprint.trim()
-        : (normalizedCard.fingerprint ?? null);
-      const resolvedAnalysisIndexFingerprint = typeof payload.analysisIndexFingerprint === 'string'
-        && payload.analysisIndexFingerprint.trim()
-        ? payload.analysisIndexFingerprint.trim()
-        : (normalizedCard.analysisIndexFingerprint ?? null);
-      const resolvedExcludeSemanticMissing = typeof payload.excludeSemanticMissing === 'boolean'
-        ? payload.excludeSemanticMissing
-        : normalizedCard.excludeSemanticMissing;
-      const cleanCard: ReportStageCard = {
-        ...normalizedCard,
-        stale: false,
-        ...(resolvedFingerprint ? { fingerprint: resolvedFingerprint } : {}),
-        ...(resolvedAnalysisIndexFingerprint ? { analysisIndexFingerprint: resolvedAnalysisIndexFingerprint } : {}),
-        ...(typeof resolvedExcludeSemanticMissing === 'boolean'
-          ? { excludeSemanticMissing: resolvedExcludeSemanticMissing }
-          : {}),
-      };
-
-      return {
-        ok: true,
-        status: response.status,
-        degraded: false,
-        cardStatus: cleanCard.status,
-        cached: payload.cached === true,
-        stale: false,
-        fingerprint: resolvedFingerprint,
-        ...(resolvedAnalysisIndexFingerprint ? { analysisIndexFingerprint: resolvedAnalysisIndexFingerprint } : {}),
-        ...(typeof resolvedExcludeSemanticMissing === 'boolean'
-          ? { excludeSemanticMissing: resolvedExcludeSemanticMissing }
-          : {}),
-        card: cleanCard,
-        ...(cleanCard.table ? { table: cleanCard.table } : {}),
-        ...(cleanCard.chart ? { chart: cleanCard.chart } : {}),
-        warnings,
-      };
-    },
-
-    async savePreset(request, saveOptions = {}): Promise<WorkspaceReportSavePresetResult> {
-      if (request.confirmed !== true) {
-        return {
-          ok: false,
-          status: 400,
-          error: '保存工作区预设报表需要人工显式确认（confirmed: true）',
-        };
-      }
-      const normalizedWsId = normalizeWorkspaceId(request.workspaceId);
-      if (!normalizedWsId) {
-        return {
-          ok: false,
-          status: 400,
-          error: '保存预设报表需要已绑定的工作区',
-        };
-      }
-      const fetchFn = resolveFetch();
-      if (typeof fetchFn !== 'function') {
-        return {
-          ok: false,
-          status: 0,
-          error: '当前运行环境不可访问报表保存服务',
-        };
-      }
-
-      let response: Response;
-      try {
-        response = await fetchFn(`${apiBase}/save-preset`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            workspaceId: normalizedWsId,
-            slug: request.slug,
-            preset: request.preset,
-            confirmed: true,
-          }),
-          ...(saveOptions.signal ? { signal: saveOptions.signal } : {}),
-        });
-      } catch (error) {
-        return {
-          ok: false,
-          status: 0,
-          error: error instanceof Error && error.message ? error.message : '保存预设报表失败',
-        };
-      }
-
-      const rawPayload = await response.json().catch(() => null);
-      const payload = asRecord(rawPayload);
-      if (!response.ok || !payload || payload.ok === false) {
-        return {
-          ok: false,
-          status: response.status,
-          error: typeof payload?.error === 'string' && payload.error
-            ? payload.error
-            : `保存预设报表失败（HTTP ${response.status}）`,
-        };
-      }
-
-      return {
-        ok: true,
-        status: response.status,
-        ...(typeof payload.slug === 'string' ? { slug: payload.slug } : {}),
-        ...(typeof payload.relativePath === 'string' ? { relativePath: payload.relativePath } : {}),
-        ...(asRecord(payload.preset) ? { preset: payload.preset as unknown as WorkspaceLocalReportPresetDef } : {}),
       };
     },
 

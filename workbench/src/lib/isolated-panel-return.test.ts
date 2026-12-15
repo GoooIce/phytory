@@ -23,7 +23,6 @@ import {
 } from './session-stage-store.ts';
 import {
   createHttpWorkspaceReportsTransport,
-  type WorkspaceReportQueryRequest,
 } from './workspace-reports-client.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 
@@ -42,10 +41,10 @@ const SHARED_FILTER_DEFS: ReportFilterDef[] = [
 
 const PANEL_CARD: ReportStageCard = {
   id: 'mini-topology',
-  kind: 'preset',
+  kind: 'artifact',
   title: '关联拓扑微面板',
-  badge: '隔离微面板',
-  source: 'workspace_local',
+  badge: '生成式微应用',
+  source: 'session_artifact',
   stageViewId: 'linked-view',
   status: 'ready',
   pinned: false,
@@ -56,10 +55,10 @@ const PANEL_CARD: ReportStageCard = {
 
 const SUBSCRIBED_CARD: ReportStageCard = {
   id: 'cohort-trend',
-  kind: 'preset',
+  kind: 'saved_view',
   title: '订阅趋势图',
-  badge: 'DUCKDB',
-  source: 'workspace_local',
+  badge: '已保存视图',
+  source: 'workspace_view',
   stageViewId: 'linked-view',
   subscribesTo: { sharedFilters: ['site'], focusEntity: true, focusEntityKey: 'entity_id' },
   status: 'ready',
@@ -90,28 +89,13 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
   });
 
   const wsId = 'ws-panel';
-  const queriedRequests: WorkspaceReportQueryRequest[] = [];
   const stageStore = createSessionStageStore(
     createHttpWorkspaceReportsTransport({
-      fetchImpl: async (input, init) => {
-        const url = String(input);
-        if (url.includes('/query')) {
-          const request = JSON.parse(String(init?.body ?? '{}')) as WorkspaceReportQueryRequest;
-          queriedRequests.push(request);
-          return new Response(
-            JSON.stringify({
-              ok: true,
-              fingerprint: 'fp-panel-1',
-              card: SUBSCRIBED_CARD,
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } },
-          );
-        }
-        return new Response(JSON.stringify({ ok: true, cards: [] }), {
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ ok: true, cards: [] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
-        });
-      },
+        }),
     }),
   );
 
@@ -172,7 +156,7 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
       ),
   };
 
-  // 1. phytory:stage-select updates sharedFilters + focusedEntity atomically, refreshes subscribed card once, and updates Stage Context chip
+  // 1. phytory:stage-select updates sharedFilters + focusedEntity atomically and updates Stage Context chip
   const selectRes = dispatchIsolatedPanelMessage(
     {
       source: iframeWindow,
@@ -192,10 +176,6 @@ test('IsolatedDomainPanel routes phytory:stage-select, phytory:stage-cite (draft
   const afterSelect = stageStore.getState().getWorkspaceSlice(wsId);
   assert.equal(afterSelect.sharedFilters.site, 'S2');
   assert.equal(afterSelect.focusedEntity?.value, 'NODE-88');
-  assert.equal(queriedRequests.length, 1, 'Combined stage-select should trigger one consolidated refresh per subscribed card');
-  assert.equal(queriedRequests[0]?.reportId, 'cohort-trend');
-  assert.deepEqual(queriedRequests[0]?.sharedFilters, { site: 'S2' });
-  assert.equal(queriedRequests[0]?.focusedEntity?.value, 'NODE-88');
   const stageCtx = buildStageContextSnapshot(wsId, afterSelect);
   assert.ok(stageCtx);
   assert.match(stageCtx.prefix, /S2/);

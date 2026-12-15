@@ -105,11 +105,11 @@ const harnessPromise = (async () => {
       function sampleCard(overrides = {}) {
         return {
           id: 'cohort-summary',
-          kind: 'preset',
+          kind: 'saved_view',
           title: '队列核心分布与排序',
           subtitle: '只读分析索引库汇总',
-          badge: '预设报表',
-          source: 'workspace_local',
+          badge: '已保存视图',
+          source: 'workspace_view',
           span: 'wide',
           stageViewId: 'cohort-overview',
           analysisIndexId: 'cohort-idx',

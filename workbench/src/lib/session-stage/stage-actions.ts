@@ -39,10 +39,7 @@ import {
 import {
   applyViewRevisionToSlice,
   cardMatchesStageCategory,
-  hasRenderedPayload,
-  isQueryablePresetCard,
   resolveEffectiveSharedFilterDefs,
-  resolveFilterDefsForReport,
 } from './stage-filtering.ts';
 
 export { normalizeChartToComposedReportAction, unwrapStageActionEnvelope };
@@ -254,13 +251,6 @@ export function summarizeStageAction(
       return `聚焦报表「${details.title || details.reportId || ''}」`;
     case 'pin_report':
       return `${details.pinned === false ? '取消置顶' : '置顶'}报表「${details.title || details.reportId || ''}」`;
-    case 'set_report_filters': {
-      const pairs = Object.entries(details.filters ?? {})
-        .slice(0, 3)
-        .map(([k, v]) => `${k}=${formatFilterDisplayValue(v)}`)
-        .join(', ');
-      return `更新报表「${details.title || details.reportId || ''}」筛选${pairs ? `（${pairs}）` : ''}`;
-    }
     case 'set_shared_filters': {
       const parts = Object.entries(details.filters ?? {})
         .slice(0, 3)
@@ -336,11 +326,6 @@ export function extractStageEventsFromSessionLog(
 
 export type StageActionFollowUp =
   | {
-      kind: 'query_report_card';
-      reportId: string;
-      filters: Record<string, ReportFilterValue>;
-    }
-  | {
       kind: 'set_shared_filters';
       filters: Record<string, ReportFilterValue | null | undefined>;
       replace: boolean;
@@ -402,18 +387,11 @@ export function evaluateStageAction(
     : unwrapStageActionEnvelope(rawAction);
 
   const candRec = asRecord(candidate);
-  const targetReportIdForFilter = candRec?.action === 'set_report_filters' && typeof candRec.reportId === 'string'
-    ? candRec.reportId.trim()
-    : undefined;
-  const filterDefs = targetReportIdForFilter
-    ? resolveFilterDefsForReport(slice, targetReportIdForFilter)
-    : undefined;
   const sharedFilterDefs = candRec?.action === 'set_shared_filters'
     ? resolveEffectiveSharedFilterDefs(slice)
     : undefined;
 
   const checked = validateStageAction(candidate, {
-    ...(filterDefs ? { filterDefs } : {}),
     ...(sharedFilterDefs && sharedFilterDefs.length > 0 ? { sharedFilterDefs } : {}),
   });
 
@@ -471,21 +449,10 @@ export function evaluateStageAction(
       applySlice: (prev) => {
         const card = prev.cards.find((c) => c.id === validated.reportId);
         const hiddenByTab = card ? !cardMatchesStageCategory(card, prev.category) : prev.category !== 'overview';
-        const shouldQueueFocusRefresh = options.deferQueries === true
-          && Boolean(card && isQueryablePresetCard(card) && (card.stale || !hasRenderedPayload(card)));
-        const nextPendingIds = shouldQueueFocusRefresh && !prev.pendingRefreshReportIds.includes(validated.reportId)
-          ? [...prev.pendingRefreshReportIds, validated.reportId]
-          : prev.pendingRefreshReportIds;
         return {
           ...prev,
           focusedReportId: validated.reportId,
           ...(hiddenByTab ? { category: 'overview' as const } : {}),
-          ...(shouldQueueFocusRefresh
-            ? {
-                pendingRefresh: true,
-                pendingRefreshReportIds: nextPendingIds,
-              }
-            : {}),
           actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
           ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
         };
@@ -528,74 +495,6 @@ export function evaluateStageAction(
           ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
         };
       },
-    };
-  }
-
-  if (validated.action === 'set_report_filters') {
-    const cleanFilters: Record<string, ReportFilterValue> = {};
-    for (const [k, v] of Object.entries(validated.filters)) {
-      if (v !== null && v !== undefined) {
-        cleanFilters[k] = v;
-      }
-    }
-    const targetCard = slice.cards.find((c) => c.id === validated.reportId);
-    const logEntry: StageActionLogEntry = {
-      id: options.eventId ?? nextStageId('stage-filters'),
-      action: validated.action,
-      reportId: validated.reportId,
-      applied: true,
-      summary: summarizeStageAction(validated.action, {
-        reportId: validated.reportId,
-        title: targetCard?.title,
-        filters: cleanFilters,
-      }),
-      ...(options.turnIndex !== undefined ? { turnIndex: options.turnIndex } : {}),
-      ...(options.seq !== undefined ? { seq: options.seq } : {}),
-      at: now,
-      params: cleanFilters,
-    };
-    const deferFilterRefresh = options.autoRefresh !== false && options.deferQueries === true;
-    return {
-      result: {
-        applied: true,
-        action: validated.action,
-        reportId: validated.reportId,
-        needsQueryRefresh: true,
-        filters: cleanFilters,
-        logEntry,
-      },
-      applySlice: (prev) => {
-        const nextPendingIds = deferFilterRefresh && !prev.pendingRefreshReportIds.includes(validated.reportId)
-          ? [...prev.pendingRefreshReportIds, validated.reportId]
-          : prev.pendingRefreshReportIds;
-        return {
-          ...prev,
-          filtersByReportId: { ...prev.filtersByReportId, [validated.reportId]: cleanFilters },
-          agentUpdatedFilterReportIds: { ...prev.agentUpdatedFilterReportIds, [validated.reportId]: true },
-          cards: prev.cards.map((c) => (
-            c.id === validated.reportId
-              ? { ...c, activeFilters: cleanFilters, ...(deferFilterRefresh ? { stale: true } : {}) }
-              : c
-          )),
-          ...(deferFilterRefresh
-            ? {
-                pendingRefresh: true,
-                pendingRefreshReportIds: nextPendingIds,
-              }
-            : {}),
-          actionLog: [...prev.actionLog, logEntry].slice(-MAX_ACTION_LOG),
-          ...(options.eventId ? { appliedEventIds: { ...prev.appliedEventIds, [options.eventId]: true } } : {}),
-        };
-      },
-      ...(options.autoRefresh !== false && options.deferQueries !== true
-        ? {
-            followUp: {
-              kind: 'query_report_card' as const,
-              reportId: validated.reportId,
-              filters: cleanFilters,
-            },
-          }
-        : {}),
     };
   }
 

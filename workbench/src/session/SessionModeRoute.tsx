@@ -78,8 +78,7 @@ export function SessionModeRoute({
     if (onSendReportToCanvas) {
       return onSendReportToCanvas(card);
     }
-    const slice = useSessionStageStore.getState().getWorkspaceSlice(sessionModeWorkspaceId);
-    const activeFilters = slice.filtersByReportId[card.id] ?? card.activeFilters;
+    const activeFilters = card.activeFilters;
     return workbenchPanelCoordinator.handoffReportCardToCanvas(card, {
       sessionId: sessionModeSessionId,
       workspaceId: sessionModeWorkspaceId,
@@ -152,8 +151,8 @@ export function SessionModeRoute({
       mode: 'onboarding',
       command: 'workspace-onboarding',
       reason: isEn
-        ? 'Select or create a local workspace directory to load read-only preset reports in Session Mode.'
-        : '选择或建立本地工作区目录，以在会话模式加载只读预设报表与本地数据概览。',
+        ? 'Select or create a local workspace directory to load saved views and local datasets in Session Mode.'
+        : '选择或建立本地工作区目录，以在会话模式加载已保存视图与本地数据概览。',
     });
   }, [openWorkspaceInitPrompt, isEn]);
 

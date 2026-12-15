@@ -268,7 +268,6 @@ function resolveStageSliceForCapture(
     || slice.analysisIndexFingerprint
     || slice.analysisIndexes.length > 0
     || Object.keys(slice.sharedFilters).length > 0
-    || Object.keys(slice.filtersByReportId).length > 0
     || slice.excludeSemanticMissing !== slice.excludeSemanticMissingDefault
     || slice.stageViews.length > 0
     || slice.category !== 'overview',
@@ -323,11 +322,12 @@ function buildCanvasReplayContext(params: {
   const sharedFilters = sanitizeReplayFiltersMap(
     params.sharedFilters !== undefined ? params.sharedFilters : slice?.sharedFilters,
   );
+  const resolvedCard = card ?? (reportId && slice ? slice.cards.find((c) => c.id === reportId) : undefined);
   const rawCardFilters = params.cardFilters !== undefined
     ? params.cardFilters
-    : (reportId && slice?.filtersByReportId?.[reportId] ? slice.filtersByReportId[reportId] : card?.activeFilters);
+    : resolvedCard?.activeFilters;
   const cardFilters = sanitizeReplayFiltersMap(
-    stripSharedOnlyCardFilters(rawCardFilters, card, sharedFilters),
+    stripSharedOnlyCardFilters(rawCardFilters, resolvedCard, sharedFilters),
   );
 
   const focusedEntity = sanitizeFocusedEntity(

@@ -193,7 +193,7 @@ const harnessPromise = (async () => {
           clearDomainExtensions();
           useSessionStageStore.getState().reset();
 
-          // Scenario 1: Bound workspace with preset reports, isolated-panel card, extension block, degraded card, stale pill, and pinned card
+          // Scenario 1: Bound workspace with saved views, isolated-panel card, extension block, degraded card, stale pill, and pinned card
           registerDomainExtension({
             id: 'metrics-ext',
             name: '指标视图扩展',
@@ -215,30 +215,14 @@ const harnessPromise = (async () => {
           useSessionStageStore.getState().seedCards('ws-pack', [
             {
               id: 'throughput-trend',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '批次吞吐与失败率趋势',
-              badge: '预设报表 · WORKSPACE',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               status: 'ready',
               pinned: true,
               stale: true,
               fingerprint: 'fp-changed-2',
-              filters: [
-                {
-                  key: 'window',
-                  label: '时间窗口',
-                  type: 'select',
-                  required: false,
-                  defaultValue: '7d',
-                  options: [
-                    { value: '7d', label: '近 7 天' },
-                    { value: '30d', label: '近 30 天' },
-                  ],
-                },
-                { key: 'only_errors', label: '仅看异常', type: 'boolean', required: false, defaultValue: false },
-                { key: 'min_qps', label: '最小吞吐', type: 'number', required: false, min: 0, max: 10000 },
-                { key: 'tag', label: '批次标签', type: 'text', required: false, placeholder: '输入标签' },
-              ],
               blocks: [
                 { id: 'b-sum', kind: 'summary', title: '核心结论', markdown: '本周平均吞吐 **1240 req/s**。' },
                 { id: 'b-ext', kind: 'extension', extensionType: 'metrics-pack:kpi-strip', title: 'KPI 概览', payload: { kpi: 99.2 } },
@@ -256,10 +240,10 @@ const harnessPromise = (async () => {
             },
             {
               id: 'degraded-pack-card',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '实时延迟探针',
-              badge: 'WORKSPACE',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               status: 'degraded',
               statusReason: '数据源暂时不可用，已降级',
               pinned: false,
@@ -296,12 +280,7 @@ const harnessPromise = (async () => {
             { sessionModeWorkspaceId: 'ws-pack', sessionModeSessionId: 'sess-1' },
           );
 
-          // Scenario 4: Focused single-card view with filter bar, agent-updated badge, and selected rows
-          useSessionStageStore.getState().applyStageAction(
-            'ws-pack',
-            { action: 'set_report_filters', reportId: 'throughput-trend', filters: { window: '30d', only_errors: true } },
-            { autoRefresh: false },
-          );
+          // Scenario 4: Focused single-card view with selected rows and provenance footer
           useSessionStageStore.getState().focusReport('ws-pack', 'throughput-trend');
           useSessionStageStore.getState().toggleSelectedRow('ws-pack', 'throughput-trend', 0);
           useSessionStageStore.getState().toggleSelectedRow('ws-pack', 'throughput-trend', 1);
@@ -316,15 +295,15 @@ const harnessPromise = (async () => {
           useSessionStageStore.getState().seedCards('ws-neutral', [
             {
               id: 'local-sqlite-report',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '本地 SQLite 汇总报表',
-              badge: '本地预设 · 只读',
-              source: 'workspace_local',
+              badge: '已保存视图 · 只读',
+              source: 'workspace_view',
               status: 'ready',
               pinned: false,
               stale: false,
               blocks: [{ id: 's1', kind: 'summary', markdown: '本地 SQLite 查询结果就绪。' }],
-              provenance: { presetPath: '.phytory/reports/local-sqlite.json', sourcePath: 'metrics.sqlite', engine: 'sqlite' },
+              provenance: { viewPath: '.phytory/views/local-sqlite.json', sourcePath: 'metrics.sqlite', engine: 'sqlite' },
             },
             {
               id: 'workspace-progress',
@@ -530,10 +509,10 @@ const harnessPromise = (async () => {
 
           const structuredReportCard = {
             id: 'kpi-card',
-            kind: 'preset',
+            kind: 'saved_view',
             title: '核心指标快照',
-            badge: 'DUCKDB 预设',
-            source: 'workspace_local',
+            badge: '已保存视图',
+            source: 'workspace_view',
             stageViewId: 'cohort-overview',
             span: 'full',
             subscribesTo: { sharedFilters: ['site', 'arm', 'age'], respectsSemanticMissing: true },
@@ -611,10 +590,10 @@ const harnessPromise = (async () => {
             structuredReportCard,
             {
               id: 'wide-charts',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '热图与分桶散点联动视图',
-              badge: 'DUCKDB 预设',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               stageViewId: 'cohort-overview',
               span: 'wide',
               subscribesTo: { sharedFilters: ['site'], focusEntity: true, focusEntityKey: 'record_id', respectsSemanticMissing: true },
@@ -656,10 +635,10 @@ const harnessPromise = (async () => {
             },
             {
               id: 'compact-candidates',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '窄卡候选排序',
-              badge: 'DUCKDB 预设',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               stageViewId: 'cohort-overview',
               span: 'compact',
               subscribesTo: { sharedFilters: ['site'], focusEntity: true, focusEntityKey: 'record_id' },
@@ -670,10 +649,10 @@ const harnessPromise = (async () => {
             },
             {
               id: 'half-dict',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '变量字典检索器',
               badge: '字典只读',
-              source: 'workspace_local',
+              source: 'workspace_view',
               stageViewId: 'cohort-overview',
               span: 'half',
               status: 'ready',
@@ -683,10 +662,10 @@ const harnessPromise = (async () => {
             },
             {
               id: 'full-trajectory',
-              kind: 'preset',
+              kind: 'saved_view',
               title: '纵向轨迹全宽视图',
-              badge: 'DUCKDB 预设',
-              source: 'workspace_local',
+              badge: '已保存视图',
+              source: 'workspace_view',
               stageViewId: 'cohort-overview',
               span: 'full',
               subscribesTo: { focusEntity: true, focusEntityKey: 'record_id' },
@@ -1020,7 +999,7 @@ const harnessPromise = (async () => {
           workbenchPanelCoordinator.exitPresentation();
           resetSessionComposerDrafts();
 
-          // Empty stage scenario (0 preset reports, 0 artifacts): Presentation toggle must be disabled (#F7)
+          // Empty stage scenario (0 saved views, 0 artifacts): Presentation toggle must be disabled (#F7)
           clearDomainExtensions();
           const wsEmpty = 'ws-empty-stage';
           useSessionStageStore.getState().seedCards(wsEmpty, []);
@@ -1295,7 +1274,9 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   // 1. Bound workspace WITH domain pack (grid state)
   assert.match(boundWithPackGridHtml, /data-report-stage-mode="grid"/);
   assert.match(boundWithPackGridHtml, /data-report-stage-grid=""/);
-  assert.match(boundWithPackGridHtml, /data-report-preset-card="throughput-trend"/);
+  assert.match(boundWithPackGridHtml, /data-report-saved-view-card="throughput-trend"/);
+  assert.doesNotMatch(boundWithPackGridHtml, /data-report-stage-preset-count=/);
+  assert.doesNotMatch(boundWithPackGridHtml, /预设报表/);
   assert.match(boundWithPackGridHtml, /data-report-card-pinned="true"/);
   assert.match(boundWithPackGridHtml, /data-report-card-stale="true"/);
   assert.match(boundWithPackGridHtml, /data-report-card-stale-pill="throughput-trend"/);
@@ -1313,8 +1294,11 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(boundWithPackGridHtml, /data-report-card-send-canvas="throughput-trend"/);
 
   // 2. Bound neutral workspace WITHOUT domain packs (MIT base)
-  assert.match(boundNeutralGridHtml, /data-report-preset-card="local-sqlite-report"/);
-  assert.match(boundNeutralGridHtml, /本地预设 · 只读/);
+  assert.match(boundNeutralGridHtml, /data-report-saved-view-card="local-sqlite-report"/);
+  assert.match(boundNeutralGridHtml, /已保存视图 · 只读/);
+  assert.match(boundNeutralGridHtml, /data-report-stage-tab="views"/);
+  assert.doesNotMatch(boundNeutralGridHtml, /data-report-stage-tab="presets"/);
+  assert.doesNotMatch(boundNeutralGridHtml, /预设报表/);
   assert.match(boundNeutralGridHtml, /data-report-stage-card="workspace-progress"/);
   assert.match(boundNeutralGridHtml, /data-report-card-view-canvas="workspace-progress"/);
   assert.match(boundNeutralGridHtml, /在画布查看/);
@@ -1329,7 +1313,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.match(unboundWorkspaceHtml, /data-report-stage-card="artifact:recent-chart-1"/);
   assert.match(unboundWorkspaceHtml, /data-report-chart-block="chart-primary"/);
 
-  // 4. Single-card Focused View: breadcrumb, declarative filters, agent-updated badge, row selection, provenance footer
+  // 4. Single-card Focused View: breadcrumb, row selection, provenance footer
   assert.match(focusedViewHtml, /data-report-stage-mode="focused"/);
   assert.match(focusedViewHtml, /data-report-focused-view="throughput-trend"/);
   assert.match(focusedViewHtml, /data-report-focused-back=""/);
@@ -1339,13 +1323,6 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
   assert.doesNotMatch(focusedViewHtml, /data-report-focused-refresh=""/, 'duplicate 刷新 button must be removed from ReportFocusedView');
   assert.equal((focusedViewHtml.match(/data-audience-export-dialog=""/g) ?? []).length, 1, 'WorkspaceReportStage must mount only a single AudienceExportDialog');
   assert.doesNotMatch(boundWithPackGridHtml, /data-session-return-canvas=""/, 'redundant 返回画布 button must be removed from WorkspaceReportStage');
-  assert.match(focusedViewHtml, /data-report-filter-bar=""/);
-  assert.match(focusedViewHtml, /data-report-filter="window"/);
-  assert.match(focusedViewHtml, /data-report-filter="only_errors"/);
-  assert.match(focusedViewHtml, /data-report-filter="min_qps"/);
-  assert.match(focusedViewHtml, /data-report-filter="tag"/);
-  assert.match(focusedViewHtml, /data-report-filter-agent-badge=""/);
-  assert.match(focusedViewHtml, /由右侧会话舞台动作更新/);
   assert.match(focusedViewHtml, /data-report-selected-rows-count="2"/);
   assert.match(focusedViewHtml, /已选 2 行用于追问/);
   assert.match(focusedViewHtml, /data-report-provenance-footer=""/);

@@ -2,9 +2,9 @@
  * Controlled host `dsh` tool `emit_stage_action` (ADR-0016 / ADR-0020 / ADR-0034).
  *
  * Allows the Session Mode assistant to emit strictly read-only, validated
- * Workspace Report Stage actions (`focus_report`, `set_report_filters`,
- * `emit_composed_report`, `pin_report`, `set_shared_filters`, `switch_stage_view`,
- * `focus_entity`). Never mutates files, databases, work items, or ledgers.
+ * Workspace Report Stage actions (`focus_report`, `emit_composed_report`,
+ * `pin_report`, `set_shared_filters`, `switch_stage_view`, `focus_entity`).
+ * Never mutates files, databases, work items, or ledgers.
  */
 import {
   BASE_STAGE_ACTIONS,
@@ -32,11 +32,11 @@ export function buildStageActionTool() {
         },
         reportId: {
           type: 'string',
-          description: 'Target report card ID (for focus_report, set_report_filters, or pin_report).',
+          description: 'Target report card ID (for focus_report or pin_report).',
         },
         filters: {
           type: 'object',
-          description: 'Filter key-value map for set_report_filters or set_shared_filters.',
+          description: 'Filter key-value map for set_shared_filters.',
           additionalProperties: true,
         },
         sharedFilters: {

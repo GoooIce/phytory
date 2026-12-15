@@ -6,7 +6,6 @@
  */
 const BASE_STAGE_ACTIONS = Object.freeze([
   'focus_report',
-  'set_report_filters',
   'emit_composed_report',
   'pin_report',
   'set_shared_filters',

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildStageActionTool, registerStageActionTool } from './stage-action-tool.mjs'
 
-test('emit_stage_action validates and emits all 4 initial base read-only actions', async () => {
+test('emit_stage_action validates base read-only actions and rejects retired set_report_filters', async () => {
   const tool = buildStageActionTool()
   assert.equal(tool.name, 'emit_stage_action')
 
@@ -16,15 +16,11 @@ test('emit_stage_action validates and emits all 4 initial base read-only actions
   assert.equal(focused.read_only, true)
   assert.equal(focused.reportId, 'cohort-overview')
 
-  const filtered = await tool.execute({
+  await assert.rejects(() => tool.execute({
     action: 'set_report_filters',
     reportId: 'cohort-overview',
     filters: { cohort: 'treated', min_score: 0.8, qc_pass: true },
-  })
-  assert.equal(filtered.schema_version, 'stage-action/1')
-  assert.equal(filtered.action, 'set_report_filters')
-  assert.equal(filtered.read_only, true)
-  assert.deepEqual(filtered.filters, { cohort: 'treated', min_score: 0.8, qc_pass: true })
+  }))
 
   const pinned = await tool.execute({
     action: 'pin_report',

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BASE_STAGE_ACTIONS,
+  BASE_STAGE_VIEWS,
   CHART_TOOL_NAMES,
   DEFAULT_VARIABLE_DICTIONARY_SLICE_LIMIT,
   ISOLATED_PANEL_RETURN_EVENT_TYPES,
@@ -10,6 +11,7 @@ import {
   MAX_REPORT_QUERY_ROWS,
   MAX_SQL_IN_LIST_ITEMS,
   MAX_VARIABLE_DICTIONARY_SLICE_LIMIT,
+  REPORT_CARD_KINDS,
   REPORT_CARD_SPANS,
   REPORT_CARD_SPAN_COLS,
   REPORT_FILTER_TYPES,
@@ -44,17 +46,14 @@ import {
   parseSandboxReturnMessage,
   validateKpiStripPayload,
   validateRankedCandidatesPayload,
-  validateReadOnlyReportSql,
   validateReportFilterDefs,
   validateReportFilterValues,
-  validateReportSlug,
   validateSharedFiltersMap,
   validateStageAction,
   validateStageContextChipPayload,
   validateStageViewDef,
   validateVariableDictionary,
   validateVariableDictionaryBlockPayload,
-  validateWorkspaceLocalReportPreset,
   validateWorkspaceStageConfig,
 } from '../src/workspace-report-stage-contract.mjs';
 
@@ -66,7 +65,6 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
   ]);
   assert.deepEqual(BASE_STAGE_ACTIONS, [
     'focus_report',
-    'set_report_filters',
     'emit_composed_report',
     'pin_report',
     'set_shared_filters',
@@ -74,6 +72,8 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
     'focus_entity',
   ]);
   assert.equal(Object.isFrozen(BASE_STAGE_ACTIONS), true);
+  assert.deepEqual(BASE_STAGE_VIEWS, ['overview', 'views', 'artifacts']);
+  assert.deepEqual(REPORT_CARD_KINDS, ['saved_view', 'artifact', 'db_probe', 'workspace_progress']);
   assert.deepEqual(REPORT_CARD_SPANS, ['full', 'wide', 'half', 'compact']);
   assert.deepEqual(REPORT_CARD_SPAN_COLS, { full: 12, wide: 8, half: 6, compact: 4 });
   assert.deepEqual(REPORT_FILTER_TYPES, ['select', 'multiselect', 'boolean', 'text', 'number', 'range']);
@@ -99,26 +99,28 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
   assert.equal(MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES, 4 * 1024 * 1024);
 });
 
-test('validateReadOnlyReportSql allows single SELECT and WITH ... SELECT with named params and harmless literals', () => {
-  const simple = validateReadOnlyReportSql(
+test('bindReadOnlyReportSql allows single SELECT/CTE and rejects multi-statement semicolons, comments hiding writes, and all mutating/privileged keywords', () => {
+  const simple = bindReadOnlyReportSql(
     "SELECT id, updated_at, created_at FROM samples WHERE status = :status AND note != 'delete;me';",
+    { status: 'ok' },
   );
   assert.equal(simple.ok, true);
-  assert.equal(simple.sql, "SELECT id, updated_at, created_at FROM samples WHERE status = :status AND note != 'delete;me'");
   assert.deepEqual(simple.params, ['status']);
+  assert.deepEqual(simple.boundValues, ['ok']);
 
-  const cte = validateReadOnlyReportSql(`
+  const cte = bindReadOnlyReportSql(
+    `
     -- benign report note
     WITH filtered AS (
       SELECT cohort, score::DOUBLE AS score FROM measurements WHERE score >= :min_score
     )
     SELECT cohort, AVG(score) AS avg_score FROM filtered GROUP BY cohort ORDER BY avg_score DESC
-  `);
+  `,
+    { min_score: 0.5 },
+  );
   assert.equal(cte.ok, true);
   assert.deepEqual(cte.params, ['min_score']);
-});
 
-test('validateReadOnlyReportSql rejects multi-statement semicolons, comments hiding writes, and all mutating/privileged keywords', () => {
   const forbidden = [
     'SELECT 1; SELECT 2',
     'SELECT 1; DROP TABLE users',
@@ -158,7 +160,7 @@ test('validateReadOnlyReportSql rejects multi-statement semicolons, comments hid
   ];
 
   for (const sql of forbidden) {
-    const res = validateReadOnlyReportSql(sql);
+    const res = bindReadOnlyReportSql(sql, {});
     assert.equal(res.ok, false, `Expected SQL to be rejected: ${sql}`);
   }
 });
@@ -262,79 +264,14 @@ test('validateReportFilterDefs & validateReportFilterValues enforce typed fail-c
   assert.equal(validateReportFilterValues(defsRes.filters, { min_score: 10, search: '<script>alert(1)</script>' }).ok, false);
 });
 
-test('validateWorkspaceLocalReportPreset enforces workspace-relative paths, declared SQL params, and maxRows <= 500', () => {
-  const valid = validateWorkspaceLocalReportPreset({
-    id: 'metric-summary',
-    title: '实验指标汇总',
-    sourcePath: 'data/metrics.sqlite',
-    sql: 'SELECT group_name, AVG(score) AS mean_score FROM metrics WHERE score >= :min_score GROUP BY group_name',
-    filters: [{ key: 'min_score', label: '最低分', type: 'number', defaultValue: 0 }],
-    maxRows: 250,
-    chart: { chartType: 'Bar Chart', encodings: { x: 'group_name', y: 'mean_score' } },
-  });
-  assert.equal(valid.ok, true);
-  assert.equal(valid.preset.engine, 'sqlite');
-  assert.equal(valid.preset.maxRows, 250);
-
-  // Path traversal & unsupported extension rejected
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'bad-path',
-      title: 'Bad',
-      sourcePath: '../outside.sqlite',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'abs-path',
-      title: 'Bad',
-      sourcePath: '/tmp/data.sqlite',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'bad-ext',
-      title: 'Bad',
-      sourcePath: 'data/secret.env',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-  // maxRows > 500 rejected
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'too-many',
-      title: 'Too Many',
-      sourcePath: 'data/a.csv',
-      sql: 'SELECT * FROM data',
-      maxRows: MAX_REPORT_QUERY_ROWS + 1,
-    }).ok,
-    false,
-  );
-  // Undeclared SQL param rejected
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'undeclared-param',
-      title: 'Undeclared',
-      sourcePath: 'data/a.csv',
-      sql: 'SELECT * FROM data WHERE x = :missing_param',
-      filters: [],
-    }).ok,
-    false,
-  );
-});
-
-test('validateStageAction validates base read-only actions, blocks HTML/script, and rejects unknown or retired pack actions fail-closed', () => {
+test('validateStageAction validates base read-only actions, rejects retired set_report_filters & pack actions, and blocks HTML/script fail-closed', () => {
   // Validate base actions
   assert.equal(validateStageAction({ action: 'focus_report', reportId: 'cohort-qc' }).ok, true);
   assert.equal(validateStageAction({ action: 'pin_report', reportId: 'cohort-qc', pinned: true }).ok, true);
+  // Retired per-preset SQL filter action fails closed
   assert.equal(
     validateStageAction({ action: 'set_report_filters', reportId: 'cohort-qc', filters: { batch: 'B1', active: true } }).ok,
-    true,
+    false,
   );
   const composed = validateStageAction({
     action: 'emit_composed_report',
@@ -386,37 +323,34 @@ test('validateStageAction validates base read-only actions, blocks HTML/script, 
   );
 });
 
-test('normalizeReportStageCard normalizes valid cards and returns null fail-closed for malformed/unsafe cards', () => {
+test('normalizeReportStageCard normalizes valid cards and returns null fail-closed for retired preset kind or malformed/unsafe cards', () => {
   const card = normalizeReportStageCard({
     id: 'local-metrics',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '实验指标',
-    source: 'workspace_local',
+    source: 'workspace_view',
     stale: true,
     fingerprint: '1700000000:4096',
     blocks: [{ id: 's1', kind: 'summary', markdown: '总样本 n = 42' }],
   });
   assert.ok(card);
-  assert.equal(card.badge, '预设报表');
+  assert.equal(card.badge, '已保存视图');
   assert.equal(card.pinned, false);
   assert.equal(card.stale, true);
 
+  assert.equal(normalizeReportStageCard({ id: 'x', kind: 'preset', title: 'Retired Preset', source: 'workspace_local' }), null);
   assert.equal(normalizeReportStageCard({ id: 'x', kind: 'unknown', title: 't', source: 's' }), null);
-  assert.equal(normalizeReportStageCard({ id: 'x', kind: 'preset', title: '<script>x</script>', source: 's' }), null);
+  assert.equal(normalizeReportStageCard({ id: 'x', kind: 'saved_view', title: '<script>x</script>', source: 's' }), null);
   assert.equal(
     normalizeReportStageCard({
       id: 'x',
-      kind: 'preset',
+      kind: 'saved_view',
       title: 'External Panel',
-      source: 'workspace_local',
+      source: 'workspace_view',
       isolatedPanelUrl: 'https://evil.example/panel.html',
     }),
     null,
   );
-
-  assert.equal(validateReportSlug('my-report-1').ok, true);
-  assert.equal(validateReportSlug('../escape').ok, false);
-  assert.equal(validateReportSlug('Upper_Case').ok, false);
 });
 
 test('ADR-0020 /2 filter types (multiselect, range), span, subscribesTo, extended charts, and /1 backward compatibility', () => {
@@ -462,72 +396,12 @@ test('ADR-0020 /2 filter types (multiselect, range), span, subscribesTo, extende
   assert.equal(validateReportFilterValues(filterDefs.filters, { age: { min: -5, max: 50 } }).ok, false);
   assert.equal(validateReportFilterValues(filterDefs.filters, { age: [50, 150] }).ok, false);
 
-  // Local preset with /2 fields (span, stageViewId, subscribesTo, analysisIndexId, extended chart type)
-  const localV2 = validateWorkspaceLocalReportPreset({
-    schemaVersion: 'workspace-report-stage/2',
-    id: 'trajectory-card',
-    title: '纵向轨迹',
-    span: 'wide',
-    stageViewId: 'cohort-overview',
-    analysisIndexId: 'cohort-idx',
-    sourcePath: '.phytory/index/cohort.duckdb',
-    sql: 'SELECT subject_id, visit_num, score FROM visits WHERE (:cohorts IS NULL OR cohort IN (:cohorts)) AND (:age_min IS NULL OR age >= :age_min) AND (:age_max IS NULL OR age <= :age_max) AND (:subject_id IS NULL OR subject_id = :subject_id)',
-    subscribesTo: {
-      sharedFilters: ['cohorts', 'age'],
-      focusEntity: true,
-      focusEntityKey: 'subject_id',
-      respectsSemanticMissing: true,
-    },
-    chart: {
-      chartType: 'longitudinal_trajectory',
-      encodings: { x: 'visit_num', y: 'score', series: 'subject_id' },
-    },
-  });
-  assert.equal(localV2.ok, true, localV2.ok ? '' : localV2.error);
-  assert.equal(localV2.preset.span, 'wide');
-  assert.equal(localV2.preset.stageViewId, 'cohort-overview');
-  assert.deepEqual(localV2.preset.subscribesTo.sharedFilters, ['cohorts', 'age']);
-  assert.equal(localV2.preset.subscribesTo.focusEntityKey, 'subject_id');
-  assert.equal(localV2.preset.subscribesTo.respectsSemanticMissing, true);
-
-  // /1 preset without schemaVersion or /2 fields stays 100% valid
-  const localV1 = validateWorkspaceLocalReportPreset({
-    schemaVersion: 'workspace-report-stage/1',
-    id: 'legacy-v1',
-    title: '旧版预设',
-    sourcePath: 'data/legacy.sqlite',
-    sql: 'SELECT id, score FROM metrics',
-  });
-  assert.equal(localV1.ok, true);
-
-  // Invalid span or schemaVersion rejected
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      id: 'bad-span',
-      title: 'Bad Span',
-      span: 'quarter',
-      sourcePath: 'data/a.sqlite',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateWorkspaceLocalReportPreset({
-      schemaVersion: 'workspace-report-stage/99',
-      id: 'bad-ver',
-      title: 'Bad Ver',
-      sourcePath: 'data/a.sqlite',
-      sql: 'SELECT 1',
-    }).ok,
-    false,
-  );
-
   // normalizeReportStageCard preserves /2 fields and rejects invalid span
   const cardV2 = normalizeReportStageCard({
     id: 'trajectory-card',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '纵向轨迹',
-    source: 'workspace_local',
+    source: 'workspace_view',
     span: 'wide',
     stageViewId: 'cohort-overview',
     subscribesTo: { sharedFilters: ['cohorts'], focusEntity: true, focusEntityKey: 'subject_id' },
@@ -544,7 +418,7 @@ test('ADR-0020 /2 filter types (multiselect, range), span, subscribesTo, extende
   assert.deepEqual(cardV2.focusedEntity, { key: 'subject_id', value: 'SUBJ-001', label: 'SUBJ-001' });
 
   assert.equal(
-    normalizeReportStageCard({ id: 'bad', kind: 'preset', title: 'X', source: 'workspace_local', span: 'mega' }),
+    normalizeReportStageCard({ id: 'bad', kind: 'saved_view', title: 'X', source: 'workspace_view', span: 'mega' }),
     null,
   );
 });
@@ -1089,7 +963,7 @@ test('validateStageContextChipPayload and validateCanvasReplayContext enforce li
   );
 });
 
-test('protocol filter parity: set_report_filters supports multiselect/range, partial mode preserves null without defaults/unrelated required, and empty sharedFilterDefs fails closed (Finding 3)', () => {
+test('protocol filter parity: partial mode preserves null without defaults/unrelated required, and empty sharedFilterDefs fails closed (Finding 3)', () => {
   const filterDefsRes = validateReportFilterDefs([
     {
       key: 'cohort',
@@ -1125,18 +999,17 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
   assert.equal(filterDefsRes.ok, true);
   const defs = filterDefsRes.filters;
 
-  // 1. set_report_filters supports string[] and { min, max } both WITHOUT and WITH filterDefs
-  const looseReportFilters = validateStageAction({
-    action: 'set_report_filters',
-    reportId: 'cohort-qc',
+  // 1. set_shared_filters supports string[] and { min, max } both WITHOUT and WITH sharedFilterDefs
+  const looseSharedFilters = validateStageAction({
+    action: 'set_shared_filters',
     filters: {
       sites: ['S1', 'S2'],
       age: { min: 45, max: 75 },
       note: null,
     },
   });
-  assert.equal(looseReportFilters.ok, true, looseReportFilters.ok ? '' : looseReportFilters.error);
-  assert.deepEqual(looseReportFilters.action.filters, {
+  assert.equal(looseSharedFilters.ok, true, looseSharedFilters.ok ? '' : looseSharedFilters.error);
+  assert.deepEqual(looseSharedFilters.action.filters, {
     sites: ['S1', 'S2'],
     age: { min: 45, max: 75 },
     note: null,
@@ -1145,31 +1018,28 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
   // Malformed range / non-string array still rejected without filterDefs
   assert.equal(
     validateStageAction({
-      action: 'set_report_filters',
-      reportId: 'cohort-qc',
+      action: 'set_shared_filters',
       filters: { age: { min: 90, max: 40 } },
     }).ok,
     false,
   );
   assert.equal(
     validateStageAction({
-      action: 'set_report_filters',
-      reportId: 'cohort-qc',
+      action: 'set_shared_filters',
       filters: { bad: { nested: true } },
     }).ok,
     false,
   );
 
-  const typedReportFilters = validateStageAction(
+  const typedSharedFilters = validateStageAction(
     {
-      action: 'set_report_filters',
-      reportId: 'cohort-qc',
+      action: 'set_shared_filters',
       filters: { cohort: 'A', sites: ['S2'], age: { min: 50, max: 70 } },
     },
-    { filterDefs: defs },
+    { sharedFilterDefs: defs },
   );
-  assert.equal(typedReportFilters.ok, true, typedReportFilters.ok ? '' : typedReportFilters.error);
-  assert.deepEqual(typedReportFilters.action.filters, {
+  assert.equal(typedSharedFilters.ok, true, typedSharedFilters.ok ? '' : typedSharedFilters.error);
+  assert.deepEqual(typedSharedFilters.action.filters, {
     cohort: 'A',
     sites: ['S2'],
     age: { min: 50, max: 70 },
@@ -2124,7 +1994,7 @@ test('validateWorkspaceSavedView, normalizeReportStageCard, and validateStageAct
   const cardOk = normCard({
     id: 'cohort-overview',
     viewId: 'cohort-overview',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '队列探索总览',
     source: 'workspace_view',
     blocks: [{ id: 'g1', kind: 'generative_layout', payload: { code: validCode } }],
@@ -2135,7 +2005,7 @@ test('validateWorkspaceSavedView, normalizeReportStageCard, and validateStageAct
     normCard({
       id: 'cohort-overview',
       viewId: '../bad',
-      kind: 'preset',
+      kind: 'saved_view',
       title: 'Bad',
       source: 'workspace_view',
     }),

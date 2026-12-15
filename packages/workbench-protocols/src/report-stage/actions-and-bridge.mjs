@@ -9,7 +9,6 @@ import {
   MAX_CANVAS_REPLAY_CONTEXT_BYTES,
   MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES,
   MAX_ISOLATED_PANEL_MESSAGE_BYTES,
-  MAX_REPORT_FILTERS,
   MAX_STAGE_BLOCKS,
   MAX_STAGE_CONTEXT_CHIP_BYTES,
   REPORT_ID_RE,
@@ -29,8 +28,6 @@ import {
 } from './blocks-and-cards.mjs';
 import {
   validateFocusEntityObject,
-  validateReportFilterValues,
-  validateSharedFilterValueLoose,
   validateSharedFiltersMap,
 } from './filters-and-dictionary.mjs';
 
@@ -113,8 +110,8 @@ function parseFlatPrimitiveRecord(raw, label, maxEntries = 24) {
 }
 
 /**
- * Fail-closed validator for all 7 base read-only Stage Actions:
- * `focus_report`, `set_report_filters`, `emit_composed_report`, `pin_report`,
+ * Fail-closed validator for all 6 base read-only Stage Actions:
+ * `focus_report`, `emit_composed_report`, `pin_report`,
  * `set_shared_filters`, `switch_stage_view`, `focus_entity`.
  */
 export function validateStageAction(rawAction, options = {}) {
@@ -184,52 +181,6 @@ export function validateStageAction(rawAction, options = {}) {
         action: 'pin_report',
         reportId,
         pinned: rawAction.pinned !== false,
-        ...(reason ? { reason } : {}),
-        readOnly: true,
-      },
-    };
-  }
-
-  if (actionName === 'set_report_filters') {
-    for (const k of Object.keys(rawAction)) {
-      if (!['action', 'reportId', 'filters', 'reason', 'readOnly', 'read_only'].includes(k)) {
-        return { ok: false, error: `set_report_filters received unsupported field "${k}"` };
-      }
-    }
-    const reportId = typeof rawAction.reportId === 'string' ? rawAction.reportId.trim() : '';
-    if (!reportId || !REPORT_ID_RE.test(reportId)) {
-      return { ok: false, error: 'set_report_filters requires a valid reportId' };
-    }
-    if (!isPlainObject(rawAction.filters)) {
-      return { ok: false, error: 'set_report_filters.filters must be a plain object' };
-    }
-    const filterEntries = Object.entries(rawAction.filters);
-    if (filterEntries.length > MAX_REPORT_FILTERS) {
-      return { ok: false, error: `set_report_filters supports at most ${MAX_REPORT_FILTERS} filter entries` };
-    }
-
-    let normalizedFilters = {};
-    if (Array.isArray(safeOptions.filterDefs)) {
-      const checked = validateReportFilterValues(safeOptions.filterDefs, rawAction.filters);
-      if (!checked.ok) return { ok: false, error: checked.error };
-      normalizedFilters = checked.values;
-    } else {
-      for (const [k, v] of filterEntries) {
-        if (!FILTER_KEY_RE.test(k)) {
-          return { ok: false, error: `Invalid filter key "${k}" in set_report_filters` };
-        }
-        const valCheck = validateSharedFilterValueLoose(k, v);
-        if (!valCheck.ok) return { ok: false, error: valCheck.error };
-        normalizedFilters[k] = valCheck.value;
-      }
-    }
-
-    return {
-      ok: true,
-      action: {
-        action: 'set_report_filters',
-        reportId,
-        filters: normalizedFilters,
         ...(reason ? { reason } : {}),
         readOnly: true,
       },

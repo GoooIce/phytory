@@ -169,11 +169,11 @@ const INLINE_PANEL_JS = `
 function makeSmokePanelCard(overrides: Partial<ReportStageCard> = {}): ReportStageCard {
   return {
     id: 'smoke-stage-panel',
-    kind: 'preset',
+    kind: 'saved_view',
     title: '中性烟测隔离面板',
-    description: '验证沙箱不透明源握手、受控资产读取与工作区报表台演示态切换的中性隔离面板预设。',
+    description: '验证沙箱不透明源握手、受控资产读取与工作区报表台演示态切换的中性隔离面板视图。',
     badge: '烟测微面板',
-    source: 'workspace_local',
+    source: 'workspace_view',
     span: 'wide',
     stageViewId: 'smoke-view',
     status: 'ready',

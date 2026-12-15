@@ -17,8 +17,8 @@ export function openSessionWorkspaceCreatePrompt(locale: WorkbenchLocale): void 
     command: 'workspace-onboarding',
     preserveActiveCanvasBinding: true,
     reason: isEn
-      ? 'Create a local workspace directory or select an existing one to load its preset reports in Session Mode.'
-      : '新建一个本地工作区目录或选择已有本地目录，并在会话模式加载其预设报表。',
+      ? 'Create a local workspace directory or select an existing one to load its saved views and local datasets in Session Mode.'
+      : '新建一个本地工作区目录或选择已有本地目录，并在会话模式加载其已保存视图与本地数据概览。',
   });
 }
 
@@ -146,8 +146,8 @@ export function SessionHeaderIdentity({ defaultOpen = false }: { defaultOpen?: b
             popoverDataAttr="session"
             title={isEn ? 'Workspace scope' : '工作区视角'}
             description={isEn
-              ? 'Determines which preset reports, local datasets, and session working directory are active in Session Mode; does not alter individual canvas bindings.'
-              : '决定会话模式报表台加载的预设报表、本地只读数据集与新建会话目录；不会改写画布自身的工作区绑定。'}
+              ? 'Determines which saved views, local datasets, and session working directory are active in Session Mode; does not alter individual canvas bindings.'
+              : '决定会话模式报表台加载的已保存视图、本地只读数据集与新建会话目录；不会改写画布自身的工作区绑定。'}
             listAriaLabel={isEn ? 'Workspace scope options' : '工作区视角列表'}
             emptyOptionLabel={isEn ? 'All workspaces' : '全部工作区'}
             activeValue={activeWorkspaceId}

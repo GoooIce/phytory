@@ -32,7 +32,6 @@ import {
 import { useDomainComposedViewBlocks } from '../lib/domain-extensions.ts';
 import {
   isIsolatedPanelCard,
-  isQueryablePresetCard,
   type SelectedVariableRef,
   type StageViewVersionMeta,
   type VariableDictionaryQueryOptions,
@@ -856,11 +855,10 @@ export function badgeTextForCard(card: ReportStageCard, locale: WorkbenchLocale)
   const isEn = locale === 'en';
   if (card.badge && card.badge.trim()) return card.badge.trim();
   if (card.kind === 'workspace_progress') return isEn ? '.phytory/ Progress' : '.phytory/ 进度';
-  if (card.source === 'workspace_view') return isEn ? 'Workspace View' : '工作区视图';
+  if (card.kind === 'saved_view' || card.source === 'workspace_view') return isEn ? 'Saved View' : '已保存视图';
   if (card.kind === 'artifact') return isEn ? 'Session Artifact' : '会话产物';
   if (card.kind === 'db_probe') return isEn ? 'Read-only Schema' : '库表只读概览';
-  if (card.source === 'workspace_local') return isEn ? 'Local Preset · Read-only' : '本地预设 · 只读';
-  return isEn ? 'Preset Report' : '预设报表';
+  return isEn ? 'Saved View' : '已保存视图';
 }
 
 export function isSavableGenerativeViewCard(card: ReportStageCard): boolean {
@@ -959,7 +957,6 @@ export function ReportStageCard({
   const isEn = locale === 'en';
   const badgeLabel = badgeTextForCard(card, locale);
   const generativeArtifactRef = useMemo(() => extractGenerativeArtifactRefFromCard(card), [card]);
-  const queryable = isQueryablePresetCard(card);
   const isDegraded = card.status === 'degraded' || card.status === 'unavailable' || card.status === 'error';
   const resolvedSpan = resolveCardSpan(card);
   const isCompactSpan = resolvedSpan === 'compact';
@@ -1056,7 +1053,7 @@ export function ReportStageCard({
     <article
       className={`wb-report-stage-card wb-report-span-${resolvedSpan}${pinned ? ' is-pinned' : ''}${card.stale ? ' is-stale' : ''}${isDegraded ? ' is-degraded' : ''}`}
       data-report-stage-card={card.id}
-      data-report-preset-card={card.kind === 'preset' ? card.id : undefined}
+      data-report-saved-view-card={card.kind === 'saved_view' || card.source === 'workspace_view' ? card.id : undefined}
       data-report-card-kind={card.kind}
       data-card-span={resolvedSpan}
       data-report-card-pinned={pinned ? 'true' : 'false'}
@@ -1178,16 +1175,6 @@ export function ReportStageCard({
             <p className="wb-report-degraded-reason">
               {card.statusReason || error || (isEn ? 'Read-only data source unavailable.' : '只读数据源暂不可用。')}
             </p>
-            {queryable ? (
-              <button
-                type="button"
-                className="wb-toolbar-btn"
-                data-report-card-retry={card.id}
-                onClick={() => onRefresh(card)}
-              >
-                {isEn ? 'Retry' : '重试加载'}
-              </button>
-            ) : null}
           </div>
         ) : hasContent ? (
           <ReportStageBlocksSurface
@@ -1209,24 +1196,9 @@ export function ReportStageCard({
             entityKeyHint={resolvedCardEntityKey}
           />
         ) : (
-          <div className="wb-report-preset-idle">
+          <div className="wb-report-card-empty">
             {card.description ? (
               <p className="wb-report-stage-card-desc">{card.description}</p>
-            ) : null}
-            {queryable ? (
-              <div className="wb-report-preset-idle-row">
-                <span className="wb-report-stage-kind">
-                  {isEn ? 'On-demand read-only preset' : '按需加载只读预设报表'}
-                </span>
-                <button
-                  type="button"
-                  className="wb-toolbar-btn"
-                  data-report-card-load={card.id}
-                  onClick={() => onRefresh(card)}
-                >
-                  {isEn ? 'Load data' : '加载报表'}
-                </button>
-              </div>
             ) : null}
           </div>
         )}

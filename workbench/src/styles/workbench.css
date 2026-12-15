@@ -794,12 +794,8 @@
     @apply flex min-w-0 flex-1 flex-col gap-2.5;
   }
 
-  .wb-report-preset-idle {
+  .wb-report-card-empty {
     @apply flex flex-col gap-2;
-  }
-
-  .wb-report-preset-idle-row {
-    @apply flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line bg-paper px-3 py-2;
   }
 
   /* Band 4: hairline-separated quiet footer strip */
