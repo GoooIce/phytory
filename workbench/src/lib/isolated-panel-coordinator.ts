@@ -1,24 +1,25 @@
 /**
  * Unified Isolated Panel Protocol Engine, Read-Only Return Executor, PNG Export Handoff,
- * Presentation Mode State Machine, and Modal-Aware Escape Coordinator (ADR-0016 / ADR-0020 / ADR-0022 / ADR-0023).
+ * Presentation Mode State Machine, and Modal-Aware Escape Coordinator (ADR-0016 / ADR-0020 / ADR-0022 / ADR-0023 / ADR-0034).
  *
- * Designed as one deep module behind an injectable `IsolatedPanelHostAdapter` seam:
- * - Zero direct dependency on React component trees or global Zustand stores; production
- *   binds a thin browser/store adapter while tests inject a pure in-memory adapter.
- * - Single Presentation Mode truth shared by Workspace Report Stage (Session Mode),
- *   Extension Panel (ledger routes), and `sidebar-bridge.ts`.
- * - Single unified 5-event `phytory:stage-*` return executor serving BOTH Session Mode
- *   and Extension Panel routes with full `focusEntity` + `sharedFilters` + rejection-notice parity.
+ * Designed as one deep module backed directly by concrete Zustand stores
+ * (`useWorkbench`, `useSessionStageStore`, `PresentationModeStore`) plus narrow
+ * browser-edge hooks (origin, window keydown listeners, PNG download, modal dialog query):
+ * - Single Presentation Mode truth shared by Workspace Report Stage (Session Mode)
+ *   and `sidebar-bridge.ts`.
+ * - Single unified `parseSandboxReturnMessage` return executor serving Session Mode,
+ *   Workspace Report Stage, and Canvas-hosted Generative Micro-App Artifacts with
+ *   surface-scoped `onPrefillFollowup` and `onCite` hooks (preventing Canvas-to-Session leakage).
  */
-import { useSyncExternalStore } from 'react';
 import {
   BASE_STAGE_ACTIONS,
+  canonicalizeReportFilters,
   containsUnsafeHtmlOrScript,
-  validateIsolatedPanelReturnMessage,
+  normalizeReportStageCard,
+  parseSandboxReturnMessage,
   type FocusedEntityRef,
   type IsolatedPanelReadOnlyReturnEvent,
   type ReportFilterDef,
-  type ReportFilterValue,
   type ReportStageCard,
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
@@ -27,16 +28,13 @@ import {
   MAX_BRIDGE_READ_ASSET_BYTES,
   WORKBENCH_THEME_TOKEN_MAPS,
   getWorkbenchThemeTokenMap,
-  isGenerativeArtifactExtraReturnType,
-  validateGenerativeArtifactReadAssetRequest,
-  validateGenerativeArtifactReturnMessage,
-  type GenerativeArtifactExtraReturnEvent,
   type GenerativeWorkbenchThemeId,
   type WorkbenchThemeTokenMap,
 } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import {
   CONFINED_ASSET_ROUTE_PREFIX,
   CONFINED_RUNTIME_WORKSPACE_ID,
+  buildConfinedAssetBases,
   normalizeConfinedArtifactId,
   normalizeConfinedWorkspaceId,
   parseConfinedAssetPathname,
@@ -58,20 +56,54 @@ import {
   asRecord,
   stageWorkspaceKey,
   type CitedReportChip,
+  type IsolatedPanelInitPayload,
   type StageFallbackNotice,
-  type StageRefreshChange,
   type WorkspaceStageSlice,
 } from './session-stage/types.ts';
 import {
   areFilterValuesEqual,
-  isIsolatedPanelCard,
   resolveEffectiveSharedFilterDefs,
-  resolveVisibleStageCards,
 } from './session-stage/stage-filtering.ts';
 import {
-  buildCardFromIsolatedPanelSendCanvas,
-  buildIsolatedPanelCitationChip,
-} from './session-stage/stage-context.ts';
+  INACTIVE_PRESENTATION_MODE_STATE,
+  createPresentationModeStore,
+  defaultPresentationModeStore,
+  enterStagePresentationForSlice,
+  handleStagePresentationKeyDown,
+  isPresentationActiveForContext,
+  sanitizePresentationNotice,
+  selectPrimaryPresentationCardId,
+  usePresentationMode,
+  type PresentationContextKind,
+  type PresentationModeState,
+  type PresentationModeStore,
+  type StagePresentationKeyEventLike,
+  type StagePresentationKeyOptions,
+} from './presentation-mode-store.ts';
+import { sendReportCardToCanvas } from './session-canvas-handoff.ts';
+import {
+  useSessionStageStore,
+  type SessionStageStoreApi,
+} from './session-stage-store.ts';
+import { useWorkbench } from '../store.ts';
+
+export {
+  INACTIVE_PRESENTATION_MODE_STATE,
+  createPresentationModeStore,
+  defaultPresentationModeStore,
+  enterStagePresentationForSlice,
+  handleStagePresentationKeyDown,
+  isPresentationActiveForContext,
+  sanitizePresentationNotice,
+  selectPrimaryPresentationCardId,
+  usePresentationMode,
+  type IsolatedPanelInitPayload,
+  type PresentationContextKind,
+  type PresentationModeState,
+  type PresentationModeStore,
+  type StagePresentationKeyEventLike,
+  type StagePresentationKeyOptions,
+};
 
 // ── Return Event & Protocol Types ────────────────────────────────────────────
 
@@ -82,6 +114,14 @@ export type IsolatedPanelStageSelectEvent = Extract<
 export type IsolatedPanelStageCiteEvent = Extract<
   IsolatedPanelReadOnlyReturnEvent,
   { type: 'phytory:stage-cite' }
+>;
+export type IsolatedPanelStagePrefillEvent = Extract<
+  IsolatedPanelReadOnlyReturnEvent,
+  { type: 'phytory:stage-prefill' }
+>;
+export type IsolatedPanelStageActionRequestEvent = Extract<
+  IsolatedPanelReadOnlyReturnEvent,
+  { type: 'phytory:stage-action-request' }
 >;
 export type IsolatedPanelStageSendCanvasEvent = Extract<
   IsolatedPanelReadOnlyReturnEvent,
@@ -157,9 +197,7 @@ export interface IsolatedPanelCanvasHandoffResult {
   error?: string;
 }
 
-export type IsolatedPanelReturnEvent =
-  | IsolatedPanelReadOnlyReturnEvent
-  | GenerativeArtifactExtraReturnEvent;
+export type IsolatedPanelReturnEvent = IsolatedPanelReadOnlyReturnEvent;
 
 export type IsolatedPanelReturnResult =
   | {
@@ -251,263 +289,6 @@ export interface IsolatedPanelBridgeOptions {
   onNavigateRoute: (route: WorkbenchRoute) => void;
   onFocusNode: (nodeId: string) => void;
   onStageReturnRef: { current?: IsolatedPanelStageReturnHandler };
-}
-
-export interface StagePresentationKeyEventLike {
-  key: string;
-  defaultPrevented: boolean;
-  isComposing?: boolean;
-  metaKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  target: EventTarget | { closest?: (selector: string) => unknown; getRootNode?: () => unknown } | null;
-  composedPath?: () => unknown[];
-  preventDefault: () => void;
-}
-
-export interface StagePresentationKeyOptions {
-  root?: ModalDialogQueryRoot | null;
-  checkOpenModalDialog?: (
-    root: ModalDialogQueryRoot | null,
-    event: Pick<StagePresentationKeyEventLike, 'target' | 'composedPath'>,
-  ) => boolean;
-}
-
-// ── Presentation Mode State Machine ──────────────────────────────────────────
-
-export type PresentationContextKind = 'stage';
-
-export interface PresentationModeState {
-  readonly active: boolean;
-  readonly kind: PresentationContextKind | null;
-  readonly workspaceKey: string | null;
-  readonly route: string | null;
-  readonly reportId: string | null;
-  readonly notice: string | null;
-}
-
-export const INACTIVE_PRESENTATION_MODE_STATE: PresentationModeState = Object.freeze({
-  active: false,
-  kind: null,
-  workspaceKey: null,
-  route: null,
-  reportId: null,
-  notice: null,
-});
-
-// eslint-disable-next-line no-control-regex
-const PRESENTATION_NOTICE_CTRL_RE = /[\u0000-\u001F\u007F]/;
-
-export function sanitizePresentationNotice(raw: string | null | undefined): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 200) return null;
-  if (PRESENTATION_NOTICE_CTRL_RE.test(trimmed)) return null;
-  if (containsUnsafeHtmlOrScript(trimmed)) return null;
-  return trimmed;
-}
-
-export function selectPrimaryPresentationCardId(cards: readonly ReportStageCard[]): string | null {
-  if (cards.length === 0) return null;
-  const readyIsolated = cards.find((card) => isIsolatedPanelCard(card) && card.status === 'ready');
-  if (readyIsolated) return readyIsolated.id;
-  const anyIsolated = cards.find((card) => isIsolatedPanelCard(card));
-  if (anyIsolated) return anyIsolated.id;
-  const firstReady = cards.find((card) => card.status === 'ready');
-  return (firstReady ?? cards[0])?.id ?? null;
-}
-
-export function isPresentationActiveForContext(
-  state: PresentationModeState,
-  context: { route: string; workspaceId?: string | null },
-): boolean {
-  if (!state.active) return false;
-  if (state.kind === 'stage') {
-    return (
-      context.route === 'session'
-      && state.workspaceKey === stageWorkspaceKey(context.workspaceId ?? null)
-    );
-  }
-  return false;
-}
-
-export interface PresentationModeStore {
-  getSnapshot: () => PresentationModeState;
-  subscribe: (listener: () => void) => () => void;
-  isActiveFor: (context: { route: string; workspaceId?: string | null }) => boolean;
-  enterStage: (
-    workspaceId: string | null,
-    reportId: string,
-    options?: { notice?: string | null },
-  ) => boolean;
-  exit: () => boolean;
-  reconcileContext: (context: { route: string; workspaceId?: string | null }) => boolean;
-  reset: () => void;
-}
-
-function presentationStateEquals(a: PresentationModeState, b: PresentationModeState): boolean {
-  return (
-    a.active === b.active
-    && a.kind === b.kind
-    && a.workspaceKey === b.workspaceKey
-    && a.route === b.route
-    && a.reportId === b.reportId
-    && a.notice === b.notice
-  );
-}
-
-/**
- * Create a single coherent Presentation Mode external store with referentially stable snapshots
- * suitable for React 19 `useSyncExternalStore` (CODING_STANDARDS.md).
- */
-export function createPresentationModeStore(): PresentationModeStore {
-  let snapshot: PresentationModeState = INACTIVE_PRESENTATION_MODE_STATE;
-  const listeners = new Set<() => void>();
-
-  const commit = (next: PresentationModeState): boolean => {
-    if (presentationStateEquals(snapshot, next)) return false;
-    snapshot = Object.freeze(next);
-    for (const listener of [...listeners]) {
-      listener();
-    }
-    return true;
-  };
-
-  return {
-    getSnapshot: () => snapshot,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    isActiveFor: (context) => isPresentationActiveForContext(snapshot, context),
-    enterStage: (workspaceId, reportId, options) => {
-      const cleanReportId = typeof reportId === 'string' ? reportId.trim() : '';
-      if (!cleanReportId) return false;
-      const wsKey = stageWorkspaceKey(workspaceId);
-      const hasNoticeOption = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'notice'));
-      const sameScope = snapshot.active && snapshot.kind === 'stage' && snapshot.workspaceKey === wsKey;
-      const nextNotice = hasNoticeOption
-        ? sanitizePresentationNotice(options?.notice)
-        : (sameScope ? snapshot.notice : null);
-      commit({
-        active: true,
-        kind: 'stage',
-        workspaceKey: wsKey,
-        route: 'session',
-        reportId: cleanReportId,
-        notice: nextNotice,
-      });
-      return true;
-    },
-    exit: () => commit(INACTIVE_PRESENTATION_MODE_STATE),
-    reconcileContext: (context) => {
-      if (!snapshot.active) return false;
-      if (isPresentationActiveForContext(snapshot, context)) return false;
-      return commit(INACTIVE_PRESENTATION_MODE_STATE);
-    },
-    reset: () => {
-      commit(INACTIVE_PRESENTATION_MODE_STATE);
-    },
-  };
-}
-
-/** Single workbench-wide Presentation Mode truth shared across Session Mode, Extension Panels, and sidebar-bridge. */
-export const defaultPresentationModeStore: PresentationModeStore = createPresentationModeStore();
-
-/**
- * Subscribe a React component to the unified Presentation Mode state machine.
- * Uses `getSnapshot` for both client and server snapshots so SSR renders live state deterministically.
- */
-export function usePresentationMode(
-  store: PresentationModeStore = defaultPresentationModeStore,
-): PresentationModeState {
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-}
-
-/**
- * Resolve the target report card from a workspace slice, focus it, and enter stage Presentation Mode.
- * Enforces the empty-stage guard: refuses to enter if no card exists and no explicit `reportId` was given.
- */
-export function enterStagePresentationForSlice(
-  presentationStore: PresentationModeStore,
-  workspaceId: string | null,
-  slice: WorkspaceStageSlice,
-  options?: {
-    reportId?: string | null;
-    notice?: string | null;
-    focusReport?: (reportId: string) => void;
-  },
-): boolean {
-  const explicitId = typeof options?.reportId === 'string' && options.reportId.trim()
-    ? options.reportId.trim()
-    : null;
-  const validFocusedId = slice.focusedReportId && slice.cards.some((c) => c.id === slice.focusedReportId)
-    ? slice.focusedReportId
-    : null;
-  let nextFocusedId = explicitId ?? validFocusedId;
-  if (!nextFocusedId) {
-    const visible = resolveVisibleStageCards(slice);
-    nextFocusedId = selectPrimaryPresentationCardId(visible);
-  }
-  if (!nextFocusedId) {
-    return false;
-  }
-  options?.focusReport?.(nextFocusedId);
-  const hasNotice = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'notice'));
-  return presentationStore.enterStage(
-    workspaceId,
-    nextFocusedId,
-    hasNotice ? { notice: options?.notice } : undefined,
-  );
-}
-
-// ── Modal-Aware Presentation Escape Handler ──────────────────────────────────
-
-/**
- * Pure Escape-key handler for unified Presentation Mode (ADR-0022).
- * Ignores IME composition, modified shortcuts, open modal `<dialog open>` overlays
- * (via unified `hasOpenModalDialog`), and already-handled events; if focus sits inside
- * an open `<details>` filter popover, closes that disclosure first before exiting.
- */
-export function handleStagePresentationKeyDown(
-  event: StagePresentationKeyEventLike,
-  onExit: () => void,
-  options?: StagePresentationKeyOptions,
-): boolean {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return false;
-  if (event.metaKey || event.ctrlKey || event.altKey) return false;
-
-  const modalCheck = options?.checkOpenModalDialog ?? hasOpenModalDialog;
-  if (modalCheck(options?.root ?? null, event)) return false;
-
-  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
-  for (const node of path) {
-    if (
-      node
-      && typeof node === 'object'
-      && 'open' in node
-      && (node as { tagName?: string }).tagName?.toUpperCase() === 'DETAILS'
-      && (node as { open?: boolean }).open === true
-    ) {
-      (node as { open: boolean }).open = false;
-      event.preventDefault();
-      return false;
-    }
-  }
-
-  const target = event.target as { closest?: (selector: string) => { open?: boolean } | null } | null;
-  const openDetails = typeof target?.closest === 'function' ? target.closest('details[open]') : null;
-  if (openDetails && openDetails.open === true) {
-    openDetails.open = false;
-    event.preventDefault();
-    return false;
-  }
-
-  event.preventDefault();
-  onExit();
-  return true;
 }
 
 // ── Folded Host-Mediated PNG Export ──────────────────────────────────────────
@@ -733,24 +514,148 @@ export function buildIsolatedPanelStageActionMessage(
   };
 }
 
+// ── Colocated Init Payload, Citation & Snapshot Builders ────────────────────
+
+const EMPTY_PANEL_FILTER_MAP: Record<string, unknown> = Object.freeze({});
+
+/** Build a strictly read-only, memoizable `phytory:panel-init` payload for sandboxed micro-apps. */
+export function buildIsolatedPanelInitPayload(params: {
+  reportId: string;
+  filters?: Record<string, unknown>;
+  sharedFilters?: Record<string, unknown>;
+  focusedEntity?: FocusedEntityRef | null;
+  excludeSemanticMissing?: boolean;
+  focused?: boolean;
+  compact?: boolean;
+  presentationMode?: boolean;
+  workspaceId?: string | null;
+  artifactId?: string | null;
+  isolatedPanelUrl?: string | null;
+}): IsolatedPanelInitPayload {
+  const normalizedWorkspaceId = normalizeConfinedWorkspaceId(params.workspaceId);
+  const assetBases = normalizedWorkspaceId
+    ? buildConfinedAssetBases({
+        workspaceId: normalizedWorkspaceId,
+        artifactId: params.artifactId ?? null,
+      })
+    : null;
+  return {
+    reportId: params.reportId,
+    filters: params.filters ?? EMPTY_PANEL_FILTER_MAP,
+    sharedFilters: params.sharedFilters ?? EMPTY_PANEL_FILTER_MAP,
+    focusedEntity: params.focusedEntity ?? null,
+    excludeSemanticMissing: params.excludeSemanticMissing,
+    readOnly: true as const,
+    ...(params.focused ? { focused: true as const } : {}),
+    ...(typeof params.compact === 'boolean' ? { compact: params.compact } : {}),
+    ...(typeof params.presentationMode === 'boolean' ? { presentationMode: params.presentationMode } : {}),
+    ...(normalizedWorkspaceId !== null ? { workspaceId: normalizedWorkspaceId } : {}),
+    ...(assetBases ? { assetBases } : {}),
+  };
+}
+
+/** Build a `CitedReportChip` from a validated `phytory:stage-cite` sandbox return event. */
+export function buildIsolatedPanelCitationChip(
+  sourceCard: Pick<ReportStageCard, 'id' | 'title' | 'badge'>,
+  event: IsolatedPanelStageCiteEvent,
+): Omit<CitedReportChip, 'citedAt'> {
+  const cit = event.citation;
+  const chipId = cit.entityId
+    ? `panel:${event.panelId}:${cit.entityId}`.slice(0, 128)
+    : `panel:${event.panelId}`;
+  const filterParts: string[] = [];
+  if (cit.entityLabel) {
+    filterParts.push(`实体=${cit.entityLabel}`);
+  } else if (cit.entityId) {
+    filterParts.push(`实体=${cit.entityId}`);
+  }
+  if (cit.fields) {
+    for (const [k, v] of Object.entries(cit.fields).slice(0, 6)) {
+      filterParts.push(`${k}=${String(v)}`);
+    }
+  }
+  return {
+    reportId: chipId,
+    title: cit.title || sourceCard.title,
+    badge: sourceCard.badge,
+    ...(filterParts.length > 0 ? { filterSummary: filterParts.join(' · ') } : {}),
+    snapshotSummary: cit.summary,
+  };
+}
+
+/**
+ * Format a validated `phytory:stage-cite` event (with or without `draftPrompt`) into a
+ * self-contained follow-up draft prompt for Canvas-hosted micro-app cards so citations
+ * stay local to the Canvas node without mutating Session Mode state.
+ */
+export function formatIsolatedPanelCitationFollowupPrompt(
+  event: IsolatedPanelStageCiteEvent,
+  locale: WorkbenchLocale = 'zh',
+): string {
+  const isEn = locale === 'en';
+  const cit = event.citation;
+  const detailParts: string[] = [];
+  if (cit.entityLabel) {
+    detailParts.push(isEn ? `Entity=${cit.entityLabel}` : `实体=${cit.entityLabel}`);
+  } else if (cit.entityId) {
+    detailParts.push(isEn ? `Entity=${cit.entityId}` : `实体=${cit.entityId}`);
+  }
+  if (cit.fields) {
+    for (const [k, v] of Object.entries(cit.fields).slice(0, 6)) {
+      detailParts.push(`${k}=${String(v)}`);
+    }
+  }
+  const detailSuffix = detailParts.length > 0 ? ` (${detailParts.join(' · ')})` : '';
+  const citationLine = `[${cit.title}]${detailSuffix} — ${cit.summary}`;
+  if (event.draftPrompt) {
+    return `${citationLine}\n\n${event.draftPrompt}`;
+  }
+  return citationLine;
+}
+
+/**
+ * Construct a protocol-normalized read-only `ReportStageCard` snapshot from a validated
+ * `phytory:stage-send-canvas` sandbox return event for handoff via `onSendReportToCanvas`.
+ */
+export function buildCardFromIsolatedPanelSendCanvas(
+  sourceCard: Pick<ReportStageCard, 'id' | 'badge' | 'source' | 'fingerprint' | 'activeFilters'>,
+  event: IsolatedPanelStageSendCanvasEvent,
+  slice: WorkspaceStageSlice,
+): ReportStageCard | null {
+  const rep = event.report;
+  const provKey = canonicalizeReportFilters(rep.provenance ?? {});
+  const blocksSig = rep.blocks.map((b) => `${b.id}:${b.kind}`).join(',');
+  const fingerprint = sourceCard.fingerprint
+    ? `${sourceCard.fingerprint}:${event.panelId}:${rep.id}`
+    : `panel:${event.panelId}:${rep.id}:${blocksSig}:${provKey}`.slice(0, 160);
+  const effectiveActiveFilters = Object.keys(slice.sharedFilters).length > 0
+    ? { ...slice.sharedFilters }
+    : sourceCard.activeFilters;
+
+  return normalizeReportStageCard({
+    id: rep.id,
+    kind: 'preset',
+    title: rep.title,
+    ...(rep.subtitle ? { subtitle: rep.subtitle } : {}),
+    badge: rep.badge || sourceCard.badge || '隔离微面板快照',
+    source: sourceCard.source || 'session_artifact',
+    status: 'ready',
+    pinned: false,
+    stale: false,
+    fingerprint,
+    ...(effectiveActiveFilters ? { activeFilters: effectiveActiveFilters } : {}),
+    blocks: rep.blocks,
+    provenance: {
+      ...(rep.provenance ?? {}),
+      panelId: event.panelId,
+      sourceCardId: sourceCard.id,
+      mode: 'isolated-panel',
+    },
+    updatedAt: Date.now(),
+  });
+}
+
 // ── Sandboxed Iframe Origin Pinning & Message Engine ─────────────────────────
-
-const HOST_SHELL_ALLOWED_KEYS: Record<string, ReadonlySet<string>> = {
-  'phytory:panel-ready': new Set(['type', 'panelId', 'readOnly']),
-  'phytory:navigate-route': new Set(['type', 'route', 'panelId', 'readOnly']),
-  'phytory:focus-node': new Set(['type', 'nodeId', 'panelId', 'readOnly']),
-};
-
-const SUSPICIOUS_WRITE_FLAG_KEYS = new Set<string>([
-  'writesTruth',
-  'writesLedger',
-  'mutatesWorkspace',
-  'autoSend',
-  'autoSubmit',
-  'submit',
-]);
-
-const FORBIDDEN_PROTO_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
 function getDefaultRuntimeOriginCtor(): RuntimeOriginCtor | null {
   const ctor = (globalThis as Record<string, unknown>).Origin;
@@ -760,20 +665,6 @@ function getDefaultRuntimeOriginCtor(): RuntimeOriginCtor | null {
   return null;
 }
 
-function hasSuspiciousProtocolFlagsOrProto(value: unknown, depth = 0): boolean {
-  if (depth > 6 || value === null || typeof value !== 'object') return false;
-  if (Array.isArray(value)) {
-    return value.some((item) => hasSuspiciousProtocolFlagsOrProto(item, depth + 1));
-  }
-  const rec = value as Record<string, unknown>;
-  for (const key of Object.keys(rec)) {
-    if (FORBIDDEN_PROTO_KEYS.has(key)) return true;
-    if (SUSPICIOUS_WRITE_FLAG_KEYS.has(key) && rec[key] !== undefined) return true;
-    if (hasSuspiciousProtocolFlagsOrProto(rec[key], depth + 1)) return true;
-  }
-  return false;
-}
-
 function isIgnorableNonProtocolBroadcast(rawData: unknown): boolean {
   if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return false;
   const proto = Object.getPrototypeOf(rawData);
@@ -781,19 +672,7 @@ function isIgnorableNonProtocolBroadcast(rawData: unknown): boolean {
   const msg = rawData as Record<string, unknown>;
   const type = typeof msg.type === 'string' ? msg.type.trim() : '';
   if (!type) return false;
-  if (type.toLowerCase().startsWith('phytory:')) return false;
-  if (hasSuspiciousProtocolFlagsOrProto(msg)) return false;
-  return true;
-}
-
-function isSafeHostShellMessage(msg: Record<string, unknown>, type: string): boolean {
-  const allowedKeys = HOST_SHELL_ALLOWED_KEYS[type];
-  if (!allowedKeys) return false;
-  if (msg.readOnly !== undefined && msg.readOnly !== true) return false;
-  for (const key of Object.keys(msg)) {
-    if (!allowedKeys.has(key)) return false;
-  }
-  return !containsUnsafeHtmlOrScript(msg);
+  return !type.toLowerCase().startsWith('phytory:');
 }
 
 function isAllowedSandboxedPanelOrigin(
@@ -898,22 +777,23 @@ function executeConfinedBridgeAssetRead(
   const rawRequestId = typeof rawData.requestId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(rawData.requestId.trim())
     ? rawData.requestId.trim()
     : '';
-  const check = validateGenerativeArtifactReadAssetRequest(rawData, {
+  const check = parseSandboxReturnMessage(rawData, {
     expectedPanelId: context.panelId,
   });
-  if (!check.ok) {
+  if (!check.ok || check.event.type !== GENERATIVE_ARTIFACT_READ_ASSET_TYPE) {
+    const error = !check.ok ? check.error : 'Invalid asset read request';
     if (rawRequestId) {
       replyToChild({
         requestId: rawRequestId,
         ok: false,
         status: 400,
-        error: check.error,
+        error,
       });
     }
-    return { handled: false, rejected: true, error: check.error };
+    return { handled: false, rejected: true, error };
   }
 
-  const req = check.request;
+  const req = check.event;
   const cleanScopeId = normalizeConfinedWorkspaceId(
     typeof context.assetScopeId === 'string' ? context.assetScopeId.trim() : '',
   );
@@ -1067,8 +947,8 @@ export function dispatchIsolatedPanelMessage(
     return { handled: false, rejected: true, error };
   }
 
-  // Silently ignore third-party browser/extension broadcasts (non-phytory:* messages without
-  // hostile write/autoSend flags or prototype pollution keys) after source & origin validation.
+  // Silently ignore third-party browser/extension broadcasts (non-phytory:* messages)
+  // after strict event.source === iframeWindow and origin pinning checks.
   if (isIgnorableNonProtocolBroadcast(rawData)) {
     return { handled: false, ignored: true, reason: 'non-protocol-message' };
   }
@@ -1077,23 +957,26 @@ export function dispatchIsolatedPanelMessage(
     const msg = rawData as Record<string, unknown>;
     const type = typeof msg.type === 'string' ? msg.type.trim() : '';
 
-    if (isSafeHostShellMessage(msg, type)) {
-      if (type === 'phytory:panel-ready') {
+    switch (type) {
+      case 'phytory:panel-ready':
         context.onReady();
         return { handled: true, event: { type: 'phytory:panel-ready' } };
-      }
-      if (type === 'phytory:navigate-route' && isWorkbenchRoute(msg.route)) {
-        context.onNavigateRoute(msg.route);
-        return { handled: true, event: { type: 'phytory:navigate-route' } };
-      }
-      if (type === 'phytory:focus-node' && typeof msg.nodeId === 'string' && msg.nodeId.trim()) {
-        context.onFocusNode(msg.nodeId.trim());
-        return { handled: true, event: { type: 'phytory:focus-node' } };
-      }
-    }
-
-    if (type === GENERATIVE_ARTIFACT_READ_ASSET_TYPE) {
-      return executeConfinedBridgeAssetRead(msg, context);
+      case 'phytory:navigate-route':
+        if (isWorkbenchRoute(msg.route)) {
+          context.onNavigateRoute(msg.route);
+          return { handled: true, event: { type: 'phytory:navigate-route' } };
+        }
+        break;
+      case 'phytory:focus-node':
+        if (typeof msg.nodeId === 'string' && msg.nodeId.trim()) {
+          context.onFocusNode(msg.nodeId.trim());
+          return { handled: true, event: { type: 'phytory:focus-node' } };
+        }
+        break;
+      case GENERATIVE_ARTIFACT_READ_ASSET_TYPE:
+        return executeConfinedBridgeAssetRead(msg, context);
+      default:
+        break;
     }
   }
 
@@ -1165,9 +1048,12 @@ export function attachIsolatedPanelBridge(
   return () => hostWindow.removeEventListener('message', onMessage);
 }
 
-// ── Host / Browser Adapter Seam & Deep Coordinator ───────────────────────────
+// ── Concrete-Store Deep Coordinator & Narrow Browser-Edge Hooks ──────────────
 
-export interface IsolatedPanelHostAdapter {
+export interface CreateWorkbenchPanelCoordinatorOptions {
+  readonly workbenchStore?: typeof useWorkbench;
+  readonly stageStore?: SessionStageStoreApi;
+  readonly presentationStore?: PresentationModeStore;
   readonly getRuntimeOriginCtor?: () => RuntimeOriginCtor | null;
   readonly addWindowKeyDownListener?: (listener: (event: StagePresentationKeyEventLike) => void) => () => void;
   readonly downloadPngBytes?: PngDownloadAdapter;
@@ -1175,72 +1061,6 @@ export interface IsolatedPanelHostAdapter {
     root: ModalDialogQueryRoot | null,
     event: Pick<StagePresentationKeyEventLike, 'target' | 'composedPath'>,
   ) => boolean;
-
-  readonly getWorkbenchContext: () => {
-    route: string;
-    locale: WorkbenchLocale;
-    theme: WorkbenchTheme;
-    projectId: string | null;
-    sessionModeWorkspaceId: string | null;
-    sessionModeSessionId: string | null;
-    phytoryWorkspaceId: string | null;
-  };
-  readonly setRoute: (route: WorkbenchRoute) => void;
-  readonly enterSessionMode: () => void;
-  readonly enterCanvasMode: () => void;
-  readonly focusNode: (nodeId: string) => void;
-  readonly notify: (
-    kind: 'success' | 'error' | 'info',
-    text: string,
-    options?: { undoable?: boolean; actionLabel?: string; onUndo?: () => void },
-  ) => void;
-  readonly sendReportCardToCanvas: (
-    card: ReportStageCard,
-    options: {
-      workspaceId: string | null;
-      sessionId: string | null;
-      activeFilters?: Record<string, unknown>;
-    },
-  ) => { ok: boolean; nodeId?: string; deduplicated?: boolean; message?: string };
-
-  readonly getStageSlice: (workspaceId: string | null) => WorkspaceStageSlice;
-  readonly setSharedFilters: (
-    workspaceId: string | null,
-    patch: Record<string, ReportFilterValue | null | undefined>,
-    options?: { debounceMs?: number; refresh?: boolean },
-  ) => Promise<void> | void;
-  readonly setFocusedEntity: (
-    workspaceId: string | null,
-    entity: FocusedEntityRef | null,
-    options?: { debounceMs?: number; refresh?: boolean },
-  ) => Promise<void> | void;
-  readonly refreshSubscribedVisibleCards: (
-    workspaceId: string | null,
-    change: StageRefreshChange,
-    options?: { debounceMs?: number },
-  ) => Promise<string[]> | void;
-  readonly citeReport: (workspaceId: string | null, chip: Omit<CitedReportChip, 'citedAt'>) => void;
-  readonly setComposerPrefillDraft: (
-    workspaceId: string | null,
-    draft: { text: string; panelId?: string } | null,
-  ) => void;
-  readonly recordFallbackNotice: (
-    workspaceId: string | null,
-    notice: { message: string; action?: string; panelId?: string; dedupeKey?: string },
-  ) => StageFallbackNotice;
-  readonly recordCanvasHandoff: (handoff: {
-    kind: 'report' | 'turn';
-    workspaceId: string | null;
-    id: string;
-    title: string;
-    nodeId?: string;
-    deduplicated?: boolean;
-  }) => void;
-  readonly focusStageReport: (workspaceId: string | null, reportId: string | null) => void;
-  readonly applyStageAction?: (
-    workspaceId: string | null,
-    action: unknown,
-  ) => { applied: boolean; fallbackNotice?: string };
 }
 
 export interface IsolatedPanelReturnTarget {
@@ -1249,8 +1069,17 @@ export interface IsolatedPanelReturnTarget {
   readonly card: ReportStageCard;
   readonly panelId?: string;
   readonly locale?: WorkbenchLocale;
+  readonly readOnly?: boolean;
   readonly sharedFilterDefs?: readonly ReportFilterDef[];
   readonly refresh?: boolean;
+  readonly onPrefillFollowup?: (
+    draftPrompt: string,
+    meta: { panelId: string },
+  ) => boolean | void;
+  readonly onCite?: (
+    event: IsolatedPanelStageCiteEvent,
+    meta: { panelId: string; formattedFollowupPrompt: string },
+  ) => boolean | void;
   readonly onSendReportToCanvas?: (card: ReportStageCard) => IsolatedPanelCanvasHandoffResult | void;
   readonly onExportImage?: (
     event: IsolatedPanelStageExportImageEvent,
@@ -1285,7 +1114,7 @@ export interface IsolatedPanelCoordinator {
     options?: { getRoot?: () => ModalDialogQueryRoot | null },
   ) => () => void;
 
-  // Unified 5-event return executor & host handoffs
+  // Unified sandbox return executor & host handoffs
   handlePanelReturn: (
     target: IsolatedPanelReturnTarget,
     rawMessage: unknown,
@@ -1321,46 +1150,59 @@ export interface IsolatedPanelCoordinator {
 }
 
 /**
- * Instantiate a deep Isolated Panel Return & Presentation Mode Coordinator over an injectable
- * host/browser adapter seam.
+ * Create an `IsolatedPanelCoordinator` backed directly by concrete Zustand stores
+ * (`useWorkbench`, `useSessionStageStore`, `PresentationModeStore`) and narrow
+ * browser-edge hooks.
  */
-export function createIsolatedPanelCoordinator(
-  adapter: IsolatedPanelHostAdapter,
-  presentationStore: PresentationModeStore = createPresentationModeStore(),
+export function createWorkbenchPanelCoordinator(
+  options: CreateWorkbenchPanelCoordinatorOptions = {},
 ): IsolatedPanelCoordinator {
+  // Resolve default store bindings lazily so importing `defaultPresentationModeStore`
+  // from `store.ts` or `session-stage-store.ts` never hits ESM initialization TDZ.
+  const getWorkbenchStore = () => options.workbenchStore ?? useWorkbench;
+  const getStageStore = () => options.stageStore ?? useSessionStageStore;
+  const presentationStore = options.presentationStore ?? defaultPresentationModeStore;
+
   const openCanvasNode = (nodeId: string) => {
-    adapter.enterCanvasMode();
-    adapter.focusNode(nodeId);
+    const wb = getWorkbenchStore().getState();
+    wb.enterCanvasMode();
+    wb.focusNode(nodeId);
   };
 
   const resolveLocale = (override?: WorkbenchLocale): WorkbenchLocale => (
-    override ?? adapter.getWorkbenchContext().locale
+    override ?? getWorkbenchStore().getState().locale
   );
 
   const handoffReportCardToCanvas: IsolatedPanelCoordinator['handoffReportCardToCanvas'] = (
     card,
-    options,
+    handoffOptions,
   ) => {
-    const ctx = adapter.getWorkbenchContext();
-    const isEn = resolveLocale(options.locale) === 'en';
-    const sessionId = options.sessionId !== undefined ? options.sessionId : ctx.sessionModeSessionId;
-    const result = adapter.sendReportCardToCanvas(card, {
-      workspaceId: options.workspaceId,
+    const workbenchStore = getWorkbenchStore();
+    const stageStore = getStageStore();
+    const wb = workbenchStore.getState();
+    const isEn = resolveLocale(handoffOptions.locale) === 'en';
+    const sessionId = handoffOptions.sessionId !== undefined
+      ? handoffOptions.sessionId
+      : wb.sessionModeSessionId;
+    const result = sendReportCardToCanvas(card, {
+      workspaceId: handoffOptions.workspaceId,
       sessionId,
-      activeFilters: options.activeFilters ?? card.activeFilters,
+      activeFilters: handoffOptions.activeFilters ?? card.activeFilters,
+      workbenchStore,
+      stageStore,
     });
     if (!result.ok || !result.nodeId) {
       const error = result.message ?? (isEn
         ? `Could not send report "${card.title}" to canvas.`
         : `无法将报表「${card.title}」发送到画布。`);
-      adapter.notify('error', error);
+      wb.notify('error', error);
       return { ok: false, error };
     }
 
     const nodeId = result.nodeId;
-    adapter.recordCanvasHandoff({
+    stageStore.getState().recordCanvasHandoff({
       kind: 'report',
-      workspaceId: options.workspaceId,
+      workspaceId: handoffOptions.workspaceId,
       id: card.id,
       title: card.title,
       nodeId,
@@ -1372,7 +1214,7 @@ export function createIsolatedPanelCoordinator(
       return { ok: true, nodeId, deduplicated: true };
     }
 
-    adapter.notify(
+    wb.notify(
       'success',
       isEn
         ? `Sent report "${card.title}" to canvas.`
@@ -1389,20 +1231,21 @@ export function createIsolatedPanelCoordinator(
   const exportPanelImage: IsolatedPanelCoordinator['exportPanelImage'] = (
     filename,
     dataUrl,
-    options = {},
+    exportOptions = {},
   ) => {
-    const isEn = resolveLocale(options.locale) === 'en';
-    const result = options.exporter
-      ? options.exporter(filename, dataUrl)
-      : exportIsolatedPanelPngDataUrl(filename, dataUrl, adapter.downloadPngBytes);
-    if (options.notifyToast !== false) {
+    const wb = getWorkbenchStore().getState();
+    const isEn = resolveLocale(exportOptions.locale) === 'en';
+    const result = exportOptions.exporter
+      ? exportOptions.exporter(filename, dataUrl)
+      : exportIsolatedPanelPngDataUrl(filename, dataUrl, options.downloadPngBytes);
+    if (exportOptions.notifyToast !== false) {
       if (result.ok) {
-        adapter.notify(
+        wb.notify(
           'success',
           isEn ? `Exported ${result.filename}` : `已导出 ${result.filename}`,
         );
       } else {
-        adapter.notify(
+        wb.notify(
           'error',
           result.error ?? (isEn ? `Could not export ${filename}.` : `无法导出 ${filename}。`),
         );
@@ -1413,14 +1256,15 @@ export function createIsolatedPanelCoordinator(
 
   const enterStagePresentation: IsolatedPanelCoordinator['enterStagePresentation'] = (
     workspaceId,
-    options,
+    presentOptions,
   ) => {
-    const slice = adapter.getStageSlice(workspaceId);
-    const hasNotice = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'notice'));
+    const stage = getStageStore().getState();
+    const slice = stage.getWorkspaceSlice(workspaceId);
+    const hasNotice = Boolean(presentOptions && Object.prototype.hasOwnProperty.call(presentOptions, 'notice'));
     return enterStagePresentationForSlice(presentationStore, workspaceId, slice, {
-      reportId: options?.reportId,
-      ...(hasNotice ? { notice: options?.notice } : {}),
-      focusReport: (reportId) => adapter.focusStageReport(workspaceId, reportId),
+      reportId: presentOptions?.reportId,
+      ...(hasNotice ? { notice: presentOptions?.notice } : {}),
+      focusReport: (reportId) => stage.focusReport(workspaceId, reportId),
     });
   };
 
@@ -1428,7 +1272,7 @@ export function createIsolatedPanelCoordinator(
 
   const toggleStagePresentation: IsolatedPanelCoordinator['toggleStagePresentation'] = (
     workspaceId,
-    options,
+    presentOptions,
   ) => {
     const current = presentationStore.getSnapshot();
     const isActiveHere = current.active
@@ -1437,13 +1281,13 @@ export function createIsolatedPanelCoordinator(
     if (isActiveHere) {
       return exitPresentation();
     }
-    return enterStagePresentation(workspaceId, options);
+    return enterStagePresentation(workspaceId, presentOptions);
   };
 
   const reconcilePresentationContext: IsolatedPanelCoordinator['reconcilePresentationContext'] = (
     context,
   ) => {
-    const wb = adapter.getWorkbenchContext();
+    const wb = getWorkbenchStore().getState();
     return presentationStore.reconcileContext({
       route: context?.route ?? wb.route,
       workspaceId: context && Object.prototype.hasOwnProperty.call(context, 'workspaceId')
@@ -1454,7 +1298,7 @@ export function createIsolatedPanelCoordinator(
 
   const handlePresentationKeyDown: IsolatedPanelCoordinator['handlePresentationKeyDown'] = (
     event,
-    options,
+    keyOptions,
   ) => {
     if (!presentationStore.getSnapshot().active) return false;
     return handleStagePresentationKeyDown(
@@ -1463,20 +1307,20 @@ export function createIsolatedPanelCoordinator(
         exitPresentation();
       },
       {
-        root: options?.root ?? null,
-        checkOpenModalDialog: adapter.hasOpenModalDialog ?? hasOpenModalDialog,
+        root: keyOptions?.root ?? null,
+        checkOpenModalDialog: options.hasOpenModalDialog ?? hasOpenModalDialog,
       },
     );
   };
 
   const attachPresentationEscapeListener: IsolatedPanelCoordinator['attachPresentationEscapeListener'] = (
-    options,
+    escOptions,
   ) => {
     const listener = (event: StagePresentationKeyEventLike) => {
-      handlePresentationKeyDown(event, { root: options?.getRoot?.() ?? null });
+      handlePresentationKeyDown(event, { root: escOptions?.getRoot?.() ?? null });
     };
-    if (adapter.addWindowKeyDownListener) {
-      return adapter.addWindowKeyDownListener(listener);
+    if (options.addWindowKeyDownListener) {
+      return options.addWindowKeyDownListener(listener);
     }
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
       return () => {};
@@ -1493,6 +1337,8 @@ export function createIsolatedPanelCoordinator(
     rawMessage,
     transportRejection,
   ) => {
+    const stageStore = getStageStore();
+    const wb = getWorkbenchStore().getState();
     const locale = resolveLocale(target.locale);
     const isEn = locale === 'en';
     const expectedPanelId = target.panelId?.trim() || target.card.id;
@@ -1501,21 +1347,21 @@ export function createIsolatedPanelCoordinator(
     const rejectWithNotice = (
       type: string,
       error: string,
-      options?: { customMessage?: string; notifyToast?: boolean },
+      rejectOptions?: { customMessage?: string; notifyToast?: boolean },
     ): IsolatedPanelReturnResult => {
-      const message = options?.customMessage ?? (
+      const message = rejectOptions?.customMessage ?? (
         isEn
           ? `Blocked unsafe isolated panel message (${type}): ${error}`
           : `已按 fail-closed 拦截隔离微面板非法回传（${type}）：${error}`
       );
-      const notice = adapter.recordFallbackNotice(target.workspaceId, {
+      const notice = stageStore.getState().recordFallbackNotice(target.workspaceId, {
         action: type,
         panelId: noticePanelId,
         dedupeKey: `${noticePanelId}::${type}::${error}`,
         message,
       });
-      if (options?.notifyToast) {
-        adapter.notify('error', notice.message);
+      if (rejectOptions?.notifyToast) {
+        wb.notify('error', notice.message);
       }
       return {
         handled: false,
@@ -1532,55 +1378,11 @@ export function createIsolatedPanelCoordinator(
       });
     }
 
-    const slice = adapter.getStageSlice(target.workspaceId);
+    const slice = stageStore.getState().getWorkspaceSlice(target.workspaceId);
     const effectiveSharedFilterDefs = target.sharedFilterDefs ?? resolveEffectiveSharedFilterDefs(slice);
 
-    const rawRec = asRecord(rawMessage);
-    if (rawRec && isGenerativeArtifactExtraReturnType(typeof rawRec.type === 'string' ? rawRec.type.trim() : '')) {
-      const artifactChecked = validateGenerativeArtifactReturnMessage(rawMessage, {
-        expectedPanelId,
-        sharedFilterDefs: effectiveSharedFilterDefs,
-      });
-      if (!artifactChecked.ok) {
-        const rawType = typeof rawRec.type === 'string' && rawRec.type.trim() ? rawRec.type.trim() : 'unknown';
-        return rejectWithNotice(rawType, artifactChecked.error, { notifyToast: false });
-      }
-      const artifactEvent = artifactChecked.event;
-      if (artifactEvent.type === 'phytory:stage-prefill') {
-        adapter.setComposerPrefillDraft(target.workspaceId, {
-          text: artifactEvent.draftPrompt,
-          panelId: artifactEvent.panelId,
-        });
-        return { handled: true, event: artifactEvent };
-      }
-      // phytory:stage-action-request
-      if (adapter.applyStageAction) {
-        const appliedRes = adapter.applyStageAction(target.workspaceId, artifactEvent.stageAction);
-        if (!appliedRes.applied) {
-          return rejectWithNotice(
-            artifactEvent.type,
-            appliedRes.fallbackNotice ?? 'Read-only Stage Action rejected',
-            { notifyToast: false },
-          );
-        }
-      } else if (artifactEvent.stageAction.action === 'focus_report') {
-        adapter.focusStageReport(target.workspaceId, artifactEvent.stageAction.reportId);
-      } else if (artifactEvent.stageAction.action === 'focus_entity') {
-        void adapter.setFocusedEntity(target.workspaceId, artifactEvent.stageAction.entity, {
-          debounceMs: 0,
-          refresh: target.refresh !== false,
-        });
-      } else if (artifactEvent.stageAction.action === 'set_shared_filters') {
-        void adapter.setSharedFilters(target.workspaceId, artifactEvent.stageAction.filters, {
-          debounceMs: 0,
-          refresh: target.refresh !== false,
-        });
-      }
-      return { handled: true, event: artifactEvent };
-    }
-
     // Always pass explicit `sharedFilterDefs` (including `[]`) so undeclared keys fail closed.
-    const checked = validateIsolatedPanelReturnMessage(rawMessage, {
+    const checked = parseSandboxReturnMessage(rawMessage, {
       expectedPanelId,
       sharedFilterDefs: effectiveSharedFilterDefs,
     });
@@ -1594,30 +1396,76 @@ export function createIsolatedPanelCoordinator(
     }
 
     const verified = checked.event;
+    if (verified.type === GENERATIVE_ARTIFACT_READ_ASSET_TYPE) {
+      return rejectWithNotice(
+        verified.type,
+        'phytory:stage-read-asset must be mediated by the iframe message dispatcher',
+        { notifyToast: false },
+      );
+    }
 
-    // 1. phytory:stage-select — applies BOTH sharedFilters AND focusEntity in BOTH Session Mode and Extension Panel
+    // 1. phytory:stage-prefill — surface-scoped hook (Canvas / Chat) or Session composer prefill
+    if (verified.type === 'phytory:stage-prefill') {
+      if (target.readOnly) {
+        return rejectWithNotice(verified.type, 'Surface is read-only', { notifyToast: false });
+      }
+      if (target.onPrefillFollowup) {
+        const accepted = target.onPrefillFollowup(verified.draftPrompt, {
+          panelId: verified.panelId,
+        });
+        if (accepted === false) {
+          return rejectWithNotice(verified.type, 'Prefill followup blocked by surface permissions', {
+            notifyToast: false,
+          });
+        }
+        return { handled: true, event: verified };
+      }
+      stageStore.getState().setComposerPrefillDraft(target.workspaceId, {
+        text: verified.draftPrompt,
+        panelId: verified.panelId,
+      });
+      return { handled: true, event: verified };
+    }
+
+    // 2. phytory:stage-action-request — read-only Stage Action routed through session stage store
+    if (verified.type === 'phytory:stage-action-request') {
+      const appliedRes = stageStore.getState().applyStageAction(
+        target.workspaceId,
+        verified.stageAction,
+        { autoRefresh: target.refresh !== false },
+      );
+      if (!appliedRes.applied) {
+        return rejectWithNotice(
+          verified.type,
+          appliedRes.fallbackNotice ?? 'Read-only Stage Action rejected',
+          { notifyToast: false },
+        );
+      }
+      return { handled: true, event: verified };
+    }
+
+    // 3. phytory:stage-select — applies BOTH sharedFilters AND focusEntity with consolidated refresh
     if (verified.type === 'phytory:stage-select') {
-      const beforeSlice = adapter.getStageSlice(target.workspaceId);
+      const beforeSlice = stageStore.getState().getWorkspaceSlice(target.workspaceId);
       const beforeSharedFilters = { ...beforeSlice.sharedFilters };
       const beforeFocusedEntity = beforeSlice.focusedEntity;
 
       if (verified.sharedFilters !== undefined) {
-        void adapter.setSharedFilters(target.workspaceId, verified.sharedFilters, {
+        void stageStore.getState().setSharedFilters(target.workspaceId, verified.sharedFilters, {
           debounceMs: 0,
           refresh: false,
         });
       }
       if (verified.focusEntity !== undefined) {
-        void adapter.setFocusedEntity(target.workspaceId, verified.focusEntity, {
+        void stageStore.getState().setFocusedEntity(target.workspaceId, verified.focusEntity, {
           debounceMs: 0,
           refresh: false,
         });
       }
 
       const shouldRefresh = target.refresh !== false;
-
       if (shouldRefresh) {
-        const afterSlice = adapter.getStageSlice(target.workspaceId);
+        const afterSlice = stageStore.getState().getWorkspaceSlice(target.workspaceId);
         const allFilterKeys = new Set([
           ...Object.keys(beforeSharedFilters),
           ...Object.keys(afterSlice.sharedFilters),
@@ -1630,7 +1478,7 @@ export function createIsolatedPanelCoordinator(
         const focusKey = afterSlice.focusedEntity?.key ?? beforeFocusedEntity?.key ?? null;
 
         if (changedKeys.length > 0 && focusChanged) {
-          void adapter.refreshSubscribedVisibleCards(
+          void stageStore.getState().refreshSubscribedVisibleCards(
             target.workspaceId,
             {
               kind: 'reset',
@@ -1642,13 +1490,13 @@ export function createIsolatedPanelCoordinator(
             { debounceMs: 0 },
           );
         } else if (changedKeys.length > 0) {
-          void adapter.refreshSubscribedVisibleCards(
+          void stageStore.getState().refreshSubscribedVisibleCards(
             target.workspaceId,
             { kind: 'shared_filter', keys: changedKeys },
             { debounceMs: 0 },
           );
         } else if (focusChanged) {
-          void adapter.refreshSubscribedVisibleCards(
+          void stageStore.getState().refreshSubscribedVisibleCards(
             target.workspaceId,
             { kind: 'focus_entity', key: focusKey },
             { debounceMs: 0 },
@@ -1659,19 +1507,46 @@ export function createIsolatedPanelCoordinator(
       return { handled: true, event: verified };
     }
 
-    // 2. phytory:stage-cite — attaches citation chip + draft-only prefill (NEVER auto-submits)
+    // 4. phytory:stage-cite — surface-scoped Canvas citation draft OR Session citation chip + prefill
     if (verified.type === 'phytory:stage-cite') {
-      adapter.citeReport(target.workspaceId, buildIsolatedPanelCitationChip(target.card, verified));
-      if (verified.draftPrompt) {
-        adapter.setComposerPrefillDraft(target.workspaceId, {
-          text: verified.draftPrompt,
+      if (target.readOnly) {
+        return rejectWithNotice(verified.type, 'Surface is read-only', { notifyToast: false });
+      }
+      if (target.onCite) {
+        const formattedFollowupPrompt = formatIsolatedPanelCitationFollowupPrompt(verified, locale);
+        const accepted = target.onCite(verified, {
           panelId: verified.panelId,
+          formattedFollowupPrompt,
         });
+        if (accepted === false) {
+          return rejectWithNotice(verified.type, 'Citation followup blocked by surface permissions', {
+            notifyToast: false,
+          });
+        }
+        return { handled: true, event: verified };
+      }
+      stageStore.getState().citeReport(target.workspaceId, buildIsolatedPanelCitationChip(target.card, verified));
+      if (verified.draftPrompt) {
+        if (target.onPrefillFollowup) {
+          const accepted = target.onPrefillFollowup(verified.draftPrompt, {
+            panelId: verified.panelId,
+          });
+          if (accepted === false) {
+            return rejectWithNotice(verified.type, 'Prefill followup blocked by surface permissions', {
+              notifyToast: false,
+            });
+          }
+        } else {
+          stageStore.getState().setComposerPrefillDraft(target.workspaceId, {
+            text: verified.draftPrompt,
+            panelId: verified.panelId,
+          });
+        }
       }
       return { handled: true, event: verified };
     }
 
-    // 3. phytory:stage-presentation — unified single Presentation Mode state machine
+    // 5. phytory:stage-presentation — unified single Presentation Mode state machine
     if (verified.type === 'phytory:stage-presentation') {
       if (verified.active) {
         enterStagePresentation(target.workspaceId, {
@@ -1684,7 +1559,7 @@ export function createIsolatedPanelCoordinator(
       return { handled: true, event: verified };
     }
 
-    // 4. phytory:stage-export-image — unified PNG download + bilingual toast
+    // 6. phytory:stage-export-image — unified PNG download + bilingual toast
     if (verified.type === 'phytory:stage-export-image') {
       const exportResult = exportPanelImage(verified.filename, verified.dataUrl, {
         locale,
@@ -1695,11 +1570,11 @@ export function createIsolatedPanelCoordinator(
       return { handled: true, event: verified, exportResult };
     }
 
-    // 5. phytory:stage-send-canvas — protocol-normalized snapshot card + unified canvas handoff
+    // 7. phytory:stage-send-canvas — protocol-normalized snapshot card + unified canvas handoff
     const snapshotCard = buildCardFromIsolatedPanelSendCanvas(
       target.card,
       verified,
-      adapter.getStageSlice(target.workspaceId),
+      stageStore.getState().getWorkspaceSlice(target.workspaceId),
     );
     if (!snapshotCard) {
       const msg = isEn
@@ -1744,8 +1619,8 @@ export function createIsolatedPanelCoordinator(
   const dispatchPanelMessage: IsolatedPanelCoordinator['dispatchPanelMessage'] = (event, context) => (
     dispatchIsolatedPanelMessage(event, {
       ...context,
-      runtimeOriginCtor: adapter.getRuntimeOriginCtor ? adapter.getRuntimeOriginCtor() : undefined,
-      onNavigateRoute: context.onNavigateRoute ?? ((route) => adapter.setRoute(route)),
+      runtimeOriginCtor: options.getRuntimeOriginCtor ? options.getRuntimeOriginCtor() : undefined,
+      onNavigateRoute: context.onNavigateRoute ?? ((route) => getWorkbenchStore().getState().setRoute(route)),
       onFocusNode: context.onFocusNode ?? ((nodeId) => openCanvasNode(nodeId)),
     })
   );
@@ -1755,7 +1630,7 @@ export function createIsolatedPanelCoordinator(
     getPresentationState: presentationStore.getSnapshot,
     subscribePresentation: presentationStore.subscribe,
     isPresentationActive: (context) => {
-      const wb = adapter.getWorkbenchContext();
+      const wb = getWorkbenchStore().getState();
       return presentationStore.isActiveFor({
         route: context?.route ?? wb.route,
         workspaceId: context && Object.prototype.hasOwnProperty.call(context, 'workspaceId')
@@ -1776,3 +1651,8 @@ export function createIsolatedPanelCoordinator(
     dispatchPanelMessage,
   };
 }
+
+/** Default production coordinator sharing `defaultPresentationModeStore`. */
+export const workbenchPanelCoordinator: IsolatedPanelCoordinator = createWorkbenchPanelCoordinator({
+  presentationStore: defaultPresentationModeStore,
+});

@@ -11,7 +11,6 @@ import {
 import {
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
   buildCitedReportsContextPrefix,
-  buildIsolatedPanelInitPayload,
   buildReportCitationChip,
   buildStageContextChipPayload,
   buildStageContextPrefix,
@@ -23,8 +22,11 @@ import {
   splitUserCitedPrefix,
   useSessionStageStore,
 } from './session-stage-store.ts';
-import { createPresentationModeStore } from './isolated-panel-coordinator.ts';
-import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
+import {
+  buildIsolatedPanelInitPayload,
+  createPresentationModeStore,
+  createWorkbenchPanelCoordinator,
+} from './isolated-panel-coordinator.ts';
 import { renderTsxToStaticMarkup } from './test-tsx-ssr.ts';
 import {
   createHttpWorkspaceReportsTransport,

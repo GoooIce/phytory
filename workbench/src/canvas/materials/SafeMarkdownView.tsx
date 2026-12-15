@@ -541,6 +541,12 @@ function renderBlocks(
                     ? (draftPrompt) => dispatchMarkdownArtifactPrefill(draftPrompt, generativeUi)
                     : undefined
                 }
+                onCite={
+                  generativeUi.onIntent && generativeUi.containerSurface !== 'chat'
+                    ? (_event, { formattedFollowupPrompt }) =>
+                        dispatchMarkdownArtifactPrefill(formattedFollowupPrompt, generativeUi)
+                    : undefined
+                }
                 onPinToStage={
                   !generativeUi.readOnly && generativeUi.onPinArtifactToStage
                     ? () => generativeUi.onPinArtifactToStage?.({ descriptor: desc, blockIndex: index })

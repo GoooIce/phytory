@@ -42,7 +42,7 @@ import {
   defaultPresentationModeStore,
   enterStagePresentationForSlice,
   type PresentationModeStore,
-} from './isolated-panel-coordinator.ts';
+} from './presentation-mode-store.ts';
 import { sanitizeSharedFilterPatchValue } from './session-stage/stage-filtering.ts';
 import {
   useSessionStageStore,

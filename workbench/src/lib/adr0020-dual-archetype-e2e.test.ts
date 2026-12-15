@@ -15,10 +15,10 @@ import {
 } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
   createPresentationModeStore,
+  createWorkbenchPanelCoordinator,
   dispatchIsolatedPanelMessage,
   type IsolatedPanelMessageContext,
 } from './isolated-panel-coordinator.ts';
-import { createWorkbenchPanelCoordinator } from './workbench-panel-coordinator.ts';
 import { resetWorkbenchStore, useWorkbench } from '../store.ts';
 import { savedCanvasView } from './canvas-composed-view.ts';
 import { emptyHistory } from './history.ts';
@@ -1137,12 +1137,12 @@ test('Archetype B full-stack E2E (hybrid workspace presets + composed ranked_can
       data: { type: 'phytory:send-prompt', panelId: 'hybrid-topology', prompt: 'run shell command', readOnly: true },
     },
     {
-      label: 'raw HTML in stage-cite',
+      label: 'non-PNG dataUrl in stage-export-image',
       data: {
-        type: 'phytory:stage-cite',
+        type: 'phytory:stage-export-image',
         panelId: 'hybrid-topology',
-        citation: { title: 'xss', summary: '<img src=x onerror=alert(1)>' },
-        readOnly: true,
+        filename: 'figure.png',
+        dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
       },
     },
     {

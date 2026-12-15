@@ -86,10 +86,15 @@ export const REPORT_STAGE_EXTENDED_CHART_TYPES = Object.freeze([
 export const ISOLATED_PANEL_RETURN_EVENT_TYPES = Object.freeze([
   'phytory:stage-select',
   'phytory:stage-cite',
+  'phytory:stage-prefill',
+  'phytory:stage-action-request',
   'phytory:stage-send-canvas',
   'phytory:stage-presentation',
   'phytory:stage-export-image',
+  'phytory:stage-read-asset',
 ]);
+
+export const SANDBOX_RETURN_MESSAGE_TYPES = ISOLATED_PANEL_RETURN_EVENT_TYPES;
 
 export const REPORT_LOCAL_DATA_EXTENSIONS = Object.freeze([
   '.sqlite',

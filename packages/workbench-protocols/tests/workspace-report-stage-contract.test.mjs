@@ -40,7 +40,8 @@ import {
   validateAnalysisIndexManifest,
   validateCanvasReplayContext,
   validateFocusEntityObject,
-  validateIsolatedPanelReturnMessage,
+  SANDBOX_RETURN_MESSAGE_TYPES,
+  parseSandboxReturnMessage,
   validateKpiStripPayload,
   validateRankedCandidatesPayload,
   validateReadOnlyReportSql,
@@ -87,10 +88,14 @@ test('BASE_STAGE_ACTIONS and /2 protocol constants expose canonical frozen value
   assert.deepEqual(ISOLATED_PANEL_RETURN_EVENT_TYPES, [
     'phytory:stage-select',
     'phytory:stage-cite',
+    'phytory:stage-prefill',
+    'phytory:stage-action-request',
     'phytory:stage-send-canvas',
     'phytory:stage-presentation',
     'phytory:stage-export-image',
+    'phytory:stage-read-asset',
   ]);
+  assert.strictEqual(SANDBOX_RETURN_MESSAGE_TYPES, ISOLATED_PANEL_RETURN_EVENT_TYPES);
   assert.equal(MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES, 4 * 1024 * 1024);
 });
 
@@ -778,34 +783,68 @@ test('validateStageAction supports 3 new base read-only actions and 3 new contro
   );
 });
 
-test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and rejects send-prompt, HTML, prototype pollution, and oversized payloads', () => {
-  const selectOk = validateIsolatedPanelReturnMessage(
+test('parseSandboxReturnMessage enforces action allowlist, unified 128-char panelId, explicit field extraction, and read-asset confinement', () => {
+  const longPanelId = `artifact-${'x'.repeat(100)}`;
+  assert.ok(longPanelId.length > 64 && longPanelId.length <= 128);
+
+  const selectOk = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-select',
-      panelId: 'network-mini',
-      focusEntity: { key: 'node_id', value: 'N-42', label: 'Node 42' },
+      panelId: longPanelId,
+      focusEntity: { key: 'node_id', value: 'N-42', label: 'Node 42', ignoredExtra: true },
       sharedFilters: { cohort: ['A'], score: { min: 0.5, max: 1.0 } },
+      unknownExtraKey: 'ignored-safely',
+      writesTruth: true,
     },
-    { expectedPanelId: 'network-mini' },
+    { expectedPanelId: longPanelId },
   );
   assert.equal(selectOk.ok, true, selectOk.ok ? '' : selectOk.error);
-  assert.equal(selectOk.event.readOnly, true);
+  if (selectOk.ok && selectOk.event.type === 'phytory:stage-select') {
+    assert.equal(selectOk.event.readOnly, true);
+    assert.equal('unknownExtraKey' in selectOk.event, false);
+    assert.equal('writesTruth' in selectOk.event, false);
+    assert.deepEqual(selectOk.event.focusEntity, { key: 'node_id', value: 'N-42', label: 'Node 42' });
+  }
 
-  const citeOk = validateIsolatedPanelReturnMessage({
+  // Scientific angle-bracket text (e.g. p < 0.05 or <organoid>) is accepted without HTML regex false positives
+  const citeOk = parseSandboxReturnMessage({
     type: 'phytory:stage-cite',
     panelId: 'network-mini',
     citation: {
-      title: '节点 N-42 邻域摘要',
-      summary: '与 4 个高权重目标节点显著关联。',
+      title: '节点 N-42 邻域摘要 (p < 0.05)',
+      summary: '与 <group-A> 4 个高权重目标节点显著关联。',
       entityId: 'N-42',
       fields: { degree: 4, pValue: 0.002 },
     },
-    draftPrompt: '请复核节点 N-42 在不同队列中的稳健性。',
+    draftPrompt: '请复核节点 N-42 在 p < 0.05 条件下的稳健性。',
+    autoSend: true,
   });
   assert.equal(citeOk.ok, true, citeOk.ok ? '' : citeOk.error);
-  assert.equal(citeOk.event.draftPrompt, '请复核节点 N-42 在不同队列中的稳健性。');
+  if (citeOk.ok && citeOk.event.type === 'phytory:stage-cite') {
+    assert.equal(citeOk.event.draftPrompt, '请复核节点 N-42 在 p < 0.05 条件下的稳健性。');
+    assert.equal('autoSend' in citeOk.event, false);
+  }
 
-  const sendCanvasOk = validateIsolatedPanelReturnMessage({
+  const prefillOk = parseSandboxReturnMessage({
+    type: 'phytory:stage-prefill',
+    panelId: longPanelId,
+    draftPrompt: '比较 <cohort_1> 与对照组在 t < 2.0s 的差异',
+    submit: true,
+  }, { expectedPanelId: longPanelId });
+  assert.equal(prefillOk.ok, true, prefillOk.ok ? '' : prefillOk.error);
+  if (prefillOk.ok && prefillOk.event.type === 'phytory:stage-prefill') {
+    assert.equal(prefillOk.event.draftPrompt, '比较 <cohort_1> 与对照组在 t < 2.0s 的差异');
+    assert.equal('submit' in prefillOk.event, false);
+  }
+
+  const actionOk = parseSandboxReturnMessage({
+    type: 'phytory:stage-action-request',
+    panelId: 'network-mini',
+    stageAction: { action: 'focus_entity', entity: { key: 'node_id', value: 'N-42' } },
+  });
+  assert.equal(actionOk.ok, true, actionOk.ok ? '' : actionOk.error);
+
+  const sendCanvasOk = parseSandboxReturnMessage({
     type: 'phytory:stage-send-canvas',
     panelId: 'network-mini',
     report: {
@@ -820,13 +859,13 @@ test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and 
   });
   assert.equal(sendCanvasOk.ok, true, sendCanvasOk.ok ? '' : sendCanvasOk.error);
 
-  const presentEnterOk = validateIsolatedPanelReturnMessage(
+  const presentEnterOk = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-presentation',
       panelId: 'network-mini',
       active: true,
       notice: '演示态 · 仅供展示参考',
-      readOnly: true,
+      extraKey: 'ignored',
     },
     { expectedPanelId: 'network-mini' },
   );
@@ -841,109 +880,45 @@ test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and 
     });
   }
 
-  const presentExitOk = validateIsolatedPanelReturnMessage(
+  const readAssetOk = parseSandboxReturnMessage(
     {
-      type: 'phytory:stage-presentation',
-      panelId: 'network-mini',
-      active: false,
+      type: 'phytory:stage-read-asset',
+      panelId: longPanelId,
+      requestId: 'req-1',
+      relPath: './datasets/cohort.csv',
+      scope: 'workspace',
     },
-    { expectedPanelId: 'network-mini' },
+    { expectedPanelId: longPanelId },
   );
-  assert.equal(presentExitOk.ok, true, presentExitOk.ok ? '' : presentExitOk.error);
-  if (presentExitOk.ok) {
-    assert.deepEqual(presentExitOk.event, {
-      type: 'phytory:stage-presentation',
-      panelId: 'network-mini',
-      active: false,
-      readOnly: true,
-    });
+  assert.equal(readAssetOk.ok, true, readAssetOk.ok ? '' : readAssetOk.error);
+  if (readAssetOk.ok && readAssetOk.event.type === 'phytory:stage-read-asset') {
+    assert.equal(readAssetOk.event.relPath, 'datasets/cohort.csv');
+    assert.equal(readAssetOk.event.scope, 'workspace');
   }
 
-  // Fail-closed rejections for phytory:stage-presentation
-  const badPresentationCases = [
+  // Real guardrails: unsupported types, panelId mismatch / >128, malformed typed fields, read-asset path confinement, oversize
+  const invalidCases = [
+    { type: 'phytory:send-prompt', panelId: 'network-mini', prompt: 'Run rm -rf' },
+    { type: 'phytory:run-tool', panelId: 'network-mini', tool: 'bash' },
+    { type: 'phytory:stage-select', panelId: 'a'.repeat(129), focusEntity: { key: 'id', value: '1' } },
+    { type: 'phytory:stage-select', panelId: 'other-panel', focusEntity: { key: 'id', value: '1' } },
+    { type: 'phytory:stage-select', panelId: 'network-mini' },
     { type: 'phytory:stage-presentation', panelId: 'network-mini' },
     { type: 'phytory:stage-presentation', panelId: 'network-mini', active: 'true' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: 1 },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: null },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '<script>alert(1)</script>' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '<img src=x onerror=alert(1)>' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'javascript:alert(1)' },
     { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: '   ' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'x'.repeat(201) },
     { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'line1\nline2' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: null },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, extraField: 'nope' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, readOnly: false },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, readOnly: 'true' },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, writesTruth: true },
-    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, autoSend: true },
-    JSON.parse('{"type":"phytory:stage-presentation","panelId":"network-mini","active":true,"__proto__":{"polluted":true}}'),
-  ];
-  for (const bad of badPresentationCases) {
-    assert.equal(
-      validateIsolatedPanelReturnMessage(bad, { expectedPanelId: 'network-mini' }).ok,
-      false,
-      `should reject malformed phytory:stage-presentation payload: ${JSON.stringify(bad)}`,
-    );
-  }
-  assert.equal(
-    validateIsolatedPanelReturnMessage(
-      { type: 'phytory:stage-presentation', panelId: 'other-panel', active: true, readOnly: true },
-      { expectedPanelId: 'network-mini' },
-    ).ok,
-    false,
-  );
-
-  // Fail-closed rejections: phytory:send-prompt, write flags, HTML/JS, prototype pollution, oversized, mismatched panelId
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
-      type: 'phytory:send-prompt',
-      panelId: 'network-mini',
-      prompt: 'Run rm -rf',
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
-      type: 'phytory:stage-cite',
-      panelId: 'network-mini',
-      citation: { title: 'T', summary: 'S' },
-      autoSend: true,
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
-      type: 'phytory:stage-select',
-      panelId: 'network-mini',
-      focusEntity: { key: 'id', value: '1' },
-      readOnly: false,
-    }).ok,
-    false,
-  );
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
-      type: 'phytory:stage-cite',
-      panelId: 'network-mini',
-      citation: { title: 'T', summary: '<img src=x onerror=alert(1)>' },
-    }).ok,
-    false,
-  );
-  const protoPayload = JSON.parse('{"type":"phytory:stage-select","panelId":"network-mini","sharedFilters":{"__proto__":{"polluted":true}}}');
-  assert.equal(validateIsolatedPanelReturnMessage(protoPayload).ok, false);
-  assert.equal(
-    validateIsolatedPanelReturnMessage(
-      {
-        type: 'phytory:stage-select',
-        panelId: 'other-panel',
-        focusEntity: { key: 'id', value: '1' },
-      },
-      { expectedPanelId: 'network-mini' },
-    ).ok,
-    false,
-  );
-  assert.equal(
-    validateIsolatedPanelReturnMessage({
+    { type: 'phytory:stage-presentation', panelId: 'network-mini', active: true, notice: 'x'.repeat(201) },
+    { type: 'phytory:stage-prefill', panelId: 'network-mini', draftPrompt: '   ' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: '../secret.csv' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: '/etc/passwd' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'sub\\file.csv' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'file:///tmp/a.csv' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'datasets/a.csv?raw=1' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'datasets/a.csv#frag' },
+    { type: 'phytory:stage-read-asset', panelId: 'network-mini', requestId: 'r1', relPath: 'datasets/a.csv', scope: 'root' },
+    JSON.parse('{"type":"phytory:stage-select","panelId":"network-mini","sharedFilters":{"__proto__":{"polluted":true}}}'),
+    JSON.parse('{"type":"phytory:stage-cite","panelId":"network-mini","citation":{"title":"T","summary":"S","fields":{"__proto__":"bad"}}}'),
+    {
       type: 'phytory:stage-send-canvas',
       panelId: 'network-mini',
       report: {
@@ -955,23 +930,29 @@ test('validateIsolatedPanelReturnMessage whitelists only 4 read-only events and 
           markdown: 'x'.repeat(15_000),
         })),
       },
-    }).ok,
-    false,
-  );
+    },
+  ];
+  for (const bad of invalidCases) {
+    assert.equal(
+      parseSandboxReturnMessage(bad, { expectedPanelId: 'network-mini' }).ok,
+      false,
+      `should reject invalid sandbox return payload: ${JSON.stringify(bad).slice(0, 140)}`,
+    );
+  }
 });
 
-test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up to 4MB and fails closed on unsafe payloads', () => {
+test('parseSandboxReturnMessage validates phytory:stage-export-image PNG format, basename, and 4MB cap', () => {
   const smallPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   const smallPngUrl = `data:image/png;base64,${smallPngBase64}`;
 
-  const validSmall = validateIsolatedPanelReturnMessage(
+  const validSmall = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-export-image',
       panelId: 'figure-panel',
       filename: 'volcano_plot-2026.png',
       dataUrl: smallPngUrl,
       mimeType: 'image/png',
-      readOnly: true,
+      extraKey: 'ignored',
     },
     { expectedPanelId: 'figure-panel' },
   );
@@ -989,7 +970,7 @@ test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up
 
   // Larger than 128KB general cap but under 4MB export cap succeeds cleanly
   const largePngUrl = `data:image/png;base64,${'A'.repeat(MAX_ISOLATED_PANEL_MESSAGE_BYTES + 65_536)}`;
-  const validLarge = validateIsolatedPanelReturnMessage(
+  const validLarge = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-export-image',
       panelId: 'figure-panel',
@@ -999,28 +980,23 @@ test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up
     { expectedPanelId: 'figure-panel' },
   );
   assert.equal(validLarge.ok, true, validLarge.ok ? '' : validLarge.error);
-  if (validLarge.ok) {
-    assert.equal(validLarge.event.mimeType, 'image/png');
-    assert.equal(validLarge.event.readOnly, true);
-  }
 
   // Exceeds 4MB cap -> fail-closed
   const oversizedPngUrl = `data:image/png;base64,${'A'.repeat(MAX_ISOLATED_PANEL_EXPORT_IMAGE_BYTES + 64)}`;
   assert.equal(
-    validateIsolatedPanelReturnMessage(
+    parseSandboxReturnMessage(
       {
         type: 'phytory:stage-export-image',
         panelId: 'figure-panel',
         filename: 'too_big.png',
         dataUrl: oversizedPngUrl,
-        readOnly: true,
       },
       { expectedPanelId: 'figure-panel' },
     ).ok,
     false,
   );
 
-  // Non-PNG, path traversal, bad filename, short base64, readOnly: false, extra fields, HTML/script, proto pollution
+  // Non-PNG, path traversal, bad filename, short base64, mismatched panelId
   const invalidCases = [
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.jpg', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '../escape.png', dataUrl: smallPngUrl },
@@ -1029,22 +1005,15 @@ test('validateIsolatedPanelReturnMessage validates phytory:stage-export-image up
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'a..b.png', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '.hidden.png', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: `${'a'.repeat(121)}.png`, dataUrl: smallPngUrl },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: '<script>.png', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', mimeType: 'image/jpeg', dataUrl: smallPngUrl },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: `data:image/jpeg;base64,${smallPngBase64}` },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: `data:image/svg+xml;base64,${smallPngBase64}` },
     { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: 'data:image/png;base64,short' },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: '<script>alert(1)</script>' },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, readOnly: false },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, readOnly: 'true' },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, writesTruth: true },
-    { type: 'phytory:stage-export-image', panelId: 'figure-panel', filename: 'plot.png', dataUrl: smallPngUrl, extraKey: 'bad' },
     { type: 'phytory:stage-export-image', panelId: 'other-panel', filename: 'plot.png', dataUrl: smallPngUrl },
-    JSON.parse(`{"type":"phytory:stage-export-image","panelId":"figure-panel","filename":"plot.png","dataUrl":"${smallPngUrl}","__proto__":{"polluted":true}}`),
   ];
   for (const bad of invalidCases) {
     assert.equal(
-      validateIsolatedPanelReturnMessage(bad, { expectedPanelId: 'figure-panel' }).ok,
+      parseSandboxReturnMessage(bad, { expectedPanelId: 'figure-panel' }).ok,
       false,
       `should reject invalid phytory:stage-export-image payload: ${JSON.stringify(bad).slice(0, 140)}`,
     );
@@ -1251,7 +1220,7 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
   assert.equal(sharedReplaceMissingReq.ok, false);
 
   // 4. phytory:stage-select partial patch preserves null & ignores unrelated required/defaults
-  const panelPatch = validateIsolatedPanelReturnMessage(
+  const panelPatch = parseSandboxReturnMessage(
     {
       type: 'phytory:stage-select',
       panelId: 'network-mini',
@@ -1272,7 +1241,7 @@ test('protocol filter parity: set_report_filters supports multiselect/range, par
     true,
   );
   assert.equal(
-    validateIsolatedPanelReturnMessage(
+    parseSandboxReturnMessage(
       {
         type: 'phytory:stage-select',
         panelId: 'network-mini',

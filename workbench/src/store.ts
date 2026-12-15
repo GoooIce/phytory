@@ -135,7 +135,7 @@ import {
   type SessionCopyRuntime,
   type SessionCopyRuntimeDeps,
 } from './lib/session-copies.ts';
-import { defaultPresentationModeStore } from './lib/isolated-panel-coordinator.ts';
+import { defaultPresentationModeStore } from './lib/presentation-mode-store.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
 import { getDefaultHostTurnPort, type HostTurnRuntimePort } from './lib/host-turn-runtime.ts';
 import { parseSessionJsonl } from './lib/session-turns.ts';

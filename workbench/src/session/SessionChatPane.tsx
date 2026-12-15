@@ -23,7 +23,7 @@ import {
   extractArtifactTouchPathsFromSessionEvents,
   syncTurnArtifactTouchesToStage,
 } from '../lib/generative-artifacts-client.ts';
-import { workbenchPanelCoordinator } from '../lib/workbench-panel-coordinator.ts';
+import { workbenchPanelCoordinator } from '../lib/isolated-panel-coordinator.ts';
 import { DomainModePresetSelector } from '../components/DomainModePresetSelector.tsx';
 import { DynamicSkillMountStrip } from '../components/DynamicSkillMountStrip.tsx';
 import type { AgentApproval } from '../lib/host-turn-runtime.ts';

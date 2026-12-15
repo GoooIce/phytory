@@ -1,22 +1,14 @@
 /**
- * Bounded Stage Context chip/prompt synthesis, report citation formatting,
- * and isolated-panel return payload helpers for Session Mode.
+ * Bounded Stage Context chip/prompt synthesis and report citation formatting for Session Mode.
  */
-import {
-  buildConfinedAssetBases,
-  normalizeConfinedWorkspaceId,
-} from '../../../../packages/workbench-protocols/src/confined-asset-contract.mjs';
 import {
   extractGenerativeViewsFromMarkdown,
   summarizeActiveStageViewsForRouting,
 } from '../pre-turn-routing.ts';
 import {
   REPORT_ID_RE,
-  canonicalizeReportFilters,
-  normalizeReportStageCard,
   validateStageContextChipPayload,
   type FocusedEntityRef,
-  type IsolatedPanelReadOnlyReturnEvent,
   type ReportFilterValue,
   type ReportStageCard,
   type StageContextChipPayload,
@@ -26,7 +18,6 @@ import {
   MAX_STAGE_CONTEXT_PREFIX_BYTES,
   formatFilterDisplayValue,
   type CitedReportChip,
-  type IsolatedPanelInitPayload,
   type ParsedStageContextHeader,
   type ParsedUserPromptParts,
   type StageCategory,
@@ -65,7 +56,6 @@ const CITED_REPORTS_OPEN_TAG = '[已引用工作区报表上下文]';
 const CITED_REPORTS_CLOSE_TAG = '[/已引用工作区报表上下文]';
 const STAGE_CONTEXT_PREFIX_RE = /^\[当前工作区舞台上下文\]\n([\s\S]*?)\n\[\/当前工作区舞台上下文\]\s*/;
 const CITED_PREFIX_RE = /^\[已引用工作区报表上下文\]\n([\s\S]*?)\n\[\/已引用工作区报表上下文\]\s*/;
-const EMPTY_PANEL_FILTER_MAP: Record<string, unknown> = Object.freeze({});
 
 /**
  * Format explicitly attached report citation chips into a concise, deterministic
@@ -520,113 +510,6 @@ export function splitUserCitedPrefix(rawQuestion: string): ParsedUserPromptParts
     citedTitles,
     body: remaining.trim() || rawQuestion,
   };
-}
-
-/** Build a strictly read-only, memoizable `phytory:panel-init` payload for `IsolatedDomainPanel`. */
-export function buildIsolatedPanelInitPayload(params: {
-  reportId: string;
-  filters?: Record<string, unknown>;
-  sharedFilters?: Record<string, unknown>;
-  focusedEntity?: FocusedEntityRef | null;
-  excludeSemanticMissing?: boolean;
-  focused?: boolean;
-  compact?: boolean;
-  presentationMode?: boolean;
-  workspaceId?: string | null;
-  artifactId?: string | null;
-  isolatedPanelUrl?: string | null;
-}): IsolatedPanelInitPayload {
-  const normalizedWorkspaceId = normalizeConfinedWorkspaceId(params.workspaceId);
-  const assetBases = normalizedWorkspaceId
-    ? buildConfinedAssetBases({
-        workspaceId: normalizedWorkspaceId,
-        artifactId: params.artifactId ?? null,
-      })
-    : null;
-  return {
-    reportId: params.reportId,
-    filters: params.filters ?? EMPTY_PANEL_FILTER_MAP,
-    sharedFilters: params.sharedFilters ?? EMPTY_PANEL_FILTER_MAP,
-    focusedEntity: params.focusedEntity ?? null,
-    excludeSemanticMissing: params.excludeSemanticMissing,
-    readOnly: true as const,
-    ...(params.focused ? { focused: true as const } : {}),
-    ...(typeof params.compact === 'boolean' ? { compact: params.compact } : {}),
-    ...(typeof params.presentationMode === 'boolean' ? { presentationMode: params.presentationMode } : {}),
-    ...(normalizedWorkspaceId !== null ? { workspaceId: normalizedWorkspaceId } : {}),
-    ...(assetBases ? { assetBases } : {}),
-  };
-}
-
-/** Build a `CitedReportChip` from a validated `phytory:stage-cite` isolated panel return event. */
-export function buildIsolatedPanelCitationChip(
-  sourceCard: Pick<ReportStageCard, 'id' | 'title' | 'badge'>,
-  event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-cite' }>,
-): Omit<CitedReportChip, 'citedAt'> {
-  const cit = event.citation;
-  const chipId = cit.entityId
-    ? `panel:${event.panelId}:${cit.entityId}`.slice(0, 128)
-    : `panel:${event.panelId}`;
-  const filterParts: string[] = [];
-  if (cit.entityLabel) {
-    filterParts.push(`实体=${cit.entityLabel}`);
-  } else if (cit.entityId) {
-    filterParts.push(`实体=${cit.entityId}`);
-  }
-  if (cit.fields) {
-    for (const [k, v] of Object.entries(cit.fields).slice(0, 6)) {
-      filterParts.push(`${k}=${String(v)}`);
-    }
-  }
-  return {
-    reportId: chipId,
-    title: cit.title || sourceCard.title,
-    badge: sourceCard.badge,
-    ...(filterParts.length > 0 ? { filterSummary: filterParts.join(' · ') } : {}),
-    snapshotSummary: cit.summary,
-  };
-}
-
-/**
- * Construct a protocol-normalized read-only `ReportStageCard` snapshot from a validated
- * `phytory:stage-send-canvas` isolated panel return event for handoff via `onSendReportToCanvas`.
- */
-export function buildCardFromIsolatedPanelSendCanvas(
-  sourceCard: Pick<ReportStageCard, 'id' | 'badge' | 'source' | 'fingerprint' | 'activeFilters'>,
-  event: Extract<IsolatedPanelReadOnlyReturnEvent, { type: 'phytory:stage-send-canvas' }>,
-  slice: WorkspaceStageSlice,
-): ReportStageCard | null {
-  const rep = event.report;
-  const provKey = canonicalizeReportFilters(rep.provenance ?? {});
-  const blocksSig = rep.blocks.map((b) => `${b.id}:${b.kind}`).join(',');
-  const fingerprint = sourceCard.fingerprint
-    ? `${sourceCard.fingerprint}:${event.panelId}:${rep.id}`
-    : `panel:${event.panelId}:${rep.id}:${blocksSig}:${provKey}`.slice(0, 160);
-  const effectiveActiveFilters = Object.keys(slice.sharedFilters).length > 0
-    ? { ...slice.sharedFilters }
-    : sourceCard.activeFilters;
-
-  return normalizeReportStageCard({
-    id: rep.id,
-    kind: 'preset',
-    title: rep.title,
-    ...(rep.subtitle ? { subtitle: rep.subtitle } : {}),
-    badge: rep.badge || sourceCard.badge || '隔离微面板快照',
-    source: sourceCard.source || 'session_artifact',
-    status: 'ready',
-    pinned: false,
-    stale: false,
-    fingerprint,
-    ...(effectiveActiveFilters ? { activeFilters: effectiveActiveFilters } : {}),
-    blocks: rep.blocks,
-    provenance: {
-      ...(rep.provenance ?? {}),
-      panelId: event.panelId,
-      sourceCardId: sourceCard.id,
-      mode: 'isolated-panel',
-    },
-    updatedAt: Date.now(),
-  });
 }
 
 export {
