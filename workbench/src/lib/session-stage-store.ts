@@ -14,6 +14,7 @@
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
 import {
+  extractArtifactTouchesFromPaths,
   extractGenerativeArtifactRefFromCard,
   isSessionArtifactScopeId,
   normalizeArtifactEntryPath,
@@ -83,6 +84,7 @@ import {
 import {
   evaluateStageAction,
   extractStageEventsFromSessionLog,
+  extractTurnEndGenerativeProjections,
   type StageActionFollowUp,
 } from './session-stage/stage-actions.ts';
 import {
@@ -143,7 +145,9 @@ export {
 } from './session-stage/stage-filtering.ts';
 
 export {
+  extractArtifactTouchPathsFromSessionEvents,
   extractStageEventsFromSessionLog,
+  extractTurnEndGenerativeProjections,
   normalizeChartToComposedReportAction,
 } from './session-stage/stage-actions.ts';
 
@@ -1671,6 +1675,51 @@ export function createSessionStageStore(
       return resolvedRev;
     },
 
+    syncArtifactTouchPaths(workspaceId, paths, options = {}) {
+      const cleanPaths = paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+      const touches = extractArtifactTouchesFromPaths(cleanPaths);
+      if (touches.length === 0) return [];
+
+      const scopeId = resolveArtifactScopeId({
+        workspaceId,
+        sessionId: options.sessionId ?? null,
+      });
+      const syncedIds: string[] = [];
+      for (const touch of touches) {
+        const effectiveScopeId = touch.scopeId ?? scopeId;
+        const effectiveSessionId = touch.sessionId ?? options.sessionId ?? null;
+        const effectiveWorkspaceId = touch.scopeId ? null : workspaceId;
+        const eventId = options.eventIdPrefix
+          ? `${options.eventIdPrefix}:${touch.artifactId}`
+          : undefined;
+        const slice = get().getWorkspaceSlice(effectiveWorkspaceId);
+        if (eventId && slice.appliedEventIds[eventId]) {
+          continue;
+        }
+        const bumpedRev = get().bumpArtifactRevision(effectiveScopeId, touch.artifactId);
+        const existingRef = slice.cards
+          .map((c) => ({ card: c, ref: extractGenerativeArtifactRefFromCard(c) }))
+          .find((entry) => entry.ref?.artifactId === touch.artifactId);
+
+        get().upsertGenerativeArtifactCard(effectiveWorkspaceId, {
+          scopeId: effectiveScopeId,
+          sessionId: effectiveSessionId,
+          artifactId: touch.artifactId,
+          viewId: existingRef?.ref?.viewId ?? `artifact-${touch.artifactId}`,
+          title: existingRef?.ref?.title ?? touch.artifactId,
+          subtitle: existingRef?.ref?.subtitle,
+          description: existingRef?.ref?.description,
+          entry: existingRef?.ref?.entry ?? 'index.html',
+          revision: bumpedRev,
+          pin: existingRef?.card.pinned === true,
+          focus: false,
+          ...(eventId ? { eventId } : {}),
+        });
+        syncedIds.push(touch.artifactId);
+      }
+      return syncedIds;
+    },
+
     async listGenerativeArtifacts(request) {
       if (!transport.listArtifacts) {
         return { ok: false, status: 0, error: '当前传输层未启用生成式微应用列表端点。' };
@@ -2233,6 +2282,30 @@ export function createSessionStageStore(
           ...(options.deferQueries !== undefined ? { deferQueries: options.deferQueries } : {}),
         });
       }
+
+      if (options.includeTurnEndProjections !== false) {
+        const turnProjections = extractTurnEndGenerativeProjections(eventsOrLogText, {
+          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        });
+        for (const uiView of turnProjections.uiViews) {
+          get().upsertGenerativeStageView(workspaceId, {
+            viewId: uiView.viewId,
+            title: uiView.title,
+            ...(uiView.span ? { span: uiView.span } : {}),
+            code: uiView.code,
+            badge: '生成式探索块',
+            sessionId: uiView.sessionId,
+            eventId: uiView.eventId,
+          });
+        }
+        for (const group of turnProjections.artifactTouchGroups) {
+          get().syncArtifactTouchPaths(workspaceId, group.paths, {
+            sessionId: group.sessionId,
+            eventIdPrefix: group.eventIdPrefix,
+          });
+        }
+      }
+
       return events;
     },
 

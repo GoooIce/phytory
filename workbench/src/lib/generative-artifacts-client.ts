@@ -20,6 +20,9 @@ import {
 } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import {
+  extractArtifactTouchPathsFromSessionEvents,
+} from './session-stage/stage-actions.ts';
+import {
   useSessionStageStore,
   type SessionStageStoreApi,
   type UpsertGenerativeArtifactStageCardInput,
@@ -37,6 +40,7 @@ import {
 
 export {
   buildReportStageCardFromArtifact,
+  extractArtifactTouchPathsFromSessionEvents,
   extractGenerativeArtifactRefFromCard,
   extractGenerativeArtifactRefFromPayload,
   type BuildReportStageCardFromArtifactInput,
@@ -172,6 +176,14 @@ export interface MinimalStageStoreForArtifacts {
     };
     bumpArtifactRevision?: (scopeId: string, artifactId: string, revision?: number) => number;
     getArtifactRevision?: (scopeId: string, artifactId: string) => number | undefined;
+    syncArtifactTouchPaths?: (
+      workspaceId: string | null,
+      paths: readonly (string | null | undefined)[],
+      options?: {
+        sessionId?: string | null;
+        eventIdPrefix?: string;
+      },
+    ) => string[];
     applyStageAction: (
       workspaceId: string | null,
       rawAction: unknown,
@@ -260,51 +272,6 @@ export function emitGenerativeArtifactToStage(params: {
 }
 
 /**
- * Extract candidate `.phytory/artifacts/<id>/<file>` paths from raw `dsh` session events
- * (covering native `write` / `edit` / `write_file` / `edit_file` tool arguments as well as read receipts).
- */
-export function extractArtifactTouchPathsFromSessionEvents(
-  rawEvents: readonly unknown[],
-): string[] {
-  const paths: string[] = [];
-  const collectStrings = (val: unknown, depth = 0) => {
-    if (depth > 5 || val === null || val === undefined) return;
-    if (typeof val === 'string') {
-      if (val.includes('.phytory/artifacts/')) {
-        paths.push(val);
-      }
-      return;
-    }
-    if (Array.isArray(val)) {
-      for (const item of val) collectStrings(item, depth + 1);
-      return;
-    }
-    if (typeof val === 'object') {
-      const rec = val as Record<string, unknown>;
-      for (const key of ['path', 'file_path', 'filePath', 'Path', 'target_file', 'arguments', 'input', 'data', 'toolCall', 'call']) {
-        if (Object.prototype.hasOwnProperty.call(rec, key)) {
-          const child = rec[key];
-          if (typeof child === 'string' && child.trim().startsWith('{') && child.includes('.phytory/artifacts/')) {
-            try {
-              collectStrings(JSON.parse(child), depth + 1);
-              continue;
-            } catch {
-              /* fall through */
-            }
-          }
-          collectStrings(child, depth + 1);
-        }
-      }
-    }
-  };
-
-  for (const evt of rawEvents) {
-    collectStrings(evt, 0);
-  }
-  return paths;
-}
-
-/**
  * Process tool read/write/edit file touches at the end of an Agent turn:
  *   1. Extracts `.phytory/artifacts/<artifactId>/<file>` touches (ignoring `.revisions/` and reserved dirs).
  *   2. Broadcasts a revision bump on `stageStore` so active iframes re-inspect & reload `?rev=N`.
@@ -315,7 +282,16 @@ export function syncTurnArtifactTouchesToStage(params: {
   sessionId?: string | null;
   paths: readonly (string | null | undefined)[];
   stageStore: MinimalStageStoreForArtifacts;
+  eventIdPrefix?: string;
 }): string[] {
+  const storeState = params.stageStore.getState();
+  if (typeof storeState.syncArtifactTouchPaths === 'function') {
+    return storeState.syncArtifactTouchPaths(params.workspaceId, params.paths, {
+      sessionId: params.sessionId ?? null,
+      ...(params.eventIdPrefix ? { eventIdPrefix: params.eventIdPrefix } : {}),
+    });
+  }
+
   const cleanPaths = params.paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
   const touches = extractArtifactTouchesFromPaths(cleanPaths);
   if (touches.length === 0) return [];
@@ -329,10 +305,10 @@ export function syncTurnArtifactTouchesToStage(params: {
     const effectiveScopeId = touch.scopeId ?? scopeId;
     const effectiveSessionId = touch.sessionId ?? params.sessionId ?? null;
     const effectiveWorkspaceId = touch.scopeId ? null : params.workspaceId;
-    const storeState = params.stageStore.getState();
-    const existingCards = storeState.getWorkspaceSlice(effectiveWorkspaceId).cards;
-    const bumpedRev = typeof storeState.bumpArtifactRevision === 'function'
-      ? storeState.bumpArtifactRevision(effectiveScopeId, touch.artifactId)
+    const liveState = params.stageStore.getState();
+    const existingCards = liveState.getWorkspaceSlice(effectiveWorkspaceId).cards;
+    const bumpedRev = typeof liveState.bumpArtifactRevision === 'function'
+      ? liveState.bumpArtifactRevision(effectiveScopeId, touch.artifactId)
       : notifyGenerativeArtifactRevision(effectiveScopeId, touch.artifactId);
     const existingRef = existingCards
       .map((c) => ({ card: c, ref: extractGenerativeArtifactRefFromCard(c) }))

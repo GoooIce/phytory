@@ -1532,26 +1532,17 @@ export function ThoughtNodeCard({
                 generativeUi={{
                   mode: 'interactive',
                   isStreaming: data.dshTurnState === 'running',
-                  readOnly: !canMutate,
-                  workspaceId: effectiveWorkspaceId,
-                  sessionId:
-                    data.dshSessionId
-                    ?? data.importSessionId
-                    ?? data.researchSessionId
-                    ?? data.canvasAnswer?.sessionId
-                    ?? requestAnchorNode?.data.dshSessionId
-                    ?? requestAnchorNode?.data.canvasExecution?.sessionId
-                    ?? null,
-                  containerSurface: 'fullscreen',
-                  onIntent: (intent) => {
-                    if (intent.type === 'prefill_followup' && canMutate) {
-                      try {
-                        openBranchDraft(id, { initialGoal: intent.prompt });
-                        fullscreenShell.close({ restoreFocus: false });
-                      } catch (err) {
-                        notify('error', err instanceof Error ? err.message : String(err));
-                      }
-                    }
+                  host: {
+                    kind: 'canvas-node',
+                    nodeId: id,
+                    node: { data },
+                    requestAnchorNode,
+                    workspaceId: effectiveWorkspaceId,
+                    containerSurface: 'fullscreen',
+                    locale,
+                    canMutate,
+                    cardArchived: Boolean(data.archived),
+                    onCloseFullscreen: () => fullscreenShell.close({ restoreFocus: false }),
                   },
                 }}
               />

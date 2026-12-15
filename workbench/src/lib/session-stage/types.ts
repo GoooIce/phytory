@@ -502,6 +502,14 @@ export interface SessionStageStoreState {
   getArtifactRevision: (scopeId: string, artifactId: string) => number | undefined;
   getArtifactInspection: (scopeId: string, artifactId: string) => GenerativeArtifactInspection | null;
   bumpArtifactRevision: (scopeId: string, artifactId: string, revision?: number) => number;
+  syncArtifactTouchPaths: (
+    workspaceId: string | null,
+    paths: readonly (string | null | undefined)[],
+    options?: {
+      sessionId?: string | null;
+      eventIdPrefix?: string;
+    },
+  ) => string[];
   listGenerativeArtifacts: (
     request: WorkspaceGenerativeArtifactsListRequest,
   ) => Promise<WorkspaceGenerativeArtifactsListResult>;
@@ -526,6 +534,7 @@ export interface SessionStageStoreState {
       autoRefresh?: boolean;
       deferQueries?: boolean;
       sessionId?: string | null;
+      includeTurnEndProjections?: boolean;
     },
   ) => ExtractedSessionStageEvent[];
   markStagePendingRefresh: (

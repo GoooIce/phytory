@@ -3,6 +3,12 @@
  * and pure state-transition evaluation for read-only Stage Actions (ADR-0016).
  */
 import {
+  evaluatePhytoryUiProgram,
+  parsePhytoryUi,
+  parsePhytoryUiFenceInfo,
+  validateGenerativeLayoutPayload,
+} from '../../../../packages/workbench-protocols/src/phytory-ui-contract.mjs';
+import {
   BASE_STAGE_VIEWS,
   STAGE_ACTION_TOOL_NAME,
   buildComposedReportArtifactCard,
@@ -11,9 +17,12 @@ import {
   unwrapStageActionEnvelope,
   validateStageAction,
   type FocusedEntityRef,
+  type ReportCardSpan,
   type ReportFilterValue,
   type ReportStageCard,
 } from '../../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
+import { parseSafeMarkdown } from '../materials/safe-markdown.ts';
+import { createSessionLogDecoder } from '../session-turns.ts';
 import {
   MAX_ACTION_LOG,
   MAX_FALLBACK_NOTICES,
@@ -37,6 +46,195 @@ import {
 } from './stage-filtering.ts';
 
 export { normalizeChartToComposedReportAction, unwrapStageActionEnvelope };
+
+export interface TurnEndGenerativeUiViewProjection {
+  viewId: string;
+  title: string;
+  span?: ReportCardSpan;
+  code: string;
+  sessionId: string | null;
+  eventId: string;
+}
+
+export interface TurnEndArtifactTouchGroup {
+  turnIndex: number;
+  paths: string[];
+  sessionId: string | null;
+  eventIdPrefix: string;
+}
+
+export interface ExtractedTurnEndGenerativeProjections {
+  uiViews: TurnEndGenerativeUiViewProjection[];
+  artifactTouchGroups: TurnEndArtifactTouchGroup[];
+}
+
+/**
+ * Extract candidate `.phytory/artifacts/<id>/<file>` paths from raw `dsh` session events
+ * (covering native `write` / `edit` / `write_file` / `edit_file` tool arguments as well as read receipts).
+ */
+export function extractArtifactTouchPathsFromSessionEvents(
+  rawEvents: readonly unknown[],
+): string[] {
+  const paths: string[] = [];
+  const collectStrings = (val: unknown, depth = 0) => {
+    if (depth > 5 || val === null || val === undefined) return;
+    if (typeof val === 'string') {
+      if (val.includes('.phytory/artifacts/')) {
+        paths.push(val);
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const item of val) collectStrings(item, depth + 1);
+      return;
+    }
+    if (typeof val === 'object') {
+      const rec = val as Record<string, unknown>;
+      for (const key of ['path', 'file_path', 'filePath', 'Path', 'target_file', 'arguments', 'input', 'data', 'toolCall', 'call']) {
+        if (Object.prototype.hasOwnProperty.call(rec, key)) {
+          const child = rec[key];
+          if (typeof child === 'string' && child.trim().startsWith('{') && child.includes('.phytory/artifacts/')) {
+            try {
+              collectStrings(JSON.parse(child), depth + 1);
+              continue;
+            } catch {
+              /* fall through */
+            }
+          }
+          collectStrings(child, depth + 1);
+        }
+      }
+    }
+  };
+
+  for (const evt of rawEvents) {
+    collectStrings(evt, 0);
+  }
+  return paths;
+}
+
+function normalizeSessionRawEvents(
+  eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
+): Record<string, unknown>[] {
+  if (typeof eventsOrLogText !== 'string') {
+    return Array.isArray(eventsOrLogText)
+      ? eventsOrLogText.filter((item): item is Record<string, unknown> => asRecord(item) !== null)
+      : [];
+  }
+  const out: Record<string, unknown>[] = [];
+  for (const line of eventsOrLogText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      const rec = asRecord(parsed);
+      if (rec) out.push(rec);
+    } catch {
+      /* ignore malformed JSONL line */
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure headless extractor for turn-end generative stage projections (#260):
+ *   1. Settled `phytory-ui viewId=...` fences validated purely against `@phytory/workbench-protocols`
+ *      (zero React/TSX dependency).
+ *   2. Per-turn `.phytory/artifacts/<id>/<file>` touch groups with deterministic eventId prefixes.
+ */
+export function extractTurnEndGenerativeProjections(
+  eventsOrLogText: string | ReadonlyArray<Record<string, unknown>>,
+  options?: { sessionId?: string | null },
+): ExtractedTurnEndGenerativeProjections {
+  const rawEvents = normalizeSessionRawEvents(eventsOrLogText);
+  if (rawEvents.length === 0) {
+    return { uiViews: [], artifactTouchGroups: [] };
+  }
+
+  const decoder = createSessionLogDecoder();
+  decoder.appendEvents(rawEvents);
+  const parsed = decoder.finish();
+  const effectiveSessionId = (
+    typeof options?.sessionId === 'string' && options.sessionId.trim()
+      ? options.sessionId.trim()
+      : null
+  ) ?? parsed.sessionId ?? null;
+  const eventScopeId = effectiveSessionId ?? 'local';
+
+  const uiViews: TurnEndGenerativeUiViewProjection[] = [];
+  for (const turn of parsed.turns) {
+    if (!turn.response || !turn.response.toLowerCase().includes('phytory-ui')) continue;
+    const blocks = parseSafeMarkdown(turn.response);
+    blocks.forEach((block, blockIndex) => {
+      if (block.type !== 'code') return;
+      const fenceInfo = parsePhytoryUiFenceInfo(block.lang);
+      if (!fenceInfo.isPhytoryUi || !fenceInfo.viewId) return;
+      const payloadCheck = validateGenerativeLayoutPayload({ code: block.code });
+      if (!payloadCheck.ok) return;
+      const parsedUi = parsePhytoryUi(block.code, { isStreaming: false });
+      if (!parsedUi.ok) return;
+      const evaluatedUi = evaluatePhytoryUiProgram(parsedUi);
+      if (!evaluatedUi.ok) return;
+      const titleSeed = fenceInfo.title?.trim()
+        || turn.question?.trim().split('\n')[0]?.slice(0, 48)
+        || fenceInfo.viewId;
+      uiViews.push({
+        viewId: fenceInfo.viewId,
+        title: titleSeed,
+        ...(fenceInfo.span ? { span: fenceInfo.span } : {}),
+        code: block.code,
+        sessionId: effectiveSessionId,
+        eventId: `fence-view:${eventScopeId}:t${turn.index}:b${blockIndex}`,
+      });
+    });
+  }
+
+  const pathsByTurn = new Map<number, string[]>();
+  let currentTurnIndex = -1;
+  let sawTurnStart = false;
+  for (const evt of rawEvents) {
+    const type = typeof evt.type === 'string' ? evt.type : '';
+    if (type === 'turn/start' || type === 'turn_start') {
+      currentTurnIndex += 1;
+      sawTurnStart = true;
+      continue;
+    }
+    if (type === 'user/message' || type === 'user_message') {
+      if (!sawTurnStart) {
+        currentTurnIndex += 1;
+      }
+      sawTurnStart = false;
+      continue;
+    }
+    if (type === 'tool/result' || type === 'tool_result') {
+      const data = asRecord(evt.data) ?? evt;
+      if (data.isError === true || data.is_error === true || data.error !== undefined) {
+        continue;
+      }
+    }
+    const candidatePaths = extractArtifactTouchPathsFromSessionEvents([evt]);
+    if (candidatePaths.length === 0) continue;
+    const bucketIndex = Math.max(0, currentTurnIndex);
+    let bucket = pathsByTurn.get(bucketIndex);
+    if (!bucket) {
+      bucket = [];
+      pathsByTurn.set(bucketIndex, bucket);
+    }
+    bucket.push(...candidatePaths);
+  }
+
+  const artifactTouchGroups: TurnEndArtifactTouchGroup[] = [];
+  for (const [turnIndex, paths] of [...pathsByTurn.entries()].sort((a, b) => a[0] - b[0])) {
+    artifactTouchGroups.push({
+      turnIndex,
+      paths,
+      sessionId: effectiveSessionId,
+      eventIdPrefix: `artifact-touch:${eventScopeId}:t${turnIndex}`,
+    });
+  }
+
+  return { uiViews, artifactTouchGroups };
+}
 
 export function summarizeStageAction(
   actionName: string,
