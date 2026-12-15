@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url'
 
 import {
   WORKBENCH_PANEL_ID,
-  collectProtocolPresets,
   createHostBridge,
   foldLiveCanvasAnswers,
   inferSkillSource,
@@ -53,10 +52,6 @@ test('host-bridge pure helpers: stream folding, preset resolution, model catalog
   ])
   assert.deepEqual(settled, [])
 
-  assert.deepEqual(
-    collectProtocolPresets([{ protocolPresets: { 'investigation.v1': 'dom-inv', blank: '  ' } }]),
-    { 'investigation.v1': 'dom-inv' },
-  )
   assert.equal(localizeHostPreset({ id: 'standard', name: 'standard', description: '', isDefault: true }).name, '标准模式')
   assert.equal(localizeHostPreset({ id: 'ptc', name: 'dsh 通用模式', description: '' }).name, 'PTC 模式')
   assert.equal(localizeHostPreset({ id: 'custom', name: '自定义', description: '说明' }).name, '自定义')
@@ -197,7 +192,7 @@ test('native observer exposes only real text deltas from its session and stops a
   assert.equal(snapshots.length, count)
 })
 
-test('native session creation defaults to standard and getRegisteredPresets returns clean built-in roster without /api/workbench/extensions requests', async () => {
+test('native session creation defaults to standard and listPresets returns clean built-in roster without /api/workbench/extensions requests', async () => {
   let fetchedExtensions = false
   const f = makeBridgeFixture('standard', {
     fetchImpl: async (url) => {
@@ -223,11 +218,7 @@ test('native session creation defaults to standard and getRegisteredPresets retu
   const fallback = await f.api.listPresets()
   assert.deepEqual(fallback.map(p => p.id), ['standard'])
   assert.equal(fallback[0].name, '标准模式')
-
-  const registered = await f.api.getRegisteredPresets()
-  assert.deepEqual(registered.extensions, [])
-  assert.deepEqual(registered.protocolPresets, {})
-  assert.deepEqual(registered.presets.map(p => p.id), ['standard'])
+  assert.equal(f.api.getRegisteredPresets, undefined)
   assert.equal(fetchedExtensions, false)
 })
 
@@ -266,9 +257,8 @@ test('preset guard, failed admission abandon, and investigation protocol field p
   okObs.release()
 })
 
-test('canvasExecution.listSkills prefers /thoughtdag/api/skills and falls back to remote.skills preserving source/path/modelInvocable', async () => {
+test('canvasExecution.listSkills bridges in-page remote.skills preserving source/path/modelInvocable with zero /thoughtdag/api/skills HTTP requests', async () => {
   const fetchCalls = []
-  let fetchMode = 'ok'
   const remoteSkills = {
     async list({ sessionId }) {
       return {
@@ -286,49 +276,27 @@ test('canvasExecution.listSkills prefers /thoughtdag/api/skills and falls back t
     getRemoteSkills: () => remoteSkills,
     fetchImpl: async (url, options) => {
       fetchCalls.push({ url, options })
-      if (fetchMode === 'ok') {
-        return {
-          ok: true,
-          status: 200,
-          async json() {
-            return {
-              skills: [{
-                name: 'ask-phytory',
-                description: '禾络技能入口路由',
-                source: 'project-dsh',
-                path: '/ws/one/.dsh/skills/ask-phytory/SKILL.md',
-                modelInvocable: false,
-              }],
-            }
-          },
-        }
-      }
       return { ok: false, status: 503, async json() { return { error: 'unavailable' } } }
     },
   })
 
-  const fromRoute = await api.listSkills({ workspaceId: 'ws-1' })
-  assert.equal(fetchCalls[0].url, '/thoughtdag/api/skills?workspaceId=ws-1')
-  assert.deepEqual(fromRoute, [{
-    name: 'ask-phytory',
-    description: '禾络技能入口路由',
-    source: 'project-dsh',
-    path: '/ws/one/.dsh/skills/ask-phytory/SKILL.md',
-    modelInvocable: false,
-  }])
+  const withoutSession = await api.listSkills({ workspaceId: 'ws-1' })
+  assert.deepEqual(withoutSession, [])
+  assert.equal(fetchCalls.length, 0)
 
-  await api.listSkills('sess-legacy')
-  assert.equal(fetchCalls[1].url, '/thoughtdag/api/skills?sessionId=sess-legacy')
+  const legacyString = await api.listSkills('sess-legacy')
+  assert.equal(legacyString[1].description, 'session:sess-legacy')
+  assert.equal(fetchCalls.length, 0)
 
-  fetchMode = 'fail'
   const fallback = await api.listSkills({ sessionId: 'sess-fb' })
   assert.deepEqual(fallback, [
     { name: 'paper-plot', description: '期刊排版图', source: 'project-dsh', path: '/repo/.dsh/skills/paper-plot/SKILL.md', modelInvocable: false },
     { name: 'external-global', description: 'session:sess-fb', source: 'user-agents', path: '/Users/dev/.agents/skills/external-global/SKILL.md', modelInvocable: true },
   ])
+  assert.equal(fetchCalls.length, 0)
 })
 
-test('canvasExecution.create passes custom cwd and bridges streamEvents and subagents without materials HTTP methods', async () => {
+test('canvasExecution.create passes custom cwd without redundant streamEvents, subagents, or materials HTTP wrappers', async () => {
   const sessionCreates = []
   const { bridge, api } = makeBridgeFixture('standard', {
     sessions: {
@@ -336,28 +304,15 @@ test('canvasExecution.create passes custom cwd and bridges streamEvents and suba
       create(opts) { sessionCreates.push(structuredClone(opts)); return 'sess-cwd-1' },
       retain: () => ({ ready: Promise.resolve({}), release() {} }),
     },
-    fetchImpl: async (url) => {
-      if (url.startsWith('/thoughtdag/api/session-events/')) {
-        return { ok: true, status: 200, async json() { return { sessionId: 'sess-cwd-1', events: [{ seq: 3, type: 'step/start' }], nextSeq: 3, totalTokens: 42000, smartZone: 'normal' } } }
-      }
-      if (url === '/thoughtdag/api/subagents/dispatch') {
-        return { ok: true, status: 202, async json() { return { job: { id: 'sub-1', status: 'queued' }, stats: { maxActive: 8 } } } }
-      }
-      return { ok: true, status: 200, async json() { return { extensions: [] } } }
-    },
   })
 
   await api.create({ workspaceId: 'ws-1', cwd: '/tmp/worktree-slice-1', agentPreset: 'standard' })
   assert.equal(sessionCreates[0].cwd, '/tmp/worktree-slice-1')
   assert.equal(sessionCreates[0].workspaceId, 'ws-1')
 
-  const streamed = await api.streamEvents('sess-cwd-1', { since: 2 })
-  assert.equal(streamed.ok, true)
-  assert.equal(streamed.nextSeq, 3)
-
-  const dispatched = await api.subagents.dispatch({ lane: 'foreground', prompt: 'run slice', cwd: '/tmp/worktree-slice-1' })
-  assert.equal(dispatched.job.id, 'sub-1')
-
+  assert.equal(api.streamEvents, undefined)
+  assert.equal(api.subagents, undefined)
+  assert.equal(bridge.hostApi.subagents, undefined)
   assert.equal(bridge.researchMaterials.readWorkspaceText, undefined)
   assert.equal(bridge.researchMaterials.openWorkspacePath, undefined)
 })

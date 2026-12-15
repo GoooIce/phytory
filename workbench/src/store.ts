@@ -126,7 +126,7 @@ import {
 import { rememberImportedSessionTitleForProject } from './lib/session-copies.ts';
 import { defaultPresentationModeStore } from './lib/isolated-panel-coordinator.ts';
 import { DEFAULT_CORPUS, corpusGraph } from './lib/corpus.ts';
-import { readSessionLog, type HostSession } from './lib/host-bridge.ts';
+import { getDefaultHostTurnPort } from './lib/host-turn-runtime.ts';
 import { parseSessionJsonl } from './lib/session-turns.ts';
 import { readOnlyGraphFromHash } from './lib/readonly-link.ts';
 import { CanvasViewHistory } from './lib/canvas-view.ts';
@@ -651,20 +651,12 @@ export interface ImportedTurns extends SyncResult {
   already: number;
 }
 
-function hostSession(sessionId: string, live: boolean): HostSession {
-  return { id: sessionId, live, title: null, cwd: null, createdAt: null, mtime: null, seq: null };
-}
-
-/** Read a session log; the live namespace first, the disk namespace second. */
+/** Read a session log through the unified host turn port (`/sessions` -> `/disksessions` fallback). */
 async function readSessionLogText(sessionId: string): Promise<string | null> {
   try {
-    return await readSessionLog(hostSession(sessionId, true));
+    return await getDefaultHostTurnPort().readSessionLog(sessionId);
   } catch {
-    try {
-      return await readSessionLog(hostSession(sessionId, false));
-    } catch {
-      return null;
-    }
+    return null;
   }
 }
 interface ToastTimerEntry {

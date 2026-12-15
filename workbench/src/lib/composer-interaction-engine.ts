@@ -3,7 +3,7 @@
  * (`SessionChatPane.tsx`) and Canvas Mode (`ResearchCanvasDraftInput.tsx`).
  *
  * Unifies:
- * - Injected lookup adapter (`HostEnvironmentPort.runtime.materialsHost` + `HostTurnRuntimePort`)
+ * - Injected lookup adapter (`HostEnvironmentPort.runtime.materialsHost` + `HostEnvironmentPort.catalog`)
  * - Slash `/` skill grouping (`methodology`, `research-action`, collapsible `global`),
  *   `skillsStatus` (`idle | loading | ok | unavailable`) + retry, reactive `domainExtensions`
  *   refresh, span-scoped Escape dismiss, and single-Enter bare `/skill` submission
@@ -42,15 +42,9 @@ import type {
 import {
   getDefaultHostEnvironmentPort,
   type HostEnvironmentPort,
-} from './host-environment-port.ts';
-import {
-  loadHostSkillsCatalog,
-  peekCachedHostSkillsCatalog,
   type HostSkillsFetchResult,
   type HostSkillsFetchStatus,
-  type HostTurnRuntimePort,
-  type SkillCatalogCache,
-} from './host-turn-runtime.ts';
+} from './host-environment-port.ts';
 
 export const COMPOSER_MENTION_DEBOUNCE_MS = 90;
 export const COMPOSER_WORKSPACE_SEARCH_LIMIT = 25;
@@ -108,13 +102,11 @@ export function resolveComposerWorkspaceCwd(
 }
 
 /**
- * Default production lookup adapter wired to `HostEnvironmentPort` (workspace CWD +
- * `materialsHost.searchWorkspaceFiles`) and `HostTurnRuntimePort` (`loadHostSkillsCatalog`).
+ * Default production lookup adapter wired to `HostEnvironmentPort` (`runtime.materialsHost`
+ * for workspace CWD & file search + `catalog` for 30s TTL cached skill discovery).
  */
 export function createDefaultComposerLookupAdapter(deps?: {
   env?: HostEnvironmentPort;
-  turnHost?: Pick<HostTurnRuntimePort, 'listSkills'>;
-  skillCache?: SkillCatalogCache;
 }): ComposerLookupAdapter {
   const resolveEnv = () => deps?.env ?? getDefaultHostEnvironmentPort();
   return {
@@ -122,21 +114,10 @@ export function createDefaultComposerLookupAdapter(deps?: {
       return resolveComposerWorkspaceCwd(workspaceId, resolveEnv());
     },
     peekSkills(input) {
-      return peekCachedHostSkillsCatalog(
-        input,
-        deps?.skillCache ? { cache: deps.skillCache } : undefined,
-      );
+      return resolveEnv().catalog.peekSkills(input);
     },
     loadSkills(input) {
-      return loadHostSkillsCatalog(
-        input,
-        deps?.turnHost || deps?.skillCache
-          ? {
-              ...(deps.turnHost ? { host: deps.turnHost } : {}),
-              ...(deps.skillCache ? { cache: deps.skillCache } : {}),
-            }
-          : undefined,
-      );
+      return resolveEnv().catalog.loadSkills(input);
     },
     searchWorkspaceFiles(workspaceId, query, options) {
       return resolveEnv().runtime.materialsHost.searchWorkspaceFiles(

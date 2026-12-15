@@ -1,5 +1,6 @@
 import { updateCanvasProject, useWorkbench } from '../store.ts';
-import { listSessions, readSessionLog } from './host-bridge.ts';
+import { listSessions } from './host-bridge.ts';
+import { readSessionLog } from './host-turn-runtime.ts';
 import { parseSessionJsonl } from './session-turns.ts';
 import { createSessionCopyCoordinator, readSessionCopyTargets } from './session-copies.ts';
 

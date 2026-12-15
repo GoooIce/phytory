@@ -16,7 +16,7 @@ import {
 import type { GroupedSlashSkills, SlashSkillGroup } from './canvas-slash-skills.ts';
 import { isSlashSkillUnready } from './composer-interaction-engine.ts';
 import type { DshSkillOption } from './host-bridge.ts';
-import type { HostSkillsFetchStatus } from './host-turn-runtime.ts';
+import type { HostSkillsFetchStatus } from './host-environment-port.ts';
 import type { WorkbenchLocale } from './settings.ts';
 
 export interface ComposerSlashSkillPopupProps {

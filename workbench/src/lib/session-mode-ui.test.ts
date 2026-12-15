@@ -71,7 +71,7 @@ const harnessPromise = (async () => {
       import { WorkbenchApp } from '../App.tsx';
       import { SessionHeaderIdentity } from '../session/SessionHeaderIdentity.tsx';
       import { ReportStageBlocksSurface } from '../session/ReportStageCard.tsx';
-      import { clearSharedSkillCatalogCache, loadHostSkillsCatalog } from './host-turn-runtime.ts';
+      import { getDefaultHostEnvironmentPort } from './host-environment-port.ts';
       import { IsolatedDomainPanel } from '../evidence/IsolatedDomainPanel.tsx';
       import { CanvasComposedViewCard } from '../canvas/CanvasComposedViewCard.tsx';
       import { buildComposedViewFromReportCard } from './session-canvas-handoff.ts';
@@ -1231,15 +1231,16 @@ const harnessPromise = (async () => {
       }
       export async function testFetchSessionSkills() {
         const origFetch = globalThis.fetch;
-        clearSharedSkillCatalogCache();
+        const env = getDefaultHostEnvironmentPort();
+        env.catalog.clearSkillsCache();
         globalThis.fetch = async () => new Response(JSON.stringify({
           skills: [{ name: 'smoke-check', description: 'Smoke' }],
           workspaceSignals: ['git'],
         }), { status: 200, headers: { 'content-type': 'application/json' } });
         try {
-          return await loadHostSkillsCatalog({ sessionId: 'sess-1', workspaceId: 'ws-pack', forceRefresh: true });
+          return await env.catalog.loadSkills({ sessionId: 'sess-1', workspaceId: 'ws-pack', forceRefresh: true });
         } finally {
-          clearSharedSkillCatalogCache();
+          env.catalog.clearSkillsCache();
           globalThis.fetch = origFetch;
         }
       }
@@ -1534,7 +1535,7 @@ test('SessionModeRoute renders bound-with-pack, bound-neutral, and unbound works
     assert.doesNotMatch(html, /CopilotKit|A2UI|OpenUI|CopilotReadable/i, 'rendered UI must never expose CopilotKit, A2UI, OpenUI, or CopilotReadable brand strings');
   }
 
-  // 8. Shared loadHostSkillsCatalog preserves workspaceSignals for slash filtering
+  // 8. HostEnvironmentPort.catalog.loadSkills preserves workspaceSignals for slash filtering
   const sessionSkillsRes = await harness.testFetchSessionSkills();
   assert.deepEqual(sessionSkillsRes.workspaceSignals, ['git']);
   assert.equal(sessionSkillsRes.skills.length, 1);

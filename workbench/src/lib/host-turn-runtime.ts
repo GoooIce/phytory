@@ -1,50 +1,41 @@
 /**
- * Deep Dual-Mode Host Turn Runtime shared by Canvas Mode (`dsh-canvas-session.ts`,
- * `ResearchCanvasDraftInput.tsx`) and Session Mode (`SessionChatPane.tsx`).
+ * Focused Host Turn Transport & Incremental Session Polling Port (`#258`, `#259`, `#264`).
  *
  * Owns:
- * - The unified `HostTurnRuntimePort` boundary and its production adapter (including
- *   absorbed `/stream`, `/approvals/:id`, and `/sessions/:id/fork` HTTP fallbacks with
- *   ADR-0010 `reasoningEffort` forwarding).
- * - The single ADR-0018/0019 Dynamic Skill Mounting turn coordinator (`runDynamicSkillMountForTurn`).
+ * - `HostTurnRuntimePort` and its two canonical adapters:
+ *   1. `createProductionHostTurnPort()` (in-page `canvasExecution` bridge + `/stream`,
+ *      `/approvals/:id`, `/sessions/:id/fork`, and `/research-tasks/*` HTTP transports)
+ *   2. `createInMemoryHostTurnPort()` (single canonical headless in-memory test adapter)
+ * - The single canonical `readSessionLog()` implementation (`/sessions/:id/log` <->
+ *   `/disksessions/:id/log` fallback with consistent 12s timeout and `HostHttpError`).
  * - The shared incremental session event poller (`createIncrementalSessionPoller`) built
  *   on `readSessionEventsSince` + `createSessionLogDecoder` with full-log fallback.
- * - The unified 30s TTL cached skill-catalog loader (`loadHostSkillsCatalog`) with 4s
- *   timeout, route-drift reporting, and workspace session fallback.
- * - Session Mode turn orchestration (`runSessionModeTurn`), approval handling, session
- *   fork/rename, and preset/model catalog discovery.
+ * - Pre-Turn Routing turn delegation (`runDynamicSkillMountForTurn`).
+ *
+ * Model, preset, and skill catalog discovery & 30s TTL caching live exclusively in
+ * `HostEnvironmentPort.catalog` (`./host-environment-port.ts`). Session Mode turn
+ * lifecycle orchestration lives internally in `SessionTurnRegistry` (`./session-turn-registry.ts`).
  */
 
 import {
-  ensureBlankSessionTargetPreset,
   runDynamicSkillMountForTurn as runPreTurnRouting,
-  type DomainModeTurnMountState,
   type LocalPreMountDecision,
   type RunDynamicSkillMountOptions as BaseRunDynamicSkillMountOptions,
   type RunDynamicSkillMountOutcome,
 } from './pre-turn-routing.ts';
-import { clearHostRouteDrift, reportHostRouteDrift } from './dsh-host-drift.ts';
-import { toCanvasModelId, toSettingsModelId } from './dsh-model-id.ts';
-import { localizePresetOption } from './execution-channel.ts';
+import { toSettingsModelId } from './dsh-model-id.ts';
 import {
   datasetVersion,
-  defaultMaterialsHost,
+  HostHttpError,
   hostJson,
-  listModels,
   listSessions,
   mountDynamicDomainSkills,
   openDshSession,
   readSessionEventsSince,
-  readSessionLog,
-  type ActiveStageViewInput,
   type CanvasHostObserver,
   type CanvasHostSnapshot,
-  type DshPresetOption,
-  type DshSkillOption,
   type DynamicSkillMountRequest,
   type DynamicSkillMountResult,
-  type HostModel,
-  type HostModelCatalog,
   type HostSession,
   type IncrementalSessionEventsResult,
   type ResearchTaskStatus,
@@ -54,12 +45,9 @@ import {
   parseSessionJsonl,
   type ParsedSession,
 } from './session-turns.ts';
-import type { WorkbenchLocale } from './settings.ts';
 
 const API = '/thoughtdag/api';
-const SKILLS_ROUTE = '/thoughtdag/api/skills';
-export const SKILL_CACHE_TTL_MS = 30_000;
-const SKILL_FETCH_TIMEOUT_MS = 4_000;
+const SESSION_LOG_TIMEOUT_MS = 12_000;
 
 export interface AgentApprovalQuestion {
   id: string;
@@ -122,16 +110,6 @@ export interface HostStreamTurnRequest {
   handlers?: AgentRunHandlers;
 }
 
-export type HostSkillsFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
-
-export interface HostSkillsFetchResult {
-  skills: DshSkillOption[];
-  workspaceSignals: string[];
-  status: 'ok' | 'unavailable';
-  /** Internal hint allowing empty fallback bridge responses to skip caching. */
-  cacheable?: boolean;
-}
-
 export interface HostTurnRuntimePort {
   isAvailable?(): boolean;
   supportsNativeSessionTurn?(): boolean;
@@ -172,13 +150,6 @@ export interface HostTurnRuntimePort {
   mountDynamicDomainSkills?(
     request: DynamicSkillMountRequest,
   ): Promise<DynamicSkillMountResult>;
-  listSkills?(input?: {
-    sessionId?: string;
-    workspaceId?: string;
-    agentPreset?: string;
-  }): Promise<HostSkillsFetchResult>;
-  listPresets?(): Promise<DshPresetOption[]>;
-  getModelCatalog?(): Promise<HostModelCatalog>;
   streamTurnFallback?(options: HostStreamTurnRequest): Promise<AgentRunResult>;
   answerApprovalFallback?(
     id: string,
@@ -190,7 +161,79 @@ export interface HostTurnRuntimePort {
 }
 
 // ---------------------------------------------------------------------------
-// Internal HTTP fallback transport (absorbed from retired agent-stream.ts)
+// Canonical Session Log Reader (`/sessions/:id/log` <-> `/disksessions/:id/log`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Single canonical session JSONL log reader across the workbench.
+ * Probes `/sessions/:id/log` then `/disksessions/:id/log` (or disk-first when `target.live === false`),
+ * enforcing a 12s timeout per probe and preserving HTTP status codes via `HostHttpError`.
+ */
+export async function readSessionLog(
+  target: string | Pick<HostSession, 'id' | 'live'>,
+  options?: { timeoutMs?: number; fetchImpl?: typeof fetch },
+): Promise<string> {
+  const rawId = typeof target === 'string' ? target : target?.id;
+  const sessionId = typeof rawId === 'string' ? rawId.trim() : '';
+  if (!sessionId) {
+    throw new HostHttpError('/sessions//log', 404, '执行会话不存在或已不可读');
+  }
+  const preferDisk = typeof target === 'object' && target !== null && target.live === false;
+  const namespaces = preferDisk
+    ? (['disksessions', 'sessions'] as const)
+    : (['sessions', 'disksessions'] as const);
+  const timeoutMs = options?.timeoutMs ?? SESSION_LOG_TIMEOUT_MS;
+  const fetchFn = options?.fetchImpl ?? fetch;
+
+  for (const namespace of namespaces) {
+    const path = `/${namespace}/${encodeURIComponent(sessionId)}/log`;
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+    const response = await fetchFn(`${API}${path}`, {
+      credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
+    });
+    if (response.ok) {
+      return response.text();
+    }
+    if (response.status !== 404) {
+      let detail = '';
+      try { detail = (await response.text()).slice(0, 300); } catch { /* ignore */ }
+      throw new HostHttpError(path, response.status, detail || `执行记录读取失败：HTTP ${response.status}`);
+    }
+  }
+
+  throw new HostHttpError(
+    `/sessions/${encodeURIComponent(sessionId)}/log`,
+    404,
+    '执行会话不存在或已不可读',
+  );
+}
+
+async function readHostSessionLogWithMeta(
+  sessionId: string,
+): Promise<{ logText: string; session: HostSession | null }> {
+  let matched: HostSession | null = null;
+  try {
+    const listed = await listSessions();
+    matched = listed.sessions.find((item) => item.id === sessionId) ?? null;
+  } catch {
+    matched = null;
+  }
+  try {
+    const logText = await readSessionLog(matched ?? sessionId);
+    return { logText, session: matched };
+  } catch (error) {
+    if (error instanceof HostHttpError && error.status === 404 && !matched) {
+      return { logText: '', session: null };
+    }
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Internal HTTP fallback transports (`/stream`, `/approvals/:id`, `/sessions/:id/fork`)
 // ---------------------------------------------------------------------------
 
 async function streamAgentTurnViaHttp(options: HostStreamTurnRequest): Promise<AgentRunResult> {
@@ -336,139 +379,6 @@ function getLiveHostCanvasExecution() {
   return getLiveHost()?.canvasExecution;
 }
 
-function resolveFallbackWorkspaceSessionId(workspaceId?: string): string | undefined {
-  try {
-    const items = defaultMaterialsHost.listWorkspaces();
-    if (!Array.isArray(items) || items.length === 0) return undefined;
-    if (workspaceId) {
-      const matched = items.find(
-        (item) => item.workspaceId === workspaceId && Array.isArray(item.sessionIds) && item.sessionIds.length > 0,
-      );
-      if (matched?.sessionIds?.[0]) return matched.sessionIds[0];
-    }
-    const anyWithSession = items.find((item) => Array.isArray(item.sessionIds) && item.sessionIds.length > 0);
-    return anyWithSession?.sessionIds?.[0];
-  } catch {
-    return undefined;
-  }
-}
-
-export async function readHostSessionLogText(sessionId: string): Promise<string> {
-  for (const namespace of ['sessions', 'disksessions']) {
-    const response = await fetch(`${API}/${namespace}/${encodeURIComponent(sessionId)}/log`, {
-      credentials: 'same-origin',
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (response.ok) return response.text();
-    if (response.status !== 404) throw new Error(`执行记录读取失败：HTTP ${response.status}`);
-  }
-  throw new Error('执行会话不存在或已不可读');
-}
-
-async function readHostSessionLogWithMeta(
-  sessionId: string,
-): Promise<{ logText: string; session: HostSession | null }> {
-  let matched: HostSession | null = null;
-  try {
-    const listed = await listSessions();
-    matched = listed.sessions.find((item) => item.id === sessionId) ?? null;
-  } catch {
-    matched = null;
-  }
-  if (matched) {
-    const text = await readSessionLog(matched);
-    return { logText: text, session: matched };
-  }
-  for (const namespace of ['sessions', 'disksessions']) {
-    try {
-      const res = await fetch(`${API}/${namespace}/${encodeURIComponent(sessionId)}/log`, {
-        credentials: 'same-origin',
-      });
-      if (res.ok) {
-        return { logText: await res.text(), session: null };
-      }
-    } catch {
-      /* try next */
-    }
-  }
-  return { logText: '', session: null };
-}
-
-async function discoverHostSkills(input?: {
-  sessionId?: string;
-  workspaceId?: string;
-  agentPreset?: string;
-}): Promise<HostSkillsFetchResult> {
-  const sessionId = input?.sessionId?.trim() || undefined;
-  const workspaceId = input?.workspaceId?.trim() || undefined;
-  const agentPreset = input?.agentPreset?.trim() || undefined;
-
-  // 1. Prefer canonical host route (works on blank root nodes & preserves workspaceSignals + metadata).
-  let routeMissing = false;
-  if (typeof fetch === 'function') {
-    try {
-      const params = new URLSearchParams();
-      if (workspaceId) params.set('workspaceId', workspaceId);
-      if (sessionId) params.set('sessionId', sessionId);
-      if (agentPreset) params.set('agentPreset', agentPreset);
-      const qs = params.toString();
-      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(SKILL_FETCH_TIMEOUT_MS)
-        : undefined;
-      const res = await fetch(`${SKILLS_ROUTE}${qs ? `?${qs}` : ''}`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        ...(signal ? { signal } : {}),
-      });
-      if (res.ok) {
-        clearHostRouteDrift(SKILLS_ROUTE);
-        const payload = await res.json().catch(() => null) as {
-          skills?: DshSkillOption[];
-          workspaceSignals?: string[];
-        } | null;
-        if (Array.isArray(payload?.skills)) {
-          const signals = Array.isArray(payload.workspaceSignals) ? payload.workspaceSignals : [];
-          return { skills: payload.skills, workspaceSignals: signals, status: 'ok', cacheable: true };
-        }
-      } else if (res.status === 404) {
-        routeMissing = true;
-        reportHostRouteDrift(SKILLS_ROUTE);
-      }
-    } catch {
-      /* fall back to host bridge */
-    }
-  }
-
-  // 2. Fallback via host bridge; pass a plain sessionId string when route is missing
-  // so older unrestarted dsh client.js instances still return workspace skills.
-  const listSkills = getLiveHostCanvasExecution()?.listSkills;
-  if (typeof listSkills === 'function') {
-    try {
-      const effectiveSessionId = sessionId || resolveFallbackWorkspaceSessionId(workspaceId);
-      const raw = routeMissing
-        ? (effectiveSessionId ? await listSkills(effectiveSessionId) : [])
-        : await listSkills({
-          ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(agentPreset ? { agentPreset } : {}),
-        });
-      const normalized = Array.isArray(raw) ? raw : [];
-      if (normalized.length > 0 || !routeMissing) {
-        return {
-          skills: normalized,
-          workspaceSignals: [],
-          status: 'ok',
-          cacheable: normalized.length > 0,
-        };
-      }
-    } catch {
-      /* fall through to unavailable */
-    }
-  }
-
-  return { skills: [], workspaceSignals: [], status: 'unavailable', cacheable: false };
-}
-
 export class HostSessionRenameUnsupportedError extends Error {
   readonly unsupported = true;
   readonly code = 'HOST_SESSION_RENAME_UNSUPPORTED' as const;
@@ -598,7 +508,7 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
     },
 
     readSessionLog(sessionId) {
-      return readHostSessionLogText(sessionId);
+      return readSessionLog(sessionId);
     },
 
     readSessionLogWithMeta(sessionId) {
@@ -607,49 +517,6 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
 
     mountDynamicDomainSkills(request) {
       return mountDynamicDomainSkills(request);
-    },
-
-    listSkills(input) {
-      return discoverHostSkills(input);
-    },
-
-    async listPresets() {
-      const adapter = getLiveHostCanvasExecution();
-      if (typeof adapter?.listPresets === 'function') {
-        const list = await adapter.listPresets();
-        if (Array.isArray(list)) return list;
-      }
-      return [];
-    },
-
-    async getModelCatalog() {
-      const adapter = getLiveHostCanvasExecution();
-      if (typeof adapter?.getModelCatalog === 'function') {
-        try {
-          const catalog = await adapter.getModelCatalog();
-          if (catalog && Array.isArray(catalog.models)) {
-            const defaultSelection = catalog.defaultSelection ?? catalog.default ?? null;
-            if (catalog.models.length > 0 || defaultSelection !== null) {
-              return { models: catalog.models, defaultSelection };
-            }
-          }
-        } catch { /* fallback below */ }
-      }
-      if (typeof adapter?.listModels === 'function') {
-        try {
-          const list = await adapter.listModels();
-          if (Array.isArray(list) && list.length > 0) {
-            return { models: list, defaultSelection: null };
-          }
-        } catch { /* fallback below */ }
-      }
-      try {
-        const result = await listModels();
-        if (result.models.length > 0 || result.defaultSelection !== null) {
-          return { models: result.models, defaultSelection: result.defaultSelection ?? null };
-        }
-      } catch { /* fallback */ }
-      return { models: [], defaultSelection: null };
     },
 
     streamTurnFallback(options) {
@@ -667,7 +534,7 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
     readResearchTaskStatus(taskId, sessionId) {
       return hostJson<ResearchTaskStatus>(
         `/research-tasks/${encodeURIComponent(taskId)}?sessionId=${encodeURIComponent(sessionId)}`,
-        { signal: AbortSignal.timeout(12_000) },
+        { signal: AbortSignal.timeout(SESSION_LOG_TIMEOUT_MS) },
       );
     },
 
@@ -685,14 +552,6 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
 }
 
 let defaultHostTurnPortSingleton: HostTurnRuntimePort | null = null;
-let activeSkillCatalogCache: SkillCatalogCache | null = null;
-
-function ensureActiveSkillCatalogCache(): SkillCatalogCache {
-  if (!activeSkillCatalogCache) {
-    activeSkillCatalogCache = createSkillCatalogCache();
-  }
-  return activeSkillCatalogCache;
-}
 
 export function getDefaultHostTurnPort(): HostTurnRuntimePort {
   if (!defaultHostTurnPortSingleton) {
@@ -703,24 +562,19 @@ export function getDefaultHostTurnPort(): HostTurnRuntimePort {
 
 export function setDefaultHostTurnPort(port: HostTurnRuntimePort): void {
   defaultHostTurnPortSingleton = port;
-  activeSkillCatalogCache?.clear();
 }
 
 export function resetDefaultHostTurnPort(): void {
   defaultHostTurnPortSingleton = null;
-  activeSkillCatalogCache?.clear();
 }
 
 export function withHostTurnPort<T>(port: HostTurnRuntimePort, fn: () => T): T {
   const previousPort = defaultHostTurnPortSingleton;
-  const previousCache = activeSkillCatalogCache;
   defaultHostTurnPortSingleton = port;
-  activeSkillCatalogCache = createSkillCatalogCache();
   try {
     return fn();
   } finally {
     defaultHostTurnPortSingleton = previousPort;
-    activeSkillCatalogCache = previousCache;
   }
 }
 
@@ -729,38 +583,17 @@ export async function withHostTurnPortAsync<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   const previousPort = defaultHostTurnPortSingleton;
-  const previousCache = activeSkillCatalogCache;
   defaultHostTurnPortSingleton = port;
-  activeSkillCatalogCache = createSkillCatalogCache();
   try {
     return await fn();
   } finally {
     defaultHostTurnPortSingleton = previousPort;
-    activeSkillCatalogCache = previousCache;
   }
 }
 
-export function createTestHostTurnPort(
-  overrides: Partial<HostTurnRuntimePort> = {},
-): HostTurnRuntimePort {
-  return {
-    isAvailable: () => true,
-    async createSession() {
-      return 'test-session-1';
-    },
-    async observeSession() {
-      return {
-        release: () => {},
-        submit: async () => ({ accepted: true }),
-        answerApproval: async () => {},
-      };
-    },
-    async readSessionLog() {
-      return '';
-    },
-    ...overrides,
-  };
-}
+// ---------------------------------------------------------------------------
+// Canonical In-Memory HostTurnRuntimePort Adapter
+// ---------------------------------------------------------------------------
 
 export interface InMemoryHostTurnPortSeed {
   available?: boolean;
@@ -772,13 +605,6 @@ export interface InMemoryHostTurnPortSeed {
   sessionEvents?: Record<string, Array<{ seq?: number; type?: string; data?: Record<string, unknown> }>>;
   sessionHeaders?: Record<string, Record<string, unknown>>;
   sessionMeta?: Record<string, HostSession>;
-  presets?: DshPresetOption[];
-  modelCatalog?: HostModelCatalog;
-  skills?: HostSkillsFetchResult | ((input?: {
-    sessionId?: string;
-    workspaceId?: string;
-    agentPreset?: string;
-  }) => Promise<HostSkillsFetchResult> | HostSkillsFetchResult);
   datasetVersion?: string | null;
   onFetchDatasetVersion?: () => Promise<string | null>;
   researchTaskStatuses?: Record<string, ResearchTaskStatus>;
@@ -832,7 +658,6 @@ export interface InMemoryHostTurnPort extends HostTurnRuntimePort {
   readonly logReads: string[];
   readonly eventsSinceCalls: Array<{ sessionId: string; sinceSeq: number }>;
   readonly mountSkillCalls: DynamicSkillMountRequest[];
-  readonly skillCatalogCalls: Array<{ sessionId?: string; workspaceId?: string; agentPreset?: string }>;
   readonly streamFallbackCalls: HostStreamTurnRequest[];
   readonly submittedPrompts: Array<{
     sessionId: string;
@@ -867,9 +692,9 @@ export interface InMemoryHostTurnPort extends HostTurnRuntimePort {
 }
 
 /**
- * First-class in-memory `HostTurnRuntimePort` adapter paired with `createProductionHostTurnPort()`.
+ * Single canonical in-memory `HostTurnRuntimePort` adapter paired with `createProductionHostTurnPort()`.
  * Drives headless session turns, incremental polling, approvals, cancellation, research task
- * status, dataset version checks, and host metadata without touching `window` or HTTP endpoints (Q11=A).
+ * status, dataset version checks, and host metadata without touching `window` or HTTP endpoints.
  */
 export function createInMemoryHostTurnPort(
   seed: InMemoryHostTurnPortSeed = {},
@@ -894,7 +719,6 @@ export function createInMemoryHostTurnPort(
   const logReads: string[] = [];
   const eventsSinceCalls: InMemoryHostTurnPort['eventsSinceCalls'] = [];
   const mountSkillCalls: DynamicSkillMountRequest[] = [];
-  const skillCatalogCalls: InMemoryHostTurnPort['skillCatalogCalls'] = [];
   const streamFallbackCalls: HostStreamTurnRequest[] = [];
   const submittedPrompts: InMemoryHostTurnPort['submittedPrompts'] = [];
   const approvalCalls: InMemoryHostTurnPort['approvalCalls'] = [];
@@ -910,7 +734,6 @@ export function createInMemoryHostTurnPort(
     logReads,
     eventsSinceCalls,
     mountSkillCalls,
-    skillCatalogCalls,
     streamFallbackCalls,
     submittedPrompts,
     approvalCalls,
@@ -1192,21 +1015,6 @@ export function createInMemoryHostTurnPort(
       };
     },
 
-    async listSkills(input) {
-      skillCatalogCalls.push({ ...(input ?? {}) });
-      if (typeof seed.skills === 'function') return seed.skills(input);
-      if (seed.skills) return seed.skills;
-      return { skills: [], workspaceSignals: [], status: 'ok', cacheable: true };
-    },
-
-    async listPresets() {
-      return seed.presets ? [...seed.presets] : [];
-    },
-
-    async getModelCatalog() {
-      return seed.modelCatalog ?? { models: [], defaultSelection: null };
-    },
-
     async streamTurnFallback(options) {
       streamFallbackCalls.push(options);
       if (seed.onStreamTurnFallback) return seed.onStreamTurnFallback(options);
@@ -1241,247 +1049,6 @@ export function createInMemoryHostTurnPort(
       return next;
     },
   };
-}
-
-// ---------------------------------------------------------------------------
-// Unified Preset & Model Catalog Discovery
-// ---------------------------------------------------------------------------
-
-export const FALLBACK_DSH_PRESETS: ReadonlyArray<DshPresetOption> = [
-  {
-    id: 'standard',
-    name: '标准模式',
-    description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
-    isDefault: true,
-  },
-  {
-    id: 'ptc',
-    name: 'PTC 模式',
-    description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
-  },
-  {
-    id: 'minimal',
-    name: '极简模式',
-    description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
-  },
-  {
-    id: 'cordis',
-    name: '创造模式',
-    description: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
-  },
-];
-
-export function getFallbackDshPresets(locale: WorkbenchLocale = 'zh'): DshPresetOption[] {
-  const seen = new Set<string>();
-  const merged: DshPresetOption[] = [];
-  for (const preset of FALLBACK_DSH_PRESETS) {
-    if (seen.has(preset.id)) continue;
-    seen.add(preset.id);
-    merged.push(localizePresetOption(preset, locale));
-  }
-  return merged;
-}
-
-const HOST_DEFAULT_MODEL_OPTION: HostModel = {
-  id: 'harness/agent',
-  name: '宿主默认模型',
-  provider: 'dsh',
-};
-
-function withHostDefaultModel(models: readonly HostModel[]): HostModel[] {
-  const filtered = models.filter((entry) => entry && entry.id !== HOST_DEFAULT_MODEL_OPTION.id);
-  return [HOST_DEFAULT_MODEL_OPTION, ...filtered];
-}
-
-export async function listAvailableHostPresets(
-  locale: WorkbenchLocale = 'zh',
-  host: Pick<HostTurnRuntimePort, 'listPresets'> = getDefaultHostTurnPort(),
-): Promise<DshPresetOption[]> {
-  if (typeof host.listPresets === 'function') {
-    try {
-      const list = await host.listPresets();
-      if (Array.isArray(list) && list.length > 0) {
-        const builtinOrder = ['standard', 'ptc', 'minimal', 'cordis'];
-        const builtinSet = new Set<string>(builtinOrder);
-        const seen = new Set<string>();
-        const merged: DshPresetOption[] = [];
-        for (const preset of list) {
-          if (!preset || typeof preset.id !== 'string') continue;
-          const cleanId = preset.id.trim();
-          if (!cleanId || !builtinSet.has(cleanId) || seen.has(cleanId)) continue;
-          seen.add(cleanId);
-          merged.push(localizePresetOption({ ...preset, id: cleanId }, locale));
-        }
-        for (const fallback of FALLBACK_DSH_PRESETS) {
-          if (seen.has(fallback.id)) continue;
-          seen.add(fallback.id);
-          merged.push(localizePresetOption(fallback, locale));
-        }
-        return merged.sort((a, b) => builtinOrder.indexOf(a.id) - builtinOrder.indexOf(b.id));
-      }
-    } catch { /* fallback below */ }
-  }
-  return getFallbackDshPresets(locale);
-}
-
-export async function getAvailableHostModelCatalog(
-  host: Pick<HostTurnRuntimePort, 'getModelCatalog'> = getDefaultHostTurnPort(),
-): Promise<HostModelCatalog> {
-  if (typeof host.getModelCatalog === 'function') {
-    try {
-      const catalog = await host.getModelCatalog();
-      if (catalog && Array.isArray(catalog.models)) {
-        const defaultSelection = catalog.defaultSelection ?? catalog.default ?? null;
-        if (catalog.models.length > 0 || defaultSelection !== null) {
-          return {
-            models: withHostDefaultModel(catalog.models),
-            defaultSelection,
-          };
-        }
-      }
-    } catch { /* fallback below */ }
-  }
-  return {
-    models: [HOST_DEFAULT_MODEL_OPTION],
-    defaultSelection: null,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Unified Cached Skill-Catalog Loader (30s TTL)
-// ---------------------------------------------------------------------------
-
-interface CachedSkillEntry {
-  skills: DshSkillOption[];
-  workspaceSignals: string[];
-  fetchedAt: number;
-}
-
-export interface SkillCatalogLookupInput {
-  sessionId?: string | null;
-  workspaceId?: string | null;
-  agentPreset?: string | null;
-}
-
-export interface SkillCatalogCache {
-  load(
-    input: SkillCatalogLookupInput & { forceRefresh?: boolean },
-    host?: Pick<HostTurnRuntimePort, 'listSkills'>,
-  ): Promise<HostSkillsFetchResult>;
-  peek(input: SkillCatalogLookupInput): HostSkillsFetchResult | null;
-  clear(): void;
-}
-
-function normalizeSkillCatalogLookup(input: SkillCatalogLookupInput): {
-  sessionId?: string;
-  workspaceId?: string;
-  agentPreset?: string;
-  cacheKey: string;
-} {
-  const sessionId = typeof input.sessionId === 'string' && input.sessionId.trim()
-    ? input.sessionId.trim()
-    : undefined;
-  const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId.trim()
-    ? input.workspaceId.trim()
-    : undefined;
-  const agentPreset = typeof input.agentPreset === 'string' && input.agentPreset.trim()
-    ? input.agentPreset.trim()
-    : undefined;
-  return {
-    ...(sessionId ? { sessionId } : {}),
-    ...(workspaceId ? { workspaceId } : {}),
-    ...(agentPreset ? { agentPreset } : {}),
-    cacheKey: `${sessionId ?? ''}|${workspaceId ?? ''}|${agentPreset ?? ''}`,
-  };
-}
-
-export function createSkillCatalogCache(options?: {
-  ttlMs?: number;
-  now?: () => number;
-}): SkillCatalogCache {
-  const ttlMs = options?.ttlMs ?? SKILL_CACHE_TTL_MS;
-  const now = options?.now ?? (() => Date.now());
-  const cache = new Map<string, CachedSkillEntry>();
-
-  return {
-    async load(input, host = getDefaultHostTurnPort()): Promise<HostSkillsFetchResult> {
-      const { sessionId, workspaceId, agentPreset, cacheKey } = normalizeSkillCatalogLookup(input);
-      const cached = cache.get(cacheKey);
-      if (!input.forceRefresh && cached && now() - cached.fetchedAt < ttlMs) {
-        return { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' };
-      }
-
-      if (typeof host.listSkills === 'function') {
-        try {
-          const result = await host.listSkills({
-            ...(sessionId ? { sessionId } : {}),
-            ...(workspaceId ? { workspaceId } : {}),
-            ...(agentPreset ? { agentPreset } : {}),
-          });
-          if (result.status === 'ok') {
-            if (result.cacheable !== false) {
-              cache.set(cacheKey, {
-                skills: result.skills,
-                workspaceSignals: result.workspaceSignals,
-                fetchedAt: now(),
-              });
-            }
-            return {
-              skills: result.skills,
-              workspaceSignals: result.workspaceSignals,
-              status: 'ok',
-            };
-          }
-        } catch {
-          /* fall through to stale cache or unavailable */
-        }
-      }
-
-      return cached
-        ? { skills: cached.skills, workspaceSignals: cached.workspaceSignals, status: 'ok' }
-        : { skills: [], workspaceSignals: [], status: 'unavailable' };
-    },
-
-    peek(input): HostSkillsFetchResult | null {
-      const { cacheKey } = normalizeSkillCatalogLookup(input);
-      const cached = cache.get(cacheKey);
-      if (!cached || now() - cached.fetchedAt >= ttlMs) return null;
-      return {
-        skills: cached.skills,
-        workspaceSignals: cached.workspaceSignals,
-        status: 'ok',
-      };
-    },
-
-    clear() {
-      cache.clear();
-    },
-  };
-}
-
-export function loadHostSkillsCatalog(
-  input: SkillCatalogLookupInput & { forceRefresh?: boolean },
-  deps?: {
-    host?: Pick<HostTurnRuntimePort, 'listSkills'>;
-    cache?: SkillCatalogCache;
-  },
-): Promise<HostSkillsFetchResult> {
-  const targetCache = deps?.cache ?? ensureActiveSkillCatalogCache();
-  return targetCache.load(input, deps?.host ?? getDefaultHostTurnPort());
-}
-
-export function peekCachedHostSkillsCatalog(
-  input: SkillCatalogLookupInput,
-  deps?: {
-    cache?: SkillCatalogCache;
-  },
-): HostSkillsFetchResult | null {
-  const targetCache = deps?.cache ?? ensureActiveSkillCatalogCache();
-  return targetCache.peek(input);
-}
-
-export function clearSharedSkillCatalogCache(): void {
-  activeSkillCatalogCache?.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -1691,584 +1258,4 @@ export function createIncrementalSessionPoller(options: {
       return incrementalSeq;
     },
   };
-}
-
-// ---------------------------------------------------------------------------
-// Session Mode Runtime Operations (open, fork, rename, approvals, turn run)
-// ---------------------------------------------------------------------------
-
-export function mapHostInteractionToApproval(
-  interaction: CanvasHostSnapshot['interaction'],
-): AgentApproval | null {
-  if (!interaction || !interaction.answerable) return null;
-  return {
-    id: interaction.key,
-    kind: interaction.kind === 'question' ? 'form' : 'confirm',
-    toolName: interaction.toolName ?? 'tool',
-    callId: interaction.callId,
-    reason: interaction.reason,
-    name: interaction.toolName ?? 'tool',
-    query: interaction.reason ?? interaction.toolName ?? '',
-    arguments: null,
-    ...(interaction.questions
-      ? {
-        questions: interaction.questions.map((q) => ({
-          ...q,
-          options: q.options ?? [],
-        })),
-      }
-      : {}),
-  };
-}
-
-export async function loadSessionLogWithMeta(
-  sessionId: string,
-  host: Pick<HostTurnRuntimePort, 'readSessionLogWithMeta' | 'readSessionLog'> = getDefaultHostTurnPort(),
-): Promise<{ logText: string; session: HostSession | null }> {
-  if (typeof host.readSessionLogWithMeta === 'function') {
-    return host.readSessionLogWithMeta(sessionId);
-  }
-  const logText = await host.readSessionLog(sessionId);
-  return { logText, session: null };
-}
-
-export async function forkRuntimeSession(
-  sessionId: string,
-  options?: { atSeq?: number; afterTurn?: number | null },
-  host: Pick<HostTurnRuntimePort, 'supportsFork' | 'forkSession' | 'forkSessionFallback'> = getDefaultHostTurnPort(),
-): Promise<string> {
-  const useNativeFork = (host.supportsFork ? host.supportsFork() : typeof host.forkSession === 'function')
-    && typeof host.forkSession === 'function'
-    && options?.afterTurn === undefined;
-  if (useNativeFork) {
-    return host.forkSession!({
-      sessionId,
-      ...(typeof options?.atSeq === 'number' ? { atSeq: options.atSeq } : {}),
-    });
-  }
-  if (typeof host.forkSessionFallback === 'function') {
-    return host.forkSessionFallback(sessionId, options?.afterTurn);
-  }
-  if (typeof host.forkSession === 'function') {
-    return host.forkSession({
-      sessionId,
-      ...(typeof options?.atSeq === 'number' ? { atSeq: options.atSeq } : {}),
-    });
-  }
-  throw new Error('当前宿主不支持会话分叉');
-}
-
-export async function renameRuntimeSession(
-  sessionId: string,
-  title: string,
-  host: Pick<HostTurnRuntimePort, 'renameSession' | 'supportsRename'> = getDefaultHostTurnPort(),
-): Promise<void> {
-  if (host.supportsRename && !host.supportsRename()) {
-    throw new HostSessionRenameUnsupportedError();
-  }
-  if (typeof host.renameSession !== 'function') {
-    throw new HostSessionRenameUnsupportedError();
-  }
-  await host.renameSession(sessionId, title);
-}
-
-export async function readRuntimeSessionMeta(
-  sessionId: string,
-  host: Pick<HostTurnRuntimePort, 'readSessionMeta' | 'readSessionLogWithMeta'> = getDefaultHostTurnPort(),
-): Promise<HostSession | null> {
-  if (typeof host.readSessionMeta === 'function') {
-    return host.readSessionMeta(sessionId);
-  }
-  if (typeof host.readSessionLogWithMeta === 'function') {
-    const loaded = await host.readSessionLogWithMeta(sessionId);
-    return loaded.session;
-  }
-  return null;
-}
-
-export function openRuntimeNativeSession(
-  sessionId: string,
-  host: Pick<HostTurnRuntimePort, 'openNativeSession'> = getDefaultHostTurnPort(),
-): boolean {
-  return typeof host.openNativeSession === 'function' ? host.openNativeSession(sessionId) : false;
-}
-
-export async function answerRuntimeApproval(
-  options: {
-    approval: AgentApproval;
-    decision?: 'allowed-once' | 'rejected';
-    answers?: Array<{ id: string; selected: string[]; custom?: string }>;
-    observer?: CanvasHostObserver | null;
-    interaction?: CanvasHostSnapshot['interaction'] | null;
-  },
-  host: Pick<HostTurnRuntimePort, 'answerApprovalFallback'> = getDefaultHostTurnPort(),
-): Promise<void> {
-  const { approval, decision, answers, observer, interaction } = options;
-  if (answers !== undefined) {
-    if (observer?.answerQuestion && interaction && interaction.answerable) {
-      await observer.answerQuestion(
-        interaction.key,
-        interaction.callId ?? approval.callId ?? approval.id,
-        answers,
-      );
-      return;
-    }
-    if (typeof host.answerApprovalFallback === 'function') {
-      await host.answerApprovalFallback(approval.id, { answers });
-      return;
-    }
-    throw new Error('当前宿主不支持提交审批回答');
-  }
-
-  const outcome = decision ?? 'rejected';
-  if (
-    observer
-    && interaction
-    && interaction.answerable
-    && (interaction.key === approval.id || interaction.callId === approval.callId)
-  ) {
-    await observer.answerApproval(
-      interaction.key,
-      interaction.callId ?? approval.callId ?? approval.id,
-      outcome,
-    );
-    return;
-  }
-  if (typeof host.answerApprovalFallback === 'function') {
-    await host.answerApprovalFallback(approval.id, { outcome });
-    return;
-  }
-  throw new Error('当前宿主不支持提交审批决定');
-}
-
-class SessionTurnCancelledError extends Error {
-  constructor() {
-    super('Session turn cancelled');
-    this.name = 'SessionTurnCancelledError';
-  }
-}
-
-export interface SessionTurnController {
-  readonly sessionId: string | null;
-  cancel(): Promise<void>;
-  answerApproval(approval: AgentApproval, decision: 'allowed-once' | 'rejected'): Promise<void>;
-  answerApprovalForm(
-    approval: AgentApproval,
-    answers: Array<{ id: string; selected: string[]; custom?: string }>,
-  ): Promise<void>;
-}
-
-export interface RunSessionModeTurnInput {
-  sessionId: string | null;
-  turnsCount: number;
-  recordedAgentPreset?: string | null;
-  displayPrompt: string;
-  outgoingPrompt: string;
-  agentPreset: string;
-  model: string;
-  reasoningEffort?: string | null;
-  workspaceId?: string | null;
-  cwd?: string | null;
-  workspaceSignals?: readonly string[];
-  activeStageViews?: readonly ActiveStageViewInput[];
-  focusedStageViewId?: string | null;
-  knownSkills?: readonly DshSkillOption[];
-  initialEvents?: ReadonlyArray<Record<string, unknown>>;
-  initialSeq?: number;
-  pollDelayMs?: (elapsedMs: number) => number;
-  host?: HostTurnRuntimePort;
-  onControllerReady?: (controller: SessionTurnController) => void;
-  onSelectSession?: (sessionId: string) => void;
-  onBeforeSubmit?: (sessionId: string | null) => void;
-  onMountStateChange?: (state: DomainModeTurnMountState | null) => void;
-  onStreamText?: (fullText: string) => void;
-  onToolHint?: (hint: string | null) => void;
-  onApprovalsChange?: (updater: (prev: AgentApproval[]) => AgentApproval[]) => void;
-  onSessionSnapshot?: (snapshot: {
-    sessionId: string;
-    parsedSession: ParsedSession;
-    events?: ReadonlyArray<Record<string, unknown>>;
-    logText?: string;
-    sessionMeta?: HostSession | null;
-    nextSeq: number;
-    autoRefresh: boolean;
-  }) => void;
-}
-
-export interface RunSessionModeTurnResult {
-  sessionId: string | null;
-  transport: 'observer' | 'stream';
-  resolvedMount: DomainModeTurnMountState;
-  cancelled: boolean;
-}
-
-export async function runSessionModeTurn(
-  input: RunSessionModeTurnInput,
-): Promise<RunSessionModeTurnResult> {
-  const effectiveDisplayPrompt = input.displayPrompt;
-  const effectiveOutgoingPrompt = input.outgoingPrompt;
-
-  const host = input.host ?? getDefaultHostTurnPort();
-  const normalizedReasoningEffort = typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()
-    ? input.reasoningEffort.trim()
-    : undefined;
-  const abortController = new AbortController();
-
-  let activeSessionId: string | null = input.sessionId;
-  let activeObserver: CanvasHostObserver | null = null;
-  let activeInteraction: CanvasHostSnapshot['interaction'] = null;
-  let pollTimer: ReturnType<typeof setTimeout> | null = null;
-  let finishTurnResolver: (() => void) | null = null;
-  let cancelled = false;
-  let resolvedMount: DomainModeTurnMountState = {
-    phase: 'idle',
-    routeKind: 'none',
-    mountedSkills: [],
-    expandedSkillId: null,
-    decisionDurationMs: 0,
-    reasonCode: null,
-  };
-
-  const stopPolling = () => {
-    if (pollTimer !== null) {
-      clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-  };
-
-  const releaseObserver = () => {
-    stopPolling();
-    const obs = activeObserver;
-    activeObserver = null;
-    activeInteraction = null;
-    if (obs) {
-      try { obs.release(); } catch { /* ignore */ }
-    }
-  };
-
-  const controller: SessionTurnController = {
-    get sessionId() {
-      return activeSessionId;
-    },
-    async cancel() {
-      cancelled = true;
-      abortController.abort();
-      stopPolling();
-      if (activeObserver?.cancel) {
-        try { await activeObserver.cancel(); } catch { /* ignore */ }
-      }
-      releaseObserver();
-      finishTurnResolver?.();
-    },
-    async answerApproval(approval, decision) {
-      await answerRuntimeApproval(
-        { approval, decision, observer: activeObserver, interaction: activeInteraction },
-        host,
-      );
-      input.onApprovalsChange?.((prev) => prev.filter((item) => item.id !== approval.id));
-    },
-    async answerApprovalForm(approval, answers) {
-      await answerRuntimeApproval(
-        { approval, answers, observer: activeObserver, interaction: activeInteraction },
-        host,
-      );
-      input.onApprovalsChange?.((prev) => prev.filter((item) => item.id !== approval.id));
-    },
-  };
-  input.onControllerReady?.(controller);
-
-  const checkNotCancelled = () => {
-    if (cancelled || abortController.signal.aborted) {
-      throw new SessionTurnCancelledError();
-    }
-  };
-
-  const emitMountState = (state: DomainModeTurnMountState) => {
-    resolvedMount = state;
-    input.onMountStateChange?.(
-      state.phase === 'idle' || state.phase === 'skipped' ? null : state,
-    );
-  };
-
-  const runMountForSession = async (targetSid: string | null) => {
-    const outcome = await runDynamicSkillMountForTurn({
-      agentPreset: input.agentPreset,
-      displayPrompt: effectiveDisplayPrompt,
-      mountPrompt: effectiveOutgoingPrompt,
-      sessionId: targetSid,
-      workspaceId: input.workspaceId,
-      workspaceSignals: input.workspaceSignals,
-      activeStageViews: input.activeStageViews,
-      focusedStageViewId: input.focusedStageViewId,
-      knownSkills: input.knownSkills,
-      signal: abortController.signal,
-      host,
-      onStateChange: (state) => {
-        emitMountState(state);
-      },
-      checkAbort: checkNotCancelled,
-    });
-    resolvedMount = outcome.resolved;
-  };
-
-  const useNativeObserver = host.supportsNativeSessionTurn
-    ? host.supportsNativeSessionTurn()
-    : (host.isAvailable ? host.isAvailable() : false);
-
-  try {
-    if (useNativeObserver) {
-      const finalizedSessionId = await ensureBlankSessionTargetPreset({
-        sessionId: input.sessionId,
-        turnsCount: input.turnsCount,
-        recordedAgentPreset: input.recordedAgentPreset,
-        targetAgentPreset: input.agentPreset,
-        workspaceId: input.workspaceId,
-        cwd: input.cwd,
-        hostExec: {
-          create: (opts) => host.createSession({
-            track: 'dsh',
-            agentPreset: opts?.agentPreset,
-            workspaceId: opts?.workspaceId,
-            cwd: opts?.cwd,
-          }),
-          ...(typeof host.selectSessionPreset === 'function'
-            ? { selectPreset: (sid: string, preset: string) => host.selectSessionPreset!(sid, preset) }
-            : {}),
-        },
-        onSelectSession: (nextSid) => {
-          activeSessionId = nextSid;
-          input.onSelectSession?.(nextSid);
-        },
-      });
-      activeSessionId = finalizedSessionId;
-      checkNotCancelled();
-
-      input.onBeforeSubmit?.(finalizedSessionId);
-      await runMountForSession(finalizedSessionId);
-      checkNotCancelled();
-
-      let resolveTurnDone!: () => void;
-      const turnDonePromise = new Promise<void>((resolve) => {
-        resolveTurnDone = resolve;
-      });
-      let sawRunning = false;
-      let settled = false;
-      const finishTurn = () => {
-        if (settled) return;
-        settled = true;
-        resolveTurnDone();
-      };
-      finishTurnResolver = finishTurn;
-
-      const observer = await host.observeSession(finalizedSessionId, (snapshot) => {
-        if (settled) return;
-        activeInteraction = snapshot.interaction;
-        const latestLive = snapshot.liveAnswers?.at(-1)?.text;
-        if (typeof latestLive === 'string') {
-          input.onStreamText?.(latestLive);
-        }
-        const mappedApproval = mapHostInteractionToApproval(snapshot.interaction);
-        if (mappedApproval) {
-          input.onApprovalsChange?.(() => [mappedApproval]);
-        } else {
-          input.onApprovalsChange?.(() => []);
-        }
-        if (snapshot.running) {
-          sawRunning = true;
-        } else if (sawRunning || snapshot.removed || snapshot.error) {
-          finishTurn();
-        }
-      });
-      activeObserver = observer;
-      checkNotCancelled();
-
-      const submitResult = await observer.submit(
-        effectiveOutgoingPrompt,
-        async () => { /* session id already tracked */ },
-        undefined,
-        undefined,
-        {
-          agentPreset: input.agentPreset,
-          model: toCanvasModelId(input.model),
-          ...(normalizedReasoningEffort ? { reasoningEffort: normalizedReasoningEffort } : {}),
-        },
-      );
-      if (!submitResult.accepted) {
-        throw new Error(submitResult.error || '宿主未接受本次会话输入');
-      }
-
-      // Incremental event polling via `readSessionEventsSince` + `createSessionLogDecoder`
-      // (replacing full-JSONL polling while running; falls back cleanly to full log read).
-      const continuedSameSession = finalizedSessionId === input.sessionId && Boolean(input.initialEvents?.length);
-      const poller = createIncrementalSessionPoller({
-        sessionId: finalizedSessionId,
-        host,
-        ...(continuedSameSession
-          ? { initialEvents: input.initialEvents, initialSeq: input.initialSeq }
-          : {}),
-      });
-      const startedAt = Date.now();
-      const delayFn = input.pollDelayMs ?? nextTurnPollDelayMs;
-
-      const emitPollUpdate = (update: IncrementalSessionPollUpdate, forceEmit = false) => {
-        if (!forceEmit && !update.gotNewEvents && update.fallbackLogText === undefined) return;
-        input.onSessionSnapshot?.({
-          sessionId: finalizedSessionId,
-          parsedSession: update.parsedSession,
-          ...(update.allEvents ? { events: update.allEvents } : {}),
-          ...(update.fallbackLogText !== undefined ? { logText: update.fallbackLogText } : {}),
-          nextSeq: update.nextSeq,
-          autoRefresh: true,
-        });
-      };
-
-      const scheduleNextPoll = () => {
-        if (settled || cancelled) return;
-        pollTimer = setTimeout(() => {
-          void (async () => {
-            if (settled || cancelled) return;
-            try {
-              const update = await poller.pollOnce();
-              if (!settled && !cancelled) {
-                emitPollUpdate(update, false);
-              }
-            } catch { /* transient poll failure */ }
-            scheduleNextPoll();
-          })();
-        }, delayFn(Date.now() - startedAt));
-      };
-      scheduleNextPoll();
-
-      await turnDonePromise;
-      releaseObserver();
-
-      if (!cancelled) {
-        let syncedIncrementally = false;
-        try {
-          const finalUpdate = await poller.pollOnce();
-          if (finalUpdate.usedIncremental) {
-            emitPollUpdate(finalUpdate, true);
-            const lastTurn = finalUpdate.parsedSession.turns.at(-1);
-            syncedIncrementally = Boolean(
-              finalUpdate.parsedSession.turns.length > input.turnsCount
-              && (lastTurn?.finished === true || lastTurn?.endSeq !== undefined),
-            );
-          } else if (finalUpdate.fallbackLogText !== undefined) {
-            emitPollUpdate(finalUpdate, true);
-            syncedIncrementally = true;
-          }
-        } catch {
-          syncedIncrementally = false;
-        }
-        if (!syncedIncrementally) {
-          const { logText, session } = await loadSessionLogWithMeta(finalizedSessionId, host);
-          const { events, parsed, lastSeq } = parseSessionEventsFromLogText(logText, finalizedSessionId);
-          input.onSessionSnapshot?.({
-            sessionId: finalizedSessionId,
-            parsedSession: parsed,
-            events,
-            logText,
-            sessionMeta: session,
-            nextSeq: lastSeq,
-            autoRefresh: true,
-          });
-        }
-      }
-
-      return {
-        sessionId: finalizedSessionId,
-        transport: 'observer',
-        resolvedMount,
-        cancelled,
-      };
-    }
-
-    // Fallback transport: same-origin `/thoughtdag/api/stream` (forwarding ADR-0010 `reasoningEffort`).
-    if (typeof host.streamTurnFallback !== 'function') {
-      throw new Error('当前宿主不支持流式会话发送');
-    }
-    const streamTargetSessionId = (
-      input.sessionId
-      && input.turnsCount === 0
-      && input.recordedAgentPreset
-      && input.recordedAgentPreset !== input.agentPreset
-    )
-      ? null
-      : input.sessionId;
-    activeSessionId = streamTargetSessionId;
-    input.onBeforeSubmit?.(streamTargetSessionId);
-    await runMountForSession(streamTargetSessionId);
-    checkNotCancelled();
-
-    let streamedSessionId = streamTargetSessionId;
-    const result = await host.streamTurnFallback({
-      question: effectiveOutgoingPrompt,
-      sessionId: streamTargetSessionId,
-      cwd: input.cwd,
-      model: toSettingsModelId(input.model),
-      agentPreset: input.agentPreset,
-      ...(normalizedReasoningEffort ? { reasoningEffort: normalizedReasoningEffort } : {}),
-      handlers: {
-        signal: abortController.signal,
-        onText: (_chunk, full) => input.onStreamText?.(full),
-        onTool: (tool) => input.onToolHint?.(`${tool.name}: ${tool.query}`),
-        onSession: (nextSid) => {
-          streamedSessionId = nextSid;
-          activeSessionId = nextSid;
-          if (nextSid !== input.sessionId) {
-            input.onSelectSession?.(nextSid);
-          }
-        },
-        onApproval: (approval) => {
-          input.onApprovalsChange?.((prev) => [...prev.filter((item) => item.id !== approval.id), approval]);
-        },
-        onApprovalDecided: ({ id }) => {
-          input.onApprovalsChange?.((prev) => prev.filter((item) => item.id !== id));
-        },
-      },
-    });
-
-    const finalSid = result.sessionId ?? streamedSessionId;
-    activeSessionId = finalSid;
-    if (finalSid) {
-      if (finalSid !== input.sessionId) {
-        input.onSelectSession?.(finalSid);
-      }
-      const { logText, session } = await loadSessionLogWithMeta(finalSid, host);
-      const { events, parsed, lastSeq } = parseSessionEventsFromLogText(logText, finalSid);
-      input.onSessionSnapshot?.({
-        sessionId: finalSid,
-        parsedSession: parsed,
-        events,
-        logText,
-        sessionMeta: session,
-        nextSeq: lastSeq,
-        autoRefresh: true,
-      });
-    }
-
-    return {
-      sessionId: finalSid,
-      transport: 'stream',
-      resolvedMount,
-      cancelled,
-    };
-  } catch (error) {
-    releaseObserver();
-    if (
-      cancelled
-      || error instanceof SessionTurnCancelledError
-      || (error as { name?: string } | null)?.name === 'AbortError'
-    ) {
-      return {
-        sessionId: activeSessionId,
-        transport: useNativeObserver ? 'observer' : 'stream',
-        resolvedMount,
-        cancelled: true,
-      };
-    }
-    throw error;
-  } finally {
-    releaseObserver();
-  }
 }

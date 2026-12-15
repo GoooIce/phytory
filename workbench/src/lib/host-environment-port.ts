@@ -38,6 +38,7 @@ import {
   type CardViewFetchResult,
   type CardViewModelsSnapshot,
 } from './card-interactive-view-client.ts';
+import { clearHostRouteDrift, reportHostRouteDrift } from './dsh-host-drift.ts';
 import { toCanvasModelId } from './dsh-model-id.ts';
 import {
   localizePresetOption,
@@ -52,17 +53,13 @@ import {
   listSessions,
   openHostModelConnection,
   type DshPresetOption,
+  type DshSkillOption,
   type HostModel,
   type HostModelCatalog,
   type HostModelConnectionSummary,
   type HostModelDefault,
   type ThoughtDagHost,
 } from './host-bridge.ts';
-import {
-  FALLBACK_DSH_PRESETS,
-  getAvailableHostModelCatalog,
-  listAvailableHostPresets,
-} from './host-turn-runtime.ts';
 import { createInMemoryMaterialsHost, type MaterialsHost } from './materials/host.ts';
 import { DEFAULT_AGENT_MODEL, type WorkbenchLocale } from './settings.ts';
 import { readCanvasStorage } from './shared-canvas-client.ts';
@@ -186,7 +183,51 @@ export interface HostEnvironmentEventsPort {
   onModelConnectionChanged(listener: () => void): () => void;
 }
 
-// ── Cached Model & Preset Catalog Seam ───────────────────────────────────────
+// ── Cached Model, Preset & Skill Catalog Seam ────────────────────────────────
+
+export const SKILL_CACHE_TTL_MS = 30_000;
+const SKILLS_ROUTE = '/thoughtdag/api/skills';
+const SKILL_FETCH_TIMEOUT_MS = 4_000;
+
+export const FALLBACK_DSH_PRESETS: ReadonlyArray<DshPresetOption> = Object.freeze([
+  Object.freeze({
+    id: 'standard',
+    name: '标准模式',
+    description: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
+    isDefault: true,
+  }),
+  Object.freeze({
+    id: 'ptc',
+    name: 'PTC 模式',
+    description: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
+  }),
+  Object.freeze({
+    id: 'minimal',
+    name: '极简模式',
+    description: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
+  }),
+  Object.freeze({
+    id: 'cordis',
+    name: '创造模式',
+    description: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
+  }),
+]);
+
+export type HostSkillsFetchStatus = 'idle' | 'loading' | 'ok' | 'unavailable';
+
+export interface HostSkillsFetchResult {
+  skills: DshSkillOption[];
+  workspaceSignals: string[];
+  status: 'ok' | 'unavailable';
+  /** Internal hint allowing empty fallback bridge responses to skip caching. */
+  cacheable?: boolean;
+}
+
+export interface SkillCatalogLookupInput {
+  sessionId?: string | null;
+  workspaceId?: string | null;
+  agentPreset?: string | null;
+}
 
 export const HOST_DEFAULT_MODEL_OPTION: HostModel = Object.freeze({
   id: DEFAULT_AGENT_MODEL,
@@ -232,6 +273,9 @@ export interface HostCatalogPort {
   subscribePresets(listener: () => void): () => void;
   ensurePresetsLoaded(locale: WorkbenchLocale): Promise<readonly DshPresetOption[]>;
   refreshPresets(locale?: WorkbenchLocale): Promise<readonly DshPresetOption[]>;
+  loadSkills(input?: SkillCatalogLookupInput & { forceRefresh?: boolean }): Promise<HostSkillsFetchResult>;
+  peekSkills(input?: SkillCatalogLookupInput): HostSkillsFetchResult | null;
+  clearSkillsCache(): void;
   openModelConnection(options?: { tab?: 'magpie' | 'deepseek' }): boolean;
   getModelConnectionSummary(): HostModelConnectionSummary | null;
   canOpenModelConnection(): boolean;
@@ -354,13 +398,42 @@ function buildLocalizedPresetList(
     seen.add(id);
     merged.push(localizePresetOption({ ...preset, id }, locale));
   }
-  for (const id of BUILTIN_PRESET_ORDER) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    merged.push(localizePresetOption({ id, name: id, isDefault: id === 'standard' }, locale));
+  for (const fallback of FALLBACK_DSH_PRESETS) {
+    if (seen.has(fallback.id)) continue;
+    seen.add(fallback.id);
+    merged.push(localizePresetOption(fallback, locale));
   }
   merged.sort((a, b) => BUILTIN_PRESET_ORDER.indexOf(a.id) - BUILTIN_PRESET_ORDER.indexOf(b.id));
   return Object.freeze(merged);
+}
+
+export function getFallbackDshPresets(locale: WorkbenchLocale = 'zh'): DshPresetOption[] {
+  return [...buildLocalizedPresetList(FALLBACK_DSH_PRESETS, locale)];
+}
+
+interface NormalizedSkillLookup {
+  sessionId?: string;
+  workspaceId?: string;
+  agentPreset?: string;
+  cacheKey: string;
+}
+
+function normalizeSkillCatalogLookup(input: SkillCatalogLookupInput = {}): NormalizedSkillLookup {
+  const sessionId = typeof input.sessionId === 'string' && input.sessionId.trim()
+    ? input.sessionId.trim()
+    : undefined;
+  const workspaceId = typeof input.workspaceId === 'string' && input.workspaceId.trim()
+    ? input.workspaceId.trim()
+    : undefined;
+  const agentPreset = typeof input.agentPreset === 'string' && input.agentPreset.trim()
+    ? input.agentPreset.trim()
+    : undefined;
+  return {
+    ...(sessionId ? { sessionId } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(agentPreset ? { agentPreset } : {}),
+    cacheKey: `${sessionId ?? ''}|${workspaceId ?? ''}|${agentPreset ?? ''}`,
+  };
 }
 
 function areConnectionSummariesEqual(
@@ -383,6 +456,12 @@ function areConnectionSummariesEqual(
 
 // ── Shared Core Catalog & Event Factory ──────────────────────────────────────
 
+interface CachedSkillEntry {
+  skills: DshSkillOption[];
+  workspaceSignals: string[];
+  fetchedAt: number;
+}
+
 interface PortCoreDeps {
   getDesktopBridge: () => DesktopBridge | null;
   events: HostEnvironmentEventsPort;
@@ -390,6 +469,12 @@ interface PortCoreDeps {
   fetchHostModelCatalog: () => Promise<HostModelCatalog>;
   fetchHttpModels: () => Promise<HttpModelsPayload>;
   fetchHostPresets: (locale: WorkbenchLocale) => Promise<DshPresetOption[]>;
+  fetchHostSkills: (input: {
+    sessionId?: string;
+    workspaceId?: string;
+    agentPreset?: string;
+  }) => Promise<HostSkillsFetchResult>;
+  skillCacheTtlMs?: number;
   readConnectionSummary: () => HostModelConnectionSummary | null;
   canOpenModelConnection: () => boolean;
   openModelConnection: (options?: { tab?: 'magpie' | 'deepseek' }) => boolean;
@@ -595,6 +680,85 @@ function createHostEnvironmentPortCore(deps: PortCoreDeps): HostEnvironmentPort 
     };
   };
 
+  // 30s TTL skill catalog cache with per-key in-flight deduplication & stale fallback
+  const skillCacheTtlMs = deps.skillCacheTtlMs ?? SKILL_CACHE_TTL_MS;
+  const skillCache = new Map<string, CachedSkillEntry>();
+  const inFlightSkills = new Map<string, Promise<HostSkillsFetchResult>>();
+
+  const loadSkills = (
+    input: SkillCatalogLookupInput & { forceRefresh?: boolean } = {},
+  ): Promise<HostSkillsFetchResult> => {
+    const { sessionId, workspaceId, agentPreset, cacheKey } = normalizeSkillCatalogLookup(input);
+    const nowMs = deps.runtime.now().getTime();
+    const cached = skillCache.get(cacheKey);
+    if (!input.forceRefresh && cached && nowMs - cached.fetchedAt < skillCacheTtlMs) {
+      return Promise.resolve({
+        skills: cached.skills,
+        workspaceSignals: cached.workspaceSignals,
+        status: 'ok',
+      });
+    }
+    if (!input.forceRefresh) {
+      const active = inFlightSkills.get(cacheKey);
+      if (active) return active;
+    }
+
+    const task = (async (): Promise<HostSkillsFetchResult> => {
+      try {
+        const result = await deps.fetchHostSkills({
+          ...(sessionId ? { sessionId } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(agentPreset ? { agentPreset } : {}),
+        });
+        if (result.status === 'ok') {
+          if (result.cacheable !== false) {
+            skillCache.set(cacheKey, {
+              skills: result.skills,
+              workspaceSignals: result.workspaceSignals,
+              fetchedAt: deps.runtime.now().getTime(),
+            });
+          }
+          return {
+            skills: result.skills,
+            workspaceSignals: result.workspaceSignals,
+            status: 'ok',
+          };
+        }
+      } catch {
+        /* fall through to stale cache or unavailable */
+      }
+      const fallbackCached = skillCache.get(cacheKey) ?? cached;
+      return fallbackCached
+        ? { skills: fallbackCached.skills, workspaceSignals: fallbackCached.workspaceSignals, status: 'ok' }
+        : { skills: [], workspaceSignals: [], status: 'unavailable' };
+    })().finally(() => {
+      if (inFlightSkills.get(cacheKey) === task) {
+        inFlightSkills.delete(cacheKey);
+      }
+    });
+
+    inFlightSkills.set(cacheKey, task);
+    return task;
+  };
+
+  const peekSkills = (input: SkillCatalogLookupInput = {}): HostSkillsFetchResult | null => {
+    const { cacheKey } = normalizeSkillCatalogLookup(input);
+    const cached = skillCache.get(cacheKey);
+    if (!cached || deps.runtime.now().getTime() - cached.fetchedAt >= skillCacheTtlMs) {
+      return null;
+    }
+    return {
+      skills: cached.skills,
+      workspaceSignals: cached.workspaceSignals,
+      status: 'ok',
+    };
+  };
+
+  const clearSkillsCache = (): void => {
+    skillCache.clear();
+    inFlightSkills.clear();
+  };
+
   return {
     getDesktopBridge: deps.getDesktopBridge,
     events: deps.events,
@@ -607,6 +771,9 @@ function createHostEnvironmentPortCore(deps: PortCoreDeps): HostEnvironmentPort 
       subscribePresets,
       ensurePresetsLoaded,
       refreshPresets,
+      loadSkills,
+      peekSkills,
+      clearSkillsCache,
       openModelConnection: deps.openModelConnection,
       getModelConnectionSummary: deps.readConnectionSummary,
       canOpenModelConnection: deps.canOpenModelConnection,
@@ -630,13 +797,21 @@ export interface BrowserWindowLike {
 
 export interface BrowserHostEnvironmentOptions {
   window?: BrowserWindowLike | null;
+  fetch?: typeof fetch | null;
   fetchHostModelCatalog?: () => Promise<HostModelCatalog>;
   fetchHttpModels?: () => Promise<HttpModelsPayload>;
   fetchHostPresets?: (locale: WorkbenchLocale) => Promise<DshPresetOption[]>;
+  fetchHostSkills?: (input: {
+    sessionId?: string;
+    workspaceId?: string;
+    agentPreset?: string;
+  }) => Promise<HostSkillsFetchResult>;
+  skillCacheTtlMs?: number;
   materialsHost?: MaterialsHost;
   titleClient?: TitleAuditReader;
   cardViewClient?: CardViewDiagnosticsReader;
   readHostDiagnostics?: () => Promise<HostDiagnosticsSnapshot>;
+  now?: () => Date;
 }
 
 function createBrowserEventBus(getWindow: () => BrowserWindowLike | undefined): HostEnvironmentEventsPort {
@@ -830,13 +1005,38 @@ function createBrowserEventBus(getWindow: () => BrowserWindowLike | undefined): 
   };
 }
 
+function resolveFallbackWorkspaceSessionId(
+  materialsHost: MaterialsHost,
+  workspaceId?: string,
+): string | undefined {
+  try {
+    const items = materialsHost.listWorkspaces();
+    if (!Array.isArray(items) || items.length === 0) return undefined;
+    if (workspaceId) {
+      const matched = items.find(
+        (item) => item.workspaceId === workspaceId && Array.isArray(item.sessionIds) && item.sessionIds.length > 0,
+      );
+      if (matched?.sessionIds?.[0]) return matched.sessionIds[0];
+    }
+    const anyWithSession = items.find((item) => Array.isArray(item.sessionIds) && item.sessionIds.length > 0);
+    return anyWithSession?.sessionIds?.[0];
+  } catch {
+    return undefined;
+  }
+}
+
 export function createBrowserHostEnvironmentPort(
   options: BrowserHostEnvironmentOptions = {},
 ): HostEnvironmentPort {
   const hasExplicitWindow = Object.prototype.hasOwnProperty.call(options, 'window');
+  const hasExplicitFetch = Object.prototype.hasOwnProperty.call(options, 'fetch');
   const getWindow = (): BrowserWindowLike | undefined => {
     if (hasExplicitWindow) return options.window ?? undefined;
     return typeof window !== 'undefined' ? (window as unknown as BrowserWindowLike) : undefined;
+  };
+  const getFetch = (): typeof fetch | null => {
+    if (hasExplicitFetch) return options.fetch ?? null;
+    return typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
   };
 
   const getDesktopBridge = (): DesktopBridge | null => {
@@ -926,7 +1126,7 @@ export function createBrowserHostEnvironmentPort(
       return readLiveStorage() ? dynamicStorage : null;
     },
     get fetch() {
-      return typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
+      return getFetch();
     },
     materialsHost: options.materialsHost ?? defaultMaterialsHost,
     titleClient: options.titleClient ?? defaultCanvasTitleClient,
@@ -989,16 +1189,131 @@ export function createBrowserHostEnvironmentPort(
         /* private mode */
       }
     },
-    now: () => new Date(),
+    now: options.now ?? (() => new Date()),
+  };
+
+  const defaultFetchHostModelCatalog = async (): Promise<HostModelCatalog> => {
+    const adapter = getWindow()?.__dshThoughtDagHost?.canvasExecution;
+    if (typeof adapter?.getModelCatalog === 'function') {
+      try {
+        const catalog = await adapter.getModelCatalog();
+        if (catalog && Array.isArray(catalog.models)) {
+          const defaultSelection = catalog.defaultSelection ?? catalog.default ?? null;
+          if (catalog.models.length > 0 || defaultSelection !== null) {
+            return { models: catalog.models, defaultSelection };
+          }
+        }
+      } catch {
+        /* try listModels below */
+      }
+    }
+    if (typeof adapter?.listModels === 'function') {
+      try {
+        const list = await adapter.listModels();
+        if (Array.isArray(list) && list.length > 0) {
+          return { models: list, defaultSelection: null };
+        }
+      } catch {
+        /* ignore in-page bridge error; single HTTP /models runs in parallel */
+      }
+    }
+    return { models: [], defaultSelection: null };
+  };
+
+  const defaultFetchHostPresets = async (_locale: WorkbenchLocale): Promise<DshPresetOption[]> => {
+    const adapter = getWindow()?.__dshThoughtDagHost?.canvasExecution;
+    if (typeof adapter?.listPresets === 'function') {
+      try {
+        const list = await adapter.listPresets();
+        if (Array.isArray(list) && list.length > 0) return list;
+      } catch {
+        /* fallback handled by catalog core */
+      }
+    }
+    return [];
+  };
+
+  const defaultFetchHostSkills = async (input: {
+    sessionId?: string;
+    workspaceId?: string;
+    agentPreset?: string;
+  }): Promise<HostSkillsFetchResult> => {
+    const { sessionId, workspaceId, agentPreset } = input;
+    let routeMissing = false;
+    const fetchFn = getFetch();
+    if (typeof fetchFn === 'function') {
+      try {
+        const params = new URLSearchParams();
+        if (workspaceId) params.set('workspaceId', workspaceId);
+        if (sessionId) params.set('sessionId', sessionId);
+        if (agentPreset) params.set('agentPreset', agentPreset);
+        const qs = params.toString();
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(SKILL_FETCH_TIMEOUT_MS)
+          : undefined;
+        const res = await fetchFn(`${SKILLS_ROUTE}${qs ? `?${qs}` : ''}`, {
+          method: 'GET',
+          credentials: 'same-origin',
+          ...(signal ? { signal } : {}),
+        });
+        if (res.ok) {
+          clearHostRouteDrift(SKILLS_ROUTE);
+          const payload = await res.json().catch(() => null) as {
+            skills?: DshSkillOption[];
+            workspaceSignals?: string[];
+          } | null;
+          if (Array.isArray(payload?.skills)) {
+            const signals = Array.isArray(payload.workspaceSignals) ? payload.workspaceSignals : [];
+            return { skills: payload.skills, workspaceSignals: signals, status: 'ok', cacheable: true };
+          }
+        } else if (res.status === 404) {
+          routeMissing = true;
+          reportHostRouteDrift(SKILLS_ROUTE, {
+            hasLiveHost: Boolean(getWindow()?.__dshThoughtDagHost),
+          });
+        }
+      } catch {
+        /* fall back to in-page host bridge */
+      }
+    }
+
+    const listSkills = getWindow()?.__dshThoughtDagHost?.canvasExecution?.listSkills;
+    if (typeof listSkills === 'function') {
+      try {
+        const effectiveSessionId = sessionId || resolveFallbackWorkspaceSessionId(runtime.materialsHost, workspaceId);
+        const raw = routeMissing
+          ? (effectiveSessionId ? await listSkills(effectiveSessionId) : [])
+          : await listSkills({
+            ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+            ...(workspaceId ? { workspaceId } : {}),
+            ...(agentPreset ? { agentPreset } : {}),
+          });
+        const normalized = Array.isArray(raw) ? raw : [];
+        if (normalized.length > 0 || !routeMissing) {
+          return {
+            skills: normalized,
+            workspaceSignals: [],
+            status: 'ok',
+            cacheable: normalized.length > 0,
+          };
+        }
+      } catch {
+        /* fall through to unavailable */
+      }
+    }
+
+    return { skills: [], workspaceSignals: [], status: 'unavailable', cacheable: false };
   };
 
   return createHostEnvironmentPortCore({
     getDesktopBridge,
     events,
     runtime,
-    fetchHostModelCatalog: options.fetchHostModelCatalog ?? (() => getAvailableHostModelCatalog()),
-    fetchHttpModels: options.fetchHttpModels ?? (() => listModels()),
-    fetchHostPresets: options.fetchHostPresets ?? ((locale) => listAvailableHostPresets(locale)),
+    fetchHostModelCatalog: options.fetchHostModelCatalog ?? defaultFetchHostModelCatalog,
+    fetchHttpModels: options.fetchHttpModels ?? (() => listModels(getFetch() ?? undefined)),
+    fetchHostPresets: options.fetchHostPresets ?? defaultFetchHostPresets,
+    fetchHostSkills: options.fetchHostSkills ?? defaultFetchHostSkills,
+    skillCacheTtlMs: options.skillCacheTtlMs,
     readConnectionSummary,
     canOpenModelConnection,
     openModelConnection,
@@ -1025,6 +1340,15 @@ export interface InMemoryHostEnvironmentOptions {
   fetchHostModelCatalog?: () => Promise<HostModelCatalog>;
   fetchHttpModels?: () => Promise<HttpModelsPayload>;
   fetchHostPresets?: (locale: WorkbenchLocale) => Promise<DshPresetOption[]>;
+  skills?:
+    | HostSkillsFetchResult
+    | readonly DshSkillOption[]
+    | ((input: {
+      sessionId?: string;
+      workspaceId?: string;
+      agentPreset?: string;
+    }) => Promise<HostSkillsFetchResult> | HostSkillsFetchResult);
+  skillCacheTtlMs?: number;
   initialModelCatalog?: HostModelCatalog | null;
   initialHttpModels?: HttpModelsPayload | null;
   initialPresets?: readonly DshPresetOption[] | null;
@@ -1216,6 +1540,24 @@ export function createInMemoryHostEnvironmentPort(
     fetchHostPresets: options.fetchHostPresets ?? (async (locale) => (
       options.initialPresets ? [...options.initialPresets] : [...buildLocalizedPresetList(FALLBACK_DSH_PRESETS, locale)]
     )),
+    fetchHostSkills: async (input) => {
+      if (typeof options.skills === 'function') {
+        return options.skills(input);
+      }
+      if (Array.isArray(options.skills)) {
+        return {
+          skills: [...options.skills],
+          workspaceSignals: [],
+          status: 'ok',
+          cacheable: true,
+        };
+      }
+      if (options.skills) {
+        return options.skills as HostSkillsFetchResult;
+      }
+      return { skills: [], workspaceSignals: [], status: 'ok', cacheable: true };
+    },
+    skillCacheTtlMs: options.skillCacheTtlMs,
     readConnectionSummary: options.readConnectionSummary ?? (() => null),
     canOpenModelConnection: options.canOpenModelConnection ?? (() => typeof options.openModelConnection === 'function'),
     openModelConnection: (opts) => {

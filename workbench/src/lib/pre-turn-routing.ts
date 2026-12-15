@@ -10,7 +10,6 @@
  *   4. Single fail-open HTTP boundary (`POST /thoughtdag/api/domain-skills/mount`,
  *      `GET /thoughtdag/api/domain-skills/audit`) and turn routing coordinator
  *      (`runDynamicSkillMountForTurn`).
- *   5. Blank-session pre-turn execution preset synchronization (`ensureBlankSessionTargetPreset`).
  */
 
 import {
@@ -848,76 +847,4 @@ export async function runDynamicSkillMountForTurn(
     record,
     didCallHost: true,
   };
-}
-
-/**
- * Ensure a Session-mode host session matches `targetAgentPreset` before turn 1.
- * - No session yet: creates one directly with `targetAgentPreset`.
- * - Blank session (`turnsCount === 0`) whose recorded preset differs (or is unrecorded):
- *   switches preset in-place via `hostExec.selectPreset`, falling back to a clean new
- *   blank session if `selectPreset` is unavailable or fails.
- * - Locked session (`turnsCount > 0`): never modifies or recreates the session.
- */
-export async function ensureBlankSessionTargetPreset(args: {
-  sessionId: string | null;
-  turnsCount: number;
-  recordedAgentPreset?: string | null;
-  targetAgentPreset: string;
-  workspaceId?: string | null;
-  cwd?: string | null;
-  hostExec: {
-    create(options?: { agentPreset?: string; workspaceId?: string; cwd?: string }): Promise<string>;
-    selectPreset?(sessionId: string, agentPreset: string): Promise<{ ok: boolean; preset?: string; error?: string }>;
-  };
-  onSelectSession: (sessionId: string) => void;
-}): Promise<string> {
-  const {
-    sessionId,
-    turnsCount,
-    recordedAgentPreset,
-    targetAgentPreset,
-    workspaceId,
-    cwd,
-    hostExec,
-    onSelectSession,
-  } = args;
-
-  const createFresh = async (): Promise<string> => {
-    const nextId = await hostExec.create({
-      agentPreset: targetAgentPreset,
-      ...(workspaceId ? { workspaceId } : {}),
-      ...(cwd ? { cwd } : {}),
-    });
-    onSelectSession(nextId);
-    return nextId;
-  };
-
-  if (!sessionId) {
-    return createFresh();
-  }
-  if (turnsCount > 0) {
-    return sessionId;
-  }
-
-  const normalizedRecorded = asTrimmedText(recordedAgentPreset);
-  if (normalizedRecorded === targetAgentPreset) {
-    return sessionId;
-  }
-
-  if (typeof hostExec.selectPreset === 'function') {
-    try {
-      const switched = await hostExec.selectPreset(sessionId, targetAgentPreset);
-      if (switched?.ok) {
-        return sessionId;
-      }
-    } catch {
-      // Fall through to recreating a clean blank session below.
-    }
-    return createFresh();
-  }
-
-  if (normalizedRecorded !== null || targetAgentPreset !== 'standard') {
-    return createFresh();
-  }
-  return sessionId;
 }

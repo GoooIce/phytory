@@ -56,15 +56,24 @@ export function getHostDriftState(): HostDriftState {
   return cachedSnapshot;
 }
 
-export function reportHostRouteDrift(route: string): void {
-  if (typeof window === 'undefined' || !window.__dshThoughtDagHost) return;
+export function reportHostRouteDrift(route: string, options?: { hasLiveHost?: boolean }): void {
+  const hasLiveHost = options?.hasLiveHost
+    ?? (typeof window !== 'undefined' && Boolean(window.__dshThoughtDagHost));
+  if (!hasLiveHost) return;
   const clean = route.trim();
-  if (!clean || missingRoutes.has(clean)) return;
+  if (!clean) return;
+  if (clean === '/thoughtdag/api/skills') {
+    probeStarted = true;
+  }
+  if (missingRoutes.has(clean)) return;
   missingRoutes.add(clean);
   notify();
 }
 
 export function clearHostRouteDrift(route: string): void {
+  if (route === '/thoughtdag/api/skills') {
+    probeStarted = true;
+  }
   if (!missingRoutes.has(route)) return;
   missingRoutes.delete(route);
   notify();

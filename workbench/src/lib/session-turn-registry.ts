@@ -1,12 +1,16 @@
 /**
  * Headless Session Mode Turn, Runtime Host Approval, Origin-Keyed Stage Action,
- * and Host-Truth Session Title Registry (ADR-0026; Q6=A, Q7=A, Q9=A, Q10=A, Q11=A).
+ * and Host-Truth Session Title Registry (ADR-0026; Q6=A, Q7=A, Q9=A, Q10=A, Q11=A; #258).
  *
  * Guarantees:
  * - Turn lifecycle is completely decoupled from `SessionChatPane` / `SessionModeRoute` DOM mounts:
  *   `Cmd+1` to Canvas Mode, switching `sessionModeSessionId`, or switching Workspace Scope
  *   NEVER cancels an active turn and NEVER leaks stream text, `sending` locks, approvals,
  *   or errors across sessions.
+ * - Owns the Session Mode turn execution loop internally (blank-session preset synchronization,
+ *   pre-turn skill/UI routing, native `observeSession` + incremental event polling, `/stream`
+ *   HTTP fallback, approval routing, session fork/open/rename) without any intermediate
+ *   multi-callback seam.
  * - At most 1 active turn per `sessionId`, with zero workbench-level global concurrency cap
  *   (turn admission belongs to `dsh`).
  * - `'__new__'` pending entries (turn state + pending title + draft recovery scope) migrate
@@ -18,27 +22,30 @@
  *   object/array rebuilt strictly on mutation (React 19 invariant).
  */
 import { useCallback, useSyncExternalStore } from 'react';
+import { toCanvasModelId, toSettingsModelId } from './dsh-model-id.ts';
 import {
   collectActiveStageViewsForTurn,
   type DomainModeTurnMountState,
 } from './pre-turn-routing.ts';
 import {
   defaultMaterialsHost,
+  type ActiveStageViewInput,
+  type CanvasHostObserver,
+  type CanvasHostSnapshot,
   type DshSkillOption,
   type HostSession,
 } from './host-bridge.ts';
 import {
-  answerRuntimeApproval,
+  createIncrementalSessionPoller,
   getDefaultHostTurnPort,
+  HostSessionRenameUnsupportedError,
   isHostSessionRenameUnsupportedError,
-  loadSessionLogWithMeta,
+  nextTurnPollDelayMs,
   parseSessionEventsFromLogText,
-  readRuntimeSessionMeta,
-  renameRuntimeSession,
-  runSessionModeTurn,
+  runDynamicSkillMountForTurn,
   type AgentApproval,
   type HostTurnRuntimePort,
-  type SessionTurnController,
+  type IncrementalSessionPollUpdate,
 } from './host-turn-runtime.ts';
 import {
   getSessionComposerDraft,
@@ -52,7 +59,6 @@ import {
   type ExtractedSessionStageEvent,
   type SessionStageStoreApi,
 } from './session-stage-store.ts';
-import type { ActiveStageViewInput } from './host-bridge.ts';
 import type { ParsedSession } from './session-turns.ts';
 import type { WorkbenchLocale } from './settings.ts';
 import { extractToolReadReceiptFromLog, type TurnToolReadReceipt } from './tool-read-receipt.ts';
@@ -136,6 +142,8 @@ export interface SendSessionTurnInput {
 export interface SendSessionTurnOutcome {
   ok: boolean;
   sessionId: string | null;
+  transport?: 'observer' | 'stream';
+  resolvedMount?: DomainModeTurnMountState;
   cancelled?: boolean;
   reason?: 'session_busy' | 'error';
   error?: string;
@@ -212,6 +220,11 @@ export interface SessionTurnRegistry {
     approval: AgentApproval,
     answers: Array<{ id: string; selected: string[]; custom?: string }>,
   ): Promise<void>;
+  forkSession(
+    sessionId: string,
+    options?: { atSeq?: number; afterTurn?: number | null },
+  ): Promise<string>;
+  openNativeSession(sessionId: string): boolean;
   renameSessionTitle(sessionId: string | null, nextTitle: string): Promise<RenameSessionTitleOutcome>;
   handleHostSessionRenamed(sessionId: string, title?: string | null): Promise<void>;
   setStageContextPreviewOpen(sessionId: string | null, open: boolean): void;
@@ -257,7 +270,6 @@ function defaultResolveSessionWorkspaceId(sessionId: string, cwd?: string | null
       }
     }
     if (cwd) {
-      // Longest path match wins if nested workspaces exist.
       let best: { workspaceId: string; len: number } | null = null;
       for (const ws of items) {
         if (ws.path && cwdMatchesWorkspacePath(cwd, ws.path)) {
@@ -284,6 +296,233 @@ function defaultResolveWorkspacePath(workspaceId: string): string | null {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Internal Session Mode Host Helpers (absorbed from retired shallow seam)
+// ---------------------------------------------------------------------------
+
+class SessionTurnCancelledError extends Error {
+  constructor() {
+    super('Session turn cancelled');
+    this.name = 'SessionTurnCancelledError';
+  }
+}
+
+function mapHostInteractionToApproval(
+  interaction: CanvasHostSnapshot['interaction'],
+): AgentApproval | null {
+  if (!interaction || !interaction.answerable) return null;
+  return {
+    id: interaction.key,
+    kind: interaction.kind === 'question' ? 'form' : 'confirm',
+    toolName: interaction.toolName ?? 'tool',
+    callId: interaction.callId,
+    reason: interaction.reason,
+    name: interaction.toolName ?? 'tool',
+    query: interaction.reason ?? interaction.toolName ?? '',
+    arguments: null,
+    ...(interaction.questions
+      ? {
+        questions: interaction.questions.map((q) => ({
+          ...q,
+          options: q.options ?? [],
+        })),
+      }
+      : {}),
+  };
+}
+
+async function loadHostSessionLogWithMeta(
+  sessionId: string,
+  host: Pick<HostTurnRuntimePort, 'readSessionLogWithMeta' | 'readSessionLog'>,
+): Promise<{ logText: string; session: HostSession | null }> {
+  if (typeof host.readSessionLogWithMeta === 'function') {
+    return host.readSessionLogWithMeta(sessionId);
+  }
+  const logText = await host.readSessionLog(sessionId);
+  return { logText, session: null };
+}
+
+async function readHostSessionMeta(
+  sessionId: string,
+  host: Pick<HostTurnRuntimePort, 'readSessionMeta' | 'readSessionLogWithMeta'>,
+): Promise<HostSession | null> {
+  if (typeof host.readSessionMeta === 'function') {
+    return host.readSessionMeta(sessionId);
+  }
+  if (typeof host.readSessionLogWithMeta === 'function') {
+    const loaded = await host.readSessionLogWithMeta(sessionId);
+    return loaded.session;
+  }
+  return null;
+}
+
+async function renameHostSession(
+  sessionId: string,
+  title: string,
+  host: Pick<HostTurnRuntimePort, 'renameSession' | 'supportsRename'>,
+): Promise<void> {
+  if (host.supportsRename && !host.supportsRename()) {
+    throw new HostSessionRenameUnsupportedError();
+  }
+  if (typeof host.renameSession !== 'function') {
+    throw new HostSessionRenameUnsupportedError();
+  }
+  await host.renameSession(sessionId, title);
+}
+
+async function forkHostSession(
+  sessionId: string,
+  options: { atSeq?: number; afterTurn?: number | null } | undefined,
+  host: Pick<HostTurnRuntimePort, 'supportsFork' | 'forkSession' | 'forkSessionFallback'>,
+): Promise<string> {
+  const useNativeFork = (host.supportsFork ? host.supportsFork() : typeof host.forkSession === 'function')
+    && typeof host.forkSession === 'function'
+    && options?.afterTurn === undefined;
+  if (useNativeFork) {
+    return host.forkSession!({
+      sessionId,
+      ...(typeof options?.atSeq === 'number' ? { atSeq: options.atSeq } : {}),
+    });
+  }
+  if (typeof host.forkSessionFallback === 'function') {
+    return host.forkSessionFallback(sessionId, options?.afterTurn);
+  }
+  if (typeof host.forkSession === 'function') {
+    return host.forkSession({
+      sessionId,
+      ...(typeof options?.atSeq === 'number' ? { atSeq: options.atSeq } : {}),
+    });
+  }
+  throw new Error('当前宿主不支持会话分叉');
+}
+
+async function answerHostApproval(
+  options: {
+    approval: AgentApproval;
+    decision?: 'allowed-once' | 'rejected';
+    answers?: Array<{ id: string; selected: string[]; custom?: string }>;
+    observer?: CanvasHostObserver | null;
+    interaction?: CanvasHostSnapshot['interaction'] | null;
+  },
+  host: Pick<HostTurnRuntimePort, 'answerApprovalFallback'>,
+): Promise<void> {
+  const { approval, decision, answers, observer, interaction } = options;
+  if (answers !== undefined) {
+    if (observer?.answerQuestion && interaction && interaction.answerable) {
+      await observer.answerQuestion(
+        interaction.key,
+        interaction.callId ?? approval.callId ?? approval.id,
+        answers,
+      );
+      return;
+    }
+    if (typeof host.answerApprovalFallback === 'function') {
+      await host.answerApprovalFallback(approval.id, { answers });
+      return;
+    }
+    throw new Error('当前宿主不支持提交审批回答');
+  }
+
+  const outcome = decision ?? 'rejected';
+  if (
+    observer
+    && interaction
+    && interaction.answerable
+    && (interaction.key === approval.id || interaction.callId === approval.callId)
+  ) {
+    await observer.answerApproval(
+      interaction.key,
+      interaction.callId ?? approval.callId ?? approval.id,
+      outcome,
+    );
+    return;
+  }
+  if (typeof host.answerApprovalFallback === 'function') {
+    await host.answerApprovalFallback(approval.id, { outcome });
+    return;
+  }
+  throw new Error('当前宿主不支持提交审批决定');
+}
+
+/**
+ * Ensure a Session Mode host session matches `targetAgentPreset` before Turn 1:
+ * - No session yet: creates one directly with `targetAgentPreset`.
+ * - Blank session (`turnsCount === 0`) whose recorded preset differs (or is unrecorded):
+ *   switches preset in-place via `host.selectSessionPreset`, falling back to recreating a
+ *   clean blank session if `selectSessionPreset` is unavailable or fails.
+ * - Locked session (`turnsCount > 0`): never modifies or recreates the session.
+ */
+async function alignBlankSessionPreset(args: {
+  sessionId: string | null;
+  turnsCount: number;
+  recordedAgentPreset?: string | null;
+  targetAgentPreset: string;
+  workspaceId?: string | null;
+  cwd?: string | null;
+  host: Pick<HostTurnRuntimePort, 'createSession' | 'selectSessionPreset'>;
+  checkNotCancelled: () => void;
+  onSessionSelected: (sessionId: string) => void;
+}): Promise<string> {
+  const {
+    sessionId,
+    turnsCount,
+    recordedAgentPreset,
+    targetAgentPreset,
+    workspaceId,
+    cwd,
+    host,
+    checkNotCancelled,
+    onSessionSelected,
+  } = args;
+
+  const createFresh = async (): Promise<string> => {
+    const nextId = await host.createSession({
+      track: 'dsh',
+      agentPreset: targetAgentPreset,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(cwd ? { cwd } : {}),
+    });
+    checkNotCancelled();
+    onSessionSelected(nextId);
+    return nextId;
+  };
+
+  if (!sessionId) {
+    return createFresh();
+  }
+  if (turnsCount > 0) {
+    return sessionId;
+  }
+
+  const normalizedRecorded = normalizeOptionalId(recordedAgentPreset);
+  if (normalizedRecorded === targetAgentPreset) {
+    return sessionId;
+  }
+
+  if (typeof host.selectSessionPreset === 'function') {
+    try {
+      const switched = await host.selectSessionPreset(sessionId, targetAgentPreset);
+      checkNotCancelled();
+      if (switched?.ok) {
+        return sessionId;
+      }
+    } catch (error) {
+      if (error instanceof SessionTurnCancelledError) throw error;
+      // Fall through to recreating a clean blank session below.
+    }
+    return createFresh();
+  }
+
+  if (normalizedRecorded !== null || targetAgentPreset !== 'standard') {
+    return createFresh();
+  }
+  return sessionId;
+}
+
+// ---------------------------------------------------------------------------
+// Public Frozen Empty Snapshots & Pure View Projectors
+// ---------------------------------------------------------------------------
 
 export const EMPTY_SESSION_VIEW_DATA: SessionViewData = Object.freeze({
   parsed: Object.freeze({
@@ -397,8 +636,17 @@ export function resolveSessionDisplayTitle(
   return isEn ? 'New session' : '新会话';
 }
 
+interface ActiveSessionTurnHandle {
+  abort(): Promise<void>;
+  answerApproval(approval: AgentApproval, decision: 'allowed-once' | 'rejected'): Promise<void>;
+  answerApprovalForm(
+    approval: AgentApproval,
+    answers: Array<{ id: string; selected: string[]; custom?: string }>,
+  ): Promise<void>;
+}
+
 interface InternalTurnRuntime {
-  controller: SessionTurnController | null;
+  activeTurn: ActiveSessionTurnHandle | null;
   turnToken: number;
   loadGeneration: number;
 }
@@ -478,7 +726,7 @@ export function createSessionTurnRegistry(
   function ensureRuntime(key: string): InternalTurnRuntime {
     let rt = runtimeByKey.get(key);
     if (!rt) {
-      rt = { controller: null, turnToken: 0, loadGeneration: 0 };
+      rt = { activeTurn: null, turnToken: 0, loadGeneration: 0 };
       runtimeByKey.set(key, rt);
     }
     return rt;
@@ -596,7 +844,7 @@ export function createSessionTurnRegistry(
 
     if (pendingRt) {
       const targetRt = ensureRuntime(normalized);
-      targetRt.controller = pendingRt.controller;
+      targetRt.activeTurn = pendingRt.activeTurn;
       targetRt.turnToken = pendingRt.turnToken;
       runtimeByKey.delete(NEW_SESSION_KEY);
     }
@@ -690,7 +938,7 @@ export function createSessionTurnRegistry(
 
       try {
         const host = getHost();
-        const { logText, session } = await loadSessionLogWithMeta(normalizedSid, host);
+        const { logText, session } = await loadHostSessionLogWithMeta(normalizedSid, host);
         if (rt.loadGeneration !== generation) {
           return registry.getSessionSnapshot(normalizedSid);
         }
@@ -755,16 +1003,107 @@ export function createSessionTurnRegistry(
         };
       }
 
+      const host = getHost();
+      const useNativeObserver = host.supportsNativeSessionTurn
+        ? host.supportsNativeSessionTurn()
+        : (host.isAvailable ? host.isAvailable() : false);
+      const transport: 'observer' | 'stream' = useNativeObserver ? 'observer' : 'stream';
+
       const myToken = ++nextTurnToken;
       const startedAt = nowFn();
       const expectedTurnIndex = existingSnap?.sessionData.parsed.turns.length ?? 0;
       const initialEvents = existingSnap?.sessionData.rawEvents ?? [];
       const initialSeq = existingSnap?.sessionData.lastSeq ?? 0;
       const recordedAgentPreset = existingSnap?.sessionData.parsed.agentPreset;
+      const priorTurns = existingSnap?.sessionData.parsed.turns ?? [];
+      const normalizedReasoningEffort = typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim()
+        ? input.reasoningEffort.trim()
+        : undefined;
+
+      const abortController = new AbortController();
+      let activeObserver: CanvasHostObserver | null = null;
+      let activeInteraction: CanvasHostSnapshot['interaction'] = null;
+      let pollTimer: ReturnType<typeof setTimeout> | null = null;
+      let finishTurnResolver: (() => void) | null = null;
+      let cancelled = false;
+      let resolvedMount: DomainModeTurnMountState = {
+        phase: 'idle',
+        routeKind: 'none',
+        mountedSkills: [],
+        expandedSkillId: null,
+        decisionDurationMs: 0,
+        reasonCode: null,
+      };
+
+      const isStillActiveTurn = (): boolean => runtimeByKey.get(boundKey)?.turnToken === myToken;
+
+      const stopPolling = () => {
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      };
+
+      const releaseObserver = () => {
+        stopPolling();
+        const obs = activeObserver;
+        activeObserver = null;
+        activeInteraction = null;
+        if (obs) {
+          try { obs.release(); } catch { /* ignore */ }
+        }
+      };
+
+      const applyApprovalsUpdate = (updater: (prev: readonly AgentApproval[]) => AgentApproval[]) => {
+        if (!isStillActiveTurn()) return;
+        updateEntry(boundKey, boundSessionId, (prev) => {
+          const nextApprovals = updater(prev.approvals);
+          if (prev.approvals.length === 0 && nextApprovals.length === 0) {
+            return prev;
+          }
+          const hadAnswerable = prev.approvals.some(isAnswerableSessionApproval);
+          const hasAnswerable = nextApprovals.some(isAnswerableSessionApproval);
+          const nextFirstApprovalAt = hasAnswerable
+            ? (hadAnswerable ? (prev.firstApprovalAt ?? nowFn()) : nowFn())
+            : null;
+          return {
+            ...prev,
+            approvals: Object.freeze([...nextApprovals]),
+            firstApprovalAt: nextFirstApprovalAt,
+          };
+        });
+      };
+
+      const activeTurnHandle: ActiveSessionTurnHandle = {
+        async abort() {
+          cancelled = true;
+          abortController.abort();
+          stopPolling();
+          if (activeObserver?.cancel) {
+            try { await activeObserver.cancel(); } catch { /* ignore */ }
+          }
+          releaseObserver();
+          finishTurnResolver?.();
+        },
+        async answerApproval(approval, decision) {
+          await answerHostApproval(
+            { approval, decision, observer: activeObserver, interaction: activeInteraction },
+            host,
+          );
+          applyApprovalsUpdate((prev) => prev.filter((item) => item.id !== approval.id));
+        },
+        async answerApprovalForm(approval, answers) {
+          await answerHostApproval(
+            { approval, answers, observer: activeObserver, interaction: activeInteraction },
+            host,
+          );
+          applyApprovalsUpdate((prev) => prev.filter((item) => item.id !== approval.id));
+        },
+      };
 
       const rt = ensureRuntime(boundKey);
       rt.turnToken = myToken;
-      rt.controller = null;
+      rt.activeTurn = activeTurnHandle;
 
       // Clear originating composer draft on dispatch.
       setSessionComposerDraft(originWorkspaceId, boundSessionId, '');
@@ -782,207 +1121,376 @@ export function createSessionTurnRegistry(
         confirmNewWhileStreaming: false,
       }));
 
-      const isStillActiveTurn = (): boolean => runtimeByKey.get(boundKey)?.turnToken === myToken;
+      const checkNotCancelled = () => {
+        if (cancelled || abortController.signal.aborted || !isStillActiveTurn()) {
+          throw new SessionTurnCancelledError();
+        }
+      };
+
+      const applySelectedSession = (nextSid: string) => {
+        if (!isStillActiveTurn()) return;
+        const normalizedNext = normalizeOptionalId(nextSid);
+        if (!normalizedNext) return;
+        if (boundKey === NEW_SESSION_KEY) {
+          const { pendingTitle } = migrateNewEntryToRealSession(normalizedNext);
+          boundKey = normalizedNext;
+          boundSessionId = normalizedNext;
+          if (pendingTitle) {
+            void registry.renameSessionTitle(normalizedNext, pendingTitle);
+          }
+          // Only update UI selection if the user has not switched away from the originating blank session.
+          if (getActiveSelectedSessionId() === null) {
+            if (input.onSelectSession) input.onSelectSession(normalizedNext);
+            else selectSession(normalizedNext);
+          }
+        } else if (normalizedNext !== boundSessionId) {
+          // Blank session preset switch replaced an empty session with a fresh session ID.
+          const prevSnap = snapshotsByKey.get(boundKey);
+          const prevRt = runtimeByKey.get(boundKey);
+          const oldKey = boundKey;
+          if (prevSnap) {
+            snapshotsByKey.set(normalizedNext, Object.freeze({
+              ...prevSnap,
+              sessionKey: normalizedNext,
+              sessionId: normalizedNext,
+            }));
+            snapshotsByKey.delete(oldKey);
+          }
+          if (prevRt) {
+            runtimeByKey.set(normalizedNext, prevRt);
+            runtimeByKey.delete(oldKey);
+          }
+          boundKey = normalizedNext;
+          boundSessionId = normalizedNext;
+          notifyKeys([oldKey, normalizedNext]);
+          if (getActiveSelectedSessionId() === oldKey) {
+            if (input.onSelectSession) input.onSelectSession(normalizedNext);
+            else selectSession(normalizedNext);
+          }
+        }
+      };
+
+      const applySessionSnapshot = (snap: {
+        sessionId: string;
+        parsedSession: ParsedSession;
+        events?: ReadonlyArray<Record<string, unknown>>;
+        logText?: string;
+        sessionMeta?: HostSession | null;
+        nextSeq: number;
+        autoRefresh: boolean;
+      }) => {
+        if (!isStillActiveTurn()) return;
+        const snapSid = normalizeOptionalId(snap.sessionId) ?? boundSessionId;
+        const stageSource = snap.events ?? snap.logText ?? '';
+        const nextStageEvents = stageSource
+          ? extractStageEventsFromSessionLog(stageSource, {
+            sessionId: snap.parsedSession.sessionId ?? snapSid,
+          })
+          : [];
+
+        updateEntry(boundKey, snapSid, (prev) => {
+          const nextHostMeta = snap.sessionMeta ?? prev.hostSessionMeta;
+          const hostTitle = nextHostMeta?.title?.trim();
+          return {
+            ...prev,
+            sessionId: snapSid,
+            originWorkspaceId: prev.originWorkspaceId ?? originWorkspaceId,
+            hostSessionMeta: nextHostMeta,
+            ...(hostTitle && prev.titleSyncStatus === 'synced'
+              ? { localFallbackTitle: null, titleSyncError: null }
+              : {}),
+            sessionData: {
+              parsed: snap.parsedSession,
+              stageEvents: nextStageEvents,
+              rawEvents: snap.events ?? prev.sessionData.rawEvents,
+              lastSeq: snap.nextSeq,
+            },
+          };
+        });
+
+        if (stageSource) {
+          getStageStore().getState().ingestSessionLogEvents(originWorkspaceId, stageSource, {
+            autoRefresh: snap.autoRefresh,
+            deferQueries: !isStageVisible(originWorkspaceId),
+            sessionId: snap.parsedSession.sessionId ?? snapSid,
+          });
+        }
+      };
+
+      const resetStageCitationsBeforeSubmit = () => {
+        if (!isStillActiveTurn()) return;
+        const stage = getStageStore().getState();
+        stage.clearCitedReports(originWorkspaceId);
+        stage.resetStageContextTurnDismissal(originWorkspaceId);
+      };
 
       try {
-        const host = getHost();
-        const priorTurns = existingSnap?.sessionData.parsed.turns ?? [];
         const stageRoutingSummary = collectActiveStageViewsForTurn({
           stageSlice: getStageStore().getState().getWorkspaceSlice(originWorkspaceId),
           extraViews: input.activeStageViews,
           responseMarkdowns: priorTurns.slice().reverse().map((turn) => turn?.response),
           focusedStageViewId: input.focusedStageViewId,
         });
-        const effectiveActiveStageViews = stageRoutingSummary.activeStageViews;
-        const effectiveFocusedStageViewId = stageRoutingSummary.focusedStageViewId;
 
-        const turnResult = await runSessionModeTurn({
-          sessionId: initialSessionId,
-          turnsCount: expectedTurnIndex,
-          recordedAgentPreset,
-          displayPrompt: input.displayPrompt,
-          outgoingPrompt: input.outgoingPrompt,
-          agentPreset: input.agentPreset,
-          model: input.model,
-          reasoningEffort: input.reasoningEffort,
-          workspaceId: originWorkspaceId,
-          cwd: input.cwd,
-          workspaceSignals: input.workspaceSignals,
-          activeStageViews: effectiveActiveStageViews,
-          focusedStageViewId: effectiveFocusedStageViewId,
-          knownSkills: input.knownSkills,
-          initialEvents,
-          initialSeq,
-          pollDelayMs: input.pollDelayMs,
-          host,
-          onControllerReady: (controller) => {
-            if (!isStillActiveTurn()) {
-              void controller.cancel();
-              return;
+        const runMountForSession = async (targetSid: string | null) => {
+          const outcome = await runDynamicSkillMountForTurn({
+            agentPreset: input.agentPreset,
+            displayPrompt: input.displayPrompt,
+            mountPrompt: input.outgoingPrompt,
+            sessionId: targetSid,
+            workspaceId: originWorkspaceId,
+            workspaceSignals: input.workspaceSignals,
+            activeStageViews: stageRoutingSummary.activeStageViews,
+            focusedStageViewId: stageRoutingSummary.focusedStageViewId,
+            knownSkills: input.knownSkills,
+            signal: abortController.signal,
+            host,
+            onStateChange: (state) => {
+              resolvedMount = state;
+              if (!isStillActiveTurn()) return;
+              const visibleMount = state.phase === 'idle' || state.phase === 'skipped' ? null : state;
+              updateEntry(boundKey, boundSessionId, (prev) => (
+                prev.streamingMount === visibleMount
+                  ? prev
+                  : { ...prev, streamingMount: visibleMount }
+              ));
+            },
+            checkAbort: checkNotCancelled,
+          });
+          resolvedMount = outcome.resolved;
+        };
+
+        if (useNativeObserver) {
+          const finalizedSessionId = await alignBlankSessionPreset({
+            sessionId: initialSessionId,
+            turnsCount: expectedTurnIndex,
+            recordedAgentPreset,
+            targetAgentPreset: input.agentPreset,
+            workspaceId: originWorkspaceId,
+            cwd: input.cwd,
+            host,
+            checkNotCancelled,
+            onSessionSelected: applySelectedSession,
+          });
+          checkNotCancelled();
+
+          resetStageCitationsBeforeSubmit();
+          await runMountForSession(finalizedSessionId);
+          checkNotCancelled();
+
+          let resolveTurnDone!: () => void;
+          const turnDonePromise = new Promise<void>((resolve) => {
+            resolveTurnDone = resolve;
+          });
+          let sawRunning = false;
+          let settled = false;
+          const finishTurn = () => {
+            if (settled) return;
+            settled = true;
+            resolveTurnDone();
+          };
+          finishTurnResolver = finishTurn;
+
+          const observer = await host.observeSession(finalizedSessionId, (snapshot) => {
+            if (settled || !isStillActiveTurn()) return;
+            activeInteraction = snapshot.interaction;
+            const latestLive = snapshot.liveAnswers?.at(-1)?.text;
+            if (typeof latestLive === 'string') {
+              updateEntry(boundKey, boundSessionId, (prev) => (
+                prev.streamText === latestLive
+                  ? prev
+                  : { ...prev, streamText: latestLive }
+              ));
             }
-            const activeRt = runtimeByKey.get(boundKey);
-            if (activeRt && activeRt.turnToken === myToken) {
-              activeRt.controller = controller;
+            const mappedApproval = mapHostInteractionToApproval(snapshot.interaction);
+            applyApprovalsUpdate(() => (mappedApproval ? [mappedApproval] : []));
+            if (snapshot.running) {
+              sawRunning = true;
+            } else if (sawRunning || snapshot.removed || snapshot.error) {
+              finishTurn();
             }
-          },
-          onSelectSession: (nextSid) => {
-            if (!isStillActiveTurn()) return;
-            const normalizedNext = normalizeOptionalId(nextSid);
-            if (!normalizedNext) return;
-            const wasNew = boundKey === NEW_SESSION_KEY;
-            if (wasNew) {
-              const { pendingTitle } = migrateNewEntryToRealSession(normalizedNext);
-              boundKey = normalizedNext;
-              boundSessionId = normalizedNext;
-              if (pendingTitle) {
-                void registry.renameSessionTitle(normalizedNext, pendingTitle);
-              }
-              // Only update UI selection if the user has not switched away from the originating blank session.
-              if (getActiveSelectedSessionId() === null) {
-                if (input.onSelectSession) input.onSelectSession(normalizedNext);
-                else selectSession(normalizedNext);
-              }
-            } else if (normalizedNext !== boundSessionId) {
-              // Blank session preset switch replaced an empty session with a fresh session ID.
-              const prevSnap = snapshotsByKey.get(boundKey);
-              const prevRt = runtimeByKey.get(boundKey);
-              const oldKey = boundKey;
-              if (prevSnap) {
-                snapshotsByKey.set(normalizedNext, Object.freeze({
-                  ...prevSnap,
-                  sessionKey: normalizedNext,
-                  sessionId: normalizedNext,
-                }));
-                snapshotsByKey.delete(oldKey);
-              }
-              if (prevRt) {
-                runtimeByKey.set(normalizedNext, prevRt);
-                runtimeByKey.delete(oldKey);
-              }
-              boundKey = normalizedNext;
-              boundSessionId = normalizedNext;
-              notifyKeys([oldKey, normalizedNext]);
-              if (getActiveSelectedSessionId() === oldKey) {
-                if (input.onSelectSession) input.onSelectSession(normalizedNext);
-                else selectSession(normalizedNext);
-              }
-            }
-          },
-          onBeforeSubmit: () => {
-            if (!isStillActiveTurn()) return;
-            const stage = getStageStore().getState();
-            stage.clearCitedReports(originWorkspaceId);
-            stage.resetStageContextTurnDismissal(originWorkspaceId);
-          },
-          onMountStateChange: (mountState) => {
-            if (!isStillActiveTurn()) return;
-            updateEntry(boundKey, boundSessionId, (prev) => (
-              prev.streamingMount === mountState
-                ? prev
-                : { ...prev, streamingMount: mountState }
-            ));
-          },
-          onStreamText: (fullText) => {
-            if (!isStillActiveTurn()) return;
-            updateEntry(boundKey, boundSessionId, (prev) => (
-              prev.streamText === fullText
-                ? prev
-                : { ...prev, streamText: fullText }
-            ));
-          },
-          onToolHint: (hint) => {
-            if (!isStillActiveTurn()) return;
-            updateEntry(boundKey, boundSessionId, (prev) => (
-              prev.activeToolHint === hint
-                ? prev
-                : { ...prev, activeToolHint: hint }
-            ));
-          },
-          onApprovalsChange: (updater) => {
-            if (!isStillActiveTurn()) return;
-            updateEntry(boundKey, boundSessionId, (prev) => {
-              const nextApprovals = updater([...prev.approvals]);
-              const hadAnswerable = prev.approvals.some(isAnswerableSessionApproval);
-              const hasAnswerable = nextApprovals.some(isAnswerableSessionApproval);
-              const nextFirstApprovalAt = hasAnswerable
-                ? (hadAnswerable ? (prev.firstApprovalAt ?? nowFn()) : nowFn())
-                : null;
-              return {
-                ...prev,
-                approvals: Object.freeze([...nextApprovals]),
-                firstApprovalAt: nextFirstApprovalAt,
-              };
+          });
+          activeObserver = observer;
+          checkNotCancelled();
+
+          const submitResult = await observer.submit(
+            input.outgoingPrompt,
+            async () => { /* session id already tracked */ },
+            undefined,
+            undefined,
+            {
+              agentPreset: input.agentPreset,
+              model: toCanvasModelId(input.model),
+              ...(normalizedReasoningEffort ? { reasoningEffort: normalizedReasoningEffort } : {}),
+            },
+          );
+          if (!submitResult.accepted) {
+            throw new Error(submitResult.error || '宿主未接受本次会话输入');
+          }
+
+          const continuedSameSession = finalizedSessionId === initialSessionId && initialEvents.length > 0;
+          const poller = createIncrementalSessionPoller({
+            sessionId: finalizedSessionId,
+            host,
+            ...(continuedSameSession ? { initialEvents, initialSeq } : {}),
+          });
+          const pollStartedAt = nowFn();
+          const delayFn = input.pollDelayMs ?? nextTurnPollDelayMs;
+
+          const emitPollUpdate = (update: IncrementalSessionPollUpdate, forceEmit = false) => {
+            if (!forceEmit && !update.gotNewEvents && update.fallbackLogText === undefined) return;
+            applySessionSnapshot({
+              sessionId: finalizedSessionId,
+              parsedSession: update.parsedSession,
+              ...(update.allEvents ? { events: update.allEvents } : {}),
+              ...(update.fallbackLogText !== undefined ? { logText: update.fallbackLogText } : {}),
+              nextSeq: update.nextSeq,
+              autoRefresh: true,
             });
-          },
-          onSessionSnapshot: (snap) => {
-            if (!isStillActiveTurn()) return;
-            const snapSid = normalizeOptionalId(snap.sessionId) ?? boundSessionId;
-            const stageSource = snap.events ?? snap.logText ?? '';
-            const nextStageEvents = stageSource
-              ? extractStageEventsFromSessionLog(stageSource, {
-                sessionId: snap.parsedSession.sessionId ?? snapSid,
-              })
-              : [];
+          };
 
-            updateEntry(boundKey, snapSid, (prev) => {
-              const nextHostMeta = snap.sessionMeta ?? prev.hostSessionMeta;
-              const hostTitle = nextHostMeta?.title?.trim();
-              return {
-                ...prev,
-                sessionId: snapSid,
-                originWorkspaceId: prev.originWorkspaceId ?? originWorkspaceId,
-                hostSessionMeta: nextHostMeta,
-                ...(hostTitle && prev.titleSyncStatus === 'synced'
-                  ? { localFallbackTitle: null, titleSyncError: null }
-                  : {}),
-                sessionData: {
-                  parsed: snap.parsedSession,
-                  stageEvents: nextStageEvents,
-                  rawEvents: snap.events ?? prev.sessionData.rawEvents,
-                  lastSeq: snap.nextSeq,
-                },
-              };
-            });
+          const scheduleNextPoll = () => {
+            if (settled || cancelled || !isStillActiveTurn()) return;
+            pollTimer = setTimeout(() => {
+              void (async () => {
+                if (settled || cancelled || !isStillActiveTurn()) return;
+                try {
+                  const update = await poller.pollOnce();
+                  if (!settled && !cancelled && isStillActiveTurn()) {
+                    emitPollUpdate(update, false);
+                  }
+                } catch { /* transient poll failure */ }
+                scheduleNextPoll();
+              })();
+            }, delayFn(nowFn() - pollStartedAt));
+          };
+          scheduleNextPoll();
 
-            if (stageSource) {
-              getStageStore().getState().ingestSessionLogEvents(originWorkspaceId, stageSource, {
-                autoRefresh: snap.autoRefresh,
-                deferQueries: !isStageVisible(originWorkspaceId),
-                sessionId: snap.parsedSession.sessionId ?? snapSid,
+          await turnDonePromise;
+          releaseObserver();
+
+          if (!cancelled && isStillActiveTurn()) {
+            let syncedIncrementally = false;
+            try {
+              const finalUpdate = await poller.pollOnce();
+              if (finalUpdate.usedIncremental) {
+                emitPollUpdate(finalUpdate, true);
+                const lastTurn = finalUpdate.parsedSession.turns.at(-1);
+                syncedIncrementally = Boolean(
+                  finalUpdate.parsedSession.turns.length > expectedTurnIndex
+                  && (lastTurn?.finished === true || lastTurn?.endSeq !== undefined),
+                );
+              } else if (finalUpdate.fallbackLogText !== undefined) {
+                emitPollUpdate(finalUpdate, true);
+                syncedIncrementally = true;
+              }
+            } catch {
+              syncedIncrementally = false;
+            }
+            if (!syncedIncrementally && isStillActiveTurn()) {
+              const { logText, session } = await loadHostSessionLogWithMeta(finalizedSessionId, host);
+              const { events, parsed, lastSeq } = parseSessionEventsFromLogText(logText, finalizedSessionId);
+              applySessionSnapshot({
+                sessionId: finalizedSessionId,
+                parsedSession: parsed,
+                events,
+                logText,
+                sessionMeta: session,
+                nextSeq: lastSeq,
+                autoRefresh: true,
               });
             }
-          },
-        });
-
-        const wasCancelled = turnResult.cancelled || !isStillActiveTurn();
-        const finalSid = normalizeOptionalId(turnResult.sessionId) ?? boundSessionId;
-        if (!wasCancelled && boundKey === NEW_SESSION_KEY && finalSid) {
-          const { pendingTitle } = migrateNewEntryToRealSession(finalSid);
-          boundKey = finalSid;
-          boundSessionId = finalSid;
-          if (pendingTitle) {
-            void registry.renameSessionTitle(finalSid, pendingTitle);
           }
-          if (getActiveSelectedSessionId() === null) {
-            if (input.onSelectSession) input.onSelectSession(finalSid);
-            else selectSession(finalSid);
+        } else {
+          // Fallback transport: same-origin `/thoughtdag/api/stream` (forwarding ADR-0010 `reasoningEffort`).
+          if (typeof host.streamTurnFallback !== 'function') {
+            throw new Error('当前宿主不支持流式会话发送');
+          }
+          const streamTargetSessionId = (
+            initialSessionId
+            && expectedTurnIndex === 0
+            && recordedAgentPreset
+            && recordedAgentPreset !== input.agentPreset
+          )
+            ? null
+            : initialSessionId;
+
+          resetStageCitationsBeforeSubmit();
+          await runMountForSession(streamTargetSessionId);
+          checkNotCancelled();
+
+          let streamedSessionId = streamTargetSessionId;
+          const result = await host.streamTurnFallback({
+            question: input.outgoingPrompt,
+            sessionId: streamTargetSessionId,
+            cwd: input.cwd,
+            model: toSettingsModelId(input.model),
+            agentPreset: input.agentPreset,
+            ...(normalizedReasoningEffort ? { reasoningEffort: normalizedReasoningEffort } : {}),
+            handlers: {
+              signal: abortController.signal,
+              onText: (_chunk, full) => {
+                if (!isStillActiveTurn()) return;
+                updateEntry(boundKey, boundSessionId, (prev) => (
+                  prev.streamText === full ? prev : { ...prev, streamText: full }
+                ));
+              },
+              onTool: (tool) => {
+                if (!isStillActiveTurn()) return;
+                const hint = `${tool.name}: ${tool.query}`;
+                updateEntry(boundKey, boundSessionId, (prev) => (
+                  prev.activeToolHint === hint ? prev : { ...prev, activeToolHint: hint }
+                ));
+              },
+              onSession: (nextSid) => {
+                streamedSessionId = nextSid;
+                if (nextSid !== boundSessionId) {
+                  applySelectedSession(nextSid);
+                }
+              },
+              onApproval: (approval) => {
+                applyApprovalsUpdate((prev) => [...prev.filter((item) => item.id !== approval.id), approval]);
+              },
+              onApprovalDecided: ({ id }) => {
+                applyApprovalsUpdate((prev) => prev.filter((item) => item.id !== id));
+              },
+            },
+          });
+
+          const finalSid = normalizeOptionalId(result.sessionId ?? streamedSessionId);
+          if (finalSid && !cancelled && isStillActiveTurn()) {
+            if (finalSid !== boundSessionId) {
+              applySelectedSession(finalSid);
+            }
+            const { logText, session } = await loadHostSessionLogWithMeta(finalSid, host);
+            const { events, parsed, lastSeq } = parseSessionEventsFromLogText(logText, finalSid);
+            applySessionSnapshot({
+              sessionId: finalSid,
+              parsedSession: parsed,
+              events,
+              logText,
+              sessionMeta: session,
+              nextSeq: lastSeq,
+              autoRefresh: true,
+            });
           }
         }
 
+        const wasCancelled = cancelled || !isStillActiveTurn();
         if (!wasCancelled) {
-          if (turnResult.resolvedMount.phase !== 'idle' && turnResult.resolvedMount.phase !== 'skipped') {
+          if (resolvedMount.phase !== 'idle' && resolvedMount.phase !== 'skipped') {
             updateEntry(boundKey, boundSessionId, (prev) => ({
               ...prev,
               turnMountsByIndex: Object.freeze({
                 ...prev.turnMountsByIndex,
-                [expectedTurnIndex]: turnResult.resolvedMount,
+                [expectedTurnIndex]: resolvedMount,
               }),
             }));
           }
 
           // Q10=A: Refresh host metadata on turn completion so host-generated/updated titles sync.
           if (boundSessionId) {
-            const latestMeta = await readRuntimeSessionMeta(boundSessionId, host).catch(() => null);
+            const latestMeta = await readHostSessionMeta(boundSessionId, host).catch(() => null);
             if (latestMeta && isStillActiveTurn()) {
               updateEntry(boundKey, boundSessionId, (prev) => {
                 const hostHasTitle = Boolean(latestMeta.title?.trim());
@@ -1017,10 +1525,19 @@ export function createSessionTurnRegistry(
         return {
           ok: true,
           sessionId: boundSessionId,
+          transport,
+          resolvedMount,
           cancelled: wasCancelled,
         };
       } catch (error) {
-        if (!isStillActiveTurn()) {
+        releaseObserver();
+        const aborted = (
+          cancelled
+          || !isStillActiveTurn()
+          || error instanceof SessionTurnCancelledError
+          || (error as { name?: string } | null)?.name === 'AbortError'
+        );
+        if (aborted) {
           input.onTurnSettled?.({
             sessionId: boundSessionId,
             originWorkspaceId,
@@ -1029,9 +1546,12 @@ export function createSessionTurnRegistry(
           return {
             ok: true,
             sessionId: boundSessionId,
+            transport,
+            resolvedMount,
             cancelled: true,
           };
         }
+
         const message = error instanceof Error ? error.message : '发送消息失败';
         updateEntry(boundKey, boundSessionId, (prev) => ({
           ...prev,
@@ -1052,13 +1572,16 @@ export function createSessionTurnRegistry(
         return {
           ok: false,
           sessionId: boundSessionId,
+          transport,
+          resolvedMount,
           reason: 'error',
           error: message,
         };
       } finally {
+        releaseObserver();
         const activeRt = runtimeByKey.get(boundKey);
         if (activeRt && activeRt.turnToken === myToken) {
-          activeRt.controller = null;
+          activeRt.activeTurn = null;
           updateEntry(boundKey, boundSessionId, (prev) => ({
             ...prev,
             sending: false,
@@ -1077,12 +1600,12 @@ export function createSessionTurnRegistry(
     async cancelTurn(sessionId) {
       const key = normalizeSessionTurnKey(sessionId);
       const rt = ensureRuntime(key);
-      // Advance turnToken immediately so any pre-controller or in-flight async callbacks bail out.
+      // Advance turnToken immediately so any pre-observer or in-flight async callbacks bail out.
       rt.turnToken = ++nextTurnToken;
-      const controller = rt.controller;
-      rt.controller = null;
-      if (controller) {
-        await controller.cancel();
+      const activeTurn = rt.activeTurn;
+      rt.activeTurn = null;
+      if (activeTurn) {
+        await activeTurn.abort();
       }
       if (snapshotsByKey.has(key)) {
         updateEntry(key, normalizeOptionalId(sessionId), (prev) => ({
@@ -1101,12 +1624,12 @@ export function createSessionTurnRegistry(
 
     async answerApproval(sessionId, approval, decision) {
       const key = normalizeSessionTurnKey(sessionId);
-      const controller = runtimeByKey.get(key)?.controller ?? null;
-      if (controller) {
-        await controller.answerApproval(approval, decision);
+      const activeTurn = runtimeByKey.get(key)?.activeTurn ?? null;
+      if (activeTurn) {
+        await activeTurn.answerApproval(approval, decision);
         return;
       }
-      await answerRuntimeApproval({ approval, decision }, getHost());
+      await answerHostApproval({ approval, decision }, getHost());
       updateEntry(key, normalizeOptionalId(sessionId), (prev) => {
         const remaining = prev.approvals.filter((item) => item.id !== approval.id);
         const hasAnswerable = remaining.some(isAnswerableSessionApproval);
@@ -1120,12 +1643,12 @@ export function createSessionTurnRegistry(
 
     async answerApprovalForm(sessionId, approval, answers) {
       const key = normalizeSessionTurnKey(sessionId);
-      const controller = runtimeByKey.get(key)?.controller ?? null;
-      if (controller) {
-        await controller.answerApprovalForm(approval, answers);
+      const activeTurn = runtimeByKey.get(key)?.activeTurn ?? null;
+      if (activeTurn) {
+        await activeTurn.answerApprovalForm(approval, answers);
         return;
       }
-      await answerRuntimeApproval({ approval, answers }, getHost());
+      await answerHostApproval({ approval, answers }, getHost());
       updateEntry(key, normalizeOptionalId(sessionId), (prev) => {
         const remaining = prev.approvals.filter((item) => item.id !== approval.id);
         const hasAnswerable = remaining.some(isAnswerableSessionApproval);
@@ -1135,6 +1658,15 @@ export function createSessionTurnRegistry(
           firstApprovalAt: hasAnswerable ? prev.firstApprovalAt : null,
         };
       });
+    },
+
+    forkSession(sessionId, forkOptions) {
+      return forkHostSession(sessionId, forkOptions, getHost());
+    },
+
+    openNativeSession(sessionId) {
+      const host = getHost();
+      return typeof host.openNativeSession === 'function' ? host.openNativeSession(sessionId) : false;
     },
 
     async renameSessionTitle(sessionId, nextTitle) {
@@ -1158,8 +1690,8 @@ export function createSessionTurnRegistry(
 
       try {
         const host = getHost();
-        await renameRuntimeSession(normalizedSid, clean, host);
-        const refreshedMeta = await readRuntimeSessionMeta(normalizedSid, host).catch(() => null);
+        await renameHostSession(normalizedSid, clean, host);
+        const refreshedMeta = await readHostSessionMeta(normalizedSid, host).catch(() => null);
         updateEntry(key, normalizedSid, (prev) => {
           const nextMeta: HostSession = refreshedMeta
             ? { ...refreshedMeta, title: refreshedMeta.title?.trim() || clean }
@@ -1207,7 +1739,7 @@ export function createSessionTurnRegistry(
       if (!normalizedSid) return;
       const clean = typeof title === 'string' && title.trim() ? title.trim() : null;
       const host = getHost();
-      const refreshedMeta = await readRuntimeSessionMeta(normalizedSid, host).catch(() => null);
+      const refreshedMeta = await readHostSessionMeta(normalizedSid, host).catch(() => null);
       const authoritativeTitle = refreshedMeta?.title?.trim() || clean;
       if (!authoritativeTitle && !snapshotsByKey.has(normalizedSid)) return;
 
@@ -1335,8 +1867,8 @@ export function createSessionTurnRegistry(
     reset() {
       const affectedKeys = [...snapshotsByKey.keys()];
       for (const rt of runtimeByKey.values()) {
-        if (rt.controller) {
-          try { void rt.controller.cancel(); } catch { /* ignore */ }
+        if (rt.activeTurn) {
+          try { void rt.activeTurn.abort(); } catch { /* ignore */ }
         }
       }
       snapshotsByKey.clear();
