@@ -110,6 +110,7 @@ export interface ExecutionObservation {
   turnSeq?: number;
   approvals: ObservedApproval[];
   session?: ParsedSession;
+  rawLog?: string;
 }
 
 export interface ResearchLookup {

@@ -5,11 +5,48 @@
  * globals, WorkbenchStore isolation/SSR state sync, and typed `WorkbenchNode` factories
  * behind one deep interface so tests stop hand-rolling global monkeypatches.
  */
-import { createWorkbenchStore, resetWorkbenchStore, useWorkbench, type WorkbenchState } from '../store.ts';
-import type { WorkbenchNode, WorkbenchNodeData } from './model.ts';
-import { createInMemoryMaterialsHost } from './materials/host.ts';
+import {
+  createWorkbenchStore,
+  resetWorkbenchStore,
+  useWorkbench,
+  type WorkbenchState,
+  type WorkbenchStoreInstance,
+} from '../store.ts';
+import type { CanvasExecution } from './canvas-execution-state.ts';
+import { snapshotStoreTurnContext } from './canvas-turn/adapters.ts';
+import {
+  listCanvasExecutions,
+  persistCanvasExecution,
+  type CanvasTurnDeps,
+  type TurnGraphContextSnapshot,
+} from './canvas-turn/index.ts';
+import {
+  createInMemoryHostTurnPort,
+  type InMemoryHostTurnPort,
+  type InMemoryHostTurnPortSeed,
+} from './host-turn-runtime.ts';
+import {
+  createInMemoryMaterialsHost,
+  type InMemoryMaterialsHost,
+  type InMemoryMaterialsHostSeed,
+} from './materials/host.ts';
+import {
+  decodeGraph,
+  encodeGraph,
+  type DecodedGraph,
+  type WorkbenchEdge,
+  type WorkbenchGraph,
+  type WorkbenchNode,
+  type WorkbenchNodeData,
+} from './model.ts';
+import { DEFAULT_EXECUTION_BUDGET, type AgentRoleChoice } from './settings.ts';
 
-export { createWorkbenchStore, resetWorkbenchStore, createInMemoryMaterialsHost };
+export {
+  createWorkbenchStore,
+  resetWorkbenchStore,
+  createInMemoryMaterialsHost,
+  createInMemoryHostTurnPort,
+};
 
 export interface FakeIndexedDBHandle {
   /** Per-database, per-objectStore backing maps. */
@@ -374,4 +411,312 @@ export async function withWorkbenchTestEnv<T>(
     storage?.restore();
     idb?.restore();
   }
+}
+
+export interface TestCanvasGraphSeed {
+  projectId?: string | null;
+  projectName?: string | null;
+  source?: 'project' | 'corpus' | 'share' | null;
+  ready?: boolean;
+  readOnly?: boolean;
+  recordPresentation?: boolean;
+  switchingProject?: boolean;
+  projectRecovery?: 'missing' | 'unreadable' | null;
+  nodes?: WorkbenchNode[];
+  edges?: WorkbenchEdge[];
+  phytoryWorkspaceId?: string | null;
+  agentPreset?: string;
+  agentModel?: string;
+  agentReasoningEffort?: string;
+  agentRole?: AgentRoleChoice | null;
+  extraProjects?: Record<string, { name?: string; nodes: WorkbenchNode[]; edges: WorkbenchEdge[] }>;
+}
+
+export interface TestCanvasTurnEnv {
+  deps: CanvasTurnDeps;
+  store: WorkbenchStoreInstance;
+  host: InMemoryHostTurnPort;
+  materials: InMemoryMaterialsHost;
+  executionJournal: Storage;
+  budget: typeof DEFAULT_EXECUTION_BUDGET;
+  graph: {
+    readonly graphUpdates: ReadonlyArray<{ projectId: string; nodes: WorkbenchNode[] }>;
+    readonly livePatches: ReadonlyArray<{ projectId: string; revision: number }>;
+    getActiveContext: () => TurnGraphContextSnapshot;
+    setActiveState: (patch: Partial<WorkbenchState>) => void;
+    getProjectGraph: (projectId: string) => WorkbenchGraph | undefined;
+    setProjectGraph: (projectId: string, graph: WorkbenchGraph) => void;
+    loadProjectGraph: (projectId: string, fallbackName?: string) => ReturnType<WorkbenchStoreInstance['persistence']['loadProjectById']>;
+    updateProjectGraph: (projectId: string, transform: (g: WorkbenchGraph) => WorkbenchGraph | null) => Promise<boolean>;
+    persistExecution: (execution: CanvasExecution) => Promise<boolean>;
+    listExecutionJournal: () => CanvasExecution[];
+  };
+  dispose: () => void;
+}
+
+/**
+ * Isolated canvas turn test environment backed by a real `createWorkbenchStore`
+ * instance, `createInMemoryHostTurnPort`, `createInMemoryMaterialsHost`, and an
+ * isolated in-memory execution journal — with zero global `indexedDB` or
+ * `localStorage` monkeypatching.
+ */
+export function createTestCanvasTurnEnv(seed: {
+  host?: InMemoryHostTurnPortSeed;
+  materials?: InMemoryMaterialsHostSeed;
+  graph?: TestCanvasGraphSeed;
+} = {}): TestCanvasTurnEnv {
+  const host = createInMemoryHostTurnPort(seed.host);
+  const materials = createInMemoryMaterialsHost(seed.materials);
+  const { storage: executionJournal } = createFakeStorage();
+  const g = seed.graph ?? {};
+  const initialProjectId = g.projectId === undefined ? 'proj-test-1' : g.projectId;
+  const initialProjectName = g.projectName === undefined ? '测试画布' : g.projectName;
+
+  const graphs = new Map<string, WorkbenchGraph>();
+  if (initialProjectId) {
+    graphs.set(initialProjectId, {
+      source: 'project',
+      projectId: initialProjectId,
+      projectName: initialProjectName ?? initialProjectId,
+      nodes: structuredClone(g.nodes ?? []),
+      edges: structuredClone(g.edges ?? []),
+    });
+  }
+  if (g.extraProjects) {
+    for (const [pid, proj] of Object.entries(g.extraProjects)) {
+      graphs.set(pid, {
+        source: 'project',
+        projectId: pid,
+        projectName: proj.name ?? pid,
+        nodes: structuredClone(proj.nodes),
+        edges: structuredClone(proj.edges),
+      });
+    }
+  }
+
+  const graphUpdates: Array<{ projectId: string; nodes: WorkbenchNode[] }> = [];
+  const livePatches: Array<{ projectId: string; revision: number }> = [];
+  let createdProjectSeq = 0;
+
+  let storeRef: WorkbenchStoreInstance | null = null;
+  const listProjects = async () => [...graphs.values()].map(item => ({
+    id: item.projectId!,
+    name: item.projectName ?? item.projectId!,
+    updatedAt: 1,
+    archived: false,
+  }));
+
+  const store = createWorkbenchStore({
+    persistence: {
+      listPersistedProjects: listProjects,
+      readProjectCatalog: async () => {
+        const cur = storeRef?.store.getState();
+        return {
+          activeId: cur?.projectId ?? initialProjectId ?? null,
+          activeName: cur?.projectName ?? initialProjectName ?? null,
+          projects: await listProjects(),
+          lifecycleProjects: [],
+        };
+      },
+      setActiveProject: async () => {},
+      clearActiveProject: async () => {},
+      loadWorkbenchGraph: async () => {
+        const targetId = storeRef?.store.getState().projectId ?? initialProjectId;
+        if (!targetId) {
+          return {
+            graph: { nodes: [], edges: [], source: 'project' as const },
+            decoded: decodeGraph({ nodes: [], edges: [] })!,
+            error: null,
+          };
+        }
+        return storeRef!.persistence.loadProjectById(targetId, initialProjectName ?? undefined);
+      },
+      loadProjectById: async (id: string, fallbackName?: string) => {
+        const cur = graphs.get(id);
+        if (!cur) {
+          return {
+            graph: { nodes: [], edges: [], source: 'project' as const, projectId: id, projectName: fallbackName },
+            decoded: null,
+            error: '画布不存在',
+            recovery: 'missing' as const,
+          };
+        }
+        const baseline = decodeGraph({ nodes: [], edges: [] })!;
+        const encoded = encodeGraph(cur, baseline);
+        const decoded = decodeGraph(encoded)!;
+        return {
+          graph: { ...cur, nodes: decoded.nodes, edges: decoded.edges },
+          decoded,
+          error: null,
+        };
+      },
+      saveWorkbenchGraph: async (graph: WorkbenchGraph) => {
+        if (!graph.projectId) return;
+        const baseline = decodeGraph({ nodes: [], edges: [] })!;
+        const encoded = encodeGraph(graph, baseline);
+        const decoded = decodeGraph(encoded)!;
+        graphs.set(graph.projectId, {
+          ...graph,
+          nodes: decoded.nodes,
+          edges: decoded.edges,
+        });
+      },
+      updatePersistedProject: async (
+        id: string,
+        transform: (graph: WorkbenchGraph, decoded: DecodedGraph) => WorkbenchGraph | null,
+      ) => {
+        const cur = graphs.get(id);
+        if (!cur) return false;
+        const cloned = structuredClone(cur);
+        const baseline = decodeGraph({ nodes: cloned.nodes, edges: cloned.edges })!;
+        const next = transform(cloned, baseline);
+        if (!next) return false;
+        const encoded = encodeGraph(next, baseline);
+        const decoded = decodeGraph(encoded)!;
+        const persisted: WorkbenchGraph = {
+          ...next,
+          nodes: decoded.nodes,
+          edges: decoded.edges,
+        };
+        graphs.set(id, structuredClone(persisted));
+        graphUpdates.push({ projectId: id, nodes: structuredClone(persisted.nodes) });
+        return true;
+      },
+      createWorkbenchProject: async (name = '未命名画布') => {
+        createdProjectSeq += 1;
+        const id = `created-proj-${createdProjectSeq}`;
+        graphs.set(id, { source: 'project', projectId: id, projectName: name, nodes: [], edges: [] });
+        return id;
+      },
+      renameWorkbenchProject: async (id: string, name: string) => {
+        const cur = graphs.get(id);
+        if (cur) graphs.set(id, { ...cur, projectName: name });
+      },
+      deleteWorkbenchProject: async (id: string) => {
+        graphs.delete(id);
+      },
+      setWorkbenchProjectArchived: async () => {},
+      updateWorkbenchProjectTitleMeta: async () => {},
+    },
+    sharedCanvas: {
+      enabled: async () => false,
+      active: () => false,
+      subscribe: () => () => {},
+      refresh: async () => false,
+    },
+    coordinator: { hasHostBridge: () => false },
+  });
+  storeRef = store;
+
+  store.store.setState({
+    ready: g.ready ?? true,
+    dirty: false,
+    source: g.source ?? 'project',
+    projectId: initialProjectId,
+    projectName: initialProjectName,
+    readOnly: g.readOnly ?? false,
+    recordPresentation: g.recordPresentation ?? false,
+    switchingProject: g.switchingProject ?? false,
+    projectRecovery: g.projectRecovery ?? null,
+    nodes: structuredClone(g.nodes ?? []),
+    edges: structuredClone(g.edges ?? []),
+    phytoryWorkspaceId: g.phytoryWorkspaceId ?? null,
+    agentPreset: g.agentPreset ?? 'standard',
+    agentModel: g.agentModel ?? 'deepseek-reasoner',
+    agentReasoningEffort: g.agentReasoningEffort ?? 'high',
+    agentRole: g.agentRole ?? null,
+    revision: 0,
+  });
+
+  const unsubLivePatches = store.store.subscribe((next, prev) => {
+    if (next.revision !== prev.revision && next.projectId) {
+      livePatches.push({ projectId: next.projectId, revision: next.revision });
+    }
+  });
+
+  const deps: CanvasTurnDeps = {
+    store,
+    host,
+    materials,
+    executionJournal,
+  };
+
+  return {
+    deps,
+    store,
+    host,
+    materials,
+    executionJournal,
+    budget: { ...DEFAULT_EXECUTION_BUDGET },
+    graph: {
+      graphUpdates,
+      livePatches,
+      getActiveContext: () => snapshotStoreTurnContext(store),
+      setActiveState: (patch: Partial<WorkbenchState>) => {
+        const prev = store.store.getState();
+        const nextNodes = patch.nodes ? structuredClone(patch.nodes) : undefined;
+        const nextEdges = patch.edges ? structuredClone(patch.edges) : undefined;
+        store.store.setState({
+          ...patch,
+          ...(nextNodes ? { nodes: nextNodes } : {}),
+          ...(nextEdges ? { edges: nextEdges } : {}),
+        });
+        const cur = store.store.getState();
+        if (cur.source === 'project' && cur.projectId) {
+          const existing = graphs.get(cur.projectId);
+          if (!existing) {
+            graphs.set(cur.projectId, {
+              source: 'project',
+              projectId: cur.projectId,
+              projectName: cur.projectName ?? cur.projectId,
+              nodes: cur.projectId === prev.projectId ? structuredClone(cur.nodes) : [],
+              edges: cur.projectId === prev.projectId ? structuredClone(cur.edges) : [],
+            });
+          } else if (nextNodes || nextEdges || patch.projectName !== undefined) {
+            graphs.set(cur.projectId, {
+              ...existing,
+              ...(patch.projectName !== undefined ? { projectName: patch.projectName ?? undefined } : {}),
+              ...(nextNodes ? { nodes: structuredClone(nextNodes) } : {}),
+              ...(nextEdges ? { edges: structuredClone(nextEdges) } : {}),
+            });
+          }
+        }
+      },
+      getProjectGraph: (projectId: string) => {
+        const cur = store.store.getState();
+        if (cur.source === 'project' && cur.projectId === projectId) {
+          return {
+            source: 'project',
+            projectId,
+            projectName: cur.projectName ?? graphs.get(projectId)?.projectName,
+            nodes: structuredClone(cur.nodes),
+            edges: structuredClone(cur.edges),
+          };
+        }
+        const stored = graphs.get(projectId);
+        return stored ? structuredClone(stored) : undefined;
+      },
+      setProjectGraph: (projectId: string, graph: WorkbenchGraph) => {
+        graphs.set(projectId, structuredClone(graph));
+        const cur = store.store.getState();
+        if (cur.source === 'project' && cur.projectId === projectId) {
+          store.store.setState({
+            nodes: structuredClone(graph.nodes),
+            edges: structuredClone(graph.edges),
+            ...(graph.projectName !== undefined ? { projectName: graph.projectName } : {}),
+          });
+        }
+      },
+      loadProjectGraph: (projectId: string, fallbackName?: string) => store.persistence.loadProjectById(projectId, fallbackName),
+      updateProjectGraph: (projectId: string, transform: (graph: WorkbenchGraph) => WorkbenchGraph | null) =>
+        store.updateCanvasProject(projectId, transform),
+      persistExecution: (execution: CanvasExecution) =>
+        persistCanvasExecution(execution, { store, executionJournal }),
+      listExecutionJournal: () => listCanvasExecutions(executionJournal),
+    },
+    dispose: () => {
+      unsubLivePatches();
+      store.dispose();
+    },
+  };
 }

@@ -29,9 +29,9 @@ import { estimateSessionTokensFromLog } from '../smart-zone.ts';
 import { extractToolReadReceiptFromLog } from '../tool-read-receipt.ts';
 import {
   isTurnContextWritable,
+  type CanvasTurnDeps,
   type FinalizeDshTurnInput,
   type FinalizeStructuredTurnInput,
-  type TurnLifecyclePorts,
 } from './types.ts';
 
 type PlaceAnswer = (nodes: WorkbenchNode[], edges: WorkbenchEdge[], ids: string[]) => WorkbenchNode[];
@@ -252,7 +252,7 @@ export function attachCanvasAnswer(
 
 export async function finalizeDshTurnCompletion(
   input: FinalizeDshTurnInput,
-  ports: TurnLifecyclePorts,
+  deps: Pick<CanvasTurnDeps, 'store' | 'materials'>,
 ): Promise<boolean> {
   const {
     projectId,
@@ -292,11 +292,11 @@ export async function finalizeDshTurnCompletion(
     ? extractAcademicCardsFromTurn(turn)
     : { literatureAudits: [], paperReviews: [], academicArtifacts: [] };
 
-  const activeCtx = ports.graph.getActiveContext();
+  const activeCtx = deps.store.store.getState();
   const isTargetActive = activeCtx.source === 'project' && activeCtx.projectId === projectId;
   const contextNodes = isTargetActive
     ? activeCtx.nodes
-    : (await ports.graph.loadProjectGraph(projectId)).graph.nodes;
+    : (await deps.store.persistence.loadProjectById(projectId)).graph.nodes;
   const contextEdges = isTargetActive ? activeCtx.edges : [];
   const currentNodeData = contextNodes.find(item => item.id === nodeId)?.data;
 
@@ -326,7 +326,7 @@ export async function finalizeDshTurnCompletion(
       const targetWorkspaceId = workspaceId
         ?? resolveArtifactWorkspaceId(projectId, nodeId, contextNodes);
       if (targetWorkspaceId) {
-        const diskRes = await ports.materials.readWorkspaceText({
+        const diskRes = await deps.materials.readWorkspaceText({
           workspaceId: targetWorkspaceId,
           path: baseline.draftPath,
         });
@@ -379,7 +379,7 @@ export async function finalizeDshTurnCompletion(
   );
 
   // Post-await #118 TOCTOU check before graph persistence
-  if (!isTurnContextWritable(ports.graph.getActiveContext(), { targetProjectId: projectId })) {
+  if (!isTurnContextWritable(deps.store.store.getState(), { targetProjectId: projectId })) {
     return false;
   }
 
@@ -421,7 +421,7 @@ export async function finalizeDshTurnCompletion(
     phaseBoundaryDismissed: false,
   };
 
-  const committed = await ports.graph.updateProjectGraph(projectId, graph => {
+  const committed = await deps.store.updateCanvasProject(projectId, graph => {
     const target = graph.nodes.find(item => item.id === nodeId);
     if (!target || target.data.archived) return null;
     const now = new Date().toISOString();
@@ -469,7 +469,7 @@ export async function finalizeDshTurnCompletion(
 
 export async function finalizeStructuredTurnCompletion(
   input: FinalizeStructuredTurnInput,
-  ports: Pick<TurnLifecyclePorts, 'graph'>,
+  deps: Pick<CanvasTurnDeps, 'store'>,
 ): Promise<{ committed: boolean; projectionConflict: boolean; notice: BranchAnswerNotice | null }> {
   const { execution, observed, log, liveAnswers, investigation, declarations, predictions, completionHandled, placeNodes } = input;
   const turn = observed.turn;
@@ -491,14 +491,14 @@ export async function finalizeStructuredTurnCompletion(
     : undefined;
 
   let structuredAnchorWorkspaceId: string | null = null;
-  const committed = await ports.graph.updateProjectGraph(execution.projectId, graph => {
+  const committed = await deps.store.updateCanvasProject(execution.projectId, graph => {
     const anchorBefore = graph.nodes.find(
       item => item.id === execution.nodeId && item.data.canvasExecution?.attemptId === execution.attemptId,
     );
     if (!anchorBefore || anchorBefore.data.archived) return null;
     structuredAnchorWorkspaceId =
       anchorBefore.data.questionDraft?.workspaceId
-      ?? ports.graph.getActiveContext().phytoryWorkspaceId
+      ?? deps.store.store.getState().phytoryWorkspaceId
       ?? resolveArtifactWorkspaceId(execution.projectId, execution.nodeId, graph.nodes)
       ?? null;
 

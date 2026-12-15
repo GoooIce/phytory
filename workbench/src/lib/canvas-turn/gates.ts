@@ -1,6 +1,7 @@
-import { persistActiveCanvas, useWorkbench } from '../../store.ts';
+import { defaultWorkbench, type WorkbenchStoreInstance } from '../../store.ts';
 import { canWriteGraph } from '../canvas-graph-transaction.ts';
 import {
+  commitCanvasDraftCommand,
   fetchAndApplyDraftDatasetVersion,
   saveBranchQuestionText,
   saveCanvasQuestionDraft,
@@ -20,7 +21,7 @@ import {
   collectWiredReferenceNodeIds,
   inspectReferenceSourcesForSubmission,
 } from '../materials/reference-submission-gate.ts';
-import { isCompletedThoughtNode, isContextEdge, type WorkbenchNode } from '../model.ts';
+import { isCompletedThoughtNode, isContextEdge, type WorkbenchEdge, type WorkbenchNode } from '../model.ts';
 import {
   createHandoffPacketApi,
   detectDirectHandoffOrWaitWhatCommand,
@@ -34,15 +35,17 @@ import {
   sendResearchCanvasExample,
 } from '../research-canvas-examples.ts';
 import { researchQuestionIdentityIssues } from '../structured-research/index.ts';
-import { createDefaultTurnLifecyclePorts, snapshotWorkbenchContext } from './adapters.ts';
+import { resolveCanvasTurnDeps } from './adapters.ts';
 import { executeDshTurnInternal, stopDshTurnForDeletion } from './dsh-track.ts';
-import { reconcileAndGateReferenceSources } from './prepare.ts';
+import { patchTurnNodeLive, reconcileAndGateReferenceSources } from './prepare.ts';
 import { classifySourceStatus, requestBranchSend } from './queue.ts';
 import { dispatchCanvasRequest, stopCanvasTaskForDeletion } from './structured-track.ts';
 import {
   DEFAULT_DSH_PRESET,
+  extractTurnDispatchOptions,
   isTurnContextWritable,
   isTurnTargetWritable,
+  type CanvasTurnDeps,
   type CommitComposerDraftOptions,
   type CommitComposerDraftResult,
   type DraftSubmitExecutionResult,
@@ -52,8 +55,6 @@ import {
   type StopCanvasTurnForDeletionInput,
   type SubmitInlineCanvasDraftOptions,
   type SubmitInlineCanvasDraftResult,
-  type TurnGraphContextSnapshot,
-  type TurnLifecyclePorts,
 } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -69,8 +70,10 @@ export function gateDraftSubmissionForWorkspace(input: {
   text: string;
   nodeId: string;
   effectiveWorkspaceId?: string;
+  store?: WorkbenchStoreInstance;
 }): boolean {
-  const wbState = useWorkbench.getState();
+  const wb = input.store ?? defaultWorkbench;
+  const wbState = wb.store.getState();
   const effectiveWsId = input.effectiveWorkspaceId || wbState.phytoryWorkspaceId || undefined;
   const initGate = detectWorkspaceInitGateTrigger(
     input.text,
@@ -100,26 +103,21 @@ export async function executeDraftSubmitWithGates(
   const {
     nodeId,
     text,
-    preset,
-    model,
-    reasoningEffort,
-    workspaceSignals,
     forceOutputCitation,
     fetchVersion,
-    host,
-    ports,
   } = input;
   const invocationError = slashSkillInvocationError(text);
   if (invocationError) {
     return { status: 'blocked-slash', error: invocationError };
   }
 
-  const wbState = useWorkbench.getState();
-  const initialCtx = snapshotWorkbenchContext();
-  if (!initialCtx.projectId || !isTurnTargetWritable(initialCtx, initialCtx.projectId, nodeId)) {
+  const deps = resolveCanvasTurnDeps(input);
+  const dispatch = extractTurnDispatchOptions(input);
+  const wbState = deps.store.store.getState();
+  if (!wbState.projectId || !isTurnTargetWritable(wbState, wbState.projectId, nodeId)) {
     throw new Error('当前画布或节点不可编辑，无法执行发送');
   }
-  const projectId = initialCtx.projectId;
+  const projectId = wbState.projectId;
   const node = wbState.nodes.find(item => item.id === nodeId)!;
   const draft = node.data.questionDraft;
 
@@ -132,6 +130,7 @@ export async function executeDraftSubmitWithGates(
     text,
     nodeId,
     effectiveWorkspaceId: effectiveWsId,
+    store: deps.store,
   })) {
     return { status: 'blocked-workspace' };
   }
@@ -177,10 +176,9 @@ export async function executeDraftSubmitWithGates(
       query: directCmd.arg || targetNode?.data.question || contextText.slice(0, 120),
       contextText,
     });
-    const latestWb = useWorkbench.getState();
-    const latestCtx = snapshotWorkbenchContext();
+    const latestWb = deps.store.store.getState();
     const latestTarget = parentId ? latestWb.nodes.find(n => n.id === parentId) : latestWb.nodes.find(n => n.id === nodeId);
-    if (!isTurnTargetWritable(latestCtx, projectId, nodeId) || latestTarget?.data.archived) {
+    if (!isTurnTargetWritable(latestWb, projectId, nodeId) || latestTarget?.data.archived) {
       throw new Error('当前画布或节点不可编辑，未写入结果');
     }
     if (parentId && latestTarget && latestTarget.id === parentId) {
@@ -212,10 +210,9 @@ export async function executeDraftSubmitWithGates(
       ],
       suggestedSkills: [{ skill: 'ask-phytory', reason: '进入干净窗口后按上下文路由下一步' }],
     });
-    const latestWb = useWorkbench.getState();
-    const latestCtx = snapshotWorkbenchContext();
+    const latestWb = deps.store.store.getState();
     const latestTarget = parentId ? latestWb.nodes.find(n => n.id === parentId) : latestWb.nodes.find(n => n.id === nodeId);
-    if (!isTurnTargetWritable(latestCtx, projectId, nodeId) || latestTarget?.data.archived) {
+    if (!isTurnTargetWritable(latestWb, projectId, nodeId) || latestTarget?.data.archived) {
       throw new Error('当前画布或节点不可编辑，未写入交接包');
     }
     if (parentId && latestTarget && latestTarget.id === parentId) {
@@ -229,18 +226,14 @@ export async function executeDraftSubmitWithGates(
   }
 
   if (forceOutputCitation) {
-    setDraftContextPassMode(nodeId, 'output-citation');
+    setDraftContextPassMode(nodeId, 'output-citation', { store: deps.store });
   }
 
   const submitResult = await submitInlineCanvasDraft(nodeId, {
+    ...dispatch,
+    ...deps,
     text,
-    preset,
-    model,
-    ...(reasoningEffort ? { reasoningEffort } : {}),
-    ...(workspaceSignals?.length ? { workspaceSignals } : {}),
     ...(fetchVersion ? { fetchVersion } : {}),
-    ...(host ? { host } : {}),
-    ...(ports ? { ports } : {}),
   });
   return { status: 'dispatched', submitResult };
 }
@@ -275,7 +268,7 @@ export function shouldUseStructuredDraftDispatch(draft: CanvasQuestionDraft | un
 /** One card action chooses between explicit example playback and real dsh. */
 export function researchCanvasSubmitMode(
   nodeId: string,
-  nodes: readonly WorkbenchNode[] = useWorkbench.getState().nodes,
+  nodes: readonly WorkbenchNode[] = defaultWorkbench.store.getState().nodes,
 ): 'example' | 'prepare-native' | 'native' {
   const node = nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
@@ -288,11 +281,16 @@ export function researchCanvasSubmitMode(
   return 'native';
 }
 
-export function editResearchCanvasDraft(nodeId: string, text: string): void {
-  const node = useWorkbench.getState().nodes.find(item => item.id === nodeId);
+export function editResearchCanvasDraft(
+  nodeId: string,
+  text: string,
+  options?: { store?: WorkbenchStoreInstance },
+): void {
+  const wb = options?.store ?? defaultWorkbench;
+  const node = wb.store.getState().nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
   if (!draft) throw new Error('追问草稿已不存在');
-  saveBranchQuestionText(nodeId, text);
+  saveBranchQuestionText(nodeId, text, { store: wb });
 }
 
 /**
@@ -305,11 +303,9 @@ export async function submitInlineCanvasDraft(
   nodeId: string,
   options: SubmitInlineCanvasDraftOptions = {},
 ): Promise<SubmitInlineCanvasDraftResult> {
-  const basePorts = options.ports ?? createDefaultTurnLifecyclePorts();
-  const ports: TurnLifecyclePorts = options.host
-    ? { ...basePorts, materials: options.host }
-    : basePorts;
-  const initialState = ports.graph.getActiveContext();
+  const deps = resolveCanvasTurnDeps(options);
+  const dispatch = extractTurnDispatchOptions(options);
+  const initialState = deps.store.store.getState();
   const initialNode = initialState.nodes.find(item => item.id === nodeId);
   const initialDraft = initialNode?.data.questionDraft;
   if (!isTurnContextWritable(initialState) || !initialState.projectId || !initialNode || initialNode.data.archived || !initialDraft) {
@@ -317,35 +313,35 @@ export async function submitInlineCanvasDraft(
   }
 
   if (initialDraft.queueRevertReason) {
-    ports.graph.applyDraftCommand(
+    commitCanvasDraftCommand(
       { type: 'clear-queue-revert-reason', nodeId },
-      { recordHistory: false, selectDraft: false, focusDraftInput: false },
+      { recordHistory: false, selectDraft: false, focusDraftInput: false, store: deps.store },
     );
   }
 
   const mode = researchCanvasSubmitMode(nodeId, initialState.nodes);
   if (mode === 'example') {
-    sendResearchCanvasExample(nodeId);
+    sendResearchCanvasExample(nodeId, { store: deps.store });
     return { status: 'example' };
   }
   if (mode === 'prepare-native') {
-    const fetched = await convertExampleToLive(nodeId, options.fetchVersion);
+    const fetched = await convertExampleToLive(nodeId, options.fetchVersion, { store: deps.store });
     if (!fetched.ok) {
       return { status: 'version-error', error: fetched.error };
     }
   }
 
   if (options.text !== undefined) {
-    const currentDraft = ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.questionDraft;
+    const currentDraft = deps.store.store.getState().nodes.find(item => item.id === nodeId)?.data.questionDraft;
     if (currentDraft && (currentDraft.branchDraftText ?? currentDraft.question) !== options.text) {
-      ports.graph.applyDraftCommand(
+      commitCanvasDraftCommand(
         { type: 'update-text', nodeId, text: options.text },
-        { recordHistory: false, selectDraft: false, focusDraftInput: false },
+        { recordHistory: false, selectDraft: false, focusDraftInput: false, store: deps.store },
       );
     }
   }
 
-  const state = ports.graph.getActiveContext();
+  const state = deps.store.store.getState();
   const node = state.nodes.find(item => item.id === nodeId);
   const draft = node?.data.questionDraft;
   if (!isTurnContextWritable(state, { targetProjectId: initialState.projectId }) || !node || node.data.archived || !draft) {
@@ -364,22 +360,22 @@ export async function submitInlineCanvasDraft(
       edges: state.edges,
     });
     if (inspection.upstreamUpdated && inspection.blockingIssues.length === 0) {
-      ports.graph.applyDraftCommand(
+      commitCanvasDraftCommand(
         { type: 'sync-context', nodeId },
-        { recordHistory: false, selectDraft: false, focusDraftInput: false },
+        { recordHistory: false, selectDraft: false, focusDraftInput: false, store: deps.store },
       );
     }
   }
 
-  let latestDraft = ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.questionDraft;
+  let latestDraft = deps.store.store.getState().nodes.find(item => item.id === nodeId)?.data.questionDraft;
   if (!latestDraft) throw new Error('追问草稿已不存在');
 
   if (shouldUseStructuredDraftDispatch(latestDraft)) {
     const hypothesisScope = Object.hasOwn(latestDraft.composition, 'hypothesisScope');
     if (canvasDraftVersionIssue(latestDraft) && !hypothesisScope && !latestDraft.researchRevision?.verification) {
       const fetchVersionFn = options.fetchVersion
-        ?? (ports.host.fetchDatasetVersion ? () => ports.host.fetchDatasetVersion!() : datasetVersion);
-      const versionResult = await fetchAndApplyDraftDatasetVersion(nodeId, fetchVersionFn, { ports });
+        ?? (deps.host.fetchDatasetVersion ? () => deps.host.fetchDatasetVersion!() : datasetVersion);
+      const versionResult = await fetchAndApplyDraftDatasetVersion(nodeId, fetchVersionFn, { store: deps.store });
       if (!versionResult.ok) {
         throw new Error(versionResult.error);
       }
@@ -390,39 +386,34 @@ export async function submitInlineCanvasDraft(
       && (latestDraft.sourceNodeIds.length > 0 || Boolean(latestDraft.branchParentNodeId));
     if (canQueueOrBranch) {
       const branchStatus = await requestBranchSend(nodeId, {
+        ...dispatch,
+        ...deps,
         dispatchMode: 'branch',
-        ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-        ports,
       });
       return { status: branchStatus };
     }
 
-    await ports.graph.persistActiveCanvas();
-    const freshDraft = ports.graph.getActiveContext().nodes.find(item => item.id === nodeId)?.data.questionDraft ?? latestDraft;
+    await deps.store.persistActiveCanvas();
+    const freshDraft = deps.store.store.getState().nodes.find(item => item.id === nodeId)?.data.questionDraft ?? latestDraft;
     await dispatchCanvasRequest(nodeId, freshDraft.contextText, freshDraft, undefined, {
-      ports,
+      ...dispatch,
+      ...deps,
     });
     return { status: 'sent' };
   }
 
   if (anySourceWaiting) {
     const status = await requestBranchSend(nodeId, {
+      ...dispatch,
+      ...deps,
       dispatchMode: 'dsh',
-      preset: options.preset,
-      model: options.model,
-      reasoningEffort: options.reasoningEffort,
-      ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-      ports,
     });
     return { status };
   }
 
   await executeDshTurnInternal(nodeId, options.text ?? effectiveText, {
-    preset: options.preset,
-    model: options.model,
-    reasoningEffort: options.reasoningEffort,
-    ...(options.workspaceSignals?.length ? { workspaceSignals: options.workspaceSignals } : {}),
-    ports,
+    ...dispatch,
+    ...deps,
   });
   return { status: 'sent' };
 }
@@ -433,10 +424,15 @@ export async function submitInlineCanvasDraft(
 
 /** Save a structured composer draft and optionally dispatch execution in a single step. */
 export async function commitComposerDraft(options: CommitComposerDraftOptions): Promise<CommitComposerDraftResult> {
-  const { candidate, mode, position, hypothesisScope, expectedText, fetchVersion = datasetVersion, onSaved, ports } = options;
-  saveCanvasQuestionDraft(candidate, { position });
-  await (ports ? ports.graph.persistActiveCanvas() : persistActiveCanvas());
-  const current = useWorkbench.getState();
+  const { candidate, mode, position, hypothesisScope, expectedText, onSaved } = options;
+  const deps = resolveCanvasTurnDeps(options);
+  const dispatch = extractTurnDispatchOptions(options);
+  const fetchVersionFn = options.fetchVersion
+    ?? (options.host?.fetchDatasetVersion ? () => options.host!.fetchDatasetVersion!() : datasetVersion);
+
+  saveCanvasQuestionDraft(candidate, { position, store: deps.store });
+  await deps.store.persistActiveCanvas();
+  const current = deps.store.store.getState();
   if (current.projectId !== candidate.projectId) {
     throw new Error('画布已切换；请返回原画布核对保存的草稿。');
   }
@@ -463,21 +459,26 @@ export async function commitComposerDraft(options: CommitComposerDraftOptions): 
   // If an evidence/precise draft is missing a dataset version, attempt an in-place
   // live version fetch so 「保存并执行」 remains single-step whenever host API is up.
   if (canvasDraftVersionIssue(saved) && !hypothesisScope && !saved.researchRevision?.verification) {
-    const versionResult = await fetchAndApplyDraftDatasetVersion(candidate.requestId, fetchVersion, ports ? { ports } : undefined);
+    const versionResult = await fetchAndApplyDraftDatasetVersion(candidate.requestId, fetchVersionFn, { store: deps.store });
     if (!versionResult.ok) {
       throw new Error(versionResult.error);
     }
     saved = versionResult.draft;
-    await (ports ? ports.graph.persistActiveCanvas() : persistActiveCanvas());
+    await deps.store.persistActiveCanvas();
   }
+
+  const hasExplicitDeps = Boolean(options.store || options.host || options.materials || options.executionJournal);
+  const forwardOptions = hasExplicitDeps || Object.keys(dispatch).length > 0
+    ? { ...dispatch, ...(hasExplicitDeps ? deps : {}) }
+    : undefined;
 
   const branchSend = supportsBranchFollowUp(saved)
     && (saved.sourceNodeIds.length > 0 || Boolean(saved.branchParentNodeId));
   if (branchSend) {
-    const branchStatus = await requestBranchSend(candidate.requestId, ports ? { ports } : undefined);
+    const branchStatus = await requestBranchSend(candidate.requestId, forwardOptions);
     return { draft: saved, dispatched: true, branchStatus };
   }
-  await dispatchCanvasRequest(candidate.requestId, saved.contextText, saved, undefined, ports ? { ports } : undefined);
+  await dispatchCanvasRequest(candidate.requestId, saved.contextText, saved, undefined, forwardOptions);
   return { draft: saved, dispatched: true };
 }
 
@@ -508,10 +509,10 @@ export function resolveInlinePresetForNode(node: WorkbenchNode | undefined): str
   return DEFAULT_DSH_PRESET;
 }
 
-function canUseInlineDshTurn(ctx: TurnGraphContextSnapshot, ports: TurnLifecyclePorts): boolean {
+function canUseInlineDshTurn(deps: CanvasTurnDeps): boolean {
   return Boolean(
-    isTurnContextWritable(ctx)
-    && (ports.host.isAvailable ? ports.host.isAvailable() : true),
+    isTurnContextWritable(deps.store.store.getState())
+    && (deps.host.isAvailable ? deps.host.isAvailable() : true),
   );
 }
 
@@ -526,9 +527,9 @@ function legacyDirectTarget(preferredSessionId: string | null): RequestTarget {
   return { kind: 'manual' };
 }
 
-function resolveSourceIdsForNode(ctx: TurnGraphContextSnapshot, node: WorkbenchNode): string[] {
+function resolveSourceIdsForNode(edges: readonly WorkbenchEdge[], node: WorkbenchNode): string[] {
   return node.data.questionDraft?.sourceNodeIds
-    ?? ctx.edges
+    ?? edges
       .filter(edge => edge.target === node.id && isContextEdge(edge))
       .map(edge => edge.source);
 }
@@ -541,27 +542,27 @@ async function dispatchInlineOrLegacy(options: {
   question: string;
   originalSessionId: string | null;
   formatInlineMessage: (sessionId: string | null) => string;
-  ports?: TurnLifecyclePorts;
+  deps?: Partial<CanvasTurnDeps>;
 }): Promise<InlineRetryResult> {
   const { targetNodeId, sourceNode, question, originalSessionId, formatInlineMessage } = options;
-  const ports = options.ports ?? createDefaultTurnLifecyclePorts();
-  const initialCtx = ports.graph.getActiveContext();
-  if (canUseInlineDshTurn(initialCtx, ports)) {
+  const deps = resolveCanvasTurnDeps(options.deps);
+  const initialCtx = deps.store.store.getState();
+  if (canUseInlineDshTurn(deps)) {
     const preset = resolveInlinePresetForNode(sourceNode);
     await executeDshTurnInternal(
       targetNodeId,
       question,
       {
+        ...deps,
         preset,
         model: sourceNode.data.dshModel,
         ...(sourceNode.data.dshReasoningEffort ? { reasoningEffort: sourceNode.data.dshReasoningEffort } : {}),
         ...(originalSessionId ? { resumeSessionId: originalSessionId } : {}),
         ...(options.sourceNodeIds ? { sourceNodeIds: options.sourceNodeIds } : {}),
-        ports,
       },
       options.reconciledReferences ? { reconciledReferences: options.reconciledReferences } : undefined,
     );
-    const latestCtx = ports.graph.getActiveContext();
+    const latestCtx = deps.store.store.getState();
     const updated = latestCtx.nodes.find(item => item.id === targetNodeId);
     const sessionId = updated?.data.dshSessionId ?? originalSessionId;
     return {
@@ -577,7 +578,7 @@ async function dispatchInlineOrLegacy(options: {
   }
   const projectId = initialCtx.projectId!;
   if (!options.reconciledReferences) {
-    const sourceNodeIds = options.sourceNodeIds ?? resolveSourceIdsForNode(initialCtx, sourceNode);
+    const sourceNodeIds = options.sourceNodeIds ?? resolveSourceIdsForNode(initialCtx.edges, sourceNode);
     const workspaceId = sourceNode.data.questionDraft?.workspaceId
       ?? inheritedCanvasWorkspace(projectId, sourceNodeIds, initialCtx.nodes)
       ?? (initialCtx.phytoryWorkspaceId || undefined);
@@ -590,10 +591,10 @@ async function dispatchInlineOrLegacy(options: {
         edges: initialCtx.edges,
         workspaceId,
       },
-      ports,
+      deps,
     );
   }
-  const beforeHandOffCtx = ports.graph.getActiveContext();
+  const beforeHandOffCtx = deps.store.store.getState();
   if (
     beforeHandOffCtx.projectId !== projectId
     || !isTurnTargetWritable(beforeHandOffCtx, projectId, targetNodeId)
@@ -603,19 +604,19 @@ async function dispatchInlineOrLegacy(options: {
 
   const target = legacyDirectTarget(originalSessionId);
   const pendingSessionId = target.kind === 'session' ? target.session.id : null;
-  ports.graph.patchNodeDataLive(projectId, targetNodeId, {
+  patchTurnNodeLive(deps.store, projectId, targetNodeId, {
     researchDelivery: 'pending',
     ...(pendingSessionId === null ? {} : { researchSessionId: pendingSessionId }),
   });
   const result = await handOffQuestion(question, target);
-  const afterHandOffCtx = ports.graph.getActiveContext();
+  const afterHandOffCtx = deps.store.store.getState();
   if (
     afterHandOffCtx.projectId !== projectId
     || !isTurnTargetWritable(afterHandOffCtx, projectId, targetNodeId)
   ) {
     throw new Error('当前画布或节点状态已变更，未写入送达回执');
   }
-  ports.graph.patchNodeDataLive(projectId, targetNodeId, {
+  patchTurnNodeLive(deps.store, projectId, targetNodeId, {
     researchDelivery: result.delivery,
     ...(result.sessionId === null ? {} : { researchSessionId: result.sessionId }),
   });
@@ -634,10 +635,10 @@ async function dispatchInlineOrLegacy(options: {
  */
 export async function retryThoughtNodeRequest(
   nodeId: string,
-  options?: { ports?: TurnLifecyclePorts },
+  options?: Partial<CanvasTurnDeps>,
 ): Promise<InlineRetryResult> {
-  const ports = options?.ports ?? createDefaultTurnLifecyclePorts();
-  const ctx = ports.graph.getActiveContext();
+  const deps = resolveCanvasTurnDeps(options);
+  const ctx = deps.store.store.getState();
   if (!isTurnContextWritable(ctx)) throw new Error('当前画布为只读模式，无法发送请求');
   const node = ctx.nodes.find(item => item.id === nodeId);
   if (!node || node.data.archived) throw new Error(node?.data.archived ? '已归档节点不可发送请求' : '目标节点已不存在');
@@ -660,7 +661,7 @@ export async function retryThoughtNodeRequest(
     formatInlineMessage: sessionId => (sessionId
       ? `已通过内联会话（${sessionId}）直接重试发送。`
       : '已通过内联会话直接重试发送。'),
-    ports,
+    deps,
   });
 }
 
@@ -672,10 +673,10 @@ export async function retryThoughtNodeRequest(
  */
 export async function replayEvidenceNode(
   sourceNodeId: string,
-  options?: { ports?: TurnLifecyclePorts },
+  options?: Partial<CanvasTurnDeps>,
 ): Promise<InlineRetryResult> {
-  const ports = options?.ports ?? createDefaultTurnLifecyclePorts();
-  const ctx = ports.graph.getActiveContext();
+  const deps = resolveCanvasTurnDeps(options);
+  const ctx = deps.store.store.getState();
   if (!isTurnContextWritable(ctx)) throw new Error('当前画布为只读模式，无法发起重跑');
   const node = ctx.nodes.find(item => item.id === sourceNodeId);
   if (!node || node.data.archived || !node.data.record) {
@@ -697,7 +698,7 @@ export async function replayEvidenceNode(
   const identityIssues = researchQuestionIdentityIssues(question);
   if (identityIssues.length > 0) throw new Error(identityIssues.join('\n'));
 
-  const sourceIds = resolveSourceIdsForNode(ctx, node);
+  const sourceIds = resolveSourceIdsForNode(ctx.edges, node);
   const wiredSourceIds = [
     ...new Set([
       ...sourceIds,
@@ -716,9 +717,9 @@ export async function replayEvidenceNode(
       edges: ctx.edges,
       workspaceId,
     },
-    ports,
+    deps,
   );
-  const afterGateCtx = ports.graph.getActiveContext();
+  const afterGateCtx = deps.store.store.getState();
   const afterNode = afterGateCtx.nodes.find(item => item.id === sourceNodeId);
   if (
     afterGateCtx.projectId !== ctx.projectId
@@ -729,9 +730,9 @@ export async function replayEvidenceNode(
   }
 
   const originalSessionId = resolveNodeOriginalSessionId(afterNode);
-  const newId = ports.graph.createRequestNode(question, { fromNodeId: afterNode.id, replayOf: afterNode.id });
+  const newId = afterGateCtx.createRequestNode(question, { fromNodeId: afterNode.id, replayOf: afterNode.id });
   if (!newId) throw new Error('当前画布为只读模式，无法发起重跑');
-  ports.graph.focusNode(afterNode.id);
+  afterGateCtx.focusNode(afterNode.id);
 
   return dispatchInlineOrLegacy({
     targetNodeId: newId,
@@ -743,7 +744,7 @@ export async function replayEvidenceNode(
     formatInlineMessage: sessionId => (sessionId
       ? `已新建重跑节点并通过内联会话（${sessionId}）直达发送；旧证据保持不变。`
       : '已新建重跑节点并通过内联会话直达发送；旧证据保持不变。'),
-    ports,
+    deps,
   });
 }
 
@@ -754,18 +755,18 @@ export async function replayEvidenceNode(
 export async function stopCanvasTurnForDeletion(
   input: StopCanvasTurnForDeletionInput,
 ): Promise<{ ok: boolean; error?: string }> {
+  const deps = resolveCanvasTurnDeps({ store: input.store, host: input.host });
   if (input.track === 'dsh') {
-    return stopDshTurnForDeletion(input.nodeId, input.fallbackSessionId, input.projectId ?? undefined);
+    return stopDshTurnForDeletion(input.nodeId, input.fallbackSessionId, input.projectId ?? undefined, deps);
   }
   const exec = input.execution;
   if (input.projectId && exec?.task && exec.sessionId && exec.requestId) {
-    await stopCanvasTaskForDeletion(input.projectId, input.nodeId);
+    await stopCanvasTaskForDeletion(input.projectId, input.nodeId, deps);
     return { ok: true };
   }
   const sessionId = exec?.sessionId ?? input.fallbackSessionId;
-  const cancelHost = typeof window !== 'undefined' ? window.__dshThoughtDagHost?.canvasExecution?.cancel : undefined;
-  if (sessionId && typeof cancelHost === 'function') {
-    const res = await cancelHost(sessionId);
+  if (sessionId && deps.host.supportsCancel?.() && deps.host.cancelSession) {
+    const res = await deps.host.cancelSession(sessionId);
     if (!res.ok) return { ok: false, error: res.error ?? '停止运行中任务失败' };
     return { ok: true };
   }

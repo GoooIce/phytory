@@ -79,11 +79,13 @@ export async function listPendingExcerpts(
   store: UseStore = pendingExcerptsStore,
   host?: MaterialsHost,
 ): Promise<PendingExcerptRecord[]> {
-  const allKeys = await keys<string>(store);
   const byId = new Map<string, PendingExcerptRecord>();
-  for (const key of allKeys) {
-    const item = await get<PendingExcerptRecord>(key, store);
-    if (item && item.projectId === projectId) byId.set(item.excerptId, item);
+  if (store !== pendingExcerptsStore || typeof globalThis.indexedDB !== 'undefined') {
+    const allKeys = await keys<string>(store);
+    for (const key of allKeys) {
+      const item = await get<PendingExcerptRecord>(key, store);
+      if (item && item.projectId === projectId) byId.set(item.excerptId, item);
+    }
   }
   if (host || (canUseHostStaging() && store === pendingExcerptsStore)) {
     const hostItems = await listStagingMaterials(projectId, host).catch(() => []);
@@ -111,7 +113,9 @@ export async function removePendingExcerpt(
   store: UseStore = pendingExcerptsStore,
   host?: MaterialsHost,
 ): Promise<void> {
-  await del(excerptId, store);
+  if (store !== pendingExcerptsStore || typeof globalThis.indexedDB !== 'undefined') {
+    await del(excerptId, store);
+  }
   if (host || (canUseHostStaging() && store === pendingExcerptsStore)) {
     void deleteStagingMaterial(excerptId, host).catch(() => {});
   }

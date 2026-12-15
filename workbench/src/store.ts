@@ -79,6 +79,7 @@ import {
   listPersistedProjects,
   loadProjectById,
   loadWorkbenchGraph,
+  readProjectCatalog,
   renameWorkbenchProject,
   saveWorkbenchGraph,
   setActiveProject,
@@ -246,6 +247,7 @@ export interface WorkbenchStorePersistenceAdapter {
   renameWorkbenchProject: typeof renameWorkbenchProject;
   setWorkbenchProjectArchived: typeof setWorkbenchProjectArchived;
   updateWorkbenchProjectTitleMeta: typeof updateWorkbenchProjectTitleMeta;
+  readProjectCatalog: typeof readProjectCatalog;
 }
 
 export interface WorkbenchStoreSharedCanvasAdapter {
@@ -884,6 +886,15 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
     renameWorkbenchProject,
     setWorkbenchProjectArchived,
     updateWorkbenchProjectTitleMeta,
+    readProjectCatalog: options.persistence?.readProjectCatalog
+      ?? (options.persistence?.listPersistedProjects
+        ? async () => ({
+            activeId: null,
+            activeName: null,
+            projects: await options.persistence!.listPersistedProjects!(),
+            lifecycleProjects: [],
+          })
+        : readProjectCatalog),
     ...options.persistence,
   };
   const sharedCanvas: WorkbenchStoreSharedCanvasAdapter = {
@@ -4562,6 +4573,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
 
   return {
     store,
+    persistence,
     coordinator,
     hydrate,
     retryProject,
@@ -4604,7 +4616,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
 
 export type WorkbenchStoreInstance = ReturnType<typeof createWorkbenchStore>;
 
-const defaultWorkbench = createWorkbenchStore();
+export const defaultWorkbench = createWorkbenchStore();
 export const useWorkbench = defaultWorkbench.store;
 export const defaultWorkspaceBindingCoordinator = defaultWorkbench.coordinator;
 

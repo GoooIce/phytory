@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
-import { updateCanvasProject, useWorkbench } from '../../store.ts';
+import { defaultWorkbench, type WorkbenchStoreInstance } from '../../store.ts';
 import { decodeCanvasExecution, type CanvasExecution, type ResearchQuestionReply } from '../canvas-execution-state.ts';
 import type { CanvasHostObserver, CanvasHostSnapshot } from '../host-bridge.ts';
+import type { StorageLike } from '../host-environment-port.ts';
 import { extractSessionQaRounds, type SessionQaRound } from '../session-qa-rounds.ts';
 import type { ParsedSession } from '../session-turns.ts';
 import type {
@@ -30,9 +31,9 @@ export function parseExecutionKey(key: string): [string, string] | null {
   return null;
 }
 
-function activeWorkbenchProjectId(): string {
+function activeWorkbenchProjectId(store: WorkbenchStoreInstance = defaultWorkbench): string {
   try {
-    return useWorkbench.getState().projectId ?? '';
+    return store.store.getState().projectId ?? '';
   } catch {
     return '';
   }
@@ -122,8 +123,9 @@ function receipt(execution: CanvasExecution): CanvasExecution {
 }
 
 /** In-flight delivery decodes as unknown; reading this index never resubmits. */
-export function listCanvasExecutions(): CanvasExecution[] {
-  const raw = globalThis.localStorage.getItem(JOURNAL_KEY);
+export function listCanvasExecutions(executionJournal?: StorageLike): CanvasExecution[] {
+  const storage = executionJournal ?? globalThis.localStorage;
+  const raw = storage.getItem(JOURNAL_KEY);
   if (raw === null) return [];
   const entries: unknown = JSON.parse(raw);
   if (!Array.isArray(entries)) throw new Error('本地执行回执索引无法读取');
@@ -135,9 +137,10 @@ export function listCanvasExecutions(): CanvasExecution[] {
 }
 
 /** Synchronous durable boundary: storage errors must stop prompt admission. */
-export function journalCanvasExecution(execution: CanvasExecution): void {
+export function journalCanvasExecution(execution: CanvasExecution, executionJournal?: StorageLike): void {
   if (decodeCanvasExecution(execution) === undefined) throw new Error('执行回执无效');
-  const entries = listCanvasExecutions();
+  const storage = executionJournal ?? globalThis.localStorage;
+  const entries = listCanvasExecutions(storage);
   const index = entries.findIndex(
     entry => entry.projectId === execution.projectId
       && entry.nodeId === execution.nodeId
@@ -145,14 +148,17 @@ export function journalCanvasExecution(execution: CanvasExecution): void {
   );
   if (index < 0) entries.push(receipt(execution));
   else entries[index] = receipt(execution);
-  globalThis.localStorage.setItem(JOURNAL_KEY, JSON.stringify(entries));
+  storage.setItem(JOURNAL_KEY, JSON.stringify(entries));
   for (const listener of journalListeners) {
     try { listener(); } catch { /* readers own their errors */ }
   }
 }
 
 /** The journal survives deletion of the original local project or request. */
-export async function persistCanvasExecution(execution: CanvasExecution): Promise<boolean> {
+export async function persistCanvasExecution(
+  execution: CanvasExecution,
+  options?: { store?: WorkbenchStoreInstance; executionJournal?: StorageLike },
+): Promise<boolean> {
   const owned = {
     ...receipt(execution),
     ...(execution.questionReply ? { questionReply: execution.questionReply } : {}),
@@ -163,8 +169,9 @@ export async function persistCanvasExecution(execution: CanvasExecution): Promis
     ...(execution.error === undefined ? {} : { error: execution.error }),
     ...(execution.endReason === undefined ? {} : { endReason: execution.endReason }),
   };
-  journalCanvasExecution(owned);
-  return updateCanvasProject(owned.projectId, graph => {
+  journalCanvasExecution(owned, options?.executionJournal);
+  const wb = options?.store ?? defaultWorkbench;
+  return wb.updateCanvasProject(owned.projectId, graph => {
     const anchor = graph.nodes.find(node => node.id === owned.nodeId);
     if (!anchor || anchor.data.archived) return null;
     if (owned.task) {
@@ -368,6 +375,7 @@ export function subscribeSessionCarryBlock(listener: () => void): () => void {
 export interface LiveQaEntry {
   state: LiveSessionQaState;
   observer?: CanvasHostObserver;
+  store?: WorkbenchStoreInstance;
   logText: string;
   parsedSession?: ParsedSession | null;
 }
@@ -402,13 +410,16 @@ export function updateLiveQaForNode(
     projectId?: string;
     sessionId?: string;
     observer?: CanvasHostObserver;
+    store?: WorkbenchStoreInstance;
     interaction?: CanvasHostSnapshot['interaction'];
     logText?: string;
     parsedSession?: ParsedSession | null;
     replies?: ResearchQuestionReply[];
   },
 ): SessionQaRound[] {
-  const pid = resolveWriteProjectId(patch.projectId);
+  const pid = patch.projectId
+    ?? patch.store?.store.getState().projectId
+    ?? resolveWriteProjectId(patch.projectId);
   const key = executionKey(pid, nodeId);
   const prev = liveQaByKey.get(key);
   const sessionId = patch.sessionId ?? prev?.state.sessionId ?? '';
@@ -425,6 +436,7 @@ export function updateLiveQaForNode(
   });
   liveQaByKey.set(key, {
     observer: patch.observer ?? prev?.observer,
+    store: patch.store ?? prev?.store,
     logText,
     parsedSession,
     state: { sessionId, interaction, rounds, replies },

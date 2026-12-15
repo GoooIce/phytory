@@ -29,6 +29,7 @@ import { clearHostRouteDrift, reportHostRouteDrift } from './dsh-host-drift.ts';
 import { toCanvasModelId, toSettingsModelId } from './dsh-model-id.ts';
 import { localizePresetOption } from './execution-channel.ts';
 import {
+  datasetVersion,
   defaultMaterialsHost,
   hostJson,
   listModels,
@@ -48,6 +49,7 @@ import {
   type HostModelCatalog,
   type HostSession,
   type IncrementalSessionEventsResult,
+  type ResearchTaskStatus,
 } from './host-bridge.ts';
 import {
   createSessionLogDecoder,
@@ -184,6 +186,9 @@ export interface HostTurnRuntimePort {
     id: string,
     body: { outcome?: string; answers?: unknown[] },
   ): Promise<void>;
+  fetchDatasetVersion?(): Promise<string | null>;
+  readResearchTaskStatus?(taskId: string, sessionId: string): Promise<ResearchTaskStatus>;
+  cancelResearchTask?(taskId: string, body: { sessionId: string; requestId: string }): Promise<ResearchTaskStatus>;
 }
 
 // ---------------------------------------------------------------------------
@@ -656,6 +661,28 @@ export function createProductionHostTurnPort(): HostTurnRuntimePort {
     answerApprovalFallback(id, body) {
       return answerApprovalViaHttp(id, body);
     },
+
+    fetchDatasetVersion() {
+      return datasetVersion();
+    },
+
+    readResearchTaskStatus(taskId, sessionId) {
+      return hostJson<ResearchTaskStatus>(
+        `/research-tasks/${encodeURIComponent(taskId)}?sessionId=${encodeURIComponent(sessionId)}`,
+        { signal: AbortSignal.timeout(12_000) },
+      );
+    },
+
+    cancelResearchTask(taskId, body) {
+      return hostJson<ResearchTaskStatus>(
+        `/research-tasks/${encodeURIComponent(taskId)}/cancel`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+      );
+    },
   };
 }
 
@@ -754,10 +781,19 @@ export interface InMemoryHostTurnPortSeed {
     workspaceId?: string;
     agentPreset?: string;
   }) => Promise<HostSkillsFetchResult> | HostSkillsFetchResult);
+  datasetVersion?: string | null;
+  onFetchDatasetVersion?: () => Promise<string | null>;
+  researchTaskStatuses?: Record<string, ResearchTaskStatus>;
+  onReadResearchTaskStatus?: (taskId: string, sessionId: string) => Promise<ResearchTaskStatus>;
+  resolveRpcId?: (sessionId: string) => string;
+  onReadSessionEventsSince?: (sessionId: string, sinceSeq: number) => Promise<IncrementalSessionEventsResult>;
   onCreateSession?: (input: Parameters<HostTurnRuntimePort['createSession']>[0]) => Promise<string>;
   onSelectSessionPreset?: (sessionId: string, agentPreset: string) => Promise<{ ok: boolean; preset?: string; error?: string }>;
   onForkSession?: (input: { sessionId: string; atSeq?: number }) => Promise<string>;
+  onForkSessionFallback?: (sessionId: string, afterTurn?: number | null) => Promise<string>;
   onRenameSession?: (sessionId: string, title: string) => Promise<void>;
+  onOpenNativeSession?: (sessionId: string) => boolean;
+  onObserveSession?: (sessionId: string) => Promise<void> | void;
   onSubmitPrompt?: (input: {
     sessionId: string;
     prompt: string;
@@ -777,6 +813,11 @@ export interface InMemoryHostTurnPortSeed {
     callId: string;
     answers: Array<{ id: string; selected: string[]; custom?: string }>;
   }) => Promise<void>;
+  onCancelQuestion?: (input: {
+    sessionId: string;
+    key: string;
+    callId: string;
+  }) => Promise<void>;
   onAnswerApprovalFallback?: (id: string, body: { outcome?: string; answers?: unknown[] }) => Promise<void>;
   onMountDynamicDomainSkills?: (request: DynamicSkillMountRequest) => Promise<DynamicSkillMountResult>;
   onStreamTurnFallback?: (options: HostStreamTurnRequest) => Promise<AgentRunResult>;
@@ -784,13 +825,22 @@ export interface InMemoryHostTurnPortSeed {
 
 export interface InMemoryHostTurnPort extends HostTurnRuntimePort {
   readonly createCalls: Array<Parameters<HostTurnRuntimePort['createSession']>[0]>;
+  readonly selectPresetCalls: Array<{ sessionId: string; agentPreset: string }>;
+  readonly forkCalls: Array<{ sessionId: string; atSeq?: number }>;
+  readonly forkFallbackCalls: Array<{ sessionId: string; afterTurn?: number | null }>;
   readonly renameCalls: Array<{ sessionId: string; title: string }>;
+  readonly observeCalls: string[];
   readonly cancelCalls: string[];
   readonly logReads: string[];
+  readonly eventsSinceCalls: Array<{ sessionId: string; sinceSeq: number }>;
+  readonly mountSkillCalls: DynamicSkillMountRequest[];
+  readonly skillCatalogCalls: Array<{ sessionId?: string; workspaceId?: string; agentPreset?: string }>;
+  readonly streamFallbackCalls: HostStreamTurnRequest[];
   readonly submittedPrompts: Array<{
     sessionId: string;
     prompt: string;
     requestId: string;
+    attachments?: readonly unknown[];
     options?: { agentPreset?: string; model?: string; reasoningEffort?: string; skipPresetCheck?: boolean };
   }>;
   readonly approvalCalls: Array<{
@@ -813,14 +863,15 @@ export interface InMemoryHostTurnPort extends HostTurnRuntimePort {
   ): void;
   setSessionMeta(sessionId: string, meta: HostSession | null): void;
   getSessionMeta(sessionId: string): HostSession | null;
+  setResearchTaskStatus(taskId: string, status: ResearchTaskStatus): void;
   emitSnapshot(sessionId: string, snapshot: CanvasHostSnapshot): void;
   hasActiveObserver(sessionId: string): boolean;
 }
 
 /**
  * First-class in-memory `HostTurnRuntimePort` adapter paired with `createProductionHostTurnPort()`.
- * Drives headless session turns, incremental polling, approvals, cancellation, and host metadata
- * without touching `window` or HTTP endpoints (Q11=A).
+ * Drives headless session turns, incremental polling, approvals, cancellation, research task
+ * status, dataset version checks, and host metadata without touching `window` or HTTP endpoints (Q11=A).
  */
 export function createInMemoryHostTurnPort(
   seed: InMemoryHostTurnPortSeed = {},
@@ -832,20 +883,37 @@ export function createInMemoryHostTurnPort(
   );
   const sessionHeaders = new Map<string, Record<string, unknown>>(Object.entries(seed.sessionHeaders ?? {}));
   const sessionMeta = new Map<string, HostSession>(Object.entries(seed.sessionMeta ?? {}));
+  const taskStatuses = new Map<string, ResearchTaskStatus>(Object.entries(seed.researchTaskStatuses ?? {}));
   const listenersBySession = new Map<string, Set<(snapshot: CanvasHostSnapshot) => void>>();
 
   const createCalls: InMemoryHostTurnPort['createCalls'] = [];
+  const selectPresetCalls: InMemoryHostTurnPort['selectPresetCalls'] = [];
+  const forkCalls: InMemoryHostTurnPort['forkCalls'] = [];
+  const forkFallbackCalls: InMemoryHostTurnPort['forkFallbackCalls'] = [];
   const renameCalls: InMemoryHostTurnPort['renameCalls'] = [];
+  const observeCalls: string[] = [];
   const cancelCalls: string[] = [];
   const logReads: string[] = [];
+  const eventsSinceCalls: InMemoryHostTurnPort['eventsSinceCalls'] = [];
+  const mountSkillCalls: DynamicSkillMountRequest[] = [];
+  const skillCatalogCalls: InMemoryHostTurnPort['skillCatalogCalls'] = [];
+  const streamFallbackCalls: HostStreamTurnRequest[] = [];
   const submittedPrompts: InMemoryHostTurnPort['submittedPrompts'] = [];
   const approvalCalls: InMemoryHostTurnPort['approvalCalls'] = [];
 
   return {
     createCalls,
+    selectPresetCalls,
+    forkCalls,
+    forkFallbackCalls,
     renameCalls,
+    observeCalls,
     cancelCalls,
     logReads,
+    eventsSinceCalls,
+    mountSkillCalls,
+    skillCatalogCalls,
+    streamFallbackCalls,
     submittedPrompts,
     approvalCalls,
 
@@ -892,6 +960,10 @@ export function createInMemoryHostTurnPort(
       return sessionMeta.get(sessionId) ?? null;
     },
 
+    setResearchTaskStatus(taskId, status) {
+      taskStatuses.set(taskId, status);
+    },
+
     emitSnapshot(sessionId, snapshot) {
       const listeners = listenersBySession.get(sessionId);
       if (!listeners) return;
@@ -924,14 +996,23 @@ export function createInMemoryHostTurnPort(
     },
 
     async selectSessionPreset(sessionId, agentPreset) {
+      selectPresetCalls.push({ sessionId, agentPreset });
       if (seed.onSelectSessionPreset) return seed.onSelectSessionPreset(sessionId, agentPreset);
       return { ok: true, preset: agentPreset };
     },
 
     async forkSession(input) {
+      forkCalls.push(input);
       if (seed.onForkSession) return seed.onForkSession(input);
       seqCounter += 1;
       return `mem-fork-${seqCounter}`;
+    },
+
+    async forkSessionFallback(sessionId, afterTurn) {
+      forkFallbackCalls.push({ sessionId, ...(afterTurn !== undefined ? { afterTurn } : {}) });
+      if (seed.onForkSessionFallback) return seed.onForkSessionFallback(sessionId, afterTurn);
+      seqCounter += 1;
+      return `mem-http-fork-${seqCounter}`;
     },
 
     async renameSession(sessionId, title) {
@@ -958,11 +1039,15 @@ export function createInMemoryHostTurnPort(
       return sessionMeta.get(sessionId) ?? null;
     },
 
-    openNativeSession() {
-      return true;
+    openNativeSession(sessionId) {
+      return seed.onOpenNativeSession ? seed.onOpenNativeSession(sessionId) : true;
     },
 
     async observeSession(sessionId, listener) {
+      observeCalls.push(sessionId);
+      if (seed.onObserveSession) {
+        await seed.onObserveSession(sessionId);
+      }
       let set = listenersBySession.get(sessionId);
       if (!set) {
         set = new Set();
@@ -978,13 +1063,14 @@ export function createInMemoryHostTurnPort(
           if (seed.onCancelSession) return seed.onCancelSession(sessionId);
           return { ok: true };
         },
-        async submit(text, beforePrompt, _task, _materials, options) {
-          const requestId = `mem-rpc-${++seqCounter}`;
+        async submit(text, beforePrompt, _task, materials, options) {
+          const requestId = seed.resolveRpcId ? seed.resolveRpcId(sessionId) : `mem-rpc-${++seqCounter}`;
           await beforePrompt(requestId);
           submittedPrompts.push({
             sessionId,
             prompt: text,
             requestId,
+            ...(materials !== undefined ? { attachments: materials } : {}),
             ...(options ? { options } : {}),
           });
           if (seed.onSubmitPrompt) {
@@ -1004,6 +1090,11 @@ export function createInMemoryHostTurnPort(
             await seed.onAnswerQuestion({ sessionId, key, callId, answers });
           }
         },
+        async cancelQuestion(key, callId) {
+          if (seed.onCancelQuestion) {
+            await seed.onCancelQuestion({ sessionId, key, callId });
+          }
+        },
       };
     },
 
@@ -1014,6 +1105,10 @@ export function createInMemoryHostTurnPort(
     },
 
     async readSessionEventsSince(sessionId, sinceSeq) {
+      eventsSinceCalls.push({ sessionId, sinceSeq });
+      if (seed.onReadSessionEventsSince) {
+        return seed.onReadSessionEventsSince(sessionId, sinceSeq);
+      }
       if (!sessionEvents.has(sessionId)) {
         return {
           ok: false,
@@ -1031,7 +1126,7 @@ export function createInMemoryHostTurnPort(
         (max, ev) => (typeof ev.seq === 'number' && ev.seq > max ? ev.seq : max),
         sinceSeq,
       );
-      const header = sessionHeaders.get(sessionId);
+      const header = sinceSeq === 0 ? sessionHeaders.get(sessionId) : undefined;
       return {
         ok: true,
         status: 200,
@@ -1071,12 +1166,27 @@ export function createInMemoryHostTurnPort(
     },
 
     async mountDynamicDomainSkills(request) {
+      mountSkillCalls.push(request);
       if (seed.onMountDynamicDomainSkills) return seed.onMountDynamicDomainSkills(request);
+      const preset = request.agentPreset.trim() || 'standard';
+      const hasExplicitSlash = /^\/[a-z0-9][a-z0-9_-]*/i.test(request.prompt.trim());
+      if (seed.available === false) {
+        return {
+          ok: true,
+          phase: 'fail_open',
+          routeKind: hasExplicitSlash ? 'explicit_slash' : 'two_stage',
+          agentPreset: preset,
+          mountedSkills: [],
+          decisionDurationMs: 0,
+          reasonCode: 'host_unavailable',
+          driver: 'fallback',
+        };
+      }
       return {
         ok: true,
         phase: 'none',
-        routeKind: 'two_stage',
-        agentPreset: request.agentPreset,
+        routeKind: hasExplicitSlash ? 'explicit_slash' : 'two_stage',
+        agentPreset: preset,
         mountedSkills: [],
         decisionDurationMs: 1,
         reasonCode: 'no_match',
@@ -1085,13 +1195,14 @@ export function createInMemoryHostTurnPort(
     },
 
     async listSkills(input) {
+      skillCatalogCalls.push({ ...(input ?? {}) });
       if (typeof seed.skills === 'function') return seed.skills(input);
       if (seed.skills) return seed.skills;
-      return { skills: [], workspaceSignals: [], status: 'ok' };
+      return { skills: [], workspaceSignals: [], status: 'ok', cacheable: true };
     },
 
     async listPresets() {
-      return seed.presets ?? [];
+      return seed.presets ? [...seed.presets] : [];
     },
 
     async getModelCatalog() {
@@ -1099,6 +1210,7 @@ export function createInMemoryHostTurnPort(
     },
 
     async streamTurnFallback(options) {
+      streamFallbackCalls.push(options);
       if (seed.onStreamTurnFallback) return seed.onStreamTurnFallback(options);
       throw new Error('In-memory host turn port has no streamTurnFallback handler configured');
     },
@@ -1108,6 +1220,27 @@ export function createInMemoryHostTurnPort(
       if (seed.onAnswerApprovalFallback) {
         await seed.onAnswerApprovalFallback(id, body);
       }
+    },
+
+    async fetchDatasetVersion() {
+      if (seed.onFetchDatasetVersion) return seed.onFetchDatasetVersion();
+      return seed.datasetVersion ?? null;
+    },
+
+    async readResearchTaskStatus(taskId, sessionId) {
+      if (seed.onReadResearchTaskStatus) return seed.onReadResearchTaskStatus(taskId, sessionId);
+      return taskStatuses.get(taskId) ?? { taskId, sessionId, status: 'unknown' };
+    },
+
+    async cancelResearchTask(taskId, body) {
+      const next: ResearchTaskStatus = {
+        taskId,
+        sessionId: body.sessionId,
+        requestId: body.requestId,
+        status: 'cancelled',
+      };
+      taskStatuses.set(taskId, next);
+      return next;
     },
   };
 }

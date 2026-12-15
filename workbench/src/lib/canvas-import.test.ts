@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { useWorkbench } from '../store.ts';
 import { prepareCanvasDraft } from './canvas-drafts.ts';
 import { dispatchCanvasRequest, refreshCanvasExecution } from './canvas-turn/index.ts';
 import { decodeGraph, encodeGraph, type WorkbenchGraph } from './model.ts';
 import { parseSessionJsonl } from './session-turns.ts';
-import { createInMemoryTurnLifecycleEnv } from './thought-turn-test-adapters.ts';
+import { createTestCanvasTurnEnv } from './test-adapters.ts';
 
-const initial = useWorkbench.getState();
 const startedAt = '2026-11-01T00:00:00Z';
 
 function buildSessionLog(sessionId: string, requestId: string, userMessageId: string, failed: boolean): string {
@@ -58,7 +56,7 @@ for (const failed of [false, true]) for (const order of ['import-first', 'observ
     const decoded = decodeGraph({ nodes: [{ id: 'request', data: { question: draft.question, questionDraft: draft } }], edges: [] })!;
     const baseGraph: WorkbenchGraph = { source: 'project', projectId, nodes: decoded.nodes, edges: [] };
 
-    const env = createInMemoryTurnLifecycleEnv({
+    const env = createTestCanvasTurnEnv({
       host: {
         onCreateSession: async () => sessionId,
         resolveRpcId: () => requestId,
@@ -67,23 +65,19 @@ for (const failed of [false, true]) for (const order of ['import-first', 'observ
       graph: { projectId, nodes: baseGraph.nodes, edges: baseGraph.edges },
     });
 
-    await dispatchCanvasRequest('request', draft.contextText, draft, undefined, { ports: env.ports });
+    await dispatchCanvasRequest('request', draft.contextText, draft, undefined, { ...env.deps });
     if (order === 'observer-first') {
       await refreshCanvasExecution(projectId, 'request');
-      const projected = env.graph.getProjectGraph(projectId)!;
-      useWorkbench.setState({ ...initial, ...projected, ready: true });
-      useWorkbench.getState().importSessionTurns(sessionId, [parsedTurn]);
+      env.store.store.getState().importSessionTurns(sessionId, [parsedTurn]);
       env.graph.setProjectGraph(projectId, {
         source: 'project',
         projectId,
-        nodes: useWorkbench.getState().nodes,
-        edges: useWorkbench.getState().edges,
+        nodes: env.store.store.getState().nodes,
+        edges: env.store.store.getState().edges,
       });
     } else {
-      const current = env.graph.getProjectGraph(projectId)!;
-      useWorkbench.setState({ ...initial, ...current, ready: true });
-      useWorkbench.getState().importSessionTurns(sessionId, [parsedTurn]);
-      const imported = useWorkbench.getState();
+      env.store.store.getState().importSessionTurns(sessionId, [parsedTurn]);
+      const imported = env.store.store.getState();
       const saved = encodeGraph(imported, decodeGraph({ nodes: [], edges: [] })!);
       const restored = decodeGraph(saved)!;
       env.graph.setProjectGraph(projectId, {
@@ -106,19 +100,19 @@ for (const failed of [false, true]) for (const order of ['import-first', 'observ
 
     const saved = encodeGraph(attached, decodeGraph({ nodes: [], edges: [] })!);
     const restored = decodeGraph(saved)!;
-    useWorkbench.setState({ ...initial, ...baseGraph, nodes: restored.nodes, edges: restored.edges, ready: true });
-    useWorkbench.getState().importSessionTurns(sessionId, [{ ...parsedTurn, index: 7 }]);
-    assert.equal(useWorkbench.getState().nodes.length, 2);
-    assert.equal(useWorkbench.getState().nodes.find(node => node.id === id)!.data.record, null);
+    env.graph.setProjectGraph(projectId, { ...baseGraph, nodes: restored.nodes, edges: restored.edges });
+    env.store.store.getState().importSessionTurns(sessionId, [{ ...parsedTurn, index: 7 }]);
+    assert.equal(env.store.store.getState().nodes.length, 2);
+    assert.equal(env.store.store.getState().nodes.find(node => node.id === id)!.data.record, null);
     // Same index and question but another admission must never overwrite the answer.
-    useWorkbench.getState().importSessionTurns(sessionId, [{
+    env.store.store.getState().importSessionTurns(sessionId, [{
       ...parsedTurn,
       requestId: 'rpc-other',
       userMessageId: 'u-other',
       itemIds: ['u-other'],
       response: 'Different answer',
     }]);
-    assert.equal(useWorkbench.getState().nodes.length, 3);
-    assert.equal(useWorkbench.getState().nodes.find(node => node.id === id)!.data.response, 'Raw response');
+    assert.equal(env.store.store.getState().nodes.length, 3);
+    assert.equal(env.store.store.getState().nodes.find(node => node.id === id)!.data.response, 'Raw response');
   });
 }

@@ -1,10 +1,9 @@
-import { canWriteGraph, isRecordPresentationActive } from '../canvas-graph-transaction.ts';
+import type { WorkbenchStoreInstance } from '../../store.ts';
+import { canWriteGraph, type GraphWriteLockState } from '../canvas-graph-transaction.ts';
 import type { CanvasViewReceipt } from '../canvas-composed-view.ts';
 import type {
   BranchDispatchMode,
-  CanvasDraftCommand,
   CanvasQuestionDraft,
-  DraftTransitionResult,
 } from '../canvas-drafts.ts';
 import type {
   CanvasExecution,
@@ -12,22 +11,24 @@ import type {
   ResearchQuestionAnswer,
   ResearchQuestionReply,
 } from '../canvas-execution-state.ts';
-import type { CanvasPredictionReceipt, ExecutionObservation, ResearchInvestigationProjection, ResearchSubmissionAttachment, ResearchSubmissionSnapshot } from '../structured-research/index.ts';
 import type {
-  CanvasHostObserver,
-  CanvasHostSnapshot,
-  ResearchTaskStatus,
-} from '../host-bridge.ts';
+  CanvasPredictionReceipt,
+  ExecutionObservation,
+  ResearchInvestigationProjection,
+  ResearchSubmissionAttachment,
+  ResearchSubmissionSnapshot,
+} from '../structured-research/index.ts';
+import type { CanvasHostSnapshot } from '../host-bridge.ts';
+import type { StorageLike } from '../host-environment-port.ts';
 import type { HostTurnRuntimePort } from '../host-turn-runtime.ts';
 import type { MaterialsHost } from '../materials/host.ts';
 import type { ReferenceSourceGateReport } from '../materials/reference-submission-gate.ts';
-import type { WorkbenchEdge, WorkbenchGraph, WorkbenchNode } from '../model.ts';
+import type { WorkbenchEdge, WorkbenchNode } from '../model.ts';
 import type { DeliveryResult } from '../request-handoff.ts';
 import type { ParsedSession, SessionTurn } from '../session-turns.ts';
 import type { SessionQaRound } from '../session-qa-rounds.ts';
 import type { AgentRoleChoice } from '../settings.ts';
 import type { DispatchableTurnStrategy, TurnProvenanceSnapshot } from '../turn-provenance.ts';
-import type { WorkspaceConvention } from '../workspace-conventions.ts';
 
 export type {
   ResearchQuestion,
@@ -95,24 +96,15 @@ export type TurnSessionStrategy =
       canFallbackToOutputCitation: true;
     };
 
-export interface TurnExecutionHostPort extends HostTurnRuntimePort {
-  fetchDatasetVersion?(): Promise<string | null>;
-  readResearchTaskStatus?(taskId: string, sessionId: string): Promise<ResearchTaskStatus>;
-  cancelResearchTask?(taskId: string, body: { sessionId: string; requestId: string }): Promise<ResearchTaskStatus>;
-}
-
-export interface TurnGraphContextSnapshot {
+export interface TurnGraphContextSnapshot extends Omit<GraphWriteLockState, 'presentation'> {
   ready: boolean;
   source: 'project' | 'corpus' | 'share' | null;
   projectId: string | null;
   projectName: string | null;
   readOnly: boolean;
   recordPresentation?: boolean;
-  /** @deprecated Use `recordPresentation` (Q17=A). */
-  presentation?: boolean;
   switchingProject: boolean;
   projectRecovery: 'missing' | 'unreadable' | null;
-  tutorialActive?: boolean;
   nodes: WorkbenchNode[];
   edges: WorkbenchEdge[];
   phytoryWorkspaceId: string | null;
@@ -122,51 +114,50 @@ export interface TurnGraphContextSnapshot {
   agentRole: AgentRoleChoice | null;
 }
 
-export interface TurnGraphPersistencePort {
-  getActiveContext(): TurnGraphContextSnapshot;
-  readProjectCatalog(options?: { strict?: boolean }): Promise<{ projects: Array<{ id: string; name?: string }> }>;
-  loadProjectGraph(projectId: string, projectName?: string): Promise<{ graph: WorkbenchGraph; error: string | null }>;
-  updateProjectGraph(
-    projectId: string,
-    transform: (graph: WorkbenchGraph) => WorkbenchGraph | null,
-  ): Promise<boolean>;
-  patchNodeDataLive(
-    projectId: string,
-    nodeId: string,
-    patch: Partial<WorkbenchNode['data']>,
-  ): boolean;
-  persistActiveCanvas(): Promise<void>;
-  flushPendingExcerpts(
-    projectId: string,
-    workspaceId: string,
-    nodes: WorkbenchNode[],
-    host: MaterialsHost,
-  ): Promise<Map<string, string>>;
-  flushPendingImportedCopies(
-    projectId: string,
-    workspaceId: string,
-    nodes: WorkbenchNode[],
-    host: MaterialsHost,
-  ): Promise<{ flushed: Map<string, string>; patches: Map<string, Partial<WorkbenchNode['data']>> }>;
-  readWorkspaceConvention(workspaceId: string): Promise<WorkspaceConvention | null>;
-  listExecutionJournal(): CanvasExecution[];
-  persistExecution(execution: CanvasExecution): Promise<boolean>;
-  recordCanvasSession(execution: CanvasExecution): CanvasExecution;
-  applyDraftCommand(
-    command: CanvasDraftCommand,
-    options?: { recordHistory?: boolean; focusDraftInput?: boolean; selectDraft?: boolean; now?: string },
-  ): DraftTransitionResult;
-  createRequestNode(
-    question: string,
-    options?: { fromNodeId?: string | null; replayOf?: string | null; hypothesisId?: string | null },
-  ): string;
-  focusNode(nodeId: string, options?: { draftInput?: boolean }): void;
+/**
+ * Injectable runtime dependencies for canvas turn orchestration.
+ * Defaults to `(defaultWorkbench, getDefaultHostTurnPort(), defaultMaterialsHost)`.
+ */
+export interface CanvasTurnDeps {
+  store: WorkbenchStoreInstance;
+  host: HostTurnRuntimePort;
+  materials: MaterialsHost;
+  executionJournal?: StorageLike;
 }
 
-export interface TurnLifecyclePorts {
-  host: TurnExecutionHostPort;
-  materials: MaterialsHost;
-  graph: TurnGraphPersistencePort;
+/**
+ * Single canonical per-turn dispatch contract flowing unchanged across immediate
+ * sends, structured draft gate sends, and queued/branch follow-ups (`requestBranchSend`)
+ * on both `dsh` and `structured` tracks.
+ */
+export interface TurnDispatchOptions {
+  preset?: string;
+  model?: string;
+  reasoningEffort?: string;
+  workspaceSignals?: readonly string[];
+  resumeSessionId?: string;
+  preserveQuestion?: boolean;
+  cwd?: string;
+  sourceNodeIds?: readonly string[];
+}
+
+export type TurnExecutionOptions = TurnDispatchOptions & Partial<CanvasTurnDeps>;
+
+export function extractTurnDispatchOptions(options?: TurnDispatchOptions): TurnDispatchOptions {
+  if (!options) return {};
+  const normalizedSignals = Array.isArray(options.workspaceSignals)
+    ? options.workspaceSignals.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : undefined;
+  return {
+    ...(options.preset !== undefined ? { preset: options.preset } : {}),
+    ...(options.model !== undefined ? { model: options.model } : {}),
+    ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
+    ...(normalizedSignals && normalizedSignals.length > 0 ? { workspaceSignals: normalizedSignals } : {}),
+    ...(options.resumeSessionId !== undefined ? { resumeSessionId: options.resumeSessionId } : {}),
+    ...(options.preserveQuestion !== undefined ? { preserveQuestion: options.preserveQuestion } : {}),
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.sourceNodeIds !== undefined ? { sourceNodeIds: [...options.sourceNodeIds] } : {}),
+  };
 }
 
 export interface CanvasApprovalDecision {
@@ -274,7 +265,7 @@ export interface InternalPrepareThoughtTurnInput {
   projectId: string;
   nodeId: string;
   rawQuestion: string;
-  sourceNodeIds: string[];
+  sourceNodeIds: readonly string[];
   nodes?: WorkbenchNode[];
   edges?: WorkbenchEdge[];
   otherProject?: boolean;
@@ -290,33 +281,8 @@ export interface InternalPrepareThoughtTurnInput {
   initialMaterialSnapshot?: WorkbenchNode[];
 }
 
-export interface SendDshTurnOptions {
-  preset?: string;
-  model?: string;
-  reasoningEffort?: string;
-  workspaceSignals?: readonly string[];
-  resumeSessionId?: string;
-  preserveQuestion?: boolean;
-  cwd?: string;
-  materialsHost?: MaterialsHost;
-  ports?: TurnLifecyclePorts;
-  sourceNodeIds?: string[];
-}
-
-export interface DispatchCanvasRequestOptions {
-  ports?: TurnLifecyclePorts;
-  materialsHost?: MaterialsHost;
-  workspaceSignals?: readonly string[];
-}
-
-export interface RequestBranchSendOptions {
+export interface RequestBranchSendOptions extends TurnExecutionOptions {
   dispatchMode?: BranchDispatchMode;
-  preset?: string;
-  model?: string;
-  reasoningEffort?: string;
-  workspaceSignals?: readonly string[];
-  materialsHost?: MaterialsHost;
-  ports?: TurnLifecyclePorts;
 }
 
 export interface QueueSourceEvaluation {
@@ -325,15 +291,9 @@ export interface QueueSourceEvaluation {
   deletedSourceIds: string[];
 }
 
-export interface SubmitInlineCanvasDraftOptions {
+export interface SubmitInlineCanvasDraftOptions extends TurnExecutionOptions {
   text?: string;
-  preset?: string;
-  model?: string;
-  reasoningEffort?: string;
-  workspaceSignals?: readonly string[];
   fetchVersion?: () => Promise<string | null>;
-  host?: MaterialsHost;
-  ports?: TurnLifecyclePorts;
 }
 
 export type SubmitInlineCanvasDraftResult =
@@ -352,24 +312,18 @@ export interface DraftSubmitExecutionResult {
   submitResult?: SubmitInlineCanvasDraftResult;
 }
 
-export interface ExecuteDraftSubmitWithGatesInput {
+export interface ExecuteDraftSubmitWithGatesInput extends TurnExecutionOptions {
   nodeId: string;
   text: string;
-  preset?: string;
-  model?: string;
-  reasoningEffort?: string;
-  workspaceSignals?: readonly string[];
   effectiveWorkspaceId?: string;
   referenceGate?: ReferenceSourceGateReport;
   forceOutputCitation?: boolean;
   fetchVersion?: () => Promise<string | null>;
-  host?: MaterialsHost;
-  ports?: TurnLifecyclePorts;
 }
 
 export type ComposerCommitMode = 'save-only' | 'save-and-execute';
 
-export interface CommitComposerDraftOptions {
+export interface CommitComposerDraftOptions extends TurnExecutionOptions {
   candidate: CanvasQuestionDraft;
   mode: ComposerCommitMode;
   position?: { x: number; y: number };
@@ -377,7 +331,6 @@ export interface CommitComposerDraftOptions {
   expectedText?: string;
   fetchVersion?: () => Promise<string | null>;
   onSaved?: (draft: CanvasQuestionDraft) => void;
-  ports?: TurnLifecyclePorts;
 }
 
 export interface CommitComposerDraftResult {
@@ -394,7 +347,7 @@ export interface InlineRetryResult {
   message: string;
 }
 
-export interface StopCanvasTurnForDeletionInput {
+export interface StopCanvasTurnForDeletionInput extends Partial<Pick<CanvasTurnDeps, 'store' | 'host'>> {
   projectId: string | null;
   nodeId: string;
   track: 'dsh' | 'structured';
@@ -430,21 +383,8 @@ export interface FinalizeStructuredTurnInput {
   placeNodes: (nodes: WorkbenchNode[], edges: WorkbenchEdge[], additions: string[]) => WorkbenchNode[];
 }
 
-export interface LiveQuestionTarget {
-  projectId: string;
-  nodeId: string;
-  sessionId: string;
-  key: string;
-  callId: string;
-  observer: CanvasHostObserver;
-  existingReplies?: readonly ResearchQuestionReply[];
-  parsedSession?: ParsedSession | null;
-  logText?: string;
-  activeInteraction?: CanvasHostSnapshot['interaction'] | null;
-}
-
 export function isTurnContextWritable(
-  ctx: TurnGraphContextSnapshot,
+  ctx: GraphWriteLockState,
   options: { targetProjectId?: string; allowOffscreenProject?: boolean; requireProjectId?: boolean } = {},
 ): boolean {
   if (!ctx.ready) return false;
@@ -454,26 +394,21 @@ export function isTurnContextWritable(
   if (isTargetActive) {
     if (ctx.source !== 'project') return false;
     return canWriteGraph(
-      {
-        ready: ctx.ready,
-        source: ctx.source,
-        projectId: ctx.projectId,
-        readOnly: ctx.readOnly,
-        recordPresentation: isRecordPresentationActive(ctx),
-        switchingProject: ctx.switchingProject,
-        projectRecovery: ctx.projectRecovery,
-        tutorialActive: Boolean(ctx.tutorialActive),
-      },
+      ctx,
       'graph-edit',
       { requireReady: true, requireProject: requireProjectId },
     ).ok;
   }
   if (!options.allowOffscreenProject || ctx.source === 'share') return false;
-  return !ctx.readOnly && !ctx.switchingProject && ctx.projectRecovery === null;
+  return canWriteGraph(
+    { ...ctx, recordPresentation: false },
+    'graph-edit',
+    { requireReady: false, requireProject: false },
+  ).ok;
 }
 
 export function isTurnTargetWritable(
-  ctx: TurnGraphContextSnapshot,
+  ctx: GraphWriteLockState & { nodes: readonly WorkbenchNode[] },
   projectId: string,
   nodeId: string,
   options: { allowOffscreenProject?: boolean; allowArchived?: boolean } = {},

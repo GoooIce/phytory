@@ -979,7 +979,7 @@ test('Slice 3: submitInlineCanvasDraft blocks unbound local-preview and live-pro
     await assert.rejects(
       submitInlineCanvasDraft(missingDraftId, {
         text: '请总结 moved.md',
-        host: missingHost,
+        materials: missingHost,
       }),
       (err: unknown) => {
         assert.ok(err instanceof ReferenceSourceGateError);
