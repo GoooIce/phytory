@@ -12,12 +12,21 @@ import {
   buildPromotionDraftFromNode,
   computeLineDiff,
   createProvenanceEdge,
+  createWorkItemCanvasWritebackController,
   defaultCloseStateForWorkItem,
   evaluateWorkItemFrameDrop,
   planDependencyEdgeAdd,
   planDependencyEdgeRemove,
   planWorkItemDeleteBoundary,
+  type WorkItemWritebackCoordinatorPort,
+  type WorkItemWritebackStoreSlice,
 } from './phytory-writeback.ts';
+import {
+  createProjectionRefreshAuthority,
+  executeGraphTransaction,
+} from './canvas-graph-transaction.ts';
+import { emptyHistory } from './history.ts';
+import { HostApiError } from './host-json-transport.ts';
 
 function makeThoughtNode(id: string, x: number, y: number, question = '自由探索思考', response = '探索正文内容'): WorkbenchNode {
   return {
@@ -366,4 +375,251 @@ test('explicit promotion builds non-destructive draft and provenance edge, and l
     { kind: 'added', text: '画布本地行' },
     { kind: 'same', text: '结尾行' },
   ]);
+});
+
+test('createWorkItemCanvasWritebackController runs standalone over transactGraph + coordinator without global useWorkbench', async () => {
+  const snapshot = makeSnapshot();
+  const initialMerged = mergeWorkItemProjection([makeThoughtNode('t-idea', 40, 40, '探索假设', '验证细节')], [], snapshot);
+  const projectionAuthority = createProjectionRefreshAuthority();
+  const notifications: Array<{ kind: string; text: string }> = [];
+  const focused: string[] = [];
+  const persistedHidden: Array<{ projectId: string | null; ids: string[] }> = [];
+  const adoptedSnapshots: PhytoryWorkspaceSnapshot[] = [];
+  const clearedConflicts: string[] = [];
+  const updateCalls: Array<{ wsId: string; id: string; patch: unknown }> = [];
+
+  let state!: WorkItemWritebackStoreSlice;
+  state = {
+    ready: true,
+    source: 'project',
+    projectId: 'proj-standalone',
+    readOnly: false,
+    projectRecovery: null,
+    switchingProject: false,
+    recordPresentation: false,
+    phytoryWorkspaceId: 'ws-standalone',
+    bindingEpoch: 1,
+    phytorySnapshot: snapshot,
+    hiddenWorkItemIds: [],
+    workItemConflicts: {},
+    nodes: initialMerged.nodes,
+    edges: initialMerged.edges,
+    selectedIds: [],
+    selectedId: null,
+    selectedEdgeId: null,
+    history: emptyHistory(),
+    dirty: false,
+    revision: 0,
+    fitRequest: 0,
+    menu: null,
+    sourceReader: null,
+    sourceReaderMemory: {},
+    relocateSourceNodeId: null,
+    deleteBoundaryConfirm: null,
+    focusRequest: null,
+    focusHandledNonce: 0,
+    workItemDeleteConfirm: null,
+    promotionPrompt: null,
+    triageCreatePromptOpen: false,
+    notify: (kind, text) => notifications.push({ kind, text }),
+    focusNode: (id) => focused.push(id),
+    openWorkspaceInitPrompt: () => {},
+    transactGraph: (intent, expect, recipe) => executeGraphTransaction({
+      intent,
+      expect,
+      recipe,
+      getState: () => state,
+      applyPatch: (patch) => { state = { ...state, ...patch }; },
+      projectionAuthority,
+      computeLineageEdges: () => [],
+    }),
+  };
+
+  let nextUpdateShouldConflict = false;
+  const coordinator: WorkItemWritebackCoordinatorPort = {
+    runWorkItemWrite: async (opts) => {
+      try {
+        const value = await opts.execute({
+          attempt: 1,
+          projectId: state.projectId,
+          workspaceId: opts.workspaceId,
+          bindingEpoch: state.bindingEpoch,
+          freshSnapshot: null,
+        });
+        if (value && typeof value === 'object' && 'snapshot' in value && value.snapshot) {
+          adoptedSnapshots.push(value.snapshot as PhytoryWorkspaceSnapshot);
+        }
+        return { ok: true, value, retried: false };
+      } catch (error) {
+        if (error instanceof HostApiError && error.status === 409 && opts.conflictClass === 'content' && opts.describeContentConflict) {
+          const desc = opts.describeContentConflict(error, snapshot.workItems.find(w => w.id === opts.workItemId));
+          const conflictId = desc.workItemId ?? opts.workItemId ?? 'dec-1';
+          state = {
+            ...state,
+            workItemConflicts: {
+              ...state.workItemConflicts,
+              [desc.conflictKey]: {
+                workItemId: conflictId,
+                relativePath: '.phytory/work/efforts/map-a/issues/01-d1.md',
+                origin: desc.origin,
+                localTitle: desc.localTitle ?? '',
+                localBody: desc.localBody ?? '',
+                diskEtag: 'etag-disk-2',
+                diskTitle: '磁盘新版标题',
+                diskBody: '磁盘新版正文',
+                diskState: 'open',
+                diskClaimedBy: null,
+                diskContent: '磁盘新版正文',
+                detectedAt: '2026-12-15T00:00:00Z',
+              },
+            },
+          };
+          return { ok: false, conflict: true, error: 'etag conflict' };
+        }
+        return { ok: false, conflict: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    clearContentConflict: (key) => {
+      clearedConflicts.push(key);
+      const next = { ...state.workItemConflicts };
+      delete next[key];
+      state = { ...state, workItemConflicts: next };
+    },
+    adoptWorkItemSnapshot: (_wsId, snap) => {
+      if (snap) {
+        adoptedSnapshots.push(snap);
+        const merged = mergeWorkItemProjection(state.nodes, state.edges, snap, {
+          hiddenWorkItemIds: new Set(state.hiddenWorkItemIds),
+        });
+        state = { ...state, phytorySnapshot: snap, nodes: merged.nodes, edges: merged.edges };
+        return { ok: true, changed: true };
+      }
+      return { ok: true, changed: false };
+    },
+    getContentConflictRetryHandler: () => undefined,
+    isBindingCurrent: (projectId, workspaceId, epoch) =>
+      state.projectId === projectId && state.phytoryWorkspaceId === workspaceId && state.bindingEpoch === epoch,
+  };
+
+  const controller = createWorkItemCanvasWritebackController({
+    getState: () => state,
+    setState: (partial) => { state = { ...state, ...partial }; },
+    getCoordinator: () => coordinator,
+    removeNodes: (prev, targets) => ({
+      nodes: prev.nodes.filter(n => !targets.has(n.id)),
+      edges: prev.edges.filter(e => !targets.has(e.source) && !targets.has(e.target)),
+    }),
+    nextFocusNonce: (s) => Math.max(s.focusRequest?.nonce ?? 0, s.focusHandledNonce) + 1,
+    writeHiddenWorkItemIds: (projectId, ids) => persistedHidden.push({ projectId, ids }),
+    client: {
+      updatePhytoryWorkItem: async (wsId, id, patch) => {
+        updateCalls.push({ wsId, id, patch });
+        if (nextUpdateShouldConflict) {
+          nextUpdateShouldConflict = false;
+          throw new HostApiError(409, 'ETAG_CONFLICT', 'ETAG_CONFLICT');
+        }
+        return { item: snapshot.workItems[0], snapshot };
+      },
+      fetchPhytorySnapshot: async () => snapshot,
+      createPhytoryWorkItem: async (_wsId, payload) => {
+        const created: WorkItemRecord = {
+          id: 'tri-99',
+          schemaVersion: 1,
+          kind: payload.kind,
+          domain: 'triage',
+          title: payload.title,
+          state: 'needs-triage',
+          relativePath: '.phytory/work/triage/tri-99.md',
+          slug: 'tri-99',
+          parentSlug: null,
+          parentId: null,
+          blockedBy: [],
+          claimedBy: null,
+          claimedAt: null,
+          extensions: {},
+          body: payload.body ?? '',
+          etag: 'etag-tri-99',
+          mtimeMs: 99,
+        };
+        return { item: created, snapshot: { ...snapshot, workItems: [...snapshot.workItems, created] } };
+      },
+      createPhytoryContextPointer: async (_wsId, payload) => ({
+        artifact: {
+          id: 'art-pointer-1',
+          packId: null,
+          workItemIds: [],
+          relativePath: '.phytory/context/pointer-1.md',
+          title: payload.title,
+          category: 'packs',
+          mtimeMs: 100,
+        },
+        snapshot,
+      }),
+    },
+  });
+
+  // 1. Hide & restore hidden work items in view
+  controller.hideWorkItemsInView(['dec-1']);
+  assert.deepEqual(state.hiddenWorkItemIds, ['dec-1']);
+  assert.equal(state.nodes.some(n => n.id === workItemNodeId('dec-1')), false);
+  assert.deepEqual(persistedHidden.at(-1), { projectId: 'proj-standalone', ids: ['dec-1'] });
+  controller.restoreHiddenWorkItems();
+  assert.deepEqual(state.hiddenWorkItemIds, []);
+  assert.equal(state.nodes.some(n => n.id === workItemNodeId('dec-1')), true);
+
+  // 2. Content conflict -> overwrite-local resolution uses fresh diskEtag
+  nextUpdateShouldConflict = true;
+  const conflictRes = await controller.updateWorkItemTruth('dec-1', { expectedEtag: 'etag-old', title: '画布新标题', body: '画布新正文' });
+  assert.equal(conflictRes.ok, false);
+  assert.equal(conflictRes.conflict, true);
+  assert.ok(state.workItemConflicts['dec-1']);
+  const overwriteOk = await controller.resolveWorkItemConflict('dec-1', 'overwrite-local');
+  assert.equal(overwriteOk, true);
+  assert.equal((updateCalls.at(-1)?.patch as { expectedEtag?: string }).expectedEtag, 'etag-disk-2');
+
+  // 3. Adopt-disk conflict resolution clears conflict and refreshes snapshot
+  nextUpdateShouldConflict = true;
+  await controller.updateWorkItemTruth('dec-1', { expectedEtag: 'etag-old', title: '冲突2' });
+  const adoptOk = await controller.resolveWorkItemConflict('dec-1', 'adopt-disk');
+  assert.equal(adoptOk, true);
+  assert.equal(clearedConflicts.includes('dec-1'), true);
+  assert.equal(state.workItemConflicts['dec-1'], undefined);
+
+  // 4. Illegal cross-type drag-drop reverts node position via transactGraph
+  const decNodeId = workItemNodeId('dec-1');
+  const specFrame = state.nodes.find(n => n.id === phytoryRegionFrameId('spec', 'spec-1'))!;
+  const origPos = { ...state.nodes.find(n => n.id === decNodeId)!.position };
+  state = {
+    ...state,
+    nodes: state.nodes.map(n => n.id === decNodeId ? { ...n, position: { x: specFrame.position.x + 60, y: specFrame.position.y + 120 } } : n),
+  };
+  await controller.handleNodeDragDrop(decNodeId, origPos);
+  assert.deepEqual(state.nodes.find(n => n.id === decNodeId)!.position, origPos);
+
+  // 5. Promote thought node to triage preserves original thought node and attaches provenance edge
+  const promoted = await controller.promoteThoughtNode({
+    sourceNodeId: 't-idea',
+    targetKind: 'triage',
+    title: '升格接诊单',
+    body: '详细说明',
+  });
+  assert.equal(promoted.ok, true);
+  assert.equal(promoted.targetNodeId, workItemNodeId('tri-99'));
+  assert.ok(state.nodes.some(n => n.id === 't-idea'));
+  assert.ok(state.edges.some(e => e.source === 't-idea' && e.target === workItemNodeId('tri-99') && e.data.edgeRole === 'provenance'));
+
+  // 6. Spawn prefilled thought draft & focus on standalone store
+  const spawnedId = controller.spawnPrefilledThoughtDraft({
+    idPrefix: 'thought-test',
+    sourceNodeId: 't-idea',
+    question: '进一步验证',
+    summary: '测试摘要',
+    topic: 'test',
+    edgeRole: 'thought',
+    edgeIdPrefix: 'e-test',
+  });
+  assert.ok(spawnedId);
+  assert.ok(state.nodes.some(n => n.id === spawnedId));
+  assert.equal(focused.at(-1), spawnedId);
+  assert.ok(notifications.length > 0);
 });
