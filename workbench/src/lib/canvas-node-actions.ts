@@ -37,7 +37,7 @@ import type { WorkItemRecord } from '../../../packages/workbench-protocols/src/p
 import { isImeComposing, type ImeKeyEventLike } from './a11y.ts';
 import { writeClipboardText } from './browser-compat.ts';
 import type { CarriedSessionAncestors } from './canvas-context-topology.ts';
-import { canWriteGraph } from './canvas-graph-transaction.ts';
+import { canWriteGraph, type GraphWriteExpectation } from './canvas-graph-transaction.ts';
 import { classifyTurnError, getCanvasCopy } from './canvas-i18n.ts';
 import { findMountedWorkspacePathNode } from './canvas-mention-autocomplete.ts';
 import { getWayfinderCopy, getWorkItemCardCopy } from './canvas-specialty-i18n.ts';
@@ -71,7 +71,7 @@ import type { InlineCitationContext, ResolvedInlineCitation } from './inline-cit
 import type { SourceExcerptAnchor, SourceHighlightTarget } from './materials/types.ts';
 import type { RejectedExplorationState, WorkbenchNode, WorkbenchNodeData } from './model.ts';
 import { createPhytoryDiagnosticLoop } from './phytory-diagnostics-client.ts';
-import { ensureGuardedProvenanceEdge } from './phytory-draft-spawn.ts';
+import { ensureGuardedProvenanceEdgeOnStore } from './phytory-writeback.ts';
 import {
   DomainDocConflictError,
   applyDomainDocProposalApi,
@@ -1399,7 +1399,11 @@ export interface ConvertTriageToDiagnosticDeps {
   store?: WorkbenchReadPort<WorkbenchState>;
   createDiagnosticLoop?: typeof createPhytoryDiagnosticLoop;
   adoptWorkItemSnapshot?: typeof defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot;
-  ensureProvenanceEdge?: typeof ensureGuardedProvenanceEdge;
+  ensureProvenanceEdge?: (
+    sourceNodeId: string,
+    targetNodeId: string,
+    options?: { edgeId?: string; expect?: GraphWriteExpectation },
+  ) => boolean;
   notify?: NotifyFn;
 }
 
@@ -1421,7 +1425,8 @@ export async function convertTriageWorkItemToDiagnostic(
   const createLoop = deps.createDiagnosticLoop ?? createPhytoryDiagnosticLoop;
   const adoptSnapshot = deps.adoptWorkItemSnapshot
     ?? ((wsId, snapshot, guard) => defaultWorkspaceBindingCoordinator.adoptWorkItemSnapshot(wsId, snapshot, guard));
-  const ensureEdge = deps.ensureProvenanceEdge ?? ensureGuardedProvenanceEdge;
+  const ensureEdge = deps.ensureProvenanceEdge
+    ?? ((src, dst, opts) => ensureGuardedProvenanceEdgeOnStore(storePort.getState(), src, dst, opts));
   const startState = storePort.getState();
   const locale = params.locale ?? startState.locale;
   const workCopy = getWorkItemCardCopy(locale).drawerEditor;

@@ -8,7 +8,7 @@ import { getTriageAndPromotionCopy } from '../lib/canvas-specialty-i18n.ts';
 import { intakeTriageApi } from '../lib/phytory-triage-client.ts';
 import { buildTriageIntakeThoughtDraft } from '../lib/phytory-triage-flow.ts';
 import { workItemNodeId } from '../lib/phytory-projection.ts';
-import { spawnPrefilledWorkItemThoughtDraft } from '../lib/phytory-draft-spawn.ts';
+import { spawnPrefilledWorkItemThoughtDraftOnStore } from '../lib/phytory-writeback.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 export function TriageCreateDialog() {
@@ -83,7 +83,7 @@ export function TriageCreateDialog() {
           triageTitle: res.item.title,
           triagePath: res.item.relativePath,
         });
-        const spawnedId = spawnPrefilledWorkItemThoughtDraft({
+        const spawnedId = spawnPrefilledWorkItemThoughtDraftOnStore(useWorkbench.getState(), {
           idPrefix: 'thought-triage-intake',
           sourceNodeId: targetNodeId,
           requireSourceNode: false,
