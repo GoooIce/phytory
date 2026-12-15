@@ -636,14 +636,6 @@ export interface ImportedTurns extends SyncResult {
   already: number;
 }
 
-/** Read a session log through the unified host turn port (`/sessions` -> `/disksessions` fallback). */
-async function readSessionLogText(sessionId: string): Promise<string | null> {
-  try {
-    return await getDefaultHostTurnPort().readSessionLog(sessionId);
-  } catch {
-    return null;
-  }
-}
 interface ToastTimerEntry {
   timer: ReturnType<typeof globalThis.setTimeout> | null;
   remainingMs: number;
@@ -870,6 +862,15 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   };
   const saveDelayMs = options.saveDelayMs ?? GRAPH_SAVE_DELAY_MS;
   const sharedSyncIntervalMs = options.sharedSyncIntervalMs ?? SHARED_SYNC_INTERVAL_MS;
+  const hostTurnPort = options.hostTurnPort ?? getDefaultHostTurnPort();
+
+  async function readSessionLogText(sessionId: string): Promise<string | null> {
+    try {
+      return await hostTurnPort.readSessionLog(sessionId);
+    } catch {
+      return null;
+    }
+  }
 
   // Instance-scoped mutable state (Q19=A: zero module-level mutable globals shared across stores)
   const { toastTimers, clearToastEntry, clearAllToastEntries } = createToastTimerRegistry();
@@ -3655,7 +3656,7 @@ export function createWorkbenchStore(options: CreateWorkbenchStoreOptions = {}) 
   sessionCopies = createSessionCopyRuntime({
     getState: () => store.getState(),
     updateCanvasProject,
-    hostTurnPort: options.hostTurnPort,
+    hostTurnPort,
     ...options.sessionCopies,
   });
 

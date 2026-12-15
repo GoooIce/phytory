@@ -28,12 +28,12 @@ import {
   type TriageThoughtDraftSpec,
 } from '../lib/phytory-triage-flow.ts';
 import { phytoryRegionFrameId, workItemNodeId } from '../lib/phytory-projection.ts';
-import { spawnPrefilledWorkItemThoughtDraft } from '../lib/phytory-draft-spawn.ts';
+import { spawnPrefilledWorkItemThoughtDraftOnStore } from '../lib/phytory-writeback.ts';
 import { getTriageAndPromotionCopy } from '../lib/canvas-specialty-i18n.ts';
 import { defaultWorkspaceBindingCoordinator, useWorkbench } from '../store.ts';
 
 function spawnThoughtWithProvenance(sourceNodeId: string, draft: TriageThoughtDraftSpec): string | null {
-  return spawnPrefilledWorkItemThoughtDraft({
+  return spawnPrefilledWorkItemThoughtDraftOnStore(useWorkbench.getState(), {
     idPrefix: 'thought-triage',
     sourceNodeId,
     question: draft.question,

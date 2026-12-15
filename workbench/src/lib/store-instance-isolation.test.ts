@@ -3,10 +3,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createWorkbenchStore } from '../store.ts';
+import { createWorkbenchStore, useWorkbench } from '../store.ts';
+import { convertTriageWorkItemToDiagnostic } from './canvas-node-actions.ts';
 import { createCanvasTitleOrchestrator } from './canvas-title-orchestrator.ts';
 import { createInMemoryHostTurnPort } from './host-turn-runtime.ts';
 import { decodeGraph } from './model.ts';
+import { workItemNodeId } from './phytory-projection.ts';
 import { setSessionCopyTarget } from './session-copies.ts';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -204,6 +206,20 @@ test('two createWorkbenchStore() instances isolate session-copy state and dispos
   assert.equal(storeA.store.getState().nodes.length, 1);
   assert.equal(storeA.store.getState().nodes[0].data.question, '隔离复制问题');
 
+  // probeSessionTurns & importSessionById also read strictly through the instance's injected hostTurnPort
+  hostPortA.setSessionLog('sess-probe-only-a', [
+    { type: 'user/message', data: { id: 'ua1', content: 'A实例探针问题' } },
+    { type: 'assistant/message', data: { message: { content: 'A实例探针回答' } } },
+    { type: 'turn/end', data: {} },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const importedA = await storeA.store.getState().importSessionById('sess-probe-only-a');
+  assert.equal(importedA?.added, 1);
+  assert.equal(storeA.store.getState().sessionProbe['sess-probe-only-a']?.turns, 1);
+  const importedB = await storeB.store.getState().importSessionById('sess-probe-only-a');
+  assert.equal(importedB?.added, 0, 'storeB must use its own hostTurnPort and never read storeA logs');
+  await storeB.store.getState().probeSessionTurns('sess-probe-only-a');
+  assert.equal(storeB.store.getState().sessionProbe['sess-probe-only-a']?.turns, 0);
+
   // Disposing A stops ONLY A's timer and clears A's state; B keeps running unaffected
   storeA.dispose();
   assert.equal(poolA.active.size, 0, 'dispose() must clear setInterval on storeA');
@@ -218,8 +234,103 @@ test('two createWorkbenchStore() instances isolate session-copy state and dispos
   assert.equal(storeB.sessionCopies.isRunning(), false);
 });
 
-test('architectural invariants: session-copy-runtime.ts deleted and session-associations has zero canvas-turn import cycle', () => {
+test('convertTriageWorkItemToDiagnostic writes provenance edge onto injected storePort instead of global useWorkbench', async () => {
+  const isolated = createWorkbenchStore();
+  const prevGlobalEdges = useWorkbench.getState().edges;
+  try {
+    const triageNodeId = workItemNodeId('tri-iso-1');
+    isolated.store.setState({
+      ready: true,
+      source: 'project',
+      projectId: 'proj-iso-diag',
+      readOnly: false,
+      projectRecovery: null,
+      switchingProject: false,
+      recordPresentation: false,
+      phytoryWorkspaceId: 'ws-iso',
+      bindingEpoch: 1,
+      nodes: decodeGraph({
+        nodes: [{ id: triageNodeId, position: { x: 0, y: 0 }, data: { kind: 'thought', question: '接诊单节点' } }],
+        edges: [],
+      })!.nodes,
+      edges: [],
+    });
+
+    const diagTargetNodeId = workItemNodeId('diag-iso-1');
+    const result = await convertTriageWorkItemToDiagnostic(
+      {
+        nodeId: triageNodeId,
+        item: { id: 'tri-iso-1', title: '异常卡顿', body: '复现步骤' },
+        workspaceId: 'ws-iso',
+      },
+      {
+        store: isolated.store,
+        adoptWorkItemSnapshot: () => ({ ok: true, changed: false }),
+        createDiagnosticLoop: async () => ({
+          item: {
+            id: 'diag-iso-1',
+            schemaVersion: 1,
+            kind: 'diagnostic',
+            domain: 'execution',
+            title: '诊断：异常卡顿',
+            state: 'open',
+            relativePath: '.phytory/work/diagnostics/diag-iso-1.md',
+            slug: 'diag-iso-1',
+            parentSlug: null,
+            parentId: null,
+            blockedBy: [],
+            claimedBy: null,
+            claimedAt: null,
+            extensions: {},
+            body: '复现步骤',
+            etag: 'etag-d1',
+            mtimeMs: 1,
+          },
+          snapshot: {
+            schemaVersion: 1,
+            workspaceId: 'ws-iso',
+            workspacePath: '/tmp/ws-iso',
+            initialized: true,
+            isGitRepo: false,
+            gitHead: null,
+            hasGlossary: false,
+            hasAdrDir: false,
+            revision: 1,
+            workItems: [],
+            dependencyEdges: [],
+            blockedMap: {},
+            frontierIds: [],
+            attentionIds: [],
+            wikiPages: [],
+            artifacts: [],
+            outOfScope: [],
+            parseErrors: [],
+            activeLeases: {},
+            recoverableIds: [],
+          },
+          redaction: { redactedCount: 0, matches: [] },
+        }),
+      },
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(
+      isolated.store.getState().edges.some(
+        (e) => e.source === triageNodeId && e.target === diagTargetNodeId && e.data.edgeRole === 'provenance',
+      ),
+      true,
+      'provenance edge must be written onto the injected store instance',
+    );
+    assert.deepEqual(useWorkbench.getState().edges, prevGlobalEdges, 'global useWorkbench must remain untouched');
+  } finally {
+    isolated.dispose();
+  }
+});
+
+test('architectural invariants: retired shims deleted and session-associations has zero canvas-turn import cycle', () => {
   assert.equal(existsSync(resolve(LIB_DIR, 'session-copy-runtime.ts')), false, 'standalone session-copy-runtime.ts must be deleted');
+  assert.equal(existsSync(resolve(LIB_DIR, 'phytory-draft-spawn.ts')), false, 'pass-through phytory-draft-spawn.ts shim must be deleted');
+  assert.equal(existsSync(resolve(LIB_DIR, '../session/session-surface-intent.ts')), false, 'zero-importer session-surface-intent.ts shim must be deleted');
   const sessionAssociationsSrc = readFileSync(resolve(LIB_DIR, 'session-associations.ts'), 'utf8');
   assert.doesNotMatch(sessionAssociationsSrc, /from\s+['"]\.\/canvas-turn\b/, 'session-associations.ts must not import from canvas-turn');
   const titleActionsSrc = readFileSync(resolve(LIB_DIR, 'title-actions.ts'), 'utf8');

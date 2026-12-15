@@ -131,6 +131,32 @@ export async function loadWorkspaceSavedViews(
 }
 
 /**
+ * Verify that every path segment from `baseDir` down to the target leaf exists without
+ * traversing any symbolic link (intermediate segments must be non-symlink directories;
+ * the leaf must be a non-symlink regular file).
+ */
+async function hasConfinedNonSymlinkFilePath(baseDir, segments) {
+  if (!Array.isArray(segments) || segments.length === 0) return false
+  let current = baseDir
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    if (typeof seg !== 'string' || seg === '' || seg === '.' || seg === '..' || seg.includes('\\')) {
+      return false
+    }
+    current = join(current, seg)
+    const st = await lstat(current).catch(() => null)
+    if (!st || st.isSymbolicLink()) return false
+    const isLeaf = i === segments.length - 1
+    if (isLeaf) {
+      if (!st.isFile()) return false
+    } else if (!st.isDirectory()) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
  * Hydrate a validated `.phytory/views/<viewId>.json` definition into its canonical `ReportStageCard`
  * using the shared `@phytory/workbench-protocols` builders.
  */
@@ -145,29 +171,24 @@ export async function hydrateSavedViewStageCard({
     let statusReason
     let diskRevision = null
 
-    const artifactsDir = join(workspacePath, '.phytory', 'artifacts')
-    const artifactDir = join(artifactsDir, savedView.artifactId)
-    const entryAbs = join(artifactDir, ...entry.split('/'))
-    const artifactsSt = await lstat(artifactsDir).catch(() => null)
-    const artifactDirSt = await lstat(artifactDir).catch(() => null)
-    const entrySt = await lstat(entryAbs).catch(() => null)
-    if (
-      !artifactsSt
-      || artifactsSt.isSymbolicLink()
-      || !artifactsSt.isDirectory()
-      || !artifactDirSt
-      || artifactDirSt.isSymbolicLink()
-      || !artifactDirSt.isDirectory()
-      || !entrySt
-      || entrySt.isSymbolicLink()
-      || !entrySt.isFile()
-    ) {
+    const entrySegments = entry.split('/').filter(Boolean)
+    const entryOk = await hasConfinedNonSymlinkFilePath(workspacePath, [
+      '.phytory',
+      'artifacts',
+      savedView.artifactId,
+      ...entrySegments,
+    ])
+    if (!entryOk) {
       status = 'unavailable'
       statusReason = `微应用入口文件不可用：${savedView.artifactPath || `.phytory/artifacts/${savedView.artifactId}/${entry}`}`
     } else {
-      const manifestPath = join(artifactDir, GENERATIVE_ARTIFACT_REVISIONS_DIRNAME, 'manifest.json')
-      const manifestSt = await lstat(manifestPath).catch(() => null)
-      if (manifestSt && !manifestSt.isSymbolicLink() && manifestSt.isFile()) {
+      const artifactDir = join(workspacePath, '.phytory', 'artifacts', savedView.artifactId)
+      const manifestOk = await hasConfinedNonSymlinkFilePath(artifactDir, [
+        GENERATIVE_ARTIFACT_REVISIONS_DIRNAME,
+        'manifest.json',
+      ])
+      if (manifestOk) {
+        const manifestPath = join(artifactDir, GENERATIVE_ARTIFACT_REVISIONS_DIRNAME, 'manifest.json')
         try {
           const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
           if (

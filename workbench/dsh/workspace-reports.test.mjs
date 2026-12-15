@@ -1470,3 +1470,56 @@ test('POST /save-view persists .phytory/views/<viewId>.json under realpath/slug 
   assert.equal(q3AfterSaveView.status, 200)
   assert.equal(q3AfterSaveView.json.cached, false, 'POST /save-view must invalidate host report cache')
 })
+
+test('hydrateSavedViewStageCard rejects symlinked intermediate entry segments and symlinked .revisions directories', async (t) => {
+  const { hydrateSavedViewStageCard } = await import('./workspace-views-persistence.mjs')
+  const { symlink } = await import('node:fs/promises')
+  const rootDir = await mkdtemp(join(tmpdir(), 'phytory-views-symlink-'))
+  t.after(() => rm(rootDir, { recursive: true, force: true }))
+
+  const wsDir = join(rootDir, 'ws')
+  const outsideDir = join(rootDir, 'outside')
+  await mkdir(join(outsideDir, 'nested'), { recursive: true })
+  await writeFile(join(outsideDir, 'nested', 'index.html'), '<!doctype html><title>escaped</title>', 'utf8')
+  await writeFile(join(outsideDir, 'manifest.json'), JSON.stringify({ currentRevision: 99 }), 'utf8')
+
+  // Case 1: nested entry with symlinked intermediate directory (`sub` -> outside/nested)
+  const nestedArtDir = join(wsDir, '.phytory', 'artifacts', 'nested-symlink')
+  await mkdir(nestedArtDir, { recursive: true })
+  await symlink(join(outsideDir, 'nested'), join(nestedArtDir, 'sub'))
+
+  const nestedCard = await hydrateSavedViewStageCard({
+    savedView: {
+      kind: 'generative_artifact',
+      viewId: 'nested-symlink-view',
+      artifactId: 'nested-symlink',
+      entry: 'sub/index.html',
+      title: '嵌套符号链接逃逸校验',
+      savedRevision: 2,
+    },
+    workspacePath: wsDir,
+    workspaceId: 'wsSym',
+  })
+  assert.equal(nestedCard.status, 'unavailable', 'symlinked intermediate entry directory must be rejected')
+
+  // Case 2: real entry file, but `.revisions` directory is a symlink pointing outside workspace
+  const revArtDir = join(wsDir, '.phytory', 'artifacts', 'rev-symlink')
+  await mkdir(revArtDir, { recursive: true })
+  await writeFile(join(revArtDir, 'index.html'), '<!doctype html><title>ok</title>', 'utf8')
+  await symlink(outsideDir, join(revArtDir, '.revisions'))
+
+  const revCard = await hydrateSavedViewStageCard({
+    savedView: {
+      kind: 'generative_artifact',
+      viewId: 'rev-symlink-view',
+      artifactId: 'rev-symlink',
+      entry: 'index.html',
+      title: '版本目录符号链接校验',
+      savedRevision: 3,
+    },
+    workspacePath: wsDir,
+    workspaceId: 'wsSym',
+  })
+  assert.equal(revCard.status, 'ready')
+  assert.equal(revCard.provenance?.revision, 3, 'symlinked .revisions/manifest.json must not be read')
+})
