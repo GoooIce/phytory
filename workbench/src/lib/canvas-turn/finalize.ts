@@ -10,17 +10,16 @@ import { extractDomainReceiptsFromLog, mergeDomainReceipts } from '../domain-mod
 import { classifyModelError, recordModelOutcome } from '../dsh-model-health.ts';
 import { extractAnalysisChartsFromTurn } from '../figures/analysis-chart.ts';
 import { detectChartExtractionIntent, projectAnswerChartsToGraph } from '../figures/chart-node-projection.ts';
-import {
-  extractArtifactTouchPathsFromSessionEvents,
-  syncTurnArtifactTouchesToStage,
-} from '../generative-artifacts-client.ts';
 import type { CanvasHostLiveAnswer } from '../host-bridge.ts';
 import { placeNewNodes } from '../layout.ts';
 import { resolveArtifactWorkspaceId } from '../materials/mount-workspace-artifact.ts';
 import { decodeGraph, type WorkbenchEdge, type WorkbenchGraph, type WorkbenchNode } from '../model.ts';
 import { collectActiveStageViewsForTurn } from '../pre-turn-routing.ts';
 import { extractSessionQaRounds } from '../session-qa-rounds.ts';
-import { useSessionStageStore } from '../session-stage-store.ts';
+import {
+  extractArtifactTouchPathsFromSessionEvents,
+  useSessionStageStore,
+} from '../session-stage-store.ts';
 import { evidenceForTurn, identityForTurn, type SessionTurn } from '../session-turns.ts';
 import { estimateSessionTokensFromLog } from '../smart-zone.ts';
 import { extractToolReadReceiptFromLog } from '../tool-read-receipt.ts';
@@ -95,11 +94,12 @@ function syncCompletedTurnArtifactTouches(params: {
   }
   const paths = extractArtifactTouchPathsFromSessionEvents(rawCandidates);
   if (paths.length === 0) return [];
-  return syncTurnArtifactTouchesToStage({
-    workspaceId: params.workspaceId,
+  const turnEventPrefix = params.sessionId && params.turn
+    ? `artifact-touch:${params.sessionId}:t${params.turn.index}`
+    : undefined;
+  return useSessionStageStore.getState().syncArtifactTouchPaths(params.workspaceId, paths, {
     sessionId: params.sessionId ?? null,
-    paths,
-    stageStore: useSessionStageStore,
+    ...(turnEventPrefix ? { eventIdPrefix: turnEventPrefix } : {}),
   });
 }
 

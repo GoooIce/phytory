@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { extractGenerativeArtifactRefFromCard } from '../../../packages/workbench-protocols/src/generative-artifact-contract.mjs';
 import type { ReportStageCard } from '../../../packages/workbench-protocols/src/workspace-report-stage-contract.mjs';
 import type { CanvasHostSnapshot, HostSession } from './host-bridge.ts';
 import { createInMemoryHostTurnPort } from './host-turn-runtime.ts';
@@ -1247,4 +1251,218 @@ test('SessionTurnRegistry coordinates forkSession (native + fallback), openNativ
   assert.equal(res.cancelled, false);
   assert.equal(host.mountSkillCalls[0]?.prompt, rawText);
   assert.equal(host.submittedPrompts[0]?.prompt, rawText);
+});
+
+test('Ticket #260: headless background Session Mode turn projects phytory-ui viewId fences and .phytory/artifacts/ touches onto originWorkspaceId with zero React chat UI mounted', async () => {
+  const stageStore = createSessionStageStore();
+  let visibleWorkspaceId: string | null = 'ws-other';
+  const eventsBySession = new Map<string, Array<Record<string, unknown>>>();
+
+  const fenceTurn0 = [
+    '后台首轮分析结果：',
+    '```phytory-ui viewId=cohort-bg title="后台队列对比" span=wide',
+    'm1 = Metric("样本量", 128, "例", "+12%", "ok")',
+    'root = Stack([m1])',
+    '```',
+  ].join('\n');
+
+  const fenceTurn1 = [
+    '后台二轮更新视图：',
+    '```phytory-ui viewId=cohort-bg title="后台队列对比 v2" span=full',
+    'm1 = Metric("样本量", 256, "例", "+24%", "ok")',
+    'root = Stack([m1])',
+    '```',
+  ].join('\n');
+
+  let submitCount = 0;
+  const host = createInMemoryHostTurnPort({
+    onSubmitPrompt: async ({ sessionId }) => {
+      submitCount += 1;
+      const existing = eventsBySession.get(sessionId) ?? [];
+      if (submitCount === 1) {
+        // Mid-turn partial events emitted while running: must NOT prematurely project
+        const midTurnEvents: Array<Record<string, unknown>> = [
+          { type: 'turn/start', seq: 1, data: { turn: 1 } },
+          { type: 'user/message', seq: 2, data: { id: 'u-bg-1', content: '生成后台队列对比和微应用' } },
+          {
+            type: 'tool/call',
+            seq: 3,
+            data: {
+              callId: 'call-art-1',
+              name: 'write_file',
+              arguments: JSON.stringify({ path: '.phytory/artifacts/sim-bg/index.html' }),
+            },
+          },
+          {
+            type: 'tool/result',
+            seq: 4,
+            data: { callId: 'call-art-1', name: 'write_file', content: 'ok' },
+          },
+        ];
+        host.setSessionEvents(sessionId, midTurnEvents, {
+          type: 'session',
+          id: sessionId,
+          cwd: '/ws-bg',
+          agentPreset: 'standard',
+        });
+
+        setTimeout(() => {
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+        }, 5);
+
+        setTimeout(() => {
+          const settledEvents: Array<Record<string, unknown>> = [
+            ...midTurnEvents,
+            {
+              type: 'assistant/message',
+              seq: 5,
+              data: { message: { id: 'a-bg-1', content: [{ type: 'text', text: fenceTurn0 }] } },
+            },
+            { type: 'turn/end', seq: 6, data: { turn: 1, reason: { kind: 'completed' } } },
+          ];
+          eventsBySession.set(sessionId, settledEvents);
+          host.setSessionEvents(sessionId, settledEvents, {
+            type: 'session',
+            id: sessionId,
+            cwd: '/ws-bg',
+            agentPreset: 'standard',
+          });
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 25);
+      } else {
+        const turn1Events: Array<Record<string, unknown>> = [
+          ...existing,
+          { type: 'turn/start', seq: 7, data: { turn: 2 } },
+          { type: 'user/message', seq: 8, data: { id: 'u-bg-2', content: '更新队列对比并修改微应用脚本' } },
+          {
+            type: 'tool/call',
+            seq: 9,
+            data: {
+              callId: 'call-art-2',
+              name: 'edit_file',
+              arguments: JSON.stringify({ file_path: '.phytory/artifacts/sim-bg/app.js' }),
+            },
+          },
+          {
+            type: 'tool/result',
+            seq: 10,
+            data: { callId: 'call-art-2', name: 'edit_file', content: 'ok' },
+          },
+          {
+            type: 'assistant/message',
+            seq: 11,
+            data: { message: { id: 'a-bg-2', content: [{ type: 'text', text: fenceTurn1 }] } },
+          },
+          { type: 'turn/end', seq: 12, data: { turn: 2, reason: { kind: 'completed' } } },
+        ];
+        eventsBySession.set(sessionId, turn1Events);
+        host.setSessionEvents(sessionId, turn1Events, {
+          type: 'session',
+          id: sessionId,
+          cwd: '/ws-bg',
+          agentPreset: 'standard',
+        });
+        setTimeout(() => {
+          host.emitSnapshot(sessionId, liveSnapshot({ running: true }));
+          host.emitSnapshot(sessionId, liveSnapshot({ running: false }));
+        }, 8);
+      }
+      return { accepted: true };
+    },
+  });
+
+  const registry = createSessionTurnRegistry({
+    host,
+    stageStore,
+    isStageVisible: (wsId) => wsId === visibleWorkspaceId,
+  });
+
+  // Start Turn 0 in background while viewing a completely different workspace ('ws-other')
+  const turn0Promise = registry.sendTurn({
+    sessionId: null,
+    workspaceId: 'ws-bg-1',
+    displayPrompt: '生成后台队列对比和微应用',
+    outgoingPrompt: '生成后台队列对比和微应用',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-bg',
+    pollDelayMs: () => 5,
+  });
+
+  // Mid-turn check: after first incremental poll (~12ms), neither fence nor artifact should prematurely project
+  await new Promise((resolve) => setTimeout(resolve, 14));
+  const midSlice = stageStore.getState().getWorkspaceSlice('ws-bg-1');
+  assert.equal(midSlice.cards.length, 0);
+
+  const turn0 = await turn0Promise;
+  assert.equal(turn0.ok, true);
+  assert.ok(turn0.sessionId);
+
+  // Immediately after background turn settles (with zero React chat UI mounted):
+  // both `phytory-ui viewId=cohort-bg` AND `.phytory/artifacts/sim-bg/index.html` are projected onto `ws-bg-1`!
+  const afterTurn0 = stageStore.getState().getWorkspaceSlice('ws-bg-1');
+  const otherSlice = stageStore.getState().getWorkspaceSlice('ws-other');
+  assert.equal(otherSlice.cards.length, 0);
+
+  const uiCard0 = afterTurn0.cards.find((c) => c.viewId === 'cohort-bg' || c.id === 'cohort-bg');
+  assert.ok(uiCard0, 'phytory-ui viewId fence must project headlessly onto originWorkspaceId');
+  assert.equal(uiCard0.title, '后台队列对比');
+  assert.equal(uiCard0.span, 'wide');
+  assert.equal(stageStore.getState().getStageViewVersionMeta('ws-bg-1', 'cohort-bg')?.totalVersions, 1);
+
+  const artCard0 = afterTurn0.cards.find((c) => extractGenerativeArtifactRefFromCard(c)?.artifactId === 'sim-bg');
+  assert.ok(artCard0, '.phytory/artifacts/ touch must project headlessly onto originWorkspaceId');
+  const revAfterTurn0 = stageStore.getState().getArtifactRevision('ws-bg-1', 'sim-bg');
+  assert.ok(typeof revAfterTurn0 === 'number' && revAfterTurn0 > 1000);
+  assert.equal(extractGenerativeArtifactRefFromCard(artCard0)?.revision, revAfterTurn0);
+
+  // Re-loading the same session log must be 100% idempotent (zero duplicate revision bumps or view history pushes)
+  visibleWorkspaceId = 'ws-bg-1';
+  await registry.refreshSessionLog(turn0.sessionId, { fallbackWorkspaceId: 'ws-bg-1' });
+  assert.equal(stageStore.getState().getArtifactRevision('ws-bg-1', 'sim-bg'), revAfterTurn0);
+  assert.equal(stageStore.getState().getStageViewVersionMeta('ws-bg-1', 'cohort-bg')?.totalVersions, 1);
+
+  // Turn 1 on the same session evolves `cohort-bg` in place (revision 2, undoable) and bumps `sim-bg` revision cleanly
+  visibleWorkspaceId = 'ws-other';
+  const turn1 = await registry.sendTurn({
+    sessionId: turn0.sessionId,
+    workspaceId: 'ws-bg-1',
+    displayPrompt: '更新队列对比并修改微应用脚本',
+    outgoingPrompt: '更新队列对比并修改微应用脚本',
+    agentPreset: 'standard',
+    model: 'harness/agent',
+    cwd: '/ws-bg',
+    pollDelayMs: () => 5,
+  });
+  assert.equal(turn1.ok, true);
+
+  const afterTurn1 = stageStore.getState().getWorkspaceSlice('ws-bg-1');
+  const uiCard1 = afterTurn1.cards.find((c) => c.viewId === 'cohort-bg' || c.id === 'cohort-bg');
+  assert.equal(uiCard1?.title, '后台队列对比 v2');
+  assert.equal(uiCard1?.span, 'full');
+  const versionMeta1 = stageStore.getState().getStageViewVersionMeta('ws-bg-1', 'cohort-bg');
+  assert.equal(versionMeta1?.totalVersions, 2);
+  assert.equal(versionMeta1?.canUndo, true);
+
+  const revAfterTurn1 = stageStore.getState().getArtifactRevision('ws-bg-1', 'sim-bg');
+  assert.equal(revAfterTurn1, revAfterTurn0 + 1);
+
+  // Shared headless entrypoint dedupe: calling syncArtifactTouchPaths with the same turn eventIdPrefix does not double-bump
+  const duplicateSynced = stageStore.getState().syncArtifactTouchPaths(
+    'ws-bg-1',
+    ['.phytory/artifacts/sim-bg/app.js'],
+    { sessionId: turn0.sessionId, eventIdPrefix: `artifact-touch:${turn0.sessionId}:t1` },
+  );
+  assert.deepEqual(duplicateSynced, []);
+  assert.equal(stageStore.getState().getArtifactRevision('ws-bg-1', 'sim-bg'), revAfterTurn1);
+
+  // Structural guarantee: SessionChatPane.tsx retains ZERO React useEffect turn-end projections
+  const chatPanePath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../session/SessionChatPane.tsx',
+  );
+  const chatPaneSrc = fs.readFileSync(chatPanePath, 'utf8');
+  assert.doesNotMatch(chatPaneSrc, /upsertGenerativeStageView/);
+  assert.doesNotMatch(chatPaneSrc, /syncTurnArtifactTouchesToStage/);
+  assert.doesNotMatch(chatPaneSrc, /extractArtifactTouchPathsFromSessionEvents/);
 });

@@ -6,7 +6,11 @@ import {
   defineBlockSpec,
   type SurfaceIntent,
 } from '../lib/generative-surface/index.ts';
-import { openBranchDraft, openThoughtDraft } from '../lib/canvas-draft-store.ts';
+import { canWriteGraph } from '../lib/canvas-graph-transaction.ts';
+import {
+  dispatchGenerativeSurfaceIntent,
+  resolveGenerativeSurfaceHostBinding,
+} from '../lib/generative-surface-host.ts';
 import type { CanvasViewAction, CanvasViewComponent } from '../../../packages/workbench-protocols/src/canvas-view-control.mjs';
 import { canvasViewNodeId, canvasViewOrder, canvasViewRequest, savedCanvasView, type CanvasViewReceipt, type SavedCanvasView } from '../lib/canvas-composed-view.ts';
 import { canvasViewFigure, resolveCanvasViewMaterial, resolveCanvasViewPair, type CanvasViewMaterial, type CanvasViewPairSelection } from '../lib/canvas-view-material.ts';
@@ -15,7 +19,7 @@ import {
   projectComposedViewResearchPreview,
   resolveResearchRecord,
 } from '../lib/structured-research/index.ts';
-import { canWriteGraph, useWorkbench } from '../store.ts';
+import { useWorkbench } from '../store.ts';
 import { nodeDisplayTitle, stripMarkdown } from '../lib/model.ts';
 import { getCanvasCopy, localizeComposedBlockKind, localizeComposedPresetLabel } from '../lib/canvas-i18n.ts';
 import { executionKey, useCanvasExecutions } from '../lib/canvas-turn/index.ts';
@@ -80,41 +84,19 @@ export function dispatchComposedViewGenerativeIntent(
     onCloseFullscreen?: () => void;
   },
 ): { status: 'ignored' | 'blocked' | 'error' } | { status: 'spawned'; draftId: string } {
-  if (intent.type !== 'prefill_followup') return { status: 'ignored' };
-  if (!options.canMutate || options.cardArchived) return { status: 'blocked' };
-  const state = useWorkbench.getState();
-  const selfNode = state.nodes.find((node) => node.id === options.nodeId);
-  if (!selfNode || selfNode.data.archived) return { status: 'blocked' };
-  if (
-    !canWriteGraph(state, 'graph-edit', {
-      requireReady: true,
-      requireProject: true,
-      targetNodeIds: [options.nodeId],
-      targetArchived: Boolean(options.cardArchived || selfNode.data.archived),
-    }).ok
-  ) {
-    return { status: 'blocked' };
+  const result = dispatchGenerativeSurfaceIntent(intent, {
+    kind: 'canvas-composed',
+    nodeId: options.nodeId,
+    containerSurface: 'canvas-card',
+    canMutate: options.canMutate,
+    cardArchived: options.cardArchived,
+    onCloseFullscreen: options.onCloseFullscreen,
+  });
+  if (result.status === 'spawned') return result;
+  if (result.status === 'blocked' || result.status === 'error' || result.status === 'ignored') {
+    return { status: result.status };
   }
-  try {
-    if (selfNode.data.canvasResearchView === undefined) {
-      const draftId = openBranchDraft(options.nodeId, { initialGoal: intent.prompt });
-      options.onCloseFullscreen?.();
-      return { status: 'spawned', draftId };
-    }
-    const draftId = openThoughtDraft({
-      initialText: intent.prompt,
-      position: {
-        x: Math.round(selfNode.position.x + 480),
-        y: Math.round(selfNode.position.y),
-      },
-    });
-    useWorkbench.getState().addProvenanceEdge(options.nodeId, draftId);
-    options.onCloseFullscreen?.();
-    return { status: 'spawned', draftId };
-  } catch (err) {
-    useWorkbench.getState().notify('error', err instanceof Error ? err.message : String(err));
-    return { status: 'error' };
-  }
+  return { status: 'ignored' };
 }
 const PairChoice = createContext<{ selected: CanvasViewPairSelection | null; choose: (choice: CanvasViewPairSelection | null) => void } | null>(null);
 function usePairChoice(component: CanvasViewComponent, record: EvidenceRecord | undefined) {
@@ -420,56 +402,48 @@ function GenericChecklistBlock({ markdown, payload }: { markdown?: string; paylo
 function ExtensionBlock({ component, material }: { component: Extract<CanvasViewComponent, { kind: 'extension' }>; material: CanvasViewMaterial }) {
   const blocks = useDomainComposedViewBlocks();
   const owner = useContext(Owner);
-  const storeBlocked = useWorkbench(state => !canWriteGraph(state, 'graph-edit').ok);
-  const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
-  const sessionModeWorkspaceId = useWorkbench(state => state.sessionModeWorkspaceId);
-  const readOnly = storeBlocked || Boolean(owner?.cardArchived) || (owner ? !owner.canMutate : false);
+  useWorkbench(state => state.readOnly);
+  useWorkbench(state => state.recordPresentation);
+  useWorkbench(state => state.switchingProject);
+  useWorkbench(state => state.projectRecovery);
+  useWorkbench(state => state.phytoryWorkspaceId);
+  useWorkbench(state => state.sessionModeWorkspaceId);
+  const ctxMode = owner?.surfaceContext ?? 'canvas-card';
+  const hostBinding = owner
+    ? resolveGenerativeSurfaceHostBinding({
+        kind: 'canvas-composed',
+        nodeId: owner.nodeId,
+        handoffWorkspaceId: owner.view.handoffProvenance?.workspaceId ?? null,
+        containerSurface: ctxMode,
+        canMutate: owner.canMutate,
+        cardArchived: owner.cardArchived,
+        onCloseFullscreen: owner.onCloseFullscreen,
+      })
+    : null;
+  const extensionReadOnly = hostBinding
+    ? hostBinding.readOnly
+    : !canWriteGraph(useWorkbench.getState(), 'graph-edit').ok;
   if (component.extension_type === GENERATIVE_ARTIFACT_EXTENSION_TYPE) {
     const artifactRef = extractGenerativeArtifactRefFromPayload(component.payload ?? material.payload);
     if (artifactRef) {
-      const ctxMode = owner?.surfaceContext ?? 'canvas-card';
-      const resolvedWorkspaceId =
-        owner?.view.handoffProvenance?.workspaceId
-        ?? phytoryWorkspaceId
-        ?? sessionModeWorkspaceId
-        ?? null;
-      const dispatchCanvasArtifactFollowup = owner
-        ? (draftPrompt: string) => {
-            if (readOnly || !owner.canMutate || owner.cardArchived) return false;
-            const res = dispatchComposedViewGenerativeIntent(
-              { type: 'prefill_followup', prompt: draftPrompt },
-              {
-                nodeId: owner.nodeId,
-                canMutate: owner.canMutate,
-                cardArchived: owner.cardArchived,
-                onCloseFullscreen: owner.onCloseFullscreen,
-              },
-            );
-            return res.status === 'spawned';
-          }
-        : undefined;
       return (
         <div data-composed-structured-block="generative_artifact">
           <GenerativeArtifactSurface
             artifactId={artifactRef.artifactId}
             scopeId={artifactRef.scopeId}
-            workspaceId={resolvedWorkspaceId}
+            workspaceId={hostBinding?.workspaceId ?? null}
             viewId={artifactRef.viewId}
             title={component.title ?? material.title ?? artifactRef.title}
             subtitle={artifactRef.subtitle}
             description={artifactRef.description}
             entry={artifactRef.entry}
             revision={artifactRef.revision ?? null}
-            readOnly={readOnly}
+            readOnly={hostBinding ? hostBinding.readOnly : true}
             chromeMode={ctxMode === 'canvas-card' ? 'compact-canvas-card' : 'embedded-controls'}
             compact={ctxMode === 'drawer'}
             presentationMode={ctxMode === 'fullscreen'}
-            onPrefillFollowup={dispatchCanvasArtifactFollowup}
-            onCite={
-              dispatchCanvasArtifactFollowup
-                ? (_event, { formattedFollowupPrompt }) => dispatchCanvasArtifactFollowup(formattedFollowupPrompt)
-                : undefined
-            }
+            onPrefillFollowup={hostBinding?.onArtifactPrefillFollowup}
+            onCite={hostBinding?.onArtifactCite}
             onOpenDetails={
               owner
                 ? () => {
@@ -501,7 +475,7 @@ function ExtensionBlock({ component, material }: { component: Extract<CanvasView
         markdown={component.markdown ?? material.markdown}
         source={component.source}
         payload={component.payload ?? material.payload}
-        readOnly={readOnly}
+        readOnly={extensionReadOnly}
       />
     );
   }
@@ -594,26 +568,26 @@ function MaterialReading({ slot }: { slot: Slot }) {
         || component.markdown
         || material.markdown
         || '生成式探索块未通过视图校验，已安全回退为文本摘要。';
-      const resolvedWorkspaceId = owner.view.handoffProvenance?.workspaceId
-        ?? useWorkbench.getState().phytoryWorkspaceId
-        ?? useWorkbench.getState().sessionModeWorkspaceId
-        ?? null;
+      const hostBinding = resolveGenerativeSurfaceHostBinding({
+        kind: 'canvas-composed',
+        nodeId: owner.nodeId,
+        handoffWorkspaceId: owner.view.handoffProvenance?.workspaceId ?? null,
+        containerSurface: owner.surfaceContext,
+        locale,
+        canMutate: owner.canMutate,
+        cardArchived: owner.cardArchived,
+        onCloseFullscreen: owner.onCloseFullscreen,
+      });
       return (
         <div data-composed-structured-block="generative_layout">
           <GenerativeSurface
             source={{ kind: 'phytory-ui', code, isStreaming: false }}
             locale={locale}
-            readOnly={!owner.canMutate}
-            workspaceId={resolvedWorkspaceId}
-            containerSurface={owner.surfaceContext}
-            onIntent={(intent) => {
-              dispatchComposedViewGenerativeIntent(intent, {
-                nodeId: owner.nodeId,
-                canMutate: owner.canMutate,
-                cardArchived: owner.cardArchived,
-                onCloseFullscreen: owner.onCloseFullscreen,
-              });
-            }}
+            readOnly={hostBinding.readOnly}
+            workspaceId={hostBinding.workspaceId}
+            containerSurface={hostBinding.containerSurface}
+            canDispatchIntent={hostBinding.canDispatchIntent}
+            onIntent={hostBinding.onIntent}
             fallback={() => (
               <div data-composed-fallback="markdown">
                 <SafeMarkdownView text={fallbackMd} />

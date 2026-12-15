@@ -88,10 +88,8 @@ const harnessPromise = (async () => {
         GenerativeArtifactSurface,
         createGenerativeArtifactReturnHandler,
       } from '../components/generative/GenerativeArtifactSurface.tsx';
-      import {
-        SafeMarkdownView,
-        dispatchMarkdownArtifactPrefill,
-      } from '../canvas/materials/SafeMarkdownView.tsx';
+      import { SafeMarkdownView } from '../canvas/materials/SafeMarkdownView.tsx';
+      import { resolveGenerativeSurfaceHostBinding } from './generative-surface-host.ts';
       import { SanitizedHtmlStaticView } from '../canvas/materials/HtmlPreviewView.tsx';
       import {
         ComposedSurface,
@@ -313,10 +311,11 @@ const harnessPromise = (async () => {
                 generativeUi: {
                   mode: 'interactive',
                   isStreaming: false,
-                  workspaceId: 'ws-int-1',
-                  sessionId: 'sess-int-1',
-                  onPinArtifactToStage: () => {},
-                  onSendArtifactToCanvas: () => {},
+                  host: {
+                    kind: 'session-chat',
+                    workspaceId: 'ws-int-1',
+                    sessionId: 'sess-int-1',
+                  },
                 },
               }),
             );
@@ -328,7 +327,10 @@ const harnessPromise = (async () => {
                 generativeUi: {
                   mode: 'interactive',
                   isStreaming: true,
-                  workspaceId: 'ws-int-1',
+                  host: {
+                    kind: 'session-chat',
+                    workspaceId: 'ws-int-1',
+                  },
                 },
               }),
             );
@@ -350,7 +352,10 @@ const harnessPromise = (async () => {
                 generativeUi: {
                   mode: 'interactive',
                   isStreaming: false,
-                  workspaceId: 'ws-int-1',
+                  host: {
+                    kind: 'session-chat',
+                    workspaceId: 'ws-int-1',
+                  },
                 },
               }),
             );
@@ -617,36 +622,29 @@ const harnessPromise = (async () => {
               }),
             );
 
-            // End-to-end iframe postMessage (phytory:stage-prefill) on Canvas Thought (Drawer/Fullscreen) & Composed View
+            // End-to-end iframe postMessage (phytory:stage-prefill & phytory:stage-cite) on Canvas Thought (Drawer/Fullscreen) & Composed View
             const fakeIframeWin = { postMessage: () => {} } as unknown as Window;
             let thoughtFullscreenClosedOnPrefill = false;
+            const thoughtBinding = resolveGenerativeSurfaceHostBinding({
+              kind: 'canvas-node',
+              nodeId: thoughtNode.id,
+              node: thoughtNode,
+              workspaceId: 'ws-fs-1',
+              containerSurface: 'fullscreen',
+              canMutate: true,
+              onCloseFullscreen: () => {
+                thoughtFullscreenClosedOnPrefill = true;
+              },
+            });
             const thoughtReturnHandler = createGenerativeArtifactReturnHandler({
-              readOnly: false,
+              readOnly: thoughtBinding.readOnly,
               syntheticStageCard: stageCard,
               isSessionSandbox: false,
               resolvedScopeId: 'ws-fs-1',
               effectivePanelId: 'view-organoid-sim',
               locale: 'zh',
-              onPrefillFollowup: (draftPrompt) =>
-                dispatchMarkdownArtifactPrefill(draftPrompt, {
-                  readOnly: false,
-                  onIntent: (intent) => {
-                    if (intent.type === 'prefill_followup') {
-                      openBranchDraft(thoughtNode.id, { initialGoal: intent.prompt });
-                      thoughtFullscreenClosedOnPrefill = true;
-                    }
-                  },
-                }),
-              onCite: (_event, { formattedFollowupPrompt }) =>
-                dispatchMarkdownArtifactPrefill(formattedFollowupPrompt, {
-                  readOnly: false,
-                  onIntent: (intent) => {
-                    if (intent.type === 'prefill_followup') {
-                      openBranchDraft(thoughtNode.id, { initialGoal: intent.prompt });
-                      thoughtFullscreenClosedOnPrefill = true;
-                    }
-                  },
-                }),
+              onPrefillFollowup: thoughtBinding.onArtifactPrefillFollowup,
+              onCite: thoughtBinding.onArtifactCite,
             });
 
             const thoughtMsgRes = dispatchIsolatedPanelMessage(

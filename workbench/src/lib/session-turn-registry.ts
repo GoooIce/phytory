@@ -1178,6 +1178,7 @@ export function createSessionTurnRegistry(
         sessionMeta?: HostSession | null;
         nextSeq: number;
         autoRefresh: boolean;
+        includeTurnEndProjections?: boolean;
       }) => {
         if (!isStillActiveTurn()) return;
         const snapSid = normalizeOptionalId(snap.sessionId) ?? boundSessionId;
@@ -1213,6 +1214,7 @@ export function createSessionTurnRegistry(
             autoRefresh: snap.autoRefresh,
             deferQueries: !isStageVisible(originWorkspaceId),
             sessionId: snap.parsedSession.sessionId ?? snapSid,
+            includeTurnEndProjections: snap.includeTurnEndProjections !== false,
           });
         }
       };
@@ -1346,6 +1348,7 @@ export function createSessionTurnRegistry(
               ...(update.fallbackLogText !== undefined ? { logText: update.fallbackLogText } : {}),
               nextSeq: update.nextSeq,
               autoRefresh: true,
+              includeTurnEndProjections: forceEmit,
             });
           };
 

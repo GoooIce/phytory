@@ -46,10 +46,9 @@ import type { WorkbenchLocale } from '../lib/settings.ts';
 import type { VariableDictionarySlice } from '../lib/workspace-reports-client.ts';
 import { useWorkbench } from '../store.ts';
 import {
-  dispatchSessionSurfaceIntent,
-  isSessionPrefillBlocked,
-  isSessionReadOnlyLocked,
-} from './session-surface-intent.ts';
+  dispatchGenerativeSurfaceIntent,
+  resolveGenerativeSurfaceHostBinding,
+} from '../lib/generative-surface-host.ts';
 import {
   StageKpiStripBlockView,
   StageRankedCandidatesBlockView,
@@ -721,16 +720,19 @@ export function dispatchReportStageSurfaceIntent(
     onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
   },
 ): 'blocked' | 'delegated' | 'applied' {
-  const result = dispatchSessionSurfaceIntent(intent, {
+  const result = dispatchGenerativeSurfaceIntent(intent, {
+    kind: 'stage-card',
+    cardId: options.cardId,
     workspaceId: options.workspaceId,
     fallbackWorkspaceId: options.fallbackWorkspaceId,
-    citationSourceId: options.cardId,
     readOnly: options.readOnly,
     onCiteEntity: options.onCiteEntity,
     onSurfaceIntent: options.onSurfaceIntent,
-    prefillTarget: { mode: 'stage-queue' },
   });
-  return result === 'queued_prefill' ? 'applied' : result;
+  if (result.status === 'blocked' || result.status === 'delegated') {
+    return result.status;
+  }
+  return 'applied';
 }
 
 /**
@@ -780,30 +782,42 @@ export function ReportStageBlocksSurface({
   onSurfaceIntent?: (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => void;
 }) {
   const activeWsId = useWorkbench((state) => state.sessionModeWorkspaceId);
-  const storePrefillBlocked = useWorkbench((state) => isSessionPrefillBlocked(state));
-  const storeReadOnlyBlocked = useWorkbench((state) => isSessionReadOnlyLocked(state));
+  const wbReadOnly = useWorkbench((state) => state.readOnly);
+  const wbRecordPresentation = useWorkbench((state) => state.recordPresentation);
+  const wbSwitchingProject = useWorkbench((state) => state.switchingProject);
+  const wbProjectRecovery = useWorkbench((state) => state.projectRecovery);
   const callerReadOnly = Boolean(readOnly);
-  const effectiveReadOnly = Boolean(callerReadOnly || storePrefillBlocked);
-  const readOnlyIntentBlocked = Boolean(callerReadOnly || storeReadOnlyBlocked);
 
-  const canDispatchStageIntent = useCallback(
-    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) =>
-      intent.type === 'prefill_followup' ? !effectiveReadOnly : !readOnlyIntentBlocked,
-    [effectiveReadOnly, readOnlyIntentBlocked],
-  );
-
-  const handleSurfaceIntent = useCallback(
-    (intent: Exclude<SurfaceIntent, { type: 'local_state' }>) => {
-      dispatchReportStageSurfaceIntent(intent, {
+  const stageHostBinding = useMemo(
+    () => {
+      void wbReadOnly;
+      void wbRecordPresentation;
+      void wbSwitchingProject;
+      void wbProjectRecovery;
+      return resolveGenerativeSurfaceHostBinding({
+        kind: 'stage-card',
         cardId,
         workspaceId,
         fallbackWorkspaceId: activeWsId,
+        locale,
         readOnly: callerReadOnly,
         onCiteEntity,
         onSurfaceIntent,
       });
     },
-    [activeWsId, callerReadOnly, cardId, onCiteEntity, onSurfaceIntent, workspaceId],
+    [
+      activeWsId,
+      callerReadOnly,
+      cardId,
+      locale,
+      onCiteEntity,
+      onSurfaceIntent,
+      wbProjectRecovery,
+      wbReadOnly,
+      wbRecordPresentation,
+      wbSwitchingProject,
+      workspaceId,
+    ],
   );
 
   const structuredSource = useMemo(
@@ -832,9 +846,9 @@ export function ReportStageBlocksSurface({
       cardId,
       focused,
       locale,
-      readOnly: effectiveReadOnly,
-      workspaceId: workspaceId ?? activeWsId ?? null,
-      canDispatchIntent: canDispatchStageIntent,
+      readOnly: stageHostBinding.readOnly,
+      workspaceId: stageHostBinding.workspaceId,
+      canDispatchIntent: stageHostBinding.canDispatchIntent,
       selectedRows,
       onToggleRow,
       focusedEntity,
@@ -847,16 +861,13 @@ export function ReportStageBlocksSurface({
       dictionaryLoading,
       onQueryVariableDictionary,
       entityKeyHint,
-      onSurfaceIntent: handleSurfaceIntent,
+      onSurfaceIntent: stageHostBinding.onIntent,
     }),
     [
       cardId,
       focused,
       locale,
-      effectiveReadOnly,
-      workspaceId,
-      activeWsId,
-      canDispatchStageIntent,
+      stageHostBinding,
       selectedRows,
       onToggleRow,
       focusedEntity,
@@ -869,7 +880,6 @@ export function ReportStageBlocksSurface({
       dictionaryLoading,
       onQueryVariableDictionary,
       entityKeyHint,
-      handleSurfaceIntent,
     ],
   );
 

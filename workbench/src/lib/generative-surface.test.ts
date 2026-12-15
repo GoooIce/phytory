@@ -208,7 +208,11 @@ test('SafeMarkdownView, ReportStageBlocksSurface, and Session-to-Canvas handoff 
   const streamFenceHtml = renderToStaticMarkup(
     React.createElement(SafeMarkdownView, {
       text: mdStreaming,
-      generativeUi: { mode: 'interactive', isStreaming: true, readOnly: true },
+      generativeUi: {
+        mode: 'interactive',
+        isStreaming: true,
+        host: { kind: 'session-chat', readOnly: true },
+      },
     }),
   );
   assert.match(streamFenceHtml, /data-phytory-ui-fence="streaming"/);
@@ -222,8 +226,7 @@ test('SafeMarkdownView, ReportStageBlocksSurface, and Session-to-Canvas handoff 
       generativeUi: {
         mode: 'interactive',
         isStreaming: false,
-        onPinToStage: () => {},
-        onSendToCanvas: () => {},
+        host: { kind: 'session-chat', workspaceId: 'ws-gen-1', sessionId: 'sess-gen-1' },
       },
     }),
   );
@@ -994,7 +997,17 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       const fullscreenMdHtml = renderToStaticMarkup(
         React.createElement(SafeMarkdownView, {
           text: responseMd,
-          generativeUi: { mode: 'interactive', isStreaming: false, readOnly: !caps.canMutateNode },
+          generativeUi: {
+            mode: 'interactive',
+            isStreaming: false,
+            host: {
+              kind: 'canvas-node',
+              nodeId: thoughtNode.id,
+              node: thoughtNode,
+              containerSurface: 'fullscreen',
+              canMutate: caps.canMutateNode,
+            },
+          },
         }),
       );
       assert.match(
@@ -1694,25 +1707,24 @@ test('Slice 5 (#249): phytory-ui viewId fences, ReportStageCard Undo/Save contro
 
   assert.equal(hasPhytoryUiFence(mdWithViewId), true);
 
-  let pinnedMeta: Record<string, unknown> | null = null;
   const fenceHtml = await renderWithLiveStores(
     React.createElement(SafeMarkdownView, {
       text: mdWithViewId,
       generativeUi: {
         mode: 'interactive',
         isStreaming: false,
-        readOnly: false,
-        workspaceId: 'ws-fence-1',
-        onPinToStage: (payload) => {
-          pinnedMeta = payload as unknown as Record<string, unknown>;
+        host: {
+          kind: 'session-chat',
+          workspaceId: 'ws-fence-1',
+          sessionId: 'sess-fence-1',
+          readOnly: false,
         },
-      } as Parameters<typeof SafeMarkdownView>[0]['generativeUi'],
+      },
     }),
   );
   assert.match(fenceHtml, /data-phytory-ui-view-id="cohort-overview"/);
   assert.match(fenceHtml, /\/workspace-assets\/ws-fence-1\/figures\/pre\.png/);
   assert.match(fenceHtml, /\/workspace-assets\/ws-fence-1\/models\/organoid\.glb/);
-  assert.equal(pinnedMeta, null);
 
   const compactHtml = renderToStaticMarkup(
     React.createElement(CompactCitationResponse, {
@@ -2053,4 +2065,204 @@ test('SimpleChart and SpecChart exclude null, undefined, empty-string, and NA ce
   const barHeights = [...catMeanHtml.matchAll(/<rect\b[^>]*\bheight="([^"]+)"/g)].map((m) => Number(m[1]));
   assert.equal(barHeights.length, 2);
   assert.equal(barHeights[0], barHeights[1]);
+});
+
+test('Ticket #260: unified Generative Surface Host owns 6-field Canvas sessionId resolution, live canWriteGraph gating, Canvas-local stage-cite parity, and fence pin/send actions', async () => {
+  const { resetWorkbenchStore, useWorkbench } = await import('../store.ts');
+  const { useSessionStageStore } = await import('./session-stage-store.ts');
+  const { decodeGraph } = await import('./model.ts');
+  const {
+    dispatchGenerativeSurfaceIntent,
+    pinGenerativeArtifactFenceToStage,
+    pinGenerativeUiFenceToStage,
+    resolveCanvasNodeSessionId,
+    resolveGenerativeSurfaceHostBinding,
+    sendGenerativeUiFenceToCanvas,
+  } = await import('./generative-surface-host.ts');
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
+  useWorkbench.setState({
+    ready: true,
+    source: 'project',
+    projectId: 'proj-host-260',
+    phytoryWorkspaceId: 'ws-host-260',
+    sessionModeWorkspaceId: 'ws-host-260',
+    sessionModeSessionId: 'sess-mode-260',
+    readOnly: false,
+    recordPresentation: false,
+    switchingProject: false,
+    projectRecovery: null,
+  });
+
+  // 1. Canonical 6-field sessionId resolution matches across CanvasRightDrawer and ThoughtNodeCard
+  const decoded = decodeGraph({
+    nodes: [
+      {
+        id: 'req-anchor-260',
+        position: { x: 0, y: 0 },
+        data: {
+          question: 'Request Anchor',
+          response: '',
+          dshSessionId: '',
+        },
+      },
+      {
+        id: 'ans-node-260',
+        position: { x: 420, y: 0 },
+        data: {
+          question: 'Answer Node',
+          response: 'Answer text',
+        },
+      },
+    ],
+    edges: [],
+  });
+  assert.ok(decoded);
+  const requestAnchor = {
+    ...decoded.nodes[0]!,
+    data: {
+      ...decoded.nodes[0]!.data,
+      canvasExecution: {
+        version: 1 as const,
+        attemptId: 'att-1',
+        nodeId: 'req-anchor-260',
+        projectId: 'proj-host-260',
+        sessionId: 'sess-from-request-exec',
+        requestId: 'req-1',
+        delivery: 'accepted' as const,
+        observation: 'completed' as const,
+        status: 'completed' as const,
+        startedAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    },
+  };
+  const answerNode = {
+    ...decoded.nodes[1]!,
+    data: {
+      ...decoded.nodes[1]!.data,
+      canvasAnswer: {
+        sourceId: 'src-260',
+        requestNodeId: 'req-anchor-260',
+        requestId: 'req-1',
+        userMessageId: 'u-1',
+        sessionId: '',
+      },
+    },
+  };
+  useWorkbench.setState({ nodes: [requestAnchor, answerNode] });
+
+  assert.equal(
+    resolveCanvasNodeSessionId(answerNode, undefined, [requestAnchor, answerNode]),
+    'sess-from-request-exec',
+  );
+  const drawerBinding = resolveGenerativeSurfaceHostBinding({
+    kind: 'canvas-node',
+    nodeId: answerNode.id,
+    node: answerNode,
+    containerSurface: 'drawer',
+  });
+  const fullscreenBinding = resolveGenerativeSurfaceHostBinding({
+    kind: 'canvas-node',
+    nodeId: answerNode.id,
+    node: answerNode,
+    containerSurface: 'fullscreen',
+  });
+  assert.equal(drawerBinding.sessionId, 'sess-from-request-exec');
+  assert.equal(fullscreenBinding.sessionId, 'sess-from-request-exec');
+  assert.equal(drawerBinding.workspaceId, 'ws-host-260');
+
+  // 2. Canvas-node artifact onCite routes locally into Canvas branch draft (preserving #256 isolation from Session Mode)
+  assert.ok(drawerBinding.onArtifactCite, 'Canvas target must intercept phytory:stage-cite locally');
+  const citedOk = drawerBinding.onArtifactCite(
+    {
+      type: 'phytory:stage-cite',
+      panelId: 'view-sim',
+      citation: {
+        title: '模拟曲线',
+        summary: 't=48h',
+      },
+      readOnly: true,
+    },
+    { panelId: 'view-sim', formattedFollowupPrompt: '围绕「模拟曲线」（t=48h）继续分析' },
+  );
+  assert.equal(citedOk, true);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice('ws-host-260').citedReports.length, 0);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice('ws-host-260').composerPrefillDraft, null);
+  const wbAfterCite = useWorkbench.getState();
+  const spawnedBranch = wbAfterCite.nodes.find((n) => Boolean(n.data.questionDraft));
+  assert.ok(spawnedBranch);
+  assert.equal(
+    wbAfterCite.edges.some((e) => e.source === answerNode.id && e.target === spawnedBranch.id),
+    true,
+  );
+  assert.match(spawnedBranch.data.questionDraft?.branchQuestionText ?? '', /围绕「模拟曲线」（t=48h）继续分析/);
+
+  // 3. Live canWriteGraph gating blocks Canvas mutations when recordPresentation or readOnly turns on
+  useWorkbench.setState({ recordPresentation: true });
+  assert.equal(
+    drawerBinding.canDispatchIntent({ type: 'prefill_followup', prompt: 'blocked under presentation' }),
+    false,
+  );
+  assert.equal(
+    dispatchGenerativeSurfaceIntent(
+      { type: 'prefill_followup', prompt: 'blocked under presentation' },
+      { kind: 'canvas-node', nodeId: answerNode.id, node: answerNode, containerSurface: 'drawer' },
+    ).status,
+    'blocked',
+  );
+  useWorkbench.setState({ recordPresentation: false });
+
+  // 4. Unified pinToStage / sendToCanvas actions for phytory-ui and phytory-artifact fences
+  const uiPinRes = pinGenerativeUiFenceToStage(
+    {
+      code: 'm1 = Metric("收益", 42, "%", "+4%", "ok")\nroot = Stack([m1])',
+      blockIndex: 0,
+      viewId: 'host-pin-view',
+      title: '宿主固定视图',
+      span: 'wide',
+    },
+    { kind: 'session-chat', workspaceId: 'ws-host-260', sessionId: 'sess-mode-260', turnIndex: 0 },
+  );
+  assert.equal(uiPinRes.applied, true);
+  assert.equal(useSessionStageStore.getState().getWorkspaceSlice('ws-host-260').focusedReportId, 'host-pin-view');
+
+  const artPinRes = pinGenerativeArtifactFenceToStage(
+    {
+      blockIndex: 1,
+      descriptor: {
+        schemaVersion: 'generative-artifact/1',
+        artifactId: 'host-pin-app',
+        viewId: 'view-host-pin-app',
+        title: '宿主微应用',
+        entry: 'index.html',
+      },
+    },
+    { kind: 'session-chat', workspaceId: 'ws-host-260', sessionId: 'sess-mode-260', turnIndex: 0 },
+  );
+  assert.equal(artPinRes.applied, true);
+
+  let handedOffCardId: string | null = null;
+  sendGenerativeUiFenceToCanvas(
+    {
+      code: 'm1 = Metric("收益", 42, "%", "+4%", "ok")\nroot = Stack([m1])',
+      blockIndex: 0,
+      viewId: 'host-pin-view',
+      title: '宿主固定视图',
+    },
+    { kind: 'session-chat', workspaceId: 'ws-host-260', sessionId: 'sess-mode-260', turnIndex: 0 },
+    {
+      coordinator: {
+        handoffReportCardToCanvas: (card) => {
+          handedOffCardId = card.id;
+          return { ok: true, nodeId: 'node-handoff-260', deduplicated: false };
+        },
+      },
+    },
+  );
+  assert.equal(handedOffCardId, 'host-pin-view');
+
+  resetWorkbenchStore();
+  useSessionStageStore.getState().reset();
 });

@@ -22,7 +22,6 @@ import { LiteratureAuditList, PeerReviewChecklistList } from '../academic/Academ
 import { ArtifactPathChips } from '../academic/ArtifactPathChips.tsx';
 import { DraftPerspectiveForkBar } from '../academic/DraftPerspectiveForkBar.tsx';
 import { RevisionInvarianceBanner } from '../academic/RevisionInvarianceBanner.tsx';
-import { openBranchDraft } from '../lib/canvas-draft-store.ts';
 import { SafeMarkdownView } from './materials/SafeMarkdownView.tsx';
 import { ResearchAnswerExcerpt } from './ResearchAnswerExcerpt.tsx';
 import { shortModelDisplayName } from '../lib/execution-channel.ts';
@@ -1002,23 +1001,15 @@ export function CanvasRightDrawer({
                     generativeUi={{
                       mode: 'interactive',
                       isStreaming: node.data.dshTurnState === 'running',
-                      readOnly: !capabilities.canMutateNode,
-                      workspaceId: effectiveWorkspaceId,
-                      sessionId:
-                        node.data.dshSessionId
-                        ?? node.data.importSessionId
-                        ?? node.data.researchSessionId
-                        ?? node.data.canvasAnswer?.sessionId
-                        ?? null,
-                      containerSurface: 'drawer',
-                      onIntent: (intent) => {
-                        if (intent.type === 'prefill_followup' && capabilities.canMutateNode) {
-                          try {
-                            openBranchDraft(node.id, { initialGoal: intent.prompt });
-                          } catch (err) {
-                            notify('error', err instanceof Error ? err.message : String(err));
-                          }
-                        }
+                      host: {
+                        kind: 'canvas-node',
+                        nodeId: node.id,
+                        node,
+                        workspaceId: effectiveWorkspaceId,
+                        containerSurface: 'drawer',
+                        locale,
+                        canMutate: capabilities.canMutateNode,
+                        cardArchived: Boolean(node.data.archived),
                       },
                     }}
                   />
