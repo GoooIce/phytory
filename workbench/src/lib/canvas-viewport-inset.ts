@@ -31,7 +31,6 @@ export interface ComputeCanvasSafeRectInput {
   bodyRect?: { left: number; width: number; right?: number } | null;
   drawerRect?: { left: number; width: number } | null;
   inspectorWidth: number;
-  tutorialActive: boolean;
   toastOpen: boolean;
   executionPanelLeft?: number | null;
 }
@@ -49,7 +48,7 @@ export function isInspectorOverlayWidth(surfaceWidth: number): boolean {
 
 export function computeCanvasSafeRect(input: ComputeCanvasSafeRectInput): CanvasSafeRect {
   const pad = DEFAULT_EDGE_PAD;
-  const topPad = input.tutorialActive ? 156 : pad;
+  const topPad = pad;
   const bottomPad = input.toastOpen ? 96 : pad;
 
   let visibleWidth = input.wrapperRect.width;

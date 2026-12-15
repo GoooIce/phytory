@@ -703,7 +703,7 @@ test('CanvasSidebar collapses on Presentation Mode (Session + Extension Panel #F
   assert.equal(preCollapsed.collapsed, false)
 })
 
-test('unbound canvases collapse under concrete Workspace Scope, + 新建画布 inherits workspace, and 0-canvas empty state removes synthetic 默认画布/教程导览 row', async t => {
+test('unbound canvases collapse under concrete Workspace Scope, + 新建画布 inherits workspace, and 0-canvas empty state removes synthetic 默认画布 row', async t => {
   // 1. Concrete Workspace Scope separates unbound canvases into default-collapsed disclosure & inherits workspace on create
   const s = await mountSidebarDirect(t, {
     activePanel: WORKBENCH_PANEL_ID,
@@ -768,26 +768,23 @@ test('unbound canvases collapse under concrete Workspace Scope, + 新建画布 i
   assert.match(textOf(findOne(s.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(4\)/)
   assert.equal(textOf(findOne(s.tree(), n => n.props?.['data-td-canvas-unbound'] === 'c-draft')), '未绑定')
 
-  // 2. 0-canvas empty state (corpus & guided tutorial): zero synthetic data-td-corpus row + clear clickable CTA
-  for (const tutorialActive of [false, true]) {
-    const emptyS = await mountSidebarDirect(t, {
-      activePanel: WORKBENCH_PANEL_ID,
-      collapsed: false,
-      locale: 'zh',
-      source: 'corpus',
-      tutorialActive,
-      projects: [],
-    })
-    assert.equal(findOne(emptyS.tree(), n => 'data-td-corpus' in n.props), null, `data-td-corpus must not render when tutorialActive=${tutorialActive}`)
-    assert.match(textOf(findOne(emptyS.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(0\)/)
-    const emptyCta = findOne(emptyS.tree(), n => 'data-td-canvases-empty-add' in n.props)
-    assert.ok(emptyCta, '0-canvas empty state must render interactive CTA button')
-    assert.equal(hasClass(emptyCta, 'dsh-td-ws-empty-cta'), true, 'empty-state CTA must use dedicated outlined/tinted button class')
-    assert.match(textOf(emptyCta), /新建.*画布/)
-    emptyCta.props.onClick()
-    await emptyS.flush()
-    assert.equal(emptyS.calls.filter(c => c.kind === 'createProject').length, 1)
-  }
+  // 2. 0-canvas empty state (corpus): zero synthetic data-td-corpus row + clear clickable CTA
+  const emptyS = await mountSidebarDirect(t, {
+    activePanel: WORKBENCH_PANEL_ID,
+    collapsed: false,
+    locale: 'zh',
+    source: 'corpus',
+    projects: [],
+  })
+  assert.equal(findOne(emptyS.tree(), n => 'data-td-corpus' in n.props), null, 'data-td-corpus must not render on 0-canvas empty state')
+  assert.match(textOf(findOne(emptyS.tree(), n => n.props?.['data-td-section-toggle'] === 'canvases')), /画布 \(0\)/)
+  const emptyCta = findOne(emptyS.tree(), n => 'data-td-canvases-empty-add' in n.props)
+  assert.ok(emptyCta, '0-canvas empty state must render interactive CTA button')
+  assert.equal(hasClass(emptyCta, 'dsh-td-ws-empty-cta'), true, 'empty-state CTA must use dedicated outlined/tinted button class')
+  assert.match(textOf(emptyCta), /新建.*画布/)
+  emptyCta.props.onClick()
+  await emptyS.flush()
+  assert.equal(emptyS.calls.filter(c => c.kind === 'createProject').length, 1)
 })
 
 test('floating row ⋯ menus flip upward near viewport bottom and all 3 boundary confirmations use native <dialog>.showModal() with glossary-clean copy', async t => {

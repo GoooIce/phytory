@@ -297,7 +297,6 @@ export function getCanvasCopy(locale: WorkbenchLocale = 'zh') {
       newThought: en ? 'New thought node' : '新建对话节点',
       newNote: en ? 'New note' : '新建便签',
       addSources: en ? 'Add reference sources' : '添加引用资料',
-      tutorial: en ? 'Guided tutorial' : '使用教程',
       hint: en
         ? 'Right-click blank canvas to create nodes, or drag local files directly onto the canvas'
         : '右键空白处可随时新建节点，也可直接将本地文件拖放到画布中',

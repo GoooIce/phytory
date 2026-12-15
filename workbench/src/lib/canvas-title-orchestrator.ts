@@ -767,7 +767,7 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
   function handleStoreTransition(state: WorkbenchState, previous: WorkbenchState): void {
     if (applyingInternalFallback) return;
 
-    // Non-editable / switching / non-project / tutorial / readOnly -> suspend tracking
+    // Non-editable / switching / non-project / readOnly -> suspend tracking
     // so re-entering a project always re-baselines cleanly with zero historical backfill.
     if (!canWriteGraph(state, 'graph-edit', { requireReady: true, requireProject: true }).ok) {
       if (state.switchingProject || !state.ready || state.source !== 'project' || state.projectId !== tracking?.projectId) {
@@ -784,7 +784,6 @@ export function createCanvasTitleOrchestrator(deps: CanvasTitleOrchestratorDeps 
       || previous.switchingProject
       || previous.source !== 'project'
       || previous.projectId !== projectId
-      || previous.tutorialActive
       || previous.readOnly
     );
 

@@ -193,30 +193,24 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
           React.createElement(ReactFlowProvider, null, React.createElement(SeedZoom, { zoom }, el)),
         );
 
-        // 1. CanvasTitlePill states (unlocked, locked, readonly, tutorial)
+        // 1. CanvasTitlePill states (unlocked, locked, readonly)
         const headerUnlocked = withStoreState({
           ready: true, source: 'project', projectId: 'p1', projectName: '双层标题｜前端交互',
           projectTitleSource: 'auto', projectTitleLocked: false, readOnly: false,
-          tutorialActive: false, recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
+          recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
         }, () => wrap(React.createElement(CanvasTitlePill, { currentTitle: '双层标题｜前端交互' })));
 
         const headerLocked = withStoreState({
           ready: true, source: 'project', projectId: 'p1', projectName: '双层标题｜人工定稿',
           projectTitleSource: 'user', projectTitleLocked: true, readOnly: false,
-          tutorialActive: false, recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
+          recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
         }, () => wrap(React.createElement(CanvasTitlePill, { currentTitle: '双层标题｜人工定稿' })));
 
         const headerReadOnly = withStoreState({
           ready: true, source: 'share', projectId: null, projectName: '只读快照',
           projectTitleSource: null, projectTitleLocked: false, readOnly: true,
-          tutorialActive: false, recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
+          recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
         }, () => wrap(React.createElement(CanvasTitlePill, { currentTitle: '只读快照' })));
-
-        const headerTutorial = withStoreState({
-          ready: true, source: 'corpus', projectId: null, projectName: '使用教程',
-          projectTitleSource: null, projectTitleLocked: false, readOnly: true,
-          tutorialActive: true, recordPresentation: false, projectRecovery: null, switchingProject: false, locale: 'zh',
-        }, () => wrap(React.createElement(CanvasTitlePill, { currentTitle: '使用教程' })));
 
         // 2. ThoughtNodeCard: clean expanded, badged expanded, collapsed with status, overview
         const graph = decodeGraph({
@@ -494,7 +488,6 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
           headerUnlocked,
           headerLocked,
           headerReadOnly,
-          headerTutorial,
           thoughtCleanWork,
           thoughtBadgedWork,
           thoughtSessionCopyOnlyWork,
@@ -535,8 +528,6 @@ test('CanvasTitlePill, ThoughtNodeCard 408px layered header, ContentNodeCard/Com
 
     assert.match(out.headerReadOnly, /data-canvas-title-editable="false"/);
     assert.doesNotMatch(out.headerReadOnly, /<button|<input/);
-    assert.match(out.headerTutorial, /data-canvas-title-editable="false"/);
-    assert.doesNotMatch(out.headerTutorial, /<button|<input/);
 
     // 2. ThoughtNodeCard clean expanded: primary title + right controls, ZERO meta strip, full original question preserved
     assert.match(out.thoughtCleanWork, /data-thought-head-primary=""/);

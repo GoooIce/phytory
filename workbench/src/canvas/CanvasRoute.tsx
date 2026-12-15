@@ -91,7 +91,6 @@ import { ParadigmNodeCard } from './nodes/ParadigmNodeCard.tsx';
 import { ThoughtNodeCard } from './nodes/ThoughtNodeCard.tsx';
 import { WorkItemNodeCard } from './nodes/WorkItemNodeCard.tsx';
 import { PinnedDeliveryBriefNodeCard } from './DeliveryBriefCopilotSurface.tsx';
-import { GuidedTutorialStepper } from './GuidedTutorialStepper.tsx';
 import { RetroProposalCard } from './RetroProposalCard.tsx';
 import { WorkItemPromotionDialog } from './WorkItemPromotionDialog.tsx';
 import { TriageCreateDialog } from './TriageCreateDialog.tsx';
@@ -357,16 +356,11 @@ function CanvasSurface() {
   const handleNodeDragDrop = useWorkbench((state) => state.handleNodeDragDrop);
   const preDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const selectedIds = useWorkbench((state) => state.selectedIds);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
-  const tutorialStep = useWorkbench((state) => state.tutorialStep);
-  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
-  const setTutorialStep = useWorkbench((state) => state.setTutorialStep);
-  const exitGuidedTutorial = useWorkbench((state) => state.exitGuidedTutorial);
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const readOnly = useWorkbench((state) => state.readOnly);
   const setRecordPresentation = useWorkbench((state) => state.setRecordPresentation);
   const canvasWritable = canWriteGraph(
-    { ready, source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+    { ready, source, projectId, readOnly, recordPresentation, switchingProject, projectRecovery },
     'graph-edit',
   ).ok;
   const selectedId = useWorkbench((state) => state.selectedId);
@@ -579,11 +573,11 @@ function CanvasSurface() {
       event: Pick<MouseEvent, 'button' | 'ctrlKey' | 'metaKey' | 'altKey'>,
       ctrlLeftOnly = false,
     ) => {
-      if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive })) return false;
+      if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery })) return false;
       if (!(target instanceof Element) || !target.matches('.react-flow__pane')) return false;
       return ctrlLeftOnly ? isRadialWheelCtrlLeftClick(event) : isRadialWheelTriggerEvent(event);
     },
-    [recordPresentation, readOnly, switchingProject, projectRecovery, tutorialActive],
+    [recordPresentation, readOnly, switchingProject, projectRecovery],
   );
   useEffect(() => {
     closeRadialWheel();
@@ -775,7 +769,6 @@ function CanvasSurface() {
         ? { left: drawerDomRect.left, width: drawerDomRect.width }
         : null,
       inspectorWidth: effectiveInspectorWidth,
-      tutorialActive: state.tutorialActive,
       toastOpen: state.toasts.length > 0,
       executionPanelLeft,
     });
@@ -1345,7 +1338,7 @@ function CanvasSurface() {
 
   const executeRadialAction = useCallback((action: RadialWheelAction['id'], position: { x: number; y: number }) => {
     closeRadialWheel();
-    if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive })) return;
+    if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery })) return;
     if (action === 'root') {
       launchInlineNode({ position });
     } else if (action === 'note') {
@@ -1355,7 +1348,7 @@ function CanvasSurface() {
     } else {
       setImportPrompt({ position });
     }
-  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, recordPresentation, readOnly, switchingProject, projectRecovery, tutorialActive]);
+  }, [closeRadialWheel, createFrameAt, createNoteAt, launchInlineNode, recordPresentation, readOnly, switchingProject, projectRecovery]);
 
   const radialWheelOpen = radialWheel !== null;
   useEffect(() => {
@@ -1528,7 +1521,7 @@ function CanvasSurface() {
         className={`wb-flowwrap wb-stage${wiring ? ' is-wiring' : ''}${fileDragOver ? ' is-file-drag-over' : ''}`}
         tabIndex={0}
         onPointerDownCapture={event => {
-          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive })) return;
+          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent)) return;
           const wrapper = wrapperRef.current;
           if (!wrapper) return;
@@ -1551,7 +1544,7 @@ function CanvasSurface() {
           }));
         }}
         onMouseDownCapture={event => {
-          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive })) return;
+          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery })) return;
           if (!canTriggerBlankPaneRadialWheel(event.target, event.nativeEvent, true)) return;
           event.preventDefault();
           event.stopPropagation();
@@ -1585,7 +1578,7 @@ function CanvasSurface() {
           void handleStageFileDrop(captured, event.clientX, event.clientY);
         }}
         onKeyDown={event => {
-          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive }) || event.target !== wrapperRef.current) return;
+          if (!canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery }) || event.target !== wrapperRef.current) return;
           if (isRadialWheelKeyboardTrigger(event)) {
             event.preventDefault();
             closeMenu();
@@ -1919,17 +1912,7 @@ function CanvasSurface() {
             onNewThought={() => launchInlineNode()}
             onNewNote={() => createNoteAt()}
             onImport={() => setImportPrompt({ position: { x: 160, y: 120 } })}
-            onOpenTutorial={() => openGuidedTutorial()}
             onDraftTip={(tip) => launchInlineNode({ initialText: tip.draftText })}
-          />
-        ) : null}
-        {tutorialActive ? (
-          <GuidedTutorialStepper
-            tutorialActive={tutorialActive}
-            tutorialStep={tutorialStep}
-            locale={locale}
-            onSetStep={setTutorialStep}
-            onExit={exitGuidedTutorial}
           />
         ) : null}
         {recordPresentation ? (
@@ -1938,7 +1921,7 @@ function CanvasSurface() {
           </button>
         ) : null}
         {canvasWritable ? <SelectionToolbar onFanIn={() => launchFanInInlineNode(selectedIds)} /> : null}
-        {canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive }) && radialWheel !== null ? (
+        {canOpenRadialWheel({ readOnly, recordPresentation, switchingProject, projectRecovery }) && radialWheel !== null ? (
           <RadialWheel
             session={radialWheel}
             wheelRef={radialWheelElRef}

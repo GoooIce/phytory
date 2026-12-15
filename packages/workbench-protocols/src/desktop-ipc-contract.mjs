@@ -67,7 +67,6 @@ export const DESKTOP_MENU_COMMAND_IDS = Object.freeze([
   'switch-session-mode',
   'fit-canvas-view',
   'toggle-presentation',
-  'open-guided-tutorial',
 ]);
 
 export const DESKTOP_MENU_LOCALES = Object.freeze(['zh', 'en']);
@@ -80,7 +79,6 @@ export const DESKTOP_MENU_STATE_KEYS = Object.freeze([
   'readOnly',
   'recordPresentation',
   'stagePresentation',
-  'tutorialActive',
   'hasActiveCanvas',
   'canWriteCanvas',
   'sidebarCollapsed',
@@ -92,7 +90,6 @@ export const DEFAULT_DESKTOP_MENU_STATE = Object.freeze({
   readOnly: false,
   recordPresentation: false,
   stagePresentation: false,
-  tutorialActive: false,
   hasActiveCanvas: false,
   canWriteCanvas: false,
   sidebarCollapsed: false,
@@ -212,7 +209,6 @@ export function isValidDesktopMenuState(value) {
     typeof value.readOnly === 'boolean' &&
     typeof value.recordPresentation === 'boolean' &&
     typeof value.stagePresentation === 'boolean' &&
-    typeof value.tutorialActive === 'boolean' &&
     typeof value.hasActiveCanvas === 'boolean' &&
     typeof value.canWriteCanvas === 'boolean' &&
     typeof value.sidebarCollapsed === 'boolean'
@@ -227,7 +223,6 @@ export function parseDesktopMenuState(value) {
     readOnly: value.readOnly,
     recordPresentation: value.recordPresentation,
     stagePresentation: value.stagePresentation,
-    tutorialActive: value.tutorialActive,
     hasActiveCanvas: value.hasActiveCanvas,
     canWriteCanvas: value.canWriteCanvas,
     sidebarCollapsed: value.sidebarCollapsed,
@@ -244,8 +239,8 @@ export function areDesktopMenuStatesEqual(a, b) {
 }
 
 /**
- * Derive dynamic enablement and check states for all 15 allowlisted workbench
- * commands from `{ surface, menuState }` (ADR-0031 §3–§4, ADR-0034).
+ * Derive dynamic enablement and check states for all 14 allowlisted workbench
+ * commands from `{ surface, menuState }` (ADR-0031 §3–§4, ADR-0034, ADR-0035).
  *
  * Shared single source of truth for Electron main menu builders and the
  * renderer desktop menu command controller.
@@ -254,8 +249,7 @@ export function resolveDesktopMenuEnablement(options = {}) {
   const opts = isPlainObject(options) ? options : {};
   const isApp = opts.surface === undefined ? true : opts.surface === 'app';
   const state = parseDesktopMenuState(opts.menuState) ?? DEFAULT_DESKTOP_MENU_STATE;
-  const tutorialActive = state.tutorialActive;
-  const effectiveReadOnly = state.readOnly && !tutorialActive;
+  const effectiveReadOnly = state.readOnly;
   const presenting = state.stagePresentation || state.recordPresentation;
   const isCanvas = state.route === 'canvas';
   const isSession = state.route === 'session';
@@ -269,10 +263,9 @@ export function resolveDesktopMenuEnablement(options = {}) {
       && isCanvas
       && state.canWriteCanvas
       && !state.readOnly
-      && !state.recordPresentation
-      && !tutorialActive,
-    'export-canvas-json': isApp && state.hasActiveCanvas && !tutorialActive,
-    'export-canvas-html': isApp && state.hasActiveCanvas && !tutorialActive,
+      && !state.recordPresentation,
+    'export-canvas-json': isApp && state.hasActiveCanvas,
+    'export-canvas-html': isApp && state.hasActiveCanvas,
     'open-settings': isApp && !effectiveReadOnly,
     undo: isApp,
     redo: isApp,
@@ -281,21 +274,19 @@ export function resolveDesktopMenuEnablement(options = {}) {
     'switch-canvas-mode': isApp,
     'switch-session-mode': isApp && !effectiveReadOnly,
     'fit-canvas-view': isApp && isCanvas,
-    'toggle-presentation': isApp && !tutorialActive && !isAux,
-    'open-guided-tutorial': isApp,
+    'toggle-presentation': isApp && !isAux,
   });
 
   const checked = Object.freeze({
     canvasMode: isApp && isCanvas,
     sessionMode: isApp && isSession,
-    presentation: isApp && !tutorialActive && !isAux
+    presentation: isApp && !isAux
       ? (isCanvas ? state.recordPresentation : state.stagePresentation)
       : false,
   });
 
   return Object.freeze({
     isApp,
-    tutorialActive,
     effectiveReadOnly,
     presenting,
     presentationKind,

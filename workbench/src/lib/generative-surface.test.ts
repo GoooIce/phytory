@@ -395,7 +395,6 @@ test('SessionChatPane @PrefillFollowup prefills editable drafts (incl. /grill-me
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       sessionModeWorkspaceId: wsId,
       sessionModeSessionId: sessionId,
     });
@@ -510,7 +509,6 @@ test('SessionChatPane @PrefillFollowup prefills editable drafts (incl. /grill-me
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
       sessionModeSessionId: prevState.sessionModeSessionId,
     });
@@ -557,7 +555,6 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       sessionModeWorkspaceId: activeWsId,
     });
     useSessionStageStore.getState().setComposerPrefillDraft(activeWsId, null);
@@ -615,11 +612,10 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
       /<button type="button" class="wb-gen-action-btn wb-gen-action-btn--neutral nodrag nopan" data-gen-block="ActionButton">切换视图<\/button>/,
     );
 
-    // 3. ReportStageBlocksSurface respects store readOnly / recordPresentation / tutorialActive gates
+    // 3. ReportStageBlocksSurface respects store readOnly / recordPresentation gates
     for (const lockPatch of [
-      { readOnly: true, recordPresentation: false, tutorialActive: false },
-      { readOnly: false, recordPresentation: true, tutorialActive: false },
-      { readOnly: false, recordPresentation: false, tutorialActive: true },
+      { readOnly: true, recordPresentation: false },
+      { readOnly: false, recordPresentation: true },
     ]) {
       useWorkbench.setState(lockPatch);
       const lockedHtml = await renderWithLiveStores(
@@ -637,7 +633,7 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
     }
 
     // 4. Intent dispatcher resolves workspaceId ?? activeWsId, honors onSurfaceIntent, and blocks when readOnly
-    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    useWorkbench.setState({ readOnly: false, recordPresentation: false });
     const dispatched = dispatchReportStageSurfaceIntent(
       { type: 'prefill_followup', prompt: '/wayfinder 比较三条候选路径' },
       {
@@ -689,13 +685,12 @@ test('ReportStageCard, ReportFocusedView, and ReportStageBlocksSurface enforce r
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
     });
   }
 });
 
-test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsent Thought Node draft + provenance edge, and disables under readOnly/archived/recordPresentation/tutorial', async () => {
+test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsent Thought Node draft + provenance edge, and disables under readOnly/archived/recordPresentation', async () => {
   const { ReactFlowProvider } = await import('@xyflow/react');
   const {
     CanvasComposedViewCard,
@@ -730,7 +725,6 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       source: 'project',
       projectId: 'proj-composed-prefill',
       nodes: [],
@@ -788,12 +782,11 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
       'expected provenance edge from Composed View to spawned Thought Node draft',
     );
 
-    // 3. Strictly disabled & blocked under readOnly, recordPresentation, tutorialActive, and archived
+    // 3. Strictly disabled & blocked under readOnly, recordPresentation, and archived
     const countBeforeLocks = useWorkbench.getState().nodes.length;
     for (const [label, lockPatch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false, tutorialActive: false }],
-      ['recordPresentation', { readOnly: false, recordPresentation: true, tutorialActive: false }],
-      ['tutorialActive', { readOnly: false, recordPresentation: false, tutorialActive: true }],
+      ['readOnly', { readOnly: true, recordPresentation: false }],
+      ['recordPresentation', { readOnly: false, recordPresentation: true }],
     ] as const) {
       useWorkbench.setState(lockPatch);
       const lockedHtml = await renderWithLiveStores(
@@ -825,7 +818,7 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
     }
 
     // Archived composed node gate
-    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    useWorkbench.setState({ readOnly: false, recordPresentation: false });
     const archivedData = { ...composedNode.data, archived: true };
     const archivedHtml = await renderWithLiveStores(
       React.createElement(
@@ -855,7 +848,6 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       source: prevState.source,
       projectId: prevState.projectId,
       nodes: prevState.nodes,
@@ -864,7 +856,7 @@ test('CanvasComposedViewCard enables @PrefillFollowup when mutable, spawns unsen
   }
 });
 
-test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve slash commands, spawn unsent branch drafts, and gate readOnly/archived/recordPresentation/tutorial', async () => {
+test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve slash commands, spawn unsent branch drafts, and gate readOnly/archived/recordPresentation', async () => {
   const { ReactFlowProvider } = await import('@xyflow/react');
   const { CanvasRightDrawer } = await import('../canvas/CanvasRightDrawer.tsx');
   const { SafeMarkdownView } = await import('../canvas/materials/SafeMarkdownView.tsx');
@@ -913,7 +905,6 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       source: 'project',
       projectId: 'proj-drawer-prefill',
       nodes: [thoughtNode],
@@ -966,11 +957,10 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       );
     }
 
-    // 3. Strictly gated under readOnly, recordPresentation, tutorialActive, and archived (drawer + fullscreen SafeMarkdownView + openBranchDraft)
+    // 3. Strictly gated under readOnly, recordPresentation, and archived (drawer + fullscreen SafeMarkdownView + openBranchDraft)
     for (const [label, lockPatch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false, tutorialActive: false }],
-      ['recordPresentation', { readOnly: false, recordPresentation: true, tutorialActive: false }],
-      ['tutorialActive', { readOnly: false, recordPresentation: false, tutorialActive: true }],
+      ['readOnly', { readOnly: true, recordPresentation: false }],
+      ['recordPresentation', { readOnly: false, recordPresentation: true }],
     ] as const) {
       useWorkbench.setState(lockPatch);
       const lockedDrawerHtml = await renderWithLiveStores(
@@ -1015,7 +1005,7 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
     }
 
     // Archived thought node gate
-    useWorkbench.setState({ readOnly: false, recordPresentation: false, tutorialActive: false });
+    useWorkbench.setState({ readOnly: false, recordPresentation: false });
     const archivedNode = { ...thoughtNode, data: { ...thoughtNode.data, archived: true } };
     useWorkbench.setState({ nodes: [archivedNode] });
     const archivedDrawerHtml = await renderWithLiveStores(
@@ -1040,7 +1030,6 @@ test('CanvasRightDrawer and ThoughtNodeCard fullscreen @PrefillFollowup preserve
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       source: prevState.source,
       projectId: prevState.projectId,
       nodes: prevState.nodes,
@@ -1101,7 +1090,6 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       recordPresentation: false,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
       sessionModeWorkspaceId: wsId,
       sessionModeSessionId: sessionId,
     });
@@ -1173,7 +1161,6 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       recordPresentation: true,
       switchingProject: false,
       projectRecovery: null,
-      tutorialActive: false,
     });
 
     const stageRecPresHtml = await renderWithLiveStores(
@@ -1275,12 +1262,11 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
     assert.equal(blockedChatPrefill, 'blocked');
     assert.equal(getSessionComposerDraft(wsId, sessionId), '');
 
-    // 4. Global readOnly / switchingProject / projectRecovery / tutorialActive strictly block ALL external intents
+    // 4. Global readOnly / switchingProject / projectRecovery strictly block ALL external intents
     for (const [label, patch] of [
-      ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, projectRecovery: null, tutorialActive: false }],
-      ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, projectRecovery: null, tutorialActive: false }],
-      ['projectRecovery', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: 'missing' as const, tutorialActive: false }],
-      ['tutorialActive', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: null, tutorialActive: true }],
+      ['readOnly', { readOnly: true, recordPresentation: false, switchingProject: false, projectRecovery: null }],
+      ['switchingProject', { readOnly: false, recordPresentation: false, switchingProject: true, projectRecovery: null }],
+      ['projectRecovery', { readOnly: false, recordPresentation: false, switchingProject: false, projectRecovery: 'missing' as const }],
     ] as const) {
       useWorkbench.setState(patch);
       assert.equal(
@@ -1311,7 +1297,6 @@ test('WorkspaceReportStage & ReportStageCard gate @PrefillFollowup in Stage pres
       recordPresentation: prevState.recordPresentation,
       switchingProject: prevState.switchingProject,
       projectRecovery: prevState.projectRecovery,
-      tutorialActive: prevState.tutorialActive,
       sessionModeWorkspaceId: prevState.sessionModeWorkspaceId,
       sessionModeSessionId: prevState.sessionModeSessionId,
     });

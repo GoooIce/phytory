@@ -165,7 +165,6 @@ export function SourceReaderPanel({
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const storeProjectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
   const projectId = projectIdProp !== undefined ? projectIdProp : storeProjectId;
   const notify = useWorkbench((state) => state.notify);
@@ -214,7 +213,6 @@ export function SourceReaderPanel({
       recordPresentation,
       switchingProject,
       projectRecovery,
-      tutorialActive,
       projectId,
       workspaceId,
       sourceTarget: {
@@ -233,7 +231,6 @@ export function SourceReaderPanel({
       recordPresentation,
       switchingProject,
       projectRecovery,
-      tutorialActive,
       projectId,
       workspaceId,
       isFolder,

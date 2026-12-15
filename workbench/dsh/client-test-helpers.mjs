@@ -411,7 +411,6 @@ export async function mountSidebarDirect(t, options = {}) {
         activeId: activeRow?.id ?? null,
         activeName: activeRow?.name ?? null,
         source: projectSource,
-        tutorialActive: options.tutorialActive === true,
         readOnly: false,
         switchingProject: false,
         route: workbenchMode.route,

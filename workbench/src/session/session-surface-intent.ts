@@ -70,8 +70,7 @@ export function buildEntityCitationPayload(
  * Session-scoped read-only lock for non-mutating Session Mode intents (`stage_action`,
  * `cite_entity`, `locate_source`). Intentionally decoupled from Canvas-only
  * `recordPresentation`, while strictly honoring caller `readOnly` (including Stage
- * `presentationMode`), global `readOnly`, `switchingProject`, `projectRecovery`,
- * and `tutorialActive`.
+ * `presentationMode`), global `readOnly`, `switchingProject`, and `projectRecovery`.
  */
 export function isSessionReadOnlyLocked(
   state: GraphWriteLockState,
@@ -81,7 +80,6 @@ export function isSessionReadOnlyLocked(
   if (state.readOnly) return true;
   if (state.switchingProject) return true;
   if (state.projectRecovery !== null && state.projectRecovery !== undefined) return true;
-  if (state.tutorialActive) return true;
   return false;
 }
 

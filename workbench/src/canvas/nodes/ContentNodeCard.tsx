@@ -126,7 +126,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
   const recordPresentation = useWorkbench((state) => state.recordPresentation);
   const switchingProject = useWorkbench((state) => state.switchingProject);
   const projectRecovery = useWorkbench((state) => state.projectRecovery);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const phytoryWorkspaceId = useWorkbench((state) => state.phytoryWorkspaceId);
   const sourceNodes = useWorkbench((state) => state.nodes);
   const projectId = useWorkbench((state) => (state.source === 'project' && !state.readOnly ? state.projectId : null));
@@ -145,11 +144,10 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
       recordPresentation,
       switchingProject,
       projectRecovery,
-      tutorialActive,
       projectId,
       workspaceId: boundWorkspaceId ?? phytoryWorkspaceId,
     }),
-    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, boundWorkspaceId, phytoryWorkspaceId],
+    [syntheticNode, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, boundWorkspaceId, phytoryWorkspaceId],
   );
 
   const aliasTitle = nodeDisplayTitle(data);
@@ -352,7 +350,6 @@ export function ContentNodeCard({ id, data, selected }: WorkbenchCardProps) {
           recordPresentation: state.recordPresentation,
           switchingProject: state.switchingProject,
           projectRecovery: state.projectRecovery,
-          tutorialActive: state.tutorialActive,
           projectId: freshProjectId,
           workspaceId: state.phytoryWorkspaceId,
         });

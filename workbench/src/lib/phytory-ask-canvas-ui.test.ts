@@ -268,7 +268,6 @@ const harnessPromise = loadTsxHarness<AskCanvasUiHarness>({
           onNewThought: () => {},
           onNewNote: () => {},
           onImport: () => {},
-          onOpenTutorial: () => {},
           onDraftTip: () => {},
         }),
       );
@@ -1015,8 +1014,7 @@ test('CanvasEmptyOverlay preserves sole primary CTA on editable empty canvas and
   assert.match(editableHtml, /新建对话节点/);
   assert.match(editableHtml, /新建便签/);
   assert.match(editableHtml, /添加引用资料/);
-  assert.match(editableHtml, /data-workbench-empty-tutorial=""/);
-  assert.match(editableHtml, /使用教程/);
+  assert.doesNotMatch(editableHtml, /data-workbench-empty-tutorial/);
   assert.match(editableHtml, /data-empty-canvas-tips=""/);
   assert.match(editableHtml, /右键空白处可随时新建节点，也可直接将本地文件拖放到画布中/);
 

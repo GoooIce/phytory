@@ -48,7 +48,6 @@ export interface SidebarProjectsSnapshot {
   activeTitleSource: TitleSource | null;
   activeTitleLocked: boolean;
   source: 'project' | 'corpus' | 'share';
-  tutorialActive?: boolean;
   readOnly: boolean;
   switchingProject: boolean;
   route?: WorkbenchRoute;
@@ -109,7 +108,6 @@ export async function readSidebarProjects(): Promise<SidebarProjectsSnapshot> {
       activeTitleSource: state.projectTitleSource,
       activeTitleLocked: state.projectTitleLocked,
       source: state.source ?? 'corpus',
-      tutorialActive: state.tutorialActive === true,
       readOnly: state.readOnly || state.projectRecovery !== null,
       switchingProject: state.switchingProject,
       route: state.route,
@@ -366,7 +364,6 @@ export function subscribeSidebarProjects(listener: () => void): () => void {
     if (
       state.ready !== previous.ready
       || state.source !== previous.source
-      || state.tutorialActive !== previous.tutorialActive
       || state.projects !== previous.projects
       || state.projectId !== previous.projectId
       || state.projectName !== previous.projectName

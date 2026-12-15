@@ -46,7 +46,6 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
   const recordPresentation = useWorkbench((s) => s.recordPresentation);
   const switchingProject = useWorkbench((s) => s.switchingProject);
   const projectRecovery = useWorkbench((s) => s.projectRecovery);
-  const tutorialActive = useWorkbench((s) => s.tutorialActive);
   const projectId = useWorkbench((s) => s.projectId);
   const phytoryWorkspaceId = useWorkbench((s) => s.phytoryWorkspaceId);
   const notify = useWorkbench((s) => s.notify);
@@ -61,12 +60,11 @@ export function RetroProposalCard({ id, data, selected }: WorkbenchCardProps) {
         recordPresentation,
         switchingProject,
         projectRecovery,
-        tutorialActive,
         projectId,
         workspaceId: phytoryWorkspaceId,
       },
     ),
-    [id, data, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
+    [id, data, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
   );
   const readOnly = !capabilities.canMutateNode;
 

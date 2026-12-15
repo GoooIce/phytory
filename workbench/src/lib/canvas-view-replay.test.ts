@@ -774,7 +774,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
     bodyRect: { left: 0, width: 1440 },
     drawerRect: null,
     inspectorWidth: 0,
-    tutorialActive: false,
     toastOpen: false,
   });
   assert.deepEqual(safeClosed, { left: 24, top: 24, right: 1416, bottom: 876 });
@@ -785,7 +784,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
     bodyRect: { left: 0, width: 1440 },
     drawerRect: { left: 1060, width: 380 },
     inspectorWidth: 380,
-    tutorialActive: false,
     toastOpen: false,
   });
   assert.equal(safeDocked.right, 1020);
@@ -796,7 +794,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
     bodyRect: { left: 0, width: 1440 },
     drawerRect: null,
     inspectorWidth: 380,
-    tutorialActive: false,
     toastOpen: false,
   });
   assert.equal(safePreReflow.right, 1020, 'Pre-reflow open drawer must subtract inspectorWidth before layout settles');
@@ -807,7 +804,6 @@ test('Slice 4: open-drawer safeRect, fitAll, focusOnNode, and drawer reveal pan 
     bodyRect: { left: 0, width: 1440 },
     drawerRect: { left: 680, width: 760 },
     inspectorWidth: 760,
-    tutorialActive: false,
     toastOpen: false,
   });
   assert.equal(safeExpanded.right, 640);

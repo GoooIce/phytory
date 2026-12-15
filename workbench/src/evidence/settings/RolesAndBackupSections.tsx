@@ -121,7 +121,6 @@ export function CanvasBackupSettingsSection({
   source,
   projectId,
   projectName,
-  tutorialActive,
   nodes,
   edges,
   locale = 'zh',
@@ -133,7 +132,6 @@ export function CanvasBackupSettingsSection({
   source: string | null;
   projectId: string | null;
   projectName: string | null;
-  tutorialActive: boolean;
   nodes: readonly WorkbenchNode[];
   edges: readonly WorkbenchEdge[];
   locale?: WorkbenchLocale;
@@ -144,7 +142,7 @@ export function CanvasBackupSettingsSection({
 }) {
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const evidence = countEvidenceNodes(nodes);
-  const backupContext = { source, projectId, projectName, tutorialActive, nodes, edges };
+  const backupContext = { source, projectId, projectName, nodes, edges };
   const handleGuardedExport = (format: 'json' | 'html') => {
     void exportCanvasWithSensitivePathGuard({
       format,

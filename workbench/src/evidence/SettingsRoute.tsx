@@ -94,10 +94,8 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
   const setAgentModel = useWorkbench((state) => state.setAgentModel);
   const setAgentReasoningEffort = useWorkbench((state) => state.setAgentReasoningEffort);
   const setAgentRole = useWorkbench((state) => state.setAgentRole);
-  const tutorialActive = useWorkbench((state) => state.tutorialActive);
   const tutorialDone = useWorkbench((state) => state.tutorialDone);
   const setTutorialDone = useWorkbench((state) => state.setTutorialDone);
-  const openGuidedTutorial = useWorkbench((state) => state.openGuidedTutorial);
   const setPaper = useWorkbench((state) => state.setPaper);
   const setTheme = useWorkbench((state) => state.setTheme);
   const setLocale = useWorkbench((state) => state.setLocale);
@@ -441,7 +439,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
             source={source}
             projectId={projectId}
             projectName={projectName}
-            tutorialActive={tutorialActive}
             nodes={nodes}
             edges={edges}
             locale={locale}
@@ -466,9 +463,6 @@ export function SettingsRoute({ env }: { env?: HostEnvironmentPort }) {
               <li>从顶栏或节点菜单进入「会话模式」，在中栏工作区报表台查看预设报表与分析图，并在右侧线性对话栏继续追问或将结论发送到画布。</li>
             </ol>
             <div className="wb-settings-actions">
-              <button type="button" className="wb-toolbar-btn wb-toolbar-btn--primary" onClick={() => openGuidedTutorial()} data-settings-open-tutorial="">
-                <Icon name="book" />打开教程导览画布
-              </button>
               <button type="button" className="wb-toolbar-btn" onClick={() => setTutorialDone(!tutorialDone)} data-tutorial-toggle="">
                 <Icon name="check" />{tutorialDone ? '重置教程状态' : '标记教程已完成'}
               </button>

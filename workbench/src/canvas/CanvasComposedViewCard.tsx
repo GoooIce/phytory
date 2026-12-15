@@ -914,7 +914,6 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
   const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const projectRecovery = useWorkbench(state => state.projectRecovery);
-  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const locale = useWorkbench(state => state.locale);
   const copy = useMemo(() => getCanvasCopy(locale), [locale]);
@@ -927,12 +926,11 @@ export function CanvasComposedViewCard({ id, data, selected }: WorkbenchCardProp
         recordPresentation,
         switchingProject,
         projectRecovery,
-        tutorialActive,
         projectId,
         workspaceId: phytoryWorkspaceId,
       },
     ),
-    [id, data, readOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
+    [id, data, readOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
   );
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenRoot, setFullscreenRoot] = useState<ShadowRoot | Document | null>(null);

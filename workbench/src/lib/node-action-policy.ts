@@ -15,7 +15,7 @@ export interface NodeActionSourceTarget {
 }
 
 export interface NodeActionPolicyContext {
-  /** Canvas read-only flag (including Guided Tutorial Canvas and shared snapshots). */
+  /** Canvas read-only flag (including shared snapshots and read-only corpora). */
   readOnly: boolean;
   /** Single-record presentation card lock on the canvas (distinct from Stage Presentation Mode). */
   recordPresentation?: boolean;
@@ -25,8 +25,6 @@ export interface NodeActionPolicyContext {
   switchingProject?: boolean;
   /** Project recovery state blocks all canvas and host mutations. */
   projectRecovery?: 'missing' | 'unreadable' | null;
-  /** Guided Tutorial Canvas active flag blocks all canvas and host mutations. */
-  tutorialActive?: boolean;
   /** Writable project ID (`null` when read-only or not backed by a writable project). */
   projectId?: string | null;
   /** Bound local Phytory workspace ID (`null`/`undefined` when unbound). */
@@ -130,8 +128,8 @@ function isFolderNode(node: WorkbenchNode, sourceTarget?: NodeActionSourceTarget
  * Invariants (CODING_STANDARDS.md & ADR-0009/0011/0012/0027):
  * - Canvas-level writability (`!canvasReadOnly`) and node-level mutability (`canMutateNode`)
  *   are derived exclusively from `canWriteGraph(state, 'graph-edit', ...)`.
- * - When `readOnly`, `recordPresentation`, `switchingProject`, `projectRecovery`, or
- *   `tutorialActive` blocks edits, all graph-mutating, work-item-mutating, lifecycle, and
+ * - When `readOnly`, `recordPresentation`, `switchingProject`, or `projectRecovery`
+ *   blocks edits, all graph-mutating, work-item-mutating, lifecycle, and
  *   host-triggering actions are blocked.
  * - When `node.data.archived` is true on a writable canvas, all mutating and host-triggering
  *   actions are blocked while read-only inspection and explicit unarchive/delete remain allowed.
@@ -199,7 +197,6 @@ export function resolveNodeActionCapabilities(
     recordPresentation: context.recordPresentation ?? context.presentation ?? false,
     switchingProject: context.switchingProject ?? false,
     projectRecovery: context.projectRecovery ?? null,
-    tutorialActive: context.tutorialActive ?? false,
   };
   const canvasReadOnly = !canWriteGraph(lockState, 'graph-edit').ok;
   const isArchived = Boolean(node.data.archived);

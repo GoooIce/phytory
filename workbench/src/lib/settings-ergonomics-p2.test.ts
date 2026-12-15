@@ -185,7 +185,6 @@ const harnessPromise = (async () => {
             projectId: 'proj-hdr',
             projectName: '不应该出现在设置顶栏的画布名',
             readOnly: false,
-            tutorialActive: false,
             recordPresentation: false,
             nodes: [{ id: 'n1', position: { x: 0, y: 0 }, data: { kind: 'thought', question: 'Q', response: 'A' } }],
             edges: [],
@@ -450,6 +449,7 @@ test('#F10 SettingsRoute 4-tab category filtering, deep-link landing, retired do
     assert.match(out.allHtml, new RegExp(`data-settings-section="${section}"`), `default all tab must retain ${section}`);
   }
   assert.doesNotMatch(out.allHtml, /data-settings-section="desktop-domain-packs"/);
+  assert.doesNotMatch(out.allHtml, /data-settings-open-tutorial|打开教程导览画布/);
 
   // #252 / F6: Pure navigation jump filler cards holding zero configuration state (演示 / 会话导入) are removed
   for (const [tabLabel, html] of [

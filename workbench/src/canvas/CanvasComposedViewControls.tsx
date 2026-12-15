@@ -11,7 +11,6 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
   const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const projectRecovery = useWorkbench(state => state.projectRecovery);
-  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const projectId = useWorkbench(state => state.projectId);
   const locale = useWorkbench(state => state.locale);
   const copy = getCanvasCopy(locale);
@@ -22,7 +21,6 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
         recordPresentation,
         switchingProject,
         projectRecovery,
-        tutorialActive,
         projectId,
       }).canEditComposedView
     : false;
@@ -42,7 +40,6 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
           recordPresentation: before.recordPresentation,
           switchingProject: before.switchingProject,
           projectRecovery: before.projectRecovery,
-          tutorialActive: before.tutorialActive,
           projectId: before.projectId,
         }).canEditComposedView
       : false;
@@ -64,7 +61,6 @@ export function CanvasComposedViewControls({ nodeId, view, node }: { nodeId: str
               recordPresentation: state.recordPresentation,
               switchingProject: state.switchingProject,
               projectRecovery: state.projectRecovery,
-              tutorialActive: state.tutorialActive,
               projectId: state.projectId,
             }).canEditComposedView
           : false;

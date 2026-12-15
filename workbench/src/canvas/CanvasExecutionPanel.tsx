@@ -56,7 +56,6 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
   const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const projectRecovery = useWorkbench(state => state.projectRecovery);
-  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const selectedFocus = useWorkbench(state => state.focusRequest?.id === state.selectedId ? state.focusRequest : null);
   const locatorRestore = selectedFocus?.researchLocator;
@@ -70,17 +69,16 @@ function OwnedCanvasExecutionPanel({ panelOwner, readOnly: readOnlyProp }: { pan
           recordPresentation,
           switchingProject,
           projectRecovery,
-          tutorialActive,
           projectId,
           workspaceId: phytoryWorkspaceId,
         })
       : null),
-    [node, readOnlyProp, storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive, projectId, phytoryWorkspaceId],
+    [node, readOnlyProp, storeReadOnly, recordPresentation, switchingProject, projectRecovery, projectId, phytoryWorkspaceId],
   );
   const canMutate = capabilities
     ? (capabilities.canMutateNode && !readOnlyProp)
     : !Boolean(readOnlyProp) && canWriteGraph(
-        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery },
         'graph-edit',
       ).ok;
   const readOnly = !canMutate;

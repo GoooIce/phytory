@@ -31,7 +31,6 @@ export function AnalysisChartSummaryBar({
   const recordPresentation = useWorkbench(state => state.recordPresentation);
   const switchingProject = useWorkbench(state => state.switchingProject);
   const projectRecovery = useWorkbench(state => state.projectRecovery);
-  const tutorialActive = useWorkbench(state => state.tutorialActive);
   const projectId = useWorkbench(state => (state.source === 'project' ? state.projectId : null));
   const phytoryWorkspaceId = useWorkbench(state => state.phytoryWorkspaceId);
   const focusNode = useWorkbench(state => state.focusNode);
@@ -49,7 +48,6 @@ export function AnalysisChartSummaryBar({
         recordPresentation,
         switchingProject,
         projectRecovery,
-        tutorialActive,
         projectId,
         workspaceId: phytoryWorkspaceId,
         hasLinkedChartViewer: Boolean(viewerNode),
@@ -58,7 +56,7 @@ export function AnalysisChartSummaryBar({
   const canExtract = capabilities
     ? capabilities.canExtractCharts && !readOnlyProp
     : !Boolean(readOnlyProp) && canWriteGraph(
-        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery, tutorialActive },
+        { readOnly: storeReadOnly, recordPresentation, switchingProject, projectRecovery },
         'graph-edit',
       ).ok;
   const canLocateViewer = Boolean(viewerNode) && (capabilities ? capabilities.canLocateLinkedChartViewer : true);

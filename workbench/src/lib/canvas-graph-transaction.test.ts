@@ -28,7 +28,6 @@ function makeWritableState(overrides: Partial<GraphWriteLockState> = {}): GraphW
     recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
-    tutorialActive: false,
     source: 'project',
     projectId: 'proj-1',
     phytoryWorkspaceId: 'ws-1',
@@ -74,12 +73,11 @@ test('canWriteGraph matrix covers all 3 intents across every lock flag, source, 
   assert.equal(isRecordPresentationActive(legacyAliasState), true);
   assert.equal((canWriteGraph(legacyAliasState, 'graph-edit') as { reason?: string }).reason, 'record-presentation');
 
-  // Hard locks: switchingProject, projectRecovery, tutorialActive reject ALL 3 intents
+  // Hard locks: switchingProject and projectRecovery reject ALL 3 intents
   for (const [label, patch, expectedReason] of [
     ['switchingProject', { switchingProject: true }, 'switching-project'],
     ['projectRecovery-missing', { projectRecovery: 'missing' as const }, 'project-recovery'],
     ['projectRecovery-unreadable', { projectRecovery: 'unreadable' as const }, 'project-recovery'],
-    ['tutorialActive', { tutorialActive: true }, 'tutorial-active'],
   ] as const) {
     const locked = makeWritableState(patch);
     for (const intent of ['graph-edit', 'projection-refresh', 'persist'] as const) {
@@ -125,7 +123,6 @@ test('node-action-policy derives editability flags from canWriteGraph without di
     recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
-    tutorialActive: false,
   });
   assert.equal(writablePolicy.canMutateNode, true);
   assert.equal(writablePolicy.canDelete, true);
@@ -145,7 +142,6 @@ test('node-action-policy derives editability flags from canWriteGraph without di
     { recordPresentation: true },
     { switchingProject: true },
     { projectRecovery: 'unreadable' as const },
-    { tutorialActive: true },
   ]) {
     const lockedPolicy = resolveNodeActionCapabilities(openNode, { readOnly: false, ...lock });
     assert.equal(lockedPolicy.canMutateNode, false);
@@ -207,7 +203,6 @@ test('executeGraphTransaction enforces projection authority, archived-node prote
     recordPresentation: false,
     switchingProject: false,
     projectRecovery: null,
-    tutorialActive: false,
     source: 'project',
     projectId: 'proj-tx',
     phytoryWorkspaceId: 'ws-tx',

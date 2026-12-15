@@ -401,7 +401,6 @@ const harnessPromise = (async () => {
             projectId: 'proj-1',
             projectName: '延迟突增排查｜根因定位',
             readOnly: false,
-            tutorialActive: false,
             recordPresentation: false,
             locale: 'zh',
             nodes: [],
